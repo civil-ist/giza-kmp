@@ -1,7 +1,5 @@
 package mobi.giza.compose.managers
 
-import mobi.giza.compose.database.model.GroupSignedEvent
-import mobi.giza.compose.nostr.wallet.MemberWalletPolicyEvent
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.model.ChatRoom
 import mobi.giza.compose.database.model.DkgParticipantMessage
@@ -65,32 +63,6 @@ internal object GroupFixtures {
         val pubKey = roomOf(material)
         val id = EventHasher.hashId(pubKey = pubKey, createdAt = createdAt, kind = kind, tags = tags, content = content)
         return Event(id = id, pubKey = pubKey, createdAt = createdAt, kind = kind, tags = tags, content = content, sig = signature(material, id))
-    }
-
-    /**
-     * [group]'s policy on its members' wallets, signed by its room: open at
-     * [delay], or closed when [delay] is null. `docs/member-wallet-delay.md`.
-     */
-    fun memberWalletPolicy(group: KeyMaterial, delay: Long?, createdAt: Long = 1_700_000_000): Event {
-        val template = delay?.let { MemberWalletPolicyEvent.open(it, createdAt) } ?: MemberWalletPolicyEvent.closed(createdAt)
-        return signedAsRoom(group, template.kind, template.tags, template.content, createdAt)
-    }
-
-    /**
-     * [group] opened to its members' wallets at [delay]: the policy every member
-     * wallet test needs before a member can ask, since a group with none does
-     * not guard members' wallets. `docs/member-wallet-delay.md`, D8.
-     */
-    suspend fun openToMembers(db: GizaDatabase, group: KeyMaterial, delay: Long = GuardianDerivation.DEFAULT_DELAY, createdAt: Long = 1_600_000_000) {
-        if (db.chatRoomDao().findChatRoomById(roomOf(group)) == null) seedRoom(db, roomOf(group))
-        filePolicy(db, group, memberWalletPolicy(group, delay, createdAt))
-    }
-
-    /** [policy] filed as [group]'s room files a signed event: a `GroupSignedEvent` row. */
-    suspend fun filePolicy(db: GizaDatabase, group: KeyMaterial, policy: Event) {
-        db.groupSignedEventDao().upsert(
-            GroupSignedEvent.fromEvent(policy, chatRoomId = roomOf(group), derivationPath = SharedKeyDerivation.formatPath(path), frostSigningSessionId = null)
-        )
     }
 
     /**

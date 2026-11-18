@@ -3,8 +3,6 @@ package mobi.giza.compose.database.model
 import mobi.giza.compose.nostr.RetiredKinds
 
 import mobi.giza.compose.text.describe
-import mobi.giza.compose.text.BlockDuration
-import mobi.giza.compose.nostr.wallet.MemberWalletPolicyEvent
 import androidx.room3.Entity
 import androidx.room3.ForeignKey
 import androidx.room3.Index
@@ -17,8 +15,6 @@ import mobi.giza.compose.database.model.traits.TimestampedEntity
 import mobi.giza.compose.database.model.traits.UserViewableEntity
 import mobi.giza.compose.exceptions.MarmotUnprocessableInnerEventException
 import mobi.giza.compose.managers.ChronicleManager
-import mobi.giza.compose.nostr.wallet.MemberWalletCertificateEvent
-import mobi.giza.compose.nostr.wallet.MemberWalletRequestEvent
 import mobi.giza.compose.managers.GroupKeyStateManager
 import mobi.giza.compose.managers.GroupWalletManager
 import mobi.giza.compose.managers.GuardianManager
@@ -1399,75 +1395,6 @@ data class ChatMessage(
                         createdAt = createdAt,
                         content = "The group made ${name ?: "a subgroup"} a subgroup, " +
                             "run by $admins of its members"
-                    )
-                }
-
-                // A member asking the group to guard a wallet of theirs. The
-                // inner event carries the signed request whole; only a request
-                // that checks out and asks this room gets a line, and it is a
-                // line and nothing more -- the group decides when a signer puts
-                // it to the quorum. docs/member-guarded-wallets.md.
-                MemberWalletRequestEvent.KIND -> {
-                    val request = MemberWalletRequestEvent.carried(event) ?: return null
-                    val reading = MemberWalletRequestEvent.verified(request)?.reading ?: return null
-                    if (!reading.groupChatRoomId.equals(groupId, ignoreCase = true)) return null
-
-                    ChatMessage(
-                        giftWrapPayloadId = null,
-                        messageType = TYPE_MEMBER_WALLET_REQUESTED,
-                        marmotGroupEventId = marmotGroupEventId,
-                        marmotInnerEventId = marmotInnerEventId,
-                        senderPublicKey = senderPublicKey,
-                        isUserMessage = isUserMessage,
-                        chatRoomId = groupId,
-                        createdAt = createdAt,
-                        content = "@${memberName(database, reading.memberPublicKey)} asked this group to guard a wallet",
-                    )
-                }
-
-                // The group agreeing to guard a member's wallet. Checked whole --
-                // the room's signature and the request inside -- because the line
-                // says the group made a promise about somebody's money. It is
-                // filed as a `GroupSignedEvent` either way, and every reader
-                // checks it there again.
-                MemberWalletCertificateEvent.KIND -> {
-                    val verified = MemberWalletCertificateEvent.verify(event, groupId) ?: return null
-
-                    ChatMessage(
-                        giftWrapPayloadId = null,
-                        messageType = TYPE_MEMBER_WALLET_GUARDED,
-                        marmotGroupEventId = marmotGroupEventId,
-                        marmotInnerEventId = marmotInnerEventId,
-                        senderPublicKey = senderPublicKey,
-                        isUserMessage = isUserMessage,
-                        chatRoomId = groupId,
-                        createdAt = createdAt,
-                        content = "This group now guards a wallet for @${memberName(database, verified.memberPublicKey)}",
-                    )
-                }
-
-                // The group saying whether it guards its members' wallets, and at
-                // what delay. Checked as the room's own signature, which is all a
-                // policy needs; one that does not verify gets no line, and is
-                // ignored where it is filed too. docs/member-wallet-delay.md.
-                MemberWalletPolicyEvent.KIND -> {
-                    val policy = MemberWalletPolicyEvent.verify(event, groupId) ?: return null
-
-                    ChatMessage(
-                        giftWrapPayloadId = null,
-                        messageType = TYPE_MEMBER_WALLET_POLICY,
-                        marmotGroupEventId = marmotGroupEventId,
-                        marmotInnerEventId = marmotInnerEventId,
-                        senderPublicKey = senderPublicKey,
-                        isUserMessage = isUserMessage,
-                        chatRoomId = groupId,
-                        createdAt = createdAt,
-                        content = when (policy) {
-                            is MemberWalletPolicyEvent.Policy.Open ->
-                                "The group guards members' wallets, after ${BlockDuration.describe(policy.delay)}"
-                            is MemberWalletPolicyEvent.Policy.Closed ->
-                                "The group has stopped guarding new members' wallets"
-                        },
                     )
                 }
 

@@ -1,8 +1,6 @@
 package mobi.giza.compose.ui.composable.navigation
 
 import mobi.giza.compose.nostr.wallet.GroupWalletStatementEvent
-import mobi.giza.compose.ui.composable.MemberWalletPolicyScreen
-import mobi.giza.compose.ui.composable.navigation.routes.MemberWalletPolicyRoute
 import mobi.giza.compose.ui.composable.GroupSendScreen
 import mobi.giza.compose.ui.composable.navigation.routes.GroupSendRoute
 import androidx.compose.foundation.layout.fillMaxSize
@@ -142,13 +140,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import mobi.giza.compose.ui.composable.navigation.routes.GroupWalletRoute
 import mobi.giza.compose.ui.composable.navigation.routes.GroupWalletAddressesRoute
-import mobi.giza.compose.ui.composable.navigation.routes.NewMemberWalletRoute
-import mobi.giza.compose.ui.composable.navigation.routes.MemberWalletRoute
-import mobi.giza.compose.ui.composable.navigation.routes.MemberSendRoute
-import mobi.giza.compose.ui.composable.MemberSendScreen
-import mobi.giza.compose.ui.composable.MemberWalletScreen
-import mobi.giza.compose.ui.composable.NewMemberWalletScreen
-import mobi.giza.compose.database.repository.DatabaseMemberWalletRepository
 import mobi.giza.compose.wallet.GroupOnchainWallets
 import mobi.giza.compose.wallet.GroupTransactionWatcher
 import fr.acinq.phoenix.managers.NodeParamsManager
@@ -216,14 +207,6 @@ fun GizaNavHost(
             applicationIOScope
         )
     }
-
-    val databaseMemberWalletRepository = remember {
-        DatabaseMemberWalletRepository(
-            database = auxDatabaseManager.auxDatabase,
-            activeIdentity = sovereignWalletViewModel.activeIdentity,
-        )
-    }
-
     val databaseMarmotRepository = remember {
         DatabaseMarmotRepository(
             database = auxDatabaseManager.auxDatabase,
@@ -1141,68 +1124,6 @@ fun GizaNavHost(
                     onNavigateToRoute = { actionRoute ->
                         navController.navigate(route = actionRoute)
                     },
-                    onNavigateBack = {
-                        navController.popBackStack()
-                    }
-                )
-            }
-            composable<MemberWalletRoute> { backStackEntry ->
-                val route = backStackEntry.toRoute<MemberWalletRoute>()
-                val wallets = groupOnchainWallets ?: return@composable
-
-                MemberWalletScreen(
-                    activeUserPublicKey = route.activeUserPublicKey,
-                    walletId = route.walletId,
-                    memberWalletRepository = databaseMemberWalletRepository,
-                    wallets = wallets,
-                    onSend = { walletId ->
-                        navController.navigate(route = MemberSendRoute(activeUserPublicKey = route.activeUserPublicKey, walletId = walletId))
-                    },
-                    onNavigateBack = {
-                        navController.popBackStack()
-                    }
-                )
-            }
-            composable<MemberSendRoute> { backStackEntry ->
-                val route = backStackEntry.toRoute<MemberSendRoute>()
-                val wallets = groupOnchainWallets ?: return@composable
-
-                MemberSendScreen(
-                    activeUserPublicKey = route.activeUserPublicKey,
-                    walletId = route.walletId,
-                    chain = NodeParamsManager.chain,
-                    memberWalletRepository = databaseMemberWalletRepository,
-                    wallets = wallets,
-                    onNavigateBack = {
-                        navController.popBackStack()
-                    }
-                )
-            }
-            composable<MemberWalletPolicyRoute> { backStackEntry ->
-                val route = backStackEntry.toRoute<MemberWalletPolicyRoute>()
-
-                MemberWalletPolicyScreen(
-                    activeUserPublicKey = route.activeUserPublicKey,
-                    chatRoomId = route.chatRoomId,
-                    chatRepository = databaseChatRepository,
-                    memberWalletRepository = databaseMemberWalletRepository,
-                    frostSigningRepository = databaseFrostSigningRepository,
-                    onNavigateToRoute = { actionRoute ->
-                        navController.navigate(route = actionRoute)
-                    },
-                    onNavigateBack = {
-                        navController.popBackStack()
-                    }
-                )
-            }
-            composable<NewMemberWalletRoute> { backStackEntry ->
-                val route = backStackEntry.toRoute<NewMemberWalletRoute>()
-
-                NewMemberWalletScreen(
-                    activeUserPublicKey = route.activeUserPublicKey,
-                    chatRoomId = route.chatRoomId,
-                    chain = NodeParamsManager.chain,
-                    memberWalletRepository = databaseMemberWalletRepository,
                     onNavigateBack = {
                         navController.popBackStack()
                     }

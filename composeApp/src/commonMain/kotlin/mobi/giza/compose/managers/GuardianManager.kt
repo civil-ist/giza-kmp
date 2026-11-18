@@ -10,7 +10,6 @@ import mobi.giza.compose.nostr.frost.GroupKeyStateEvent
 import mobi.giza.compose.nostr.subgroup.SubgroupBirthCertificateEvent
 import mobi.giza.compose.nostr.wallet.GroupWalletStatementEvent
 import mobi.giza.compose.nostr.wallet.GuardedWalletNoticeEvent
-import mobi.giza.compose.nostr.wallet.MemberWalletCertificateEvent
 import mobi.giza.compose.wallet.GroupSpend
 import mobi.giza.compose.wallet.GroupWalletRollout
 import com.vitorpamplona.quartz.nip01Core.core.Event
@@ -185,21 +184,8 @@ object GuardianManager {
      *     and descriptors all rederive from it -- `Reading.verifiedAgainst`, which
      *     also checks the certificate certifies the room and grants exactly those
      *     guardians.
-     *
-     * Or a member wallet certificate the guarding group signed over the member's
-     * own request -- `MemberWalletCertificateEvent.verify`.
      */
     fun believable(statement: Event): Believable? = runCatching {
-        if (statement.kind == MemberWalletCertificateEvent.KIND) {
-            val verified = MemberWalletCertificateEvent.verify(statement, statement.pubKey) ?: return null
-            return Believable(
-                statement = statement,
-                descendantId = verified.walletId,
-                account = verified.account,
-                certificate = statement,
-                subject = GuardedSubject.Member(verified.walletId, verified.memberPublicKey, verified.label),
-            )
-        }
         if (statement.kind != GroupWalletStatementEvent.KIND) return null
         val descendantChatRoomId = statement.pubKey
         if (!GroupKeyStateEvent.isSignedByRoom(statement, descendantChatRoomId)) return null
@@ -367,9 +353,6 @@ object GuardianManager {
         val notices = database.marmotInnerEventDao()
             .getByChatRoomAndKinds(ancestorChatRoomId, listOf(GuardedWalletNoticeEvent.KIND))
         val told = notices.mapNotNull { row -> Event.fromJsonOrNull(row.content) }
-        val signed = database.groupSignedEventDao()
-            .getByChatRoomIdAndKind(ancestorChatRoomId, MemberWalletCertificateEvent.KIND)
-            .map { it.toEvent() }
 
         // Birth certificates the room was handed: the one a subgroup's statement
         // carries, and the guardian's a member wallet's notice carries. Pooled,
@@ -379,7 +362,7 @@ object GuardianManager {
             .mapNotNull { GroupWalletStatementEvent.read(it.tags, it.content)?.certificate } +
             notices.mapNotNull { GuardedWalletNoticeEvent.certificateIn(it.tags) }
 
-        return (told + signed)
+        return told
             .mapNotNull { verify(it, ancestorChatRoomId, thresholdPublicKey) }
             .map { named(database, it, known) }
             .groupBy { Triple(it.descendantChatRoomId, it.chain, it.account.account) }
@@ -488,15 +471,8 @@ object GuardianManager {
      * Null for a subgroup's statement, which carries its own.
      * `docs/member-wallet-guarding-group.md`, D4.
      */
-    private suspend fun guardianCertificateFor(database: GizaDatabase, statement: Event, chatRoomId: String): Event? {
-        if (statement.kind != MemberWalletCertificateEvent.KIND) return null
-        val guardians = believable(statement)?.guardians ?: return null
-        val parent = guardians.getOrNull(1) ?: return null
-        val carried = database.marmotInnerEventDao()
-            .getByChatRoomAndKinds(chatRoomId, listOf(GuardedWalletNoticeEvent.KIND))
-            .mapNotNull { GuardedWalletNoticeEvent.certificateIn(it.tags) }
-        return foundingCertificateOf(database, guardians.first().chatRoomId, parent.chatRoomId, carried)
-    }
+    @Suppress("UNUSED_PARAMETER")
+    private suspend fun guardianCertificateFor(database: GizaDatabase, statement: Event, chatRoomId: String): Event? = null
 
     /**
      * Tells every group above [chatRoomId] that this device can tell, and that

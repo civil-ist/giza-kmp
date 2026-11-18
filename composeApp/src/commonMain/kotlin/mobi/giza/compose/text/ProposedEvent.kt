@@ -1,19 +1,15 @@
 package mobi.giza.compose.text
 
-import mobi.giza.compose.nostr.wallet.MemberWalletPolicyEvent
 import mobi.giza.compose.nostr.subgroup.WalletPolicyReading
 import mobi.giza.compose.nostr.subgroup.SubgroupWalletPolicy
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
-import mobi.giza.compose.nostr.wallet.MemberWalletCertificateEvent
-import mobi.giza.compose.nostr.wallet.MemberWalletRequestEvent
 import mobi.giza.compose.managers.SharedKeyDerivation
 import mobi.giza.compose.managers.WalletRefusal
 import mobi.giza.compose.nostr.RetiredKinds
 import mobi.giza.compose.nostr.frost.GroupKeyStateEvent
 import mobi.giza.compose.nostr.subgroup.SubgroupBirthCertificateEvent
 import mobi.giza.compose.nostr.wallet.GroupWalletStatementEvent
-import fr.acinq.bitcoin.Satoshi
 
 /**
  * An event a group is being asked to sign, said in words.
@@ -107,50 +103,6 @@ object ProposedEvent {
             detail = GroupWalletStatementEvent.read(event.tags, event.content)?.let { statement ->
                 "On ${GroupWalletStatementEvent.chainName(statement.chain)}, account ${statement.account}"
             } ?: "A wallet statement this device cannot read"
-        )
-
-        // The group agreeing to guard one member's wallet. What a signer weighs
-        // is whose wallet, and what the group can do with it: take any coin that
-        // has sat for its leaf's delay, alongside every group above it after
-        // theirs, while only the member can spend before then. The keys are their device's to check.
-        // The group deciding whether it guards its members' wallets, and at what
-        // delay. A signer weighs the delay, and that it reaches only wallets
-        // asked for from now on; closing leaves every guarded wallet guarded.
-        // docs/member-wallet-delay.md.
-        MemberWalletPolicyEvent.KIND -> Summary(
-            label = "Members' guarded wallets",
-            detail = when (val policy = MemberWalletPolicyEvent.read(event)) {
-                is MemberWalletPolicyEvent.Policy.Open ->
-                    "this group after ${BlockDuration.describe(policy.delay)} · for wallets asked for from now on"
-                is MemberWalletPolicyEvent.Policy.Closed ->
-                    "no new ones · wallets already guarded stay guarded"
-                null -> "A policy this device cannot read"
-            }
-        )
-
-        MemberWalletCertificateEvent.KIND -> Summary(
-            label = "Guard a member's wallet",
-            detail = MemberWalletCertificateEvent.requestOf(event)
-                ?.let { MemberWalletRequestEvent.read(it) }
-                ?.let { reading ->
-                    // Each guardian's own delay, nearest first: the group's own
-                    // leaf, and every group above it at the delay it chose.
-                    // docs/guardian-delay.md.
-                    val delays = reading.guardians.map { BlockDuration.describe(it.delay) }
-                    val reach = when (delays.size) {
-                        1 -> "this group can take its coins after ${delays[0]}"
-                        2 -> "this group can take its coins after ${delays[0]}, and the one above it after ${delays[1]}"
-                        else -> "this group can take its coins after ${delays[0]}, and the ${delays.size - 1} above it after ${delays.drop(1).joinToString(", ")}"
-                    }
-                    listOfNotNull(
-                        nameOf(reading.memberPublicKey)?.let { "For @$it" },
-                        reading.label,
-                        "on ${GroupWalletStatementEvent.chainName(reading.chain)}",
-                        reach,
-                        "only the member can spend from it before then",
-                    ).joinToString(" · ")
-                }
-                ?: "A member wallet this device cannot read"
         )
 
         // A Bennu wallet's: declined on arrival, and said as what it is rather than

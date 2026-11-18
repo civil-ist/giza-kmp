@@ -6,7 +6,6 @@ import fr.acinq.bitcoin.OutPoint
 import mobi.giza.compose.database.model.GroupTransaction
 import mobi.giza.compose.database.model.types.FrostSigningSubject
 import mobi.giza.compose.nostr.wallet.GroupWalletStatementEvent
-import mobi.giza.compose.nostr.wallet.MemberWalletCertificateEvent
 import mobi.giza.compose.wallet.GroupSpend
 import fr.acinq.bitcoin.ByteVector64
 import fr.acinq.bitcoin.Chain
@@ -660,37 +659,6 @@ object FrostSigningManager {
             }
         }
 
-        // A member wallet's certificate is this group agreeing to guard one
-        // member's key, so it has to be exactly what that member asked for, asked
-        // by a member, with exactly the guardian keys this group grants -- the
-        // list a guarded subgroup of it would get. Recomputed from this device's
-        // own key state, never taken from the sponsor who proposed it.
-        // docs/member-guarded-wallets.md, Phase 7.
-        unsignedEvents.forEach { rebuilt ->
-            if (rebuilt.kind != MemberWalletCertificateEvent.KIND) return@forEach
-            val reason = thresholdPublicKey
-                ?.let { MemberWalletManager.refuseCertificate(database, rebuilt.pubKey, it, rebuilt) }
-                ?: if (thresholdPublicKey == null) "cannot be checked without the group's key" else null
-            reason?.let {
-                logger.w("Signing proposal $sessionId carries a member wallet certificate that $it; dropping")
-                return null
-            }
-        }
-
-        // A subgroup's key state carries its birth certificate, and the
-        // certificate's wallet policy has to be the one this group was made
-        // under: every admin was shown it at the join gate, so joining was
-        // agreeing to it. A certificate proposed later, by a parent admin
-        // resuming the flow, under another one would be the child signing a
-        // decision none of its members agreed to. [key] is the child's own
-        // ceremony here, which is where the policy was filed.
-        // `docs/subgroup-wallet-policy.md`, Phase 5.
-        // A wallet statement has to be one the room's parent allows: a subgroup
-        // decided guarded opens a guarded wallet and nothing else, and one decided
-        // unguarded a plain one. Read off this device's own certificate for the
-        // room, never the proposal's, and refused before it is shown -- a member
-        // should not be asked to approve what their device already knows the
-        // room has ruled out. docs/subgroup-wallet-policy.md, Phase 7.
         unsignedEvents.forEach { rebuilt ->
             if (rebuilt.kind != GroupWalletStatementEvent.KIND) return@forEach
             val guarded = GroupWalletStatementEvent.read(rebuilt.tags, rebuilt.content)?.guardians?.isNotEmpty() ?: return@forEach

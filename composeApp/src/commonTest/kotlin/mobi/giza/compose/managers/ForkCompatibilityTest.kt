@@ -10,7 +10,6 @@ import fr.acinq.phoenix.data.WalletId
 import fr.acinq.phoenix.managers.NodeParamsManager
 import fr.acinq.bitcoin.MnemonicCode
 import fr.acinq.bitcoin.byteVector
-import mobi.giza.compose.nostr.wallet.MemberWalletRequestEvent
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
@@ -52,17 +51,6 @@ class ForkCompatibilityTest {
         assertEquals(PINNED_SHARED_KEY, SharedKeyDerivation.derive(threshold).hex)
     }
 
-    // bennu/member-wallet/id/v1 and bennu/member-wallet/possession/v1
-    @Test
-    fun `member wallet id and possession message`() {
-        val walletKey = key(0x3a11e7).publicKey()
-        assertEquals(PINNED_MEMBER_WALLET_ID, MemberWalletDerivation.walletId(walletKey))
-        assertEquals(
-            PINNED_POSSESSION_MESSAGE,
-            MemberWalletRequestEvent.possessionMessage(key(0xa11ce).publicKey().xOnly().value.toHex(), room, walletKey, Chain.Mainnet).toHex(),
-        )
-    }
-
     // bennu/group-wallet/account/v1, bennu/group-wallet/guardian/v1 and …/guardian/child/v1
     @Test
     fun `group wallet account and guardian root`() {
@@ -102,8 +90,6 @@ class ForkCompatibilityTest {
         const val PINNED_PHRASE_HOST_KEY = "03b93ca2ea2bac313457180953bbede99450d59ce01916e98d42df09fdabbbe83f"
         const val PINNED_HOST_KEY = "028871ab105eac8812fa7aab4b9110ad20b5dcfba9f65271431dcb417258da08af"
         const val PINNED_SHARED_KEY = "5eb33e9c2a5a90ae4d273b687eb1265f8b79c2bcee28f9ae9dc44dba6e788444"
-        const val PINNED_MEMBER_WALLET_ID = "2282987a87614b622a25500102158d65ed01165919f98bc372aa3d39c828d5db"
-        const val PINNED_POSSESSION_MESSAGE = "43a8cc800f2205edb6384d2758e53b40692859524255449521036f11cdca3396"
         const val PINNED_GROUP_ADDRESS = "bc1paul0w26tuf9sm75htghayux7xf6vep4zsqrrm0sysawghqjkdm9smddcqp"
         const val PINNED_GUARDIAN_ROOT = "03be02bea3b2feeb8d104c537db973f062211c89a2b82a0d2f9789184c260cbab4"
         const val PINNED_GUARDIAN_CHILD_INDEX = 1976210374L
