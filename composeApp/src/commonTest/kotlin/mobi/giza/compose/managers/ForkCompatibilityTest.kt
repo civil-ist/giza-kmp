@@ -5,6 +5,12 @@ import fr.acinq.bitcoin.Chain
 import fr.acinq.bitcoin.PrivateKey
 import fr.acinq.bitcoin.byteVector32
 import fr.acinq.secp256k1.Hex
+import mobi.giza.compose.identity.StoredIdentity
+import fr.acinq.lightning.crypto.LocalKeyManager
+import fr.acinq.phoenix.data.WalletId
+import fr.acinq.phoenix.managers.NodeParamsManager
+import fr.acinq.bitcoin.MnemonicCode
+import fr.acinq.bitcoin.byteVector
 import mobi.giza.compose.nostr.wallet.MemberWalletRequestEvent
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -105,7 +111,35 @@ class ForkCompatibilityTest {
         assertEquals(PINNED_GUARDIAN_CHILD_INDEX, GuardianDerivation.childIndex(room))
     }
 
+    // NIP-06's own test vector, and the id this app files a recovery phrase's profile under.
+    //
+    // Pinned through the code docs/giza-wallet-removal.md Phase 6 replaces: lightning-kmp's
+    // LocalKeyManager, which derives the nostr key at m/44'/1237'/0'/0/0 and the node key the
+    // id is the hash160 of. Phase 6 derives both without it, and has to land on these values
+    // byte for byte -- a different npub is a different person, and a different id loses the
+    // profile's preference files without a word.
+    @Test
+    fun `a recovery phrase's npub, profile id and host key`() {
+        val words = PHRASE.split(" ")
+        val secret = StoredIdentity.nostrPrivateKeyOf(words)
+        assertEquals(PINNED_PHRASE_SECRET, secret.value.toHex())
+        assertEquals(PINNED_PHRASE_NPUB, StoredIdentity.nostrPublicKeyOf(words))
+        val nodeId = LocalKeyManager(
+            seed = MnemonicCode.toSeed(words, "").byteVector(),
+            chain = NodeParamsManager.chain,
+            remoteSwapInExtendedPublicKey = NodeParamsManager.remoteSwapInXpub,
+        ).nodeKeys.nodeKey.publicKey
+        assertEquals(PINNED_PHRASE_PROFILE_ID, WalletId(nodeId).nodeIdHash)
+        assertEquals(PINNED_PHRASE_HOST_KEY, ChillDkgRitualManager.deriveHostPublicKey(secret.value.toByteArray()).toString())
+    }
+
     companion object {
+        /** NIP-06's test vector: https://github.com/nostr-protocol/nips/blob/master/06.md */
+        const val PHRASE = "leader monkey parrot ring guide accident before fence cannon height naive bean"
+        const val PINNED_PHRASE_SECRET = "7f7ff03d123792d6ac594bfa67bf6d0c0ab55b6b1fdb6249303fe861f1ccba9a"
+        const val PINNED_PHRASE_NPUB = "17162c921dc4d2518f9a101db33695df1afb56ab82f5ff3e5da6eec3ca5cd917"
+        const val PINNED_PHRASE_PROFILE_ID = "c0d0687be5cc7bb9cf053697868bdbcdbc1c0530"
+        const val PINNED_PHRASE_HOST_KEY = "03b93ca2ea2bac313457180953bbede99450d59ce01916e98d42df09fdabbbe83f"
         const val PINNED_HOST_KEY = "028871ab105eac8812fa7aab4b9110ad20b5dcfba9f65271431dcb417258da08af"
         const val PINNED_SHARED_KEY = "5eb33e9c2a5a90ae4d273b687eb1265f8b79c2bcee28f9ae9dc44dba6e788444"
         const val PINNED_PAYMENT_BASEPOINT = "02973930314ffd75c72fc909bc0b3586b7f2f1196d6423281a24eec32671f3b510"

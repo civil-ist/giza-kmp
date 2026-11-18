@@ -11,8 +11,15 @@ Giza takes out every wallet it inherited from Bennu:
 What is left is a chat app with groups. Those groups hold a FROST threshold key and sign
 events with it, and they can still make subgroups.
 
-This plan is phased. It is **not built**. It was written against `caf1fb18` on
-`claude/giza-wallet-removal-plan-2668ff`. Paths below are under
+This plan is phased, and is being built on `claude/giza-wallet-removal-plan-2668ff`, one commit
+per phase, with the recommended column of [Decisions](#decisions) taken throughout. It was
+written against `caf1fb18`.
+
+### Where the build stands
+
+| phase | state |
+|---|---|
+| 0 | the baseline: `jvmTest` 1,651 run, 0 failed, 2 skipped (the regtest pair); `m3-audit` clean, with **adaptive APIs at 12 against a floor of 12**, none of them in wallet code; `brand-audit` clean. `ForkCompatibilityTest` pins a recovery phrase's secret, npub, profile id and host key, on NIP-06's own test vector. 0.4: a refused proposal is **silent** today (`acceptProposal` logs and returns null), so Phase 1 adds the decline | Paths below are under
 `composeApp/src/commonMain/kotlin/mobi/giza/compose/` unless they say otherwise. Line numbers
 were right at that commit; confirm them with a grep before using them.
 
