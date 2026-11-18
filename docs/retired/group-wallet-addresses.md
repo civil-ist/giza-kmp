@@ -1,5 +1,7 @@
 # The group wallet's addresses
 
+> **Retired.** This note describes one of Bennu's wallets, which Giza removed. Giza keeps no wallet and declines to sign for one; see [giza-wallet-removal.md](../giza-wallet-removal.md). It is kept as the account of what a Bennu member in a shared group is doing.
+
 A screen that lists the group wallet's receive addresses: every one that has been
 paid, the one the wallet is handing out now, and the next two after it. It is
 modelled on Phoenix's *Swap-in addresses* screen, and this note says where it
@@ -357,7 +359,7 @@ the same function as Phase 1's, over `change` and with the bound set to
 
 - This note's status line becomes **Built**, with a table of where the build
   chose differently, as every built plan here has.
-- A row in [README.md](./README.md)'s table, and a sentence in its reading order
+- A row in [README.md](../README.md)'s table, and a sentence in its reading order
   that places it after the group-chain-wallet note.
 - In [group-chain-wallet.md](./group-chain-wallet.md)'s Phase 4, the sentence
   "two members can show the same next address" gains a pointer here: that is the

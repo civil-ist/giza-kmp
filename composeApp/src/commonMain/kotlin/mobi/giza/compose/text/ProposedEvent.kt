@@ -12,7 +12,7 @@ import mobi.giza.compose.nostr.subgroup.SubgroupBirthCertificateEvent
  * An event a group is being asked to sign, said in words.
  *
  * Shown as the thing rather than as an event: a member deciding whether to sign
- * is deciding about a wallet or a subgroup, and "kind 30331" answers a question
+ * is deciding about a subgroup or a key, and "kind 30329" answers a question
  * nobody asked. The raw kind stays for anything not recognised, since
  * refusing to describe an event is better than describing it wrongly.
  *

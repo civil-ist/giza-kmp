@@ -1,5 +1,7 @@
 # Funding a guarded wallet: a group paying into a descendant's wallet
 
+> **Retired.** This note describes one of Bennu's wallets, which Giza removed. Giza keeps no wallet and declines to sign for one; see [giza-wallet-removal.md](../giza-wallet-removal.md). It is kept as the account of what a Bennu member in a shared group is doing.
+
 An ancestor group can already *take* from a descendant's guarded wallet. This
 plan is about the other direction: **the group pays coins from its own wallet
 into the descendant's guarded wallet, using an address its own devices derive
@@ -461,7 +463,7 @@ compact width and at 200% text.
 
 - This note becomes **Built**, with a table of where the build chose
   differently.
-- A row in [README.md](./README.md), and a sentence in its reading order after
+- A row in [README.md](../README.md), and a sentence in its reading order after
   the guardians and policy notes.
 - [group-wallet-guardians.md](./group-wallet-guardians.md)'s *What this does not
   do* says guardians cannot constrain where coins go. It gains a line pointing

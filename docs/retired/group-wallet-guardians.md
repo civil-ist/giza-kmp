@@ -1,12 +1,14 @@
 # Guardians: an ancestor group's leaf in a subgroup's wallet
 
+> **Retired.** This note describes one of Bennu's wallets, which Giza removed. Giza keeps no wallet and declines to sign for one; see [giza-wallet-removal.md](../giza-wallet-removal.md). It is kept as the account of what a Bennu member in a shared group is doing.
+
 A subgroup's onchain wallet can carry its ancestry in its addresses: one taproot
 leaf per ancestor group, each spendable by that ancestor's quorum, so the root of
 a hierarchy can move the coins of any group beneath it. The child's own spends
 stay on the key path, look like any single-key taproot spend, and never reveal
 that the tree exists.
 
-Read [subgroups.md](./subgroups.md) and [group-chain-wallet.md](./group-chain-wallet.md)
+Read [subgroups.md](../subgroups.md) and [group-chain-wallet.md](./group-chain-wallet.md)
 first. This builds on the birth certificate from the first and the account
 derivation from the second, and it changes one sentence in each.
 
@@ -50,7 +52,7 @@ under plain tweaks of its own threshold key.
 
 ## What this reverses, and whose choice it is
 
-[subgroups.md](./subgroups.md#what-this-does-not-do) says:
+[subgroups.md](../subgroups.md#what-this-does-not-do) says:
 
 > A subgroup cannot sign for its parent, and the parent cannot sign for it. […]
 > If delegation is ever wanted it is a different mechanism and it should not be
@@ -285,7 +287,7 @@ exactly the certificate's entries with the delay this build writes, rebuilds the
 tree, and compares the descriptors. The statement stays *a record that the group
 agreed, not a source of keys*. Carrying the certificate makes it self-contained:
 a member welcomed into the child after its birth, who holds no key state, can
-still check every address — the gap [subgroups.md](./subgroups.md#what-this-does-not-do)
+still check every address — the gap [subgroups.md](../subgroups.md#what-this-does-not-do)
 names, closed for the wallet.
 
 Three rules, each closing a way to lose coins:
@@ -483,7 +485,7 @@ a guarded wallet is [guarded-wallet-funding.md](./guarded-wallet-funding.md).
 
 | idea | why not |
 |---|---|
-| derive the child's key from the parent's | the child is then the parent wearing a different hat — [subgroups.md](./subgroups.md#why-the-key-is-fresh-rather-than-derived) |
+| derive the child's key from the parent's | the child is then the parent wearing a different hat — [subgroups.md](../subgroups.md#why-the-key-is-fresh-rather-than-derived) |
 | the ancestor's room key as the leaf key, tweaked by the child's chain code | the parent never agrees to anything, the child has to find every ancestor's room key itself, and the first tweak has to be x-only to agree on parity. A key the parent signs into the certificate fixes all three |
 | the ancestor's threshold key `K_A` | the child does not have it, and handing it over gives every child member the ancestor's whole wallet and room identity |
 | a `k`-of-`n` `OP_CHECKSIGADD` over the ancestor's admins' own keys | it reveals the admins onchain, changes with every membership change, and bypasses the quorum the ancestor's FROST key already is |

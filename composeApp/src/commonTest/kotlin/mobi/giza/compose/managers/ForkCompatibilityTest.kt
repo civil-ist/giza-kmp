@@ -11,18 +11,18 @@ import kotlin.test.assertEquals
 /**
  * Giza derives what Bennu derives (docs/giza-rebrand.md, Phase 8).
  *
- * The fork kept every derivation tag it found -- `mantra/` and the twelve `bennu/` --
- * because a Bennu peer and a Giza peer have to land on the same keys: in one group, in one
- * key ceremony, and for a Bennu seed restored in Giza. Those tags look like brand strings,
- * and the next sweep for a name is how they would change. Each one is pinned here, through
- * the public function that hashes it, so that a renamed tag fails a test instead of
- * silently moving a group's coins.
+ * The fork kept every derivation tag it found, because a Bennu peer and a Giza peer have
+ * to land on the same keys: in one group, in one key ceremony, and for a Bennu seed
+ * restored in Giza. Those tags look like brand strings, and the next sweep for a name is
+ * how they would change. Each one is pinned here, through the public function that hashes
+ * it, so that a renamed tag fails a test instead of silently cutting Giza off.
+ *
+ * Two are left: `mantra/`, for the DKG host key and the shared-key tweak. The twelve
+ * `bennu/` tags were all the wallets', and went with them (docs/giza-wallet-removal.md).
+ * The recovery phrase's own derivation is pinned beside them on NIP-06's test vector.
  *
  * The vectors were computed by this tree, whose derivation code is Bennu's at `4e106fb5`
  * line for line (the fork changed packages and comments in those files, nothing else).
- * Some are also pinned elsewhere -- GroupWalletDerivationTest and GuardianDerivationTest
- * freeze their own tags -- and this file is the one place that says why every one of
- * them must also match Bennu.
  */
 class ForkCompatibilityTest {
     private fun key(seed: Long): PrivateKey =

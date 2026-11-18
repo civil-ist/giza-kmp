@@ -1,5 +1,7 @@
 package mobi.giza.compose.nostr.frost
 
+import mobi.giza.compose.nostr.RetiredKinds
+
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.core.Kind
@@ -108,7 +110,7 @@ object FrostSigningEvents {
      * cannot tell from a phone in a pocket (docs/giza-wallet-removal.md). The
      * number is Bennu's and stays retired -- see `RetiredKinds`.
      */
-    val TRANSACTION_PROPOSAL: Kind = 30332
+    val TRANSACTION_PROPOSAL: Kind = RetiredKinds.TRANSACTION_PROPOSAL
 
     /** Every kind above, for filtering inbound payloads in one check. */
     val ALL: Set<Kind> = setOf(

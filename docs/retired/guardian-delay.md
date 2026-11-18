@@ -1,5 +1,7 @@
 # The parent sets the delay: how long a coin waits before a guardian can take it
 
+> **Retired.** This note describes one of Bennu's wallets, which Giza removed. Giza keeps no wallet and declines to sign for one; see [giza-wallet-removal.md](../giza-wallet-removal.md). It is kept as the account of what a Bennu member in a shared group is doing.
+
 Today every leaf in a guarded wallet is `<L> OP_CHECKSIGVERIFY 12
 OP_CHECKSEQUENCEVERIFY`: any ancestor can take a coin once it has 12
 confirmations, about two hours. Twelve is one constant,
@@ -562,7 +564,7 @@ first's reach and not the second's.
   `<d>`.
 - [subgroup-wallet-policy.md](./subgroup-wallet-policy.md): the guarded row on
   the picker gains the delay, one sentence.
-- [README.md](./README.md): this note's row and a sentence on reading order.
+- [README.md](../README.md): this note's row and a sentence on reading order.
 - This note: *Built*, and the table of where the build chose differently.
 
 By hand, regtest, three emulators:

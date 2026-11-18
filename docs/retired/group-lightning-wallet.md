@@ -1,5 +1,7 @@
 # A group Lightning wallet
 
+> **Retired.** This note describes one of Bennu's wallets, which Giza removed. Giza keeps no wallet and declines to sign for one; see [giza-wallet-removal.md](../giza-wallet-removal.md). It is kept as the account of what a Bennu member in a shared group is doing.
+
 A Lightning wallet that belongs to a group. Its channels' funding key is an
 Iceberg threshold key, which no member, no operator and no `t - 1` of them hold
 alone. One member at a time, the **operator**, runs the lightning-kmp node on
@@ -14,7 +16,7 @@ first:
 
 - [group-chain-wallet.md](./group-chain-wallet.md): every phase here assumes the
   onchain wallet, its derivation and its spend checks.
-- [shared-key-ceremony.md](./shared-key-ceremony.md): the Iceberg ceremony in
+- [shared-key-ceremony.md](../shared-key-ceremony.md): the Iceberg ceremony in
   Phase 5 is modelled on it.
 - `lightning-kmp-app/experimental/lightning-kmp/FEATURE-PARITY.md`: how the fork
   put Iceberg behind lightning-kmp's `FundingSigner` seam, and what that port

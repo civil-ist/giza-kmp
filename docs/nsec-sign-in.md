@@ -1,5 +1,7 @@
 # Signing in with an nsec
 
+> **Since [giza-wallet-removal.md](./giza-wallet-removal.md):** No profile has a node behind it any more, and a recovery phrase derives its key through `PhraseKeys` rather than the node's key manager. Where this note says a seed is a wallet, read it as history.
+
 How a user who already has a nostr key gets it onto this device, why that key can
 never have a wallet behind it, and the ten call sites that make the whole thing
 smaller than it looks.
@@ -944,7 +946,7 @@ found.
   up and every recovery screen in this plan has to say which. Its own plan.
   *Watching* the chain without a wallet of its own is built: an nsec profile
   sees its groups' balances on an Electrum client of its own —
-  [standalone-electrum.md](./standalone-electrum.md).
+  [standalone-electrum.md](./retired/standalone-electrum.md).
 - **Starting the node lazily for mnemonic identities.** Recommended, separable,
   and made small by Phase 1. See [The one decision](#the-one-decision-to-make-first).
 - **`npub` sign-in (read only).** The skeleton parses it, and `signInToProfile`

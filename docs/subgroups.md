@@ -1,5 +1,7 @@
 # Subgroups
 
+> **Since [giza-wallet-removal.md](./giza-wallet-removal.md):** Giza certifies plain subgroups only. The wallet policy and guardian keys a certificate can carry are Bennu's: Giza writes neither, does not offer a subgroup under a parent whose certificate says `wallet=guarded`, and does not join a guarded subgroup's ceremony.
+
 A group makes another group, and the child can prove where it came from. This is
 how the four ceremonies fit together, what the parent's signature actually
 covers, and the one thing a subgroup cannot inherit.
@@ -170,7 +172,7 @@ tags:
 
 A member's guarded wallet is not a subgroup and never a 30329: every reader of
 this kind assumes a room. It has its own certificate, 30334 --
-[member-guarded-wallets.md](./member-guarded-wallets.md).
+[member-guarded-wallets.md](./retired/member-guarded-wallets.md).
 
 With those, a parent admin's device can check the thing that actually matters
 before it signs — `marmotGroupId(subgroup_key, frost_path) == content` — and
@@ -809,7 +811,7 @@ The subgroup's wallet policy, *guarded* or *unguarded*, is the second value the
 coordinator picks for other people, and it is agreed to the same way: it rides on
 the proposal, the join gate shows it, the parent's quorum signs it into the
 certificate, and the child's quorum refuses a key state whose certificate says
-otherwise. See [subgroup-wallet-policy.md](./subgroup-wallet-policy.md).
+otherwise. See [subgroup-wallet-policy.md](./retired/subgroup-wallet-policy.md).
 
 Confirm stays disabled below two selections, and below a threshold outside the
 range, with the reason stated rather than left to be guessed.
@@ -1039,7 +1041,7 @@ is wanted, is the button.
 Two independent keys, two independent quorums. The certificate is a claim about
 lineage, not a delegation of authority, and nothing in this design lets one group
 act as the other. Delegation is a different mechanism, and it was built as one:
-[group-wallet-guardians.md](./group-wallet-guardians.md) lets a parent guard a
+[group-wallet-guardians.md](./retired/group-wallet-guardians.md) lets a parent guard a
 child's wallet, but only when the parent's quorum signs guardian keys into the
 certificate *and* the child's quorum opens a guarded wallet naming them. The
 certificate on its own still delegates nothing.

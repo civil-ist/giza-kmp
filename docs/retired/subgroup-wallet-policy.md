@@ -1,5 +1,7 @@
 # The parent decides: a subgroup's wallet policy, fixed at birth
 
+> **Retired.** This note describes one of Bennu's wallets, which Giza removed. Giza keeps no wallet and declines to sign for one; see [giza-wallet-removal.md](../giza-wallet-removal.md). It is kept as the account of what a Bennu member in a shared group is doing.
+
 Today a subgroup's parent agrees to *guard* it — it signs guardian keys into the
 child's birth certificate — and the child decides whether to use them: its wallet
 screen offers a guarded wallet and a plain one beside it, and whichever statement
@@ -10,7 +12,7 @@ choice into the birth certificate, the child's admins agree to it by joining, an
 every honest device thereafter offers, signs, derives and watches only the wallet
 the certificate allows.**
 
-Read [subgroups.md](./subgroups.md) and
+Read [subgroups.md](../subgroups.md) and
 [group-wallet-guardians.md](./group-wallet-guardians.md) first. This builds on the
 certificate from the first and the guardian keys from the second, and it reverses
 one section of the second — [*whose choice it is*](./group-wallet-guardians.md#what-this-reverses-and-whose-choice-it-is).
@@ -589,10 +591,10 @@ Small, and the reason the parent's members can see what they decided:
   child agrees by joining, and the paragraph saying "the parent cannot impose
   this" keeps its cryptographic half and loses its policy half. Its *What this
   does not do* gains a pointer here.
-- [subgroups.md](./subgroups.md): the certificate's tag list gains `wallet`, and
+- [subgroups.md](../subgroups.md): the certificate's tag list gains `wallet`, and
   the consent section's paragraph on the threshold gains the policy as the second
   value the coordinator picks for other people.
-- [README.md](./README.md): this note's row and a sentence on reading order.
+- [README.md](../README.md): this note's row and a sentence on reading order.
 - This note: *Built*, and a table of where the build chose differently.
 
 By hand, regtest, three emulators. The root makes two subgroups: a **guarded**

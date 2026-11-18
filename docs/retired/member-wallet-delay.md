@@ -1,5 +1,7 @@
 # The group decides whether it guards members' wallets, and at what delay
 
+> **Retired.** This note describes one of Bennu's wallets, which Giza removed. Giza keeps no wallet and declines to sign for one; see [giza-wallet-removal.md](../giza-wallet-removal.md). It is kept as the account of what a Bennu member in a shared group is doing.
+
 A member's guarded wallet carries one leaf for the group that guards it and one
 for every group above it. Since [guardian-delay.md](./guardian-delay.md), each
 ancestor's leaf keeps the delay that ancestor chose when it made the group below
@@ -480,7 +482,7 @@ group, and proposes a closed policy.
   *and only of a group that has opened*. The request's tag list gains the policy.
 - [guardian-delay.md](./guardian-delay.md): its build table's member-wallet row
   ("a group still cannot choose…") points here.
-- [README.md](./README.md): this note's row.
+- [README.md](../README.md): this note's row.
 - This note: *Built*, and a table of where the build chose differently.
 
 By hand, regtest, three emulators: Alice (a signer), Bob (a signer), and Carol,

@@ -351,16 +351,17 @@ val m3Audit = tasks.register("m3Audit") {
 tasks.named("check") { dependsOn(m3Audit) }
 
 /**
- * Bennu named only in comments and in the `bennu/` derivation tags, which Giza shares with
- * it as protocol (docs/giza-rebrand.md, Phase 6). Anything else is a leftover of the fork,
- * or a Bennu string that came in with a merge from Bennu, and fails `check` before it ships.
+ * Bennu named only in comments (docs/giza-rebrand.md, Phase 6). The `bennu/` derivation tags
+ * that were also allowed were all the wallets', and went with them (docs/giza-wallet-removal.md).
+ * Anything else is a leftover of the fork, or a Bennu string that came in with a fix taken
+ * from Bennu, and fails `check` before it ships.
  *
  * Reads tracked files with git grep, so it has no inputs gradle could track; it is cheap
  * enough to run every time.
  */
 val brandAudit = tasks.register("brandAudit") {
     group = "verification"
-    description = "Checks that the pre-fork name appears only in comments and derivation tags."
+    description = "Checks that the pre-fork name appears only in comments."
 
     val script = rootProject.layout.projectDirectory.file("docs/scripts/brand-audit.sh").asFile
     val projectDirectory = rootProject.layout.projectDirectory.asFile
@@ -378,12 +379,45 @@ val brandAudit = tasks.register("brandAudit") {
         }
         logger.lifecycle(result.standardOutput.asText.get())
         if (result.result.get().exitValue != 0) {
-            throw GradleException("The pre-fork name appears outside a comment or a derivation tag. See the report above.")
+            throw GradleException("The pre-fork name appears outside a comment. See the report above.")
         }
     }
 }
 
 tasks.named("check") { dependsOn(brandAudit) }
+
+/**
+ * That the wallets stay removed (docs/giza-wallet-removal.md, Phase 8): no retired wallet
+ * kind in the app's code, no lightning-kmp import, no file named for a wallet's pieces, and
+ * no amount in sats in the strings. A fix taken from Bennu that brings a wallet back fails
+ * `check` before it ships, as a Bennu string does under [brandAudit].
+ */
+val walletAudit = tasks.register("walletAudit") {
+    group = "verification"
+    description = "Checks that no wallet has come back."
+
+    val script = rootProject.layout.projectDirectory.file("docs/scripts/wallet-audit.sh").asFile
+    val projectDirectory = rootProject.layout.projectDirectory.asFile
+
+    doLast {
+        val bash = listOf("/bin/bash", "/usr/bin/bash").firstOrNull { File(it).canExecute() }
+        if (bash == null) {
+            logger.warn("walletAudit: no bash found, skipping. Run docs/scripts/wallet-audit.sh --check by hand.")
+            return@doLast
+        }
+        val result = providers.exec {
+            commandLine(bash, script.absolutePath, "--check")
+            workingDir = projectDirectory
+            isIgnoreExitValue = true
+        }
+        logger.lifecycle(result.standardOutput.asText.get())
+        if (result.result.get().exitValue != 0) {
+            throw GradleException("A wallet has come back. See the report above.")
+        }
+    }
+}
+
+tasks.named("check") { dependsOn(walletAudit) }
 
 compose.desktop {
     application {

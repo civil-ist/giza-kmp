@@ -1,5 +1,7 @@
 # Batch signing with FROST
 
+> **Since [giza-wallet-removal.md](./giza-wallet-removal.md):** The transaction half of this note -- a spend as a batch of inputs -- is gone from Giza: a transaction proposal is filed declined on arrival, unread, and only events are signed.
+
 How to have a group sign several events in one ceremony instead of one at a
 time, phased, with the cryptographic constraint that shapes every phase stated
 first.

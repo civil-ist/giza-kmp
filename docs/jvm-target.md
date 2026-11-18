@@ -1,5 +1,7 @@
 # Bringing up the JVM target
 
+> **Since [giza-wallet-removal.md](./giza-wallet-removal.md):** The Lightning node this note ported to the jvm no longer runs in Giza. The key store it describes still holds every profile.
+
 What it would actually take to build Curare for desktop, phased, with the
 blocking work separated from the mechanical work.
 

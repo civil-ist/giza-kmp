@@ -1,5 +1,7 @@
 # A restored device asks for high-water marks, and the share repair gets wired
 
+> **Retired.** This note describes one of Bennu's wallets, which Giza removed. Giza keeps no wallet and declines to sign for one; see [giza-wallet-removal.md](../../giza-wallet-removal.md). It is kept as the account of what a Bennu member in a shared group is doing.
+
 Remediation for one security-review finding, against the group Lightning wallet
 in [../group-lightning-wallet.md](../group-lightning-wallet.md) (Phase 9's
 co-signer, and Phase 1's repair). Two halves: **(A)** the restored-device

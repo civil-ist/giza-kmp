@@ -1,5 +1,7 @@
 # The griefing surface: four liveness holes in the co-signing path
 
+> **Retired.** This note describes one of Bennu's wallets, which Giza removed. Giza keeps no wallet and declines to sign for one; see [giza-wallet-removal.md](../../giza-wallet-removal.md). It is kept as the account of what a Bennu member in a shared group is doing.
+
 The security review found four ways one member, or the operator acting alone, can
 stall the group Lightning wallet without ever touching its money. None of them
 steals anything; all of them contradict the trust table in

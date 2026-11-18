@@ -1,5 +1,7 @@
 # Force close: the fence admits an already-revoked commitment
 
+> **Retired.** This note describes one of Bennu's wallets, which Giza removed. Giza keeps no wallet and declines to sign for one; see [giza-wallet-removal.md](../../giza-wallet-removal.md). It is kept as the account of what a Bennu member in a shared group is doing.
+
 Remediation plan for the most serious finding of the group Lightning wallet review: the
 co-signers' force-close fence lets the operator get a revoked local commitment signed, and
 publishing it hands the LSP's penalty the entire channel balance. Read

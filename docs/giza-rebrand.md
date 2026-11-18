@@ -1,5 +1,7 @@
 # Forking Bennu as Giza
 
+> **Since [giza-wallet-removal.md](./giza-wallet-removal.md):** Constraint 2's danger -- one seed's node running in two apps -- no longer applies to Giza, which runs no node. The `bennu/` tags this note keeps were all the wallets', and went with them. D1's merging is recommended to become cherry-picking (W1 there), and Phase 8's mixed group wallet check is replaced by that note's Phase 9.
+
 Giza is a fork of Bennu under a new name and a new reverse-DNS root, `mobi.giza`. The Kotlin
 packages move from `com.machankura.bennu.{compose,android,desktop}` to
 `mobi.giza.{compose,android,desktop}`. The Android application id becomes `mobi.giza.android`
@@ -19,7 +21,7 @@ spellings throughout: it describes the tree as it was before the fork, and
 - `b75d4b42`, *Rebrand Curare to Bennu under com.machankura.bennu*. It is the precedent: 975
   files, a package move, and a list of names it left alone on purpose. Every name on that list
   stays alone here too, for the same reasons.
-- [lightning/restored-device-marks.md](./lightning/restored-device-marks.md). Moving from Bennu
+- [lightning/restored-device-marks.md](./retired/lightning/restored-device-marks.md). Moving from Bennu
   to Giza is a seed restore on a new device, and that document describes what such a restore
   costs.
 - [material-design-conformance.md](./material-design-conformance.md). The audit it enforces

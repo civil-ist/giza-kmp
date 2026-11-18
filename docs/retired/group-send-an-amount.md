@@ -1,5 +1,7 @@
 # Sending an amount from the group's wallet
 
+> **Retired.** This note describes one of Bennu's wallets, which Giza removed. Giza keeps no wallet and declines to sign for one; see [giza-wallet-removal.md](../giza-wallet-removal.md). It is kept as the account of what a Bennu member in a shared group is doing.
+
 *Send from the group's wallet* today sends everything the group has confirmed, to
 one address, less the fee. This note plans the other half: a member types an
 amount in sats, the rest comes back to the group as change, and the other members
@@ -365,7 +367,7 @@ building. Each step, and the automated test that comes closest:
 | 5. send an amount that leaves dust change, and check the *go to the fee* line | `GroupSpendBuilderTest`'s dust case for `absorbed` | the line itself on screen: no screen test produces dust change |
 
 The wallet note's tables were updated in Phase 2, and this note was added to
-[README.md](./README.md) with the plan.
+[README.md](../README.md) with the plan.
 
 ---
 

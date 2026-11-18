@@ -1,5 +1,7 @@
 # Which group guards a member's wallet, as the groups above see it
 
+> **Retired.** This note describes one of Bennu's wallets, which Giza removed. Giza keeps no wallet and declines to sign for one; see [giza-wallet-removal.md](../giza-wallet-removal.md). It is kept as the account of what a Bennu member in a shared group is doing.
+
 An ancestor's *Guarded wallets* list shows `@alice` with no word about where her
 wallet sits. Suppose Alice is in two groups of one tree and each guards a wallet
 for her. The root then sees two rows that read the same, and nothing on the screen
@@ -440,7 +442,7 @@ a dimension. `readableContent()` is already on the list's root.
   holder now appears on the holder's own line.
 - [group-wallet-guardians.md](./group-wallet-guardians.md): under *How an
   ancestor finds the coins*, a sentence on the notice's `certificate` tag.
-- [README.md](./README.md): the row.
+- [README.md](../README.md): the row.
 
 ```bash
 ./gradlew :composeApp:m3Audit

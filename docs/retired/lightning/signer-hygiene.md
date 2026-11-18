@@ -1,5 +1,7 @@
 # Signer hygiene: five small findings and their fixes
 
+> **Retired.** This note describes one of Bennu's wallets, which Giza removed. Giza keeps no wallet and declines to sign for one; see [giza-wallet-removal.md](../../giza-wallet-removal.md). It is kept as the account of what a Bennu member in a shared group is doing.
+
 Five small things the review found around the Iceberg ceremony and the co-signing
 path of the [group Lightning wallet](../group-lightning-wallet.md). None of them
 moves money on its own; each one erodes a property the design states. They share

@@ -1,5 +1,7 @@
 # Forwarding guarded wallets upward, without anybody pressing a button
 
+> **Retired.** This note describes one of Bennu's wallets, which Giza removed. Giza keeps no wallet and declines to sign for one; see [giza-wallet-removal.md](../giza-wallet-removal.md). It is kept as the account of what a Bennu member in a shared group is doing.
+
 A guarded wallet carries a leaf for every group above it, but a group above can
 use its leaf only once it has been *told* about the wallet. Today that telling
 is a button. A member who sits in both rooms opens the lower group's wallet
@@ -127,7 +129,7 @@ carrying it, or a `GroupSignedEvent` with its id.
 Every device in both the lower group and the upper one could send the notice.
 When a member wallet certificate completes, every device in `G` files it within
 seconds of the others. Each of them that is also in `P` would then post into `P`
-at once. A burst like that is the shape [mls-skipped-keys.md](./mls-skipped-keys.md)
+at once. A burst like that is the shape [mls-skipped-keys.md](../mls-skipped-keys.md)
 warns of: one of two group events arriving back to back can be dropped for good.
 
 **Recommended: one sender is elected for the immediate send, and every device is a
@@ -341,7 +343,7 @@ The snackbar the button shows today stays as it is.
   rooms, with the button as a fallback.
 - [member-guarded-wallets.md](./member-guarded-wallets.md), Phase 10: a member's
   wallet reaches the groups above without anybody sharing it.
-- [README.md](./README.md): this note's row.
+- [README.md](../README.md): this note's row.
 - This note: *Built*, and a table of where the build chose differently.
 
 By hand, signet, three devices. `R` is the root, `M` its guarded subgroup, `G`

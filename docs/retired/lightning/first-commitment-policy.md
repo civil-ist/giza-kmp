@@ -1,5 +1,7 @@
 # The first commitment must pass the co-signer policy
 
+> **Retired.** This note describes one of Bennu's wallets, which Giza removed. Giza keeps no wallet and declines to sign for one; see [giza-wallet-removal.md](../../giza-wallet-removal.md). It is kept as the account of what a Bennu member in a shared group is doing.
+
 A remediation plan for finding 3 of the security review: the first remote
 commitment a device signs for a channel skips every value rule in
 `CoSignerPolicy`. It interacts with [group-lightning-wallet.md](../group-lightning-wallet.md)

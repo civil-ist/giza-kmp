@@ -1,5 +1,7 @@
 # The mutual-close amount check trusts the operator's spec, not the co-signer's own ledger
 
+> **Retired.** This note describes one of Bennu's wallets, which Giza removed. Giza keeps no wallet and declines to sign for one; see [giza-wallet-removal.md](../../giza-wallet-removal.md). It is kept as the account of what a Bennu member in a shared group is doing.
+
 Finding 4 of the security review. The fix keeps `checkClosing`'s shape — output-by-output,
 no rebuild — but anchors what the group must be paid to the channel ledger the device
 already keeps, instead of to a number the operator supplies. About five days, all in the

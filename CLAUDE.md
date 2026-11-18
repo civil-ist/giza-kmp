@@ -1,6 +1,6 @@
 # Conventions for UI code
 
-Eight phases of work brought this app's 43 screens onto Material Design 3; the full
+Eight phases of work brought what were then this app's 43 screens onto Material Design 3; the full
 account, with the numbers and the reasoning, is in
 [docs/material-design-conformance.md](docs/material-design-conformance.md). What follows
 is the short version — the rules a new screen has to follow, in the place they are needed,
@@ -193,19 +193,33 @@ tween(300)                                                   // no
 Giza is a fork of Bennu ([docs/giza-rebrand.md](docs/giza-rebrand.md)). Name the app Giza
 everywhere a person reads it, and never name Bennu outside a comment.
 
-The exception is the derivation tags -- `mantra/…` and `bennu/…` -- which look like brand
-strings and are hash inputs. Renaming one derives different keys from the same seed, cuts
-Giza off from every Bennu peer and moves a group's coins. Leave them spelled as they are.
+The derivation tags -- `mantra/…` -- look like brand strings and are hash inputs. Renaming one
+derives different keys from the same seed and cuts Giza off from every Bennu peer. Leave them
+spelled as they are.
 
 ```kotlin
-private const val TAG = "bennu/group-lightning/basepoints/v1"   // yes, protocol
-Text("Open Bennu")                                             // no
+private const val TWEAK_TAG = "mantra/shared-key/tweak/v1"   // yes, protocol
+Text("Open Bennu")                                         // no
 ```
 
 `./gradlew check` runs `docs/scripts/brand-audit.sh --check`, which fails on Bennu anywhere
-in `composeApp`, `iosApp` or `testing` but a comment or a `"bennu/` tag. A merge from Bennu
-goes through `docs/scripts/giza-rename.sh` first; the audit catches the strings it cannot
-rename.
+in `composeApp` or `iosApp` but a comment. There used to be `bennu/…` tags too; every one was
+a wallet's, so one appearing now is a wallet coming back, and fails.
+
+## Giza keeps no wallet
+
+The wallets Giza inherited from Bennu are gone ([docs/giza-wallet-removal.md](docs/giza-wallet-removal.md)).
+Bennu still has them, and a Bennu member can put one to a group Giza is in, so:
+
+- A proposal Giza cannot check -- a wallet's kind, a transaction, a certificate with wallet
+  tags -- is *declined*, out loud, through `WalletRefusal`. Never dropped silently, which the
+  group cannot tell from a phone in a pocket, and never signed.
+- The wallet's kind numbers (`RetiredKinds`) stay Bennu's. Nothing new goes on them.
+- A recovery phrase is a key backup. `PhraseKeys` derives the npub and the profile id, and
+  both are pinned in `ForkCompatibilityTest`.
+
+`./gradlew check` runs `docs/scripts/wallet-audit.sh --check`, which fails on a retired kind in
+the app's code, a lightning-kmp import, a file named for a wallet's pieces, or sats in a string.
 
 ## Checking your work
 

@@ -5,15 +5,18 @@
 #   docs/scripts/brand-audit.sh           lists the lines that break the rule
 #   docs/scripts/brand-audit.sh --check   and exits 1 if there are any
 #
-# The rule, in the parts that build or ship (composeApp, iosApp, testing and the gradle
-# scripts): Bennu may be named in a comment, and in a `bennu/` derivation tag,
-# and nowhere else. The tags are hash inputs Giza shares with Bennu, so they stay spelled
-# as they are (giza-rebrand.md, "What does not carry the name"). A comment can explain the
-# fork. Anything else -- a string a person reads, a client tag, an identifier, a package --
-# is a leftover.
+# The rule, in the parts that build or ship (composeApp, iosApp and the gradle scripts):
+# Bennu may be named in a comment, and nowhere else. A comment can explain the fork.
+# Anything else -- a string a person reads, a client tag, an identifier, a package, a
+# derivation tag -- is a leftover.
 #
-# Prose (README.md, CLAUDE.md, docs/ and the Markdown under testing/) is not checked: it
-# explains the fork, and docs/ records decisions taken while the app was Bennu.
+# There used to be a second exception, for the twelve `bennu/` derivation tags, which are
+# hash inputs Giza shared with Bennu. Every one of them was a wallet's, and they went with
+# the wallets (docs/giza-wallet-removal.md). The tags that stay are `mantra/`. So a
+# `bennu/` tag in the code now is a wallet coming back, and fails like any other leftover.
+#
+# Prose (README.md, CLAUDE.md and docs/) is not checked: it explains the fork, and docs/
+# records decisions taken while the app was Bennu.
 #
 # Why it exists: a merge from Bennu (Phase 9) brings Bennu's new strings with it, and
 # docs/scripts/giza-rename.sh renames code, not words. This is what fails the build when
@@ -30,7 +33,7 @@ CHECK=0
 
 violations=$(
     git grep -niI 'bennu' -- \
-        composeApp iosApp testing settings.gradle.kts build.gradle.kts \
+        composeApp iosApp settings.gradle.kts build.gradle.kts \
     | awk '
         {
             # path:line:text -- the text may itself contain colons.
@@ -38,14 +41,10 @@ violations=$(
             text = $0; sub(/^[^:]*:[^:]*:/, "", text)
             code = text; sub(/^[ \t]+/, "", code)
         }
-        # A derivation tag: the one place the name is protocol.
-        text ~ /"bennu\// { next }
         # Comments in Kotlin and Gradle scripts: //, /* and KDoc continuation lines.
         path ~ /\.(kt|kts)$/ && (code ~ /^\/\// || code ~ /^\/\*/ || code ~ /^\*/) { next }
-        # Comments in YAML, shell and HOCON (the regtest stack).
-        path ~ /\.(yml|yaml|sh|conf)$/ && code ~ /^#/ { next }
-        # Markdown under testing/ -- the regtest README -- is prose, like docs/.
-        path ~ /\.md$/ { next }
+        # Comments in YAML and shell.
+        path ~ /\.(yml|yaml|sh)$/ && code ~ /^#/ { next }
         { print }
     '
 )
@@ -53,13 +52,13 @@ violations=$(
 count=0
 [[ -n "$violations" ]] && count=$(printf '%s\n' "$violations" | wc -l)
 
-echo "Bennu outside comments and derivation tags: $count"
+echo "Bennu outside comments: $count"
 if (( count > 0 )); then
     printf '%s\n' "$violations" | sed 's/^/  /'
 fi
 
 if (( CHECK && count > 0 )); then
-    echo "Name it Giza, or, if it is protocol shared with Bennu, say so in a comment." >&2
+    echo "Name it Giza. A bennu/ derivation tag is a wallet coming back: see docs/giza-wallet-removal.md." >&2
     exit 1
 fi
 exit 0

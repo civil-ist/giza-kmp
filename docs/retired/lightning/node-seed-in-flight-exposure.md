@@ -1,5 +1,7 @@
 # The node seed's real worth: in-flight incoming HTLCs
 
+> **Retired.** This note describes one of Bennu's wallets, which Giza removed. Giza keeps no wallet and declines to sign for one; see [giza-wallet-removal.md](../../giza-wallet-removal.md). It is kept as the account of what a Bennu member in a shared group is doing.
+
 The design doc says the statement's in-flight cap "is the most the node seed can ever be
 worth" (`docs/group-lightning-wallet.md:333-337`). That is wrong by the whole incoming side
 of the channel: HTLCs the counterparty offers the group are claimable from the counterparty's

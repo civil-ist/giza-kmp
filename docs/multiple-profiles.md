@@ -1,5 +1,7 @@
 # More than one profile on a device
 
+> **Since [giza-wallet-removal.md](./giza-wallet-removal.md):** No profile has a wallet attached any more: a phrase profile is a key with a recovery phrase behind it, a switch has no node to stop, and the refusal to forget one is now `PhraseAttached`.
+
 How a user holds several profiles on one device, moves between them, and adds
 another by signing in or by creating one — why a profile is a credential and a
 wallet is a thing attached to one, and why the switch has to be a restart of the

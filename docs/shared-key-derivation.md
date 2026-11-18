@@ -1,5 +1,7 @@
 # Deriving keys from a group's shared key
 
+> **Since [giza-wallet-removal.md](./giza-wallet-removal.md):** The wallet derivations that were built on this note's rule are gone from Giza. The rule itself, and the room-key derivation it protects, are unchanged.
+
 `SharedKeyDerivation` turns a group's ChillDKG threshold key into further keys the
 group can sign with, at paths that look like BIP32 but deliberately are not.
 

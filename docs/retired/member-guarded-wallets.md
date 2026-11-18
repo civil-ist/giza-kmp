@@ -1,5 +1,7 @@
 # Member wallets: a guarded wallet a group keeps for one person
 
+> **Retired.** This note describes one of Bennu's wallets, which Giza removed. Giza keeps no wallet and declines to sign for one; see [giza-wallet-removal.md](../giza-wallet-removal.md). It is kept as the account of what a Bennu member in a shared group is doing.
+
 Today a guarded wallet belongs to a group. A subgroup's quorum holds the key
 path, and every ancestor holds a leaf that can take any coin 12 blocks after it
 confirmed. This plan gives the same shape to **one member**. The key path is a
@@ -16,7 +18,7 @@ this key for this person. That certificate is what the member's device opens the
 wallet on, what every guardian watches, and what is forwarded upward so the
 groups above can find the coins.
 
-Read [subgroups.md](./subgroups.md),
+Read [subgroups.md](../subgroups.md),
 [group-wallet-guardians.md](./group-wallet-guardians.md) and
 [subgroup-wallet-policy.md](./subgroup-wallet-policy.md) first. This plan reuses
 the guardian derivation from the second without changing it. It reuses the
@@ -150,7 +152,7 @@ is good for nothing else:
   behind NIP-55 cannot apply taproot tweaks in any case. And a wallet key equal to
   an npub would tie the chain to the relay graph;
 - **not a key from the profile's seed.** An nsec or npub profile has no seed
-  ([nsec-sign-in.md](./nsec-sign-in.md)). This is the first wallet such a profile
+  ([nsec-sign-in.md](../nsec-sign-in.md)). This is the first wallet such a profile
   could hold.
 
 One key gives one wallet, on one network, at account 0. A second wallet is a
@@ -282,7 +284,7 @@ gone, and an nsec profile may ask.
 The grant needs `K_G` and the guardian keys in `G`'s own certificate. Today both
 are read off `G`'s verified key state, and only ceremony participants hold one. A
 member welcomed after the founding has neither. That is
-[subgroups.md](./subgroups.md#what-this-does-not-do)'s gap, and it would leave
+[subgroups.md](../subgroups.md#what-this-does-not-do)'s gap, and it would leave
 most ordinary members unable to ask.
 
 **Recommended: Phase 2, a key notice.** A member's device that holds no key state
@@ -657,7 +659,7 @@ can guard its members.
     guards a wallet for @alice*.
 
   Without these arms, both kinds fall to `else ->` and show raw JSON. That is the
-  failure mode [member-chronicle.md](./member-chronicle.md) names, and it is
+  failure mode [member-chronicle.md](../member-chronicle.md) names, and it is
   avoidable here.
 
 **Tests**, jvmTest, in the shape of `SubgroupManagerJvmTest`: a certificate whose
@@ -885,9 +887,9 @@ guardian rooms for one npub.
 - [group-wallet-guardians.md](./group-wallet-guardians.md): *What this does not
   do* gets a pointer here. *How an ancestor finds the coins* says the forwarded
   thing may be a member certificate.
-- [subgroups.md](./subgroups.md): one line under the certificate's tag table
+- [subgroups.md](../subgroups.md): one line under the certificate's tag table
   saying a member wallet is not a subgroup and has its own kind.
-- [README.md](./README.md): the row, and a sentence on reading order.
+- [README.md](../README.md): the row, and a sentence on reading order.
 - This note: *Built*, and a table of where the build chose differently.
 
 By hand, signet, three emulators, a root `R`, its guarded subgroup `M`, and Alice

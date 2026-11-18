@@ -1,11 +1,13 @@
 # An Electrum client for a profile with no node
 
+> **Retired.** This note describes one of Bennu's wallets, which Giza removed. Giza keeps no wallet and declines to sign for one; see [giza-wallet-removal.md](../giza-wallet-removal.md). It is kept as the account of what a Bennu member in a shared group is doing.
+
 How an nsec or npub profile comes to watch the chain: the group wallets it can
 already sign for, the member wallets it can already hold, and the spends the group
 has already signed. Today none of them can, because the only Electrum client in
 the app belongs to the Lightning node, and only a mnemonic profile starts one.
 
-Read [nsec-sign-in.md](./nsec-sign-in.md)'s *The constraint* for why an nsec has
+Read [nsec-sign-in.md](../nsec-sign-in.md)'s *The constraint* for why an nsec has
 no node, and [group-chain-wallet.md](./group-chain-wallet.md)'s *An identity
 without a node*, which named this plan as its follow-up. Neither changes:
 an nsec still cannot have a Lightning wallet. This plan gives it eyes on the chain, not a
@@ -45,16 +47,16 @@ Five of them lose one.**
 
 | fact | where | what it means here |
 |---|---|---|
-| `GroupOnchainWallets`, `GroupOnchainWallet` and `GroupTransactionWatcher` take an `IElectrumClient`, not a `PhoenixBusiness` | [wallet/](../composeApp/src/commonMain/kotlin/mobi/giza/compose/wallet/) | nothing below the nav host knows where the client came from |
-| both are made from `activeIdentity?.business?.electrumClient` and are null without it | [GizaNavHost.kt:246](../composeApp/src/commonMain/kotlin/mobi/giza/compose/ui/composable/navigation/GizaNavHost.kt) | the one place the null enters |
+| `GroupOnchainWallets`, `GroupOnchainWallet` and `GroupTransactionWatcher` take an `IElectrumClient`, not a `PhoenixBusiness` | [wallet/](../../composeApp/src/commonMain/kotlin/mobi/giza/compose/wallet/) | nothing below the nav host knows where the client came from |
+| both are made from `activeIdentity?.business?.electrumClient` and are null without it | [GizaNavHost.kt:246](../../composeApp/src/commonMain/kotlin/mobi/giza/compose/ui/composable/navigation/GizaNavHost.kt) | the one place the null enters |
 | every `canWatch` is `wallets != null`, and `CannotWatch` / `CANNOT_WATCH` are the same test | `GroupWalletViewModel:124`, `MemberWalletViewModel:71`, `GroupWalletAddressesViewModel:65`, `GizaNavHost:1222` | with a client for everyone, the condition never holds |
-| an nsec or npub identity's preferences already carry Tor and a custom Electrum server, *"saved anyway"* | [IdentityWriter.kt:64](../composeApp/src/commonMain/kotlin/mobi/giza/compose/identity/IdentityWriter.kt) `prepareIdentity` | the configuration exists and nothing reads it yet |
+| an nsec or npub identity's preferences already carry Tor and a custom Electrum server, *"saved anyway"* | [IdentityWriter.kt:64](../../composeApp/src/commonMain/kotlin/mobi/giza/compose/identity/IdentityWriter.kt) `prepareIdentity` | the configuration exists and nothing reads it yet |
 | the server lists are public top-level vals, and `platformElectrumRegtestConf` is a public `expect fun` | `lightning-kmp-app/.../data/ElectrumServers.kt` | a random server can be picked without an `AppConfigurationManager`, which needs a business |
 | `AppConnectionsDaemon` is the only reconnect loop, and its constructor takes a `PhoenixBusiness` | `lightning-kmp-app/.../managers/AppConnectionsDaemon.kt:241` | it cannot be reused. Its Electrum branch is what gets ported |
 | `ElectrumClient.connect` returns after one attempt; reconnecting is the caller's job | `lightning-kmp/.../ElectrumClient.kt:75` | the loop is not optional |
 | `ElectrumClient.stop()` is final: *"the client cannot be used after it has been closed"* | `ElectrumClient.kt:296` | one client per identity, made anew on a switch |
 | `NetworkMonitor` lives on `PhoenixGlobal`, not the business, and `start()` is idempotent on every platform | `PhoenixGlobal.kt:38`, the three `NetworkMonitor.*.kt` | available without a node, and safe to start from a second place |
-| `FakeElectrum` implements `IElectrumClient` for the wallet tests | [FakeElectrum.kt](../composeApp/src/jvmTest/kotlin/mobi/giza/compose/wallet/FakeElectrum.kt) | the downstream tests need nothing new |
+| `FakeElectrum` implements `IElectrumClient` for the wallet tests | [FakeElectrum.kt](../../composeApp/src/jvmTest/kotlin/mobi/giza/compose/wallet/FakeElectrum.kt) | the downstream tests need nothing new |
 
 ## Decisions
 
@@ -204,7 +206,7 @@ The tests that drove these with `wallets = null` are rewritten against
 
 **An hour.**
 
-- [nsec-sign-in.md](./nsec-sign-in.md): the *Out of scope* bullet keeps "a wallet
+- [nsec-sign-in.md](../nsec-sign-in.md): the *Out of scope* bullet keeps "a wallet
   for an nsec identity", and gains a line that watching shipped here.
 - [group-chain-wallet.md](./group-chain-wallet.md): *An identity without a node*
   and the follow-up at the end point here and say it is built. Its
@@ -235,7 +237,7 @@ on Android and on desktop:
 ## Out of scope
 
 - **A Lightning wallet for an nsec profile.** Unchanged from
-  [nsec-sign-in.md](./nsec-sign-in.md): it needs a seed, which is a second secret.
+  [nsec-sign-in.md](../nsec-sign-in.md): it needs a seed, which is a second secret.
 - **A Tor transport.** The fork has none for the node either (D4). When one
   exists it is a `TcpSocket.Builder`, and Phase 1's connect seam is where it goes.
 - **One client for every profile, mnemonic included.** This is what starting the node

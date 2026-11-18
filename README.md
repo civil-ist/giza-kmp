@@ -1,9 +1,10 @@
 # Giza
 
-Giza is a group chat app where the group holds bitcoin together. Groups talk over
+Giza is a group chat app where the group can speak as one. Groups talk over
 [nostr](https://github.com/nostr-protocol/nips) using the Marmot protocol's MLS encryption. A group can also run a key ceremony that gives it a threshold key, which no
-single member holds. The group uses that key to sign as one and to keep on-chain and Lightning
-wallets that need a quorum of members to spend.
+single member holds. The group uses that key to sign as one: what it decides, who it makes a
+subgroup of, what it says about itself, each signed by a quorum of its members. Giza keeps no
+wallet ([docs/giza-wallet-removal.md](docs/giza-wallet-removal.md)).
 
 It is a Kotlin Multiplatform app with a Compose Multiplatform UI, built for Android, iOS and
 desktop (JVM).
@@ -12,11 +13,12 @@ desktop (JVM).
 
 Giza is a fork of [Bennu](https://code.sigidli.com/machankura/bennu-kmp), and the two still
 speak the same protocol. A group can have members on both apps, and a Bennu recovery phrase
-restored in Giza opens the same profile and the same wallets. The two install side by side as
-separate apps (`mobi.giza.android` and `mobi.giza.ios`), each with its own data.
+restored in Giza opens the same profile. The two install side by side as separate apps
+(`mobi.giza.android` and `mobi.giza.ios`), each with its own data.
 
-Restoring a phrase in Giza is the same as restoring it on a new device. Once it is restored, stop
-using it in Bennu: one Lightning wallet running in two apps at once can lose funds.
+Bennu keeps wallets and Giza does not. A Bennu phrase restored in Giza brings back the profile
+and nothing else, and a Bennu member who puts a wallet to a group Giza is in sees Giza's members
+decline to sign for it.
 [docs/giza-rebrand.md](docs/giza-rebrand.md) explains what the fork changed, what it left alone
 and why.
 
@@ -26,20 +28,10 @@ and why.
   inside a group or one to one.
 - **A key for the group.** A ChillDKG ceremony, run in the chat, gives the group a threshold key.
   Members then approve and sign the group's events with FROST, several at a time if needed.
-- **An on-chain group wallet.** A taproot wallet held by the group's key. Every member who signs
-  a spend checks it first.
-- **Subgroups and guardians.** A group can create subgroups. A parent can keep a guardian leaf in
-  a subgroup's wallet, or in a wallet it keeps for one member, and take the coins back after a
-  delay the parent chooses.
-- **A group Lightning wallet.** Channels whose funding key is an Iceberg threshold key. One
-  elected operator's node runs them, and co-signers check every payment, close and splice. The
-  group can authorise buying inbound liquidity from its LSP.
-- **A wallet of your own.** Each profile can have a personal Lightning and on-chain wallet, built
-  on [lightning-kmp-app](https://github.com/kngako/lightning-kmp-app), a fork of the shared code
-  from ACINQ's Phoenix.
-- **Profiles.** Create a profile, sign in with an existing nsec (without a wallet), preview one
-  from an npub, or keep several profiles on one device. A profile can reach the network over Tor
-  and use its own Electrum server.
+- **Subgroups.** A group can create subgroups, each with a key of its own, certified by its
+  parent's quorum.
+- **Profiles.** Create a profile from a recovery phrase, sign in with an existing nsec or a
+  phrase, preview one from an npub, or keep several profiles on one device.
 
 The reasoning behind each of these, including the protocol details and the failure modes, is in
 [docs/](docs/README.md).
@@ -101,8 +93,9 @@ lists the UI conventions the audit enforces.
 - [composeApp](./composeApp/src) is the shared app. `commonMain` holds most of the code, and
   `androidMain`, `iosMain` and `jvmMain` hold each platform's own parts.
 - [iosApp](./iosApp) is the iOS entry point.
-- [lightning-kmp-app](https://github.com/kngako/lightning-kmp-app) is the wallet library, a
-  submodule.
+- [lightning-kmp-app](https://github.com/kngako/lightning-kmp-app) is a submodule. Giza takes
+  only its key and preference storage from it, and the threshold crypto (FROST, ChillDKG) from
+  the bitcoin-kmp fork it carries.
 - [docs](docs/README.md) holds the design notes.
 
 ## License

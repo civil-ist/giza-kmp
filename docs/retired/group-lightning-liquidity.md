@@ -1,5 +1,7 @@
 # Requesting inbound liquidity for the group's Lightning wallet
 
+> **Retired.** This note describes one of Bennu's wallets, which Giza removed. Giza keeps no wallet and declines to sign for one; see [giza-wallet-removal.md](../giza-wallet-removal.md). It is kept as the account of what a Bennu member in a shared group is doing.
+
 Phoenix lets its owner buy inbound liquidity ahead of need: pick an amount, see the fee,
 confirm, and the LSP splices that much of its own money into the channel. This plan gives the
 group's Lightning wallet the same button. The difference is who presses it. In Phoenix one

@@ -1,5 +1,7 @@
 # A group chain wallet
 
+> **Retired.** This note describes one of Bennu's wallets, which Giza removed. Giza keeps no wallet and declines to sign for one; see [giza-wallet-removal.md](../giza-wallet-removal.md). It is kept as the account of what a Bennu member in a shared group is doing.
+
 An on-chain bitcoin wallet that belongs to a group: its addresses are derived from
 the group's ChillDKG threshold key, its spends are signed by the FROST signing
 ceremony the app already runs, and nobody — not the coordinator, not any member,
@@ -8,9 +10,9 @@ not any `t - 1` of them — can move a coin alone. It is modelled on Phoenix's
 channels, and this note says where it follows that wallet and the three places it
 cannot.
 
-Read [shared-key-derivation.md](./shared-key-derivation.md) first, for the rule a
+Read [shared-key-derivation.md](../shared-key-derivation.md) first, for the rule a
 wallet makes more expensive to break, and
-[frost-batch-signing.md](./frost-batch-signing.md) second, because a transaction
+[frost-batch-signing.md](../frost-batch-signing.md) second, because a transaction
 with `k` inputs is a batch of `k` and that note's nonce rule is the one this
 plan is built around too.
 
@@ -88,7 +90,7 @@ Three things cannot carry over, and each is a constraint rather than a choice:
    output a FROST key can spend is a taproot one.
 2. **`m/84'/…` is out, and so is `m/86'/…`.** Hardened derivation needs the parent
    *private* key, which exists only as shares — see
-   [Why not BIP32](./shared-key-derivation.md#why-not-bip32). No member and no
+   [Why not BIP32](../shared-key-derivation.md#why-not-bip32). No member and no
    quorum short of reconstructing the secret can walk a `'`.
 3. **Signing is not a function call.** `FinalWallet.signTransaction` returns a
    signed transaction synchronously. Here a spend is a proposal that a quorum of
@@ -133,7 +135,7 @@ has one share. Do what those helpers do, by hand, through `TweakCache` and
 | a member can check, alone, that no script path is hidden in the address | otherwise one member can propose an address with a back door and nobody can tell |
 | addresses rotate, and change is told apart from payment | address reuse is a privacy leak for a treasury, and a signer has to see where the money goes |
 | a watch-only tool can follow the wallet | a treasurer, an auditor or a member's Sparrow should not need Giza to see the balance |
-| everything is a pure function of what every member already holds | [Rederive rather than persist](./shared-key-derivation.md#what-it-produces) |
+| everything is a pure function of what every member already holds | [Rederive rather than persist](../shared-key-derivation.md#what-it-produces) |
 
 ### The path
 
@@ -343,7 +345,7 @@ cache. `cache.tweakedPublicKey == Q` and
 `Bitcoin.computeBIP86Address(K_ci, chainHash) == address` are `require`s, not
 tests, because they are the only things standing between a parity mistake in the
 cache and a wallet whose signatures do not verify — the failure the
-[derivation note](./shared-key-derivation.md#what-it-produces) calls "tedious to
+[derivation note](../shared-key-derivation.md#what-it-produces) calls "tedious to
 diagnose from the outside, because the signature is valid — just not for the key
 you expected". Here it is worse: the coins are already at `Q`.
 
