@@ -1,4 +1,6 @@
-# Bennu
+# Giza
+
+Giza is a fork of [Bennu](https://code.sigidli.com/machankura/bennu-kmp).
 
 Bennu is a group chat app where the group holds bitcoin together. Groups talk over
 [nostr](https://github.com/nostr-protocol/nips) using the Marmot protocol's MLS encryption. A group can also run a key ceremony that gives it a threshold key, which no

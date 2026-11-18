@@ -12,7 +12,7 @@ name: Material Design conformance
 
 on:
   push:
-    branches: [mantra]
+    branches: [giza]
   pull_request:
 
 jobs:
