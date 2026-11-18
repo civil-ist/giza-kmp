@@ -19,3 +19,6 @@ captures
 **/xcshareddata/WorkspaceSettings.xcsettings
 node_modules/
 gradle/gradle-daemon-jvm.properties
+# Signing keys live outside the repository (composeApp/build.gradle.kts, signingConfigs).
+*.jks
+*.keystore
