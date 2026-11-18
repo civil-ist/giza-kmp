@@ -1,6 +1,5 @@
 package mobi.giza.compose.ui.view.model
 
-import mobi.giza.compose.nostr.subgroup.SubgroupWalletPolicy
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import fr.acinq.bitcoin.ByteVector32
@@ -118,8 +117,6 @@ class CreateSharedKeyViewModelJvmTest {
                 parentChatRoomId: HexKey?,
                 participantPublicKeys: Set<HexKey>?,
                 subject: String?,
-                walletPolicy: SubgroupWalletPolicy?,
-                guardianDelay: Long?
             ): DkgSession? {
                 proposed += threshold
                 return session("new".padEnd(64, '0'), DkgRitualStage.COLLECTING_HOST_KEYS)

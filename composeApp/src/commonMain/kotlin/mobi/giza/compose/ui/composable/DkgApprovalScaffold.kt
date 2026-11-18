@@ -70,6 +70,8 @@ internal fun DkgApprovalScaffold(
     chatRepository: ChatRepository,
     dkgRepository: DkgRepository,
     onDone: () -> Unit,
+    /** Whether this step can be approved at all; false leaves only *Not now*. */
+    canApprove: (DkgRitualUIState.Loaded) -> Boolean = { true },
     body: @Composable (DkgRitualUIState.Loaded) -> Unit,
 ) {
     val dkgRitualViewModel: DkgRitualViewModel = viewModel(
@@ -188,7 +190,7 @@ internal fun DkgApprovalScaffold(
                             // press: closing clears the view model and would cancel
                             // the publish with it. The button spins meanwhile.
                             onClick = { dkgRitualViewModel.approve(step, onApproved = onDone) },
-                            enabled = !isActionPending,
+                            enabled = !isActionPending && canApprove(state),
                             modifier = Modifier.weight(1f)
                         ) {
                             if (isActionPending) {

@@ -1,6 +1,5 @@
 package mobi.giza.compose.ui.view.state
 
-import mobi.giza.compose.wallet.GroupSpend
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import kotlin.time.Clock
 import kotlin.time.Instant
@@ -58,13 +57,6 @@ sealed interface FrostSigningUIState {
          */
         val silent: Set<HexKey> = emptySet(),
 
-        /**
-         * For a session over a transaction, the spend as [mobi.giza.compose.wallet.GroupSpend.check]
-         * vouched for it -- every output, which are change, and the fee. Null for
-         * an event session, and for a spend this device could not check, which
-         * the screen refuses to let anybody sign.
-         */
-        val spend: GroupSpend.Checked? = null,
     ): FrostSigningUIState {
         /**
          * The members the session can be answered by, as rows to draw.

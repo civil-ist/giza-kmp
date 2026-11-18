@@ -18,7 +18,6 @@ import mobi.giza.compose.database.model.NostrEvent
 import mobi.giza.compose.database.model.Profile
 import mobi.giza.compose.extensions.toHex
 import mobi.giza.compose.nostr.subgroup.SubgroupBirthCertificateEvent
-import mobi.giza.compose.nostr.subgroup.SubgroupWalletPolicy
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.core.hexToByteArray
@@ -64,37 +63,6 @@ internal object GroupFixtures {
         val id = EventHasher.hashId(pubKey = pubKey, createdAt = createdAt, kind = kind, tags = tags, content = content)
         return Event(id = id, pubKey = pubKey, createdAt = createdAt, kind = kind, tags = tags, content = content, sig = signature(material, id))
     }
-
-    /**
-     * [parent]'s certificate for [child], granting [guardians] under [policy] --
-     * the grant is the caller's, so a test can hand over a wrong one.
-     */
-    fun birthCertificate(
-        parent: KeyMaterial,
-        child: KeyMaterial,
-        guardians: List<GuardianDerivation.Guardian>,
-        policy: SubgroupWalletPolicy? = if (guardians.isEmpty()) SubgroupWalletPolicy.UNGUARDED else SubgroupWalletPolicy.GUARDED,
-        admins: List<HexKey> = listOf("a".repeat(64)),
-        name: String = "#Child",
-    ): Event = signedAsRoom(
-        material = parent,
-        kind = SubgroupBirthCertificateEvent.KIND,
-        tags = SubgroupBirthCertificateEvent.assembleTags(
-            subgroupChatRoomId = roomOf(child),
-            parentChatRoomId = roomOf(parent),
-            thresholdPublicKey = thresholdKeyOf(child),
-            adminPublicKeys = admins,
-            name = name,
-            path = path,
-            guardians = guardians,
-            walletPolicy = policy,
-        ),
-        content = roomOf(child),
-    )
-
-    /** [parent]'s guarded certificate for [child], with exactly the grant a parent with no parent makes. */
-    fun guardedCertificate(parent: KeyMaterial, child: KeyMaterial): Event =
-        birthCertificate(parent, child, GuardianDerivation.grant(thresholdKeyOf(parent), roomOf(parent), emptyList(), roomOf(child)))
 
     /** [material]'s verified key state on this device, carrying [certificate] when it is somebody's subgroup. */
     suspend fun fileKeyState(db: GizaDatabase, material: KeyMaterial, certificate: Event? = null) {

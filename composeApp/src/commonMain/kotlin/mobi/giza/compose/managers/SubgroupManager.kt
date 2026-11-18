@@ -1,10 +1,6 @@
 package mobi.giza.compose.managers
 
 import mobi.giza.compose.nostr.frost.GroupKeyStateEvent
-import mobi.giza.compose.database.model.subgroupWalletPolicy
-import mobi.giza.compose.nostr.subgroup.isDecided
-import mobi.giza.compose.nostr.subgroup.SubgroupWalletPolicy
-import mobi.giza.compose.nostr.subgroup.WalletPolicyReading
 import co.touchlab.kermit.Logger
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
@@ -274,126 +270,9 @@ object SubgroupManager {
                 adminPublicKeys = adminPublicKeys,
                 name = subgroupName,
                 path = path,
-                guardians = emptyList(),
-                walletPolicy = null
             ),
             content = subgroupChatRoomId
         )
-    }
-
-    /**
-     * The guardian keys [chatRoomId]'s own certificate grants it, nearest first:
-     * empty for a group with no parent, or whose certificate predates guardian
-     * keys -- either way it grants only its own key onward -- and null when the
-     * certificate carries keys this build cannot read.
-     *
-     * Off the verified key state, which only holds a certificate
-     * `GroupKeyStateManager.stateFrom` checked.
-     */
-    suspend fun guardiansOf(database: GizaDatabase, chatRoomId: String): List<GuardianDerivation.Guardian>? {
-        val certificate = database.groupKeyStateDao().getByChatRoomId(chatRoomId)
-            ?.birthCertificateJson
-            ?.let { Event.fromJsonOrNull(it) }
-            ?: return emptyList()
-        return SubgroupBirthCertificateEvent.parseGuardians(certificate.tags)
-    }
-
-    /**
-     * What [chatRoomId]'s own certificate says of its wallet --
-     * `docs/subgroup-wallet-policy.md` -- or null for a room with no certificate:
-     * a root group, or a member who holds no key state for it.
-     *
-     * Off the verified key state, like [guardiansOf]. A state whose certificate
-     * carries a policy that does not read is dropped before it is stored, so a
-     * certificate held here always reads; if one somehow does not, it is logged
-     * and read as none rather than guessed at.
-     *
-     * The one reader the picker, every parent signer and the wallet screen share,
-     * so the three cannot disagree about what a group is.
-     */
-    suspend fun walletPolicyOf(database: GizaDatabase, chatRoomId: String): WalletPolicyReading? {
-        val certificate = database.groupKeyStateDao().getByChatRoomId(chatRoomId)
-            ?.birthCertificateJson
-            ?.let { Event.fromJsonOrNull(it) }
-            ?: return null
-        return SubgroupBirthCertificateEvent.parseWalletPolicy(certificate.tags)
-            ?: run {
-                logger.w("$chatRoomId's certificate carries a wallet policy that does not read")
-                null
-            }
-    }
-
-    /**
-     * What [parentChatRoomId], signing as [thresholdPublicKey], grants
-     * [subgroupChatRoomId]: `GuardianDerivation.grant` over the keys its own
-     * certificate carries. Null when those cannot be read.
-     */
-    suspend fun grantFor(
-        database: GizaDatabase,
-        parentChatRoomId: String,
-        thresholdPublicKey: HexKey,
-        subgroupChatRoomId: String,
-        delay: Long = GuardianDerivation.DEFAULT_DELAY
-    ): List<GuardianDerivation.Guardian>? {
-        val inherited = guardiansOf(database, parentChatRoomId) ?: return null
-        return GuardianDerivation.grant(thresholdPublicKey, parentChatRoomId, inherited, subgroupChatRoomId, delay)
-    }
-
-    /**
-     * Why [chatRoomId] should not sign a proposed certificate, or null when it
-     * may: its guardian keys are not the ones the group grants, or its wallet
-     * policy is not one the group may make.
-     *
-     * The check every parent signer makes before agreeing to guard a child, or
-     * to certify one unguarded. A coordinator who slipped a key of their own into
-     * the list, dropped an ancestor, or reordered the leaves would be asking the
-     * group to vouch for a wallet tree it did not make; one who certified an
-     * unguarded child of a guarded group would be taking a branch out of the
-     * reach of every group above it. Either way the proposal is refused rather
-     * than shown.
-     *
-     * The group's own policy is read off this device's verified key state, never
-     * off the proposal. Under a guarded group anything but a guarded certificate
-     * is refused -- an undecided one included, since an undecided child is
-     * offered the plain wallet D4 exists to take away. A certificate with no keys
-     * and no policy from an older proposer grants nothing, and is still signable
-     * under any other group. See `docs/subgroup-wallet-policy.md`.
-     */
-    suspend fun refuseCertificate(
-        database: GizaDatabase,
-        chatRoomId: String,
-        thresholdPublicKey: HexKey,
-        certificate: Event
-    ): String? {
-        val proposed = SubgroupBirthCertificateEvent.parseGuardians(certificate.tags)
-            ?: return "carries a guardian key that does not read"
-        val policy = SubgroupBirthCertificateEvent.parseWalletPolicy(certificate.tags)
-            ?: return "carries a wallet policy that does not read, or that its keys contradict"
-
-        if (walletPolicyOf(database, chatRoomId).isDecided(SubgroupWalletPolicy.GUARDED) &&
-            !policy.isDecided(SubgroupWalletPolicy.GUARDED)
-        ) {
-            return "would make an unguarded subgroup of a guarded group"
-        }
-
-        // Unguarded, or an older proposer's certificate with no keys: grants
-        // nothing. Phase 1's read has already refused an unguarded one with keys.
-        if (proposed.isEmpty()) return null
-
-        val subgroupChatRoomId = SubgroupBirthCertificateEvent.parseSubgroupChatRoomId(certificate.tags)
-            ?: return "names no subgroup"
-        // The parent's own leaf's delay is the proposal's -- the coordinator chose
-        // it, in range, or the tag would not have read -- and everything else is
-        // recomputed: the keys, their order, and every inherited key's delay,
-        // which has to be the one this group's own certificate carries. A
-        // proposer cannot shorten or lengthen an ancestor's wait in the child's
-        // wallet. docs/guardian-delay.md.
-        val expected = runCatching {
-            grantFor(database, chatRoomId, thresholdPublicKey, subgroupChatRoomId, proposed.first().delay)
-        }.getOrNull()
-            ?: return "grants keys this device cannot check"
-
-        return if (proposed == expected) null else "grants guardian keys this group does not"
     }
 
     /**
@@ -463,9 +342,9 @@ object SubgroupManager {
                     "cannot name a parent yet"
             )
 
-        // Every other child signer refuses a certificate under another policy, so
-        // proposing it would only stall a quorum -- see [refuseKeyState].
-        refusePolicy(key, certificate.toEvent())?.let { reason ->
+        // A certificate that commits the child to a wallet is one this device's
+        // own signers decline -- see [refuseKeyState] -- so it is not proposed.
+        WalletRefusal.of(certificate.toEvent())?.let { reason ->
             throw IllegalStateException("$parentChatRoomId's certificate for $subgroupChatRoomId $reason")
         }
 
@@ -483,38 +362,16 @@ object SubgroupManager {
     }
 
     /**
-     * Why a child signer should not sign [keyState] under [key], its own
-     * ceremony, or null when it may: the birth certificate it carries decides a
-     * wallet policy other than the one the ceremony announced.
-     *
-     * Every admin was shown that policy at the join gate, so joining was agreeing
-     * to it. A certificate proposed later under another -- by a parent admin
-     * resuming the flow, or one whose device read the parent differently -- would
-     * be the child signing a decision none of its members agreed to. A ceremony
-     * that announced none, from an older build, has nothing to hold the
-     * certificate to. `docs/subgroup-wallet-policy.md`, Phase 5.
+     * Why a child signer should not sign [keyState], or null when it may: the birth
+     * certificate it carries commits the subgroup to a wallet -- guardian keys, or a
+     * policy other than `unguarded`. Giza takes no part in wallets and does not
+     * join a guarded subgroup's ceremony, so a key state under such a certificate
+     * is one it declines rather than signs. docs/giza-wallet-removal.md.
      */
+    @Suppress("UNUSED_PARAMETER")
     fun refuseKeyState(key: DkgSession, keyState: Event): String? {
         val certificate = GroupKeyStateEvent.parseBirthCertificate(keyState.tags) ?: return null
-        return refusePolicy(key, certificate)
-    }
-
-    private fun refusePolicy(key: DkgSession, certificate: Event): String? {
-        val agreed = key.subgroupWalletPolicy ?: return null
-        val certified = SubgroupBirthCertificateEvent.parseWalletPolicy(certificate.tags)
-        if (!certified.isDecided(agreed)) {
-            return "carries a certificate whose wallet policy is not the one this group was made under ($agreed)"
-        }
-
-        // And the delay on the parent's own leaf, which the admins were shown
-        // at the same gate. docs/guardian-delay.md.
-        val agreedDelay = key.guardianDelay ?: return null
-        val certifiedDelay = SubgroupBirthCertificateEvent.parseGuardians(certificate.tags)?.firstOrNull()?.delay
-        return if (certifiedDelay == agreedDelay) {
-            null
-        } else {
-            "carries a certificate whose guardian delay is not the one this group was made under ($agreedDelay blocks)"
-        }
+        return WalletRefusal.of(certificate)?.let { "carries a certificate that $it" }
     }
 
     /**
@@ -540,21 +397,6 @@ object SubgroupManager {
         val keyState: GroupKeyState?,
     ) {
         /** Whether this device can open the subgroup, rather than only know of it. */
-        /**
-         * What the parent decided about the subgroup's wallet when it certified
-         * it -- `docs/subgroup-wallet-policy.md`. Founding history like [name]:
-         * decided once, and never changed by anything after.
-         */
-        val walletPolicy: WalletPolicyReading?
-            get() = SubgroupBirthCertificateEvent.parseWalletPolicy(certificate.tags)
-
-        /**
-         * The delay the parent gave its own leaf in the subgroup's wallet, or
-         * null for a certificate that grants no keys -- `docs/guardian-delay.md`.
-         */
-        val guardianDelay: Long?
-            get() = SubgroupBirthCertificateEvent.parseGuardians(certificate.tags)?.firstOrNull()?.delay
-
         val isJoined: Boolean get() = room != null
     }
 

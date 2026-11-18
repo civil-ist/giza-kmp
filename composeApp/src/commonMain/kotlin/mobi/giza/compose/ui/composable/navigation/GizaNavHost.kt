@@ -1,8 +1,5 @@
 package mobi.giza.compose.ui.composable.navigation
 
-import mobi.giza.compose.nostr.wallet.GroupWalletStatementEvent
-import mobi.giza.compose.ui.composable.GroupSendScreen
-import mobi.giza.compose.ui.composable.navigation.routes.GroupSendRoute
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
 import androidx.compose.material3.MaterialTheme
@@ -44,8 +41,6 @@ import mobi.giza.compose.ui.composable.CreateSharedKeyScreen
 import mobi.giza.compose.ui.composable.DkgRitualScreen
 import mobi.giza.compose.ui.composable.DkgRound1ApprovalScreen
 import mobi.giza.compose.ui.composable.DkgRound2ApprovalScreen
-import mobi.giza.compose.ui.composable.GroupWalletScreen
-import mobi.giza.compose.ui.composable.GroupWalletAddressesScreen
 import mobi.giza.compose.ui.composable.HomeScreen
 import mobi.giza.compose.ui.composable.ImplementationPendingScreen
 import mobi.giza.compose.ui.composable.KeyPackageManagementScreen
@@ -138,11 +133,6 @@ import kotlinx.coroutines.IO
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import mobi.giza.compose.ui.composable.navigation.routes.GroupWalletRoute
-import mobi.giza.compose.ui.composable.navigation.routes.GroupWalletAddressesRoute
-import mobi.giza.compose.wallet.GroupOnchainWallets
-import mobi.giza.compose.wallet.GroupTransactionWatcher
-import fr.acinq.phoenix.managers.NodeParamsManager
 import mobi.giza.compose.ui.composable.navigation.routes.FrostSigningRoute
 import mobi.giza.compose.ui.composable.navigation.routes.ProposalListRoute
 import mobi.giza.compose.ui.composable.FrostSigningScreen
@@ -219,12 +209,6 @@ fun GizaNavHost(
             database = auxDatabaseManager.auxDatabase
         )
     }
-
-    // Giza keeps no wallet: no Electrum client, no group wallets, no group Lightning
-    // nodes and no transaction watcher are built (docs/giza-wallet-removal.md, Phase 1).
-    // The routes below that still take them get nothing, and nothing navigates there.
-    val groupOnchainWallets: GroupOnchainWallets? = null
-    val groupTransactionWatcher: GroupTransactionWatcher? = null
 
     val navigationViewModel: NavigationViewModel =  viewModel (
         factory = NavigationViewModel.factory(
@@ -1105,67 +1089,6 @@ fun GizaNavHost(
                     onNavigateBack = {
                         navController.popBackStack()
                     },
-                )
-            }
-            composable<GroupWalletRoute> { backStackEntry ->
-                val route = backStackEntry.toRoute<GroupWalletRoute>()
-                // Null only with no identity, for the frame between a profile
-                // switch and the startup screen: there is no chain to show yet.
-                val wallets = groupOnchainWallets ?: return@composable
-
-                GroupWalletScreen(
-                    activeUserPublicKey = route.activeUserPublicKey,
-                    chatRoomId = route.chatRoomId,
-                    chain = route.chain?.let(GroupWalletStatementEvent::chainNamed) ?: NodeParamsManager.chain,
-                    chatRepository = databaseChatRepository,
-                    frostSigningRepository = databaseFrostSigningRepository,
-                    wallets = wallets,
-                    watcher = groupTransactionWatcher,
-                    onNavigateToRoute = { actionRoute ->
-                        navController.navigate(route = actionRoute)
-                    },
-                    onNavigateBack = {
-                        navController.popBackStack()
-                    }
-                )
-            }
-            composable<GroupWalletAddressesRoute> { backStackEntry ->
-                val route = backStackEntry.toRoute<GroupWalletAddressesRoute>()
-                val wallets = groupOnchainWallets ?: return@composable
-
-                GroupWalletAddressesScreen(
-                    chatRoomId = route.chatRoomId,
-                    chain = route.chain?.let(GroupWalletStatementEvent::chainNamed) ?: NodeParamsManager.chain,
-                    chatRepository = databaseChatRepository,
-                    wallets = wallets,
-                    onNavigateBack = {
-                        navController.popBackStack()
-                    }
-                )
-            }
-            composable<GroupSendRoute> { backStackEntry ->
-                val route = backStackEntry.toRoute<GroupSendRoute>()
-                val wallets = groupOnchainWallets ?: return@composable
-
-                GroupSendScreen(
-                    activeUserPublicKey = route.activeUserPublicKey,
-                    chatRoomId = route.chatRoomId,
-                    chain = route.chain?.let(GroupWalletStatementEvent::chainNamed) ?: NodeParamsManager.chain,
-                    chatRepository = databaseChatRepository,
-                    frostSigningRepository = databaseFrostSigningRepository,
-                    wallets = wallets,
-                    guardedChatRoomId = route.guardedChatRoomId,
-                    fundChatRoomId = route.fundChatRoomId,
-                    onNavigateToRouteAndPopUpInclusive = { signingRoute ->
-                        // Replace the form so back returns to the wallet rather
-                        // than to a spend that has already been proposed.
-                        navController.navigate(route = signingRoute) {
-                            popUpTo<GroupSendRoute> { inclusive = true }
-                        }
-                    },
-                    onNavigateBack = {
-                        navController.popBackStack()
-                    }
                 )
             }
             composable<FrostSigningRoute> { backStackEntry ->

@@ -193,4 +193,22 @@ class ProtocolKindDispatchJvmTest {
             assertTrue(line?.messageType != "unsupported", "kind $kind is a wallet's, not an unknown kind")
         }
     }
+
+    /**
+     * What announces a Bennu wallet -- a group wallet, a member's guarded wallet, a
+     * Lightning wallet -- is one line saying Giza takes no part. Nothing else of a
+     * wallet is a line at all.
+     */
+    @Test
+    fun `a wallet announcement is one line saying Giza takes no part`(): Unit = runBlocking {
+        RetiredKinds.ANNOUNCEMENTS.forEach { kind ->
+            val (_, line) = arrive(kind, content = """{"wallet":"w"}""")
+            assertEquals(ChatMessage.TYPE_WALLET_NOT_TAKEN_PART_IN, line?.messageType, "kind $kind")
+            assertTrue(line!!.messageType in ChatMessage.GROUP_IDENTITY_TYPES, "a system line, not a bubble")
+        }
+        (RetiredKinds.WALLET + RetiredKinds.GROUP_LIGHTNING - RetiredKinds.ANNOUNCEMENTS - RetiredKinds.TRANSACTION_PROPOSAL).forEach { kind ->
+            val (_, line) = arrive(kind, content = """{"wallet":"w"}""")
+            assertEquals(null, line, "kind $kind is no line")
+        }
+    }
 }

@@ -1,12 +1,5 @@
 package mobi.giza.compose.repository
 
-import mobi.giza.compose.managers.GuardianDerivation
-import mobi.giza.compose.nostr.subgroup.WalletPolicyReading
-import fr.acinq.bitcoin.Chain
-import mobi.giza.compose.managers.GroupWalletDerivation
-import mobi.giza.compose.managers.GroupWalletManager
-import mobi.giza.compose.managers.GuardianManager
-import mobi.giza.compose.nostr.wallet.GroupWallet
 import mobi.giza.compose.database.model.ChatRoom
 import mobi.giza.compose.database.model.GiftWrapPayload
 import mobi.giza.compose.database.model.GroupKeyState
@@ -87,57 +80,6 @@ interface ChatRepository {
      */
     suspend fun parentOf(chatRoomId: String): HexKey?
 
-    /**
-     * What this room's own birth certificate says of its wallet, or null for a
-     * room with none. See `SubgroupManager.walletPolicyOf`.
-     */
-    suspend fun walletPolicyOf(chatRoomId: String): WalletPolicyReading?
-
-    /**
-     * The guardian keys this room's own certificate grants it, nearest first --
-     * empty for a room with none, null when they do not read. See
-     * `SubgroupManager.guardiansOf`.
-     */
-    suspend fun guardiansOf(chatRoomId: String): List<GuardianDerivation.Guardian>?
-
-    /**
-     * The wallet this group has opened on [chain], or null when it has not --
-     * read off the group's signed statement and rederived from the room's key.
-     */
-    suspend fun groupWallet(chatRoomId: String, chain: Chain): GroupWallet?
-
-
-    /**
-     * The account this group *would* open on [chain], whether or not it has, or
-     * null for a room with no key: what a statement proposing the wallet carries.
-     */
-    suspend fun groupWalletAccount(chatRoomId: String, chain: Chain): GroupWalletDerivation.Account?
-
-    /**
-     * The guarded account this group could open on [chain] instead, and the
-     * certificate granting its guardians -- or null for a group whose birth
-     * certificate grants it none.
-     */
-    suspend fun groupWalletGuardedOpening(chatRoomId: String, chain: Chain): GroupWalletManager.GuardedOpening?
-
-    /** The guarded wallets of groups below this one that it has been told about and can sign for. */
-    suspend fun guardedWallets(chatRoomId: String): List<GuardianManager.GuardedWallet>
-
-    /** The guarded statements this device can carry from this group to the groups above it, with where to. */
-    suspend fun shareableGuardedWallets(chatRoomId: String, chain: Chain): List<GuardianManager.Shareable>
-
-    /** Tells the groups in [shareable] about its statement, as [userPublicKey]. Returns how many were told. */
-    suspend fun shareGuardedWallet(shareable: GuardianManager.Shareable, userPublicKey: HexKey): Int
-
-    /**
-     * Tells the groups above this one about every guarded wallet it holds that
-     * they have not heard of -- the catch-up of `docs/guarded-wallet-forwarding.md`.
-     * Returns how many groups were told. Nothing, by default.
-     */
-    suspend fun forwardGuardedWallets(chatRoomId: String): Int = 0
-
-    /** Writes a transcript line for each guardian spend from this group's wallet it has none for yet. */
-    suspend fun recordGuardianSpends(chatRoomId: String, taken: List<GuardianManager.Taken>): Int
 
     /**
      * Whether this device holds a share of the group's key, and so could take
@@ -364,39 +306,6 @@ interface ChatRepository {
                 emptyList()
 
             override suspend fun parentOf(chatRoomId: String): HexKey? = null
-
-            override suspend fun walletPolicyOf(chatRoomId: String): WalletPolicyReading? = null
-
-            override suspend fun guardiansOf(chatRoomId: String): List<GuardianDerivation.Guardian>? = emptyList()
-
-            override suspend fun groupWallet(chatRoomId: String, chain: Chain): GroupWallet? = null
-
-            override suspend fun groupWalletAccount(
-                chatRoomId: String,
-                chain: Chain
-            ): GroupWalletDerivation.Account? = null
-
-            override suspend fun groupWalletGuardedOpening(
-                chatRoomId: String,
-                chain: Chain
-            ): GroupWalletManager.GuardedOpening? = null
-
-            override suspend fun guardedWallets(chatRoomId: String): List<GuardianManager.GuardedWallet> = emptyList()
-
-            override suspend fun shareableGuardedWallets(
-                chatRoomId: String,
-                chain: Chain
-            ): List<GuardianManager.Shareable> = emptyList()
-
-            override suspend fun shareGuardedWallet(
-                shareable: GuardianManager.Shareable,
-                userPublicKey: HexKey
-            ): Int = 0
-
-            override suspend fun recordGuardianSpends(
-                chatRoomId: String,
-                taken: List<GuardianManager.Taken>
-            ): Int = 0
 
             override suspend fun canSign(chatRoomId: String): Boolean = false
 

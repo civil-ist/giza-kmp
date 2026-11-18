@@ -1,7 +1,5 @@
 package mobi.giza.compose.managers
 
-import mobi.giza.compose.nostr.subgroup.tags.WalletPolicyTag
-import mobi.giza.compose.nostr.subgroup.SubgroupWalletPolicy
 import com.vitorpamplona.quartz.nip10Notes.TextNoteEvent
 import com.vitorpamplona.quartz.nip01Core.metadata.MetadataEvent
 import com.vitorpamplona.quartz.nip65RelayList.AdvertisedRelayListEvent
@@ -889,29 +887,22 @@ class GroupKeyStateTest {
         assertNull(GroupKeyStateManager.stateFrom(chatRoomId, keyStateWithParent(certificate = wrongKey)))
     }
 
+    /**
+     * A Bennu parent's wallet tags decide nothing on this device: Giza takes no
+     * wallet decision from a certificate, so it keeps the key state as it came,
+     * whatever its `wallet` or `guardian` tags say. docs/giza-wallet-removal.md.
+     */
     @Test
-    fun `a state whose certificate's wallet policy does not read is dropped`() {
-        // Present and unreadable must not read as absent: an undecided child is
-        // offered both wallets, so a corrupt policy would hand it the one its
-        // parent took away. docs/subgroup-wallet-policy.md, Phase 5.
+    fun `a state whose certificate carries wallet tags is kept as it came`() {
         listOf(
             arrayOf(arrayOf("wallet", "maybe")),
-            arrayOf(WalletPolicyTag.assemble(SubgroupWalletPolicy.GUARDED)),
-            arrayOf(WalletPolicyTag.assemble(SubgroupWalletPolicy.UNGUARDED), WalletPolicyTag.assemble(SubgroupWalletPolicy.UNGUARDED)),
+            arrayOf(arrayOf("wallet", "guarded")),
+            arrayOf(arrayOf("wallet", "unguarded"), arrayOf("wallet", "unguarded")),
         ).forEach { extraTags ->
-            assertNull(
-                GroupKeyStateManager.stateFrom(chatRoomId, keyStateWithParent(certificate = birthCertificate(extraTags = extraTags))),
-                "a certificate with ${extraTags.joinToString { it.joinToString() }} was believed",
-            )
+            val certificate = birthCertificate(extraTags = extraTags)
+            val state = GroupKeyStateManager.stateFrom(chatRoomId, keyStateWithParent(certificate = certificate))
+            assertEquals(certificate.toJson(), state?.birthCertificateJson, "a certificate with ${extraTags.joinToString { it.joinToString() }}")
         }
-    }
-
-    @Test
-    fun `a state whose certificate decides a wallet policy keeps it`() {
-        val unguarded = birthCertificate(extraTags = arrayOf(WalletPolicyTag.assemble(SubgroupWalletPolicy.UNGUARDED)))
-        val state = GroupKeyStateManager.stateFrom(chatRoomId, keyStateWithParent(certificate = unguarded))
-
-        assertEquals(unguarded.toJson(), state?.birthCertificateJson)
     }
 
     @Test

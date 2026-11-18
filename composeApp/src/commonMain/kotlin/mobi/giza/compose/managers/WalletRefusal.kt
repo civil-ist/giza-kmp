@@ -2,6 +2,7 @@ package mobi.giza.compose.managers
 
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import mobi.giza.compose.nostr.RetiredKinds
+import mobi.giza.compose.nostr.frost.GroupKeyStateEvent
 import mobi.giza.compose.nostr.subgroup.SubgroupBirthCertificateEvent
 
 /**
@@ -51,6 +52,10 @@ object WalletRefusal {
         event.kind == SubgroupBirthCertificateEvent.KIND &&
             event.tags.any { it.firstOrNull() == WALLET_TAG && it.getOrNull(1) != UNGUARDED } ->
             "decides a subgroup's wallet"
+        // A subgroup's key state carries its birth certificate whole, and signing
+        // the one is agreeing to the other.
+        event.kind == GroupKeyStateEvent.KIND ->
+            GroupKeyStateEvent.parseBirthCertificate(event.tags)?.let(::of)?.let { "carries a certificate that $it" }
         else -> null
     }
 }

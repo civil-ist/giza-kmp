@@ -1,6 +1,5 @@
 package mobi.giza.compose.ui.view.model
 
-import mobi.giza.compose.text.ProposedSpend
 import mobi.giza.compose.database.model.types.FrostSigningSubject
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.items
@@ -236,13 +235,9 @@ class ChatMessageListViewModel(
                             // The first item that can be read, not the first item:
                             // a batch whose lead is unreadable is still about
                             // something, and the notice should say what.
-                            lead = if (local.session.subject == FrostSigningSubject.TRANSACTION) {
-                                // Said without reading the PSBT: the notice only has
-                                // to say what kind of thing is waiting, and the
-                                // signing screen is where the spend is checked.
-                                ProposedSpend.UNREADABLE.copy(detail = "")
-                            } else if (local.session.subject == FrostSigningSubject.SWEEP) {
-                                ProposedSpend.SWEEP.copy(detail = "")
+                            lead = if (local.session.subject != FrostSigningSubject.EVENTS) {
+                                // A Bennu peer's wallet, said without reading it.
+                                ProposedEvent.WALLET.copy(detail = "")
                             } else {
                                 local.items.firstNotNullOfOrNull { item ->
                                     Event.fromJsonOrNull(item.unsignedEventJson)

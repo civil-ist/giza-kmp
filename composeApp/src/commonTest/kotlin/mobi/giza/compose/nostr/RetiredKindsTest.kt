@@ -18,7 +18,7 @@ import kotlin.test.assertTrue
 class RetiredKindsTest {
     private val live: Map<String, Set<Int>> = mapOf(
         "the key ceremony" to DkgRitualEvents.ALL,
-        // Less the transaction proposal, which FROST still routes so that it can decline it.
+        // Less the transaction proposal, which FROST routes only so that it can decline it out loud.
         "event signing" to FrostSigningEvents.ALL - RetiredKinds.TRANSACTION_PROPOSAL,
         "the chronicle" to setOf(ChronicleEvent.KIND, ChronicleRequestEvent.KIND),
         "a key state" to setOf(GroupKeyStateEvent.KIND),

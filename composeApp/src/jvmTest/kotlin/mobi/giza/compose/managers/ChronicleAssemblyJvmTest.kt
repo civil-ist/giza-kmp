@@ -35,7 +35,7 @@ import mobi.giza.compose.extensions.toHex
 import mobi.giza.compose.nostr.chronicle.ChronicleEvent
 import mobi.giza.compose.nostr.chronicle.TEST_KINDS
 import mobi.giza.compose.nostr.frost.GroupKeyStateEvent
-import mobi.giza.compose.nostr.wallet.GroupWalletStatementEvent
+import mobi.giza.compose.nostr.RetiredKinds
 
 /**
  * Assembling a room's chronicle out of what a device actually holds.
@@ -441,7 +441,7 @@ class ChronicleAssemblyJvmTest {
     fun `a signed kind off the list is left behind`() = runBlocking {
         seedSignedWork()
 
-        record(signed(template(GroupWalletStatementEvent.KIND, 1_700_000_080L, "{}")))
+        record(signed(template(RetiredKinds.WALLET.first, 1_700_000_080L, "{}")))
 
         assertEquals(TEST_KINDS.all, chronicledPayloads().map { it.kind }.toSet())
     }

@@ -53,7 +53,6 @@ import mobi.giza.compose.resources.don_t_sign
 import mobi.giza.compose.resources.events_signed_together
 import mobi.giza.compose.resources.everyone_has_answered_this_session
 import mobi.giza.compose.resources.everyone_has_signed_this_session
-import mobi.giza.compose.resources.fee_s_sats_at_s_sats_per_byte
 import mobi.giza.compose.resources.has_not_taken_part_yet
 import mobi.giza.compose.resources.members
 import mobi.giza.compose.resources.members_have_not_answered
@@ -61,16 +60,10 @@ import mobi.giza.compose.resources.one_member_has_not_answered
 import mobi.giza.compose.resources.one_signer_has_not_signed
 import mobi.giza.compose.resources.read_to_the_end_of_the_list_to_sign
 import mobi.giza.compose.resources.ready_to_sign
-import mobi.giza.compose.resources.s_sats
-import mobi.giza.compose.resources.s_sats_back_to_the_group_as_change
 import mobi.giza.compose.resources.sign
 import mobi.giza.compose.resources.sign_with_the_group_s_key
-import mobi.giza.compose.resources.signed_by_the_group_any_member_can_send_it
 import mobi.giza.compose.resources.signed_their_part
 import mobi.giza.compose.resources.signers_have_not_signed
-import mobi.giza.compose.resources.spend_from_the_group_s_wallet
-import mobi.giza.compose.resources.spends_s_of_the_group_s_coins
-import mobi.giza.compose.resources.this_spend_could_not_be_checked
 import mobi.giza.compose.database.model.ChatRoom
 import mobi.giza.compose.database.model.FrostSigningSession
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
@@ -80,8 +73,6 @@ import mobi.giza.compose.managers.FrostSigningManager
 import mobi.giza.compose.repository.ChatRepository
 import mobi.giza.compose.repository.FrostSigningRepository
 import mobi.giza.compose.text.ProposedEvent
-import mobi.giza.compose.text.ProposedSpend
-import mobi.giza.compose.text.grouped
 import mobi.giza.compose.ui.composable.widgets.Decorative
 import mobi.giza.compose.ui.composable.widgets.LocalSnackbarHostState
 import mobi.giza.compose.ui.composable.widgets.NavigateBackButton
@@ -93,7 +84,6 @@ import mobi.giza.compose.ui.theme.readableContent
 import mobi.giza.compose.ui.theme.spacing
 import mobi.giza.compose.ui.view.model.FrostSigningViewModel
 import mobi.giza.compose.ui.view.state.FrostSigningUIState
-import mobi.giza.compose.wallet.GroupSpend
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import org.jetbrains.compose.resources.stringResource
@@ -188,27 +178,19 @@ fun FrostSigningScreen(
                 // flash an error on the way in.
                 val session = state.session ?: return@Scaffold Loading(padding)
 
-                val isSpend = session.subject == FrostSigningSubject.TRANSACTION
-                val isSweep = session.subject == FrostSigningSubject.SWEEP
-                val proposed = if (isSpend || isSweep) emptyList() else frostSigningViewModel.proposedEvents(state.items)
+                // A Bennu peer's transaction or sweep: declined on arrival, never put
+                // to this device, and said as what it is rather than read.
+                val isWallet = session.subject != FrostSigningSubject.EVENTS
+                val proposed = if (isWallet) emptyList() else frostSigningViewModel.proposedEvents(state.items)
 
                 // Every event of the batch has to be readable before any of it can
                 // be signed. A member cannot check what they cannot see, and a
                 // batch is all-or-nothing: agreeing to the two that rendered would
-                // be agreeing to the third as well. A spend is readable when this
-                // device has checked it, every input accounted for.
-                val readable = state.items.isNotEmpty() && if (isSpend) {
-                    state.spend?.inputs?.size == state.items.size
-                } else if (isSweep) {
-                    // Declined on arrival: a sweep is never put to this device.
-                    false
-                } else {
-                    proposed.size == state.items.size
-                }
+                // be agreeing to the third as well.
+                val readable = !isWallet && state.items.isNotEmpty() && proposed.size == state.items.size
 
-                // What has to be scrolled past before signing: each event of a
-                // batch, or each output of a spend.
-                val listed = if (isSpend) state.spend?.outputs?.size ?: 0 else if (isSweep) 1 else proposed.size
+                // What has to be scrolled past before signing: each event of a batch.
+                val listed = if (isWallet) 1 else proposed.size
 
                 val scrollState = rememberScrollState()
 
@@ -222,8 +204,7 @@ fun FrostSigningScreen(
                     verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.space200)
                 ) {
                     when {
-                        isSpend -> WhatIsBeingSpent(state.spend)
-                        isSweep -> Text(text = WalletRefusal.REASON, color = MaterialTheme.colorScheme.error)
+                        isWallet -> Text(text = WalletRefusal.REASON, color = MaterialTheme.colorScheme.error)
                         else -> WhatIsBeingSigned(proposed, state.items.size)
                     }
 
@@ -515,62 +496,6 @@ private fun WhatIsBeingSigned(events: List<Event>, expected: Int) {
             text = "Signed by the group, not by you. Once enough members sign, " +
                 (if (events.size > 1) "these are" else "this is") +
                 " published under the group's shared key.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-    }
-}
-
-@Composable
-private fun WhatIsBeingSpent(spend: GroupSpend.Checked?) {
-    if (spend == null) {
-        Text(
-            text = stringResource(Res.string.this_spend_could_not_be_checked),
-            color = MaterialTheme.colorScheme.error
-        )
-        return
-    }
-
-    Column(verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.space200)) {
-        Text(
-            text = stringResource(Res.string.spend_from_the_group_s_wallet),
-            style = MaterialTheme.typography.labelMedium
-        )
-
-        spend.outputs.forEach { output ->
-            Column(verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.space50)) {
-                Text(
-                    text = ProposedSpend.addressOf(output.txOut.publicKeyScript, spend.account.chain),
-                    style = MaterialTheme.typography.titleMedium
-                )
-                Text(
-                    text = if (output.isChange) {
-                        stringResource(Res.string.s_sats_back_to_the_group_as_change, output.txOut.amount.grouped())
-                    } else {
-                        stringResource(Res.string.s_sats, output.txOut.amount.grouped())
-                    },
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = if (output.isChange) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface
-                )
-            }
-            HorizontalDivider()
-        }
-
-        Text(
-            text = stringResource(
-                Res.string.fee_s_sats_at_s_sats_per_byte,
-                spend.fee.grouped(),
-                spend.feeratePerVbyte.toString()
-            ),
-            style = MaterialTheme.typography.bodyMedium
-        )
-        Text(
-            text = stringResource(Res.string.spends_s_of_the_group_s_coins, spend.inputs.size.toString()),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Text(
-            text = stringResource(Res.string.signed_by_the_group_any_member_can_send_it),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )

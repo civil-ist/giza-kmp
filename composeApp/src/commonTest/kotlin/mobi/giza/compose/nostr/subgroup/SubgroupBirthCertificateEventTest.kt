@@ -4,23 +4,20 @@ import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.hexToByteArray
 import com.vitorpamplona.quartz.nip01Core.crypto.EventHasher
 import fr.acinq.bitcoin.ByteVector
+import fr.acinq.bitcoin.crypto.frost.IndividualNonce
+import fr.acinq.bitcoin.crypto.frost.SecretNonce
+import fr.acinq.bitcoin.crypto.frost.Session
 import fr.acinq.bitcoin.ByteVector32
 import fr.acinq.bitcoin.PrivateKey
 import fr.acinq.bitcoin.crypto.frost.Frost
-import fr.acinq.bitcoin.crypto.frost.IndividualNonce
 import fr.acinq.bitcoin.crypto.frost.KeyMaterial
-import fr.acinq.bitcoin.crypto.frost.SecretNonce
-import fr.acinq.bitcoin.crypto.frost.Session
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import mobi.giza.compose.extensions.toHex
-import mobi.giza.compose.managers.GuardianDerivation
 import mobi.giza.compose.managers.SharedKeyDerivation
-import mobi.giza.compose.nostr.subgroup.tags.GuardianTag
-import mobi.giza.compose.nostr.subgroup.tags.WalletPolicyTag
 
 /**
  * What a birth certificate is allowed to convince a member of.
@@ -344,19 +341,32 @@ class SubgroupBirthCertificateEventTest {
     }
 
     /**
-     * A certificate as the app produces one: the caller's fields under the
-     * parent room's key, with the id hashed over them and the group's own
-     * signature on it.
-     *
-     * [author] decides whose room the event claims to be from and [signer] whose
-     * quorum actually signs, so the two can be pulled apart -- which is the only
-     * way to test that both are checked. [signature] replaces the real one
-     * outright, for the cases where what arrives is not a signature at all.
+     * A Bennu parent's certificate can carry guardian keys and a wallet policy, which
+     * Giza neither writes nor reads. They are not part of what a certificate
+     * certifies, so one carrying them -- even ones that make no sense -- is still
+     * the parent's word that the child is its child. docs/giza-wallet-removal.md.
      */
     @Test
-    fun `guardian keys ride on a certificate without touching what it certifies`() {
-        val parentKey = parentMaterial.thresholdPublicKey.value.toHex()
-        val guardians = GuardianDerivation.grant(parentKey, parentChatRoomId, emptyList(), subgroupChatRoomId)
+    fun `a certificate carrying wallet tags still certifies`() {
+        val plain = SubgroupBirthCertificateEvent.assembleTags(
+            subgroupChatRoomId = subgroupChatRoomId,
+            parentChatRoomId = parentChatRoomId,
+            thresholdPublicKey = childKey,
+            adminPublicKeys = admins,
+            name = name,
+            path = path,
+        )
+        listOf(
+            arrayOf(arrayOf("wallet", "guarded"), arrayOf("guardian", "02".padEnd(66, '0'), "12")),
+            arrayOf(arrayOf("wallet", "unguarded")),
+            arrayOf(arrayOf("wallet", "maybe")),
+        ).forEach { extra ->
+            assertTrue(SubgroupBirthCertificateEvent.certifies(certificate(tags = plain + extra), subgroupChatRoomId, parentChatRoomId))
+        }
+    }
+
+    @Test
+    fun `a certificate is proposed with no wallet tags`() {
         val tags = SubgroupBirthCertificateEvent.assembleTags(
             subgroupChatRoomId = subgroupChatRoomId,
             parentChatRoomId = parentChatRoomId,
@@ -364,86 +374,9 @@ class SubgroupBirthCertificateEventTest {
             adminPublicKeys = admins,
             name = name,
             path = path,
-            guardians = guardians,
         )
-
-        assertTrue(SubgroupBirthCertificateEvent.certifies(certificate(tags = tags), subgroupChatRoomId, parentChatRoomId))
-        assertEquals(guardians, SubgroupBirthCertificateEvent.parseGuardians(tags))
-        assertEquals(emptyList(), SubgroupBirthCertificateEvent.parseGuardians(certificate().tags))
-
-        // One unreadable entry makes the list unreadable, rather than shorter.
-        val broken = tags.map { if (it[0] == GuardianTag.TAG_NAME) it.copyOf().also { tag -> tag[2] = "04" + tag[2].drop(2) } else it }
-        assertNull(SubgroupBirthCertificateEvent.parseGuardians(broken.toTypedArray()))
+        assertTrue(tags.none { it[0] == "wallet" || it[0] == "guardian" })
     }
-
-    @Test
-    fun `a guarded certificate carries its keys and reads as guarded`() {
-        val tags = policyTags(SubgroupWalletPolicy.GUARDED, guardians = grant())
-
-        assertEquals(WalletPolicyReading.Decided(SubgroupWalletPolicy.GUARDED), SubgroupBirthCertificateEvent.parseWalletPolicy(tags))
-        assertEquals(grant(), SubgroupBirthCertificateEvent.parseGuardians(tags))
-    }
-
-    @Test
-    fun `an unguarded certificate carries no keys and reads as unguarded`() {
-        val tags = policyTags(SubgroupWalletPolicy.UNGUARDED, guardians = emptyList())
-
-        assertEquals(WalletPolicyReading.Decided(SubgroupWalletPolicy.UNGUARDED), SubgroupBirthCertificateEvent.parseWalletPolicy(tags))
-        assertEquals(emptyList(), SubgroupBirthCertificateEvent.parseGuardians(tags))
-    }
-
-    @Test
-    fun `a certificate from before policies reads as undecided, with keys or without`() {
-        assertEquals(WalletPolicyReading.Undecided, SubgroupBirthCertificateEvent.parseWalletPolicy(certificate().tags))
-        assertEquals(WalletPolicyReading.Undecided, SubgroupBirthCertificateEvent.parseWalletPolicy(policyTags(null, guardians = grant())))
-    }
-
-    @Test
-    fun `a policy that contradicts its keys, or does not read, reads as nothing`() {
-        // Each of these must not fall back to undecided: that would hand the
-        // child the choice its parent took away.
-        val contradictions = mapOf(
-            "guarded with no keys" to policyTags(SubgroupWalletPolicy.GUARDED, guardians = emptyList()),
-            "unguarded with keys" to policyTags(SubgroupWalletPolicy.UNGUARDED, guardians = grant()),
-            "two policies" to policyTags(SubgroupWalletPolicy.UNGUARDED, guardians = emptyList()) + WalletPolicyTag.assemble(SubgroupWalletPolicy.UNGUARDED),
-            "an unknown policy" to policyTags(null, guardians = emptyList()) + arrayOf(WalletPolicyTag.TAG_NAME, "maybe"),
-            "an empty policy" to policyTags(null, guardians = emptyList()) + arrayOf(WalletPolicyTag.TAG_NAME),
-        )
-
-        contradictions.forEach { (what, tags) ->
-            assertNull(SubgroupBirthCertificateEvent.parseWalletPolicy(tags), "a certificate with $what was read")
-        }
-    }
-
-    @Test
-    fun `a policy does not touch what a certificate certifies`() {
-        // Lineage stays six questions. A certificate whose policy reads as nothing
-        // is still the parent's word that the child is its child.
-        listOf(
-            policyTags(SubgroupWalletPolicy.GUARDED, guardians = grant()),
-            policyTags(SubgroupWalletPolicy.UNGUARDED, guardians = emptyList()),
-            policyTags(SubgroupWalletPolicy.GUARDED, guardians = emptyList()),
-        ).forEach { tags ->
-            assertTrue(SubgroupBirthCertificateEvent.certifies(certificate(tags = tags), subgroupChatRoomId, parentChatRoomId))
-        }
-    }
-
-    private fun grant(): List<GuardianDerivation.Guardian> =
-        GuardianDerivation.grant(parentMaterial.thresholdPublicKey.value.toHex(), parentChatRoomId, emptyList(), subgroupChatRoomId)
-
-    private fun policyTags(
-        policy: SubgroupWalletPolicy?,
-        guardians: List<GuardianDerivation.Guardian>,
-    ): Array<Array<String>> = SubgroupBirthCertificateEvent.assembleTags(
-        subgroupChatRoomId = subgroupChatRoomId,
-        parentChatRoomId = parentChatRoomId,
-        thresholdPublicKey = childKey,
-        adminPublicKeys = admins,
-        name = name,
-        path = path,
-        guardians = guardians,
-        walletPolicy = policy,
-    )
 
     private fun certificate(
         content: String = subgroupChatRoomId,

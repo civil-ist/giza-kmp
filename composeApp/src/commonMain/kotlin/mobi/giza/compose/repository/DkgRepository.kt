@@ -1,6 +1,5 @@
 package mobi.giza.compose.repository
 
-import mobi.giza.compose.nostr.subgroup.SubgroupWalletPolicy
 import mobi.giza.compose.database.model.DkgParticipantMessage
 import mobi.giza.compose.database.model.DkgSession
 import mobi.giza.compose.database.model.FrostSigningSession
@@ -86,9 +85,7 @@ interface DkgRepository {
         threshold: Int,
         parentChatRoomId: HexKey? = null,
         participantPublicKeys: Set<HexKey>? = null,
-        subject: String? = null,
-        walletPolicy: SubgroupWalletPolicy? = null,
-        guardianDelay: Long? = null
+        subject: String? = null
     ): DkgSession?
 
     /** What the ritual is waiting on this device's owner for, if anything. */
@@ -229,9 +226,7 @@ interface DkgRepository {
                 threshold: Int,
                 parentChatRoomId: HexKey?,
                 participantPublicKeys: Set<HexKey>?,
-                subject: String?,
-                walletPolicy: SubgroupWalletPolicy?,
-                guardianDelay: Long?
+                subject: String?
             ): DkgSession? = null
 
             override suspend fun pendingApproval(session: DkgSession): DkgApprovalStep? = null

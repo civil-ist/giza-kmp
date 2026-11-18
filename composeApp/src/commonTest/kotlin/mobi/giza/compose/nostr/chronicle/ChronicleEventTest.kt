@@ -14,7 +14,7 @@ import mobi.giza.compose.nostr.chronicle.tags.ChronicleRecipientTag
 import mobi.giza.compose.nostr.frost.FrostSigningEvents
 import mobi.giza.compose.nostr.frost.GroupKeyStateEvent
 import mobi.giza.compose.nostr.subgroup.SubgroupBirthCertificateEvent
-import mobi.giza.compose.nostr.wallet.GroupWalletStatementEvent
+import mobi.giza.compose.nostr.RetiredKinds
 import com.vitorpamplona.quartz.nip01Core.metadata.MetadataEvent
 import com.vitorpamplona.quartz.nip10Notes.TextNoteEvent
 import com.vitorpamplona.quartz.nip65RelayList.AdvertisedRelayListEvent
@@ -185,10 +185,10 @@ class ChronicleEventTest {
         assertEquals(3, TEST_KINDS.all.size)
         assertFalse(TEST_KINDS.isEmpty())
 
-        // Group-signed, with an arm in applyInnerEvent, and still refused: being
-        // signed is not what earns a kind its place, being on the list is.
-        assertFalse(TEST_KINDS.isChroniclable(GroupWalletStatementEvent.KIND))
-        assertNull(TEST_KINDS.applyRank(GroupWalletStatementEvent.KIND))
+        // A Bennu group wallet's statement, which a group signs, and still refused:
+        // being signed is not what earns a kind its place, being on the list is.
+        assertFalse(TEST_KINDS.isChroniclable(RetiredKinds.WALLET.first))
+        assertNull(TEST_KINDS.applyRank(RetiredKinds.WALLET.first))
 
         // And the empty list admits nothing at all.
         assertTrue(ChronicleKinds.NONE.isEmpty())

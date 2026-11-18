@@ -1,7 +1,5 @@
 package mobi.giza.compose.text
 
-import mobi.giza.compose.nostr.subgroup.WalletPolicyReading
-import mobi.giza.compose.nostr.subgroup.SubgroupWalletPolicy
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import mobi.giza.compose.managers.SharedKeyDerivation
@@ -9,7 +7,6 @@ import mobi.giza.compose.managers.WalletRefusal
 import mobi.giza.compose.nostr.RetiredKinds
 import mobi.giza.compose.nostr.frost.GroupKeyStateEvent
 import mobi.giza.compose.nostr.subgroup.SubgroupBirthCertificateEvent
-import mobi.giza.compose.nostr.wallet.GroupWalletStatementEvent
 
 /**
  * An event a group is being asked to sign, said in words.
@@ -35,6 +32,12 @@ object ProposedEvent {
      * person: a caller with profiles to hand passes them, and one without gets
      * the summary without a name rather than a wrong one.
      */
+    /**
+     * What a session over a Bennu peer's wallet says: a transaction, a sweep, or a
+     * wallet's event. Declined on arrival, so said without reading what it spends.
+     */
+    val WALLET = Summary(label = "A wallet's to sign", detail = WalletRefusal.REASON)
+
     fun summarize(event: Event, nameOf: (HexKey) -> String? = { null }): Summary = when (event.kind) {
         // The one thing a group signs that is about the group rather than about
         // its work, and the only one a member sees before the room has done
@@ -63,52 +66,12 @@ object ProposedEvent {
                     .size
                     .takeIf { it > 0 }
                     ?.let { "run by $it members" },
-                // The promise this certificate makes on the group's behalf, said
-                // as one: a guardian key is this group, and every group above it,
-                // able to spend from the subgroup's wallet if it opens a guarded one.
-                SubgroupBirthCertificateEvent.parseGuardians(event.tags)
-                    ?.size
-                    ?.takeIf { it > 0 }
-                    ?.let { count ->
-                        when (count) {
-                            1 -> "this group can spend from its wallet"
-                            2 -> "this group and the one above it can spend from its wallet"
-                            else -> "this group and the ${count - 1} above it can spend from its wallet"
-                        }
-                    },
-                // How long this group's own leaf waits, which its coordinator
-                // chose; every inherited one keeps its own. docs/guardian-delay.md.
-                SubgroupBirthCertificateEvent.parseGuardians(event.tags)
-                    ?.firstOrNull()
-                    ?.let { "this group after ${BlockDuration.describe(it.delay)}" },
-                // The decision this certificate makes for the child, said in both
-                // directions: an absent line is not a decision anybody can be said
-                // to have read. An older certificate decides nothing and says so
-                // by saying nothing, as it always has.
-                when (SubgroupBirthCertificateEvent.parseWalletPolicy(event.tags)) {
-                    WalletPolicyReading.Decided(SubgroupWalletPolicy.GUARDED) -> "its wallet must be guarded"
-                    WalletPolicyReading.Decided(SubgroupWalletPolicy.UNGUARDED) -> "its wallet will not be guarded"
-                    else -> null
-                }
             ).joinToString(" · ")
-        )
-
-        // The group opening a wallet. What a member is agreeing to is that the
-        // group keeps coins here, so the summary names the network -- the one
-        // thing that changes what the coins are worth -- and the account, and
-        // not the xpub, which is a derivation of the room's key nobody can check
-        // by eye.
-        GroupWalletStatementEvent.KIND -> Summary(
-            label = "Open a group onchain wallet",
-            detail = GroupWalletStatementEvent.read(event.tags, event.content)?.let { statement ->
-                "On ${GroupWalletStatementEvent.chainName(statement.chain)}, account ${statement.account}"
-            } ?: "A wallet statement this device cannot read"
         )
 
         // A Bennu wallet's: declined on arrival, and said as what it is rather than
         // as a number. docs/giza-wallet-removal.md.
-        in RetiredKinds.WALLET, in RetiredKinds.GROUP_LIGHTNING ->
-            Summary(label = "A wallet's to sign", detail = WalletRefusal.REASON)
+        in RetiredKinds.WALLET, in RetiredKinds.GROUP_LIGHTNING -> WALLET
 
         else -> Summary(label = "Event of kind ${event.kind}", detail = event.content)
     }

@@ -1,6 +1,7 @@
 package mobi.giza.compose.managers
 
-import mobi.giza.compose.nostr.subgroup.tags.GuardianDelayTag
+import mobi.giza.compose.database.model.isGuardedSubgroup
+
 import androidx.room3.Room
 import com.vitorpamplona.quartz.marmot.mip01Groups.MarmotGroupData
 import com.vitorpamplona.quartz.marmot.mls.crypto.Ed25519
@@ -36,9 +37,6 @@ import mobi.giza.compose.database.model.types.DkgRitualStage
 import mobi.giza.compose.extensions.toHex
 import mobi.giza.compose.nostr.Relays
 import mobi.giza.compose.nostr.dkg.DkgRitualEvents
-import mobi.giza.compose.nostr.subgroup.SubgroupWalletPolicy
-import mobi.giza.compose.nostr.subgroup.tags.WalletPolicyTag
-import mobi.giza.compose.database.model.subgroupWalletPolicy
 
 /**
  * A subgroup's key ceremony, held in the room of the group making it.
@@ -117,8 +115,6 @@ class SubgroupCeremonyInParentRoomTest {
 
     private suspend fun openCeremony(
         room: LocalChatRoom,
-        walletPolicy: SubgroupWalletPolicy? = null,
-        guardianDelay: Long? = null,
     ) = ChillDkgRitualManager.proposeRitual(
         database = parent,
         localChatRoom = room,
@@ -128,8 +124,6 @@ class SubgroupCeremonyInParentRoomTest {
         parentChatRoomId = parentRoomId,
         participantPublicKeys = admins,
         subject = "Translation",
-        walletPolicy = walletPolicy,
-        guardianDelay = guardianDelay
     )
 
     private suspend fun innerEvents(database: GizaDatabase) = database.marmotInnerEventDao()
@@ -232,194 +226,51 @@ class SubgroupCeremonyInParentRoomTest {
         }
     }
 
+    /** Giza's ceremony carries no wallet tag at all. docs/giza-wallet-removal.md. */
+    @Test
+    fun `a subgroup's ceremony carries no wallet tag`(): Unit = runBlocking {
+        openCeremony(parentRoom())
+
+        innerEvents(parent).forEach {
+            assertNull(DkgRitualEvents.parseWalletPolicy(it.tags), "kind ${it.kind} carries a wallet tag")
+            assertTrue(it.tags.none { tag -> tag.firstOrNull() == "guardian_delay" }, "kind ${it.kind} carries a delay")
+        }
+    }
+
     /**
-     * The coordinator's choice of wallet policy reaches every admin before they
-     * join -- docs/subgroup-wallet-policy.md, Phase 2. It is what the join screen
-     * shows and what the certificate is later proposed under, so it has to be on
-     * every admin's session, not only the coordinator's.
+     * A Bennu coordinator's subgroup ceremony for a guarded wallet. Its certificate
+     * has to be guarded, which Giza declines to sign, so Giza does not join it: the
+     * proposal is filed with what it said, the join screen says why, and approving
+     * publishes nothing (W5).
      */
     @Test
-    fun `the wallet policy travels on the proposal and lands on every admin's session`(): Unit = runBlocking {
+    fun `a guarded subgroup's ceremony is filed and not joined`(): Unit = runBlocking {
         val room = parentRoom()
-        val session = openCeremony(room, SubgroupWalletPolicy.GUARDED)
-        assertEquals(SubgroupWalletPolicy.GUARDED, session.subgroupWalletPolicy)
+        val session = openCeremony(room)
+        val proposal = assertNotNull(innerEvents(parent).firstOrNull { it.kind == DkgRitualEvents.PROPOSAL }).asEvent()
+        val guarded = Event(proposal.id, proposal.pubKey, proposal.createdAt, proposal.kind, proposal.tags + arrayOf(arrayOf("wallet", "guarded")), proposal.content, proposal.sig)
 
-        val proposal = assertNotNull(
-            innerEvents(parent).firstOrNull { it.kind == DkgRitualEvents.PROPOSAL }
-        )
-        assertEquals(
-            WalletPolicyTag.Result.Present(SubgroupWalletPolicy.GUARDED),
-            DkgRitualEvents.parseWalletPolicy(proposal.tags),
-        )
-        innerEvents(parent).filterNot { it.kind == DkgRitualEvents.PROPOSAL }.forEach {
-            assertEquals(WalletPolicyTag.Result.Absent, DkgRitualEvents.parseWalletPolicy(it.tags), "kind ${it.kind} repeats the policy")
-        }
-
+        val theirRoom = receiverRoom()
         ChillDkgRitualManager.processRitualPayload(
             database = receiver,
-            localChatRoom = receiverRoom(),
-            innerEvent = proposal.asEvent(),
-            userPublicKey = alice,
-            nostrPrivateKey = aliceKeys.privKey!!
-        )
-        assertEquals(
-            SubgroupWalletPolicy.GUARDED,
-            receiver.dkgSessionDao().getSessionById(session.id)?.subgroupWalletPolicy,
-        )
-    }
-
-    /** docs/guardian-delay.md, Phase 4: the delay travels as the policy does, one field further. */
-    @Test
-    fun `the guardian delay travels on the proposal and lands on every admin's session`(): Unit = runBlocking {
-        val session = openCeremony(parentRoom(), SubgroupWalletPolicy.GUARDED, guardianDelay = 4_320)
-        assertEquals(4_320L, session.guardianDelay)
-
-        val proposal = assertNotNull(innerEvents(parent).firstOrNull { it.kind == DkgRitualEvents.PROPOSAL })
-        assertEquals(GuardianDelayTag.Result.Present(4_320), DkgRitualEvents.parseGuardianDelay(proposal.tags))
-        innerEvents(parent).filterNot { it.kind == DkgRitualEvents.PROPOSAL }.forEach {
-            assertEquals(GuardianDelayTag.Result.Absent, DkgRitualEvents.parseGuardianDelay(it.tags), "kind ${it.kind} repeats the delay")
-        }
-
-        ChillDkgRitualManager.processRitualPayload(
-            database = receiver,
-            localChatRoom = receiverRoom(),
-            innerEvent = proposal.asEvent(),
-            userPublicKey = alice,
-            nostrPrivateKey = aliceKeys.privKey!!
-        )
-        assertEquals(4_320L, receiver.dkgSessionDao().getSessionById(session.id)?.guardianDelay)
-    }
-
-    @Test
-    fun `a guarded proposal with no delay files none`(): Unit = runBlocking {
-        val session = openCeremony(parentRoom(), SubgroupWalletPolicy.GUARDED)
-        val proposal = assertNotNull(innerEvents(parent).firstOrNull { it.kind == DkgRitualEvents.PROPOSAL })
-        ChillDkgRitualManager.processRitualPayload(
-            database = receiver,
-            localChatRoom = receiverRoom(),
-            innerEvent = proposal.asEvent(),
-            userPublicKey = alice,
-            nostrPrivateKey = aliceKeys.privKey!!
-        )
-        val joined = assertNotNull(receiver.dkgSessionDao().getSessionById(session.id))
-        assertNull(joined.guardianDelay, "certified later at the default")
-    }
-
-    @Test
-    fun `a proposal whose delay is out of range, unreadable, or unguarded is dropped`(): Unit = runBlocking {
-        val receiving = receiverRoom()
-        val cases = mapOf(
-            "five blocks" to (SubgroupWalletPolicy.GUARDED to arrayOf(GuardianDelayTag.TAG_NAME, "5")),
-            "a word" to (SubgroupWalletPolicy.GUARDED to arrayOf(GuardianDelayTag.TAG_NAME, "twelve")),
-            "an unguarded subgroup" to (SubgroupWalletPolicy.UNGUARDED to arrayOf(GuardianDelayTag.TAG_NAME, "144")),
-        )
-        cases.entries.forEachIndexed { index, (name, case) ->
-            val (policy, delayTag) = case
-            val sessionId = "a${index}".padEnd(64, '0')
-            val proposal = Event(
-                id = "b${index}".padEnd(64, '0'),
-                pubKey = user,
-                createdAt = 1,
-                kind = DkgRitualEvents.PROPOSAL,
-                tags = admins.map { arrayOf("p", it) }.toTypedArray() +
-                    DkgRitualEvents.assembleTags(
-                        sessionId = sessionId,
-                        threshold = quorum,
-                        parentChatRoomId = parentRoomId,
-                        subject = "Translation",
-                        walletPolicy = policy,
-                    ) + arrayOf(delayTag),
-                content = "",
-                sig = ""
-            )
-            ChillDkgRitualManager.processRitualPayload(
-                database = receiver,
-                localChatRoom = receiving,
-                innerEvent = proposal,
-                userPublicKey = alice,
-                nostrPrivateKey = aliceKeys.privKey!!
-            )
-            assertNull(receiver.dkgSessionDao().getSessionById(sessionId), "a proposal with $name was joined")
-        }
-    }
-
-    @Test
-    fun `only a guarded subgroup's ceremony can carry a delay, and only one in range`(): Unit = runBlocking {
-        val room = parentRoom()
-        listOf(SubgroupWalletPolicy.UNGUARDED to 144L, SubgroupWalletPolicy.GUARDED to 5L, SubgroupWalletPolicy.GUARDED to 65_536L)
-            .forEach { (policy, delay) ->
-                assertTrue(runCatching { openCeremony(room, policy, guardianDelay = delay) }.isFailure, "$policy at $delay")
-            }
-        assertTrue(innerEvents(parent).isEmpty(), "and nothing goes out")
-    }
-
-    @Test
-    fun `a subgroup proposal from a build before policies carries none`(): Unit = runBlocking {
-        val session = openCeremony(parentRoom())
-        assertNull(session.walletPolicy)
-
-        val proposal = assertNotNull(
-            innerEvents(parent).firstOrNull { it.kind == DkgRitualEvents.PROPOSAL }
-        )
-        ChillDkgRitualManager.processRitualPayload(
-            database = receiver,
-            localChatRoom = receiverRoom(),
-            innerEvent = proposal.asEvent(),
-            userPublicKey = alice,
-            nostrPrivateKey = aliceKeys.privKey!!
-        )
-        val joined = assertNotNull(receiver.dkgSessionDao().getSessionById(session.id))
-        assertNull(joined.walletPolicy, "joined, with nothing to show at the gate")
-    }
-
-    @Test
-    fun `a proposal whose wallet policy does not read is dropped`(): Unit = runBlocking {
-        val proposal = Event(
-            id = "cc".repeat(32),
-            pubKey = user,
-            createdAt = 1,
-            kind = DkgRitualEvents.PROPOSAL,
-            tags = admins.map { arrayOf("p", it) }.toTypedArray() +
-                DkgRitualEvents.assembleTags(
-                    sessionId = "ab".repeat(32),
-                    threshold = quorum,
-                    parentChatRoomId = parentRoomId,
-                    subject = "Translation",
-                ) + arrayOf(arrayOf(WalletPolicyTag.TAG_NAME, "maybe")),
-            content = "",
-            sig = ""
-        )
-
-        ChillDkgRitualManager.processRitualPayload(
-            database = receiver,
-            localChatRoom = receiverRoom(),
-            innerEvent = proposal,
+            localChatRoom = theirRoom,
+            innerEvent = guarded,
             userPublicKey = alice,
             nostrPrivateKey = aliceKeys.privKey!!
         )
 
-        assertNull(
-            receiver.dkgSessionDao().getSessionById("ab".repeat(32)),
-            "an admin is not enrolled in a ceremony whose policy they could not be shown",
+        val filed = assertNotNull(receiver.dkgSessionDao().getSessionById(session.id))
+        assertEquals("guarded", filed.walletPolicy)
+        assertTrue(filed.isGuardedSubgroup)
+
+        ChillDkgRitualManager.approve(
+            database = receiver,
+            localChatRoom = theirRoom,
+            sessionId = filed.id,
+            step = DkgApprovalStep.HOST_KEY,
+            nostrPrivateKey = aliceKeys.privKey!!
         )
-    }
-
-    @Test
-    fun `only a subgroup's ceremony can carry a wallet policy`(): Unit = runBlocking {
-        val refused = runCatching {
-            ChillDkgRitualManager.proposeRitual(
-                database = parent,
-                localChatRoom = parentRoom(),
-                userPublicKey = user,
-                nostrPrivateKey = coordinator.privKey!!,
-                threshold = quorum,
-                participantPublicKeys = admins,
-                walletPolicy = SubgroupWalletPolicy.UNGUARDED,
-            )
-        }
-
-        assertTrue(refused.isFailure)
-        assertTrue(innerEvents(parent).isEmpty(), "and nothing goes out")
+        assertTrue(innerEvents(receiver).isEmpty(), "nothing goes out: Giza does not join it")
     }
 
     /**

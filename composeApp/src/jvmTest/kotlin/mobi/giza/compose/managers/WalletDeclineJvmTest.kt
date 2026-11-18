@@ -33,6 +33,8 @@ import mobi.giza.compose.extensions.toHex
 import mobi.giza.compose.nostr.dkg.DkgRitualEvents
 import mobi.giza.compose.nostr.frost.FrostSigningEvents
 import mobi.giza.compose.nostr.subgroup.SubgroupBirthCertificateEvent
+import mobi.giza.compose.nostr.RetiredKinds
+import mobi.giza.compose.nostr.frost.GroupKeyStateEvent
 
 /**
  * Giza declines what is a wallet's to sign, out loud (docs/giza-wallet-removal.md,
@@ -202,6 +204,45 @@ class WalletDeclineJvmTest {
     fun `a birth certificate that grants guardian keys is declined`() = runBlocking {
         assertDeclinedAsWallet(
             proposalReachesBob(SubgroupBirthCertificateEvent.KIND, tags = arrayOf(arrayOf("guardian", "02".padEnd(66, '0'), "12")))
+        )
+    }
+
+    @Test
+    fun `a transaction proposal is filed declined without being read`() = runBlocking {
+        openDevice(bob)
+        FrostSigningManager.processSigningPayload(
+            database = db,
+            localChatRoom = room,
+            innerEvent = Event(
+                id = "spend".padEnd(64, '0'),
+                pubKey = alice,
+                createdAt = Clock.System.now().epochSeconds,
+                kind = RetiredKinds.TRANSACTION_PROPOSAL,
+                tags = FrostSigningEvents.assembleTags(sessionId = "t".repeat(64), dkgSessionId = ceremonyId) +
+                    arrayOf(arrayOf("chain", "mainnet"), arrayOf("account", "0")),
+                content = "cHNidP8=",
+                sig = ""
+            ),
+            userPublicKey = bob
+        )
+
+        assertEquals(FrostSigningSubject.TRANSACTION, db.frostSigningSessionDao().getSessionById("t".repeat(64))?.subject)
+        assertDeclinedAsWallet("t".repeat(64))
+    }
+
+    @Test
+    fun `a key state carrying a guarded certificate is declined`() = runBlocking {
+        val certificate = Event(
+            id = "c".repeat(64),
+            pubKey = "d".repeat(64),
+            createdAt = 1_700_000_000,
+            kind = SubgroupBirthCertificateEvent.KIND,
+            tags = arrayOf(arrayOf("d", roomId), arrayOf("wallet", "guarded")),
+            content = roomId,
+            sig = "e".repeat(128)
+        )
+        assertDeclinedAsWallet(
+            proposalReachesBob(GroupKeyStateEvent.KIND, tags = arrayOf(arrayOf("birth_certificate", certificate.toJson())))
         )
     }
 

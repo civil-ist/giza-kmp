@@ -1,10 +1,5 @@
 package mobi.giza.compose.database.repository
 
-import mobi.giza.compose.database.model.GroupTransaction
-import mobi.giza.compose.wallet.GroupSpend
-import fr.acinq.bitcoin.Chain
-import fr.acinq.bitcoin.OutPoint
-import fr.acinq.bitcoin.psbt.Psbt
 import co.touchlab.kermit.Logger
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
@@ -21,7 +16,6 @@ import mobi.giza.compose.database.model.intermdiate.FrostSignerTally
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
 import mobi.giza.compose.database.model.intermdiate.LocalFrostSigningSession
 import mobi.giza.compose.managers.FrostSigningManager
-import mobi.giza.compose.managers.GroupWalletDerivation
 import mobi.giza.compose.nostr.dkg.DkgRitualEvents
 import mobi.giza.compose.nostr.frost.FrostSigningEvents
 import mobi.giza.compose.repository.FrostSigningRepository
@@ -132,69 +126,6 @@ class DatabaseFrostSigningRepository(
         logger.e("Error proposing a signature in ${localChatRoom.chatRoom.id}", e)
         null
     }
-
-    override suspend fun proposeSpend(
-        localChatRoom: LocalChatRoom,
-        userPublicKey: HexKey,
-        psbt: Psbt,
-        chain: Chain,
-    ): FrostSigningSession? = proposing(localChatRoom) {
-        FrostSigningManager.proposeSpend(
-            database = database,
-            localChatRoom = localChatRoom,
-            userPublicKey = userPublicKey,
-            psbt = psbt,
-            chain = chain,
-        )
-    }
-
-    override suspend fun proposeGuardianSpend(
-        localChatRoom: LocalChatRoom,
-        userPublicKey: HexKey,
-        psbt: Psbt,
-        descendantChatRoomId: String,
-        chain: Chain,
-    ): FrostSigningSession? = proposing(localChatRoom) {
-        FrostSigningManager.proposeGuardianSpend(
-            database = database,
-            localChatRoom = localChatRoom,
-            userPublicKey = userPublicKey,
-            psbt = psbt,
-            descendantChatRoomId = descendantChatRoomId,
-            chain = chain,
-        )
-    }
-
-    override suspend fun checkedSpend(sessionId: String): GroupSpend.Checked? = try {
-        FrostSigningManager.checkedSpend(database, sessionId)
-    } catch (e: Throwable) {
-        logger.e("Error checking the spend of $sessionId", e)
-        null
-    }
-
-    override suspend fun reservedOutPoints(chatRoomId: String): Set<OutPoint> = try {
-        FrostSigningManager.reservedOutPoints(database, chatRoomId)
-    } catch (e: Throwable) {
-        logger.e("Error reading the coins reserved in $chatRoomId", e)
-        emptySet()
-    }
-
-    override suspend fun reservedChangeIndices(chatRoomId: String, account: GroupWalletDerivation.Account): Set<Long> = try {
-        FrostSigningManager.reservedChangeIndices(database, chatRoomId, account)
-    } catch (e: Throwable) {
-        logger.e("Error reading the change addresses reserved in $chatRoomId", e)
-        emptySet()
-    }
-
-    override suspend fun reservedFundingIndices(chatRoomId: String, account: GroupWalletDerivation.Account): Set<Long> = try {
-        FrostSigningManager.reservedFundingIndices(database, chatRoomId, account)
-    } catch (e: Throwable) {
-        logger.e("Error reading the funding addresses reserved in $chatRoomId", e)
-        emptySet()
-    }
-
-    override fun observeGroupTransactions(chatRoomId: String): Flow<List<GroupTransaction>> =
-        database.groupTransactionDao().observeByChatRoomId(chatRoomId)
 
     override suspend fun resend(localChatRoom: LocalChatRoom, sessionId: String): Boolean = try {
         FrostSigningManager.resend(

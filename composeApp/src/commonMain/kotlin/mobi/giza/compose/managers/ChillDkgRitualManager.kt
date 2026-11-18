@@ -1,9 +1,7 @@
 package mobi.giza.compose.managers
 
-import mobi.giza.compose.nostr.subgroup.tags.GuardianDelayTag
-import mobi.giza.compose.database.model.subgroupWalletPolicy
-import mobi.giza.compose.nostr.subgroup.tags.WalletPolicyTag
-import mobi.giza.compose.nostr.subgroup.SubgroupWalletPolicy
+import mobi.giza.compose.database.model.isGuardedSubgroup
+
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.model.ChatMessage
 import mobi.giza.compose.database.model.DkgParticipantMessage
@@ -187,17 +185,6 @@ object ChillDkgRitualManager {
      * and is carried to the other admins on the proposal because there is no
      * longer a room of its own for them to read it off.
      *
-     * [walletPolicy] is what the subgroup's wallet is to be, as the coordinator
-     * chose it on the picker -- carried on the proposal so every admin is told
-     * before joining, and on the session so whoever proposes the birth
-     * certificate proposes it under the same one. Only a subgroup's ceremony has
-     * one. See `docs/subgroup-wallet-policy.md`.
-     *
-     * [guardianDelay] is the delay, in blocks, the coordinator chose for the
-     * parent's own leaf in a guarded subgroup's wallet, carried the same way and
-     * for the same reasons. Only a guarded ceremony has one, and it is in
-     * `GuardianDerivation.DELAY_RANGE`. See `docs/guardian-delay.md`.
-     *
      * Throws when the group or the threshold cannot support one; the UI checks
      * both before offering the button, so reaching either is a bug rather than a
      * user error.
@@ -211,23 +198,7 @@ object ChillDkgRitualManager {
         parentChatRoomId: HexKey? = null,
         participantPublicKeys: Set<HexKey>? = null,
         subject: String? = null,
-        walletPolicy: SubgroupWalletPolicy? = null,
-        guardianDelay: Long? = null
     ): DkgSession {
-        // A policy is for a subgroup's wallet, and a ceremony with no parent makes
-        // no subgroup. `acceptProposal` drops the same thing on the way in.
-        // Before the running check, which would otherwise hand back a ceremony
-        // for a question this one should never have asked.
-        require(walletPolicy == null || parentChatRoomId != null) {
-            "Only a subgroup's ceremony carries a wallet policy"
-        }
-        // A delay is a guarded wallet's, and within what a leaf can carry.
-        require(guardianDelay == null || walletPolicy == SubgroupWalletPolicy.GUARDED) {
-            "Only a guarded subgroup's ceremony carries a guardian delay"
-        }
-        require(guardianDelay == null || guardianDelay in GuardianDerivation.DELAY_RANGE) {
-            "A guardian's delay is ${GuardianDerivation.MIN_DELAY} to ${GuardianDerivation.MAX_DELAY} blocks, not $guardianDelay"
-        }
 
         // Built the way a receiver rebuilds it from the proposal — the p-tags
         // `broadcast` writes, plus this device — so both sides count the same `n`
@@ -326,8 +297,6 @@ object ChillDkgRitualManager {
             // subgroup's ceremony runs in the parent's room over a subset of it.
             participantPublicKeys = DkgSession.formatParticipants(members),
             subject = ceremonySubject,
-            walletPolicy = walletPolicy?.tagValue,
-            guardianDelay = guardianDelay,
             hostPublicKey = deriveHostPublicKey(nostrPrivateKey).value.toHex(),
             // Fresh per session. Persisted because participantStep1/2 are pure in
             // it, which is what makes the whole ritual restart-safe.
@@ -506,37 +475,6 @@ object ChillDkgRitualManager {
             return null
         }
 
-        // A policy is only for a subgroup's wallet, and one that does not read is
-        // not one to join on the assumption it says nothing: an admin would be
-        // shown no policy and then asked to sign a key state under one.
-        val walletPolicy = when (val tag = DkgRitualEvents.parseWalletPolicy(innerEvent.tags)) {
-            WalletPolicyTag.Result.Absent -> null
-            WalletPolicyTag.Result.Unreadable -> {
-                logger.w("DKG proposal $sessionId carries a wallet policy that does not read; dropping")
-                return null
-            }
-            is WalletPolicyTag.Result.Present -> tag.policy
-        }
-        if (walletPolicy != null && DkgRitualEvents.parseParentChatRoomId(innerEvent.tags) == null) {
-            logger.w("DKG proposal $sessionId carries a wallet policy and names no parent; dropping")
-            return null
-        }
-
-        // The same for the delay: a guarded subgroup's only, and in range. An
-        // admin shown no delay must not be asked to sign a certificate under one.
-        val guardianDelay = when (val tag = DkgRitualEvents.parseGuardianDelay(innerEvent.tags)) {
-            GuardianDelayTag.Result.Absent -> null
-            GuardianDelayTag.Result.Unreadable -> {
-                logger.w("DKG proposal $sessionId carries a guardian delay that does not read; dropping")
-                return null
-            }
-            is GuardianDelayTag.Result.Present -> tag.delay
-        }
-        if (guardianDelay != null && walletPolicy != SubgroupWalletPolicy.GUARDED) {
-            logger.w("DKG proposal $sessionId carries a guardian delay for a subgroup that is not guarded; dropping")
-            return null
-        }
-
         val session = DkgSession(
             id = sessionId,
             chatRoomId = localChatRoom.chatRoom.id,
@@ -561,10 +499,10 @@ object ChillDkgRitualManager {
             // on it, and the certificate the parent's quorum signs is over this
             // name, so an admin who dislikes it declines that.
             subject = DkgRitualEvents.parseSubject(innerEvent.tags),
-            // What the subgroup's wallet is to be, as claimed -- shown at the join
-            // gate, so joining is agreeing to it. See the checks above.
-            walletPolicy = walletPolicy?.tagValue,
-            guardianDelay = guardianDelay,
+            // What a Bennu coordinator said the subgroup's wallet is to be, as
+            // written: Giza does not join a guarded one (W5), and the join screen
+            // says so. docs/giza-wallet-removal.md.
+            walletPolicy = DkgRitualEvents.parseWalletPolicy(innerEvent.tags),
             hostPublicKey = deriveHostPublicKey(nostrPrivateKey).value.toHex(),
             round1Random = RandomInstance.bytes(32).toHex(),
             round2AuxRandom = RandomInstance.bytes(32).toHex(),
@@ -1270,6 +1208,15 @@ object ChillDkgRitualManager {
             return
         }
 
+        // A guarded subgroup's ceremony is one Giza does not join: its certificate
+        // has to be guarded, and Giza takes no part in wallets (W5,
+        // docs/giza-wallet-removal.md). The join screen says so and offers no
+        // button; this is the backstop.
+        if (step == DkgApprovalStep.HOST_KEY && session.isGuardedSubgroup) {
+            logger.w("Ritual $sessionId makes a guarded subgroup; not joining")
+            return
+        }
+
         val now = Clock.System.now()
         update(database, session) {
             when (step) {
@@ -1535,9 +1482,6 @@ object ChillDkgRitualManager {
             threshold = if (includeThreshold) session.threshold else null,
             parentChatRoomId = if (includeParent) session.parentChatRoomId else null,
             subject = subject,
-            // With the parent, and for the same reason: only on the proposal.
-            walletPolicy = if (includeParent) session.subgroupWalletPolicy else null,
-            guardianDelay = if (includeParent) session.guardianDelay else null
         )
 
         val createdAt = Clock.System.now().epochSeconds

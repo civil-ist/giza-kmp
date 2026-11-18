@@ -1,12 +1,8 @@
 package mobi.giza.compose.ui.composable
 
-import mobi.giza.compose.ui.composable.widgets.delayText
-import mobi.giza.compose.nostr.subgroup.SubgroupWalletPolicy
-import mobi.giza.compose.managers.GuardianDerivation
-import mobi.giza.compose.database.model.subgroupWalletPolicy
 import org.jetbrains.compose.resources.stringResource
-import mobi.giza.compose.resources.the_subgroup_s_wallet_will_not_be_guarded
-import mobi.giza.compose.resources.the_subgroup_s_wallet_will_be_guarded
+import mobi.giza.compose.resources.this_subgroup_s_wallet_is_to_be_guarded
+import mobi.giza.compose.database.model.isGuardedSubgroup
 import mobi.giza.compose.resources.Res
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -15,7 +11,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
 import mobi.giza.compose.database.model.types.DkgApprovalStep
 import mobi.giza.compose.repository.ChatRepository
 import mobi.giza.compose.repository.DkgRepository
@@ -56,7 +51,8 @@ fun DkgJoinApprovalScreen(
         activeIdentityStateFlow = activeIdentityStateFlow,
         chatRepository = chatRepository,
         dkgRepository = dkgRepository,
-        onDone = onDone
+        onDone = onDone,
+        canApprove = { state -> !state.session.isGuardedSubgroup },
     ) { state ->
         val session = state.session
         val group = state.localChatRoom.chatRoom.subject ?: "this group"
@@ -67,24 +63,14 @@ fun DkgJoinApprovalScreen(
             style = MaterialTheme.typography.bodyLarge
         )
 
-        // What the subgroup's wallet will be, as the coordinator chose it and the
-        // parent's quorum will sign it -- the one place an admin is told before
-        // joining is agreeing to it. A ceremony with no policy says nothing.
-        // See docs/subgroup-wallet-policy.md.
-        session.subgroupWalletPolicy?.let { policy ->
+        // A Bennu subgroup whose wallet is to be guarded: its certificate has to
+        // be guarded, which Giza does not sign, so it does not join (W5,
+        // docs/giza-wallet-removal.md). Said rather than hidden.
+        if (session.isGuardedSubgroup) {
             Text(
-                text = when (policy) {
-                    // The parent's own leaf's delay, as the coordinator chose it --
-                    // or the default an older build's ceremony is certified at.
-                    // An inherited ancestor's is not here: a member deciding
-                    // whether to join cannot check it. docs/guardian-delay.md.
-                    SubgroupWalletPolicy.GUARDED -> stringResource(
-                        Res.string.the_subgroup_s_wallet_will_be_guarded,
-                        delayText(session.guardianDelay ?: GuardianDerivation.DEFAULT_DELAY)
-                    )
-                    SubgroupWalletPolicy.UNGUARDED -> stringResource(Res.string.the_subgroup_s_wallet_will_not_be_guarded)
-                },
-                style = MaterialTheme.typography.bodyLarge
+                text = stringResource(Res.string.this_subgroup_s_wallet_is_to_be_guarded),
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.error
             )
         }
 

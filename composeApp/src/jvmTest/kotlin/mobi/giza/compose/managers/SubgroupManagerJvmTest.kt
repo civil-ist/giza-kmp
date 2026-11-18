@@ -1,7 +1,5 @@
 package mobi.giza.compose.managers
 
-import mobi.giza.compose.nostr.subgroup.WalletPolicyReading
-import mobi.giza.compose.nostr.subgroup.SubgroupWalletPolicy
 import androidx.room3.Room
 import com.vitorpamplona.quartz.marmot.mip01Groups.MarmotGroupData
 import com.vitorpamplona.quartz.marmot.mls.crypto.Ed25519
@@ -131,30 +129,6 @@ class SubgroupManagerJvmTest {
         assertNull(subgroup.room)
         assertFalse(subgroup.isJoined)
         assertNull(subgroup.keyState)
-    }
-
-    @Test
-    fun `a listed child carries what its parent decided about its wallet`(): Unit = runBlocking {
-        seedRoom(parentRoomId)
-        record(
-            certificate(
-                tags = SubgroupBirthCertificateEvent.assembleTags(
-                    subgroupChatRoomId = childRoomId,
-                    parentChatRoomId = parentRoomId,
-                    thresholdPublicKey = childMaterial.thresholdPublicKey.value.toHex(),
-                    adminPublicKeys = listOf(user, alice, bob),
-                    name = "Translation team",
-                    path = path,
-                    walletPolicy = SubgroupWalletPolicy.UNGUARDED,
-                )
-            )
-        )
-        record(certificate(subgroupMaterial = siblingMaterial))
-
-        val subgroups = SubgroupManager.subgroupsOf(db, parentRoomId).associateBy { it.chatRoomId }
-
-        assertEquals(WalletPolicyReading.Decided(SubgroupWalletPolicy.UNGUARDED), subgroups.getValue(childRoomId).walletPolicy)
-        assertEquals(WalletPolicyReading.Undecided, subgroups.getValue(siblingRoomId).walletPolicy, "a certificate from before policies")
     }
 
     @Test
@@ -523,19 +497,14 @@ class SubgroupManagerJvmTest {
 
     // ---- no wallet: docs/giza-wallet-removal.md, Phase 1 ------------------
 
-    /** The parent made a subgroup of a grandparent, under [policy]. */
-    private suspend fun parentIs(policy: SubgroupWalletPolicy?) {
-        val grandparentRoomId = roomOf(strangerMaterial)
-        val inherited = if (policy == SubgroupWalletPolicy.UNGUARDED) {
-            emptyList()
-        } else {
-            GuardianDerivation.grant(strangerMaterial.thresholdPublicKey.value.toHex(), grandparentRoomId, emptyList(), parentRoomId)
-        }
-        fileParentage(inherited, policy)
+    /** The parent made a subgroup of a grandparent, whose Bennu certificate carries [policy]. */
+    private suspend fun parentIs(policy: String?) {
+        fileParentage(policy?.let { arrayOf(arrayOf("wallet", it)) } ?: emptyArray())
     }
 
-    private fun ceremonyUnder(policy: SubgroupWalletPolicy?) =
-        completedChildCeremony().copy(walletPolicy = policy?.tagValue)
+    /** A ceremony a Bennu coordinator proposed under [policy], as the proposal's `wallet` tag said. */
+    private fun ceremonyUnder(policy: String?) =
+        completedChildCeremony().copy(walletPolicy = policy)
 
     private fun walletTagsOf(certificate: Event) =
         certificate.tags.filter { it.firstOrNull() == "wallet" || it.firstOrNull() == "guardian" || it.firstOrNull() == "guardian_delay" }
@@ -548,14 +517,14 @@ class SubgroupManagerJvmTest {
 
     @Test
     fun `a ceremony an older build proposed as guarded is still certified plain`(): Unit = runBlocking {
-        val proposed = proposedCertificate(parentWith(listOf(alice, bob)), ceremonyUnder(SubgroupWalletPolicy.GUARDED))
+        val proposed = proposedCertificate(parentWith(listOf(alice, bob)), ceremonyUnder("guarded"))
         assertEquals(emptyList(), walletTagsOf(proposed))
     }
 
     @Test
     fun `under an unguarded parent a subgroup is certified plain`(): Unit = runBlocking {
         val parentRoom = parentWith(listOf(alice, bob))
-        parentIs(SubgroupWalletPolicy.UNGUARDED)
+        parentIs("unguarded")
 
         val proposed = proposedCertificate(parentRoom, ceremonyUnder(null))
         assertEquals(emptyList(), walletTagsOf(proposed))
@@ -565,7 +534,7 @@ class SubgroupManagerJvmTest {
     @Test
     fun `under a guarded parent nothing is proposed`(): Unit = runBlocking {
         val parentRoom = parentWith(listOf(alice, bob))
-        parentIs(SubgroupWalletPolicy.GUARDED)
+        parentIs("guarded")
 
         val refused = runCatching { proposedCertificate(parentRoom, ceremonyUnder(null)) }
 
@@ -594,13 +563,10 @@ class SubgroupManagerJvmTest {
 
     /**
      * The parent's own key state, naming a grandparent through a certificate
-     * that grants [guardians]. Filed as `stateFrom` would leave it; nothing here
-     * re-checks the certificate, which is what having passed `stateFrom` means.
+     * carrying [extraTags] -- a Bennu parent's wallet tags. Filed as `stateFrom`
+     * would leave it; nothing here re-checks the certificate.
      */
-    private suspend fun fileParentage(
-        guardians: List<GuardianDerivation.Guardian>,
-        walletPolicy: SubgroupWalletPolicy? = null,
-    ) {
+    private suspend fun fileParentage(extraTags: Array<Array<String>> = emptyArray()) {
         val grandparentRoomId = roomOf(strangerMaterial)
         val tags = SubgroupBirthCertificateEvent.assembleTags(
             subgroupChatRoomId = parentRoomId,
@@ -609,9 +575,7 @@ class SubgroupManagerJvmTest {
             adminPublicKeys = listOf(user, alice, bob),
             name = "Ekklesia",
             path = path,
-            guardians = guardians,
-            walletPolicy = walletPolicy,
-        )
+        ) + extraTags
         val parentCertificate = certificate(subgroupMaterial = parentMaterial, tags = tags, author = strangerMaterial)
         db.groupKeyStateDao().upsert(
             GroupKeyState(

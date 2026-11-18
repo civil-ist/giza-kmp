@@ -102,18 +102,11 @@ object FrostSigningEvents {
     val DECLINE: Kind = 30330
 
     /**
-     * Opens a session over a transaction from the group's wallet. Content is the
-     * PSBT, base64; the key is named in [FrostKeyTag] as for [PROPOSAL], and the
-     * wallet in a `chain` and an `account` tag -- which pick the room's statement
-     * to check against, and nothing more.
-     *
-     * A kind of its own rather than a PSBT inside a [PROPOSAL]. A build that does
-     * not know this kind does not route it, so an old device never signs a
-     * transaction it cannot show its owner: it is a member who did not sign, and
-     * a quorum without them still can. Every message after the proposal is the
-     * kinds above, unchanged, with one value per input.
-     *
-     * 30332 because 30331 is the wallet statement it is opened against.
+     * A Bennu peer's session over a transaction or a sweep from the group's
+     * wallet. Giza proposes none and signs none: it is routed only so that it can
+     * be declined out loud, which the group counts, rather than ignored, which it
+     * cannot tell from a phone in a pocket (docs/giza-wallet-removal.md). The
+     * number is Bennu's and stays retired -- see `RetiredKinds`.
      */
     val TRANSACTION_PROPOSAL: Kind = 30332
 
@@ -152,50 +145,11 @@ object FrostSigningEvents {
         silentMembers?.takeIf { it.isNotEmpty() }?.let { add(FrostSilentMembersTag.assemble(it)) }
     }.toTypedArray()
 
-    /** Whether [kind] opens a session -- over events or over a transaction. */
+    /** Whether [kind] opens a session: over events, or a Bennu peer's over a transaction. */
     fun isProposal(kind: Kind): Boolean = kind == PROPOSAL || kind == TRANSACTION_PROPOSAL
 
-    private const val CHAIN_TAG = "chain"
-    private const val ACCOUNT_TAG = "account"
-
-    /** The wallet a [TRANSACTION_PROPOSAL] spends from, as tags. */
-    fun walletTags(chain: String, account: Long): Array<Array<String>> =
-        arrayOf(arrayOf(CHAIN_TAG, chain), arrayOf(ACCOUNT_TAG, account.toString()))
-
-    private const val SWEEP_TAG = "sweep"
-
-    /**
-     * The tags of a [TRANSACTION_PROPOSAL] that is a sweep from the Lightning wallet [lightningWallet] into
-     * the onchain wallet: the wallet's tags, and which Lightning wallet the outputs are from.
-     */
-    fun sweepTags(chain: String, account: Long, lightningWallet: Long): Array<Array<String>> =
-        walletTags(chain, account) + arrayOf(arrayOf(SWEEP_TAG, lightningWallet.toString()))
-
-    /** The Lightning wallet a sweep proposal sweeps from, or null for an ordinary spend. */
-    fun parseSweep(tags: Array<Array<String>>): Long? =
-        tags.firstOrNull { it.size >= 2 && it[0] == SWEEP_TAG }?.get(1)?.toLongOrNull()
-
-    /** The network and account a [TRANSACTION_PROPOSAL] names, or null when it names either badly. */
-    fun parseWallet(tags: Array<Array<String>>): Pair<String, Long>? {
-        val chain = tags.firstOrNull { it.size >= 2 && it[0] == CHAIN_TAG }?.get(1) ?: return null
-        val account = tags.firstOrNull { it.size >= 2 && it[0] == ACCOUNT_TAG }?.get(1)?.toLongOrNull() ?: return null
-        return chain to account
-    }
-
-    private const val GUARDED_TAG = "guarded"
-
-    /**
-     * On a [TRANSACTION_PROPOSAL] from an ancestor's room: the descendant whose
-     * guarded wallet it spends from, through the room's guardian leaf. Absent
-     * for a spend from the room's own wallet. Which wallet it is is all this
-     * says; every signer then reads that wallet from the statement its own room
-     * was told, never from the proposal.
-     */
-    fun guardedTags(descendantChatRoomId: String): Array<Array<String>> = arrayOf(arrayOf(GUARDED_TAG, descendantChatRoomId))
-
-    /** The descendant a guardian's [TRANSACTION_PROPOSAL] names, or null for the room's own wallet. */
-    fun parseGuarded(tags: Array<Array<String>>): String? =
-        tags.firstOrNull { it.size >= 2 && it[0] == GUARDED_TAG }?.get(1)?.takeIf { it.isNotBlank() }
+    /** Whether a [TRANSACTION_PROPOSAL] is a sweep from a Lightning wallet, by its `sweep` tag. */
+    fun isSweep(tags: Array<Array<String>>): Boolean = tags.any { it.size >= 2 && it[0] == "sweep" }
 
     fun parseSessionId(tags: Array<Array<String>>): String? =
         tags.firstNotNullOfOrNull(FrostSessionIdTag::parse)?.sessionId

@@ -1,13 +1,10 @@
 package mobi.giza.compose.nostr.dkg
 
-import mobi.giza.compose.nostr.subgroup.tags.GuardianDelayTag
 import mobi.giza.compose.nostr.dkg.tags.DkgSessionIdTag
 import mobi.giza.compose.nostr.dkg.tags.DkgThresholdTag
 import com.vitorpamplona.quartz.nip01Core.core.Kind
 import com.vitorpamplona.quartz.nip14Subject.SubjectTag
-import mobi.giza.compose.nostr.subgroup.SubgroupWalletPolicy
 import mobi.giza.compose.nostr.subgroup.tags.SubgroupParentTag
-import mobi.giza.compose.nostr.subgroup.tags.WalletPolicyTag
 
 /**
  * The nostr kinds a ChillDKG ritual is carried on.
@@ -85,15 +82,11 @@ object DkgRitualEvents {
         threshold: Int? = null,
         parentChatRoomId: String? = null,
         subject: String? = null,
-        walletPolicy: SubgroupWalletPolicy? = null,
-        guardianDelay: Long? = null
     ): Array<Array<String>> = buildList {
         add(DkgSessionIdTag.assemble(sessionId))
         threshold?.let { add(DkgThresholdTag.assemble(it)) }
         parentChatRoomId?.let { add(SubgroupParentTag.assemble(it)) }
         subject?.ifBlank { null }?.let { add(SubjectTag.assemble(it)) }
-        walletPolicy?.let { add(WalletPolicyTag.assemble(it)) }
-        guardianDelay?.let { add(GuardianDelayTag.assemble(it)) }
     }.toTypedArray()
 
     fun parseSessionId(tags: Array<Array<String>>): String? =
@@ -138,24 +131,14 @@ object DkgRitualEvents {
         tags.firstNotNullOfOrNull(SubjectTag::parse)
 
     /**
-     * The wallet policy the coordinator chose for the subgroup this ceremony
-     * makes -- `docs/subgroup-wallet-policy.md`.
-     *
-     * Authenticates nothing, as [parseParentChatRoomId] does not: it is what the
-     * admins are shown before they join, and what the certificate is later
-     * proposed under. Absent for an ordinary ceremony and for one from an older
-     * build; unreadable is told apart from absent, because a proposal whose
-     * policy cannot be read is not one to join on the assumption it has none.
+     * The `wallet` tag a Bennu coordinator put on a subgroup's ceremony -- what
+     * that subgroup's wallet is to be -- as written, or null for none. Giza
+     * writes none and decides nothing on it but one thing: it does not join a
+     * ceremony for a subgroup whose wallet is to be guarded (W5,
+     * docs/giza-wallet-removal.md). Authenticates nothing.
      */
-    fun parseWalletPolicy(tags: Array<Array<String>>): WalletPolicyTag.Result =
-        WalletPolicyTag.parseOne(tags)
+    fun parseWalletPolicy(tags: Array<Array<String>>): String? =
+        tags.firstOrNull { it.size > 1 && it[0] == WALLET_TAG }?.get(1)
 
-    /**
-     * The delay the coordinator chose for the parent's own leaf, beside a
-     * guarded policy -- `docs/guardian-delay.md`. Authenticates nothing, as the
-     * policy does not: it is what the admins are shown, and what the certificate
-     * is proposed under.
-     */
-    fun parseGuardianDelay(tags: Array<Array<String>>): GuardianDelayTag.Result =
-        GuardianDelayTag.parseOne(tags)
+    private const val WALLET_TAG = "wallet"
 }

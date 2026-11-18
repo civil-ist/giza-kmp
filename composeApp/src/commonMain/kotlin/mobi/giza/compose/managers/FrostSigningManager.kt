@@ -1,20 +1,8 @@
 package mobi.giza.compose.managers
 
-import mobi.giza.compose.nostr.subgroup.allows
 import mobi.giza.compose.nostr.frost.GroupKeyStateEvent
-import fr.acinq.bitcoin.OutPoint
-import mobi.giza.compose.database.model.GroupTransaction
 import mobi.giza.compose.database.model.types.FrostSigningSubject
-import mobi.giza.compose.nostr.wallet.GroupWalletStatementEvent
-import mobi.giza.compose.wallet.GroupSpend
-import fr.acinq.bitcoin.ByteVector64
-import fr.acinq.bitcoin.Chain
-import fr.acinq.bitcoin.Crypto
-import fr.acinq.bitcoin.ScriptFlags
-import fr.acinq.bitcoin.Transaction
 import fr.acinq.bitcoin.crypto.frost.TweakCache
-import fr.acinq.bitcoin.psbt.Psbt
-import fr.acinq.secp256k1.Hex
 import co.touchlab.kermit.Logger
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
@@ -57,7 +45,6 @@ import mobi.giza.compose.database.model.types.FrostSigningStage
 import mobi.giza.compose.extensions.toHex
 import mobi.giza.compose.nostr.dkg.DkgRitualEvents
 import mobi.giza.compose.nostr.frost.FrostSigningEvents
-import mobi.giza.compose.nostr.subgroup.SubgroupBirthCertificateEvent
 
 /**
  * Signs a nostr event with a group's FROST threshold key, in one of its rooms.
@@ -410,22 +397,14 @@ object FrostSigningManager {
                 sessionId = sessionId,
                 userPublicKey = userPublicKey
             )
-        } else if (innerEvent.kind == FrostSigningEvents.TRANSACTION_PROPOSAL && FrostSigningEvents.parseSweep(innerEvent.tags) != null) {
+        } else if (innerEvent.kind == FrostSigningEvents.TRANSACTION_PROPOSAL) {
             declineWalletProposal(
                 database = database,
                 localChatRoom = localChatRoom,
                 innerEvent = innerEvent,
                 sessionId = sessionId,
                 userPublicKey = userPublicKey,
-                subject = FrostSigningSubject.SWEEP
-            )
-        } else if (innerEvent.kind == FrostSigningEvents.TRANSACTION_PROPOSAL) {
-            acceptSpendProposal(
-                database = database,
-                localChatRoom = localChatRoom,
-                innerEvent = innerEvent,
-                sessionId = sessionId,
-                userPublicKey = userPublicKey
+                subject = if (FrostSigningEvents.isSweep(innerEvent.tags)) FrostSigningSubject.SWEEP else FrostSigningSubject.TRANSACTION
             )
         } else {
             // Not knowing the session is normal: a member catching up applies a
@@ -644,34 +623,6 @@ object FrostSigningManager {
             return declined
         }
 
-        // A birth certificate's guardian keys are a promise by the group signing
-        // it, so they have to be the keys it grants: recomputed here from the key
-        // this session signs with and the group's own certificate, never taken
-        // from the proposer. Its wallet policy has to be one the group may make:
-        // a guarded group only makes guarded subgroups. Refused before anything is shown, for the reason a
-        // mismatched id is.
-        val thresholdPublicKey = key.thresholdPublicKey
-        unsignedEvents.forEach { rebuilt ->
-            if (rebuilt.kind != SubgroupBirthCertificateEvent.KIND || thresholdPublicKey == null) return@forEach
-            SubgroupManager.refuseCertificate(database, rebuilt.pubKey, thresholdPublicKey, rebuilt)?.let { reason ->
-                logger.w("Signing proposal $sessionId carries a birth certificate that $reason; dropping")
-                return null
-            }
-        }
-
-        unsignedEvents.forEach { rebuilt ->
-            if (rebuilt.kind != GroupWalletStatementEvent.KIND) return@forEach
-            val guarded = GroupWalletStatementEvent.read(rebuilt.tags, rebuilt.content)?.guardians?.isNotEmpty() ?: return@forEach
-            val policy = SubgroupManager.walletPolicyOf(database, rebuilt.pubKey)
-            if (!policy.allows(guarded)) {
-                logger.w(
-                    "Signing proposal $sessionId opens ${if (guarded) "a guarded" else "an unguarded"} wallet, " +
-                        "and this group's parent decided otherwise; dropping"
-                )
-                return null
-            }
-        }
-
         unsignedEvents.forEach { rebuilt ->
             if (rebuilt.kind != GroupKeyStateEvent.KIND) return@forEach
             SubgroupManager.refuseKeyState(key, rebuilt)?.let { reason ->
@@ -694,663 +645,6 @@ object FrostSigningManager {
         replayStoredMessages(database, localChatRoom, session)
 
         return session
-    }
-
-    /**
-     * Opens a session over one transaction from the group's wallet, making this
-     * device the coordinator.
-     *
-     * A transaction is a batch: one item per input, each its own FROST instance
-     * over that input's BIP341 sighash, with its own nonce seed and its own
-     * cache -- the coin it spends is at its own address. Everything the batch
-     * rules say holds here too, and two of them with more force. A retry is a new
-     * session with new seeds, never this one again, and a fee bump is a retry.
-     * And the batch is all or nothing, which for a transaction is not a policy:
-     * a transaction with one unsigned input is not a transaction.
-     *
-     * [psbt] is checked here exactly as every other member will check it, so a
-     * proposal that would be refused everywhere is refused before it is sent.
-     *
-     * @throws IllegalArgumentException when the spend fails a check, with the reason
-     * @throws IllegalStateException when the room has no key, this device holds no
-     * share of it, or the group has not opened a wallet on [chain] at [account]
-     */
-    suspend fun proposeSpend(
-        database: GizaDatabase,
-        localChatRoom: LocalChatRoom,
-        userPublicKey: HexKey,
-        psbt: Psbt,
-        chain: Chain,
-        account: Long = 0L,
-    ): FrostSigningSession {
-        val chatRoomId = localChatRoom.chatRoom.id
-        val ceremony = completedKey(database, chatRoomId)
-            ?: throw IllegalStateException("This group has no shared key to sign with")
-        val thresholdPublicKey = ceremony.thresholdPublicKey
-            ?: throw IllegalStateException("Ceremony ${ceremony.id} holds no threshold key")
-        val signerId = signerIdOf(database, ceremony, userPublicKey)
-            ?: throw IllegalStateException("This device is not a participant in ceremony ${ceremony.id}")
-        val wallet = GroupWalletManager.walletFor(database, chatRoomId, thresholdPublicKey, chain, account)
-            ?: throw IllegalStateException("This group has not opened a wallet on ${GroupWalletStatementEvent.chainName(chain)}")
-
-        val checked = when (val result = GroupSpend.check(psbt, wallet.account).withFundings(database, chatRoomId)) {
-            is GroupSpend.Result.Ok -> result.checked
-            is GroupSpend.Result.Refused -> throw IllegalArgumentException("This spend ${result.reason}")
-        }
-
-        val session = FrostSigningSession(
-            id = RandomInstance.bytes(32).toHex(),
-            chatRoomId = chatRoomId,
-            coordinatorPublicKey = userPublicKey,
-            userPublicKey = userPublicKey,
-            dkgSessionId = ceremony.id,
-            threshold = ceremony.threshold,
-            participantCount = ceremony.participantCount,
-            signerId = signerId,
-            // A transaction does not sign as the room: each input has its own
-            // derivation, and those are on the items.
-            derivationPath = null,
-            subject = FrostSigningSubject.TRANSACTION,
-            // Proposing a spend is already the act of agreeing to it.
-            signApprovedAt = Clock.System.now()
-        )
-        writeSpend(database, session, checked, chain, account)
-        announceStarted(database, session)
-
-        logger.i(
-            "Proposing spend ${session.id}: ${checked.inputs.size} input(s), " +
-                "${checked.amountSent.sat} sats out, ${checked.fee.sat} sats fee, txid ${checked.tx.txid}"
-        )
-
-        broadcast(
-            database = database,
-            localChatRoom = localChatRoom,
-            session = session,
-            kind = FrostSigningEvents.TRANSACTION_PROPOSAL,
-            content = GroupSpend.encode(psbt),
-            includeKey = true,
-            extraTags = FrostSigningEvents.walletTags(GroupWalletStatementEvent.chainName(chain), account)
-        )
-
-        advance(database, localChatRoom, session.id)
-
-        return session
-    }
-
-    /**
-     * Opens a session over one transaction from a *descendant's* guarded wallet,
-     * signed through this room's guardian leaf -- `docs/group-wallet-guardians.md`.
-     *
-     * The same session as [proposeSpend] in every way but three: the wallet is
-     * the one this room was told about rather than its own, every input is
-     * signed over BIP342's script-path sighash as the key this group's walk
-     * reaches, and the proposal names the descendant so every signer reads the
-     * same wallet from its own copy of the statement.
-     *
-     * @throws IllegalArgumentException when the spend fails a check, with the reason
-     * @throws IllegalStateException when the room has no key, this device holds no
-     * share of it, or the room holds no guarded wallet of [descendantChatRoomId] on
-     * [chain] at [account]
-     */
-    suspend fun proposeGuardianSpend(
-        database: GizaDatabase,
-        localChatRoom: LocalChatRoom,
-        userPublicKey: HexKey,
-        psbt: Psbt,
-        descendantChatRoomId: String,
-        chain: Chain,
-        account: Long = 0L,
-    ): FrostSigningSession {
-        val chatRoomId = localChatRoom.chatRoom.id
-        val ceremony = completedKey(database, chatRoomId)
-            ?: throw IllegalStateException("This group has no shared key to sign with")
-        val thresholdPublicKey = ceremony.thresholdPublicKey
-            ?: throw IllegalStateException("Ceremony ${ceremony.id} holds no threshold key")
-        val signerId = signerIdOf(database, ceremony, userPublicKey)
-            ?: throw IllegalStateException("This device is not a participant in ceremony ${ceremony.id}")
-        val guarded = GuardianManager.guardedWalletFor(database, chatRoomId, descendantChatRoomId, chain, account)
-            ?: throw IllegalStateException("This group guards no wallet of $descendantChatRoomId on ${GroupWalletStatementEvent.chainName(chain)}")
-
-        val checked = when (val result = GroupSpend.check(psbt, guarded.account, guarded.spender(thresholdPublicKey)).withFundings(database, chatRoomId)) {
-            is GroupSpend.Result.Ok -> result.checked
-            is GroupSpend.Result.Refused -> throw IllegalArgumentException("This spend ${result.reason}")
-        }
-
-        val session = FrostSigningSession(
-            id = RandomInstance.bytes(32).toHex(),
-            chatRoomId = chatRoomId,
-            coordinatorPublicKey = userPublicKey,
-            userPublicKey = userPublicKey,
-            dkgSessionId = ceremony.id,
-            threshold = ceremony.threshold,
-            participantCount = ceremony.participantCount,
-            signerId = signerId,
-            derivationPath = null,
-            subject = FrostSigningSubject.TRANSACTION,
-            signApprovedAt = Clock.System.now()
-        )
-        writeSpend(database, session, checked, chain, account, guardedChatRoomId = descendantChatRoomId)
-        announceStarted(database, session)
-
-        logger.i(
-            "Proposing guardian spend ${session.id} from $descendantChatRoomId: ${checked.inputs.size} input(s), " +
-                "${checked.amountSent.sat} sats out, ${checked.fee.sat} sats fee, txid ${checked.tx.txid}"
-        )
-
-        broadcast(
-            database = database,
-            localChatRoom = localChatRoom,
-            session = session,
-            kind = FrostSigningEvents.TRANSACTION_PROPOSAL,
-            content = GroupSpend.encode(psbt),
-            includeKey = true,
-            extraTags = FrostSigningEvents.walletTags(GroupWalletStatementEvent.chainName(chain), account) +
-                FrostSigningEvents.guardedTags(descendantChatRoomId)
-        )
-
-        advance(database, localChatRoom, session.id)
-
-        return session
-    }
-
-    /**
-     * Records a proposed spend, after every check [GroupSpend.check] makes.
-     * Returns the session, whether it was just created or already known.
-     *
-     * Publishes nothing, for the reason [acceptProposal] gives -- and trusts
-     * nothing the proposer computed. The account comes from the room's own
-     * verified statement, under *this ceremony's* key; the proposal's tags only
-     * say which statement. A ceremony that is not the room's -- a subgroup's,
-     * held in its parent's room -- cannot reach a statement the room signed, so
-     * a spend opened against one is refused here rather than signed for a
-     * wallet nobody opened.
-     */
-    private suspend fun acceptSpendProposal(
-        database: GizaDatabase,
-        localChatRoom: LocalChatRoom,
-        innerEvent: Event,
-        sessionId: String,
-        userPublicKey: HexKey
-    ): FrostSigningSession? {
-        val psbt = GroupSpend.decode(innerEvent.content)
-
-        database.frostSigningSessionDao().getSessionById(sessionId)?.let { existing ->
-            // 7. Write-once. Every item's seed is already committed to its
-            // sighash; a different transaction under the same id would have those
-            // seeds produce a second partial signature over a second message.
-            val stored = database.groupTransactionDao().getBySessionId(sessionId)
-                ?.let { GroupSpend.decode(it.psbt)?.global?.tx }
-            if (existing.subject != FrostSigningSubject.TRANSACTION || stored == null || stored != psbt?.global?.tx) {
-                logger.w("Session $sessionId re-proposed with a different transaction; ignoring")
-            }
-            return existing
-        }
-
-        if (psbt == null) {
-            logger.w("Spend proposal $sessionId does not carry a PSBT; dropping")
-            return null
-        }
-
-        val key = FrostSigningEvents.parseKey(innerEvent.tags)
-            ?.let { database.dkgSessionDao().getSessionById(it) }
-            ?.takeIf { it.stage == DkgRitualStage.COMPLETE }
-        val thresholdPublicKey = key?.thresholdPublicKey
-        if (key == null || thresholdPublicKey == null) {
-            logger.w("Spend proposal $sessionId names a key this device does not hold; dropping")
-            return null
-        }
-
-        val signerId = signerIdOf(database, key, userPublicKey)
-        if (signerId == null) {
-            logger.w("Spend proposal $sessionId is for a ceremony this device did not take part in; dropping")
-            return null
-        }
-
-        val (chainName, account) = FrostSigningEvents.parseWallet(innerEvent.tags) ?: run {
-            logger.w("Spend proposal $sessionId names no wallet; dropping")
-            return null
-        }
-        val chain = GroupWalletStatementEvent.chainNamed(chainName) ?: run {
-            logger.w("Spend proposal $sessionId names a network this build does not know, $chainName; dropping")
-            return null
-        }
-
-        // 1. There is a wallet, and it is the room's -- or, for a guardian's
-        // spend, a descendant's this room was told about and holds a leaf in.
-        // Either way read from this device's own copy of the statement.
-        val guardedChatRoomId = FrostSigningEvents.parseGuarded(innerEvent.tags)
-        val (walletAccount, spender) = if (guardedChatRoomId == null) {
-            val wallet = GroupWalletManager.walletFor(database, localChatRoom.chatRoom.id, thresholdPublicKey, chain, account)
-            if (wallet == null) {
-                logger.w("Spend proposal $sessionId spends from a wallet the group has not opened on $chainName; dropping")
-                return null
-            }
-            wallet.account to GroupSpend.Spender.Owner
-        } else {
-            // The leaf is the room's, so the key signing it has to be the room's
-            // own -- not a subgroup ceremony held in this room.
-            if (GroupWalletManager.thresholdKeyFor(database, localChatRoom.chatRoom.id) != thresholdPublicKey) {
-                logger.w("Guardian spend proposal $sessionId names a key that is not this room's; dropping")
-                return null
-            }
-            val guarded = GuardianManager.guardedWalletFor(database, localChatRoom.chatRoom.id, guardedChatRoomId, chain, account)
-            if (guarded == null) {
-                logger.w("Guardian spend proposal $sessionId spends from a wallet this room guards none of; dropping")
-                return null
-            }
-            guarded.account to guarded.spender(thresholdPublicKey)
-        }
-
-        val checked = when (val result = GroupSpend.check(psbt, walletAccount, spender).withFundings(database, localChatRoom.chatRoom.id)) {
-            is GroupSpend.Result.Ok -> result.checked
-            is GroupSpend.Result.Refused -> {
-                logger.w("Spend proposal $sessionId ${result.reason}; dropping")
-                return null
-            }
-        }
-
-        val session = FrostSigningSession(
-            id = sessionId,
-            chatRoomId = localChatRoom.chatRoom.id,
-            coordinatorPublicKey = innerEvent.pubKey,
-            userPublicKey = userPublicKey,
-            dkgSessionId = key.id,
-            threshold = key.threshold,
-            participantCount = key.participantCount,
-            signerId = signerId,
-            derivationPath = null,
-            subject = FrostSigningSubject.TRANSACTION,
-        )
-        writeSpend(database, session, checked, chain, account, guardedChatRoomId)
-        announceStarted(database, session)
-
-        logger.i(
-            "Recorded spend $sessionId: ${checked.inputs.size} input(s), ${checked.amountSent.sat} sats out, " +
-                "${checked.fee.sat} sats fee; awaiting approval"
-        )
-
-        announceApprovalNeeded(database, session)
-        replayStoredMessages(database, localChatRoom, session)
-
-        return session
-    }
-
-    /**
-     * The session, an item per input carrying that input's sighash and place
-     * under the account, and the transaction row -- the three things a spend is.
-     */
-    private suspend fun writeSpend(
-        database: GizaDatabase,
-        session: FrostSigningSession,
-        checked: GroupSpend.Checked,
-        chain: Chain,
-        account: Long,
-        guardedChatRoomId: String? = null,
-    ) {
-        database.frostSigningSessionDao().upsert(session)
-        database.frostSigningSessionDao().upsertItems(
-            checked.inputs.map { input ->
-                FrostSigningItem(
-                    sessionId = session.id,
-                    itemIndex = input.index,
-                    unsignedEventJson = derivationPayload(input.derivation),
-                    eventId = input.sighash.toHex(),
-                    // Independent per input, for the reason [itemsOver] gives.
-                    nonceRandom = RandomInstance.bytes(32).toHex(),
-                    inputIndex = input.index,
-                )
-            }
-        )
-        database.groupTransactionDao().insertIfAbsent(
-            GroupTransaction(
-                frostSigningSessionId = session.id,
-                chatRoomId = session.chatRoomId,
-                chain = GroupWalletStatementEvent.chainName(chain),
-                account = account,
-                guardedChatRoomId = guardedChatRoomId,
-                psbt = GroupSpend.encode(checked.psbt),
-                txid = checked.tx.txid.toString(),
-            )
-        )
-    }
-
-    /** An input's place under the account, as the item's payload carries it. */
-    private fun derivationPayload(derived: GroupWalletDerivation.Derived): String =
-        """{"change":${derived.change},"index":${derived.index}}"""
-
-    private val DERIVATION_PAYLOAD = Regex("""^\{"change":(\d+),"index":(\d+)\}$""")
-
-    /**
-     * The account a spend session signs under and where each of its inputs is,
-     * rebuilt on every pass from the ceremony's key and the transaction row --
-     * the same rule as a room's path: stored inputs, rederived, never cached.
-     */
-    /**
-     * One cache per input: the address's key path for the room's own spend, read
-     * off the items as always; the guardian's leaf for a spend through it, read
-     * off the spend checked again -- the leaf, the walk and the sighash are one
-     * computation, and a cache taken apart from it could sign for another leaf.
-     */
-    private suspend fun spendCaches(
-        database: GizaDatabase,
-        session: FrostSigningSession,
-        thresholdPublicKey: HexKey,
-        items: List<FrostSigningItem>,
-    ): List<TweakCache>? {
-        val transaction = database.groupTransactionDao().getBySessionId(session.id) ?: return null
-        if (transaction.guardedChatRoomId == null) {
-            return spendDerivations(database, session, thresholdPublicKey, items)?.map { it.cache }
-        }
-        val checked = checkedSpend(database, session.id) ?: return null
-        return checked.inputs.map { it.cache }.takeIf { it.size == items.size }
-    }
-
-    private suspend fun spendDerivations(
-        database: GizaDatabase,
-        session: FrostSigningSession,
-        thresholdPublicKey: HexKey,
-        items: List<FrostSigningItem>,
-    ): List<GroupWalletDerivation.Derived>? {
-        val account = spendAccount(database, session, thresholdPublicKey)?.second ?: return null
-
-        return items.map { item ->
-            val (change, index) = DERIVATION_PAYLOAD.matchEntire(item.payload)?.destructured ?: return null
-            GroupWalletDerivation.derive(account, change.toLong(), index.toLong())
-        }
-    }
-
-    /** What a spend session signs under: its transaction row, the account its coins are in, and who signs them. */
-    private data class SpendContext(
-        val transaction: GroupTransaction,
-        val account: GroupWalletDerivation.Account,
-        val spender: GroupSpend.Spender,
-    )
-
-    /**
-     * [spendAccount], and for a guardian's spend the descendant's guarded wallet
-     * as this room holds it, with this group as the spender.
-     */
-    private suspend fun spendContext(
-        database: GizaDatabase,
-        session: FrostSigningSession,
-        thresholdPublicKey: HexKey,
-    ): SpendContext? {
-        val transaction = database.groupTransactionDao().getBySessionId(session.id) ?: return null
-        val guardedChatRoomId = transaction.guardedChatRoomId
-            ?: return spendAccount(database, session, thresholdPublicKey)?.let { (row, account) -> SpendContext(row, account, GroupSpend.Spender.Owner) }
-        val chain = GroupWalletStatementEvent.chainNamed(transaction.chain) ?: return null
-        val guarded = GuardianManager.guardedWalletFor(database, transaction.chatRoomId, guardedChatRoomId, chain, transaction.account) ?: return null
-        return SpendContext(transaction, guarded.account, guarded.spender(thresholdPublicKey))
-    }
-
-    private suspend fun spendAccount(
-        database: GizaDatabase,
-        session: FrostSigningSession,
-        thresholdPublicKey: HexKey,
-    ): Pair<GroupTransaction, GroupWalletDerivation.Account>? {
-        val transaction = database.groupTransactionDao().getBySessionId(session.id) ?: return null
-        val chain = GroupWalletStatementEvent.chainNamed(transaction.chain) ?: return null
-        // The account as the room's statement opened it: a guarded one's
-        // addresses carry its guardians' leaves, and the bare derivation would be
-        // a plain account at the same key, whose addresses none of these coins are at.
-        val opened = GroupWalletManager.walletFor(database, transaction.chatRoomId, thresholdPublicKey, chain, transaction.account)
-        return transaction to (opened?.account ?: GroupWalletDerivation.account(thresholdPublicKey, chain, transaction.account))
-    }
-
-    /**
-     * The spend a transaction session signs, checked again from its stored PSBT,
-     * or null for an event session or one whose spend no longer checks out.
-     *
-     * What the approval screen and the proposal list show. Checked rather than
-     * decoded, so that what a member reads is exactly what [GroupSpend.check]
-     * vouched for: every input's place under the account, which outputs are
-     * change, and a fee computed from amounts the sighashes commit to.
-     */
-    suspend fun checkedSpend(database: GizaDatabase, sessionId: String): GroupSpend.Checked? {
-        val session = database.frostSigningSessionDao().getSessionById(sessionId) ?: return null
-        if (session.subject != FrostSigningSubject.TRANSACTION) return null
-        val thresholdPublicKey = database.dkgSessionDao().getSessionById(session.dkgSessionId)?.thresholdPublicKey
-            ?: return null
-        val context = spendContext(database, session, thresholdPublicKey) ?: return null
-        val psbt = GroupSpend.decode(context.transaction.psbt) ?: return null
-        return (GroupSpend.check(psbt, context.account, context.spender).withFundings(database, context.transaction.chatRoomId) as? GroupSpend.Result.Ok)?.checked
-    }
-
-    /**
-     * A checked spend with its payments into descendants' guarded wallets read
-     * against the ones [chatRoomId] holds -- `GroupSpend.fundingsOf` -- or
-     * refused for a claim that does not derive. Every place a spend is checked
-     * for a member to read or sign reads its fundings here, so the label a
-     * signer sees is the one every other signer's device derived too.
-     *
-     * A spend none of whose payments claims anything -- every spend to a typed
-     * address -- reads no guarded wallets at all.
-     */
-    private suspend fun GroupSpend.Result.withFundings(database: GizaDatabase, chatRoomId: String): GroupSpend.Result {
-        val checked = (this as? GroupSpend.Result.Ok)?.checked ?: return this
-        if (checked.payments.all { checked.psbt.outputs[it.index].taprootDerivationPaths.isEmpty() }) return this
-        return when (val reading = GroupSpend.fundingsOf(checked, GuardianManager.guardedWalletsOf(database, chatRoomId))) {
-            is GroupSpend.FundingReading.Ok -> GroupSpend.Result.Ok(checked.copy(fundings = reading.fundings))
-            is GroupSpend.FundingReading.Refused -> GroupSpend.Result.Refused(reading.reason)
-        }
-    }
-
-    /**
-     * The coins a room's open spends are already spending, which a new spend
-     * should leave alone. A failed session releases its coins; every other one
-     * holds them, a finished one included -- until its transaction is on chain,
-     * the coins are still unspent as far as Electrum can say.
-     */
-    suspend fun reservedOutPoints(database: GizaDatabase, chatRoomId: String): Set<OutPoint> =
-        openSpends(database, chatRoomId)
-            .flatMap { psbt -> psbt.global.tx.txIn.map { it.outPoint } }
-            .toSet()
-
-    /**
-     * The change addresses a room's open spends pay back to, under [account],
-     * which a new spend should not pay to as well. Held by the same sessions as
-     * [reservedOutPoints], for the same reason: until a spend is on chain, its
-     * change address reads as unused, and the next spend would pick it again.
-     */
-    suspend fun reservedChangeIndices(
-        database: GizaDatabase,
-        chatRoomId: String,
-        account: GroupWalletDerivation.Account,
-    ): Set<Long> =
-        openSpends(database, chatRoomId)
-            .flatMap { GroupSpend.claimedChangeIndices(it, account) }
-            .toSet()
-
-    /**
-     * The receive addresses of [account] -- a descendant's guarded wallet -- that
-     * a room's open spends fund, which a new funding should not pay as well.
-     * Held by the same sessions as [reservedOutPoints], for the reason
-     * [reservedChangeIndices] gives.
-     */
-    suspend fun reservedFundingIndices(
-        database: GizaDatabase,
-        chatRoomId: String,
-        account: GroupWalletDerivation.Account,
-    ): Set<Long> =
-        openSpends(database, chatRoomId)
-            .flatMap { GroupSpend.claimedFundingIndices(it, account) }
-            .toSet()
-
-    /** The PSBT of every spend in the room whose session has not failed. */
-    private suspend fun openSpends(database: GizaDatabase, chatRoomId: String): List<Psbt> =
-        database.groupTransactionDao().getByChatRoomId(chatRoomId)
-            .filter { database.frostSigningSessionDao().getSessionById(it.frostSigningSessionId)?.stage != FrostSigningStage.FAILED }
-            .mapNotNull { GroupSpend.decode(it.psbt) }
-
-    /**
-     * A spend seen confirmed: recorded, and every other spend of the same coins
-     * settled by it.
-     *
-     * Only one spend of a coin can ever confirm, so the rest are over whatever
-     * stage they are in. One still collecting is abandoned -- its signatures, if
-     * it ever got them, would be over a transaction nobody can mine. One already
-     * signed is a transaction this one replaced, a fee bump or a race, and is
-     * marked so rather than failed: it was signed, and saying otherwise would
-     * misreport what the group did.
-     *
-     * Once per transaction, by the read of `confirmedAt` before the write; the
-     * transcript line rides on the same guard.
-     */
-    suspend fun recordConfirmed(database: GizaDatabase, sessionId: String, at: Instant = Clock.System.now()) {
-        val confirmed = database.groupTransactionDao().getBySessionId(sessionId) ?: return
-        if (confirmed.confirmedAt != null) return
-        val session = database.frostSigningSessionDao().getSessionById(sessionId) ?: return
-
-        database.groupTransactionDao().upsert(confirmed.copy(confirmedAt = at, seenAt = confirmed.seenAt ?: at))
-
-        settleSpendsOf(database, confirmed.chatRoomId, coinsOf(confirmed), byTxid = confirmed.txid, except = sessionId)
-
-        val sent = checkedSpend(database, sessionId)?.amountSent
-        announce(
-            database = database,
-            session = session,
-            messageType = ChatMessage.TYPE_GROUP_TRANSACTION_CONFIRMED,
-            content = if (sent != null) "The group's transaction confirmed: ${sent.sat} sats sent."
-                else "The group's transaction confirmed.",
-            actor = session.coordinatorPublicKey
-        )
-    }
-
-    /**
-     * A spend whose coins a transaction the room never proposed has taken, as
-     * [conflictTxid] confirmed: marked replaced, and every other spend of the same
-     * coins settled with it.
-     *
-     * A guarded wallet's coins have two kinds of spender. The child's own spend
-     * can lose a coin to a guardian's, and a guardian's to the child's, and the
-     * winner is never a row in the loser's room -- so [recordConfirmed] cannot be
-     * what settles the loser. The watcher is: it asks the chain whether a signed
-     * spend's coins are still there, and calls this when one was taken by a
-     * confirmed transaction. Once per spend, by the read of `replacedByTxid`.
-     */
-    suspend fun recordReplaced(database: GizaDatabase, sessionId: String, conflictTxid: String) {
-        val lost = database.groupTransactionDao().getBySessionId(sessionId) ?: return
-        if (lost.confirmedAt != null || lost.replacedByTxid != null) return
-
-        database.groupTransactionDao().upsert(lost.copy(replacedByTxid = conflictTxid))
-        settleSpendsOf(database, lost.chatRoomId, coinsOf(lost), byTxid = conflictTxid, except = sessionId)
-        logger.i("Spend $sessionId lost its coins to $conflictTxid")
-    }
-
-    /**
-     * Every spend in [chatRoomId] other than [except] that wants any of [coins],
-     * settled by [byTxid] having taken them: only one spend of a coin can ever
-     * confirm, so the rest are over whatever stage they are in. One still
-     * collecting is abandoned -- its signatures, if it ever got them, would be
-     * over a transaction nobody can mine. One already signed is a transaction
-     * [byTxid] replaced, a fee bump or a race, and is marked so rather than
-     * failed: it was signed, and saying otherwise would misreport what the group
-     * did.
-     */
-    private suspend fun settleSpendsOf(
-        database: GizaDatabase,
-        chatRoomId: String,
-        coins: Set<OutPoint>,
-        byTxid: String,
-        except: String,
-    ) {
-        database.groupTransactionDao().getByChatRoomId(chatRoomId)
-            .filter { it.frostSigningSessionId != except && (coinsOf(it) intersect coins).isNotEmpty() }
-            .forEach { other ->
-                val otherSession = database.frostSigningSessionDao().getSessionById(other.frostSigningSessionId)
-                    ?: return@forEach
-                when (otherSession.stage) {
-                    FrostSigningStage.COMPLETE -> if (other.confirmedAt == null && other.replacedByTxid == null) {
-                        database.groupTransactionDao().upsert(other.copy(replacedByTxid = byTxid))
-                    }
-
-                    FrostSigningStage.FAILED -> Unit
-
-                    else -> fail(
-                        database = database,
-                        session = otherSession,
-                        reason = "Spent by another transaction",
-                        content = "abandoned a spend: another transaction spent its coins first. " +
-                            "Nothing was signed."
-                    )
-                }
-            }
-    }
-
-    private fun coinsOf(transaction: GroupTransaction): Set<OutPoint> =
-        GroupSpend.decode(transaction.psbt)?.global?.tx?.txIn?.map { it.outPoint }?.toSet().orEmpty()
-
-    /**
-     * Verifies the group's signatures, puts them on the transaction, and closes
-     * the session -- for a spend, the counterpart of [complete].
-     *
-     * Each signature is checked against the output key of the coin it spends,
-     * and then the whole transaction against the script interpreter: a signature
-     * that verifies over the wrong sighash is a perfectly good signature and a
-     * transaction nobody can mine, and `correctlySpends` is the only check that
-     * asks the question the network will. Nothing is applied and nothing is
-     * filed as a `GroupSignedEvent` -- this is not an event, and the chronicle
-     * reads that table.
-     */
-    private suspend fun completeSpend(
-        database: GizaDatabase,
-        session: FrostSigningSession,
-        items: List<FrostSigningItem>,
-    ) {
-        val key = database.dkgSessionDao().getSessionById(session.dkgSessionId)
-        val thresholdPublicKey = key?.thresholdPublicKey
-            ?: throw IllegalStateException("The ceremony this spend signs under is gone")
-        val (transaction, account, spender) = spendContext(database, session, thresholdPublicKey)
-            ?: throw IllegalStateException("This spend has no transaction on file")
-        val psbt = GroupSpend.decode(transaction.psbt)
-            ?: throw IllegalStateException("This spend's PSBT can no longer be read")
-        val checked = when (val result = GroupSpend.check(psbt, account, spender)) {
-            is GroupSpend.Result.Ok -> result.checked
-            is GroupSpend.Result.Refused -> throw IllegalStateException("This spend ${result.reason}")
-        }
-
-        val signatures = items.mapIndexed { index, item ->
-            val input = checked.inputs[index]
-            val signature = ByteVector64(item.signature!!)
-            if (!Crypto.verifySignatureSchnorr(input.sighash, signature, input.signingKey)) {
-                throw IllegalStateException("The aggregated signature for input $index does not verify against its coin")
-            }
-            signature
-        }
-
-        val signed = checked.witnessed(signatures)
-        signed.correctlySpends(
-            checked.inputs.associate { it.outPoint to it.txOut },
-            ScriptFlags.STANDARD_SCRIPT_VERIFY_FLAGS
-        )
-
-        update(database, session) { it.copy(stage = FrostSigningStage.COMPLETE) }
-
-        // The signature is made and valid either way; a row this device could not
-        // write is logged, not a failed ceremony -- the same rule as
-        // [recordSignedEvents].
-        try {
-            database.groupTransactionDao().upsert(
-                transaction.copy(signedTransaction = Hex.encode(Transaction.write(signed)))
-            )
-        } catch (e: Throwable) {
-            logger.e("Signed spend ${session.id} but could not record it", e)
-        }
-
-        announce(
-            database = database,
-            session = session,
-            messageType = ChatMessage.TYPE_FROST_COMPLETE,
-            content = when (val guardian = checked.spender as? GroupSpend.Spender.Guardian) {
-                null -> "The group signed a transaction sending ${checked.amountSent.sat} sats, "
-                else -> "The group signed a transaction sending ${checked.amountSent.sat} sats from " +
-                    "${mobi.giza.compose.text.ProposedSpend.guardedWallet(guardian.name, guardian.label)}, "
-            } + "with ${checked.fee.sat} sats in fees. It took ${session.threshold} of " +
-                "${session.participantCount} members.",
-            actor = session.coordinatorPublicKey
-        )
-
-        logger.i("Spend ${session.id} complete: txid ${signed.txid}")
     }
 
     /**
@@ -1701,22 +995,16 @@ object FrostSigningManager {
             val items = database.frostSigningSessionDao().getItems(sessionId)
             if (items.isEmpty()) return
 
-            // One cache per item. Every item of an event session signs as the
-            // room, so they share one; every input of a transaction is a coin at
-            // its own address, so each has its own -- and signing an input with
-            // its neighbour's cache aggregates to a perfectly good signature for a
-            // key that coin is not at.
+            // One cache for every item: each signs as the room. A transaction or a
+            // sweep is a Bennu peer's, declined on arrival, and never reaches here.
             val tweakCaches: List<TweakCache> = when (session.subject) {
                 FrostSigningSubject.EVENTS -> SharedKeyDerivation
                     .derive(thresholdPublicKey, session.pathIndices())
                     .cache
                     .let { cache -> List(items.size) { cache } }
 
-                FrostSigningSubject.TRANSACTION -> spendCaches(database, session, thresholdPublicKey, items)
-                    ?: throw IllegalStateException("The coins this transaction spends no longer derive under the group's wallet")
-
-                // Declined on arrival, so never approved, and never here.
-                FrostSigningSubject.SWEEP -> throw IllegalStateException("This device does not sign sweeps")
+                FrostSigningSubject.TRANSACTION, FrostSigningSubject.SWEEP ->
+                    throw IllegalStateException("This device does not sign for wallets")
             }
 
             val messages = items.map { ByteVector(it.eventId.hexToByteArray()) }
@@ -1902,12 +1190,9 @@ object FrostSigningManager {
         val items = database.frostSigningSessionDao().getItems(session.id)
         if (items.isEmpty() || items.any { !it.isSigned() }) return
 
-        if (session.subject == FrostSigningSubject.TRANSACTION) {
-            completeSpend(database, session, items)
-            return
-        }
-        // Declined on arrival, so never signed, and never here.
-        if (session.subject == FrostSigningSubject.SWEEP) return
+        // A Bennu peer's transaction or sweep: declined on arrival, so never signed
+        // by this device, and nothing of it is this device's to complete.
+        if (session.subject != FrostSigningSubject.EVENTS) return
 
         // Every signature is checked before any event is applied. A batch is
         // all-or-nothing, so a bad one anywhere has to fail the session rather
@@ -2886,25 +2171,10 @@ object FrostSigningManager {
                 Triple(FrostSigningEvents.PROPOSAL, FrostSigningEvents.encodeProposal(unsigned), emptyArray<Array<String>>())
             }
 
-            // Byte for byte the PSBT that was proposed -- it is what every item's
-            // sighash was computed from, and a member who already holds the
-            // session ignores any other.
-            FrostSigningSubject.TRANSACTION -> {
-                val transaction = database.groupTransactionDao().getBySessionId(sessionId)
-                if (transaction == null) {
-                    logger.w("Session $sessionId: no transaction on file; nothing to resend")
-                    return false
-                }
-                Triple(
-                    FrostSigningEvents.TRANSACTION_PROPOSAL,
-                    transaction.psbt,
-                    FrostSigningEvents.walletTags(transaction.chain, transaction.account)
-                )
-            }
-
-            // Declined on arrival: this device proposed none, so has none to resend.
-            FrostSigningSubject.SWEEP -> {
-                logger.w("Session $sessionId: a sweep, which this device does not propose; nothing to resend")
+            // A Bennu peer's, declined on arrival: this device proposed none, so has
+            // none to resend.
+            FrostSigningSubject.TRANSACTION, FrostSigningSubject.SWEEP -> {
+                logger.w("Session $sessionId: a wallet's, which this device does not propose; nothing to resend")
                 return false
             }
         }

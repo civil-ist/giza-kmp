@@ -1,6 +1,5 @@
 package mobi.giza.compose.database.repository
 
-import mobi.giza.compose.nostr.subgroup.SubgroupWalletPolicy
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.model.DkgParticipantMessage
 import mobi.giza.compose.database.model.DkgSession
@@ -65,9 +64,7 @@ class DatabaseDkgRepository(
         threshold: Int,
         parentChatRoomId: HexKey?,
         participantPublicKeys: Set<HexKey>?,
-        subject: String?,
-        walletPolicy: SubgroupWalletPolicy?,
-        guardianDelay: Long?
+        subject: String?
     ): DkgSession? = try {
         ChillDkgRitualManager.proposeRitual(
             database = database,
@@ -77,9 +74,7 @@ class DatabaseDkgRepository(
             threshold = threshold,
             parentChatRoomId = parentChatRoomId,
             participantPublicKeys = participantPublicKeys,
-            subject = subject,
-            walletPolicy = walletPolicy,
-            guardianDelay = guardianDelay
+            subject = subject
         )
     } catch (e: Throwable) {
         logger.e("Error proposing DKG ritual for ${localChatRoom.chatRoom.id}", e)

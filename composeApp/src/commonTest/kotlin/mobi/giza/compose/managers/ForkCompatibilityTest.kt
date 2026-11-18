@@ -1,7 +1,6 @@
 package mobi.giza.compose.managers
 
 import fr.acinq.bitcoin.ByteVector32
-import fr.acinq.bitcoin.Chain
 import fr.acinq.bitcoin.PrivateKey
 import fr.acinq.secp256k1.Hex
 import mobi.giza.compose.identity.StoredIdentity
@@ -51,14 +50,6 @@ class ForkCompatibilityTest {
         assertEquals(PINNED_SHARED_KEY, SharedKeyDerivation.derive(threshold).hex)
     }
 
-    // bennu/group-wallet/account/v1, bennu/group-wallet/guardian/v1 and …/guardian/child/v1
-    @Test
-    fun `group wallet account and guardian root`() {
-        assertEquals(PINNED_GROUP_ADDRESS, GroupWalletDerivation.derive(GroupWalletDerivation.account(threshold, Chain.Mainnet), GroupWalletDerivation.RECEIVE, 0L).address(Chain.Mainnet))
-        assertEquals(PINNED_GUARDIAN_ROOT, GuardianDerivation.root(threshold).publicKey.toString())
-        assertEquals(PINNED_GUARDIAN_CHILD_INDEX, GuardianDerivation.childIndex(room))
-    }
-
     // NIP-06's own test vector, and the id this app files a recovery phrase's profile under.
     //
     // Pinned through the code docs/giza-wallet-removal.md Phase 6 replaces: lightning-kmp's
@@ -90,8 +81,5 @@ class ForkCompatibilityTest {
         const val PINNED_PHRASE_HOST_KEY = "03b93ca2ea2bac313457180953bbede99450d59ce01916e98d42df09fdabbbe83f"
         const val PINNED_HOST_KEY = "028871ab105eac8812fa7aab4b9110ad20b5dcfba9f65271431dcb417258da08af"
         const val PINNED_SHARED_KEY = "5eb33e9c2a5a90ae4d273b687eb1265f8b79c2bcee28f9ae9dc44dba6e788444"
-        const val PINNED_GROUP_ADDRESS = "bc1paul0w26tuf9sm75htghayux7xf6vep4zsqrrm0sysawghqjkdm9smddcqp"
-        const val PINNED_GUARDIAN_ROOT = "03be02bea3b2feeb8d104c537db973f062211c89a2b82a0d2f9789184c260cbab4"
-        const val PINNED_GUARDIAN_CHILD_INDEX = 1976210374L
     }
 }

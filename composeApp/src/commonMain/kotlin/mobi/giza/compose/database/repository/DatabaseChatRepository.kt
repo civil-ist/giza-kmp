@@ -1,12 +1,5 @@
 package mobi.giza.compose.database.repository
 
-import mobi.giza.compose.managers.GuardianDerivation
-import mobi.giza.compose.nostr.subgroup.WalletPolicyReading
-import fr.acinq.bitcoin.Chain
-import mobi.giza.compose.managers.GroupWalletManager
-import mobi.giza.compose.managers.GuardianManager
-import mobi.giza.compose.managers.GroupWalletDerivation
-import mobi.giza.compose.nostr.wallet.GroupWallet
 import mobi.giza.compose.database.GENESIS_AT
 import mobi.giza.compose.database.GizaDatabase
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -138,81 +131,6 @@ class DatabaseChatRepository(
     } catch (e: Throwable) {
         logger.e("Error reading the parent of $chatRoomId", e)
         null
-    }
-
-    override suspend fun walletPolicyOf(chatRoomId: String): WalletPolicyReading? = try {
-        SubgroupManager.walletPolicyOf(database, chatRoomId)
-    } catch (e: Throwable) {
-        logger.e("Error reading the wallet policy of $chatRoomId", e)
-        null
-    }
-
-    // Null on a failure, which reads as keys this build cannot read: the picker
-    // then refuses a guarded subgroup rather than promising a grant it could not
-    // check.
-    override suspend fun guardiansOf(chatRoomId: String): List<GuardianDerivation.Guardian>? = try {
-        SubgroupManager.guardiansOf(database, chatRoomId)
-    } catch (e: Throwable) {
-        logger.e("Error reading the guardians of $chatRoomId", e)
-        null
-    }
-
-    override suspend fun groupWallet(chatRoomId: String, chain: Chain): GroupWallet? = try {
-        GroupWalletManager.walletFor(database, chatRoomId, chain)
-    } catch (e: Throwable) {
-        logger.e("Error reading the wallet of $chatRoomId", e)
-        null
-    }
-
-    override suspend fun groupWalletAccount(chatRoomId: String, chain: Chain): GroupWalletDerivation.Account? = try {
-        GroupWalletManager.accountFor(database, chatRoomId, chain)
-    } catch (e: Throwable) {
-        logger.e("Error deriving the wallet account of $chatRoomId", e)
-        null
-    }
-
-    override suspend fun groupWalletGuardedOpening(chatRoomId: String, chain: Chain): GroupWalletManager.GuardedOpening? = try {
-        GroupWalletManager.guardedAccountFor(database, chatRoomId, chain)
-    } catch (e: Throwable) {
-        logger.e("Error deriving the guarded wallet account of $chatRoomId", e)
-        null
-    }
-
-    override suspend fun guardedWallets(chatRoomId: String): List<GuardianManager.GuardedWallet> = try {
-        GuardianManager.guardedWalletsOf(database, chatRoomId)
-    } catch (e: Throwable) {
-        logger.e("Error reading the guarded wallets $chatRoomId was told about", e)
-        emptyList()
-    }
-
-    override suspend fun shareableGuardedWallets(chatRoomId: String, chain: Chain): List<GuardianManager.Shareable> = try {
-        GuardianManager.shareableFrom(database, chatRoomId, chain)
-    } catch (e: Throwable) {
-        logger.e("Error reading what $chatRoomId can tell the groups above it", e)
-        emptyList()
-    }
-
-    override suspend fun forwardGuardedWallets(chatRoomId: String): Int = try {
-        GuardianManager.forwardAll(database, chatRoomId)
-    } catch (e: Throwable) {
-        // A room that opens without telling the groups above is wrong and
-        // survivable, and the button is still there.
-        logger.e("Error forwarding $chatRoomId's guarded wallets upward", e)
-        0
-    }
-
-    override suspend fun shareGuardedWallet(shareable: GuardianManager.Shareable, userPublicKey: HexKey): Int = try {
-        GuardianManager.share(database, shareable.statement, shareable.rooms, userPublicKey, certificate = shareable.certificate)
-    } catch (e: Throwable) {
-        logger.e("Error telling the groups above about ${shareable.statement.pubKey}'s guarded wallet", e)
-        0
-    }
-
-    override suspend fun recordGuardianSpends(chatRoomId: String, taken: List<GuardianManager.Taken>): Int = try {
-        GuardianManager.recordTaken(database, chatRoomId, taken)
-    } catch (e: Throwable) {
-        logger.e("Error recording guardian spends from $chatRoomId's wallet", e)
-        0
     }
 
     override suspend fun canSign(chatRoomId: String): Boolean = try {

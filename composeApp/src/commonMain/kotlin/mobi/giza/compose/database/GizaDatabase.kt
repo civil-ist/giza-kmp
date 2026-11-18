@@ -14,7 +14,6 @@ import mobi.giza.compose.database.model.GroupLightningSeed
 import mobi.giza.compose.database.model.IcebergParticipantMessage
 import mobi.giza.compose.database.model.IcebergKeySession
 import mobi.giza.compose.database.model.GroupTransaction
-import mobi.giza.compose.database.dao.GroupTransactionDao
 import androidx.room3.ColumnTypeConverters
 import androidx.room3.AutoMigration
 import androidx.room3.ConstructedBy
@@ -449,7 +448,6 @@ abstract class GizaDatabase: RoomDatabase() {
 
     abstract fun groupSignedEventDao(): GroupSignedEventDao
 
-    abstract fun groupTransactionDao(): GroupTransactionDao
 
 
     abstract fun connectionDao(): ConnectionDao

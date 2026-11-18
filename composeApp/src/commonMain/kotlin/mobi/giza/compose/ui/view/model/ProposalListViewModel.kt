@@ -1,6 +1,5 @@
 package mobi.giza.compose.ui.view.model
 
-import mobi.giza.compose.text.ProposedSpend
 import mobi.giza.compose.database.model.types.FrostSigningSubject
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -163,14 +162,8 @@ class ProposalListViewModel(
                 else -> local.proposer?.humanReadableNameOrPubkey()
                     ?: local.session.coordinatorPublicKey.shortened()
             },
-            signs = if (local.session.subject == FrostSigningSubject.TRANSACTION) {
-                listOf(
-                    frostSigningRepository.checkedSpend(local.session.id)
-                        ?.let { ProposedSpend.summarize(it, it.account.chain) }
-                        ?: ProposedSpend.UNREADABLE
-                )
-            } else if (local.session.subject == FrostSigningSubject.SWEEP) {
-                listOf(ProposedSpend.SWEEP)
+            signs = if (local.session.subject != FrostSigningSubject.EVENTS) {
+                listOf(ProposedEvent.WALLET)
             } else {
                 events.map { ProposedEvent.summarize(it) }
             },

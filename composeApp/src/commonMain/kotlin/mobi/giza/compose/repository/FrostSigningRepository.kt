@@ -1,11 +1,5 @@
 package mobi.giza.compose.repository
 
-import mobi.giza.compose.database.model.GroupTransaction
-import mobi.giza.compose.managers.GroupWalletDerivation
-import mobi.giza.compose.wallet.GroupSpend
-import fr.acinq.bitcoin.Chain
-import fr.acinq.bitcoin.OutPoint
-import fr.acinq.bitcoin.psbt.Psbt
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.core.Kind
@@ -229,46 +223,6 @@ interface FrostSigningRepository {
     /** The finished events, or empty while any of them is still running. */
     fun signedEvents(items: List<FrostSigningItem>): List<Event>
 
-    /**
-     * Opens a session over one transaction from the group's wallet, or null when
-     * the spend could not be proposed -- it failed a check, or the group has no
-     * wallet on [chain]. See `FrostSigningManager.proposeSpend`.
-     */
-    suspend fun proposeSpend(
-        localChatRoom: LocalChatRoom,
-        userPublicKey: HexKey,
-        psbt: Psbt,
-        chain: Chain,
-    ): FrostSigningSession?
-
-    /**
-     * Opens a session over one transaction from [descendantChatRoomId]'s guarded
-     * wallet, signed through this room's guardian leaf, or null when it could not
-     * be proposed. See `FrostSigningManager.proposeGuardianSpend`.
-     */
-    suspend fun proposeGuardianSpend(
-        localChatRoom: LocalChatRoom,
-        userPublicKey: HexKey,
-        psbt: Psbt,
-        descendantChatRoomId: String,
-        chain: Chain,
-    ): FrostSigningSession?
-
-    /** The spend a transaction session signs, checked again; null for anything else. */
-    suspend fun checkedSpend(sessionId: String): GroupSpend.Checked?
-
-
-    /** The coins the room's open spends are already spending. */
-    suspend fun reservedOutPoints(chatRoomId: String): Set<OutPoint>
-
-    /** The change indices under [account] the room's open spends already pay back to. */
-    suspend fun reservedChangeIndices(chatRoomId: String, account: GroupWalletDerivation.Account): Set<Long>
-
-    /** The receive indices of [account], a descendant's guarded wallet, the room's open spends already fund. */
-    suspend fun reservedFundingIndices(chatRoomId: String, account: GroupWalletDerivation.Account): Set<Long>
-
-    /** Every spend the room has proposed, newest first, as it moves from proposed to confirmed. */
-    fun observeGroupTransactions(chatRoomId: String): Flow<List<GroupTransaction>>
 
     companion object {
         val NO_OP_FROST_SIGNING_REPOSITORY: FrostSigningRepository = object : FrostSigningRepository {
@@ -336,29 +290,6 @@ interface FrostSigningRepository {
             override suspend fun decline(localChatRoom: LocalChatRoom, sessionId: String) = Unit
 
             override fun unsignedEvents(items: List<FrostSigningItem>): List<Event> = emptyList()
-
-            override suspend fun proposeSpend(
-                localChatRoom: LocalChatRoom,
-                userPublicKey: HexKey,
-                psbt: Psbt,
-                chain: Chain,
-            ): FrostSigningSession? = null
-
-            override suspend fun proposeGuardianSpend(
-                localChatRoom: LocalChatRoom,
-                userPublicKey: HexKey,
-                psbt: Psbt,
-                descendantChatRoomId: String,
-                chain: Chain,
-            ): FrostSigningSession? = null
-
-            override suspend fun checkedSpend(sessionId: String): GroupSpend.Checked? = null
-
-            override suspend fun reservedOutPoints(chatRoomId: String): Set<OutPoint> = emptySet()
-            override suspend fun reservedChangeIndices(chatRoomId: String, account: GroupWalletDerivation.Account): Set<Long> = emptySet()
-            override suspend fun reservedFundingIndices(chatRoomId: String, account: GroupWalletDerivation.Account): Set<Long> = emptySet()
-
-            override fun observeGroupTransactions(chatRoomId: String): Flow<List<GroupTransaction>> = flowOf(emptyList())
 
             override fun signedEvents(items: List<FrostSigningItem>): List<Event> = emptyList()
         }
