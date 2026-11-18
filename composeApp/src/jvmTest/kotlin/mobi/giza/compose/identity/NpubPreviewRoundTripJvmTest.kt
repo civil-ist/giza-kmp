@@ -201,7 +201,6 @@ class NpubPreviewRoundTripJvmTest {
         assertEquals(emptyList(), nostrRepository.observeUnsignedNostrEvents(publicKey).first(), "nothing is queued for a signature")
         assertEquals(emptyList(), db.marmotKeyPackageBundleDao().getAllMarmotKeyPackageBundles(publicKey), "no key package bundle was made")
         assertNull(db.broadcastNostrEventRequestDao().observeBroadcastNostrEventRequestsByStatus("pending").first(), "nothing is waiting for a relay")
-        assertNull(identity.business)
         assertTrue(BusinessManager.businessFlow.value.isEmpty(), "no PhoenixBusiness was started for a public key")
     }
 
@@ -224,7 +223,6 @@ class NpubPreviewRoundTripJvmTest {
             nostrPrivateKey = stored.privateKey,
             userPrefs = dataStoreManager.loadUserPrefsForWallet(stored.id),
             internalPrefs = dataStoreManager.loadInternalPrefsForWallet(stored.id),
-            business = null,
         )
         val activeIdentity = MutableStateFlow<Identity?>(identity)
         NotaryViewModel(

@@ -1,7 +1,6 @@
 package mobi.giza.compose.ui.composable
 
 import androidx.compose.foundation.layout.*
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -41,8 +40,6 @@ import mobi.giza.compose.resources.loading_preferences
 import mobi.giza.compose.resources.lock_prompt_coming_soon
 import mobi.giza.compose.resources.opening_profile
 import mobi.giza.compose.resources.preparing_profiles
-import mobi.giza.compose.resources.starting_wallet
-import mobi.giza.compose.resources.startup_error
 import mobi.giza.compose.resources.unlock_to_continue
 import mobi.giza.compose.ui.view.state.StartupChoice
 
@@ -129,177 +126,126 @@ fun SovereignWalletStartupScreen(
                         }
                     }
                     else -> {
-                        when (val startupState = sovereignWalletStartupViewModel.state.value) {
-                            is mobi.giza.compose.ui.view.model.StartupViewState.Init -> {
-                                // The table is StartupChoice's, where it can be read and
-                                // tested; the one thing decided here is that the saved default
-                                // is only a default when it names a wallet.
-                                var loadingIdentity by remember {
-                                    mutableStateOf(
-                                        StartupChoice.resolve(
-                                            force = forceWalletId,
-                                            desired = desiredWalletId,
-                                            startImmediately = startWalletImmediately,
-                                            identities = availableIdentities,
-                                            default = defaultWallet.value as? WalletId,
-                                        )
+// The table is StartupChoice's, where it can be read and
+                            // tested; the one thing decided here is that the saved default
+                            // is only a default when it names a wallet.
+                            var loadingIdentity by remember {
+                                mutableStateOf(
+                                    StartupChoice.resolve(
+                                        force = forceWalletId,
+                                        desired = desiredWalletId,
+                                        startImmediately = startWalletImmediately,
+                                        identities = availableIdentities,
+                                        default = defaultWallet.value as? WalletId,
                                     )
-                                }
-                                when (val stored = loadingIdentity) {
-                                    null -> {
-                                        val profiles by rememberProfilesOf(
-                                            publicKeys = availableIdentities.values.map { it.nostrPublicKey },
-                                            nostrRepository = nostrRepository,
-                                        )
-                                        mobi.giza.compose.ui.composable.widgets.wallet.WalletsSelector(
-                                            wallets = availableIdentities,
-                                            walletsMetadata = availableWalletMetadata,
-                                            activeWalletId = null,
-                                            profiles = profiles,
-                                            onWalletClick = {
-                                                sovereignWalletViewModel.switchToIdentity(
-                                                    it.id
-                                                ); loadingIdentity = it
-                                            },
-                                            canEdit = false,
-                                            modifier = Modifier.padding(horizontal = MaterialTheme.spacing.space300),
-                                            topContent = {
-                                                Spacer(Modifier.height(MaterialTheme.spacing.space800))
-                                                Text(
-                                                    text = stringResource(Res.string.choose_a_profile),
-                                                    style = MaterialTheme.typography.headlineSmall
-                                                )
-                                                Spacer(Modifier.height(MaterialTheme.spacing.space200))
-                                            },
-                                            bottomContent = {
-                                                AddProfileRows(
-                                                    onSignIn = onNavigateToSignIn,
-                                                    onCreateProfile = onNavigateToCreateProfile,
-                                                    caption = false,
-                                                )
-                                                // m3-spacing-exempt: room to scroll the
-                                                // last row clear of the bottom of the
-                                                // window, not a step in the spacing
-                                                // rhythm. The scale tops out at 72dp and
-                                                // rounding to it would put the last row
-                                                // back under the edge.
-                                                Spacer(Modifier.height(128.dp))
-                                            }
-                                        )
-                                    }
-                                    else -> {
-                                        val metadata = remember { availableWalletMetadata.getByWalletIdOrDefault(stored.id) }
-                                        val dataStoreManager = DataStoreManager(
-                                            ctx = sovereignWalletViewModel.phoenixGlobal.ctx,
-                                            chain = NodeParamsManager.chain
-                                        )
-                                        // The screen-lock gate wraps both kinds. It only ever needed the
-                                        // id, to read the lock preferences, so it sits outside the branch
-                                        // and a future lock is not something to remember to add twice.
-                                        LoadWallet(
-                                            identity = stored,
-                                            metadata = metadata,
-                                            userPrefs = dataStoreManager.loadUserPrefsForWallet(stored.id),
-                                            promptScreenLockImmediately = startWalletImmediately,
-                                            doLoadWallet = { identity ->
-                                                when (identity) {
-                                                    is StoredIdentity.Mnemonic -> {
-                                                        // The node starts for the wallet attached to this profile --
-                                                        // its preferences, its metadata, the channel watcher -- and no
-                                                        // longer for the key, which the identity reads from the
-                                                        // credential the node is handed to cross-check.
-                                                        sovereignWalletStartupViewModel.startupNode(walletId = identity.id, words = identity.userWallet.words, onStartupSuccess = {
-                                                            sovereignWalletViewModel.setActiveWallet(stored = identity, business = it)
-                                                            onSuccessfulStartup.invoke()
-                                                        })
-                                                    }
-                                                    is StoredIdentity.NostrSecret -> {
-                                                        // No node to start, so no platformStartupLogic, no
-                                                        // schedulePlatformLogic and no StartupViewState: the
-                                                        // identity is active the moment it is read. Setting it
-                                                        // recomposes into the `activeIdentity != null` branch
-                                                        // above, which is what reports the startup.
-                                                        sovereignWalletViewModel.setActiveIdentity(
-                                                            Identity.signing(
-                                                                id = identity.id,
-                                                                kind = IdentityKind.NostrSecret,
-                                                                nostrPrivateKey = identity.privateKey,
-                                                                userPrefs = dataStoreManager.loadUserPrefsForWallet(identity.id),
-                                                                internalPrefs = dataStoreManager.loadInternalPrefsForWallet(identity.id),
-                                                                business = null,
-                                                            )
-                                                        )
-                                                    }
-                                                    is StoredIdentity.NostrPublic -> {
-                                                        // Nothing to start and nothing to decrypt: the
-                                                        // public key is the whole of what the device
-                                                        // holds, and the identity is active the moment
-                                                        // it is read, as the nsec branch above is.
-                                                        sovereignWalletViewModel.setActiveIdentity(
-                                                            Identity.readOnly(
-                                                                id = identity.id,
-                                                                nostrPublicKey = identity.nostrPublicKey,
-                                                                userPrefs = dataStoreManager.loadUserPrefsForWallet(identity.id),
-                                                                internalPrefs = dataStoreManager.loadInternalPrefsForWallet(identity.id),
-                                                            )
-                                                        )
-                                                    }
-                                                }
-                                                loadingIdentity = null
-                                            },
-                                            // only show back-to-selector button if there's more than one identity
-                                            goToWalletSelector = availableIdentities.takeIf { it.size > 1 }?.let {
-                                                { loadingIdentity = null; sovereignWalletViewModel.startWalletImmediately.value = false }
-                                            }
-                                        )
-                                    }
-                                }
-                            }
-                            is mobi.giza.compose.ui.view.model.StartupViewState.StartingBusiness -> {
-                                // The one place the word "wallet" stays: only the branch with
-                                // a wallet attached reaches this state, and what is starting is
-                                // a Lightning node. A bare-key profile never sees it.
-                                LoadingDataIndicator(
-                                    text = stringResource(Res.string.starting_wallet)
                                 )
                             }
-                            is mobi.giza.compose.ui.view.model.StartupViewState.BusinessActive -> {
-                                LoadingDataIndicator(
-                                    text = stringResource(Res.string.opening_profile)
-                                )
-                            }
-                            is mobi.giza.compose.ui.view.model.StartupViewState.Error -> {
-
-                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                    Text(
-                                        text = stringResource(Res.string.startup_error)
+                            when (val stored = loadingIdentity) {
+                                null -> {
+                                    val profiles by rememberProfilesOf(
+                                        publicKeys = availableIdentities.values.map { it.nostrPublicKey },
+                                        nostrRepository = nostrRepository,
                                     )
-
-                                    when (startupState) {
-                                        is mobi.giza.compose.ui.view.model.StartupViewState.Error.Generic -> {
-                                            startupState.cause?.message?.let { message ->
-                                                Text(
-                                                    text = message,
-                                                )
-                                            }
+                                    mobi.giza.compose.ui.composable.widgets.wallet.WalletsSelector(
+                                        wallets = availableIdentities,
+                                        walletsMetadata = availableWalletMetadata,
+                                        activeWalletId = null,
+                                        profiles = profiles,
+                                        onWalletClick = {
+                                            sovereignWalletViewModel.switchToIdentity(
+                                                it.id
+                                            ); loadingIdentity = it
+                                        },
+                                        canEdit = false,
+                                        modifier = Modifier.padding(horizontal = MaterialTheme.spacing.space300),
+                                        topContent = {
+                                            Spacer(Modifier.height(MaterialTheme.spacing.space800))
+                                            Text(
+                                                text = stringResource(Res.string.choose_a_profile),
+                                                style = MaterialTheme.typography.headlineSmall
+                                            )
+                                            Spacer(Modifier.height(MaterialTheme.spacing.space200))
+                                        },
+                                        bottomContent = {
+                                            AddProfileRows(
+                                                onSignIn = onNavigateToSignIn,
+                                                onCreateProfile = onNavigateToCreateProfile,
+                                                caption = false,
+                                            )
+                                            // m3-spacing-exempt: room to scroll the
+                                            // last row clear of the bottom of the
+                                            // window, not a step in the spacing
+                                            // rhythm. The scale tops out at 72dp and
+                                            // rounding to it would put the last row
+                                            // back under the edge.
+                                            Spacer(Modifier.height(128.dp))
                                         }
-                                    }
-                                    Spacer(Modifier.height(MaterialTheme.spacing.space200))
-                                    HorizontalDivider(
-                                        modifier = Modifier.width(50.dp)
                                     )
-                                    Spacer(Modifier.height(MaterialTheme.spacing.space300))
-//                                    BorderButton(
-//                                        text = stringResource(R.string.startup_error_try_again),
-//                                        icon = R.drawable.ic_reset,
-//                                        onClick = onTryAgainClick
-//                                    )
-                                    Spacer(Modifier.height(MaterialTheme.spacing.space100))
-//                                    StartErrorShareLogsButton()
+                                }
+                                else -> {
+                                    val metadata = remember { availableWalletMetadata.getByWalletIdOrDefault(stored.id) }
+                                    val dataStoreManager = DataStoreManager(
+                                        ctx = sovereignWalletViewModel.phoenixGlobal.ctx,
+                                        chain = NodeParamsManager.chain
+                                    )
+                                    // The screen-lock gate wraps both kinds. It only ever needed the
+                                    // id, to read the lock preferences, so it sits outside the branch
+                                    // and a future lock is not something to remember to add twice.
+                                    LoadWallet(
+                                        identity = stored,
+                                        metadata = metadata,
+                                        userPrefs = dataStoreManager.loadUserPrefsForWallet(stored.id),
+                                        promptScreenLockImmediately = startWalletImmediately,
+                                        doLoadWallet = { identity ->
+                                            when (identity) {
+                                                // A key the device holds, from a recovery phrase or pasted
+                                                // as an nsec: no node to start (docs/giza-wallet-removal.md,
+                                                // Phase 6), so the identity is active the moment it is read.
+                                                // Setting it recomposes into the `activeIdentity != null`
+                                                // branch above, which is what reports the startup.
+                                                is StoredIdentity.Mnemonic -> sovereignWalletViewModel.setActiveIdentity(
+                                                    Identity.signing(
+                                                        id = identity.id,
+                                                        kind = IdentityKind.Mnemonic,
+                                                        nostrPrivateKey = identity.privateKey,
+                                                        userPrefs = dataStoreManager.loadUserPrefsForWallet(identity.id),
+                                                        internalPrefs = dataStoreManager.loadInternalPrefsForWallet(identity.id),
+                                                    )
+                                                )
+                                                is StoredIdentity.NostrSecret -> sovereignWalletViewModel.setActiveIdentity(
+                                                    Identity.signing(
+                                                        id = identity.id,
+                                                        kind = IdentityKind.NostrSecret,
+                                                        nostrPrivateKey = identity.privateKey,
+                                                        userPrefs = dataStoreManager.loadUserPrefsForWallet(identity.id),
+                                                        internalPrefs = dataStoreManager.loadInternalPrefsForWallet(identity.id),
+                                                    )
+                                                )
+                                                is StoredIdentity.NostrPublic -> {
+                                                    // Nothing to start and nothing to decrypt: the
+                                                    // public key is the whole of what the device
+                                                    // holds, and the identity is active the moment
+                                                    // it is read, as the nsec branch above is.
+                                                    sovereignWalletViewModel.setActiveIdentity(
+                                                        Identity.readOnly(
+                                                            id = identity.id,
+                                                            nostrPublicKey = identity.nostrPublicKey,
+                                                            userPrefs = dataStoreManager.loadUserPrefsForWallet(identity.id),
+                                                            internalPrefs = dataStoreManager.loadInternalPrefsForWallet(identity.id),
+                                                        )
+                                                    )
+                                                }
+                                            }
+                                            loadingIdentity = null
+                                        },
+                                        // only show back-to-selector button if there's more than one identity
+                                        goToWalletSelector = availableIdentities.takeIf { it.size > 1 }?.let {
+                                            { loadingIdentity = null; sovereignWalletViewModel.startWalletImmediately.value = false }
+                                        }
+                                    )
                                 }
                             }
-
-                        }
+                        
                     }
                 }
             }

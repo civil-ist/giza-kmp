@@ -186,7 +186,7 @@ class NostrSecretViewModel(
                     _forgetting.value = NostrSecretUIState.Forgetting.Idle
                     withContext(Dispatchers.Main) { onForgotten() }
                 }
-                is ForgetIdentity.Outcome.WalletAttached,
+                is ForgetIdentity.Outcome.PhraseAttached,
                 is ForgetIdentity.Outcome.CannotForget -> {
                     _forgetting.value = NostrSecretUIState.Forgetting.Failed
                 }

@@ -2,10 +2,7 @@ package mobi.giza.compose.identity
 
 import co.touchlab.kermit.Logger
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
-import fr.acinq.bitcoin.MnemonicCode
 import fr.acinq.bitcoin.PrivateKey
-import fr.acinq.lightning.crypto.LocalKeyManager
-import fr.acinq.lightning.utils.toByteVector
 import fr.acinq.phoenix.PhoenixGlobal
 import fr.acinq.phoenix.data.ElectrumConfig
 import fr.acinq.phoenix.data.WalletId
@@ -33,7 +30,7 @@ import mobi.giza.compose.ui.view.model.WritingSeedState
  * preferences every kind reads.
  *
  * [writeMnemonic] was an `expect` with three byte-identical actuals -- android, jvm, ios --
- * using nothing but commonMain: SeedManager, EncryptedSeed, LocalKeyManager,
+ * using nothing but commonMain: SeedManager, EncryptedSeed, PhraseKeys,
  * DataStoreManager, AppVersion. It was an expect because something once needed to
  * differ and nothing does now, so it is one function here, and the second writer sits
  * next to it rather than being triplicated in turn.
@@ -120,10 +117,9 @@ object IdentityWriter {
             // Null when nostr-credentials.dat exists and cannot be read; an empty map when it is absent.
             val existingCredentials = NostrCredentialManager.loadAndDecryptOrNull(phoenixGlobal)
 
-            val seed = MnemonicCode.toSeed(mnemonics, "").toByteVector()
-            val keyManager = LocalKeyManager(seed, NodeParamsManager.chain, NodeParamsManager.remoteSwapInXpub)
-            val newWalletId = WalletId(keyManager.nodeKeys.nodeKey.publicKey)
-            val newNostrPublicKey = keyManager.nostrPrivateKey().nostrPublicKeyHex()
+            val newWalletId = PhraseKeys.profileId(mnemonics)
+            val newNostrPrivateKey = PhraseKeys.nostrPrivateKey(mnemonics)
+            val newNostrPublicKey = newNostrPrivateKey.nostrPublicKeyHex()
 
             when {
                 existingSeeds == null || existingCredentials == null -> {
@@ -170,7 +166,7 @@ object IdentityWriter {
                     NostrCredentialManager.writeToDisk(
                         phoenixGlobal,
                         EncryptedNostrCredentials.encrypt(
-                            existingCredentials + (newNostrPublicKey to NostrCredential.Secret(keyManager.nostrPrivateKey()))
+                            existingCredentials + (newNostrPublicKey to NostrCredential.Secret(newNostrPrivateKey))
                         ),
                     )
                     val newSeedMap = existingSeeds + (newWalletId to mnemonics)
@@ -314,13 +310,12 @@ object IdentityWriter {
         data object Forgotten : ForgetNostrCredentialResult()
 
         /**
-         * A seed derives the key: the profile has a wallet attached, and removing a seed is
-         * a wallet question this does not answer. Also the answer for a key that is not in
+         * A recovery phrase derives the key, and this does not remove phrases. Also the answer for a key that is not in
          * `nostr-credentials.dat` at all, which since the repair can only be a seed's key
          * the repair could not write -- and either way, taking the entry would not take the
          * key: the seed would derive it again and the next listing would put it back.
          */
-        data object WalletAttached : ForgetNostrCredentialResult()
+        data object PhraseAttached : ForgetNostrCredentialResult()
 
         data object CannotLoadKeys : ForgetNostrCredentialResult()
     }
@@ -329,8 +324,8 @@ object IdentityWriter {
      * The inverse of [writeNostrKey] and [writeNostrPublicKey] alike: removes the entry,
      * whichever kind it is, from `nostr-credentials.dat` and deletes the identity's
      * preference files. The profile stays on the relays, and the same key can be signed
-     * in again. Only for a profile with no wallet attached -- see
-     * [ForgetNostrCredentialResult.WalletAttached].
+     * in again. Only for a profile not made from a recovery phrase -- see
+     * [ForgetNostrCredentialResult.PhraseAttached].
      */
     suspend fun forgetNostrCredential(
         log: Logger,
@@ -345,12 +340,12 @@ object IdentityWriter {
             return ForgetNostrCredentialResult.CannotLoadKeys
         }
         if (seeds.containsKey(nostrPublicKey)) {
-            log.i("asked to forget a key a seed derives; the wallet has to go first")
-            return ForgetNostrCredentialResult.WalletAttached
+            log.i("asked to forget a key a recovery phrase derives; the phrase would derive it again")
+            return ForgetNostrCredentialResult.PhraseAttached
         }
         if (!existing.containsKey(nostrPublicKey)) {
             log.i("asked to forget a key that is not a credential on this device")
-            return ForgetNostrCredentialResult.WalletAttached
+            return ForgetNostrCredentialResult.PhraseAttached
         }
 
         NostrCredentialManager.writeToDisk(phoenixGlobal, EncryptedNostrCredentials.encrypt(existing - nostrPublicKey))

@@ -244,7 +244,7 @@ class IdentityWriterJvmTest {
         write(first)
         val other = StoredIdentity.nostrSecret(second)
 
-        assertIs<IdentityWriter.ForgetNostrCredentialResult.WalletAttached>(
+        assertIs<IdentityWriter.ForgetNostrCredentialResult.PhraseAttached>(
             IdentityWriter.forgetNostrCredential(log, phoenixGlobal, other.id, other.nostrPublicKey)
         )
         assertEquals(1, credentials()?.size)
@@ -270,7 +270,7 @@ class IdentityWriterJvmTest {
         // Refused with the wallet's id, not the bare key's: the id the profile is listed under.
         assertEquals(phrase.walletId, assertIs<IdentityWriter.WriteNostrCredentialResult.AlreadyExists>(write(phrase.nostrKey)).id)
         assertEquals(phrase.walletId, assertIs<IdentityWriter.WriteNostrCredentialResult.AlreadyExists>(writePublic(phrase.nostrKey)).id)
-        assertIs<IdentityWriter.ForgetNostrCredentialResult.WalletAttached>(
+        assertIs<IdentityWriter.ForgetNostrCredentialResult.PhraseAttached>(
             IdentityWriter.forgetNostrCredential(log, phoenixGlobal, id, phrase.nostrPublicKey)
         )
         assertEquals(1, credentials()?.size, "the forget changed nothing")

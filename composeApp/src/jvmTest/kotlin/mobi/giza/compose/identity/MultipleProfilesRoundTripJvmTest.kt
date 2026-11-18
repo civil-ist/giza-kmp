@@ -3,7 +3,6 @@ package mobi.giza.compose.identity
 import androidx.room3.Room
 import fr.acinq.bitcoin.PrivateKey
 import fr.acinq.lightning.Lightning
-import fr.acinq.phoenix.PhoenixBusiness
 import fr.acinq.phoenix.PhoenixGlobal
 import fr.acinq.phoenix.data.EmptyWalletId
 import fr.acinq.phoenix.data.WalletId
@@ -59,9 +58,8 @@ import kotlin.time.Clock
  * database with a real key store.
  *
  * A is made from a phrase, the way Landing makes the first profile: both files written,
- * listed once with a wallet attached. A is opened with a node behind it -- a
- * PhoenixBusiness that was never started, which is enough to make it one the switch
- * has to stop. B's npub is signed in from inside; the switch stops A's node, B is open
+ * listed once with the phrase attached. No profile has a node behind it since
+ * docs/giza-wallet-removal.md, Phase 6. B's npub is signed in from inside; B is open
  * and read-only, and the machine routes it from its placeholder. A kind 1 queued for A
  * while B is open waits, and goes out when A is back. C is created from inside as a bare
  * key, with no node. B and C are forgotten; one profile remains, the default is cleared,
@@ -81,7 +79,6 @@ class MultipleProfilesRoundTripJvmTest {
     private val marmotRepository = DatabaseMarmotRepository(db, scope)
 
     private val keyB = PrivateKey(Lightning.randomBytes(32))
-    private val stopped = mutableListOf<WalletId>()
 
     @BeforeTest
     fun setUp() {
@@ -125,19 +122,17 @@ class MultipleProfilesRoundTripJvmTest {
         return withTimeout(15_000) { created.await() }
     }
 
-    /** What startup does for each kind, minus the node: a wallet-attached profile gets a business it can stop. */
+    /** What startup does for each kind: a key, or a public key -- and no node for any of them. */
     private fun activated(stored: StoredIdentity): Identity = when (stored) {
         is StoredIdentity.Mnemonic -> Identity.signing(
             id = stored.id, kind = IdentityKind.Mnemonic, nostrPrivateKey = stored.privateKey,
             userPrefs = dataStoreManager.loadUserPrefsForWallet(stored.id),
             internalPrefs = dataStoreManager.loadInternalPrefsForWallet(stored.id),
-            business = PhoenixBusiness(phoenixGlobal),
         )
         is StoredIdentity.NostrSecret -> Identity.signing(
             id = stored.id, kind = IdentityKind.NostrSecret, nostrPrivateKey = stored.privateKey,
             userPrefs = dataStoreManager.loadUserPrefsForWallet(stored.id),
             internalPrefs = dataStoreManager.loadInternalPrefsForWallet(stored.id),
-            business = null,
         )
         is StoredIdentity.NostrPublic -> Identity.readOnly(
             id = stored.id, nostrPublicKey = stored.nostrPublicKey,
@@ -172,7 +167,7 @@ class MultipleProfilesRoundTripJvmTest {
 
     @Test
     fun `several profiles, both ways, and a boot`() = runBlocking<Unit> {
-        val sovereign = SovereignWalletViewModel(phoenixGlobal, stopBusiness = { stopped += it })
+        val sovereign = SovereignWalletViewModel(phoenixGlobal)
         val navigation = NavigationViewModel(
             activeIdentityStateFlow = sovereign.activeIdentity,
             initialNavigationUIState = NavigationUIState.Loading(""),
@@ -201,14 +196,12 @@ class MultipleProfilesRoundTripJvmTest {
         sovereign.setActiveIdentity(activated(storedA))
         navigation.awaitRoutedTo(storedA.nostrPublicKey)
 
-        // B, an npub, signed in from inside: the switch stops A's node; B is open, read-only, and routed.
+        // B, an npub, signed in from inside: B is open, read-only, and routed.
         val signedInB = assertIs<SignInToProfileViewModel.Outcome.SignedIn>(
             signIn.commit(SignInCredential.NostrPublicKey(keyB.nostrPublicKeyHex()))
         )
         val storedB = assertIs<StoredIdentity.NostrPublic>(listed(sovereign, 2)[signedInB.id])
         sovereign.switchToIdentity(signedInB.id)
-        withTimeout(5_000) { while (stopped.isEmpty()) delay(20) }
-        assertEquals(listOf(idA), stopped, "leaving A stopped A's node")
         sovereign.setActiveIdentity(activated(storedB))
         assertIs<NavigationUIState.UnqueuedProfileSynchronization>(navigation.awaitRoutedTo(storedB.nostrPublicKey))
         assertTrue(BusinessManager.businessFlow.value.isEmpty(), "nothing was ever started for a public key")
@@ -218,19 +211,16 @@ class MultipleProfilesRoundTripJvmTest {
         delay(3_000)
         assertEquals(1, notesQueuedFor(storedA.nostrPublicKey).size, "not B's to sign")
 
-        // Back to A: routed, and the note goes out. B had no node, so nothing more was stopped.
+        // Back to A: routed, and the note goes out.
         sovereign.switchToIdentity(idA)
         sovereign.setActiveIdentity(activated(storedA))
         navigation.awaitRoutedTo(storedA.nostrPublicKey)
         withTimeout(15_000) { nostrRepository.observeUnsignedNostrEvents(storedA.nostrPublicKey).first { rows -> rows.none { it.kind == 1 } } }
-        assertEquals(listOf(idA), stopped)
 
-        // C, created from inside: a bare key, no node, and the switch stops A's node again.
+        // C, created from inside: a bare key.
         val idC = create(sovereign.bareKeyProfileWriter(), "Cy")
         val storedC = assertIs<StoredIdentity.NostrSecret>(listed(sovereign, 3)[idC], "a key, not a second wallet")
         sovereign.switchToIdentity(idC)
-        withTimeout(5_000) { while (stopped.size < 2) delay(20) }
-        assertEquals(listOf(idA, idA), stopped)
         sovereign.setActiveIdentity(activated(storedC))
         navigation.awaitRoutedTo(storedC.nostrPublicKey)
         assertTrue(BusinessManager.businessFlow.value.isEmpty(), "no node for a bare key")
@@ -260,13 +250,13 @@ class MultipleProfilesRoundTripJvmTest {
 
         // And A cannot be forgotten: a wallet is attached.
         assertEquals(
-            ForgetIdentity.Outcome.WalletAttached,
+            ForgetIdentity.Outcome.PhraseAttached,
             ForgetIdentity.forget(activated(storedA), nostrRepository, { sovereign.forgetNostrCredential(it) }, { sovereign.hideIdentityMetadata(it) }),
         )
 
         // A cold boot: a fresh view model over the same directory. The repair finds nothing
         // to do, A is listed alone, and startup opens it without asking.
-        val booted = SovereignWalletViewModel(phoenixGlobal, stopBusiness = { stopped += it })
+        val booted = SovereignWalletViewModel(phoenixGlobal)
         val identities = withTimeout(15_000) { booted.availableIdentities.first { it.isNotEmpty() } }
         assertEquals(setOf(idA), identities.keys)
         assertEquals(storedA.privateKey, assertIs<StoredIdentity.Mnemonic>(identities[idA]).privateKey, "listed from the credential, not derived")

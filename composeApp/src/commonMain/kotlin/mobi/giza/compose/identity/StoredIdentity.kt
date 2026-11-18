@@ -3,14 +3,10 @@ package mobi.giza.compose.identity
 import co.touchlab.kermit.Logger
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import fr.acinq.bitcoin.ByteVector32
-import fr.acinq.bitcoin.MnemonicCode
 import fr.acinq.bitcoin.PrivateKey
 import fr.acinq.bitcoin.XonlyPublicKey
-import fr.acinq.bitcoin.byteVector
-import fr.acinq.lightning.crypto.LocalKeyManager
 import fr.acinq.phoenix.data.UserWallet
 import fr.acinq.phoenix.data.WalletId
-import fr.acinq.phoenix.managers.NodeParamsManager
 import fr.acinq.phoenix.managers.nostrPrivateKey
 import fr.acinq.phoenix.managers.nostrPublicKeyHex
 import fr.acinq.phoenix.security.NostrCredential
@@ -77,16 +73,11 @@ sealed interface StoredIdentity {
 
     companion object {
         /**
-         * The nostr key a wallet's words derive, at the NIP-06 path. `SeedManager.loadAndDecrypt`
-         * has already built exactly this key manager to learn the node id, so this is the
-         * second derivation of it, not a new cost. It is what attaches a seed to its
-         * credential, and what the credential is repaired from when a seed has none.
+         * The nostr key a recovery phrase derives, at the NIP-06 path -- see [PhraseKeys].
+         * It is what attaches a seed to its credential, and what the credential is
+         * repaired from when a seed has none.
          */
-        fun nostrPrivateKeyOf(words: List<String>): PrivateKey = LocalKeyManager(
-            seed = MnemonicCode.toSeed(words, "").byteVector(),
-            chain = NodeParamsManager.chain,
-            remoteSwapInExtendedPublicKey = NodeParamsManager.remoteSwapInXpub,
-        ).nostrPrivateKey()
+        fun nostrPrivateKeyOf(words: List<String>): PrivateKey = PhraseKeys.nostrPrivateKey(words)
 
         /** The x-only public key of [nostrPrivateKeyOf]. */
         fun nostrPublicKeyOf(words: List<String>): HexKey = nostrPrivateKeyOf(words).nostrPublicKeyHex()

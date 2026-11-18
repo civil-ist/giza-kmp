@@ -77,9 +77,9 @@ class ForgetIdentityJvmTest {
     fun `a profile with a wallet attached is refused before anything else is touched`() = runBlocking {
         val recorder = Recorder()
 
-        val outcome = forget(recorder, IdentityWriter.ForgetNostrCredentialResult.WalletAttached)
+        val outcome = forget(recorder, IdentityWriter.ForgetNostrCredentialResult.PhraseAttached)
 
-        assertEquals(ForgetIdentity.Outcome.WalletAttached, outcome)
+        assertEquals(ForgetIdentity.Outcome.PhraseAttached, outcome)
         assertEquals(listOf("forgetNostrCredential"), recorder.effects)
     }
 

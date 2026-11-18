@@ -10,7 +10,6 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import co.touchlab.kermit.Logger
 import fr.acinq.lightning.logging.error
-import fr.acinq.phoenix.PhoenixBusiness
 import fr.acinq.phoenix.PhoenixGlobal
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import fr.acinq.bitcoin.PrivateKey
@@ -21,26 +20,20 @@ import fr.acinq.phoenix.data.ElectrumConfig
 import fr.acinq.phoenix.data.ListWalletState
 import fr.acinq.phoenix.data.UserWallet
 import fr.acinq.phoenix.data.WalletId
-import fr.acinq.phoenix.managers.DataStoreManager
 import fr.acinq.phoenix.managers.NostrCredentialManager
 import fr.acinq.phoenix.security.NostrCredential
 import fr.acinq.phoenix.managers.nostrPrivateKey
 import fr.acinq.phoenix.utils.preferences.GlobalPrefs
 import fr.acinq.phoenix.utils.preferences.UserWalletMetadata
 import kotlinx.coroutines.CoroutineExceptionHandler
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import mobi.giza.compose.identity.Identity
-import mobi.giza.compose.identity.IdentityKind
 import mobi.giza.compose.identity.IdentityWriter
 import mobi.giza.compose.identity.SeedCredentials
 import mobi.giza.compose.identity.StoredIdentity
@@ -57,14 +50,6 @@ sealed class WritingSeedState {
     }
 }
 
-expect fun updateBusinessActiveInUI(walletId: WalletId)
-
-/**
- * Stops the node running for [walletId], if one is. The inverse of what the startup
- * screen's mnemonic branch starts; an `expect` for the reason [updateBusinessActiveInUI]
- * is, which is that `BusinessManager` is a per-platform object.
- */
-expect fun stopPlatformBusiness(walletId: WalletId)
 expect fun loadAndDecryptSeed(phoenixGlobal: PhoenixGlobal): DecryptSeedResult
 
 expect fun getAvailableWalletsMeta(phoenixGlobal: PhoenixGlobal): Flow<Map<WalletId, UserWalletMetadata>>
@@ -81,9 +66,6 @@ expect suspend fun saveAvailableWalletMeta(
 
 class SovereignWalletViewModel(
     val phoenixGlobal: PhoenixGlobal,
-    // We might end up only using the machankuraWalletRepository in the future where we send the walletId in each request.
-    /** Injected so that a switch can be pinned in a test without a node to stop. */
-    private val stopBusiness: (WalletId) -> Unit = ::stopPlatformBusiness,
 ): ViewModel() {
     private val log = Logger.withTag("SovereignWalletViewModel")
 
@@ -120,10 +102,6 @@ class SovereignWalletViewModel(
      */
     private val _activeIdentity = MutableStateFlow<Identity?>(null)
     val activeIdentity = _activeIdentity.asStateFlow()
-
-    @OptIn(ExperimentalCoroutinesApi::class)
-    val exchangeRates = phoenixGlobal.currencyManager.ratesFlow
-        .stateIn(viewModelScope, started = SharingStarted.Lazily, initialValue = emptyList())
 
     var walletUIState: mobi.giza.compose.ui.view.state.SovereignWalletUIState by mutableStateOf(
         mobi.giza.compose.ui.view.state.SovereignWalletUIState.Loading)
@@ -179,44 +157,6 @@ class SovereignWalletViewModel(
             runCatching { getGlobalPrefs().write() }
                 .onFailure { log.e("could not record which profile is open", it) }
         }
-    }
-
-    /**
-     * Activates a profile with a wallet attached, once its node has started.
-     *
-     * The key is the credential's, not the node's. The node still derives it -- and is
-     * asked to, as a cross-check -- but the credentials file is what the app signs with
-     * now, and a node that disagrees with it is the one corruption worth refusing to run
-     * under: the throw lands in the startup view model's handler and shows as a startup
-     * error. It cannot happen for a file the repair wrote, since that derived the key
-     * from the same seed.
-     */
-    fun setActiveWallet(stored: StoredIdentity.Mnemonic, business: PhoenixBusiness) {
-        val walletId = stored.id
-        val keyManager = business.walletManager.keyManager.value
-        if (keyManager == null) {
-            // `startNewBusiness` loads the wallet before it reports success, so a business
-            // handed here without a key manager is a programming error rather than a state
-            // to route around. Leaving the identity unset sends the UI back to startup.
-            log.e { "business for wallet=$walletId started without a key manager" }
-            return
-        }
-        check(keyManager.nostrPrivateKey() == stored.privateKey) {
-            "the node for wallet=$walletId derives a different nostr key than its credential holds"
-        }
-        val dataStoreManager = DataStoreManager(business)
-
-        setActiveIdentity(
-            Identity.signing(
-                id = walletId,
-                kind = IdentityKind.Mnemonic,
-                nostrPrivateKey = stored.privateKey,
-                userPrefs = dataStoreManager.loadUserPrefsForWallet(walletId = walletId),
-                internalPrefs = dataStoreManager.loadInternalPrefsForWallet(walletId = walletId),
-                business = business,
-            )
-        )
-        updateBusinessActiveInUI(walletId)
     }
 
     /**
@@ -378,21 +318,13 @@ class SovereignWalletViewModel(
      * and the flag was only ever the user saying *show me the list*. Nothing set it back
      * before because nothing could switch.
      *
-     * The identity is cleared **before** the node is stopped: clearing cancels every
-     * collector that could reach the business, so the stop finds nothing reading it.
-     * The test is `business != null`, not the kind -- whether the profile being left has
-     * a node behind it is the fact, and the kind is how it currently comes to be true.
-     * `previous.id` is the wallet's id when a wallet is attached, which is why the
-     * manager can take it.
+     * There is no node to stop behind any profile since docs/giza-wallet-removal.md,
+     * Phase 6: clearing the identity is the whole of it.
      */
     fun switchToIdentity(id: WalletId) {
-        val previous = _activeIdentity.value
         _desiredWalletId.value = id
         startWalletImmediately.value = true
         _activeIdentity.value = null
-        if (previous?.business != null) {
-            viewModelScope.launch(Dispatchers.IO) { stopBusiness(previous.id) }
-        }
     }
 
     /** Clears the active identity. It does not affect [desiredWalletId]. The UI may still auto-open a specific wallet, if [desiredWalletId] is not null. */

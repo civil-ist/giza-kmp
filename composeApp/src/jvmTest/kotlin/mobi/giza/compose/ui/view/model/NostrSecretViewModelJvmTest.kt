@@ -74,7 +74,6 @@ class NostrSecretViewModelJvmTest {
         nostrPrivateKey = privateKey,
         userPrefs = UserPrefs(prefsStore("user")),
         internalPrefs = InternalPrefs(prefsStore("internal")),
-        business = null,
     )
 
     private fun viewModel(

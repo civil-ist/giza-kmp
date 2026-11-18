@@ -76,7 +76,6 @@ class RelaysSocketManagerSwitchJvmTest {
         nostrPrivateKey = key,
         userPrefs = UserPrefs(prefsStore("user")),
         internalPrefs = InternalPrefs(prefsStore("internal")),
-        business = null,
     )
 
     private fun relays(key: PrivateKey, vararg urls: String) =

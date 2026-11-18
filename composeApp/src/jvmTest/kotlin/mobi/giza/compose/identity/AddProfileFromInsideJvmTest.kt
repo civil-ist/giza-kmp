@@ -88,7 +88,7 @@ class AddProfileFromInsideJvmTest {
         appDir.deleteRecursively()
     }
 
-    private fun sovereign() = SovereignWalletViewModel(phoenixGlobal, stopBusiness = {})
+    private fun sovereign() = SovereignWalletViewModel(phoenixGlobal)
 
     private fun signInViewModel(sovereign: SovereignWalletViewModel) = SignInToProfileViewModel(
         nostrRepository = nostrRepository,
@@ -105,7 +105,6 @@ class AddProfileFromInsideJvmTest {
             nostrPrivateKey = stored.privateKey,
             userPrefs = dataStoreManager.loadUserPrefsForWallet(stored.id),
             internalPrefs = dataStoreManager.loadInternalPrefsForWallet(stored.id),
-            business = null,
         )
     }
 

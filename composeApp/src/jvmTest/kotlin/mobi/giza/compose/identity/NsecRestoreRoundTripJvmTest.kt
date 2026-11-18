@@ -37,7 +37,6 @@ import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
-import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Instant
 
@@ -132,7 +131,6 @@ class NsecRestoreRoundTripJvmTest {
             nostrPrivateKey = stored.privateKey,
             userPrefs = dataStoreManager.loadUserPrefsForWallet(stored.id),
             internalPrefs = dataStoreManager.loadInternalPrefsForWallet(stored.id),
-            business = null,
         )
         val activeIdentity = MutableStateFlow<Identity?>(null)
         val device = Device(placeholder(identity.nostrPublicKey))
@@ -167,7 +165,6 @@ class NsecRestoreRoundTripJvmTest {
         }
 
         // 6. Nothing Lightning ran.
-        assertNull(identity.business)
         assertTrue(BusinessManager.businessFlow.value.isEmpty(), "no PhoenixBusiness was started for a bare key")
     }
 }

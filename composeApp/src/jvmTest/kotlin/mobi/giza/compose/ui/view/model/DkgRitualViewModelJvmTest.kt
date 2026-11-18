@@ -17,7 +17,6 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -179,7 +178,6 @@ class DkgRitualViewModelJvmTest {
                 nostrPrivateKey = key,
                 userPrefs = UserPrefs(prefsStore("user")),
                 internalPrefs = InternalPrefs(prefsStore("internal")),
-                business = null,
             )
         ),
         chatRepository = chatRepository,

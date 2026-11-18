@@ -274,10 +274,10 @@ private fun Confirm(
                         text = stringResource(Res.string.recognised_as_a_recovery_phrase_it_also),
                         style = MaterialTheme.typography.bodyMedium,
                     )
-                    // A phrase restored here may still be running somewhere else -- in Bennu,
-                    // which shares the derivation, or on another device. Two copies of one
-                    // Lightning wallet sign two versions of one channel, and the older one
-                    // broadcast is a revoked state (docs/giza-rebrand.md, constraint 2).
+                    // A phrase restored here may also be a wallet in Bennu, which shares the
+                    // derivation. Giza runs no node, so the danger of one wallet in two places
+                    // is not Giza's to warn about; what it can say is that nothing but the
+                    // profile comes back here (docs/giza-wallet-removal.md, Phase 6).
                     Text(
                         text = stringResource(Res.string.once_restored_here_stop_using_this_phrase),
                         style = MaterialTheme.typography.bodyMedium,

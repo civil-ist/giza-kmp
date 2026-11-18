@@ -7,7 +7,6 @@ import fr.acinq.bitcoin.Crypto
 import fr.acinq.bitcoin.PrivateKey
 import fr.acinq.bitcoin.XonlyPublicKey
 import fr.acinq.bitcoin.byteVector
-import fr.acinq.phoenix.PhoenixBusiness
 import fr.acinq.phoenix.data.WalletId
 import fr.acinq.phoenix.managers.nostrPublicKeyHex
 import fr.acinq.phoenix.utils.preferences.InternalPrefs
@@ -63,7 +62,6 @@ enum class IdentityKind {
  *   its preferences. Same shape as a wallet's, so nothing downstream can tell the
  *   kinds apart by the id -- the kind is here, where it can be asked.
  * @param nostrPrivateKey null only for [IdentityKind.NostrPublic].
- * @param business the running node. Non-null only for [IdentityKind.Mnemonic].
  */
 data class Identity(
     val id: WalletId,
@@ -79,7 +77,6 @@ data class Identity(
     val nostrPrivateKey: PrivateKey?,
     val userPrefs: UserPrefs,
     val internalPrefs: InternalPrefs,
-    val business: PhoenixBusiness?,
 ) {
     /**
      * What the notary, the pumps and every write entrance ask.
@@ -110,7 +107,6 @@ data class Identity(
             nostrPrivateKey: PrivateKey,
             userPrefs: UserPrefs,
             internalPrefs: InternalPrefs,
-            business: PhoenixBusiness?,
         ): Identity {
             require(kind != IdentityKind.NostrPublic) { "a read-only identity has no secret to sign with" }
             return Identity(
@@ -120,11 +116,10 @@ data class Identity(
                 nostrPrivateKey = nostrPrivateKey,
                 userPrefs = userPrefs,
                 internalPrefs = internalPrefs,
-                business = business,
             )
         }
 
-        /** An identity the device holds only the public key of. No secret, no node. */
+        /** An identity the device holds only the public key of. No secret. */
         fun readOnly(
             id: WalletId,
             nostrPublicKey: HexKey,
@@ -137,7 +132,6 @@ data class Identity(
             nostrPrivateKey = null,
             userPrefs = userPrefs,
             internalPrefs = internalPrefs,
-            business = null,
         )
     }
 }

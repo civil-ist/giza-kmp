@@ -77,9 +77,9 @@ import mobi.giza.compose.ui.theme.spacing
 /**
  * Everything that can put this profile back on another phone.
  *
- * A Giza profile is its key: the npub that signs and, for a wallet, the coins
- * it holds, both come out of one secret that never leaves the device -- twelve
- * words, or a bare nostr key that was signed in with. There is no account to
+ * A Giza profile is its key: the npub that signs comes out of one secret that
+ * never leaves the device -- twelve words, or a bare nostr key that was signed in
+ * with. There is no account to
  * reset, so this screen is the only thing standing between a lost phone and a
  * lost identity -- it exists to get the user to take a backup while they still
  * can.
@@ -129,12 +129,10 @@ fun KeyRecoveryScreen(
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Text(
-                        // A bare-key identity has no coins to speak of. Exhaustive rather than
-                        // `else`: the `else` here used to mean "mnemonic", and a kind added later
-                        // would have fallen into it and been promised coins. A read-only identity
-                        // is never offered this screen (docs/npub-sign-in.md, Phase 5); it reads
-                        // as the bare-key kind so that, if it ever is, the sentence is at least
-                        // not about a wallet.
+                        // The same sentence for every kind since the wallets went
+                        // (docs/giza-wallet-removal.md); kept exhaustive so a kind added
+                        // later is a decision rather than a fall-through. A read-only identity
+                        // is never offered this screen (docs/npub-sign-in.md, Phase 5).
                         text = when (activeIdentity?.kind) {
                             IdentityKind.NostrSecret,
                             IdentityKind.NostrPublic -> stringResource(Res.string.these_are_your_keys_keep_them_safe_no_wallet)
@@ -155,8 +153,8 @@ fun KeyRecoveryScreen(
 
             item {
                 // The backup an identity has depends on what it was made from. Twelve words
-                // for a wallet; for a bare key there is no phrase, and the key is the whole
-                // backup. Same flags underneath -- they are per identity and mean "this
+                // for a phrase profile; for a bare key there is no phrase, and the key is the
+                // whole backup. Same flags underneath -- they are per identity and mean "this
                 // identity's secret is not backed up" for whichever secret it is.
                 when (activeIdentity?.kind) {
                     IdentityKind.NostrSecret -> KeyRecoveryOption(

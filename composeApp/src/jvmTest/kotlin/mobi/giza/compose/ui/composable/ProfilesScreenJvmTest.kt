@@ -42,9 +42,9 @@ import kotlin.test.assertTrue
 /**
  * The switcher, drawn -- Phase 4 of docs/multiple-profiles.md.
  *
- * Three profiles: A, with a wallet attached and open; B, a bare key; C, read only. What
+ * Three profiles: A, made from a recovery phrase and open; B, a bare key; C, read only. What
  * is pinned is what each row says before the tap -- the nostr name where the device has
- * one and the npub where it does not, *wallet* and *read only* where they apply and
+ * one and the npub where it does not, *recovery phrase* and *read only* where they apply and
  * nothing for the plain case -- that the open one sits above the others, and that
  * tapping another row is exactly one call with its id while tapping the open one is
  * none. On the unmerged tree throughout, as `ReadOnlyEntrancesJvmTest` explains.
@@ -71,7 +71,6 @@ class ProfilesScreenJvmTest {
         nostrPrivateKey = keyA,
         userPrefs = UserPrefs(PreferenceDataStoreFactory.createWithPath { prefsFile("user") }),
         internalPrefs = InternalPrefs(PreferenceDataStoreFactory.createWithPath { prefsFile("internal") }),
-        business = null,
     )
 
     /** A has a kind 0; B and C do not. */
@@ -121,10 +120,10 @@ class ProfilesScreenJvmTest {
         setContent { Screen(viewModel()) }
         awaitLoaded()
 
-        // A by its nostr name, with its npub under it and a wallet attached.
+        // A by its nostr name, with its npub under it, made from a recovery phrase.
         onNodeWithText("Alice", useUnmergedTree = true).assertIsDisplayed()
         onNodeWithText(a.nostrPublicKey.hexToNpubHrp(), useUnmergedTree = true).assertIsDisplayed()
-        onNodeWithText("Wallet", useUnmergedTree = true).assertIsDisplayed()
+        onNodeWithText("Recovery phrase", useUnmergedTree = true).assertIsDisplayed()
         // B and C by their npub, since the device has no kind 0 for either; only C carries a label.
         onNodeWithText(b.nostrPublicKey.hexToNpubHrp(), useUnmergedTree = true).assertIsDisplayed()
         onNodeWithText(c.nostrPublicKey.hexToNpubHrp(), useUnmergedTree = true).assertIsDisplayed()

@@ -4,7 +4,6 @@ import androidx.room3.Room
 import co.touchlab.kermit.Logger
 import fr.acinq.bitcoin.PrivateKey
 import fr.acinq.lightning.Lightning
-import fr.acinq.phoenix.PhoenixBusiness
 import fr.acinq.phoenix.PhoenixGlobal
 import fr.acinq.phoenix.data.WalletId
 import fr.acinq.phoenix.jvm.BusinessManager
@@ -55,12 +54,6 @@ import kotlin.time.Clock
  * the identity clears, the machine goes to startup, B is activated the way startup
  * does -- and a kind 1 queued for A now waits. Switch back, and it goes out.
  *
- * And the one effect a switch has outside the identity flow: the node of the profile
- * being left is stopped, once, and only when there was one. The manager is injected as
- * a recorder, since a node cannot be started here; a `PhoenixBusiness` can be built
- * without one, because everything in it is lazy, and that is enough to make the branch
- * true.
- *
  * Then Phase 3's half: every activation saves which profile is open, so that a cold
  * boot -- a fresh view model over the same directory -- resolves to it without asking;
  * and a forget tail clears it, so the boot after shows the list.
@@ -81,7 +74,6 @@ class IdentitySwitchJvmTest {
     private val keyA = PrivateKey(Lightning.randomBytes(32))
     private val keyB = PrivateKey(Lightning.randomBytes(32))
 
-    private val stopped = mutableListOf<WalletId>()
 
     @BeforeTest
     fun setUp() {
@@ -121,7 +113,6 @@ class IdentitySwitchJvmTest {
             nostrPrivateKey = stored.privateKey,
             userPrefs = dataStoreManager.loadUserPrefsForWallet(stored.id),
             internalPrefs = dataStoreManager.loadInternalPrefsForWallet(stored.id),
-            business = null,
         )
     }
 
@@ -140,7 +131,7 @@ class IdentitySwitchJvmTest {
         val idA = signIn(keyA)
         val idB = signIn(keyB)
 
-        val sovereign = SovereignWalletViewModel(phoenixGlobal, stopBusiness = { stopped += it })
+        val sovereign = SovereignWalletViewModel(phoenixGlobal)
         withTimeout(15_000) { sovereign.availableIdentities.first { it.size == 2 } }
         val storedA = assertIs<StoredIdentity.NostrSecret>(sovereign.availableIdentities.value[idA])
         val storedB = assertIs<StoredIdentity.NostrSecret>(sovereign.availableIdentities.value[idB])
@@ -187,39 +178,14 @@ class IdentitySwitchJvmTest {
         sovereign.setActiveIdentity(activated(storedA))
         withTimeout(15_000) { nostrRepository.observeUnsignedNostrEvents(keyA.nostrPublicKeyHex()).first { it.isEmpty() } }
 
-        assertEquals(emptyList(), stopped, "bare keys have no node to stop")
         assertTrue(BusinessManager.businessFlow.value.isEmpty())
-    }
-
-    @Test
-    fun `leaving a profile with a node behind it stops that node, once`() = runBlocking<Unit> {
-        val sovereign = SovereignWalletViewModel(phoenixGlobal, stopBusiness = { stopped += it })
-        val dataStoreManager = DataStoreManager(phoenixGlobal.ctx, chain = NodeParamsManager.chain)
-        val walletId = WalletId("ab".repeat(20))
-        val withNode = Identity.signing(
-            id = walletId,
-            kind = IdentityKind.Mnemonic,
-            nostrPrivateKey = keyA,
-            userPrefs = dataStoreManager.loadUserPrefsForWallet(walletId),
-            internalPrefs = dataStoreManager.loadInternalPrefsForWallet(walletId),
-            business = PhoenixBusiness(phoenixGlobal),
-        )
-        val other = StoredIdentity.nostrSecret(keyB).id
-
-        sovereign.setActiveIdentity(withNode)
-        sovereign.switchToIdentity(other)
-        withTimeout(5_000) { while (stopped.isEmpty()) delay(20) }
-
-        assertEquals(listOf(walletId), stopped)
-        assertNull(sovereign.activeIdentity.value)
-        assertEquals(other, sovereign.desiredWalletId.value)
     }
 
     @Test
     fun `the last profile opened is the one a cold boot resolves, until it is forgotten`() = runBlocking<Unit> {
         val idA = signIn(keyA)
         val idB = signIn(keyB)
-        val first = SovereignWalletViewModel(phoenixGlobal, stopBusiness = { stopped += it })
+        val first = SovereignWalletViewModel(phoenixGlobal)
         withTimeout(15_000) { first.availableIdentities.first { it.size == 2 } }
         val storedA = assertIs<StoredIdentity.NostrSecret>(first.availableIdentities.value[idA])
         val storedB = assertIs<StoredIdentity.NostrSecret>(first.availableIdentities.value[idB])
@@ -236,7 +202,7 @@ class IdentitySwitchJvmTest {
 
         // A cold boot: a fresh view model over the same directory, nothing desired,
         // nothing forced, and the user has not asked for the list.
-        val booted = SovereignWalletViewModel(phoenixGlobal, stopBusiness = { stopped += it })
+        val booted = SovereignWalletViewModel(phoenixGlobal)
         withTimeout(15_000) { booted.availableIdentities.first { it.size == 2 } }
         val resolved = StartupChoice.resolve(
             force = null,
@@ -263,7 +229,7 @@ class IdentitySwitchJvmTest {
 
     @Test
     fun `switching from nothing, or from a bare key, stops nothing`() = runBlocking<Unit> {
-        val sovereign = SovereignWalletViewModel(phoenixGlobal, stopBusiness = { stopped += it })
+        val sovereign = SovereignWalletViewModel(phoenixGlobal)
         val target = StoredIdentity.nostrSecret(keyB).id
 
         sovereign.switchToIdentity(target)
@@ -271,6 +237,5 @@ class IdentitySwitchJvmTest {
         sovereign.switchToIdentity(target)
         delay(500)
 
-        assertEquals(emptyList(), stopped)
     }
 }

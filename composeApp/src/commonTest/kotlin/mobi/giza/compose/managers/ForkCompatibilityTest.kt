@@ -3,12 +3,8 @@ package mobi.giza.compose.managers
 import fr.acinq.bitcoin.ByteVector32
 import fr.acinq.bitcoin.PrivateKey
 import fr.acinq.secp256k1.Hex
+import mobi.giza.compose.identity.PhraseKeys
 import mobi.giza.compose.identity.StoredIdentity
-import fr.acinq.lightning.crypto.LocalKeyManager
-import fr.acinq.phoenix.data.WalletId
-import fr.acinq.phoenix.managers.NodeParamsManager
-import fr.acinq.bitcoin.MnemonicCode
-import fr.acinq.bitcoin.byteVector
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
@@ -52,23 +48,18 @@ class ForkCompatibilityTest {
 
     // NIP-06's own test vector, and the id this app files a recovery phrase's profile under.
     //
-    // Pinned through the code docs/giza-wallet-removal.md Phase 6 replaces: lightning-kmp's
-    // LocalKeyManager, which derives the nostr key at m/44'/1237'/0'/0/0 and the node key the
-    // id is the hash160 of. Phase 6 derives both without it, and has to land on these values
-    // byte for byte -- a different npub is a different person, and a different id loses the
-    // profile's preference files without a word.
+    // Pinned in Phase 0 through lightning-kmp's LocalKeyManager, which derived the nostr key at
+    // m/44'/1237'/0'/0/0 and the node key the id is the hash160 of; since Phase 6 through
+    // PhraseKeys, which derives both without it (docs/giza-wallet-removal.md). The values did
+    // not move, and must not: a different npub is a different person, and a different id loses
+    // the profile's preference files without a word.
     @Test
     fun `a recovery phrase's npub, profile id and host key`() {
         val words = PHRASE.split(" ")
         val secret = StoredIdentity.nostrPrivateKeyOf(words)
         assertEquals(PINNED_PHRASE_SECRET, secret.value.toHex())
         assertEquals(PINNED_PHRASE_NPUB, StoredIdentity.nostrPublicKeyOf(words))
-        val nodeId = LocalKeyManager(
-            seed = MnemonicCode.toSeed(words, "").byteVector(),
-            chain = NodeParamsManager.chain,
-            remoteSwapInExtendedPublicKey = NodeParamsManager.remoteSwapInXpub,
-        ).nodeKeys.nodeKey.publicKey
-        assertEquals(PINNED_PHRASE_PROFILE_ID, WalletId(nodeId).nodeIdHash)
+        assertEquals(PINNED_PHRASE_PROFILE_ID, PhraseKeys.profileId(words).nodeIdHash)
         assertEquals(PINNED_PHRASE_HOST_KEY, ChillDkgRitualManager.deriveHostPublicKey(secret.value.toByteArray()).toString())
     }
 

@@ -76,7 +76,6 @@ class NavigationIdentityRoutingJvmTest {
         nostrPrivateKey = privateKey,
         userPrefs = UserPrefs(prefsStore("user")),
         internalPrefs = InternalPrefs(prefsStore("internal")),
-        business = null,
     )
 
     /** The same key, held as a public key only: same id, no secret, no node. */
@@ -202,7 +201,6 @@ class NavigationIdentityRoutingJvmTest {
         assertEquals(signing.nostrPublicKey, readOnly.nostrPublicKey)
         assertEquals(signing.id, readOnly.id)
         assertNull(readOnly.nostrPrivateKey)
-        assertNull(readOnly.business)
         assertFalse(readOnly.canSign)
         assertTrue(signing.canSign)
         assertEquals(IdentityKind.NostrPublic, readOnly.kind)
@@ -253,7 +251,6 @@ class NavigationIdentityRoutingJvmTest {
                 nostrPrivateKey = privateKey,
                 userPrefs = prefs,
                 internalPrefs = internal,
-                business = null,
             )
         }
         // A read-only kind that nonetheless carries a key.
@@ -265,7 +262,6 @@ class NavigationIdentityRoutingJvmTest {
                 nostrPrivateKey = privateKey,
                 userPrefs = prefs,
                 internalPrefs = internal,
-                business = null,
             )
         }
         // A signing kind with no key to sign with.
@@ -277,7 +273,6 @@ class NavigationIdentityRoutingJvmTest {
                 nostrPrivateKey = null,
                 userPrefs = prefs,
                 internalPrefs = internal,
-                business = null,
             )
         }
         // And the factory refuses to build a "signing" read-only identity at all.
@@ -288,7 +283,6 @@ class NavigationIdentityRoutingJvmTest {
                 nostrPrivateKey = privateKey,
                 userPrefs = prefs,
                 internalPrefs = internal,
-                business = null,
             )
         }
     }

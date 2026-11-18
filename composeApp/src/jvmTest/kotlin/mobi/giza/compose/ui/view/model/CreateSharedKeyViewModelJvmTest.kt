@@ -144,7 +144,6 @@ class CreateSharedKeyViewModelJvmTest {
                 nostrPrivateKey = key,
                 userPrefs = UserPrefs(prefsStore("user")),
                 internalPrefs = InternalPrefs(prefsStore("internal")),
-                business = null,
             )
         ),
         chatRepository = chatRepository(room),

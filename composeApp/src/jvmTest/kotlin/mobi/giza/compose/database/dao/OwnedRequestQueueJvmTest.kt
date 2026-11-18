@@ -110,7 +110,6 @@ class OwnedRequestQueueJvmTest {
         nostrPrivateKey = key,
         userPrefs = UserPrefs(PreferenceDataStoreFactory.createWithPath { prefsFile("user") }),
         internalPrefs = InternalPrefs(PreferenceDataStoreFactory.createWithPath { prefsFile("internal") }),
-        business = null,
     )
 
     @Test
