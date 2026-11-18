@@ -1,4 +1,4 @@
-rootProject.name = "Bennu"
+rootProject.name = "Giza"
 enableFeaturePreview("TYPESAFE_PROJECT_ACCESSORS")
 
 pluginManagement {

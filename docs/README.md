@@ -1,8 +1,13 @@
-# curare docs
+# Giza docs
 
 Notes on the parts of this app whose behaviour is not recoverable by reading the
 code alone — where the reasoning lives in a protocol, a failure mode that is
 silent, or a decision that looked arbitrary and was not.
+
+Most of them were written while the app was Bennu, before the fork, and they say so where it
+matters: a decision taken in Bennu was taken in Bennu. Source paths in them point at
+`mobi/giza`. Strings spelled `bennu/…` in their formulas are derivation tags that the fork kept
+on purpose ([giza-rebrand.md](./giza-rebrand.md)).
 
 | document | covers |
 |---|---|

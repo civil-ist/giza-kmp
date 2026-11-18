@@ -76,10 +76,10 @@ import kotlin.time.Duration.Companion.seconds
  * Every message between the devices goes through the same managers the inbound path uses, pumped in the
  * background; the node's signatures are the group's, made by Iceberg co-signing in the room.
  *
- * Skipped unless `BENNU_REGTEST=1`, because it needs the docker network.
+ * Skipped unless `GIZA_REGTEST=1`, because it needs the docker network.
  */
 class GroupLightningRegtestJvmTest {
-    private val enabled = System.getenv("BENNU_REGTEST") == "1"
+    private val enabled = System.getenv("GIZA_REGTEST") == "1"
     private val fixture = GroupLightningFixture(chain = Chain.Regtest)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val loggerFactory = LoggerFactory(StaticConfig(Severity.Info, listOf(platformLogWriter())))
@@ -220,7 +220,7 @@ class GroupLightningRegtestJvmTest {
 
     @Test
     fun `four devices open, receive, pay, close and sweep on regtest`() = runBlocking<Unit> {
-        assumeTrue("set BENNU_REGTEST=1 with testing/regtest up", enabled)
+        assumeTrue("set GIZA_REGTEST=1 with testing/regtest up", enabled)
         requireNetwork()
         val lspId = lsp("getinfo").jsonObject["nodeId"]!!.jsonPrimitive.content
 

@@ -29,6 +29,11 @@ jobs:
       - name: Check the conformance budgets
         run: docs/scripts/m3-audit.sh --check
 
+      # Not Material Design, but the same kind of check: grep, no gradle. Bennu may only be
+      # named in comments and derivation tags (docs/giza-rebrand.md, Phase 6).
+      - name: Check where Bennu is still named
+        run: docs/scripts/brand-audit.sh --check
+
   # The assertions that need a compiler. Much heavier than the job above: the composite
   # build reaches four levels of submodule and cross-compiles secp256k1's C sources, so a
   # cold run is minutes rather than seconds. Split out so a runner can be pointed at

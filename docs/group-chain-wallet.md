@@ -132,7 +132,7 @@ has one share. Do what those helpers do, by hand, through `TweakCache` and
 | more than one wallet per group is possible later | BIP44's `account'` |
 | a member can check, alone, that no script path is hidden in the address | otherwise one member can propose an address with a back door and nobody can tell |
 | addresses rotate, and change is told apart from payment | address reuse is a privacy leak for a treasury, and a signer has to see where the money goes |
-| a watch-only tool can follow the wallet | a treasurer, an auditor or a member's Sparrow should not need Bennu to see the balance |
+| a watch-only tool can follow the wallet | a treasurer, an auditor or a member's Sparrow should not need Giza to see the balance |
 | everything is a pure function of what every member already holds | [Rederive rather than persist](./shared-key-derivation.md#what-it-produces) |
 
 ### The path

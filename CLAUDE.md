@@ -188,6 +188,25 @@ tween(300)                                                   // no
 `MaterialTheme.motionScheme` is the public surface. Honour `MaterialTheme.reducedMotion`
 — it means drop the movement, not the transition.
 
+## The app is Giza; Bennu is only protocol
+
+Giza is a fork of Bennu ([docs/giza-rebrand.md](docs/giza-rebrand.md)). Name the app Giza
+everywhere a person reads it, and never name Bennu outside a comment.
+
+The exception is the derivation tags -- `mantra/…` and `bennu/…` -- which look like brand
+strings and are hash inputs. Renaming one derives different keys from the same seed, cuts
+Giza off from every Bennu peer and moves a group's coins. Leave them spelled as they are.
+
+```kotlin
+private const val TAG = "bennu/group-lightning/basepoints/v1"   // yes, protocol
+Text("Open Bennu")                                             // no
+```
+
+`./gradlew check` runs `docs/scripts/brand-audit.sh --check`, which fails on Bennu anywhere
+in `composeApp`, `iosApp` or `testing` but a comment or a `"bennu/` tag. A merge from Bennu
+goes through `docs/scripts/giza-rename.sh` first; the audit catches the strings it cannot
+rename.
+
 ## Checking your work
 
 ```bash
@@ -207,7 +226,7 @@ testing/regtest/regtest.sh up
 ```
 
 ```bash
-BENNU_REGTEST=1 ./gradlew :composeApp:jvmTest --tests '*GroupLightningRegtestJvmTest'
+GIZA_REGTEST=1 ./gradlew :composeApp:jvmTest --tests '*GroupLightningRegtestJvmTest'
 ```
 
 `docs/scripts/` also holds the tools each phase was done with —

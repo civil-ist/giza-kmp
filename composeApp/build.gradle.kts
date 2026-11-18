@@ -326,11 +326,46 @@ val m3Audit = tasks.register("m3Audit") {
 
 tasks.named("check") { dependsOn(m3Audit) }
 
-// The group Lightning wallet's regtest run (testing/regtest/README.md) runs only when BENNU_REGTEST=1.
+/**
+ * Bennu named only in comments and in the `bennu/` derivation tags, which Giza shares with
+ * it as protocol (docs/giza-rebrand.md, Phase 6). Anything else is a leftover of the fork,
+ * or a Bennu string that came in with a merge from Bennu, and fails `check` before it ships.
+ *
+ * Reads tracked files with git grep, so it has no inputs gradle could track; it is cheap
+ * enough to run every time.
+ */
+val brandAudit = tasks.register("brandAudit") {
+    group = "verification"
+    description = "Checks that the pre-fork name appears only in comments and derivation tags."
+
+    val script = rootProject.layout.projectDirectory.file("docs/scripts/brand-audit.sh").asFile
+    val projectDirectory = rootProject.layout.projectDirectory.asFile
+
+    doLast {
+        val bash = listOf("/bin/bash", "/usr/bin/bash").firstOrNull { File(it).canExecute() }
+        if (bash == null) {
+            logger.warn("brandAudit: no bash found, skipping. Run docs/scripts/brand-audit.sh --check by hand.")
+            return@doLast
+        }
+        val result = providers.exec {
+            commandLine(bash, script.absolutePath, "--check")
+            workingDir = projectDirectory
+            isIgnoreExitValue = true
+        }
+        logger.lifecycle(result.standardOutput.asText.get())
+        if (result.result.get().exitValue != 0) {
+            throw GradleException("The pre-fork name appears outside a comment or a derivation tag. See the report above.")
+        }
+    }
+}
+
+tasks.named("check") { dependsOn(brandAudit) }
+
+// The group Lightning wallet's regtest run (testing/regtest/README.md) runs only when GIZA_REGTEST=1.
 // An environment variable is not a task input, so without this a skipped run would leave jvmTest up to
 // date, and asking for the run afterwards would replay the skip.
 tasks.withType<Test>().configureEach {
-    inputs.property("bennuRegtest", providers.environmentVariable("BENNU_REGTEST").orElse(""))
+    inputs.property("gizaRegtest", providers.environmentVariable("GIZA_REGTEST").orElse(""))
 }
 
 compose.desktop {

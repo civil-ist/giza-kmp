@@ -1,14 +1,24 @@
 # Giza
 
-Giza is a fork of [Bennu](https://code.sigidli.com/machankura/bennu-kmp).
-
-Bennu is a group chat app where the group holds bitcoin together. Groups talk over
+Giza is a group chat app where the group holds bitcoin together. Groups talk over
 [nostr](https://github.com/nostr-protocol/nips) using the Marmot protocol's MLS encryption. A group can also run a key ceremony that gives it a threshold key, which no
 single member holds. The group uses that key to sign as one and to keep on-chain and Lightning
 wallets that need a quorum of members to spend.
 
 It is a Kotlin Multiplatform app with a Compose Multiplatform UI, built for Android, iOS and
 desktop (JVM).
+
+## Giza and Bennu
+
+Giza is a fork of [Bennu](https://code.sigidli.com/machankura/bennu-kmp), and the two still
+speak the same protocol. A group can have members on both apps, and a Bennu recovery phrase
+restored in Giza opens the same profile and the same wallets. The two install side by side as
+separate apps (`mobi.giza.android` and `mobi.giza.ios`), each with its own data.
+
+Restoring a phrase in Giza is the same as restoring it on a new device. Once it is restored, stop
+using it in Bennu: one Lightning wallet running in two apps at once can lose funds.
+[docs/giza-rebrand.md](docs/giza-rebrand.md) explains what the fork changed, what it left alone
+and why.
 
 ## What it does
 
@@ -42,7 +52,7 @@ Clone with submodules. The app builds against `lightning-kmp-app` as a composite
 repository nests its own builds down to `secp256k1-kmp`:
 
 ```bash
-git clone --recursive https://code.sigidli.com/machankura/bennu-kmp.git
+git clone --recursive https://code.sigidli.com/machankura/giza-kmp.git
 ```
 
 In an existing clone, or in a git worktree, which does not get submodules automatically:

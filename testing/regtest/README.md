@@ -10,7 +10,7 @@ LSP. What the run checks, what it found, and why each LSP setting is there is in
 funding key buys inbound liquidity from the LSP, with its signatures delayed, to see what eclair accepts
 and how long it waits. The group run buys liquidity too, between receiving and paying.
 
-The run is **not** part of `./gradlew check` or CI. Without `BENNU_REGTEST=1` the test is reported as
+The run is **not** part of `./gradlew check` or CI. Without `GIZA_REGTEST=1` the test is reported as
 skipped, so a green `jvmTest` says nothing about it.
 
 ## Prerequisites
@@ -49,7 +49,7 @@ finishes by printing the LSP's node id. Allow a minute the first time, after the
 From the repository root:
 
 ```bash
-BENNU_REGTEST=1 ./gradlew :composeApp:jvmTest --tests '*GroupLightningRegtestJvmTest'
+GIZA_REGTEST=1 ./gradlew :composeApp:jvmTest --tests '*GroupLightningRegtestJvmTest'
 ```
 
 It takes about thirty seconds. It can be run again on the same network as often as you like. Each
@@ -90,7 +90,7 @@ call eclair's API, for example `./regtest.sh lsp channels` or `./regtest.sh paye
 
 | what you see | what it means |
 |---|---|
-| the test is reported as skipped | `BENNU_REGTEST=1` was not set in the environment Gradle runs the test in |
+| the test is reported as skipped | `GIZA_REGTEST=1` was not set in the environment Gradle runs the test in |
 | `The regtest network is not running: nothing answers for … on 127.0.0.1:…` | that service is down. Run `./regtest.sh up`, or check it with `docker compose ps -a` and its logs |
 | `the payer has no open channel to the LSP` | `up` stopped part way through. Run `./regtest.sh down`, then `up` again |
 | `up` prints `timed out waiting for: …` | a container exited: `docker compose ps -a` shows which, and its log says why |
