@@ -45,15 +45,19 @@ internal fun defaultBennuDir(): File {
 }
 
 /**
- * The directory name kept the old brand through the rebrands to Curare and Bennu, for the same
- * reason the `mantra/` hash prefixes did: its spelling is load-bearing for state that
- * already exists. It names the one directory holding the Room database, the marmot
- * group state and the phoenix wallet, so renaming it does not move an install -- it
- * silently starts a new one beside it, and the old chat history and the old seed stay
- * in a directory nothing reads any more.
+ * The one directory holding the Room database, the marmot group state, the phoenix wallet
+ * and the [fr.acinq.phoenix.security.JvmKeyStore]. Its name is load-bearing twice over.
  *
- * Renaming it is a migration -- copy or move on first run, then flip this -- and not
- * part of a rebrand. Until that exists, the desktop app is `curated` on disk and
- * `Bennu` everywhere a user can read.
+ * It has to differ from Bennu's. Giza is a fork, and the two are installed side by side:
+ * Bennu's desktop app lives in `curated`, a name it kept through the rebrands to Curare and
+ * Bennu because renaming it would have stranded every existing install. A Giza build that
+ * kept that name would open Bennu's install -- two schemas writing one database, and two
+ * Lightning nodes with one node id on one set of channels. So the fork, which has no
+ * install of its own yet, is where the name changes (docs/giza-rebrand.md, Phase 2).
+ *
+ * And from here on it has to stay. Renaming it again strands Giza's installs the way
+ * renaming `curated` would have stranded Bennu's: it silently starts a new install beside
+ * the old one, and the old chat history and seed sit in a directory nothing reads. Doing
+ * it is a migration -- copy or move on first run, then flip this -- not part of a rebrand.
  */
-private const val APP_DIR_NAME = "curated"
+private const val APP_DIR_NAME = "giza"

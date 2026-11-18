@@ -30,8 +30,9 @@ skipped, so a green `jvmTest` says nothing about it.
 | 28080 | the LSP's API (password `lsp`) |
 | 28081 | the payer's API (password `payer`) |
 
-Nothing listens on any other interface, and the compose project is named `bennu-regtest`, so it sits
-beside other stacks without touching them.
+Nothing listens on any other interface, and the compose project is named `giza-regtest`, so it sits
+beside other stacks without touching them, Bennu's `bennu-regtest` among them. The ports are the
+same as Bennu's, though, so the two stacks cannot be up at once.
 
 ## Running it
 

@@ -191,11 +191,12 @@ android {
         buildConfig = true
     }
     defaultConfig {
-        // The store identity and the namespace are one value again. They were split when
-        // the app was com.it.curated so the base package could land verbatim as the
-        // applicationId; the rebrand collapsed them, so `BuildConfig` and the manifest's
-        // relative `android:name=".BennuApplication"` resolve against this same package.
-        applicationId = "com.machankura.bennu.android"
+        // The store identity and the namespace differ again, for one commit of the Giza fork
+        // (docs/giza-rebrand.md, Phase 2): the store identity moves first, so a Giza build can
+        // never be installed over Bennu or open its data, and the namespace -- the package of
+        // `BuildConfig` and of the manifest's relative `android:name=".BennuApplication"` --
+        // moves with the sources in Phase 3, when the two are one value again.
+        applicationId = "mobi.giza.android"
         minSdk = libs.versions.android.minSdk.get().toInt()
         targetSdk = libs.versions.android.targetSdk.get().toInt()
         versionCode = 9
