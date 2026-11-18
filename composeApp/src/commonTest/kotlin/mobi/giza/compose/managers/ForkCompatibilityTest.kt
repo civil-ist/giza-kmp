@@ -33,33 +33,38 @@ class ForkCompatibilityTest {
     private val room = "00".repeat(31) + "2a"
     private val ceremony = ByteVector32("11".repeat(32))
 
+    // mantra/chilldkg/host-key/v1
     @Test
-    fun `mantra chilldkg host key`() {
+    fun `chilldkg host key`() {
         assertEquals(
             PINNED_HOST_KEY,
             ChillDkgRitualManager.deriveHostPublicKey(key(0x5eed).value.toByteArray()).toString(),
         )
     }
 
+    // mantra/shared-key/tweak/v1
     @Test
-    fun `mantra shared key tweak at the marmot admin path`() {
+    fun `shared key tweak at the marmot admin path`() {
         assertEquals(PINNED_SHARED_KEY, SharedKeyDerivation.derive(threshold).hex)
     }
 
+    // bennu/group-lightning/basepoints/v1
     @Test
-    fun `bennu group lightning basepoints`() {
+    fun `group lightning basepoints`() {
         val basepoints = GroupLightningDerivation.basepoints(threshold, Chain.Mainnet, 0L)
         assertEquals(PINNED_PAYMENT_BASEPOINT, basepoints.payment.publicKey.toString())
         assertEquals(PINNED_DELAYED_BASEPOINT, basepoints.delayedPayment.publicKey.toString())
     }
 
+    // bennu/iceberg/pool/v1
     @Test
-    fun `bennu iceberg pool label`() {
+    fun `iceberg pool label`() {
         assertEquals(PINNED_POOL_LABEL, GroupLightningCoSigner.poolLabel(threshold, 7L).toHex())
     }
 
+    // bennu/iceberg-dkg/session/v1, …/contribution/v1, …/commit/v1 and …/seed/v1
     @Test
-    fun `bennu iceberg dkg session, contribution, commitment and seed`() {
+    fun `iceberg dkg session, contribution, commitment and seed`() {
         val params = IcebergDkg.Params.of(2, listOf(key(1).publicKey(), key(2).publicKey(), key(3).publicKey(), key(4).publicKey()), ceremony)
         assertEquals(PINNED_ICEBERG_SESSION, params.sessionId.toHex())
         val root = ByteVector32("22".repeat(32))
@@ -72,16 +77,18 @@ class ForkCompatibilityTest {
         assertEquals(PINNED_ICEBERG_SEED, IcebergDkg.seed(params, rank, contributions).toHex())
     }
 
+    // bennu/iceberg-dkg/transcript/v1
     @Test
-    fun `bennu iceberg dkg transcript`() {
+    fun `iceberg dkg transcript`() {
         val params = IcebergDkg.Params.of(2, listOf(key(1).publicKey(), key(2).publicKey(), key(3).publicKey(), key(4).publicKey()), ceremony)
         val root = ByteVector32("22".repeat(32))
         val commitments = (1..4).associateWith { IcebergDkg.round1(params, it, root) }
         assertEquals(PINNED_ICEBERG_TRANSCRIPT, IcebergDkg.transcriptHash(params, commitments).toHex())
     }
 
+    // bennu/member-wallet/id/v1 and bennu/member-wallet/possession/v1
     @Test
-    fun `bennu member wallet id and possession message`() {
+    fun `member wallet id and possession message`() {
         val walletKey = key(0x3a11e7).publicKey()
         assertEquals(PINNED_MEMBER_WALLET_ID, MemberWalletDerivation.walletId(walletKey))
         assertEquals(
@@ -90,8 +97,9 @@ class ForkCompatibilityTest {
         )
     }
 
+    // bennu/group-wallet/account/v1, bennu/group-wallet/guardian/v1 and …/guardian/child/v1
     @Test
-    fun `bennu group wallet account and guardian root`() {
+    fun `group wallet account and guardian root`() {
         assertEquals(PINNED_GROUP_ADDRESS, GroupWalletDerivation.derive(GroupWalletDerivation.account(threshold, Chain.Mainnet), GroupWalletDerivation.RECEIVE, 0L).address(Chain.Mainnet))
         assertEquals(PINNED_GUARDIAN_ROOT, GuardianDerivation.root(threshold).publicKey.toString())
         assertEquals(PINNED_GUARDIAN_CHILD_INDEX, GuardianDerivation.childIndex(room))
