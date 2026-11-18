@@ -1,18 +1,18 @@
 package mobi.giza.compose.repository
 
-import mobi.giza.compose.cryptography.signOrThrow
-import mobi.giza.compose.network.asClientTag
 import com.vitorpamplona.quartz.nip19Bech32.toNsec
-import com.vitorpamplona.quartz.nip51Lists.relayLists.RelayFeedsListEvent
-import kotlinx.coroutines.flow.StateFlow
-import mobi.giza.compose.identity.Identity
+import com.vitorpamplona.quartz.nip51Lists.relayLists.FavoriteRelayListEvent
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import mobi.giza.compose.cryptography.signOrThrow
+import mobi.giza.compose.identity.Identity
+import mobi.giza.compose.network.asClientTag
 
 /**
  * As seen in Primal
@@ -88,7 +88,7 @@ class NostrNotaryRepository(
             unsignedNostrEvent = mobi.giza.compose.database.model.UnsignedNostrEvent(
                 pubKey = userId,
                 content = "",
-                kind = RelayFeedsListEvent.KIND,
+                kind = FavoriteRelayListEvent.KIND,
                 tags = relays.map {
                     arrayOf(
                         "r",

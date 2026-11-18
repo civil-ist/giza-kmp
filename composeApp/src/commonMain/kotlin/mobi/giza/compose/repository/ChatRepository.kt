@@ -1,26 +1,26 @@
 package mobi.giza.compose.repository
 
+import com.vitorpamplona.quartz.nip01Core.core.HexKey
+import com.vitorpamplona.quartz.nip01Core.core.Kind
+import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
+import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerSync
+import com.vitorpamplona.quartz.nip17Dm.messages.ChatMessageEvent
+import com.vitorpamplona.quartz.nip17Dm.settings.DmRelayListEvent
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
 import mobi.giza.compose.database.model.ChatRoom
 import mobi.giza.compose.database.model.GiftWrapPayload
 import mobi.giza.compose.database.model.GroupKeyState
 import mobi.giza.compose.database.model.GroupSignedEvent
-import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
 import mobi.giza.compose.database.model.MarmotKeyPackage
-import mobi.giza.compose.nostr.MarmotProfile
-import mobi.giza.compose.managers.SharedKeyDerivation
-import mobi.giza.compose.managers.MarmotGroupCreation
-import mobi.giza.compose.managers.SubgroupManager
 import mobi.giza.compose.database.model.Participant
 import mobi.giza.compose.database.model.intermdiate.LocalChatMessage
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
 import mobi.giza.compose.database.model.types.MarmotReindexReport
-import com.vitorpamplona.quartz.nip01Core.core.HexKey
-import com.vitorpamplona.quartz.nip01Core.core.Kind
-import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerSync
-import com.vitorpamplona.quartz.nip17Dm.messages.ChatMessageEvent
-import com.vitorpamplona.quartz.nip17Dm.settings.ChatMessageRelayListEvent
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.flow
+import mobi.giza.compose.managers.MarmotGroupCreation
+import mobi.giza.compose.managers.SharedKeyDerivation
+import mobi.giza.compose.managers.SubgroupManager
+import mobi.giza.compose.nostr.MarmotProfile
 
 interface ChatRepository {
     suspend fun observeChatRoomListByPublicKey(publicKey: String): Flow<List<LocalChatRoom>>
@@ -130,7 +130,7 @@ interface ChatRepository {
         mlsGroupState: String?
     ): LocalChatRoom?
 
-    suspend fun getChatMessageRelayForPublicKey(publicKey: HexKey): ChatMessageRelayListEvent?
+    suspend fun getChatMessageRelayForPublicKey(publicKey: HexKey): DmRelayListEvent?
 
     /**
      * A peer's usable KeyPackage for a room on [roomProfile].
@@ -355,7 +355,7 @@ interface ChatRepository {
                 return null
             }
 
-            override suspend fun getChatMessageRelayForPublicKey(publicKey: HexKey): ChatMessageRelayListEvent? {
+            override suspend fun getChatMessageRelayForPublicKey(publicKey: HexKey): DmRelayListEvent? {
                 return null
             }
 

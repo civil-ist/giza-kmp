@@ -19,15 +19,15 @@ import androidx.room3.ForeignKey
 import androidx.room3.Index
 import androidx.room3.PrimaryKey
 import com.vitorpamplona.quartz.nip01Core.relay.normalizer.NormalizedRelayUrl
-import com.vitorpamplona.quartz.nip51Lists.relayLists.RelayFeedsListEvent
+import com.vitorpamplona.quartz.nip51Lists.relayLists.FavoriteRelayListEvent
+import kotlin.time.Clock
+import kotlin.time.Instant
+import mobi.giza.compose.database.GENESIS_AT
 import mobi.giza.compose.ui.composable.navigation.routes.NostrEventDetailRoute
 import mobi.giza.compose.ui.composable.widgets.profile.ProfileAvatar
 import mobi.giza.compose.ui.composable.widgets.profile.ProfileColor
-import mobi.giza.compose.ui.theme.GizaTheme
-import mobi.giza.compose.database.GENESIS_AT
-import kotlin.time.Clock
-import kotlin.time.Instant
 import mobi.giza.compose.ui.theme.ConformancePreviews
+import mobi.giza.compose.ui.theme.GizaTheme
 
 @Entity(
     foreignKeys = [
@@ -112,9 +112,9 @@ data class Profile(
     ): List<NormalizedRelayUrl>? {
         val relays = nostrRepository.getNostrEvent(
             publicKey,
-            kind = RelayFeedsListEvent.KIND
+            kind = FavoriteRelayListEvent.KIND
         )?.let { relayFeedNostrEvent ->
-            val relayFeedEvent = RelayFeedsListEvent(
+            val relayFeedEvent = FavoriteRelayListEvent(
                 id = relayFeedNostrEvent.id,
                 pubKey = relayFeedNostrEvent.pubKey,
                 content = relayFeedNostrEvent.content,
