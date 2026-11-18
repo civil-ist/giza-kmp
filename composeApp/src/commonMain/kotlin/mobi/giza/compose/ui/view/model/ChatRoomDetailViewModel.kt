@@ -1,7 +1,5 @@
 package mobi.giza.compose.ui.view.model
 
-import mobi.giza.compose.wallet.GroupLightningRollout
-import fr.acinq.phoenix.managers.NodeParamsManager
 import mobi.giza.compose.nostr.MarmotProfile
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
@@ -25,8 +23,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.launch
 import mobi.giza.compose.database.model.types.MarmotReindexReport
-import mobi.giza.compose.managers.MemberWalletManager
-import mobi.giza.compose.repository.MemberWalletRepository
+import mobi.giza.compose.managers.WalletRefusal
 import com.vitorpamplona.quartz.nip01Core.core.Event
 
 class ChatRoomDetailViewModel(
@@ -36,8 +33,6 @@ class ChatRoomDetailViewModel(
     initialChatRoomDetailUIState: ChatRoomDetailUIState,
     val nostrRepository: NostrRepository,
     val chatRepository: ChatRepository,
-    /** The member wallets this group guards -- `docs/member-guarded-wallets.md`. The no-op lists none. */
-    val memberWalletRepository: MemberWalletRepository = MemberWalletRepository.NO_OP,
 ): ViewModel() {
 
     var chatRoomDetailUIState: ChatRoomDetailUIState by mutableStateOf(initialChatRoomDetailUIState)
@@ -92,56 +87,24 @@ class ChatRoomDetailViewModel(
                 val isDisbanded = group?.currentGroupState()?.isDisbanded == true
                 val canGovern = group != null && group.isLocalAdmin() && !isDisbanded && localChatRoom.chatRoom.leftGroupAt == null
 
-                // A direct chat is a Marmot room of two with no key, and not a group
-                // that guards anybody's wallet: no section, no button.
-                // docs/member-wallet-delay.md.
-                val couldGuard = memberWalletRepository.couldGuard(chatRoomId)
+                val groupKeyState = chatRepository.groupKeyState(chatRoomId)
+                // W5: a guarded group's subgroups have to be guarded, which Giza
+                // cannot certify -- docs/giza-wallet-removal.md.
+                val subgroupsNeedAWallet = groupKeyState?.birthCertificateJson
+                    ?.let { Event.fromJsonOrNull(it) }
+                    ?.let(WalletRefusal::isGuarded) == true
 
                 ChatRoomDetailUIState.Loaded(
                     localChatRoom = localChatRoom,
-                    groupKeyState = chatRepository.groupKeyState(chatRoomId),
+                    groupKeyState = groupKeyState,
                     signedGroupKeyStateEvent = chatRepository.signedGroupKeyStateEvent(chatRoomId),
                     subgroups = chatRepository.subgroupsOf(chatRoomId),
                     parentChatRoomId = chatRepository.parentOf(chatRoomId),
-                    walletPolicy = chatRepository.walletPolicyOf(chatRoomId),
-                    guardianDelay = chatRepository.guardiansOf(chatRoomId)?.firstOrNull()?.delay,
-                    groupWallet = chatRepository.groupWallet(chatRoomId, NodeParamsManager.chain),
-                    lightningParticipants = if (GroupLightningRollout.ENABLED) chatRepository.lightningParticipants(chatRoomId, GroupLightningRollout.NETWORK) else emptySet(),
-                    canAddSubgroup = canSign,
+                    canAddSubgroup = canSign && !subgroupsNeedAWallet,
+                    subgroupsNeedAWallet = canSign && subgroupsNeedAWallet,
                     canGovern = canGovern,
                     isDisbanded = isDisbanded,
-                    memberWallets = memberWalletRepository.memberWalletsOf(chatRoomId),
-                    // Offered wherever the new-wallet screen could get somewhere:
-                    // a group, a profile that signs, a network it is open on. A key
-                    // this device does not know yet is that screen's to ask for.
-                    canAskForMemberWallet = !isDisbanded && couldGuard && memberWalletRepository.refusal(chatRoomId, NodeParamsManager.chain).let {
-                        it == null || it == MemberWalletManager.Refusal.KEY_UNKNOWN
-                    },
-                    canSponsor = canSign,
-                    memberWalletPolicy = memberWalletRepository.policyOf(chatRoomId),
-                    // Everybody in a Marmot group sees whether it guards members'
-                    // wallets; only a signer is offered to change it.
-                    showsMemberWalletPolicy = !isDisbanded && couldGuard,
                 )
-            }
-        }
-    }
-
-    /**
-     * Puts a member's request for a guarded wallet to the group, as this device:
-     * a signing session over the certificate it asks for, which proposing counts
-     * as approving. [onSuccess] gets the session, for the screen to move onto.
-     */
-    fun putToGroup(request: Event, onSuccess: (sessionId: String) -> Unit, onFailure: () -> Unit) {
-        if (isActionPending.value) return
-        isActionPending.value = true
-        viewModelScope.launch(Dispatchers.IO) {
-            val session = runCatching { memberWalletRepository.putToGroup(chatRoomId, request) }
-                .onFailure { logger.e("Couldn't put a member's wallet to $chatRoomId", it) }
-                .getOrNull()
-            viewModelScope.launch(Dispatchers.Main) {
-                isActionPending.value = false
-                if (session != null) onSuccess(session.id) else onFailure()
             }
         }
     }
@@ -258,7 +221,6 @@ class ChatRoomDetailViewModel(
             initialChatRoomDetailUIState: ChatRoomDetailUIState = ChatRoomDetailUIState.Loading,
             nostrRepository: NostrRepository,
             chatRepository: ChatRepository,
-            memberWalletRepository: MemberWalletRepository = MemberWalletRepository.NO_OP,
         ): ViewModelProvider.Factory = viewModelFactory {
             initializer {
                 ChatRoomDetailViewModel(
@@ -268,7 +230,6 @@ class ChatRoomDetailViewModel(
                     initialChatRoomDetailUIState = initialChatRoomDetailUIState,
                     nostrRepository = nostrRepository,
                     chatRepository = chatRepository,
-                    memberWalletRepository = memberWalletRepository,
                 )
             }
         }

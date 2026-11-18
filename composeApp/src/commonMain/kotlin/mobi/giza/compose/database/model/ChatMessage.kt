@@ -1,5 +1,7 @@
 package mobi.giza.compose.database.model
 
+import mobi.giza.compose.nostr.RetiredKinds
+
 import mobi.giza.compose.managers.GroupLightningWalletManager
 import mobi.giza.compose.nostr.lightning.GroupLightningOperatorStatementEvent
 import mobi.giza.compose.text.grouped
@@ -22,8 +24,6 @@ import mobi.giza.compose.database.model.traits.TimestampedEntity
 import mobi.giza.compose.database.model.traits.UserViewableEntity
 import mobi.giza.compose.exceptions.MarmotUnprocessableInnerEventException
 import mobi.giza.compose.managers.ChronicleManager
-import mobi.giza.compose.managers.MemberWalletManager
-import mobi.giza.compose.nostr.wallet.GroupKeyNoticeEvent
 import mobi.giza.compose.nostr.wallet.MemberWalletCertificateEvent
 import mobi.giza.compose.nostr.wallet.MemberWalletRequestEvent
 import mobi.giza.compose.managers.GroupKeyStateManager
@@ -483,6 +483,15 @@ data class ChatMessage(
         const val TYPE_SUBGROUP_CERTIFIED = "subgroupCertified"
 
         /**
+         * A Bennu member's group having signed something that announces a wallet -- a
+         * group wallet, a member's guarded wallet, a Lightning wallet -- in a room this
+         * device is in. Giza has no wallet and signs for none (docs/giza-wallet-removal.md),
+         * so this is the one line it writes about one, and it says that. The rest of a
+         * wallet's traffic is no line at all.
+         */
+        const val TYPE_WALLET_NOT_TAKEN_PART_IN = "walletNotTakenPartIn"
+
+        /**
          * Lines the curated-lists feature wrote: the group signing a list's schema,
          * and an entry into one. The feature is gone and nothing writes either any
          * more, but rows already in a transcript still carry them, and a type
@@ -574,6 +583,7 @@ data class ChatMessage(
             TYPE_MEMBER_WALLET_REQUESTED,
             TYPE_MEMBER_WALLET_GUARDED,
             TYPE_MEMBER_WALLET_POLICY,
+            TYPE_WALLET_NOT_TAKEN_PART_IN,
         )
 
         /** The lines in [GROUP_IDENTITY_TYPES] about the Lightning wallet, which open its screen. */
@@ -1125,33 +1135,6 @@ data class ChatMessage(
                         return null
                     }
 
-                    // A descendant's guarded wallet, carried up by a member who is in
-                    // both rooms. The row above is the whole record of it -- there is
-                    // no table -- so all that is left is the line, and only for a
-                    // notice this room can actually believe.
-                    if (event.kind == GuardedWalletNoticeEvent.KIND) {
-                        // And on, a generation further: the statement inside, to
-                        // the groups above this one that this device is in. Any
-                        // device that believes it can, whether or not it holds this
-                        // room's key. docs/guarded-wallet-forwarding.md.
-                        GuardedWalletNoticeEvent.statementOf(event)?.let {
-                            GuardianManager.forwardOnArrival(database, it, groupEventResult.groupId)
-                        }
-                        val content = GuardianManager.describeNotice(database, groupEventResult.groupId, event)
-                            ?: return null
-                        return ChatMessage(
-                            giftWrapPayloadId = null,
-                            messageType = TYPE_GUARDED_WALLET_SHARED,
-                            marmotGroupEventId = groupEvent.id,
-                            marmotInnerEventId = event.id,
-                            senderPublicKey = senderIdentity ?: event.pubKey,
-                            isUserMessage = senderIdentity == activeKeyPair.pubKey.toHex(),
-                            chatRoomId = groupEventResult.groupId,
-                            createdAt = Instant.fromEpochSeconds(event.createdAt),
-                            content = content,
-                        )
-                    }
-
                     // Somebody in the room holds none of its signed work and is
                     // asking. Any member may answer and none is elected to: a
                     // duplicate answer costs bandwidth and nothing else, since
@@ -1172,23 +1155,6 @@ data class ChatMessage(
                         return null
                     }
 
-                    // A member asking what the group signs with, so their device
-                    // can work out a guarded wallet's leaves, or a member
-                    // answering. Plumbing, so no line either way: the row above
-                    // is the record, and an answer is checked each time it is
-                    // read. Answered like the chronicle's request -- by any
-                    // member holding the key state, none elected.
-                    // docs/member-guarded-wallets.md, Phase 2.
-                    if (event.kind == GroupKeyNoticeEvent.KIND) {
-                        MemberWalletManager.answerKeyRequest(
-                            database = database,
-                            chatRoomId = groupEventResult.groupId,
-                            request = event,
-                            userPublicKey = activeKeyPair.pubKey.toHex(),
-                        )
-
-                        return null
-                    }
 
                     applyInnerEvent(
                         database = database,
@@ -1483,9 +1449,6 @@ data class ChatMessage(
                 // checks it there again.
                 MemberWalletCertificateEvent.KIND -> {
                     val verified = MemberWalletCertificateEvent.verify(event, groupId) ?: return null
-                    // The groups above this one guard the wallet too, and learn
-                    // of it only by being told. docs/guarded-wallet-forwarding.md.
-                    GuardianManager.forwardOnArrival(database, event, groupId)
 
                     ChatMessage(
                         giftWrapPayloadId = null,
@@ -1536,9 +1499,6 @@ data class ChatMessage(
                     val thresholdPublicKey = GroupWalletManager.thresholdKeyFor(database, groupId)
                         ?: return null
                     val wallet = GroupWallet.of(signed, thresholdPublicKey) ?: return null
-                    // A guarded wallet is one the groups above can find only by
-                    // being told of it. docs/guarded-wallet-forwarding.md.
-                    if (wallet.account.isGuarded) GuardianManager.forwardOnArrival(database, event, groupId)
 
                     ChatMessage(
                         giftWrapPayloadId = null,
@@ -1640,6 +1600,27 @@ data class ChatMessage(
                 // a White Noise member. Every other unknown kind keeps the bubble,
                 // which is the only trace an unrecognised payload leaves.
                 MarmotAppEvent.KIND_SYSTEM, MarmotAppEvent.KIND_EDIT -> null
+
+                // Bennu's wallets, which a Bennu member can bring into a room this
+                // device shares. What announces one is a line saying Giza takes no part;
+                // everything else -- the wallet's protocol and its traffic -- is none,
+                // rather than the raw-JSON bubble an unknown kind gets. Kinds with arms
+                // of their own above are still read by them until those arms go
+                // (docs/giza-wallet-removal.md, Phases 1-4).
+                in RetiredKinds.WALLET, in RetiredKinds.GROUP_LIGHTNING ->
+                    if (event.kind in RetiredKinds.ANNOUNCEMENTS) {
+                        ChatMessage(
+                            giftWrapPayloadId = null,
+                            messageType = TYPE_WALLET_NOT_TAKEN_PART_IN,
+                            marmotGroupEventId = marmotGroupEventId,
+                            marmotInnerEventId = marmotInnerEventId,
+                            senderPublicKey = senderPublicKey,
+                            isUserMessage = isUserMessage,
+                            chatRoomId = groupId,
+                            createdAt = createdAt,
+                            content = "The group signed a wallet into being. Giza doesn't take part in wallets"
+                        )
+                    } else null
 
                 else -> unsupported()
             }

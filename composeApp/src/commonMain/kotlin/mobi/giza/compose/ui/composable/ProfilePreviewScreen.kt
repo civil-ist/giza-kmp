@@ -1,23 +1,6 @@
 package mobi.giza.compose.ui.composable
 
-import mobi.giza.compose.repository.MemberWalletRepository
-import mobi.giza.compose.managers.MemberWalletManager
-import mobi.giza.compose.ui.view.model.PersonGuardedWalletsViewModel
-import mobi.giza.compose.ui.composable.navigation.routes.GroupSendRoute
-import mobi.giza.compose.resources.wallets_your_groups_guard
-import mobi.giza.compose.resources.guarded_by_s
-import mobi.giza.compose.resources.a_group
-import mobi.giza.compose.resources.a_group_below_s
-import mobi.giza.compose.resources.another_group
-import mobi.giza.compose.resources.guardian_after
-import mobi.giza.compose.resources.spend_from_s_as_s
-import mobi.giza.compose.resources.the_wallet_guarded_by_s
-import mobi.giza.compose.ui.composable.widgets.delayText
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import mobi.giza.compose.resources.spend
-import androidx.compose.material.icons.filled.AccountBalanceWallet
-import androidx.compose.material3.ListItem
 import androidx.compose.material3.Icon
 import mobi.giza.compose.ui.composable.widgets.Decorative
 import androidx.compose.foundation.layout.Arrangement
@@ -109,16 +92,8 @@ fun ProfilePreviewScreen(
     chatRepository: ChatRepository,
     onStartChat: (Route) -> Unit,
     onNavigateBack: () -> Unit,
-    // The person's guarded wallets that this profile's groups guard
-    // (docs/member-guarded-wallets.md, Phase 11), and where a spend from one goes.
-    memberWalletRepository: MemberWalletRepository = MemberWalletRepository.NO_OP,
     onNavigateToRoute: (Route) -> Unit = {},
 ) {
-    val personWalletsViewModel: PersonGuardedWalletsViewModel = viewModel(
-        factory = PersonGuardedWalletsViewModel.factory(ownerPublicKey = profilePublicKey, memberWalletRepository = memberWalletRepository),
-    )
-    LaunchedEffect(true) { personWalletsViewModel.initiate() }
-
     val profilePreviewViewModel: ProfilePreviewViewModel = viewModel(
         factory = ProfilePreviewViewModel.factory(
             activeUserPublicKey = activeUserPublicKey,
@@ -214,24 +189,6 @@ fun ProfilePreviewScreen(
                                 onRetry = { profilePreviewViewModel.retry() },
                             )
                         }
-
-                        // One's own wallets are listed on one's own profile, with their
-                        // keys; this is the guardians' view of somebody else's.
-                        if (profilePublicKey != activeUserPublicKey && personWalletsViewModel.rows.isNotEmpty()) {
-                            GuardedByYourGroups(
-                                wallets = personWalletsViewModel.rows,
-                                onSpend = { holder ->
-                                    onNavigateToRoute(
-                                        GroupSendRoute(
-                                            activeUserPublicKey = activeUserPublicKey,
-                                            chatRoomId = holder.wallet.ancestorChatRoomId,
-                                            relayHint = null,
-                                            guardedChatRoomId = holder.wallet.descendantChatRoomId,
-                                        )
-                                    )
-                                },
-                            )
-                        }
                     }
                 }
 
@@ -264,58 +221,6 @@ fun ProfilePreviewScreen(
     LaunchedEffect(true) {
         if (initialProfilePreviewUIState == ProfilePreviewUIState.Loading) {
             profilePreviewViewModel.initiate()
-        }
-    }
-}
-
-/**
- * The person's guarded wallets as this profile's groups hold them: one entry per
- * wallet, saying which group directly guards it, and under it each group here
- * holding a leaf in it, with that leaf's delay and -- where this device holds a
- * share of that group's key -- the way to spend through it, which is the
- * guardian spend the group's wallet screen already offers.
- * `docs/member-wallet-guarding-group.md`, D7.
- */
-@Composable
-private fun GuardedByYourGroups(
-    wallets: List<MemberWalletManager.GuardedHereWallet>,
-    onSpend: (MemberWalletManager.GuardedHere) -> Unit,
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.relatedGap)) {
-        Text(stringResource(Res.string.wallets_your_groups_guard), style = MaterialTheme.typography.titleMedium)
-        wallets.forEach { wallet ->
-            val guardian = wallet.guardianName
-                ?: wallet.below?.let { stringResource(Res.string.a_group_below_s, it) }
-                ?: stringResource(Res.string.another_group)
-            val guardedBy = stringResource(Res.string.guarded_by_s, guardian)
-            ListItem(
-                leadingContent = { Icon(Icons.Default.AccountBalanceWallet, contentDescription = Decorative) },
-                // Named by its label, or with none by the group that guards it.
-                headlineContent = { Text(wallet.label ?: guardedBy) },
-                supportingContent = wallet.label?.let { { Text(guardedBy) } },
-            )
-            wallet.holders.forEach { holder ->
-                val holderName = holder.holderName ?: stringResource(Res.string.a_group)
-                val spendLabel = stringResource(
-                    Res.string.spend_from_s_as_s,
-                    wallet.label ?: stringResource(Res.string.the_wallet_guarded_by_s, guardian),
-                    holderName,
-                )
-                ListItem(
-                    // Under its wallet, so the holders read as the wallet's.
-                    modifier = Modifier.padding(start = MaterialTheme.spacing.containerPadding),
-                    headlineContent = {
-                        Text(stringResource(Res.string.guardian_after, holderName, delayText(holder.wallet.delay, holder.wallet.chain)))
-                    },
-                    trailingContent = if (holder.canSpend) {
-                        {
-                            TextButton(onClick = { onSpend(holder) }, modifier = Modifier.semantics { contentDescription = spendLabel }) {
-                                Text(stringResource(Res.string.spend))
-                            }
-                        }
-                    } else null,
-                )
-            }
         }
     }
 }

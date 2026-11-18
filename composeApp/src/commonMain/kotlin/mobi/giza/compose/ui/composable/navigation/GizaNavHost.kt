@@ -1,15 +1,5 @@
 package mobi.giza.compose.ui.composable.navigation
 
-import fr.acinq.phoenixd.conf.LSP
-import fr.acinq.phoenix.db.createPaymentsDbDriver
-import fr.acinq.phoenix.db.createSqlitePaymentsDb
-import fr.acinq.phoenix.db.createChannelsDbDriver
-import fr.acinq.phoenix.db.createSqliteChannelsDb
-import fr.acinq.phoenix.managers.PhoenixDatabases
-import fr.acinq.phoenix.managers.DatabaseManager
-import mobi.giza.compose.wallet.GroupLightningRollout
-import mobi.giza.compose.managers.GroupLightningNode
-import mobi.giza.compose.wallet.lightning.GroupLightningNodes
 import mobi.giza.compose.ui.composable.navigation.routes.GroupLightningWalletRoute
 import mobi.giza.compose.ui.composable.GroupLightningWalletScreen
 import mobi.giza.compose.ui.composable.GroupLightningReceiveScreen
@@ -22,7 +12,6 @@ import mobi.giza.compose.ui.composable.navigation.routes.IcebergCeremonyRoute
 import mobi.giza.compose.ui.composable.IcebergCeremonyScreen
 import mobi.giza.compose.database.repository.DatabaseGroupLightningRepository
 import mobi.giza.compose.nostr.wallet.GroupWalletStatementEvent
-import mobi.giza.compose.wallet.GroupChainClients
 import mobi.giza.compose.ui.composable.MemberWalletPolicyScreen
 import mobi.giza.compose.ui.composable.navigation.routes.MemberWalletPolicyRoute
 import mobi.giza.compose.ui.composable.GroupSendScreen
@@ -39,7 +28,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import mobi.giza.compose.AppLifecycle
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -173,7 +161,6 @@ import mobi.giza.compose.ui.composable.MemberWalletScreen
 import mobi.giza.compose.ui.composable.NewMemberWalletScreen
 import mobi.giza.compose.database.repository.DatabaseMemberWalletRepository
 import mobi.giza.compose.wallet.GroupOnchainWallets
-import mobi.giza.compose.wallet.IdentityElectrum
 import mobi.giza.compose.wallet.GroupTransactionWatcher
 import fr.acinq.phoenix.managers.NodeParamsManager
 import mobi.giza.compose.ui.composable.navigation.routes.FrostSigningRoute
@@ -266,95 +253,11 @@ fun GizaNavHost(
         )
     }
 
-    // The Electrum client this identity watches the chain on: its node's, or --
-    // for an nsec or npub profile, which has no node -- one of its own. Remade
-    // with the identity, the last one stopped first, because a switch of profile
-    // is a restart and a wallet left subscribing on the last one's connection is
-    // a wallet nobody can see. See docs/standalone-electrum.md.
-    val activeIdentityForWallets by sovereignWalletViewModel.activeIdentity.collectAsState()
-    val identityElectrum = remember {
-        IdentityElectrum(IdentityElectrum.standalone(phoenixGlobal.networkMonitor, phoenixGlobal.loggerFactory))
-    }
-    DisposableEffect(identityElectrum) {
-        onDispose { identityElectrum.stop() }
-    }
-    val electrum = remember(activeIdentityForWallets?.id, activeIdentityForWallets?.business) {
-        identityElectrum.clientFor(activeIdentityForWallets)
-    }
-
-    // One Electrum connection per network: the identity's own -- its node's, or the one a
-    // profile with no node is given -- for the node's network, and one of their own for any
-    // other a group keeps a wallet on (testnet3, while a Lightning wallet is tried there).
-    // Shared by the wallets and the watcher below, and remade with the identity's client.
-    val groupChainClients = remember(electrum) {
-        val identity = activeIdentityForWallets
-        if (electrum == null || identity == null) null else GroupChainClients.forNode(NodeParamsManager.chain, electrum) { chain ->
-            IdentityElectrum.standaloneOn(chain, identity, phoenixGlobal.networkMonitor, phoenixGlobal.loggerFactory)
-        }
-    }
-    DisposableEffect(groupChainClients) {
-        onDispose { groupChainClients?.let { clients -> applicationIOScope.launch { clients.stop() } } }
-    }
-
-    // The group wallets this identity is watching. Remade with the client.
-    val groupOnchainWallets = remember(groupChainClients) {
-        groupChainClients?.let { GroupOnchainWallets(it, applicationIOScope) }
-    }
-    DisposableEffect(groupOnchainWallets) {
-        onDispose { groupOnchainWallets?.let { wallets -> applicationIOScope.launch { wallets.stop() } } }
-    }
-
-    // The group Lightning nodes this identity is the elected operator of. Behind the
-    // rollout gate: nothing is built while it is off. Same lifetime as the wallets.
-    // A group's node is not the identity's own, and needs only an Electrum client: so a
-    // profile with no node -- an nsec or an npub, which has one now -- can run it too.
-    val groupLightningNodes = remember(groupChainClients) {
-        val clients = groupChainClients
-        val identity = activeIdentityForWallets
-        val user = identity?.nostrPublicKey
-        if (!GroupLightningRollout.ENABLED || clients == null || identity == null || user == null) null else {
-            val ctx = phoenixGlobal.ctx
-            GroupLightningNodes(
-                database = auxDatabaseManager.auxDatabase,
-                userPublicKey = user,
-                scope = applicationIOScope,
-                peerFactory = GroupLightningNode.lightningKmpPeers(
-                    clients = clients,
-                    databasesFor = { nodeId, chain ->
-                        PhoenixDatabases(
-                            channels = createSqliteChannelsDb(createChannelsDbDriver(ctx, "group-" + DatabaseManager.channelsDbName(chain, nodeId))),
-                            payments = createSqlitePaymentsDb(createPaymentsDbDriver(ctx, "group-" + DatabaseManager.paymentsDbName(chain, nodeId)) {}, null, phoenixGlobal.loggerFactory),
-                            cloudKit = null,
-                        )
-                    },
-                    // Phoenix's own choice of address: the LSP's onion while Tor is on, on the one network it has one.
-                    walletParamsFor = { chain, tor ->
-                        LSP.from(chain).walletParams.let { params ->
-                            if (tor && chain == NodeParamsManager.chain) params.copy(trampolineNode = NodeParamsManager.trampolineNodeOnionUri) else params
-                        }
-                    },
-                    loggerFactory = phoenixGlobal.loggerFactory,
-                    scope = applicationIOScope,
-                    torIsEnabled = { identity.userPrefs.getIsTorEnabled.first() },
-                ),
-            ).also { it.start() }
-        }
-    }
-    DisposableEffect(groupLightningNodes) {
-        onDispose { groupLightningNodes?.let { nodes -> applicationIOScope.launch { nodes.stop() } } }
-    }
-
-    // Sends the group's signed spends to the network from this device too, and
-    // follows them to a confirmation -- whether or not anybody opens the wallet.
-    // Same lifetime as the wallets: the identity's client, and nothing longer.
-    val groupTransactionWatcher = remember(groupChainClients) {
-        groupChainClients?.let {
-            GroupTransactionWatcher(auxDatabaseManager.auxDatabase, it, applicationIOScope).also { watcher -> watcher.start() }
-        }
-    }
-    DisposableEffect(groupTransactionWatcher) {
-        onDispose { groupTransactionWatcher?.stop() }
-    }
+    // Giza keeps no wallet: no Electrum client, no group wallets, no group Lightning
+    // nodes and no transaction watcher are built (docs/giza-wallet-removal.md, Phase 1).
+    // The routes below that still take them get nothing, and nothing navigates there.
+    val groupOnchainWallets: GroupOnchainWallets? = null
+    val groupTransactionWatcher: GroupTransactionWatcher? = null
 
     val navigationViewModel: NavigationViewModel =  viewModel (
         factory = NavigationViewModel.factory(
@@ -1097,8 +1000,6 @@ fun GizaNavHost(
                         )
                     },
                     signOut = signOutOfReadOnlyIdentity,
-                    memberWalletRepository = databaseMemberWalletRepository,
-                    wallets = groupOnchainWallets,
                 )
             }
             composable<ShareProfileRoute> { backStackEntry ->
@@ -1256,7 +1157,6 @@ fun GizaNavHost(
                     relayHint = route.relayHint,
                     nostrRepository = databaseNostrRepository,
                     chatRepository = databaseChatRepository,
-                    memberWalletRepository = databaseMemberWalletRepository,
                     onNavigateToRoute = { actionRoute ->
                         navController.navigate(
                             route = actionRoute
@@ -1569,7 +1469,6 @@ fun GizaNavHost(
                     profilePublicKey = route.profilePublicKey,
                     nostrRepository = databaseNostrRepository,
                     chatRepository = databaseChatRepository,
-                    memberWalletRepository = databaseMemberWalletRepository,
                     onNavigateToRoute = { actionRoute -> navController.navigate(route = actionRoute) },
                     // The room replaces the preview, as it replaces the profile detail
                     // above: back from a chat is the list, not the person it was started

@@ -1,47 +1,7 @@
 package mobi.giza.compose.ui.composable
 
-import androidx.compose.material.icons.filled.Bolt
-import mobi.giza.compose.resources.lightning_wallet
-import mobi.giza.compose.resources.lightning_needs_an_onchain_wallet
-import mobi.giza.compose.resources.member_removal_requested_lightning
-import mobi.giza.compose.ui.composable.navigation.routes.GroupLightningWalletRoute
-import mobi.giza.compose.wallet.GroupLightningRollout
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Box
-import mobi.giza.compose.resources.change
-import mobi.giza.compose.resources.guard_members_wallets
-import mobi.giza.compose.nostr.wallet.MemberWalletPolicyEvent
-import mobi.giza.compose.ui.composable.navigation.routes.MemberWalletPolicyRoute
-import mobi.giza.compose.resources.guarded_wallet_after
-import mobi.giza.compose.ui.composable.widgets.delayText
-import mobi.giza.compose.managers.MemberWalletManager
-import mobi.giza.compose.repository.MemberWalletRepository
-import mobi.giza.compose.ui.composable.navigation.routes.NewMemberWalletRoute
-import mobi.giza.compose.ui.composable.navigation.routes.FrostSigningRoute
-import mobi.giza.compose.resources.members_guarded_wallets
-import mobi.giza.compose.resources.ask_this_group_to_guard_a_wallet_for_you
-import mobi.giza.compose.resources.asked_by_s_not_yet_signed
-import mobi.giza.compose.resources.put_to_the_group
-import mobi.giza.compose.resources.couldn_t_put_it_to_the_group
-import mobi.giza.compose.resources.at_s
-import mobi.giza.compose.resources.s_dot_s
-import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material3.ListItem
-import androidx.compose.material3.ListItemDefaults
-import androidx.compose.material3.minimumInteractiveComponentSize
-import androidx.compose.foundation.clickable
 import androidx.compose.ui.text.style.TextOverflow
-import mobi.giza.compose.resources.unguarded_wallet
-import mobi.giza.compose.resources.guarded_wallet
-import mobi.giza.compose.nostr.subgroup.WalletPolicyReading
-import mobi.giza.compose.nostr.subgroup.SubgroupWalletPolicy
-import mobi.giza.compose.wallet.GroupWalletRollout
-import mobi.giza.compose.ui.composable.navigation.routes.GroupWalletRoute
-import mobi.giza.compose.nostr.wallet.GroupWalletStatementEvent
-import mobi.giza.compose.resources.open_on_s
-import mobi.giza.compose.resources.not_opened_yet
-import mobi.giza.compose.resources.group_wallet
-import mobi.giza.compose.resources.s_onchain_wallet
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -65,7 +25,6 @@ import androidx.compose.material.icons.filled.PersonRemove
 import androidx.compose.material.icons.filled.Draw
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Unsubscribe
-import androidx.compose.material.icons.filled.WaterfallChart
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
@@ -90,7 +49,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -131,6 +89,7 @@ import mobi.giza.compose.resources.certified_not_yet_created
 import mobi.giza.compose.resources.no_subgroups_have_been_made_by_this_group
 import mobi.giza.compose.resources.add_subgroup
 import mobi.giza.compose.resources.subgroups
+import mobi.giza.compose.resources.subgroups_of_this_group_need_a_wallet
 import mobi.giza.compose.ui.composable.navigation.routes.SelectSubgroupAdminsRoute
 import mobi.giza.compose.ui.composable.navigation.routes.NostrEventDetailRoute
 import mobi.giza.compose.ui.composable.navigation.routes.ChatRoomDetailRoute
@@ -182,7 +141,6 @@ fun ChatRoomDetailScreen(
     initialChatRoomDetailUIState: ChatRoomDetailUIState = ChatRoomDetailUIState.Loading,
     nostrRepository: NostrRepository,
     chatRepository: ChatRepository,
-    memberWalletRepository: MemberWalletRepository = MemberWalletRepository.NO_OP,
     onNavigateToRoute: (Route) -> Unit,
     onPopBackToRoute: (Route) -> Unit,
     onNavigateBack: () -> Unit,
@@ -195,16 +153,13 @@ fun ChatRoomDetailScreen(
             nostrRepository = nostrRepository,
             chatRepository = chatRepository,
             activeUserPublicKey = activeUserPublicKey,
-            memberWalletRepository = memberWalletRepository,
         )
     )
-    val couldNotPutToGroup = stringResource(Res.string.couldn_t_put_it_to_the_group)
 
     // Read outside the click handlers: stringResource and rememberNotifier are both
     // composable, and a lambda passed to onClick is not.
     val notify = rememberNotifier(rememberCoroutineScope())
     val removalRequested = stringResource(Res.string.member_removal_requested)
-    val removalLeavesLightningShare = stringResource(Res.string.member_removal_requested_lightning)
 
     ScreenStateTransition(chatRoomDetailViewModel.chatRoomDetailUIState) { uiState ->
     when (val chatRoomDetailUIState = uiState) {
@@ -339,11 +294,6 @@ fun ChatRoomDetailScreen(
                                                         maxLines = 1,
                                                         overflow = TextOverflow.MiddleEllipsis
                                                     )
-                                                    // What the parent decided about
-                                                    // this room's wallet at its birth.
-                                                    // Nothing for one that decided
-                                                    // nothing, as before policies.
-                                                    walletPolicyLabel(chatRoomDetailUIState.walletPolicy, chatRoomDetailUIState.guardianDelay)?.let { Text(it) }
                                                 }
                                             }
                                         )
@@ -363,76 +313,6 @@ fun ChatRoomDetailScreen(
 
                             item {
                                 HorizontalDivider()
-                            }
-
-                            // The group's coins, signed by the room's key and read
-                            // by nobody outside the room: the statement opening it
-                            // never leaves the group. Shown to every member, open
-                            // or not -- the screen behind it is where a member who
-                            // can sign asks the group to open one.
-                            //
-                            // Marmot rooms only, and absent rather than empty in a
-                            // NIP-17 one. A NIP-17 room's id is not a key it can
-                            // sign as, so it has no wallet to open.
-                            if (
-                                GroupWalletRollout.ENABLED &&
-                                chatRoomDetailUIState.localChatRoom.chatRoom.mlsGroupState != null
-                            ) {
-                                item {
-                                    SignedWorkRow(
-                                        icon = Icons.Default.AccountBalanceWallet,
-                                        headline = chatRoomDetailUIState.localChatRoom.chatRoom.subject
-                                            ?.let { stringResource(Res.string.s_onchain_wallet, it) }
-                                            ?: stringResource(Res.string.group_wallet),
-                                        supporting = chatRoomDetailUIState.groupWallet?.let { wallet ->
-                                            stringResource(
-                                                Res.string.open_on_s,
-                                                GroupWalletStatementEvent.chainName(wallet.chain)
-                                            )
-                                        } ?: stringResource(Res.string.not_opened_yet),
-                                        onOpen = {
-                                            onNavigateToRoute.invoke(
-                                                GroupWalletRoute(
-                                                    activeUserPublicKey = activeUserPublicKey,
-                                                    chatRoomId = chatRoomId,
-                                                    relayHint = relayHint
-                                                )
-                                            )
-                                        }
-                                    )
-                                }
-
-                                // The group's Lightning wallet, which closes to the onchain
-                                // wallet -- the row above this one, on the same network.
-                                // Its key is made by the onchain wallet's signers and its
-                                // channels close to that wallet, so until the group has
-                                // opened one there is nothing behind this row: it stays,
-                                // disabled, and says what it is waiting for.
-                                if (GroupLightningRollout.ENABLED) item {
-                                    val hasOnchainWallet = chatRoomDetailUIState.groupWallet != null
-                                    SignedWorkRow(
-                                        icon = Icons.Default.Bolt,
-                                        headline = stringResource(Res.string.lightning_wallet),
-                                        supporting = if (hasOnchainWallet) {
-                                            GroupWalletStatementEvent.chainName(GroupLightningRollout.NETWORK)
-                                        } else {
-                                            stringResource(Res.string.lightning_needs_an_onchain_wallet)
-                                        },
-                                        enabled = hasOnchainWallet,
-                                        onOpen = {
-                                            onNavigateToRoute.invoke(
-                                                GroupLightningWalletRoute(
-                                                    activeUserPublicKey = activeUserPublicKey,
-                                                    chatRoomId = chatRoomId
-                                                )
-                                            )
-                                        }
-                                    )
-                                }
-
-                                item {
-                                    HorizontalDivider()
-                                }
                             }
 
                             item {
@@ -480,7 +360,20 @@ fun ChatRoomDetailScreen(
                             // certificate session, and the room is a Marmot one, so
                             // there is a group with admins to be a parent. Hidden
                             // rather than disabled, the way the shared key entry is.
-                            if (chatRoomDetailUIState.canAddSubgroup) {
+                            // A guarded group's subgroups have to be guarded, which Giza
+                            // cannot do: a Bennu signer refuses an unguarded child of a
+                            // guarded parent, so the ceremony could never finish. Said
+                            // rather than hidden, since the reason is not obvious.
+                            // docs/giza-wallet-removal.md, W5.
+                            if (chatRoomDetailUIState.subgroupsNeedAWallet) {
+                                item {
+                                    Text(
+                                        text = stringResource(Res.string.subgroups_of_this_group_need_a_wallet),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            } else if (chatRoomDetailUIState.canAddSubgroup) {
                                 item {
                                     TextButton(
                                         onClick = {
@@ -507,79 +400,6 @@ fun ChatRoomDetailScreen(
                                 }
                             }
 
-                            // A member's wallet is a person, not a room, so it is its
-                            // own section and its row opens the person -- there is no
-                            // chat to open. docs/member-guarded-wallets.md, Phase 11.
-                            if (chatRoomDetailUIState.memberWallets.isNotEmpty() || chatRoomDetailUIState.canAskForMemberWallet || chatRoomDetailUIState.showsMemberWalletPolicy) {
-                                item { HorizontalDivider() }
-                                item {
-                                    Text(
-                                        text = stringResource(Res.string.members_guarded_wallets),
-                                        style = MaterialTheme.typography.labelMedium
-                                    )
-                                }
-                                // Whether the group guards members' wallets at all, and at
-                                // what delay -- first, because every row under it is a
-                                // wallet it agreed to under one. docs/member-wallet-delay.md.
-                                if (chatRoomDetailUIState.showsMemberWalletPolicy) {
-                                    item {
-                                        MemberWalletPolicyRow(
-                                            policy = chatRoomDetailUIState.memberWalletPolicy,
-                                            onChange = if (chatRoomDetailUIState.canSponsor) {
-                                                {
-                                                    onNavigateToRoute.invoke(
-                                                        MemberWalletPolicyRoute(activeUserPublicKey = activeUserPublicKey, chatRoomId = chatRoomId)
-                                                    )
-                                                }
-                                            } else null,
-                                        )
-                                    }
-                                }
-                                items(
-                                    items = chatRoomDetailUIState.memberWallets,
-                                    key = { "member-wallet-" + it.walletId }
-                                ) { wallet ->
-                                    MemberWalletRow(
-                                        wallet = wallet,
-                                        isPending = chatRoomDetailViewModel.isActionPending.value,
-                                        onOpen = {
-                                            onNavigateToRoute.invoke(
-                                                ProfilePreviewRoute(activeUserPublicKey = activeUserPublicKey, profilePublicKey = wallet.ownerPublicKey)
-                                            )
-                                        },
-                                        onPutToGroup = if (!wallet.isCertified && chatRoomDetailUIState.canSponsor) {
-                                            {
-                                                chatRoomDetailViewModel.putToGroup(
-                                                    request = wallet.request,
-                                                    onSuccess = { sessionId ->
-                                                        onNavigateToRoute.invoke(
-                                                            FrostSigningRoute(activeUserPublicKey = activeUserPublicKey, chatRoomId = chatRoomId, sessionId = sessionId)
-                                                        )
-                                                    },
-                                                    onFailure = { notify(couldNotPutToGroup) },
-                                                )
-                                            }
-                                        } else null,
-                                    )
-                                }
-                                if (chatRoomDetailUIState.canAskForMemberWallet) {
-                                    item {
-                                        TextButton(
-                                            onClick = {
-                                                onNavigateToRoute.invoke(NewMemberWalletRoute(activeUserPublicKey = activeUserPublicKey, chatRoomId = chatRoomId))
-                                            }
-                                        ) {
-                                            Icon(Icons.Default.AccountBalanceWallet, contentDescription = Decorative)
-                                            Spacer(modifier = Modifier.width(MaterialTheme.spacing.space125))
-                                            Text(stringResource(Res.string.ask_this_group_to_guard_a_wallet_for_you))
-                                        }
-                                    }
-                                }
-                            }
-
-                            item {
-                                HorizontalDivider()
-                            }
 
                             item {
                                 Text(
@@ -729,10 +549,7 @@ fun ChatRoomDetailScreen(
                                                             localChatRoom = chatRoomDetailUIState.localChatRoom,
                                                             memberPublicKey = memberPublicKey,
                                                         ) { failure ->
-                                                            // They keep a share of the Lightning wallet's key and its seed: say so,
-                                                            // since only a new wallet takes it from them (Phase 14).
-                                                            val holdsShare = memberPublicKey.lowercase() in chatRoomDetailUIState.lightningParticipants
-                                                            notify(failure ?: if (holdsShare) removalLeavesLightningShare else removalRequested)
+                                                            notify(failure ?: removalRequested)
                                                         }
                                                     }
                                                 ) {
@@ -1132,85 +949,6 @@ internal fun GroupKeyStateSheetContent(
 }
 
 /**
- * One row for a kind of statement the group has signed: a line summarising it,
- * and the way to the screen where it is read in full.
- *
- * The same shape as the signing key and parent group rows above it -- a card
- * with a leading icon and a trailing chevron -- because it is the same kind of
- * thing: a fact about the group, opened by tapping. The icons are decorative
- * because the headline beside each says what the row is, and the chevron says
- * only what every card on this screen already says by being one.
- */
-@Composable
-private fun SignedWorkRow(
-    icon: ImageVector,
-    headline: String,
-    supporting: String,
-    enabled: Boolean = true,
-    onOpen: () -> Unit
-) {
-    Card(modifier = Modifier.fillMaxWidth(), onClick = onOpen, enabled = enabled) {
-        ListItem(
-            // A disabled row dims its headline and icon to M3's 38%, but not its
-            // supporting text, which is where it says why it is disabled.
-            colors = if (enabled) ListItemDefaults.colors() else ListItemDefaults.colors(
-                headlineColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
-                leadingIconColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
-            ),
-            leadingContent = {
-                Icon(icon, contentDescription = Decorative)
-            },
-            trailingContent = if (enabled) {
-                { Icon(Icons.Default.ChevronRight, contentDescription = Decorative) }
-            } else null,
-            headlineContent = {
-                Text(text = headline)
-            },
-            supportingContent = {
-                Text(
-                    text = supporting,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        )
-    }
-}
-
-/**
- * One member's guarded wallet, as the guarding group's page lists it: the
- * person, by the live name of their profile, and the label they gave it. A
- * request no signer has put to the group yet says so, and offers the one thing
- * a signer can do about it.
- */
-@Composable
-private fun MemberWalletRow(
-    wallet: MemberWalletManager.GroupMemberWallet,
-    isPending: Boolean,
-    onOpen: () -> Unit,
-    onPutToGroup: (() -> Unit)?,
-) {
-    val name = stringResource(Res.string.at_s, wallet.ownerName ?: wallet.ownerPublicKey.take(8))
-    ListItem(
-        modifier = Modifier.clickable(onClick = onOpen).minimumInteractiveComponentSize(),
-        leadingContent = { Icon(Icons.Default.AccountBalanceWallet, contentDescription = Decorative) },
-        headlineContent = {
-            Text(
-                text = wallet.label?.let { stringResource(Res.string.s_dot_s, name, it) } ?: name,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        },
-        supportingContent = if (wallet.isCertified) null else {
-            { Text(stringResource(Res.string.asked_by_s_not_yet_signed, name)) }
-        },
-        trailingContent = onPutToGroup?.let { put ->
-            { TextButton(onClick = put, enabled = !isPending) { Text(stringResource(Res.string.put_to_the_group)) } }
-        },
-    )
-}
-
-/**
  * One subgroup, as the parent's record and this device's rooms together have it.
  *
  * **The title comes from the room where there is one, and only otherwise from the
@@ -1256,53 +994,10 @@ private fun SubgroupCard(
                             else -> stringResource(Res.string.created_you_are_not_a_member)
                         }
                     )
-                    // What the parent decided about its wallet, from the certificate:
-                    // founding history, like the name the row falls back to.
-                    walletPolicyLabel(subgroup.walletPolicy, subgroup.guardianDelay)?.let { Text(it) }
                 }
             }
         )
     }
-}
-
-/**
- * The group's own stand on its members' wallets, with *Change* -- or *Guard
- * members' wallets* when it has none open -- for a device that can put a change
- * to the group. `docs/member-wallet-delay.md`, Phase 6.
- */
-@Composable
-private fun MemberWalletPolicyRow(policy: MemberWalletPolicyEvent.Policy?, onChange: (() -> Unit)?) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.itemGap),
-    ) {
-        Box(modifier = Modifier.weight(1f)) { MemberWalletPolicyState(policy) }
-        onChange?.let { change ->
-            TextButton(onClick = change) {
-                Text(
-                    stringResource(
-                        if (policy is MemberWalletPolicyEvent.Policy.Open) Res.string.change else Res.string.guard_members_wallets
-                    )
-                )
-            }
-        }
-    }
-}
-
-/**
- * *Guarded wallet, after 144 blocks, about 1 day* or *Unguarded wallet* for a
- * policy a parent decided, and null for one it left to the subgroup --
- * `docs/subgroup-wallet-policy.md`. The delay is the parent's own leaf's,
- * `docs/guardian-delay.md`.
- */
-@Composable
-private fun walletPolicyLabel(policy: WalletPolicyReading?, guardianDelay: Long?): String? = when (policy) {
-    WalletPolicyReading.Decided(SubgroupWalletPolicy.GUARDED) -> guardianDelay
-        ?.let { stringResource(Res.string.guarded_wallet_after, delayText(it)) }
-        ?: stringResource(Res.string.guarded_wallet)
-    WalletPolicyReading.Decided(SubgroupWalletPolicy.UNGUARDED) -> stringResource(Res.string.unguarded_wallet)
-    else -> null
 }
 
 /** One labelled value of a key state, whole and comparable. */

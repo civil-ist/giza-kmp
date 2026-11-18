@@ -249,43 +249,15 @@ object SubgroupManager {
             "$parentChatRoomId has already certified $subgroupChatRoomId"
         }
 
-        // What the child's wallet is to be. A guarded parent can only make guarded
-        // subgroups, and every one of its signers refuses anything else -- so an
-        // unguarded ceremony under one is stranded, and proposing it would only
-        // spend a quorum's attention. It is not quietly certified as guarded
-        // instead: its admins joined on the understanding it would not be, and
-        // every child signer refuses a certificate that says otherwise. An older
-        // build's ceremony carried no policy and showed its admins none, so under
-        // a guarded parent the certificate says the only thing its signers accept.
-        val parentGuarded = walletPolicyOf(database, parentChatRoomId).isDecided(SubgroupWalletPolicy.GUARDED)
-        val walletPolicy = when (key.subgroupWalletPolicy) {
-            SubgroupWalletPolicy.UNGUARDED -> {
-                check(!parentGuarded) {
-                    "This group is guarded, so its subgroups are too. Start the subgroup again: " +
-                        "its admins joined it as unguarded."
-                }
-                SubgroupWalletPolicy.UNGUARDED
-            }
-            SubgroupWalletPolicy.GUARDED -> SubgroupWalletPolicy.GUARDED
-            null -> SubgroupWalletPolicy.GUARDED.takeIf { parentGuarded }
-        }
-
-        // The parent's guardian keys for the child: its own, and the ones its
-        // ancestors granted it -- or none, for an unguarded child, whose
-        // certificate then grants nothing to it or to anything beneath it. Every
-        // signer recomputes this list and refuses a certificate carrying any
-        // other -- see [refuseCertificate].
-        val guardians = if (walletPolicy == SubgroupWalletPolicy.UNGUARDED) {
-            emptyList()
-        } else {
-            val parentKey = FrostSigningManager.completedKey(database, parentChatRoomId)?.thresholdPublicKey
-                ?: throw IllegalStateException("$parentChatRoomId has no key to grant a guardian key under")
-            // The parent's own leaf's delay as its coordinator chose it, or the
-            // default an older build's ceremony would have written. Every
-            // inherited key keeps the delay its own ancestor chose.
-            // docs/guardian-delay.md.
-            grantFor(database, parentChatRoomId, parentKey, subgroupChatRoomId, key.guardianDelay ?: GuardianDerivation.DEFAULT_DELAY)
-                ?: throw IllegalStateException("$parentChatRoomId's own certificate carries guardian keys this build cannot read")
+        // A plain subgroup: no wallet policy and no guardian keys, which is what a
+        // certificate from before policies carried and what every client accepts
+        // under a parent that decided nothing about wallets. Under one that decided
+        // `guarded` every Bennu signer refuses it, so it is not proposed at all.
+        // docs/giza-wallet-removal.md, W5.
+        val parentCertificate = database.groupKeyStateDao().getByChatRoomId(parentChatRoomId)
+            ?.birthCertificateJson?.let { Event.fromJsonOrNull(it) }
+        check(parentCertificate == null || !WalletRefusal.isGuarded(parentCertificate)) {
+            "This group's subgroups must keep guarded wallets, and Giza doesn't take part in wallets."
         }
 
         logger.i("Asking $parentChatRoomId to certify $subgroupChatRoomId as its subgroup")
@@ -302,8 +274,8 @@ object SubgroupManager {
                 adminPublicKeys = adminPublicKeys,
                 name = subgroupName,
                 path = path,
-                guardians = guardians,
-                walletPolicy = walletPolicy
+                guardians = emptyList(),
+                walletPolicy = null
             ),
             content = subgroupChatRoomId
         )

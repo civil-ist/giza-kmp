@@ -1,9 +1,5 @@
 package mobi.giza.compose.ui.view.state
 
-import mobi.giza.compose.nostr.wallet.MemberWalletPolicyEvent
-import mobi.giza.compose.managers.MemberWalletManager
-import mobi.giza.compose.nostr.subgroup.WalletPolicyReading
-import mobi.giza.compose.nostr.wallet.GroupWallet
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import mobi.giza.compose.database.model.GroupKeyState
 import mobi.giza.compose.managers.SubgroupManager
@@ -51,25 +47,6 @@ sealed interface ChatRoomDetailUIState {
          */
         val parentChatRoomId: HexKey? = null,
         /**
-         * What [parentChatRoomId] decided about this room's wallet at its birth,
-         * or null for a room with no certificate. Shown on the parent row,
-         * because it is a fact about where the room came from.
-         */
-        val walletPolicy: WalletPolicyReading? = null,
-        /**
-         * The delay [parentChatRoomId] gave its own leaf in this room's wallet,
-         * or null for a room whose certificate grants no keys.
-         */
-        val guardianDelay: Long? = null,
-        /**
-         * The wallet this group has opened on the app's network, or null for one
-         * it has not. The row says only whether it is open; the coins are read on
-         * `GroupWalletScreen`.
-         */
-        val groupWallet: GroupWallet? = null,
-        /** Who holds a share of the group's Lightning wallet key, so removing one of them can say what it leaves. */
-        val lightningParticipants: Set<HexKey> = emptySet(),
-        /**
          * Whether this device could open a subgroup here at all.
          *
          * Two conditions and both are about capability rather than permission.
@@ -84,6 +61,12 @@ sealed interface ChatRoomDetailUIState {
          */
         val canAddSubgroup: Boolean = false,
         /**
+         * Whether this device could open a subgroup here but for the room's own
+         * certificate saying `wallet=guarded`: a guarded group's subgroups are
+         * guarded, and Giza takes no part in wallets. docs/giza-wallet-removal.md, W5.
+         */
+        val subgroupsNeedAWallet: Boolean = false,
+        /**
          * Whether this device administers a current-profile room: it may remove a
          * member and disband the group, both commits through the publish gate. A
          * legacy room has neither action, and a member who is not an admin has
@@ -95,24 +78,6 @@ sealed interface ChatRoomDetailUIState {
          * and nobody rejoins, so every write entrance is hidden and the room says so.
          */
         val isDisbanded: Boolean = false,
-        /**
-         * The member wallets this group guards, and the requests for one still
-         * waiting for a signer -- `docs/member-guarded-wallets.md`. Its own
-         * section, never mixed into [subgroups]: a row here is a person.
-         */
-        val memberWallets: List<MemberWalletManager.GroupMemberWallet> = emptyList(),
-        /** Whether this profile could ask this group to guard a wallet for it. */
-        val canAskForMemberWallet: Boolean = false,
-        /** Whether this device holds a share, and so can put a member's request to the group. */
-        val canSponsor: Boolean = false,
-        /**
-         * Whether this group guards its members' wallets, and at what delay --
-         * its newest member-wallet policy, or null for one it never signed.
-         * `docs/member-wallet-delay.md`.
-         */
-        val memberWalletPolicy: MemberWalletPolicyEvent.Policy? = null,
-        /** Whether to show that at all: a Marmot group, still going. */
-        val showsMemberWalletPolicy: Boolean = false,
     ): ChatRoomDetailUIState
 
     data class Error(

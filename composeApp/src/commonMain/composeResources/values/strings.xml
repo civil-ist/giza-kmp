@@ -346,6 +346,7 @@
     <string name="key_package_rotated">Key package rotated</string>
     <string name="subgroups">Subgroups</string>
     <string name="add_subgroup">Add subgroup</string>
+    <string name="subgroups_of_this_group_need_a_wallet">This group's subgroups must keep guarded wallets. Giza doesn't take part in wallets, so it can't add a subgroup here.</string>
     <string name="no_subgroups_have_been_made_by_this_group">No subgroups have been made by this group.</string>
     <string name="certified_not_yet_created">Certified, not created yet</string>
     <string name="created_you_are_not_a_member">Created, you aren't a member</string>

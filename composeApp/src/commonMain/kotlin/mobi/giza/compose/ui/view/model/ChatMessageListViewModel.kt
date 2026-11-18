@@ -30,12 +30,6 @@ import mobi.giza.compose.database.model.types.DkgApprovalStep
 import mobi.giza.compose.repository.DkgRepository
 import mobi.giza.compose.repository.GroupLightningRepository
 import mobi.giza.compose.database.model.types.IcebergApprovalStep
-import mobi.giza.compose.database.model.types.IcebergRitualStage
-import mobi.giza.compose.database.model.types.FrostSigningStage
-import mobi.giza.compose.database.model.intermdiate.LocalFrostSigningSession
-import mobi.giza.compose.nostr.lightning.GroupLightningWalletStatementEvent
-import mobi.giza.compose.wallet.GroupLightningRollout
-import kotlinx.coroutines.flow.combine
 import mobi.giza.compose.repository.FrostSigningRepository
 import mobi.giza.compose.repository.NostrRepository
 import mobi.giza.compose.text.ProposedEvent
@@ -233,7 +227,6 @@ class ChatMessageListViewModel(
         observeProposalsAwaitingYou()
         observeCeremoniesAwaitingYou()
         askForGroupHistory()
-        forwardGuardedWallets()
         resumeSigningSessions()
     }
 
@@ -292,23 +285,11 @@ class ChatMessageListViewModel(
      * A ceremony whose room exists wants nothing from anybody, which is what
      * `roomAwaitingCreation` is asking. That keeps the notice from becoming
      * permanent furniture in every room that has ever held a ceremony.
-     *
-     * The Lightning wallet's ceremony is read the same way beside it: its gates
-     * from the same `pendingApproval` its screen reads, and its finished key from
-     * whether a wallet uses it -- see [lightningWalletAwaitingYou].
      */
     private fun observeCeremoniesAwaitingYou() {
         val roomId = localChatRoom.chatRoom.id
         viewModelScope.launch(Dispatchers.IO) {
-            combine(
-                dkgRepository.observeSessionsForChatRoom(roomId),
-                lightningRepository.observeCeremonies(roomId),
-                // Only for whether a wallet statement is already being signed:
-                // once it is, the key has been put to the group and asking its
-                // opener to open it again would start a second proposal.
-                frostSigningRepository.observeSessionsForChatRoom(roomId),
-                ::Triple,
-            ).collect { (sessions, lightningCeremonies, signings) ->
+            dkgRepository.observeSessionsForChatRoom(roomId).collect { sessions ->
                 val sharedKey = sessions
                     .filter { it.stage != DkgRitualStage.FAILED }
                     .mapNotNull { session ->
@@ -326,38 +307,9 @@ class ChatMessageListViewModel(
                         )
                     }
 
-                val lightningKey = lightningCeremonies
-                    .filter { it.stage != IcebergRitualStage.FAILED }
-                    .mapNotNull { session ->
-                        lightningRepository.pendingApproval(session)?.let {
-                            AwaitingCeremony(session.id, Ask.LightningKeyStep(it), isSubgroup = false)
-                        }
-                    }
-
-                ceremoniesAwaitingYou = sharedKey + lightningKey + listOfNotNull(lightningWalletAwaitingYou(signings))
+                ceremoniesAwaitingYou = sharedKey
             }
         }
-    }
-
-    /**
-     * The finished Lightning wallet key this member opened the ceremony for, while no
-     * wallet uses it and no statement for it is being signed; null otherwise, and
-     * always on a build that does not offer the wallet.
-     */
-    private suspend fun lightningWalletAwaitingYou(signings: List<LocalFrostSigningSession>): AwaitingCeremony? {
-        if (!GroupLightningRollout.ENABLED) return null
-        val key = lightningRepository.unusedKey(localChatRoom.chatRoom.id, GroupLightningRollout.NETWORK)
-            ?.takeIf { it.coordinatorPublicKey.equals(it.userPublicKey, ignoreCase = true) }
-            ?: return null
-
-        val beingSigned = signings
-            .filter { it.session.stage != FrostSigningStage.FAILED }
-            .flatMap { it.items }
-            .mapNotNull { Event.fromJsonOrNull(it.unsignedEventJson) }
-            .filter { it.kind == GroupLightningWalletStatementEvent.KIND }
-            .any { GroupLightningWalletStatementEvent.read(it.tags)?.ceremonyId == key.id }
-
-        return if (beingSigned) null else AwaitingCeremony(key.id, Ask.LightningWalletOpening, isSubgroup = false)
     }
 
     /**
@@ -381,22 +333,6 @@ class ChatMessageListViewModel(
                     userPublicKey = localChatRoom.chatRoom.userPublicKey,
                 )
             }.onFailure { logger.w(throwable = it) { "Could not ask for this group's history" } }
-        }
-    }
-
-    /**
-     * Tells the groups above this one about every guarded wallet it holds that
-     * they have not heard of: the catch-up behind the arrival triggers, which
-     * covers a wallet that arrived while this device was offline, one the
-     * elected device never sent, and every one filed before forwarding existed.
-     * `docs/guarded-wallet-forwarding.md`, D5. A Marmot room only -- a guardian
-     * is a group with a key, and a group with a key has an MLS room.
-     */
-    private fun forwardGuardedWallets() {
-        if (localChatRoom.chatRoom.mlsGroupState == null) return
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching { chatRepository.forwardGuardedWallets(localChatRoom.chatRoom.id) }
-                .onFailure { logger.w(throwable = it) { "Could not tell the groups above about this group's guarded wallets" } }
         }
     }
 

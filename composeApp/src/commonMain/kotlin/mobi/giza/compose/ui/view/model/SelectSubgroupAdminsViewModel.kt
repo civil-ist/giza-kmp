@@ -1,10 +1,5 @@
 package mobi.giza.compose.ui.view.model
 
-import mobi.giza.compose.ui.view.state.canGuard
-import mobi.giza.compose.ui.view.state.onlyGuarded
-import mobi.giza.compose.database.model.subgroupWalletPolicy
-import mobi.giza.compose.nostr.subgroup.isDecided
-import mobi.giza.compose.nostr.subgroup.SubgroupWalletPolicy
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -89,27 +84,6 @@ class SelectSubgroupAdminsViewModel(
 
     val threshold: MutableState<Int> = mutableStateOf(ChatRoomType.MINIMUM_QUORUM)
 
-    /**
-     * What the subgroup's wallet is to be -- `docs/subgroup-wallet-policy.md`.
-     * Guarded unless the coordinator says otherwise, and only ever guarded under a
-     * parent that is guarded itself: [setWalletPolicy] will not move it, so the
-     * state never holds a choice the screen shows as disabled.
-     */
-    val walletPolicy: MutableState<SubgroupWalletPolicy> = mutableStateOf(SubgroupWalletPolicy.GUARDED)
-
-    /**
-     * How long a coin in a guarded subgroup's wallet waits before this group can
-     * take it -- `docs/guardian-delay.md`. The parent's own leaf only: each
-     * ancestor above keeps the delay it chose.
-     */
-    private val delay = GuardianDelayInput()
-
-    /** The delay as typed; see [GuardianDelayInput]. */
-    val guardianDelayInput: MutableState<String> get() = delay.input
-
-    /** Whether the delay is being typed rather than picked from a preset. */
-    val isCustomDelay: MutableState<Boolean> get() = delay.isCustom
-
     /** Whether [retrying] has been read into the form, which happens once. */
     private var prefilled = false
 
@@ -127,23 +101,10 @@ class SelectSubgroupAdminsViewModel(
                 .distinctBy { it.participant.participantPublicKey }
                 .filterNot { it.participant.participantPublicKey == activeUserPublicKey }
 
-            // The parent's own wallet policy and guardians, read once: whether it
-            // may make an unguarded child at all, and whether it can grant a
-            // guarded one anything.
-            val parentPolicy = chatRepository.walletPolicyOf(parentChatRoomId)
-            val parentGuardians = chatRepository.guardiansOf(parentChatRoomId)
-
             uiState = SelectSubgroupAdminsUIState.Loaded(
                 parentRoom = parentRoom,
                 candidates = candidates,
-                parentPolicy = parentPolicy,
-                parentGuardians = parentGuardians,
             )
-
-            // A parent that cannot grant keys can only make an unguarded child,
-            // and one that is guarded can only make a guarded one.
-            if (parentGuardians == null) walletPolicy.value = SubgroupWalletPolicy.UNGUARDED
-            if (parentPolicy.isDecided(SubgroupWalletPolicy.GUARDED)) walletPolicy.value = SubgroupWalletPolicy.GUARDED
 
             // Before the key-package lookup, so anybody who can no longer be
             // welcomed is unpicked by the same rule as a fresh pick would be.
@@ -180,11 +141,6 @@ class SelectSubgroupAdminsViewModel(
 
         threshold.value = failed.threshold.coerceIn(quorumRange())
 
-        // Through the setter, so a policy the parent no longer allows -- the
-        // failed ceremony can predate the parent's own certificate -- is pulled
-        // back the way the threshold is pulled into its range.
-        failed.subgroupWalletPolicy?.let(::setWalletPolicy)
-        failed.guardianDelay?.let(delay::reset)
     }
 
     /**
@@ -236,44 +192,6 @@ class SelectSubgroupAdminsViewModel(
         name.value = value
     }
 
-    /**
-     * Chooses the subgroup's wallet policy. *Unguarded* under a guarded parent is
-     * ignored -- D4 -- and so is *guarded* under a parent that cannot grant keys.
-     */
-    fun setWalletPolicy(value: SubgroupWalletPolicy) {
-        if (isActionPending.value) return
-
-        val loaded = uiState as? SelectSubgroupAdminsUIState.Loaded ?: return
-        if (value == SubgroupWalletPolicy.UNGUARDED && loaded.onlyGuarded) return
-        if (value == SubgroupWalletPolicy.GUARDED && !loaded.canGuard) return
-
-        walletPolicy.value = value
-    }
-
-    /** Picks a preset delay. */
-    fun setGuardianDelay(blocks: Long) {
-        if (isActionPending.value) return
-        delay.pick(blocks)
-    }
-
-    /** Switches to typing a delay, starting from the one already chosen. */
-    fun useCustomDelay() {
-        if (isActionPending.value) return
-        delay.useCustom()
-    }
-
-    /** What was typed as the delay, kept as typed. */
-    fun setGuardianDelayInput(value: String) {
-        if (isActionPending.value) return
-        delay.type(value)
-    }
-
-    /** The delay typed or picked, or null while the field holds no number. */
-    fun guardianDelay(): Long? = delay.delay()
-
-    /** Why the delay cannot be used, or null when it can. */
-    fun guardianDelayProblem(): String? = delay.problem()
-
     /** The subgroup's admins: everyone ticked, plus the coordinator. */
     fun adminCount(): Int = selectedPublicKeys.size + 1
 
@@ -297,17 +215,6 @@ class SelectSubgroupAdminsViewModel(
 
         if (name.value.isBlank()) return "Give the subgroup a name."
 
-        // The policy before the admins and before the key-package lookup, which it
-        // does not wait on: an answer here sends the coordinator back
-        // to a choice, not to a person. Checked again on confirm, so a state that
-        // got past the screen is stopped before a ceremony is proposed.
-        if (walletPolicy.value == SubgroupWalletPolicy.UNGUARDED && loaded.onlyGuarded) {
-            return "This group is guarded, so its subgroups are too."
-        }
-        if (walletPolicy.value == SubgroupWalletPolicy.GUARDED && !loaded.canGuard) {
-            return "This group's own guardian keys can't be read, so it can't guard a subgroup."
-        }
-        if (walletPolicy.value == SubgroupWalletPolicy.GUARDED) guardianDelayProblem()?.let { return it }
 
 
         if (loaded.isResolvingKeyPackages) return "Checking who can be added…"
@@ -383,13 +290,6 @@ class SelectSubgroupAdminsViewModel(
                 // being in it, and is not theirs to tick.
                 participantPublicKeys = selectedPublicKeys.toSet(),
                 subject = name.value.trim(),
-                // Carried on the proposal so every admin is told at the join gate,
-                // and on the session so whoever proposes the certificate proposes
-                // it under the same one.
-                walletPolicy = walletPolicy.value,
-                // The parent's own leaf, and only for a guarded subgroup.
-                // docs/guardian-delay.md.
-                guardianDelay = guardianDelay().takeIf { walletPolicy.value == SubgroupWalletPolicy.GUARDED }
             )
 
             isActionPending.value = false
@@ -421,9 +321,6 @@ class SelectSubgroupAdminsViewModel(
     }
 
     companion object {
-        /** The delays the picker offers: [GuardianDelayInput.PRESETS]. */
-        val DELAY_PRESETS: List<Long> get() = GuardianDelayInput.PRESETS
-
         private const val TAG = "SelectSubgroupAdminsViewModel"
 
         fun factory(

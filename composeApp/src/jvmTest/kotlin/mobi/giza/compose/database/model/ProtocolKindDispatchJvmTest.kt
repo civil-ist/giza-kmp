@@ -1,5 +1,7 @@
 package mobi.giza.compose.database.model
 
+import mobi.giza.compose.nostr.RetiredKinds
+
 import androidx.room3.Room
 import com.vitorpamplona.quartz.marmot.GroupEventResult
 import com.vitorpamplona.quartz.marmot.mip03GroupMessages.GroupEvent
@@ -210,5 +212,19 @@ class ProtocolKindDispatchJvmTest {
     fun `none of the kinds the group signs is protocol`() {
         assertTrue((GroupLightningEvents.PROTOCOL intersect GroupLightningEvents.GROUP_SIGNED).isEmpty())
         assertEquals(GroupLightningEvents.ALL, GroupLightningEvents.PROTOCOL + GroupLightningEvents.GROUP_SIGNED)
+    }
+
+    /**
+     * Bennu's wallets reach a room Giza shares with Bennu members, and Giza takes no part
+     * in them (docs/giza-wallet-removal.md, Phase 1). None of their kinds is ever a
+     * raw-JSON bubble: the three that announce a wallet are at most a line saying so, and
+     * the rest of the traffic is nothing.
+     */
+    @Test
+    fun `no retired wallet kind is a raw bubble`(): Unit = runBlocking {
+        (RetiredKinds.WALLET + RetiredKinds.GROUP_LIGHTNING).forEach { kind ->
+            val (_, line) = arrive(kind, content = """{"wallet":"w"}""")
+            assertTrue(line?.messageType != "unsupported", "kind $kind is a wallet's, not an unknown kind")
+        }
     }
 }

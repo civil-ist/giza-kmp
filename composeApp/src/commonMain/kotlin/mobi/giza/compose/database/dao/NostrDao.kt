@@ -1,11 +1,5 @@
 package mobi.giza.compose.database.dao
 
-import mobi.giza.compose.managers.GroupLightningOperatorManager
-import mobi.giza.compose.managers.GroupLightningCoSigner
-import mobi.giza.compose.managers.GroupLightningReports
-import mobi.giza.compose.managers.GroupLightningWalletManager
-import mobi.giza.compose.nostr.lightning.GroupLightningEvents
-import mobi.giza.compose.managers.IcebergRitualManager
 import androidx.room3.Dao
 import androidx.room3.Transaction
 import mobi.giza.compose.database.GENESIS_AT
@@ -1604,56 +1598,9 @@ abstract class NostrDao(
                                 nostrPrivateKey = activeKeyPair.privKey!!
                             )
 
-                        // The Lightning wallet's co-signing: round one ahead of time,
-                        // the operator's requests, every member's echo, the shares.
-                        innerEvent.kind in GroupLightningEvents.CO_SIGNING ->
-                            GroupLightningCoSigner.process(
-                                database = database,
-                                localChatRoom = localChatRoom,
-                                innerEvent = innerEvent,
-                                userPublicKey = activeKeyPair.pubKey.toHex()
-                            )
-
-                        // A member handing out the Lightning wallet's node seed,
-                        // encrypted to each participant inside the room.
-                        innerEvent.kind == GroupLightningEvents.NODE_SEED ->
-                            GroupLightningWalletManager.receiveSeed(
-                                database = database,
-                                localChatRoom = localChatRoom,
-                                innerEvent = innerEvent,
-                                userPublicKey = activeKeyPair.pubKey.toHex(),
-                                nostrPrivateKey = activeKeyPair.privKey!!
-                            )
-
-                        // What the operator says about the Lightning wallet, and the
-                        // invoices it makes for members who ask.
-                        innerEvent.kind == GroupLightningEvents.SNAPSHOT ||
-                            innerEvent.kind == GroupLightningEvents.INVOICE ||
-                            innerEvent.kind == GroupLightningEvents.INVOICE_REQUEST ->
-                            GroupLightningReports.process(
-                                database = database,
-                                localChatRoom = localChatRoom,
-                                innerEvent = innerEvent,
-                            )
-
-                        // An operator's node stopping: a line, from whoever ran that term.
-                        innerEvent.kind == GroupLightningEvents.STOPPED ->
-                            GroupLightningOperatorManager.receiveStopped(
-                                database = database,
-                                localChatRoom = localChatRoom,
-                                innerEvent = innerEvent,
-                            )
-
-                        // The group Lightning wallet's key ceremony. Marmot only:
-                        // it runs where the onchain wallet it closes to already is.
-                        innerEvent.kind in GroupLightningEvents.CEREMONY ->
-                            IcebergRitualManager.processCeremonyPayload(
-                                database = database,
-                                localChatRoom = localChatRoom,
-                                innerEvent = innerEvent,
-                                userPublicKey = activeKeyPair.pubKey.toHex(),
-                                nostrPrivateKey = activeKeyPair.privKey!!
-                            )
+                        // Nothing for the group Lightning wallet's kinds: Giza takes no
+                        // part in it, so a Bennu member's ceremony, co-signing and node
+                        // traffic are filed and ignored. docs/giza-wallet-removal.md.
                     }
                 }
         }

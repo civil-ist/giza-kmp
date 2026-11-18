@@ -943,6 +943,8 @@ private fun RitualNotice(
         // path, so they get separate icons -- the whole reason both lines exist is
         // to be able to see that the first happened and the second did not.
         ChatMessage.TYPE_SUBGROUP_CERTIFIED -> Icons.Default.AccountTree
+        // A Bennu member's wallet, which Giza takes no part in: the same icon as a refusal.
+        ChatMessage.TYPE_WALLET_NOT_TAKEN_PART_IN -> Icons.Default.Block
         ChatMessage.TYPE_MEMBER_WALLET_REQUESTED, ChatMessage.TYPE_MEMBER_WALLET_GUARDED -> Icons.Default.AccountBalanceWallet
         ChatMessage.TYPE_MEMBER_INVITED -> Icons.Default.PersonAdd
         ChatMessage.TYPE_MEMBER_INVITE_SENT -> Icons.Default.Upload

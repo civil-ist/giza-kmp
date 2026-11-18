@@ -442,6 +442,13 @@ object FrostSigningManager {
             return
         }
 
+        // A transaction or a sweep is a wallet's to sign, and Giza declines every one
+        // (docs/giza-wallet-removal.md, Phase 1). Filed first, by the code that has
+        // always filed them, so the decline goes out through [advance] like any other.
+        if (FrostSigningEvents.isProposal(innerEvent.kind) && declinesAsWallet(database, session)) {
+            update(database, session) { it.copy(signDeclinedAt = Clock.System.now()) }
+        }
+
         if (session.stage == FrostSigningStage.FAILED) {
             logger.i("Session $sessionId already failed; ignoring kind ${innerEvent.kind}")
             return
@@ -467,6 +474,29 @@ object FrostSigningManager {
 
         advance(database, localChatRoom, session.id)
     }
+
+    private fun newSession(
+        sessionId: String,
+        localChatRoom: LocalChatRoom,
+        innerEvent: Event,
+        userPublicKey: HexKey,
+        key: DkgSession,
+        signerId: Int,
+        path: List<Long>?
+    ) = FrostSigningSession(
+        id = sessionId,
+        chatRoomId = localChatRoom.chatRoom.id,
+        // Whoever proposes coordinates. Aggregating nonces and partial
+        // signatures gives no power over the outcome -- a wrong aggregate
+        // produces a signature that does not verify, not a forged one.
+        coordinatorPublicKey = innerEvent.pubKey,
+        userPublicKey = userPublicKey,
+        dkgSessionId = key.id,
+        threshold = key.threshold,
+        participantCount = key.participantCount,
+        signerId = signerId,
+        derivationPath = path?.let(SharedKeyDerivation::formatPath)
+    )
 
     /**
      * Records a proposal. Returns the session, whether it was just created or
@@ -569,6 +599,22 @@ object FrostSigningManager {
             }
         }
 
+        // A wallet's to sign: declined on arrival, and said out loud so the group
+        // counts it. Giza can no longer check a spend, a member wallet or a guarded
+        // subgroup, and a device that signs what it cannot check is a rubber stamp.
+        // Filed as a session so that [advance] publishes the decline the way it
+        // publishes any other -- and again after a crash, until a copy is on file.
+        // docs/giza-wallet-removal.md, Phase 1.
+        WalletRefusal.of(unsignedEvents)?.let { why ->
+            logger.w("Signing proposal $sessionId $why; declining")
+            val declined = newSession(sessionId, localChatRoom, innerEvent, userPublicKey, key, signerId, path)
+                .copy(signDeclinedAt = Clock.System.now())
+            database.frostSigningSessionDao().upsert(declined)
+            database.frostSigningSessionDao().upsertItems(itemsOver(sessionId, unsignedEvents))
+            announceStarted(database, declined)
+            return declined
+        }
+
         // A birth certificate's guardian keys are a promise by the group signing
         // it, so they have to be the keys it grants: recomputed here from the key
         // this session signs with and the group's own certificate, never taken
@@ -636,20 +682,7 @@ object FrostSigningManager {
             }
         }
 
-        val session = FrostSigningSession(
-            id = sessionId,
-            chatRoomId = localChatRoom.chatRoom.id,
-            // Whoever proposes coordinates. Aggregating nonces and partial
-            // signatures gives no power over the outcome -- a wrong aggregate
-            // produces a signature that does not verify, not a forged one.
-            coordinatorPublicKey = innerEvent.pubKey,
-            userPublicKey = userPublicKey,
-            dkgSessionId = key.id,
-            threshold = key.threshold,
-            participantCount = key.participantCount,
-            signerId = signerId,
-            derivationPath = path?.let(SharedKeyDerivation::formatPath)
-        )
+        val session = newSession(sessionId, localChatRoom, innerEvent, userPublicKey, key, signerId, path)
         database.frostSigningSessionDao().upsert(session)
         database.frostSigningSessionDao().upsertItems(itemsOver(sessionId, unsignedEvents))
         announceStarted(database, session)
@@ -1795,6 +1828,19 @@ object FrostSigningManager {
         return true
     }
 
+    /** Whether [session] is waiting on this device and is a wallet's to sign. */
+    private suspend fun declinesAsWallet(database: GizaDatabase, session: FrostSigningSession): Boolean =
+        session.signApprovedAt == null && session.signDeclinedAt == null &&
+            isWalletSession(session, database.frostSigningSessionDao().getItems(session.id))
+
+    /**
+     * A transaction, a sweep, or events [WalletRefusal] says are a wallet's: what this
+     * device declines rather than signs. docs/giza-wallet-removal.md, Phase 1.
+     */
+    private fun isWalletSession(session: FrostSigningSession, items: List<FrostSigningItem>): Boolean =
+        session.subject != FrostSigningSubject.EVENTS ||
+            items.any { item -> Event.fromJsonOrNull(item.unsignedEventJson)?.let(WalletRefusal::of) != null }
+
     private fun isFromCoordinator(
         session: FrostSigningSession,
         innerEvent: Event
@@ -2839,6 +2885,15 @@ object FrostSigningManager {
             return
         }
 
+        // Nothing should be asking, since [processSigningPayload] declines these on arrival. This is
+        // the backstop, for a session filed before it did.
+        if (isWalletSession(session, items)) {
+            logger.w("Session $sessionId is a wallet's to sign, and this device declines those; declining")
+            update(database, session) { it.copy(signDeclinedAt = Clock.System.now()) }
+            advance(database, localChatRoom, sessionId)
+            return
+        }
+
         update(database, session) { it.copy(signApprovedAt = Clock.System.now()) }
 
         logger.i("Session $sessionId: signing approved")
@@ -3329,7 +3384,8 @@ object FrostSigningManager {
         localChatRoom: LocalChatRoom,
         session: FrostSigningSession
     ) {
-        val reason = "Declined to sign"
+        val items = database.frostSigningSessionDao().getItems(session.id)
+        val reason = if (isWalletSession(session, items)) WalletRefusal.REASON else "Declined to sign"
 
         broadcast(
             database = database,

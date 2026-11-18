@@ -1,10 +1,5 @@
 package mobi.giza.compose.ui.composable
 
-import mobi.giza.compose.repository.MemberWalletRepository
-import mobi.giza.compose.wallet.GroupOnchainWallets
-import mobi.giza.compose.ui.view.model.MemberWalletsViewModel
-import mobi.giza.compose.ui.composable.navigation.routes.MemberWalletRoute
-import mobi.giza.compose.ui.composable.navigation.routes.NewMemberWalletRoute
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -37,7 +32,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import mobi.giza.compose.database.model.NostrEvent
 import mobi.giza.compose.database.model.intermdiate.LocalNostrEvent
@@ -78,7 +72,6 @@ import mobi.giza.compose.ui.view.model.SignOutViewModel
 import kotlinx.coroutines.flow.StateFlow
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.rememberCoroutineScope
-import mobi.giza.compose.resources.something_went_wrong
 import mobi.giza.compose.resources.we_couldn_t_find_the_local_profile_please
 import mobi.giza.compose.ui.composable.widgets.ErrorState
 import androidx.compose.material3.SnackbarHost
@@ -104,11 +97,6 @@ fun ActiveProfileScreen(
     // an identity to sign out of (previews, tests), in which case the button keeps its
     // pending route for every kind.
     signOut: SignOutDependencies? = null,
-    // The member's guarded wallets (docs/member-guarded-wallets.md). The no-op
-    // repository lists none, and null wallets watch nothing: both for previews
-    // and tests, which compose the screen without an identity.
-    memberWalletRepository: MemberWalletRepository = MemberWalletRepository.NO_OP,
-    wallets: GroupOnchainWallets? = null,
 ) {
 
     // Whether this identity can sign, which decides which rows below exist.
@@ -139,16 +127,6 @@ fun ActiveProfileScreen(
     LaunchedEffect(signOutState) {
         if (signOutState is SignOutViewModel.State.Failed) notify(couldNotSignOut)
     }
-
-    val memberWalletsViewModel: MemberWalletsViewModel = viewModel(
-        factory = MemberWalletsViewModel.factory(
-            ownerPublicKey = activeUserPublicKey,
-            memberWalletRepository = memberWalletRepository,
-            wallets = wallets,
-        ),
-    )
-    // Each time the profile is shown: a certificate can arrive while it is not.
-    LaunchedEffect(true) { memberWalletsViewModel.refresh() }
 
     val activeProfileViewModel: ActiveProfileViewModel = viewModel(
         factory = ActiveProfileViewModel.factory(
@@ -291,17 +269,6 @@ fun ActiveProfileScreen(
                                     )
                                 }
                             }
-
-                            memberWalletItems(
-                                rows = memberWalletsViewModel.rows,
-                                onOpen = { walletId ->
-                                    onNavigateToRoute.invoke(MemberWalletRoute(activeUserPublicKey = activeUserPublicKey, walletId = walletId))
-                                },
-                                // A read-only identity cannot sign a request, so it is not offered one.
-                                onNew = if (canSign) {
-                                    { onNavigateToRoute.invoke(NewMemberWalletRoute(activeUserPublicKey = activeUserPublicKey)) }
-                                } else null,
-                            )
 
                             // Key packages are signed, and there is nothing to recover for
                             // an identity the device holds no secret for: neither row for a

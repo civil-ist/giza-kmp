@@ -1,9 +1,5 @@
 package mobi.giza.compose.ui.view.state
 
-import mobi.giza.compose.managers.GuardianDerivation
-import mobi.giza.compose.nostr.subgroup.isDecided
-import mobi.giza.compose.nostr.subgroup.SubgroupWalletPolicy
-import mobi.giza.compose.nostr.subgroup.WalletPolicyReading
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
 import mobi.giza.compose.database.model.intermdiate.LocalParticipant
@@ -33,29 +29,9 @@ sealed interface SelectSubgroupAdminsUIState {
         val withoutKeyPackage: Set<HexKey> = emptySet(),
         /** Null while the lookup is still out; a set once it has settled. */
         val isResolvingKeyPackages: Boolean = true,
-        /**
-         * What the parent's own certificate says of its wallet, or null for a
-         * parent with none. A parent decided *guarded* can only make guarded
-         * subgroups -- `docs/subgroup-wallet-policy.md`, D4.
-         */
-        val parentPolicy: WalletPolicyReading? = null,
-        /**
-         * The guardian keys the parent's own certificate grants it, or null when
-         * they do not read -- in which case it cannot grant a child any, and a
-         * guarded subgroup is refused here rather than after a ceremony.
-         */
-        val parentGuardians: List<GuardianDerivation.Guardian>? = emptyList(),
     ): SelectSubgroupAdminsUIState
 
     data class Error(val message: String): SelectSubgroupAdminsUIState
 
     data object Loading: SelectSubgroupAdminsUIState
 }
-
-/** Whether this parent may only make guarded subgroups. */
-val SelectSubgroupAdminsUIState.Loaded.onlyGuarded: Boolean
-    get() = parentPolicy.isDecided(SubgroupWalletPolicy.GUARDED)
-
-/** Whether this parent can grant a child guardian keys at all. */
-val SelectSubgroupAdminsUIState.Loaded.canGuard: Boolean
-    get() = parentGuardians != null

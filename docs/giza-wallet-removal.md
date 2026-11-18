@@ -19,7 +19,8 @@ written against `caf1fb18`.
 
 | phase | state |
 |---|---|
-| 0 | the baseline: `jvmTest` 1,651 run, 0 failed, 2 skipped (the regtest pair); `m3-audit` clean, with **adaptive APIs at 12 against a floor of 12**, none of them in wallet code; `brand-audit` clean. `ForkCompatibilityTest` pins a recovery phrase's secret, npub, profile id and host key, on NIP-06's own test vector. 0.4: a refused proposal is **silent** today (`acceptProposal` logs and returns null), so Phase 1 adds the decline | Paths below are under
+| 0 | the baseline: `jvmTest` 1,651 run, 0 failed, 2 skipped (the regtest pair); `m3-audit` clean, with **adaptive APIs at 12 against a floor of 12**, none of them in wallet code; `brand-audit` clean. `ForkCompatibilityTest` pins a recovery phrase's secret, npub, profile id and host key, on NIP-06's own test vector. 0.4: a refused proposal is **silent** today (`acceptProposal` logs and returns null), so Phase 1 adds the decline |
+| 1 | built. `RetiredKinds`; `WalletRefusal` declines a wallet's proposal on arrival, through a filed session so `advance` publishes the `DECLINE` (with the reason `Giza doesn't sign for wallets`) and repeats it after a crash; `approve` declines a wallet's session instead. Retired kinds fall to one line or none, never `unsupported`. The detail screen, both profile screens and the subgroup picker lose their wallet parts; a guarded room says why it offers no subgroup (W5). `jvmTest` 1,495 run, 0 failed, 2 skipped; `m3-audit` floors unchanged | Paths below are under
 `composeApp/src/commonMain/kotlin/mobi/giza/compose/` unless they say otherwise. Line numbers
 were right at that commit; confirm them with a grep before using them.
 
@@ -34,6 +35,15 @@ Read these first:
 - [nsec-sign-in.md](./nsec-sign-in.md) and [multiple-profiles.md](./multiple-profiles.md). They
   explain why a profile's key is not the wallet's, and how close the code already is to
   treating it that way.
+
+Where the build chose differently from the phases as written:
+
+| what the plan said | what it turned out to be |
+|---|---|
+| Phase 1 turns off entry points and declines proposals | also everything Giza did on its own about a wallet, none of which a screen offered: `NostrDao` dispatching a Bennu operator's Lightning traffic to the managers (so an Iceberg ceremony is never filed or joined), `ChatMessage` forwarding a guarded wallet upward on arrival and answering member-wallet key requests, and the chat list's catch-up forward and Lightning asks |
+| the subgroup picker's wallet choice goes in Phase 3 | in Phase 1, with its view model state and twelve of the picker test's fifteen cases: a picker that still offered *guarded* would be offering a wallet. `SubgroupManager.proposeBirthCertificate` writes no wallet tags from Phase 1, and refuses under a parent whose certificate says `wallet=guarded` |
+| wallet tests are deleted with their code, in Phases 2-4 | the ones Phase 1's behaviour breaks went in Phase 1: fourteen group Lightning, spend, guardian and Iceberg test files, `LightningCeremonyAwaitingYouJvmTest`, and the guardian and policy cases of `SubgroupManagerJvmTest`. They tested Giza taking part, which it no longer does. `GroupSignedWorkRowsJvmTest` became `ChatRoomDetailWithoutWalletsJvmTest` |
+| a retired kind's arm becomes one line or none | the arms the wallet kinds already have keep writing their own lines until their phases delete them; the fallback catches each kind as its arm goes. `ProtocolKindDispatchJvmTest` asserts no retired kind is ever `unsupported`, at every phase |
 
 ## What the wallets are, measured
 
