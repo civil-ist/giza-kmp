@@ -1,6 +1,6 @@
 package mobi.giza.compose.identity
 
-import com.vitorpamplona.quartz.utils.RandomInstance
+import com.vitorpamplona.crypto.random.RandomInstance
 
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.room3.Room
@@ -18,26 +18,6 @@ import fr.acinq.phoenix.security.JvmKeyStore
 import fr.acinq.phoenix.security.NostrCredential
 import fr.acinq.phoenix.utils.PlatformContext
 import fr.acinq.phoenix.utils.preferences.GlobalPrefs
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeout
-import mobi.giza.compose.database.GizaDatabase
-import mobi.giza.compose.database.GENESIS_AT
-import mobi.giza.compose.database.builder.getRoomDatabase
-import mobi.giza.compose.database.model.NostrEvent
-import mobi.giza.compose.database.repository.DatabaseChatRepository
-import mobi.giza.compose.database.repository.DatabaseMarmotRepository
-import mobi.giza.compose.database.repository.DatabaseNostrRepository
-import mobi.giza.compose.ui.view.model.NavigationViewModel
-import mobi.giza.compose.ui.view.model.NotaryViewModel
-import mobi.giza.compose.ui.view.model.SignInToProfileViewModel
-import mobi.giza.compose.ui.view.state.NavigationUIState
 import java.io.File
 import java.nio.file.Files
 import kotlin.test.AfterTest
@@ -48,8 +28,28 @@ import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
-import mobi.giza.compose.nostr.MarmotProfile
 import kotlin.time.Instant
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import mobi.giza.compose.database.GENESIS_AT
+import mobi.giza.compose.database.GizaDatabase
+import mobi.giza.compose.database.builder.getRoomDatabase
+import mobi.giza.compose.database.model.NostrEvent
+import mobi.giza.compose.database.repository.DatabaseChatRepository
+import mobi.giza.compose.database.repository.DatabaseMarmotRepository
+import mobi.giza.compose.database.repository.DatabaseNostrRepository
+import mobi.giza.compose.nostr.MarmotProfile
+import mobi.giza.compose.ui.view.model.NavigationViewModel
+import mobi.giza.compose.ui.view.model.NotaryViewModel
+import mobi.giza.compose.ui.view.model.SignInToProfileViewModel
+import mobi.giza.compose.ui.view.state.NavigationUIState
 
 /**
  * The preview, end to end, and then the upgrade -- Phase 7 of docs/npub-sign-in.md.

@@ -2,6 +2,36 @@ package mobi.giza.compose.database.dao
 
 import androidx.room3.Dao
 import androidx.room3.Transaction
+import co.touchlab.kermit.Logger
+import com.vitorpamplona.marmot.GroupEventResult
+import com.vitorpamplona.marmot.groups.MarmotGroupPolicy
+import com.vitorpamplona.marmot.groups.currentGroupState
+import com.vitorpamplona.marmot.groups.currentMarmotData
+import com.vitorpamplona.marmot.groups.currentNostrGroupId
+import com.vitorpamplona.marmot.mip00KeyPackages.KeyPackageUtils
+import com.vitorpamplona.mls.group.MlsGroup
+import com.vitorpamplona.mls.messages.KeyPackageBundle
+import com.vitorpamplona.mls.tree.Credential
+import com.vitorpamplona.quartz.marmot.mip00KeyPackages.KeyPackageEvent
+import com.vitorpamplona.quartz.marmot.mip00KeyPackages.KeyPackageRelayListEvent
+import com.vitorpamplona.quartz.marmot.mip02Welcome.WelcomeEvent
+import com.vitorpamplona.quartz.marmot.mip03GroupMessages.GroupEvent
+import com.vitorpamplona.quartz.nip01Core.core.Event
+import com.vitorpamplona.quartz.nip01Core.core.toHexKey
+import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
+import com.vitorpamplona.quartz.nip01Core.metadata.MetadataEvent
+import com.vitorpamplona.quartz.nip01Core.relay.normalizer.NormalizedRelayUrl
+import com.vitorpamplona.quartz.nip01Core.tags.events.taggedEvents
+import com.vitorpamplona.quartz.nip01Core.tags.people.taggedUsers
+import com.vitorpamplona.quartz.nip02FollowList.ContactListEvent
+import com.vitorpamplona.quartz.nip17Dm.messages.ChatMessageEvent
+import com.vitorpamplona.quartz.nip17Dm.settings.ChatMessageRelayListEvent
+import com.vitorpamplona.quartz.nip40Expiration.expiration
+import com.vitorpamplona.quartz.nip59Giftwrap.wraps.GiftWrapEvent
+import kotlin.io.encoding.Base64
+import kotlin.time.Clock
+import kotlin.time.Instant
+import kotlinx.coroutines.CancellationException
 import mobi.giza.compose.database.GENESIS_AT
 import mobi.giza.compose.database.model.BroadcastNostrEventRequest
 import mobi.giza.compose.database.model.ChatMessage
@@ -11,6 +41,7 @@ import mobi.giza.compose.database.model.Connection
 import mobi.giza.compose.database.model.GiftWrapPayload
 import mobi.giza.compose.database.model.MarmotGroupEvent
 import mobi.giza.compose.database.model.MarmotKeyPackage
+import mobi.giza.compose.database.model.MarmotRouting
 import mobi.giza.compose.database.model.Mention
 import mobi.giza.compose.database.model.NegentropySynchronizeRequest
 import mobi.giza.compose.database.model.NostrEvent
@@ -30,49 +61,22 @@ import mobi.giza.compose.exceptions.MarmotMissingNostrGroupDataExtension
 import mobi.giza.compose.exceptions.MarmotNotMemberOfChatGroupException
 import mobi.giza.compose.extensions.toHex
 import mobi.giza.compose.managers.ChillDkgRitualManager
+import mobi.giza.compose.managers.CommitOrdering
+import mobi.giza.compose.managers.FrostSigningManager
+import mobi.giza.compose.managers.GroupKeyStateManager
+import mobi.giza.compose.managers.MarmotEngine.Companion.inRoom
+import mobi.giza.compose.managers.MarmotInboundManager
+import mobi.giza.compose.managers.MarmotReindexSweep
+import mobi.giza.compose.managers.MlsGroupCache
+import mobi.giza.compose.managers.WelcomeBundleMatch
+import mobi.giza.compose.managers.roomDescription
+import mobi.giza.compose.managers.roomId
+import mobi.giza.compose.managers.roomName
+import mobi.giza.compose.managers.routingId
 import mobi.giza.compose.nostr.MarmotProfile
 import mobi.giza.compose.nostr.Relays
 import mobi.giza.compose.nostr.dkg.DkgRitualEvents
 import mobi.giza.compose.nostr.frost.FrostSigningEvents
-import mobi.giza.compose.managers.FrostSigningManager
-import mobi.giza.compose.managers.GroupKeyStateManager
-import mobi.giza.compose.managers.MlsGroupCache
-import mobi.giza.compose.managers.MarmotInboundManager
-import mobi.giza.compose.managers.MarmotReindexSweep
-import mobi.giza.compose.managers.MarmotEngine.Companion.inRoom
-import mobi.giza.compose.managers.WelcomeBundleMatch
-import mobi.giza.compose.managers.roomDescription
-import mobi.giza.compose.managers.roomName
-import mobi.giza.compose.managers.roomId
-import mobi.giza.compose.managers.routingId
-import mobi.giza.compose.database.model.MarmotRouting
-import co.touchlab.kermit.Logger
-import kotlinx.coroutines.CancellationException
-import com.vitorpamplona.quartz.marmot.GroupEventResult
-import com.vitorpamplona.quartz.marmot.mip00KeyPackages.KeyPackageEvent
-import com.vitorpamplona.quartz.marmot.mip00KeyPackages.KeyPackageRelayListEvent
-import com.vitorpamplona.quartz.marmot.mip00KeyPackages.KeyPackageUtils
-import com.vitorpamplona.quartz.marmot.mip02Welcome.WelcomeEvent
-import mobi.giza.compose.managers.CommitOrdering
-import com.vitorpamplona.quartz.marmot.mip03GroupMessages.GroupEvent
-import com.vitorpamplona.quartz.marmot.mls.group.MlsGroup
-import com.vitorpamplona.quartz.marmot.mls.messages.KeyPackageBundle
-import com.vitorpamplona.quartz.marmot.mls.tree.Credential
-import com.vitorpamplona.quartz.nip01Core.core.Event
-import com.vitorpamplona.quartz.nip01Core.core.toHexKey
-import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
-import com.vitorpamplona.quartz.nip01Core.metadata.MetadataEvent
-import com.vitorpamplona.quartz.nip01Core.relay.normalizer.NormalizedRelayUrl
-import com.vitorpamplona.quartz.nip01Core.tags.events.taggedEvents
-import com.vitorpamplona.quartz.nip01Core.tags.people.taggedUsers
-import com.vitorpamplona.quartz.nip02FollowList.ContactListEvent
-import com.vitorpamplona.quartz.nip17Dm.messages.ChatMessageEvent
-import com.vitorpamplona.quartz.nip17Dm.settings.ChatMessageRelayListEvent
-import com.vitorpamplona.quartz.nip40Expiration.expiration
-import com.vitorpamplona.quartz.nip59Giftwrap.wraps.GiftWrapEvent
-import kotlin.io.encoding.Base64
-import kotlin.time.Clock
-import kotlin.time.Instant
 
 @Dao
 abstract class NostrDao(
@@ -778,7 +782,8 @@ abstract class NostrDao(
                                         initPrivateKey = initPrivateKey,
                                         signaturePrivateKey = signaturePrivateKey,
                                         encryptionPrivateKey = encryptionPrivateKey
-                                    )
+                                    ),
+                                    policy = MarmotGroupPolicy,
                                 )
                                 logger.d("Group: $group")
 

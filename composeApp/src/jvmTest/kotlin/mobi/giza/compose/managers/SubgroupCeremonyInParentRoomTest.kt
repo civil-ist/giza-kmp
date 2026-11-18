@@ -1,11 +1,11 @@
 package mobi.giza.compose.managers
 
-import mobi.giza.compose.database.model.isGuardedSubgroup
 
 import androidx.room3.Room
-import com.vitorpamplona.quartz.marmot.mip01Groups.MarmotGroupData
-import com.vitorpamplona.quartz.marmot.mls.crypto.Ed25519
-import com.vitorpamplona.quartz.marmot.mls.group.MlsGroup
+import com.vitorpamplona.crypto.curve25519.Ed25519
+import com.vitorpamplona.marmot.groups.MarmotGroupPolicy
+import com.vitorpamplona.marmot.mip01Groups.MarmotGroupData
+import com.vitorpamplona.mls.group.MlsGroup
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.toHexKey
 import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
@@ -14,7 +14,6 @@ import fr.acinq.bitcoin.ByteVector32
 import fr.acinq.bitcoin.PrivateKey
 import fr.acinq.bitcoin.crypto.frost.Frost
 import fr.acinq.bitcoin.crypto.frost.KeyMaterial
-import kotlinx.coroutines.runBlocking
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -22,6 +21,7 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Instant
+import kotlinx.coroutines.runBlocking
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.builder.getRoomDatabase
 import mobi.giza.compose.database.model.ChatRoom
@@ -32,6 +32,7 @@ import mobi.giza.compose.database.model.NostrEvent
 import mobi.giza.compose.database.model.Participant
 import mobi.giza.compose.database.model.Profile
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
+import mobi.giza.compose.database.model.isGuardedSubgroup
 import mobi.giza.compose.database.model.types.DkgApprovalStep
 import mobi.giza.compose.database.model.types.DkgRitualStage
 import mobi.giza.compose.extensions.toHex
@@ -667,7 +668,8 @@ class SubgroupCeremonyInParentRoomTest {
         val mlsGroup = MlsGroup.create(
             KeyPair().pubKey,
             Ed25519.generateKeyPair().privateKey,
-            listOf(metadata.toExtension())
+            listOf(metadata.toExtension()),
+            policy = MarmotGroupPolicy,
         )
 
         parent.chatRoomDao().upsert(
@@ -741,7 +743,8 @@ class SubgroupCeremonyInParentRoomTest {
         val mlsGroup = MlsGroup.create(
             KeyPair().pubKey,
             Ed25519.generateKeyPair().privateKey,
-            listOf(metadata.toExtension())
+            listOf(metadata.toExtension()),
+            policy = MarmotGroupPolicy,
         )
 
         receiver.chatRoomDao().upsert(
