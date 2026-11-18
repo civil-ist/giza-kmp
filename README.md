@@ -52,7 +52,7 @@ Clone with submodules. The app builds against `lightning-kmp-app` as a composite
 repository nests its own builds down to `secp256k1-kmp`:
 
 ```bash
-git clone --recursive https://code.sigidli.com/machankura/giza-kmp.git
+git clone --recursive https://code.sigidli.com/giza.mobi/giza-kmp.git
 ```
 
 In an existing clone, or in a git worktree, which does not get submodules automatically:

@@ -33,7 +33,7 @@ and the `m3-audit` report saved before any change.
 | phase | state |
 |---|---|
 | 0 | the baseline is recorded. **Not done:** confirming the domain, the repository names, the store reservations and the upload key. These are the owner's, outside this tree |
-| 1 | `afd43434`: CI runs on `giza`, and the README says Giza is a fork. **Not done:** creating the repository, its remotes and its default branch |
+| 1 | `afd43434`: CI runs on `giza`, and the README says Giza is a fork. The repository is `code.sigidli.com/giza.mobi/giza-kmp`, with full history and `giza`, its default branch, created at `4e106fb5`; the rebrand reached it as a fast-forward. **Not done:** renaming the remotes in each clone (step 2) |
 | 2 | `78d913aa`: `curated` → `giza` on desktop, `mobi.giza.android` and `mobi.giza.ios`, `giza-regtest`. `AppDirJvmTest` checks the directory name. **Not done:** the side-by-side install by hand |
 | 3 | `30d5feaf` (moves only: 920 renames) and `34e802ce` (contents: 920 files). `Res` is pinned at `mobi.giza.compose.resources`. Tests at the baseline (+1, `AppDirJvmTest`), and the audit report matches line for line. **Not done:** the iOS link and the Xcode build, which need a Mac |
 | 4 | `4f3f0da3`: strings, the restore warning, the desktop window and installers, the iOS product, the client tags, the rebrand-history comments |
@@ -163,7 +163,7 @@ wait.
 1. **Domain.** `mobi.giza` implies control of `giza.mobi`. Confirm it. It is needed later for
    the store listings' privacy policy URL, for Android App Links and Apple associated domains if
    they are ever added, and for a relay (Phase 6).
-2. **Repositories.** Choose the names: `machankura/giza-kmp` on the Gitea instance
+2. **Repositories.** Choose the names: `giza.mobi/giza-kmp` on the Gitea instance
    (`code.sigidli.com`) as `origin`, with a GitHub mirror if Bennu's arrangement is kept. Choose
    the default branch: `giza`, as Bennu's is `bennu`.
 3. **Stores.** Reserve `mobi.giza.android` in the Play Console and register `mobi.giza.ios` as an
