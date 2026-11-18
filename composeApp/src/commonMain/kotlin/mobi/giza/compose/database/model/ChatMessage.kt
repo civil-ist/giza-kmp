@@ -137,18 +137,6 @@ data class ChatMessage(
      */
     val dkgSessionId: String? = null,
 
-    /**
-     * The fact a Lightning wallet line reports, for the lines that come from the operator's
-     * snapshots rather than from a message: a channel's id, or a payment's. Null for
-     * anything else.
-     *
-     * A snapshot restates the whole wallet every few minutes, so the message it came in
-     * cannot be what makes its line one line -- the channel or the payment is. Kept on the
-     * row, like [frostSigningSessionId], because nothing in its type or time can say which
-     * channel it was. docs/group-lightning-transcript.md, Phase 5.
-     */
-    val lightningFactKey: String? = null,
-
     override val createdAt: Instant = Clock.System.now(),
     override val updatedAt: Instant = createdAt,
     override val savedAt: Instant = Clock.System.now(),
@@ -265,48 +253,6 @@ data class ChatMessage(
          * A finished ceremony is the exception, and has no actor: the group ends up
          * with a key, nobody hands it to them.
          */
-        /**
-         * An Iceberg key ceremony -- the group Lightning wallet's key -- as lines in the group's
-         * chat. The same shape as the ChillDKG ceremony's, and kept apart from [DKG_TYPES] because a
-         * line has to open the ceremony it is about, and the two ceremonies have different screens.
-         * [dkgSessionId] carries the Iceberg session's id on these lines.
-         */
-        const val TYPE_ICEBERG_STARTED = "icebergStarted"
-        const val TYPE_ICEBERG_COMMITTED = "icebergCommitted"
-        const val TYPE_ICEBERG_REVEALED = "icebergRevealed"
-        const val TYPE_ICEBERG_CONFIRMED = "icebergConfirmed"
-        const val TYPE_ICEBERG_COMPLETE = "icebergComplete"
-        const val TYPE_ICEBERG_FAILED = "icebergFailed"
-        const val TYPE_ICEBERG_APPROVAL_NEEDED_JOIN = "icebergApprovalNeededJoin"
-        const val TYPE_ICEBERG_APPROVAL_NEEDED_REVEAL = "icebergApprovalNeededReveal"
-        const val TYPE_ICEBERG_APPROVAL_NEEDED_CONFIRM = "icebergApprovalNeededConfirm"
-
-        val ICEBERG_REQUEST_FULFILMENTS = mapOf(
-            TYPE_ICEBERG_APPROVAL_NEEDED_JOIN to TYPE_ICEBERG_COMMITTED,
-            TYPE_ICEBERG_APPROVAL_NEEDED_REVEAL to TYPE_ICEBERG_REVEALED,
-            TYPE_ICEBERG_APPROVAL_NEEDED_CONFIRM to TYPE_ICEBERG_CONFIRMED,
-        )
-
-        val ICEBERG_REQUEST_TYPES = ICEBERG_REQUEST_FULFILMENTS.keys
-
-        val ICEBERG_TYPES = setOf(
-            TYPE_ICEBERG_STARTED,
-            TYPE_ICEBERG_COMMITTED,
-            TYPE_ICEBERG_REVEALED,
-            TYPE_ICEBERG_CONFIRMED,
-            TYPE_ICEBERG_COMPLETE,
-            TYPE_ICEBERG_FAILED,
-        ) + ICEBERG_REQUEST_TYPES
-
-        /** As [DKG_AUTHORED_TYPES]: content written to follow the actor's name. A finished key has no actor. */
-        val ICEBERG_AUTHORED_TYPES = setOf(
-            TYPE_ICEBERG_STARTED,
-            TYPE_ICEBERG_COMMITTED,
-            TYPE_ICEBERG_REVEALED,
-            TYPE_ICEBERG_CONFIRMED,
-            TYPE_ICEBERG_FAILED,
-        )
-
         /**
          * A FROST signing session, as lines in the group's chat.
          *
@@ -494,58 +440,6 @@ data class ChatMessage(
         private const val TYPE_LEGACY_GROUP_POST_SIGNED = "groupPostSigned"
 
         /**
-         * The group opened a wallet.
-         *
-         * A system line like the others in [GROUP_IDENTITY_TYPES]: nobody said it,
-         * the group signed it. It names the network and nothing else -- the
-         * addresses are on the wallet's screen, derived there from the room's key,
-         * and the statement's xpub is not something a transcript should repeat.
-         */
-        const val TYPE_GROUP_WALLET_OPENED = "groupWalletOpened"
-        const val TYPE_GROUP_LIGHTNING_WALLET_OPENED = "groupLightningWalletOpened"
-        const val TYPE_GROUP_LIGHTNING_OPERATOR_ELECTED = "groupLightningOperatorElected"
-        const val TYPE_GROUP_LIGHTNING_PAYMENT_AUTHORISED = "groupLightningPaymentAuthorised"
-
-        /**
-         * A transaction from the group's wallet confirmed. Written by each device
-         * from what its own Electrum client reported, once -- the confirmation is
-         * a fact about the chain, and every device can read the chain.
-         */
-        const val TYPE_GROUP_TRANSACTION_CONFIRMED = "groupTransactionConfirmed"
-
-        /**
-         * A member told this group about a descendant's guarded wallet -- a
-         * `GuardedWalletNoticeEvent` this device checked and believes. Written
-         * from the notice, attributed to the member who forwarded it. See
-         * `docs/group-wallet-guardians.md`.
-         */
-        const val TYPE_GUARDED_WALLET_SHARED = "guardedWalletShared"
-
-        /**
-         * One of this group's guardians spent from its guarded wallet through its
-         * leaf. Read off the chain by `GuardianManager.takenIn`, and the child's
-         * only notice of it: nobody in this room signed it.
-         */
-        const val TYPE_GUARDIAN_SPEND = "guardianSpend"
-
-        /**
-         * A member asked this group to guard a wallet only they can spend from --
-         * a `MemberWalletRequestEvent` this device checked. A request, not a
-         * decision: the group decides when a signer puts it to the quorum. See
-         * `docs/member-guarded-wallets.md`.
-         */
-        const val TYPE_MEMBER_WALLET_REQUESTED = "memberWalletRequested"
-
-        /** The group signed a member wallet certificate: it now guards that member's wallet. */
-        const val TYPE_MEMBER_WALLET_GUARDED = "memberWalletGuarded"
-
-        /**
-         * The group signed a policy on its members' wallets: it guards them, at a
-         * delay, or it has stopped. See `docs/member-wallet-delay.md`.
-         */
-        const val TYPE_MEMBER_WALLET_POLICY = "memberWalletPolicy"
-
-        /**
          * Every line the group signed, for the one check the transcript
          * dispatches on. A type missing from here renders as a chat bubble,
          * silently, looking exactly like somebody having said it.
@@ -556,99 +450,7 @@ data class ChatMessage(
             TYPE_LEGACY_GROUP_POST_SIGNED,
             TYPE_LEGACY_GROUP_SCHEMA_SIGNED,
             TYPE_LEGACY_GROUP_ENTRY_CURATED,
-            TYPE_GROUP_WALLET_OPENED,
-            TYPE_GROUP_TRANSACTION_CONFIRMED,
-            TYPE_GROUP_LIGHTNING_WALLET_OPENED,
-            TYPE_GROUP_LIGHTNING_OPERATOR_ELECTED,
-            TYPE_GROUP_LIGHTNING_PAYMENT_AUTHORISED,
-            TYPE_GUARDED_WALLET_SHARED,
-            TYPE_GUARDIAN_SPEND,
-            TYPE_MEMBER_WALLET_REQUESTED,
-            TYPE_MEMBER_WALLET_GUARDED,
-            TYPE_MEMBER_WALLET_POLICY,
             TYPE_WALLET_NOT_TAKEN_PART_IN,
-        )
-
-        /** The lines in [GROUP_IDENTITY_TYPES] about the Lightning wallet, which open its screen. */
-        val GROUP_LIGHTNING_SIGNED_TYPES = setOf(
-            TYPE_GROUP_LIGHTNING_WALLET_OPENED,
-            TYPE_GROUP_LIGHTNING_OPERATOR_ELECTED,
-            TYPE_GROUP_LIGHTNING_PAYMENT_AUTHORISED,
-        )
-
-        /**
-         * What the group Lightning wallet's devices tell each other outside its two protocols,
-         * as lines: a member handing out the node's seed, a member asking the operator's node
-         * to be paid and the node's answer, and an operator stopping. docs/group-lightning-
-         * transcript.md, Phase 4.
-         *
-         * One line per message, written by the manager that acts on it -- on the way out by
-         * the device that sends it, which cannot read its own message back, and on arrival by
-         * every other -- and keyed on the message's inner event, so a redelivery is not a
-         * second line. Nonce batches, echoes, signing requests and signature shares are never
-         * lines: there are thousands of them and none says anything a member would tell
-         * another.
-         *
-         * Not group-signed, so not in [GROUP_IDENTITY_TYPES], and none asks the reader for
-         * anything: an invoice request is answered by the operator's node, not by a person.
-         */
-        const val TYPE_LIGHTNING_SEED_SHARED = "lightningSeedShared"
-        const val TYPE_LIGHTNING_INVOICE_REQUESTED = "lightningInvoiceRequested"
-        const val TYPE_LIGHTNING_INVOICE_ISSUED = "lightningInvoiceIssued"
-        const val TYPE_LIGHTNING_OPERATOR_STOPPED = "lightningOperatorStopped"
-
-        /**
-         * What the operator's snapshots say happened, one line per fact rather than per
-         * snapshot: a channel opening and closing, a payment settling or failing. No actor --
-         * the node did these, and naming the operator would read as them having chosen to.
-         * Keyed on [lightningFactKey]. docs/group-lightning-transcript.md, Phase 5.
-         */
-        const val TYPE_LIGHTNING_CHANNEL_OPENED = "lightningChannelOpened"
-        const val TYPE_LIGHTNING_CHANNEL_CLOSED = "lightningChannelClosed"
-        const val TYPE_LIGHTNING_PAYMENT_RECEIVED = "lightningPaymentReceived"
-        const val TYPE_LIGHTNING_PAYMENT_SENT = "lightningPaymentSent"
-        const val TYPE_LIGHTNING_PAYMENT_FAILED = "lightningPaymentFailed"
-        /** A liquidity purchase locked or failed (docs/group-lightning-liquidity.md, Phase 7). Keyed on the authorisation's id. */
-        const val TYPE_LIGHTNING_LIQUIDITY_ADDED = "lightningLiquidityAdded"
-        const val TYPE_LIGHTNING_LIQUIDITY_FAILED = "lightningLiquidityFailed"
-
-        /**
-         * This device's co-signer refused what the operator's node asked it to sign, and why --
-         * written on this device only, once per request, since a refusal names a check the
-         * operator's node failed and the other members' devices made their own. Keyed on
-         * [lightningFactKey], the request's id.
-         */
-        const val TYPE_LIGHTNING_REFUSED = "lightningRefused"
-
-        /**
-         * The operator's node asked for two different things to be signed under one label, which
-         * is the one thing a co-signer must never answer (docs/group-lightning-wallet.md, the echo
-         * rule). Written by every device that sees both, once per label.
-         */
-        const val TYPE_LIGHTNING_EQUIVOCATION = "lightningEquivocation"
-
-        /** Every Lightning wallet line, for the one check the transcript dispatches on. */
-        val LIGHTNING_TYPES = setOf(
-            TYPE_LIGHTNING_SEED_SHARED,
-            TYPE_LIGHTNING_INVOICE_REQUESTED,
-            TYPE_LIGHTNING_INVOICE_ISSUED,
-            TYPE_LIGHTNING_OPERATOR_STOPPED,
-            TYPE_LIGHTNING_CHANNEL_OPENED,
-            TYPE_LIGHTNING_CHANNEL_CLOSED,
-            TYPE_LIGHTNING_PAYMENT_RECEIVED,
-            TYPE_LIGHTNING_PAYMENT_SENT,
-            TYPE_LIGHTNING_PAYMENT_FAILED,
-            TYPE_LIGHTNING_LIQUIDITY_ADDED,
-            TYPE_LIGHTNING_LIQUIDITY_FAILED,
-            TYPE_LIGHTNING_REFUSED,
-            TYPE_LIGHTNING_EQUIVOCATION,
-        )
-
-        /** As [DKG_AUTHORED_TYPES]: content written to follow the actor's name. The node's answer has no actor. */
-        val LIGHTNING_AUTHORED_TYPES = setOf(
-            TYPE_LIGHTNING_SEED_SHARED,
-            TYPE_LIGHTNING_INVOICE_REQUESTED,
-            TYPE_LIGHTNING_OPERATOR_STOPPED,
         )
 
         /**
@@ -814,7 +616,7 @@ data class ChatMessage(
          */
         fun answeredRequests(messages: List<ChatMessage>): Set<Long> = messages
             .mapNotNull { request ->
-                val published = (DKG_REQUEST_FULFILMENTS + FROST_REQUEST_FULFILMENTS + ICEBERG_REQUEST_FULFILMENTS)[request.messageType]
+                val published = (DKG_REQUEST_FULFILMENTS + FROST_REQUEST_FULFILMENTS)[request.messageType]
                     ?: return@mapNotNull null
 
                 val done = messages.any {
@@ -1134,7 +936,6 @@ data class ChatMessage(
                         return null
                     }
 
-
                     applyInnerEvent(
                         database = database,
                         groupId = groupEventResult.groupId,
@@ -1308,7 +1109,6 @@ data class ChatMessage(
                 // line at all is an "unsupported" one for a ceremony that is
                 // none of their business.
                 in DkgRitualEvents.ALL -> null
-
 
                 ChatEvent.KIND -> {
                     ChatMessage(

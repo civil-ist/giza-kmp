@@ -83,15 +83,6 @@ data class FrostSigningItem(
     /** Result: the finished 64-byte BIP-340 signature over [eventId], hex. */
     val signature: HexKey? = null,
 
-    /**
-     * For a [mobi.giza.compose.database.model.types.FrostSigningSubject.TRANSACTION]
-     * session, the transaction input this item signs; null for an event.
-     *
-     * Equal to [itemIndex] whenever it is set -- a transaction's items are its
-     * inputs, in input order -- and stored anyway, so that what an item is
-     * signing does not depend on a convention two pieces of code have to keep.
-     */
-    val inputIndex: Int? = null,
 ) {
     /** Whether the group has produced this item's signature. */
     fun isSigned(): Boolean = signature != null

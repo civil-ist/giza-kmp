@@ -1345,9 +1345,7 @@ object FrostSigningManager {
 
     /** Every finished event of a batch, empty while any of them is still running. */
     fun signedEvents(items: List<FrostSigningItem>): List<Event> =
-        // A transaction's items are inputs, and their signatures are witnesses,
-        // not events -- see [completeSpend].
-        if (items.any { it.inputIndex != null }) emptyList() else items.map { it.signature ?: return emptyList() }
+        items.map { it.signature ?: return emptyList() }
             .mapIndexed { index, signature -> signedEvent(items[index], signature) }
 
     /**

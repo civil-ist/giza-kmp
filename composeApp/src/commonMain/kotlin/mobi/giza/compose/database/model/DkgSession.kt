@@ -107,8 +107,6 @@ data class DkgSession(
      */
     val walletPolicy: String? = null,
 
-    /** Read by nothing since the wallets went; the column goes in schema 36. */
-    val guardianDelay: Long? = null,
 
     val stage: DkgRitualStage = DkgRitualStage.COLLECTING_HOST_KEYS,
 

@@ -1,10 +1,6 @@
 package mobi.giza.compose.ui.composable.widgets.chat
 
 import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material.icons.filled.CallMade
-import androidx.compose.material.icons.filled.CallReceived
-import androidx.compose.material.icons.filled.LinkOff
-import androidx.compose.material.icons.filled.AddLink
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -21,7 +17,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.AccountTree
 import mobi.giza.compose.resources.open
 import mobi.giza.compose.resources.the_group_has_its_key_finish_setting_it_up
@@ -32,14 +27,8 @@ import mobi.giza.compose.resources.the_subgroups_key_ceremony_needs_you
 import mobi.giza.compose.resources.the_key_ceremony_needs_you
 import mobi.giza.compose.resources.ceremonies_need_you
 import mobi.giza.compose.database.model.types.DkgApprovalStep
-import androidx.compose.material.icons.filled.Bolt
 import mobi.giza.compose.resources.open_the_shared_key_ceremony
 import mobi.giza.compose.resources.open_the_proposal
-import androidx.compose.material.icons.filled.Badge
-import androidx.compose.material.icons.filled.Payments
-import androidx.compose.material.icons.filled.RequestQuote
-import androidx.compose.material.icons.filled.Receipt
-import androidx.compose.material.icons.filled.PowerSettingsNew
 import mobi.giza.compose.resources.you_approved_this
 import androidx.compose.material.icons.filled.AccessTime
 import androidx.compose.material.icons.filled.Block
@@ -291,22 +280,6 @@ fun ChatTranscript(
                                     return@items
                                 }
 
-                                // What a Lightning wallet's key ceremony and its devices
-                                // wrote, before Giza took no part in one: kept as quiet,
-                                // settled lines that lead nowhere, until the migration
-                                // that deletes them (docs/giza-wallet-removal.md, Phase 5).
-                                if (localChatMessage.chatMessage.messageType in ChatMessage.ICEBERG_TYPES ||
-                                    localChatMessage.chatMessage.messageType in ChatMessage.LIGHTNING_TYPES
-                                ) {
-                                    RitualNotice(
-                                        localChatMessage = localChatMessage,
-                                        isAnswered = true,
-                                        isSettled = true,
-                                        onClick = null,
-                                        opens = null,
-                                    )
-                                    return@items
-                                }
 
                                 // A private message this device cannot open. Everything
                                 // about it is known except the one thing that matters,
@@ -862,12 +835,6 @@ private fun RitualNotice(
         ChatMessage.TYPE_DKG_APPROVAL_NEEDED_ROUND_1 -> Icons.Default.Upload
         ChatMessage.TYPE_DKG_APPROVAL_NEEDED_ROUND_2 -> Icons.Default.FactCheck
 
-        ChatMessage.TYPE_ICEBERG_STARTED -> Icons.Default.Key
-        ChatMessage.TYPE_ICEBERG_COMMITTED, ChatMessage.TYPE_ICEBERG_APPROVAL_NEEDED_JOIN -> Icons.Default.PersonAdd
-        ChatMessage.TYPE_ICEBERG_REVEALED, ChatMessage.TYPE_ICEBERG_APPROVAL_NEEDED_REVEAL -> Icons.Default.Upload
-        ChatMessage.TYPE_ICEBERG_CONFIRMED, ChatMessage.TYPE_ICEBERG_APPROVAL_NEEDED_CONFIRM -> Icons.Default.FactCheck
-        ChatMessage.TYPE_ICEBERG_COMPLETE -> Icons.Default.CheckCircle
-        ChatMessage.TYPE_ICEBERG_FAILED -> Icons.Default.ErrorOutline
 
         ChatMessage.TYPE_FROST_STARTED -> Icons.Default.Draw
         ChatMessage.TYPE_FROST_NONCE -> Icons.Default.Upload
@@ -895,28 +862,11 @@ private fun RitualNotice(
         ChatMessage.TYPE_SUBGROUP_CERTIFIED -> Icons.Default.AccountTree
         // A Bennu member's wallet, which Giza takes no part in: the same icon as a refusal.
         ChatMessage.TYPE_WALLET_NOT_TAKEN_PART_IN -> Icons.Default.Block
-        ChatMessage.TYPE_MEMBER_WALLET_REQUESTED, ChatMessage.TYPE_MEMBER_WALLET_GUARDED -> Icons.Default.AccountBalanceWallet
         ChatMessage.TYPE_MEMBER_INVITED -> Icons.Default.PersonAdd
         ChatMessage.TYPE_MEMBER_INVITE_SENT -> Icons.Default.Upload
         ChatMessage.TYPE_MEMBER_INVITE_FAILED -> Icons.Default.ErrorOutline
         ChatMessage.TYPE_CHANGE_REJECTED -> Icons.Default.ErrorOutline
 
-        ChatMessage.TYPE_GROUP_LIGHTNING_WALLET_OPENED -> Icons.Default.Bolt
-        ChatMessage.TYPE_GROUP_LIGHTNING_OPERATOR_ELECTED -> Icons.Default.Badge
-        ChatMessage.TYPE_GROUP_LIGHTNING_PAYMENT_AUTHORISED -> Icons.Default.Payments
-        ChatMessage.TYPE_LIGHTNING_SEED_SHARED -> Icons.Default.Key
-        ChatMessage.TYPE_LIGHTNING_INVOICE_REQUESTED -> Icons.Default.RequestQuote
-        ChatMessage.TYPE_LIGHTNING_INVOICE_ISSUED -> Icons.Default.Receipt
-        ChatMessage.TYPE_LIGHTNING_OPERATOR_STOPPED -> Icons.Default.PowerSettingsNew
-        ChatMessage.TYPE_LIGHTNING_CHANNEL_OPENED -> Icons.Default.AddLink
-        ChatMessage.TYPE_LIGHTNING_CHANNEL_CLOSED -> Icons.Default.LinkOff
-        ChatMessage.TYPE_LIGHTNING_PAYMENT_RECEIVED -> Icons.Default.CallReceived
-        ChatMessage.TYPE_LIGHTNING_PAYMENT_SENT -> Icons.Default.CallMade
-        ChatMessage.TYPE_LIGHTNING_PAYMENT_FAILED -> Icons.Default.ErrorOutline
-        ChatMessage.TYPE_LIGHTNING_LIQUIDITY_ADDED -> Icons.Default.AddLink
-        ChatMessage.TYPE_LIGHTNING_LIQUIDITY_FAILED -> Icons.Default.ErrorOutline
-        ChatMessage.TYPE_LIGHTNING_REFUSED -> Icons.Default.Block
-        ChatMessage.TYPE_LIGHTNING_EQUIVOCATION -> Icons.Default.Warning
 
         else -> Icons.Default.PanTool
     }
@@ -930,19 +880,13 @@ private fun RitualNotice(
     // not need this member. Nothing was answered there, so it gets no tick, but
     // offering to review it would be offering a decision that has already gone by.
     val asks = chatMessage.messageType in ChatMessage.DKG_REQUEST_TYPES ||
-        chatMessage.messageType in ChatMessage.ICEBERG_REQUEST_TYPES ||
         chatMessage.messageType in ChatMessage.FROST_REQUEST_TYPES
     val isRequest = asks && !isAnswered && !isSettled
 
     val tint = when {
         chatMessage.messageType == ChatMessage.TYPE_DKG_FAILED ||
-            chatMessage.messageType == ChatMessage.TYPE_ICEBERG_FAILED ||
             chatMessage.messageType == ChatMessage.TYPE_FROST_FAILED ||
             chatMessage.messageType == ChatMessage.TYPE_MEMBER_INVITE_FAILED ||
-            chatMessage.messageType == ChatMessage.TYPE_LIGHTNING_PAYMENT_FAILED ||
-            chatMessage.messageType == ChatMessage.TYPE_LIGHTNING_LIQUIDITY_FAILED ||
-            chatMessage.messageType == ChatMessage.TYPE_LIGHTNING_REFUSED ||
-            chatMessage.messageType == ChatMessage.TYPE_LIGHTNING_EQUIVOCATION ||
             chatMessage.messageType == ChatMessage.TYPE_CHANGE_REJECTED ->
             MaterialTheme.colorScheme.error
         isRequest -> MaterialTheme.colorScheme.primary
@@ -976,9 +920,7 @@ private fun RitualNotice(
                     // so it follows a rename and is not stuck on the "LOADING..."
                     // placeholder a member is given the moment they are first seen.
                     if (chatMessage.messageType in ChatMessage.DKG_AUTHORED_TYPES ||
-                        chatMessage.messageType in ChatMessage.ICEBERG_AUTHORED_TYPES ||
-                        chatMessage.messageType in ChatMessage.FROST_AUTHORED_TYPES ||
-                        chatMessage.messageType in ChatMessage.LIGHTNING_AUTHORED_TYPES
+                        chatMessage.messageType in ChatMessage.FROST_AUTHORED_TYPES
                     ) {
                         withStyle(
                             SpanStyle(color = ProfileColor.fromPublicKey(chatMessage.senderPublicKey))

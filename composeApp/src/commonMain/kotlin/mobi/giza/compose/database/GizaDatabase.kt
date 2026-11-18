@@ -1,19 +1,5 @@
 package mobi.giza.compose.database
 
-import mobi.giza.compose.database.model.GroupLightningSnapshotRow
-import mobi.giza.compose.database.model.GroupLightningPaymentRow
-import mobi.giza.compose.database.model.GroupLightningInvoiceRow
-import mobi.giza.compose.database.model.IcebergShareRow
-import mobi.giza.compose.database.model.IcebergNonceRow
-import mobi.giza.compose.database.model.IcebergLabelLedger
-import mobi.giza.compose.database.model.IcebergLabelAssignment
-import mobi.giza.compose.database.model.IcebergEchoRow
-import mobi.giza.compose.database.model.IcebergChannelLedger
-import mobi.giza.compose.database.model.IcebergBudgetSpend
-import mobi.giza.compose.database.model.GroupLightningSeed
-import mobi.giza.compose.database.model.IcebergParticipantMessage
-import mobi.giza.compose.database.model.IcebergKeySession
-import mobi.giza.compose.database.model.GroupTransaction
 import androidx.room3.ColumnTypeConverters
 import androidx.room3.AutoMigration
 import androidx.room3.ConstructedBy
@@ -90,8 +76,6 @@ import mobi.giza.compose.database.model.MarmotPublishObligation
 import mobi.giza.compose.database.model.MarmotOutboundGate
 import mobi.giza.compose.managers.MarmotEngine
 import mobi.giza.compose.database.model.MarmotRetainedEpochSecret
-import mobi.giza.compose.database.model.MemberWallet
-import mobi.giza.compose.database.model.MemberWalletSpend
 import mobi.giza.compose.database.model.Mention
 import mobi.giza.compose.database.model.NegentropySynchronizeRequest
 import mobi.giza.compose.database.model.NegentropySynchronizeResult
@@ -137,21 +121,7 @@ val GENESIS_AT = Instant.fromEpochMilliseconds(1231006505000L)
         GiftWrapSeal::class,
         GiftWrapPayload::class,
         GroupKeyState::class,
-        GroupLightningInvoiceRow::class,
-        GroupLightningPaymentRow::class,
-        GroupLightningSeed::class,
-        GroupLightningSnapshotRow::class,
         GroupSignedEvent::class,
-        GroupTransaction::class,
-        IcebergBudgetSpend::class,
-        IcebergChannelLedger::class,
-        IcebergEchoRow::class,
-        IcebergKeySession::class,
-        IcebergLabelAssignment::class,
-        IcebergLabelLedger::class,
-        IcebergNonceRow::class,
-        IcebergParticipantMessage::class,
-        IcebergShareRow::class,
         InReplyToRelation::class,
         MarmotCommitResult::class,
         MarmotGroupEvent::class,
@@ -162,8 +132,6 @@ val GENESIS_AT = Instant.fromEpochMilliseconds(1231006505000L)
         MarmotPublishObligation::class,
         MarmotOutboundGate::class,
         MarmotRetainedEpochSecret::class,
-        MemberWallet::class,
-        MemberWalletSpend::class,
         Mention::class,
         NegentropySynchronizeRequest::class,
         NegentropySynchronizeResult::class,
@@ -182,7 +150,7 @@ val GENESIS_AT = Instant.fromEpochMilliseconds(1231006505000L)
         UnsignedNostrEvent::class,
         Zap::class
     ],
-    version = 35,
+    version = 36,
     autoMigrations = [
         // v2 only adds the DkgSession/DkgParticipantMessage tables, so Room can
         // generate the migration itself — nothing existing changes shape.
@@ -414,6 +382,9 @@ val GENESIS_AT = Instant.fromEpochMilliseconds(1231006505000L)
         // keeps a ledger beside its parent's, and adds fundingTxIndex (0 on every row before it, all of
         // them first outputs), parentOutPoint and purchaseId (docs/group-lightning-liquidity.md, Phase 5).
         AutoMigration(from = 34, to = 35),
+        // v36 removes the wallets (docs/giza-wallet-removal.md, Phase 5): sixteen tables, three
+        // columns and the chat lines and signing sessions they left. Manual, in
+        // PlatformDatabaseBuilder -- see RemoveWalletsMigration.
     ]
 )
 @ConstructedBy(GizaDatabaseConstructor::class)
