@@ -11,9 +11,11 @@ Giza takes out every wallet it inherited from Bennu:
 What is left is a chat app with groups. Those groups hold a FROST threshold key and sign
 events with it, and they can still make subgroups.
 
-This plan is phased, and is being built on `claude/giza-wallet-removal-plan-2668ff`, one commit
-per phase, with the recommended column of [Decisions](#decisions) taken throughout. It was
-written against `caf1fb18`.
+This plan is phased, and is **built but for Phase 7b** on `claude/giza-wallet-removal-plan-2668ff`,
+one commit per phase, with the recommended column of [Decisions](#decisions) taken throughout.
+It was written against `caf1fb18`. Phase 7b (moving the storage classes off the wallet library
+and the build off the composite) and Phase 9's checks on devices are what is left; both need
+what this tree cannot run -- an iOS build, devices, and a Bennu build beside a Giza one.
 
 ### Where the build stands
 
@@ -28,7 +30,8 @@ written against `caf1fb18`.
 | 6 | built. `PhraseKeys` derives a phrase's nostr key and profile id with bitcoin-kmp's `DeterministicWallet` and lands on Phase 0's pins unchanged; `StoredIdentity` and `IdentityWriter` use it. No node starts for any profile: `Identity.business`, `startupNode`, the start-state machine, `platformStartupLogic`, `schedulePlatformLogic`, `updateBusinessActiveInUI` and `stopPlatformBusiness` go, with `LightningApplication`, `BusinessManager.initialize`, the NFC hooks and `POST_NOTIFICATIONS`. Copy that promised funds is reworded, and the switcher's *Wallet* badge says *Recovery phrase*. Android compiles; **the two iOS actuals were edited without an iOS build**. `jvmTest` 1,149 run, 0 failed but the `IdentitySwitchJvmTest` timeout seen in Phase 3 (passes alone) |
 | 7a | built: **`composeApp` imports nothing from lightning-kmp.** W3: a Lightning invoice in a note is a card that opens a `lightning:` link in the device's own wallet app, undecoded; the never-wired pay and zap hooks go. `Lightning.randomBytes` becomes quartz's `RandomInstance`, the tests' `LocalKeyManager` becomes `PhraseKeys`, and `NodeParamsManager.chain` becomes `PROFILE_CHAIN`, the constant mainnet that names every profile's preference files. `jvmTest` 1,149 run, 0 failed |
 | 7b | **not built.** Vendoring the storage classes into `composeApp` and re-pointing the build at the bitcoin-kmp fork. It is a rewrite rather than a move -- `UserPrefs` is built on lightning-kmp types, `PhoenixGlobal` builds a node's managers and an app database, the keystore has an actual per platform -- and a wrong preference key or keychain detail silently loses people's profiles. Its own checks are an iOS build and an Android install over a Phase 6 build with the same profiles opening, neither of which this tree can run. Left for its own branch, as the plan already said of this phase |
-| 8 | built. The 23 wallet notes are in `docs/retired/`, each with a banner, every link between notes rewritten and checked; the index lists them as one *Retired* paragraph; seven kept notes carry a *Since* line. README and `CLAUDE.md` describe a Giza with no wallet. `brand-audit.sh` loses its `"bennu/` exception, and `wallet-audit.sh --check` runs in `check` and in CI. `jvmTest` 1,149 run, 0 failed | Paths below are under
+| 8 | built. The 23 wallet notes are in `docs/retired/`, each with a banner, every link between notes rewritten and checked; the index lists them as one *Retired* paragraph; seven kept notes carry a *Since* line. README and `CLAUDE.md` describe a Giza with no wallet. `brand-audit.sh` loses its `"bennu/` exception, and `wallet-audit.sh --check` runs in `check` and in CI. `jvmTest` 1,149 run, 0 failed |
+| 9 | the procedure is in [giza-rebrand.md](./giza-rebrand.md), Phase 9: cherry-pick from Bennu, never merge, under W1. **Not done:** the six checks on devices with a Bennu build -- a Bennu phrase restored with no Electrum or LSP connection, a mixed 2-of-3 group's spend and guarded wallet declined by Giza and completed by Bennu, no raw-JSON bubble beside a Bennu operator, and subgroups either side of a guarded parent. They need two builds and a network, which this tree cannot run | Paths below are under
 `composeApp/src/commonMain/kotlin/mobi/giza/compose/` unless they say otherwise. Line numbers
 were right at that commit; confirm them with a grep before using them.
 

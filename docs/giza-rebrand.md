@@ -384,6 +384,29 @@ apps.
 
 This phase is ongoing, and it is only needed if D1 holds.
 
+**Since the wallets went** ([giza-wallet-removal.md](./giza-wallet-removal.md), W1), follow
+Bennu by cherry-picking rather than by merging. Every Bennu commit to a wallet file would
+arrive as a modify/delete conflict, every wallet change to a shared file -- FROST, the chat
+lines, the nav host -- as a real one, and Giza's schema has its own version 36. So a fix
+is taken on its own:
+
+```bash
+git fetch bennu
+```
+
+```bash
+git cherry-pick -x <bennu-commit>
+```
+
+```bash
+docs/scripts/giza-rename.sh
+```
+
+Then `./gradlew check`, which runs the brand guard and the wallet guard: a fix that brings
+a wallet's kind, a lightning-kmp import or a `bennu/` derivation tag back fails it. A Bennu
+commit that adds a schema version is ported by hand under Giza's next number, never merged.
+The merge procedure below is how this phase was first written, and is kept for the record.
+
 A merge from Bennu compares the merge base with each side as a whole. Phase 3's renames are
 recognised as long as each file stays similar enough to its original. Most files change only
 their `package` line and imports. A short file that is mostly imports can fall under git's 50%
