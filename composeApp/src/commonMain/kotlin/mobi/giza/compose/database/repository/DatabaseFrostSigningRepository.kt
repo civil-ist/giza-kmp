@@ -2,7 +2,6 @@ package mobi.giza.compose.database.repository
 
 import mobi.giza.compose.database.model.GroupTransaction
 import mobi.giza.compose.wallet.GroupSpend
-import mobi.giza.compose.wallet.lightning.GroupSweep
 import fr.acinq.bitcoin.Chain
 import fr.acinq.bitcoin.OutPoint
 import fr.acinq.bitcoin.psbt.Psbt
@@ -170,13 +169,6 @@ class DatabaseFrostSigningRepository(
         FrostSigningManager.checkedSpend(database, sessionId)
     } catch (e: Throwable) {
         logger.e("Error checking the spend of $sessionId", e)
-        null
-    }
-
-    override suspend fun checkedSweep(sessionId: String): GroupSweep.Checked? = try {
-        FrostSigningManager.checkedSweep(database, sessionId)
-    } catch (e: Throwable) {
-        logger.e("Error checking the sweep of $sessionId", e)
         null
     }
 

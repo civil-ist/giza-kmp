@@ -385,13 +385,6 @@ val brandAudit = tasks.register("brandAudit") {
 
 tasks.named("check") { dependsOn(brandAudit) }
 
-// The group Lightning wallet's regtest run (testing/regtest/README.md) runs only when GIZA_REGTEST=1.
-// An environment variable is not a task input, so without this a skipped run would leave jvmTest up to
-// date, and asking for the run afterwards would replay the skip.
-tasks.withType<Test>().configureEach {
-    inputs.property("gizaRegtest", providers.environmentVariable("GIZA_REGTEST").orElse(""))
-}
-
 compose.desktop {
     application {
         mainClass = "mobi.giza.desktop.MainKt"

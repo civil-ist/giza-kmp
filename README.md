@@ -96,10 +96,6 @@ packaged.
 adds hardcoded spacing or colours, title-case strings, or touch targets under 48dp. [CLAUDE.md](CLAUDE.md)
 lists the UI conventions the audit enforces.
 
-The group Lightning wallet also has an end-to-end test against a regtest network with a real
-LSP. It is skipped unless asked for; [testing/regtest/README.md](testing/regtest/README.md)
-explains how to run it.
-
 ## Layout
 
 - [composeApp](./composeApp/src) is the shared app. `commonMain` holds most of the code, and
@@ -108,7 +104,6 @@ explains how to run it.
 - [lightning-kmp-app](https://github.com/kngako/lightning-kmp-app) is the wallet library, a
   submodule.
 - [docs](docs/README.md) holds the design notes.
-- [testing/regtest](testing/regtest/README.md) holds the regtest network.
 
 ## License
 

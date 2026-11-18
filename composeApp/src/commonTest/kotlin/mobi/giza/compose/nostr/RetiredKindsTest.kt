@@ -35,7 +35,7 @@ class RetiredKindsTest {
     }
 
     @Test
-    fun `the ranges are the ones Bennu uses`() {
+    fun `the ranges are the ones the wallets used`() {
         assertEquals(30331, RetiredKinds.WALLET.first)
         assertEquals(30337, RetiredKinds.WALLET.last)
         assertEquals(30350, RetiredKinds.GROUP_LIGHTNING.first)

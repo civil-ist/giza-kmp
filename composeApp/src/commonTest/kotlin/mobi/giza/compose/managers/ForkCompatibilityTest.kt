@@ -3,7 +3,6 @@ package mobi.giza.compose.managers
 import fr.acinq.bitcoin.ByteVector32
 import fr.acinq.bitcoin.Chain
 import fr.acinq.bitcoin.PrivateKey
-import fr.acinq.bitcoin.byteVector32
 import fr.acinq.secp256k1.Hex
 import mobi.giza.compose.identity.StoredIdentity
 import fr.acinq.lightning.crypto.LocalKeyManager
@@ -37,7 +36,6 @@ class ForkCompatibilityTest {
 
     private val threshold = key(0x91fa).publicKey().toString()
     private val room = "00".repeat(31) + "2a"
-    private val ceremony = ByteVector32("11".repeat(32))
 
     // mantra/chilldkg/host-key/v1
     @Test
@@ -52,44 +50,6 @@ class ForkCompatibilityTest {
     @Test
     fun `shared key tweak at the marmot admin path`() {
         assertEquals(PINNED_SHARED_KEY, SharedKeyDerivation.derive(threshold).hex)
-    }
-
-    // bennu/group-lightning/basepoints/v1
-    @Test
-    fun `group lightning basepoints`() {
-        val basepoints = GroupLightningDerivation.basepoints(threshold, Chain.Mainnet, 0L)
-        assertEquals(PINNED_PAYMENT_BASEPOINT, basepoints.payment.publicKey.toString())
-        assertEquals(PINNED_DELAYED_BASEPOINT, basepoints.delayedPayment.publicKey.toString())
-    }
-
-    // bennu/iceberg/pool/v1
-    @Test
-    fun `iceberg pool label`() {
-        assertEquals(PINNED_POOL_LABEL, GroupLightningCoSigner.poolLabel(threshold, 7L).toHex())
-    }
-
-    // bennu/iceberg-dkg/session/v1, …/contribution/v1, …/commit/v1 and …/seed/v1
-    @Test
-    fun `iceberg dkg session, contribution, commitment and seed`() {
-        val params = IcebergDkg.Params.of(2, listOf(key(1).publicKey(), key(2).publicKey(), key(3).publicKey(), key(4).publicKey()), ceremony)
-        assertEquals(PINNED_ICEBERG_SESSION, params.sessionId.toHex())
-        val root = ByteVector32("22".repeat(32))
-        // The first seed participant 1 holds, and the contributions of everyone who holds it.
-        val rank = params.heldRanks(1).first()
-        val contribution = IcebergDkg.contribution(params, 1, root, rank)
-        assertEquals(PINNED_ICEBERG_CONTRIBUTION, contribution.toHex())
-        assertEquals(PINNED_ICEBERG_COMMITMENT, IcebergDkg.commitment(params, 1, rank, contribution).toHex())
-        val contributions = params.holders(params.subsets[rank]).map { IcebergDkg.contribution(params, it, root, rank) }
-        assertEquals(PINNED_ICEBERG_SEED, IcebergDkg.seed(params, rank, contributions).toHex())
-    }
-
-    // bennu/iceberg-dkg/transcript/v1
-    @Test
-    fun `iceberg dkg transcript`() {
-        val params = IcebergDkg.Params.of(2, listOf(key(1).publicKey(), key(2).publicKey(), key(3).publicKey(), key(4).publicKey()), ceremony)
-        val root = ByteVector32("22".repeat(32))
-        val commitments = (1..4).associateWith { IcebergDkg.round1(params, it, root) }
-        assertEquals(PINNED_ICEBERG_TRANSCRIPT, IcebergDkg.transcriptHash(params, commitments).toHex())
     }
 
     // bennu/member-wallet/id/v1 and bennu/member-wallet/possession/v1
@@ -142,14 +102,6 @@ class ForkCompatibilityTest {
         const val PINNED_PHRASE_HOST_KEY = "03b93ca2ea2bac313457180953bbede99450d59ce01916e98d42df09fdabbbe83f"
         const val PINNED_HOST_KEY = "028871ab105eac8812fa7aab4b9110ad20b5dcfba9f65271431dcb417258da08af"
         const val PINNED_SHARED_KEY = "5eb33e9c2a5a90ae4d273b687eb1265f8b79c2bcee28f9ae9dc44dba6e788444"
-        const val PINNED_PAYMENT_BASEPOINT = "02973930314ffd75c72fc909bc0b3586b7f2f1196d6423281a24eec32671f3b510"
-        const val PINNED_DELAYED_BASEPOINT = "02531089bc88fe949dc54394b8bbb7db2439cb2865495bd239b4ecf0264904a270"
-        const val PINNED_POOL_LABEL = "9490bb167e551d6e247329d60392e0e9b127c978e9b3a89bd4ddbcb2c2f17b99"
-        const val PINNED_ICEBERG_SESSION = "fba343265271b4c2ee52d54cf4ea99963ae7205333e36b92af81d9d43aaaceed"
-        const val PINNED_ICEBERG_CONTRIBUTION = "bd11ce00c8d1a1a825395cd32116e606cba857644e7ef2823b03fedbba362360"
-        const val PINNED_ICEBERG_COMMITMENT = "ee2b1e4e0a92d2d2722a9149bb8f0487e2dc75d4cd9d76a9510a3e60153c960e"
-        const val PINNED_ICEBERG_SEED = "d68eeef4eafd2581b55e74e59eb7f6872b0aafd2afe12d3baf6d837fa916d755"
-        const val PINNED_ICEBERG_TRANSCRIPT = "a0e23009ad3462804bfef145de94ad23901bf188f6ea9a259a30e3db00509316"
         const val PINNED_MEMBER_WALLET_ID = "2282987a87614b622a25500102158d65ed01165919f98bc372aa3d39c828d5db"
         const val PINNED_POSSESSION_MESSAGE = "43a8cc800f2205edb6384d2758e53b40692859524255449521036f11cdca3396"
         const val PINNED_GROUP_ADDRESS = "bc1paul0w26tuf9sm75htghayux7xf6vep4zsqrrm0sysawghqjkdm9smddcqp"

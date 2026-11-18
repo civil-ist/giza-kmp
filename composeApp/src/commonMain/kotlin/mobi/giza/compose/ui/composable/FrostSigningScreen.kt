@@ -1,5 +1,7 @@
 package mobi.giza.compose.ui.composable
 
+import mobi.giza.compose.managers.WalletRefusal
+
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -16,7 +18,6 @@ import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Draw
-import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.HourglassEmpty
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material3.Button
@@ -41,7 +42,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import mobi.giza.compose.resources.Res
 import mobi.giza.compose.resources.ask_again
@@ -70,10 +70,7 @@ import mobi.giza.compose.resources.signed_their_part
 import mobi.giza.compose.resources.signers_have_not_signed
 import mobi.giza.compose.resources.spend_from_the_group_s_wallet
 import mobi.giza.compose.resources.spends_s_of_the_group_s_coins
-import mobi.giza.compose.resources.sweep_into_the_group_s_onchain_wallet
-import mobi.giza.compose.resources.sweeps_s_outputs_a_closed_channel_left_the_group
 import mobi.giza.compose.resources.this_spend_could_not_be_checked
-import mobi.giza.compose.resources.this_sweep_could_not_be_checked
 import mobi.giza.compose.database.model.ChatRoom
 import mobi.giza.compose.database.model.FrostSigningSession
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
@@ -97,7 +94,6 @@ import mobi.giza.compose.ui.theme.spacing
 import mobi.giza.compose.ui.view.model.FrostSigningViewModel
 import mobi.giza.compose.ui.view.state.FrostSigningUIState
 import mobi.giza.compose.wallet.GroupSpend
-import mobi.giza.compose.wallet.lightning.GroupSweep
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import org.jetbrains.compose.resources.stringResource
@@ -204,7 +200,8 @@ fun FrostSigningScreen(
                 val readable = state.items.isNotEmpty() && if (isSpend) {
                     state.spend?.inputs?.size == state.items.size
                 } else if (isSweep) {
-                    state.sweep?.inputs?.size == state.items.size
+                    // Declined on arrival: a sweep is never put to this device.
+                    false
                 } else {
                     proposed.size == state.items.size
                 }
@@ -226,7 +223,7 @@ fun FrostSigningScreen(
                 ) {
                     when {
                         isSpend -> WhatIsBeingSpent(state.spend)
-                        isSweep -> WhatIsBeingSwept(state.sweep)
+                        isSweep -> Text(text = WalletRefusal.REASON, color = MaterialTheme.colorScheme.error)
                         else -> WhatIsBeingSigned(proposed, state.items.size)
                     }
 
@@ -518,36 +515,6 @@ private fun WhatIsBeingSigned(events: List<Event>, expected: Int) {
             text = "Signed by the group, not by you. Once enough members sign, " +
                 (if (events.size > 1) "these are" else "this is") +
                 " published under the group's shared key.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-    }
-}
-
-/**
- * The spend, every output of it: what leaves the group and where to, what comes
- * back as change, and the fee. The batch rule holds with more force here -- a
- * member who cannot see every output must not be able to approve one -- so
- * every output is a row, change included, and nothing is behind a disclosure
- * but the coins being spent, which are the group's own and were each checked
- * against the wallet before this was drawn.
- */
-/** A sweep: the address it pays, which is the group's own, and what reaches it. */
-@Composable
-private fun WhatIsBeingSwept(sweep: GroupSweep.Checked?) {
-    if (sweep == null) {
-        Text(text = stringResource(Res.string.this_sweep_could_not_be_checked), color = MaterialTheme.colorScheme.error)
-        return
-    }
-    Column(verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.space200)) {
-        Text(text = stringResource(Res.string.sweep_into_the_group_s_onchain_wallet), style = MaterialTheme.typography.labelMedium)
-        Text(text = stringResource(Res.string.s_sats, sweep.amount.grouped()), style = MaterialTheme.typography.titleMedium)
-        Text(
-            text = stringResource(Res.string.fee_s_sats_at_s_sats_per_byte, sweep.fee.grouped(), sweep.feeratePerVbyte.toString()),
-            style = MaterialTheme.typography.bodyMedium
-        )
-        Text(
-            text = stringResource(Res.string.sweeps_s_outputs_a_closed_channel_left_the_group, sweep.inputs.size.toString()),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )

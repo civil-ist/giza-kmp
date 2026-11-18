@@ -1,16 +1,5 @@
 package mobi.giza.compose.ui.composable.navigation
 
-import mobi.giza.compose.ui.composable.navigation.routes.GroupLightningWalletRoute
-import mobi.giza.compose.ui.composable.GroupLightningWalletScreen
-import mobi.giza.compose.ui.composable.GroupLightningReceiveScreen
-import mobi.giza.compose.ui.composable.GroupLightningSendScreen
-import mobi.giza.compose.ui.composable.GroupLightningLiquidityScreen
-import mobi.giza.compose.ui.composable.navigation.routes.GroupLightningLiquidityRoute
-import mobi.giza.compose.ui.composable.navigation.routes.GroupLightningSendRoute
-import mobi.giza.compose.ui.composable.navigation.routes.GroupLightningReceiveRoute
-import mobi.giza.compose.ui.composable.navigation.routes.IcebergCeremonyRoute
-import mobi.giza.compose.ui.composable.IcebergCeremonyScreen
-import mobi.giza.compose.database.repository.DatabaseGroupLightningRepository
 import mobi.giza.compose.nostr.wallet.GroupWalletStatementEvent
 import mobi.giza.compose.ui.composable.MemberWalletPolicyScreen
 import mobi.giza.compose.ui.composable.navigation.routes.MemberWalletPolicyRoute
@@ -221,11 +210,6 @@ fun GizaNavHost(
             applicationIOScope
         )
     }
-
-    val databaseGroupLightningRepository = remember {
-        DatabaseGroupLightningRepository(database = auxDatabaseManager.auxDatabase)
-    }
-
     val databaseFrostSigningRepository = remember {
         DatabaseFrostSigningRepository(
             database = auxDatabaseManager.auxDatabase,
@@ -623,83 +607,6 @@ fun GizaNavHost(
                     }
                 )
             }
-            composable<GroupLightningWalletRoute> { backStackEntry ->
-                val route = backStackEntry.toRoute<GroupLightningWalletRoute>()
-
-                GroupLightningWalletScreen(
-                    activeUserPublicKey = route.activeUserPublicKey,
-                    chatRoomId = route.chatRoomId,
-                    activeIdentityStateFlow = sovereignWalletViewModel.activeIdentity,
-                    chatRepository = databaseChatRepository,
-                    lightningRepository = databaseGroupLightningRepository,
-                    onNavigateToRoute = { actionRoute ->
-                        navController.navigate(route = actionRoute)
-                    },
-                    onNavigateBack = {
-                        navController.popBackStack()
-                    }
-                )
-            }
-            composable<GroupLightningReceiveRoute> { backStackEntry ->
-                val route = backStackEntry.toRoute<GroupLightningReceiveRoute>()
-
-                GroupLightningReceiveScreen(
-                    activeUserPublicKey = route.activeUserPublicKey,
-                    chatRoomId = route.chatRoomId,
-                    chatRepository = databaseChatRepository,
-                    lightningRepository = databaseGroupLightningRepository,
-                    onNavigateBack = {
-                        navController.popBackStack()
-                    }
-                )
-            }
-            composable<GroupLightningLiquidityRoute> { backStackEntry ->
-                val route = backStackEntry.toRoute<GroupLightningLiquidityRoute>()
-
-                GroupLightningLiquidityScreen(
-                    activeUserPublicKey = route.activeUserPublicKey,
-                    chatRoomId = route.chatRoomId,
-                    chatRepository = databaseChatRepository,
-                    lightningRepository = databaseGroupLightningRepository,
-                    onNavigateToRoute = { actionRoute ->
-                        navController.navigate(route = actionRoute)
-                    },
-                    onNavigateBack = {
-                        navController.popBackStack()
-                    }
-                )
-            }
-            composable<GroupLightningSendRoute> { backStackEntry ->
-                val route = backStackEntry.toRoute<GroupLightningSendRoute>()
-
-                GroupLightningSendScreen(
-                    activeUserPublicKey = route.activeUserPublicKey,
-                    chatRoomId = route.chatRoomId,
-                    chatRepository = databaseChatRepository,
-                    lightningRepository = databaseGroupLightningRepository,
-                    onNavigateToRoute = { actionRoute ->
-                        navController.navigate(route = actionRoute)
-                    },
-                    onNavigateBack = {
-                        navController.popBackStack()
-                    }
-                )
-            }
-            composable<IcebergCeremonyRoute> { backStackEntry ->
-                val route = backStackEntry.toRoute<IcebergCeremonyRoute>()
-
-                IcebergCeremonyScreen(
-                    activeUserPublicKey = route.activeUserPublicKey,
-                    chatRoomId = route.chatRoomId,
-                    sessionId = route.sessionId,
-                    activeIdentityStateFlow = sovereignWalletViewModel.activeIdentity,
-                    chatRepository = databaseChatRepository,
-                    lightningRepository = databaseGroupLightningRepository,
-                    onNavigateBack = {
-                        navController.popBackStack()
-                    }
-                )
-            }
             composable<CreateSharedKeyRoute> { backStackEntry ->
                 val route = backStackEntry.toRoute<CreateSharedKeyRoute>()
 
@@ -969,7 +876,6 @@ fun GizaNavHost(
                     chatRepository = databaseChatRepository,
                     frostSigningRepository = databaseFrostSigningRepository,
                     dkgRepository = databaseDkgRepository,
-                    lightningRepository = databaseGroupLightningRepository,
                 )
             }
             composable<BlankRoute> {
@@ -1126,7 +1032,6 @@ fun GizaNavHost(
                     chatRepository = databaseChatRepository,
                     frostSigningRepository = databaseFrostSigningRepository,
                     dkgRepository = databaseDkgRepository,
-                    lightningRepository = databaseGroupLightningRepository,
                     onNavigateToRouteAndPopUpInclusive = { chatRoomDetailRoute ->
                         navController.navigate(
                             route = chatRoomDetailRoute

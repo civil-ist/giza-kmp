@@ -2,13 +2,6 @@ package mobi.giza.compose.database.model
 
 import mobi.giza.compose.nostr.RetiredKinds
 
-import mobi.giza.compose.managers.GroupLightningWalletManager
-import mobi.giza.compose.nostr.lightning.GroupLightningOperatorStatementEvent
-import mobi.giza.compose.text.grouped
-import fr.acinq.bitcoin.Satoshi
-import mobi.giza.compose.nostr.lightning.GroupLightningAuthorisationEvent
-import mobi.giza.compose.nostr.lightning.GroupLightningWalletStatementEvent
-import mobi.giza.compose.nostr.lightning.GroupLightningEvents
 import mobi.giza.compose.text.describe
 import mobi.giza.compose.text.BlockDuration
 import mobi.giza.compose.nostr.wallet.MemberWalletPolicyEvent
@@ -1049,17 +1042,13 @@ data class ChatMessage(
                     // Treating every 30330 as a decline dropped every direct
                     // message in a current-profile room.
                     //
-                    // The Lightning wallet's protocol is the third family, and was
-                    // missed: its ceremony, its co-signing and the operator's
-                    // traffic each left a raw-JSON bubble beside the lines their
-                    // managers write. docs/group-lightning-transcript.md, Phase 1.
-                    // The kinds the group signs are not among them -- they reach
-                    // `applyInnerEvent`, which checks and describes them.
+                    // Bennu's wallet kinds are not protocol here: Giza takes no part,
+                    // so nothing acts on them, and `applyInnerEvent` gives each one a
+                    // line or none. docs/giza-wallet-removal.md.
                     val isDirectMessageEnvelope = MarmotDirectMessage.wrapInside(event) != null
                     val isProtocolMessage = !isDirectMessageEnvelope && (
                         event.kind in DkgRitualEvents.ALL ||
-                            event.kind in FrostSigningEvents.ALL ||
-                            event.kind in GroupLightningEvents.PROTOCOL
+                            event.kind in FrostSigningEvents.ALL
                     )
 
                     database.marmotInnerEventDao().upsert(
@@ -1330,12 +1319,6 @@ data class ChatMessage(
                 // none of their business.
                 in DkgRitualEvents.ALL -> null
 
-                // The Lightning wallet's ceremony, its co-signing and the
-                // operator's traffic, for the same reason again: the managers
-                // `NostrDao` dispatches them to act on them and write what is
-                // worth a line. Not the three the group signs, which have arms
-                // of their own below.
-                in GroupLightningEvents.PROTOCOL -> null
 
                 ChatEvent.KIND -> {
                     ChatMessage(
@@ -1510,73 +1493,6 @@ data class ChatMessage(
                         chatRoomId = groupId,
                         createdAt = createdAt,
                         content = "The group opened a wallet on ${GroupWalletStatementEvent.chainName(wallet.chain)}"
-                    )
-                }
-
-                // The group keeping a Lightning wallet, checked as the wallet screen checks it.
-                GroupLightningWalletStatementEvent.KIND -> {
-                    val signed = GroupSignedEvent.fromEvent(event, chatRoomId = groupId)
-                    val wallet = GroupLightningWalletManager.verify(database, groupId, signed) ?: return null
-                    ChatMessage(
-                        giftWrapPayloadId = null,
-                        messageType = TYPE_GROUP_LIGHTNING_WALLET_OPENED,
-                        marmotGroupEventId = marmotGroupEventId,
-                        marmotInnerEventId = marmotInnerEventId,
-                        senderPublicKey = senderPublicKey,
-                        isUserMessage = isUserMessage,
-                        chatRoomId = groupId,
-                        createdAt = createdAt,
-                        content = "The group opened a Lightning wallet on ${GroupWalletStatementEvent.chainName(wallet.statement.chain)}. " +
-                            "${wallet.statement.threshold} of ${wallet.statement.participants.size} sign for it."
-                    )
-                }
-
-                // A new operator, or none. Signed by the room, which is all the line claims.
-                GroupLightningOperatorStatementEvent.KIND -> {
-                    val signed = GroupSignedEvent.fromEvent(event, chatRoomId = groupId)
-                    if (!signed.verifies()) return null
-                    val statement = GroupLightningOperatorStatementEvent.read(event.tags) ?: return null
-                    ChatMessage(
-                        giftWrapPayloadId = null,
-                        messageType = TYPE_GROUP_LIGHTNING_OPERATOR_ELECTED,
-                        marmotGroupEventId = marmotGroupEventId,
-                        marmotInnerEventId = marmotInnerEventId,
-                        senderPublicKey = senderPublicKey,
-                        isUserMessage = isUserMessage,
-                        chatRoomId = groupId,
-                        createdAt = createdAt,
-                        // Who, since that is the one thing the line is for. The term is
-                        // a counter the wallet's screen keeps; it means nothing to a reader.
-                        content = when (val operator = statement.operator) {
-                            null -> "Nobody runs the group's Lightning wallet now. It stops until someone is chosen."
-                            else -> "@${memberName(database, operator)} runs the group's Lightning wallet now."
-                        }
-                    )
-                }
-
-                // A payment the group signed for. The line says how much and that the operator's node
-                // pays it; whether it went is the snapshot's to say, on the wallet's screen.
-                GroupLightningAuthorisationEvent.KIND -> {
-                    val signed = GroupSignedEvent.fromEvent(event, chatRoomId = groupId)
-                    if (!signed.verifies()) return null
-                    val pay = GroupLightningAuthorisationEvent.read(event.tags)
-                    val buy = if (pay == null) GroupLightningAuthorisationEvent.readBuyLiquidity(event.tags) else null
-                    val channelAction = if (pay == null && buy == null) GroupLightningAuthorisationEvent.readChannelAction(event.tags) ?: return null else null
-                    ChatMessage(
-                        giftWrapPayloadId = null,
-                        messageType = TYPE_GROUP_LIGHTNING_PAYMENT_AUTHORISED,
-                        marmotGroupEventId = marmotGroupEventId,
-                        marmotInnerEventId = marmotInnerEventId,
-                        senderPublicKey = senderPublicKey,
-                        isUserMessage = isUserMessage,
-                        chatRoomId = groupId,
-                        createdAt = createdAt,
-                        content = when {
-                            pay != null -> "The group authorised a Lightning payment of ${Satoshi(pay.amountMsat / 1000).grouped()} sats. The operator's node pays it."
-                            buy != null -> "The group authorised adding ${Satoshi(buy.amountSat).grouped()} sats of inbound liquidity, for at most ${Satoshi(buy.maxFeeSat).grouped()} sats in fees. The operator's node buys it."
-                            channelAction?.action == GroupLightningAuthorisationEvent.FORCE_CLOSE -> "The group authorised force-closing a Lightning channel. Its money reaches the onchain wallet after a delay."
-                            else -> "The group authorised closing a Lightning channel to its onchain wallet."
-                        }
                     )
                 }
 

@@ -3,7 +3,6 @@ package mobi.giza.compose.database
 import mobi.giza.compose.database.model.GroupLightningSnapshotRow
 import mobi.giza.compose.database.model.GroupLightningPaymentRow
 import mobi.giza.compose.database.model.GroupLightningInvoiceRow
-import mobi.giza.compose.database.dao.GroupLightningRecordsDao
 import mobi.giza.compose.database.model.IcebergShareRow
 import mobi.giza.compose.database.model.IcebergNonceRow
 import mobi.giza.compose.database.model.IcebergLabelLedger
@@ -11,10 +10,7 @@ import mobi.giza.compose.database.model.IcebergLabelAssignment
 import mobi.giza.compose.database.model.IcebergEchoRow
 import mobi.giza.compose.database.model.IcebergChannelLedger
 import mobi.giza.compose.database.model.IcebergBudgetSpend
-import mobi.giza.compose.database.dao.IcebergCoSigningDao
-import mobi.giza.compose.database.dao.GroupLightningSeedDao
 import mobi.giza.compose.database.model.GroupLightningSeed
-import mobi.giza.compose.database.dao.IcebergKeySessionDao
 import mobi.giza.compose.database.model.IcebergParticipantMessage
 import mobi.giza.compose.database.model.IcebergKeySession
 import mobi.giza.compose.database.model.GroupTransaction
@@ -469,13 +465,9 @@ abstract class GizaDatabase: RoomDatabase() {
     abstract fun inReplyToRelationDao(): InReplyToRelationDao
 
 
-    abstract fun icebergKeySessionDao(): IcebergKeySessionDao
 
-    abstract fun groupLightningSeedDao(): GroupLightningSeedDao
 
-    abstract fun icebergCoSigningDao(): IcebergCoSigningDao
 
-    abstract fun groupLightningRecordsDao(): GroupLightningRecordsDao
 
     abstract fun marmotCommitResultDao(): MarmotCommitResultDao
 

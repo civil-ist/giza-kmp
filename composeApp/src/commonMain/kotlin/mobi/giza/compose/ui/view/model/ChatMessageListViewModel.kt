@@ -28,8 +28,6 @@ import mobi.giza.compose.repository.ChatRepository
 import mobi.giza.compose.database.model.types.DkgRitualStage
 import mobi.giza.compose.database.model.types.DkgApprovalStep
 import mobi.giza.compose.repository.DkgRepository
-import mobi.giza.compose.repository.GroupLightningRepository
-import mobi.giza.compose.database.model.types.IcebergApprovalStep
 import mobi.giza.compose.repository.FrostSigningRepository
 import mobi.giza.compose.repository.NostrRepository
 import mobi.giza.compose.text.ProposedEvent
@@ -50,7 +48,6 @@ class ChatMessageListViewModel(
     val chatRepository: ChatRepository,
     val frostSigningRepository: FrostSigningRepository,
     val dkgRepository: DkgRepository,
-    val lightningRepository: GroupLightningRepository,
 ): ViewModel() {
     val logger = Logger.withTag(TAG)
     var chatMessageListUIState: ChatMessageListUIState by mutableStateOf(initialChatMessageListUIState)
@@ -112,9 +109,7 @@ class ChatMessageListViewModel(
      * transcript to its request line -- which for a subgroup means scrolling past
      * whatever else the room has been used for.
      *
-     * Either of the room's two ceremonies: the shared key's, and the Lightning
-     * wallet's. They open different screens, so [ask] says which this is as well
-     * as what it wants. docs/group-lightning-transcript.md, Phase 2.
+     * [ask] says what it wants.
      */
     data class AwaitingCeremony(
         val sessionId: String,
@@ -140,17 +135,6 @@ class ChatMessageListViewModel(
          * would ever tell them so.
          */
         data class RoomCreation(val chatRoomId: String) : Ask
-
-        /** One of the Lightning wallet's key ceremony's approval gates. */
-        data class LightningKeyStep(val step: IcebergApprovalStep) : Ask
-
-        /**
-         * The Lightning wallet's key, finished, that no wallet uses yet -- the
-         * Lightning counterpart to [RoomCreation], and asked of the same person:
-         * whoever opened the ceremony. A key is not a wallet until the group signs
-         * a statement for it, and until then nothing can be paid into it.
-         */
-        data object LightningWalletOpening : Ask
     }
 
     /**
@@ -258,7 +242,7 @@ class ChatMessageListViewModel(
                                 // signing screen is where the spend is checked.
                                 ProposedSpend.UNREADABLE.copy(detail = "")
                             } else if (local.session.subject == FrostSigningSubject.SWEEP) {
-                                ProposedSpend.UNREADABLE_SWEEP.copy(detail = "")
+                                ProposedSpend.SWEEP.copy(detail = "")
                             } else {
                                 local.items.firstNotNullOfOrNull { item ->
                                     Event.fromJsonOrNull(item.unsignedEventJson)
@@ -484,7 +468,6 @@ class ChatMessageListViewModel(
             chatRepository: ChatRepository,
             frostSigningRepository: FrostSigningRepository,
             dkgRepository: DkgRepository,
-            lightningRepository: GroupLightningRepository,
         ): ViewModelProvider.Factory = viewModelFactory {
             initializer {
                 ChatMessageListViewModel(
@@ -494,7 +477,6 @@ class ChatMessageListViewModel(
                     chatRepository = chatRepository,
                     frostSigningRepository = frostSigningRepository,
                     dkgRepository = dkgRepository,
-                    lightningRepository = lightningRepository,
                 )
             }
         }

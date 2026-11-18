@@ -8,14 +8,12 @@ import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import mobi.giza.compose.nostr.wallet.MemberWalletCertificateEvent
 import mobi.giza.compose.nostr.wallet.MemberWalletRequestEvent
 import mobi.giza.compose.managers.SharedKeyDerivation
+import mobi.giza.compose.managers.WalletRefusal
+import mobi.giza.compose.nostr.RetiredKinds
 import mobi.giza.compose.nostr.frost.GroupKeyStateEvent
-import mobi.giza.compose.nostr.lightning.GroupLightningAuthorisationEvent
-import mobi.giza.compose.nostr.lightning.GroupLightningOperatorStatementEvent
-import mobi.giza.compose.nostr.lightning.GroupLightningWalletStatementEvent
 import mobi.giza.compose.nostr.subgroup.SubgroupBirthCertificateEvent
 import mobi.giza.compose.nostr.wallet.GroupWalletStatementEvent
 import fr.acinq.bitcoin.Satoshi
-import fr.acinq.lightning.payment.Bolt11Invoice
 
 /**
  * An event a group is being asked to sign, said in words.
@@ -111,56 +109,6 @@ object ProposedEvent {
             } ?: "A wallet statement this device cannot read"
         )
 
-        // The group keeping a Lightning wallet. What a member agrees to is a key, a node and an LSP
-        // holding money under a policy, so the summary names the network, the threshold and the cap
-        // on what can be in flight at once.
-        GroupLightningWalletStatementEvent.KIND -> Summary(
-            label = "Open a Lightning wallet",
-            detail = GroupLightningWalletStatementEvent.read(event.tags)?.let { statement ->
-                "On ${GroupWalletStatementEvent.chainName(statement.chain)}, ${statement.threshold} of ${statement.participants.size} to sign, " +
-                    "at most ${statement.policy.inFlightCapSat} sats in flight"
-            } ?: "A Lightning wallet statement this device cannot read"
-        )
-
-        GroupLightningOperatorStatementEvent.KIND -> Summary(
-            label = "Choose who runs the Lightning wallet",
-            detail = GroupLightningOperatorStatementEvent.read(event.tags)?.let { statement ->
-                statement.operator?.let { "Term ${statement.term}: ${it.take(8)} runs the node" } ?: "Term ${statement.term}: nobody runs the node"
-            } ?: "An operator statement this device cannot read"
-        )
-
-        // A payment from the Lightning wallet. What a member agrees to is money leaving, so the
-        // summary leads with the amount and the most the fee can be, then who is paid and for what as
-        // the invoice says; the payee is a node key, shortened, since nobody checks one by eye.
-        GroupLightningAuthorisationEvent.KIND -> GroupLightningAuthorisationEvent.read(event.tags)?.let { pay ->
-            val invoice = runCatching { Bolt11Invoice.read(pay.invoice).get() }.getOrNull()
-            Summary(
-                label = "Pay ${Satoshi(pay.amountMsat / 1000).grouped()} sats",
-                detail = buildString {
-                    append("To ${invoice?.nodeId?.toString()?.take(16) ?: "a node"}, with a fee of at most ${Satoshi(pay.maxFeeMsat / 1000).grouped()} sats")
-                    invoice?.description?.takeIf { it.isNotBlank() }?.let { append(", for \"$it\"") }
-                },
-            )
-        } ?: GroupLightningAuthorisationEvent.readChannelAction(event.tags)?.let { action ->
-            // Closing moves the channel's money to the onchain wallet; forcing it does so slowly, at a
-            // cost, and is for when the LSP has gone. The summary says which, because that is the choice.
-            if (action.action == GroupLightningAuthorisationEvent.FORCE_CLOSE) Summary(
-                label = "Force-close a Lightning channel",
-                detail = "Channel ${action.channelId.take(16)}: the group's own commitment is published, and its money reaches the onchain wallet after a delay",
-            ) else Summary(
-                label = "Close a Lightning channel",
-                detail = "Channel ${action.channelId.take(16)}: its money goes to the group's onchain wallet",
-            )
-        } ?: GroupLightningAuthorisationEvent.readBuyLiquidity(event.tags)?.let { buy ->
-            // Buying liquidity spends the group's money on room to be paid. A signer weighs how much
-            // room, what it costs at most, and that the LSP may take back what is unused after a year
-            // (docs/group-lightning-liquidity.md, Phase 4).
-            Summary(
-                label = "Add ${Satoshi(buy.amountSat).grouped()} sats of inbound liquidity",
-                detail = "Channel ${buy.channelId.take(16)}: for at most ${Satoshi(buy.maxFeeSat).grouped()} sats in fees, from the group's balance. The LSP may reclaim what is unused after a year",
-            )
-        } ?: Summary(label = "Authorise the Lightning wallet", detail = "An authorisation this device cannot read")
-
         // The group agreeing to guard one member's wallet. What a signer weighs
         // is whose wallet, and what the group can do with it: take any coin that
         // has sat for its leaf's delay, alongside every group above it after
@@ -204,6 +152,11 @@ object ProposedEvent {
                 }
                 ?: "A member wallet this device cannot read"
         )
+
+        // A Bennu wallet's: declined on arrival, and said as what it is rather than
+        // as a number. docs/giza-wallet-removal.md.
+        in RetiredKinds.WALLET, in RetiredKinds.GROUP_LIGHTNING ->
+            Summary(label = "A wallet's to sign", detail = WalletRefusal.REASON)
 
         else -> Summary(label = "Event of kind ${event.kind}", detail = event.content)
     }

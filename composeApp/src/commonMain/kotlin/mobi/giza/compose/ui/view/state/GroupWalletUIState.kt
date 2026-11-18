@@ -10,7 +10,6 @@ import fr.acinq.lightning.utils.sum
 import mobi.giza.compose.nostr.wallet.GroupWallet
 import mobi.giza.compose.wallet.GroupWalletState
 import mobi.giza.compose.wallet.GroupSpend
-import mobi.giza.compose.wallet.lightning.GroupSweep
 import mobi.giza.compose.database.model.GroupTransaction
 import mobi.giza.compose.database.model.types.FrostSigningStage
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
@@ -175,10 +174,8 @@ enum class SpendStatus {
 data class SpendRow(
     val transaction: GroupTransaction,
     val status: SpendStatus,
-    /** The spend, checked again; null where this device cannot check it, or for a sweep. */
+    /** The spend, checked again; null where this device cannot check it. */
     val spend: GroupSpend.Checked?,
-    /** A sweep from the Lightning wallet into this one, checked again; null for a spend. */
-    val sweep: GroupSweep.Checked? = null,
 ) {
     /** Signed, never reported back: the one moment sending it again is worth anything. */
     val canSendAgain: Boolean get() = status == SpendStatus.SIGNED

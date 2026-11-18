@@ -1,8 +1,5 @@
 package mobi.giza.compose.ui.composable
 
-import mobi.giza.compose.ui.composable.navigation.routes.IcebergCeremonyRoute
-import mobi.giza.compose.ui.composable.navigation.routes.GroupLightningWalletRoute
-import mobi.giza.compose.repository.GroupLightningRepository
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -51,7 +48,6 @@ import mobi.giza.compose.repository.FrostSigningRepository
 import mobi.giza.compose.repository.NostrRepository
 import mobi.giza.compose.ui.composable.navigation.routes.ChatRoomDetailRoute
 import mobi.giza.compose.ui.composable.navigation.routes.DkgRitualRoute
-import mobi.giza.compose.ui.composable.navigation.routes.FrostSigningRoute
 import mobi.giza.compose.ui.composable.navigation.routes.ProposalListRoute
 import mobi.giza.compose.ui.composable.navigation.routes.proposalDestination
 import mobi.giza.compose.ui.composable.navigation.routes.Route
@@ -90,7 +86,6 @@ fun ChatRoomMessagingScreen(
     chatRepository: ChatRepository,
     frostSigningRepository: FrostSigningRepository,
     dkgRepository: DkgRepository,
-    lightningRepository: GroupLightningRepository,
     onNavigateToRouteAndPopUpInclusive: (Route) -> Unit,
     onNavigateToRoute: (Route) -> Unit,
     /**
@@ -137,7 +132,6 @@ fun ChatRoomMessagingScreen(
                         chatRepository = chatRepository,
                         frostSigningRepository = frostSigningRepository,
                         dkgRepository = dkgRepository,
-                        lightningRepository = lightningRepository,
                     )
                 )
 
@@ -188,23 +182,6 @@ fun ChatRoomMessagingScreen(
                                                 activeUserPublicKey = activeUserPublicKey,
                                                 chatRoomId = chatRoomId,
                                                 dkgSessionId = dkgSessionId
-                                            )
-                                        )
-                                    },
-                                    onOpenIcebergCeremony = { sessionId ->
-                                        onNavigateToRoute.invoke(
-                                            IcebergCeremonyRoute(
-                                                activeUserPublicKey = activeUserPublicKey,
-                                                chatRoomId = chatRoomId,
-                                                sessionId = sessionId
-                                            )
-                                        )
-                                    },
-                                    onOpenLightningWallet = {
-                                        onNavigateToRoute.invoke(
-                                            GroupLightningWalletRoute(
-                                                activeUserPublicKey = activeUserPublicKey,
-                                                chatRoomId = chatRoomId,
                                             )
                                         )
                                     },
@@ -513,7 +490,6 @@ private fun ChatRoomMessagingScreenPreview() {
                 chatRepository = ChatRepository.NO_OP_CHAT_REPOSITORY,
                 frostSigningRepository = FrostSigningRepository.NO_OP_FROST_SIGNING_REPOSITORY,
                 dkgRepository = DkgRepository.NO_OP_DKG_REPOSITORY,
-                lightningRepository = GroupLightningRepository.NO_OP_GROUP_LIGHTNING_REPOSITORY,
                 onNavigateToRouteAndPopUpInclusive = {},
                 onNavigateToRoute = {},
                 onNavigateBack = {},

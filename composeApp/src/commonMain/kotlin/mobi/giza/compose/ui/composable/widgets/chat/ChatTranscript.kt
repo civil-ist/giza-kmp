@@ -32,18 +32,9 @@ import mobi.giza.compose.resources.the_subgroups_key_ceremony_needs_you
 import mobi.giza.compose.resources.the_key_ceremony_needs_you
 import mobi.giza.compose.resources.ceremonies_need_you
 import mobi.giza.compose.database.model.types.DkgApprovalStep
-import mobi.giza.compose.database.model.types.IcebergApprovalStep
 import androidx.compose.material.icons.filled.Bolt
-import mobi.giza.compose.resources.the_lightning_wallet_s_key_ceremony_needs_you
-import mobi.giza.compose.resources.the_lightning_wallet_s_key_is_ready
-import mobi.giza.compose.resources.join_the_ceremony
-import mobi.giza.compose.resources.send_your_contributions
-import mobi.giza.compose.resources.confirm_what_you_saw
-import mobi.giza.compose.resources.open_a_lightning_wallet
 import mobi.giza.compose.resources.open_the_shared_key_ceremony
-import mobi.giza.compose.resources.open_the_lightning_wallet_s_key_ceremony
 import mobi.giza.compose.resources.open_the_proposal
-import mobi.giza.compose.resources.open_the_lightning_wallet
 import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.RequestQuote
@@ -135,10 +126,6 @@ import mobi.giza.compose.ui.composable.widgets.ErrorState
 fun ChatTranscript(
     viewModel: ChatMessageListViewModel,
     onOpenSharedKey: (dkgSessionId: String) -> Unit,
-    /** Opens the Lightning wallet key ceremony an [ChatMessage.ICEBERG_TYPES] line is about. */
-    onOpenIcebergCeremony: (sessionId: String?) -> Unit = {},
-    /** Opens the room's Lightning wallet, where a finished key is opened as a wallet. */
-    onOpenLightningWallet: () -> Unit,
     /**
      * Opens the signing this line is about, by session id -- or the room's
      * whole list of proposals when the line predates [ChatMessage.frostSigningSessionId]
@@ -229,20 +216,7 @@ fun ChatTranscript(
                                 item {
                                     CeremoniesAwaitingYouNotice(
                                         ceremonies = ceremoniesAwaitingYou,
-                                        // Each ceremony has its own screen, and a
-                                        // finished Lightning key is opened from the
-                                        // wallet's.
-                                        onClick = { ceremony ->
-                                            when (ceremony.ask) {
-                                                is ChatMessageListViewModel.Ask.SharedKeyStep,
-                                                is ChatMessageListViewModel.Ask.RoomCreation ->
-                                                    onOpenSharedKey(ceremony.sessionId)
-                                                is ChatMessageListViewModel.Ask.LightningKeyStep ->
-                                                    onOpenIcebergCeremony(ceremony.sessionId)
-                                                ChatMessageListViewModel.Ask.LightningWalletOpening ->
-                                                    onOpenLightningWallet()
-                                            }
-                                        }
+                                        onClick = { ceremony -> onOpenSharedKey(ceremony.sessionId) }
                                     )
                                 }
                             }
@@ -317,15 +291,19 @@ fun ChatTranscript(
                                     return@items
                                 }
 
-                                // The Lightning wallet's key ceremony, the same kind of
-                                // notice as the onchain key's, opening its own screen.
-                                if (localChatMessage.chatMessage.messageType in ChatMessage.ICEBERG_TYPES) {
+                                // What a Lightning wallet's key ceremony and its devices
+                                // wrote, before Giza took no part in one: kept as quiet,
+                                // settled lines that lead nowhere, until the migration
+                                // that deletes them (docs/giza-wallet-removal.md, Phase 5).
+                                if (localChatMessage.chatMessage.messageType in ChatMessage.ICEBERG_TYPES ||
+                                    localChatMessage.chatMessage.messageType in ChatMessage.LIGHTNING_TYPES
+                                ) {
                                     RitualNotice(
                                         localChatMessage = localChatMessage,
-                                        isAnswered = localChatMessage.chatMessage.id in answeredRequests,
-                                        isSettled = localChatMessage.chatMessage.id in settledRequests,
-                                        onClick = { onOpenIcebergCeremony(localChatMessage.chatMessage.dkgSessionId) },
-                                        opens = stringResource(Res.string.open_the_lightning_wallet_s_key_ceremony),
+                                        isAnswered = true,
+                                        isSettled = true,
+                                        onClick = null,
+                                        opens = null,
                                     )
                                     return@items
                                 }
@@ -402,35 +380,18 @@ fun ChatTranscript(
                                     return@items
                                 }
 
-                                // What the Lightning wallet's devices told each other.
-                                // Reports, not asks -- an invoice request is the
-                                // operator's node's to answer -- so they stay quiet,
-                                // and each leads to the wallet it is about.
-                                if (localChatMessage.chatMessage.messageType in ChatMessage.LIGHTNING_TYPES) {
-                                    RitualNotice(
-                                        localChatMessage = localChatMessage,
-                                        isAnswered = true,
-                                        isSettled = true,
-                                        onClick = onOpenLightningWallet,
-                                        opens = stringResource(Res.string.open_the_lightning_wallet),
-                                    )
-                                    return@items
-                                }
-
                                 // Something the group signed. Same treatment and for
                                 // the same reason: nobody said it. Answered and
                                 // settled because it reports rather than asks -- a
                                 // quorum has already signed by the time this line
-                                // exists. It leads nowhere, except the Lightning
-                                // wallet's, which lead to the wallet.
+                                // exists. It leads nowhere.
                                 if (localChatMessage.chatMessage.messageType in ChatMessage.GROUP_IDENTITY_TYPES) {
-                                    val isLightning = localChatMessage.chatMessage.messageType in ChatMessage.GROUP_LIGHTNING_SIGNED_TYPES
                                     RitualNotice(
                                         localChatMessage = localChatMessage,
                                         isAnswered = true,
                                         isSettled = true,
-                                        onClick = if (isLightning) onOpenLightningWallet else null,
-                                        opens = if (isLightning) stringResource(Res.string.open_the_lightning_wallet) else null,
+                                        onClick = null,
+                                        opens = null,
                                     )
                                     return@items
                                 }
@@ -676,14 +637,9 @@ private fun CeremoniesAwaitingYouNotice(
     onClick: (ChatMessageListViewModel.AwaitingCeremony) -> Unit,
 ) {
     val single = ceremonies.singleOrNull()
-    val isLightning = single?.ask is ChatMessageListViewModel.Ask.LightningKeyStep ||
-        single?.ask == ChatMessageListViewModel.Ask.LightningWalletOpening
 
     val headline = when {
         single == null -> stringResource(Res.string.ceremonies_need_you, ceremonies.size)
-        single.ask == ChatMessageListViewModel.Ask.LightningWalletOpening ->
-            stringResource(Res.string.the_lightning_wallet_s_key_is_ready)
-        isLightning -> stringResource(Res.string.the_lightning_wallet_s_key_ceremony_needs_you)
         single.isSubgroup -> stringResource(Res.string.the_subgroups_key_ceremony_needs_you)
         else -> stringResource(Res.string.the_key_ceremony_needs_you)
     }
@@ -701,12 +657,6 @@ private fun CeremoniesAwaitingYouNotice(
                 DkgApprovalStep.ROUND_2 -> stringResource(Res.string.check_the_combined_result)
             }
             is ChatMessageListViewModel.Ask.RoomCreation -> stringResource(Res.string.the_group_has_its_key_finish_setting_it_up)
-            is ChatMessageListViewModel.Ask.LightningKeyStep -> when (ask.step) {
-                IcebergApprovalStep.JOIN -> stringResource(Res.string.join_the_ceremony)
-                IcebergApprovalStep.REVEAL -> stringResource(Res.string.send_your_contributions)
-                IcebergApprovalStep.CONFIRM -> stringResource(Res.string.confirm_what_you_saw)
-            }
-            ChatMessageListViewModel.Ask.LightningWalletOpening -> stringResource(Res.string.open_a_lightning_wallet)
         }
     }
 
@@ -723,7 +673,7 @@ private fun CeremoniesAwaitingYouNotice(
             horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.space125),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(if (isLightning) Icons.Default.Bolt else Icons.Default.Key, contentDescription = Decorative)
+            Icon(Icons.Default.Key, contentDescription = Decorative)
 
             Column(
                 modifier = Modifier.weight(1f),

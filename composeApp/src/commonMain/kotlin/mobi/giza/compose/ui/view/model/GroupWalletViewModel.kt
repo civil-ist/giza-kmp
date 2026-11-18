@@ -7,7 +7,6 @@ import mobi.giza.compose.database.model.GroupTransaction
 import mobi.giza.compose.ui.view.state.SpendRow
 import mobi.giza.compose.ui.view.state.SpendStatus
 import mobi.giza.compose.wallet.GroupSpend
-import mobi.giza.compose.wallet.lightning.GroupSweep
 import mobi.giza.compose.wallet.GroupSpendBuilder
 import mobi.giza.compose.wallet.GroupTransactionWatcher
 import mobi.giza.compose.wallet.GroupWalletRollout
@@ -211,14 +210,12 @@ class GroupWalletViewModel(
 
     /** Checked once per session: the PSBT is write-once, so what it says cannot change. */
     private val checkedSpends = mutableMapOf<String, GroupSpend.Checked?>()
-    private val checkedSweeps = mutableMapOf<String, GroupSweep.Checked?>()
 
     private suspend fun rowOf(transaction: GroupTransaction): SpendRow {
         val sessionId = transaction.frostSigningSessionId
         val spend = checkedSpends.getOrPut(sessionId) { frostSigningRepository.checkedSpend(sessionId) }
-        val sweep = if (spend == null) checkedSweeps.getOrPut(sessionId) { frostSigningRepository.checkedSweep(sessionId) } else null
         val stage = frostSigningRepository.getSessionById(sessionId)?.stage
-        return SpendRow(transaction = transaction, status = SpendStatus.of(stage, transaction), spend = spend, sweep = sweep)
+        return SpendRow(transaction = transaction, status = SpendStatus.of(stage, transaction), spend = spend)
     }
 
     /** Sends a signed spend again now. Only worth anything while Electrum has not reported it back. */

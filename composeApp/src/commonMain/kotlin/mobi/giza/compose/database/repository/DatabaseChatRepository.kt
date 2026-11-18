@@ -3,7 +3,6 @@ package mobi.giza.compose.database.repository
 import mobi.giza.compose.managers.GuardianDerivation
 import mobi.giza.compose.nostr.subgroup.WalletPolicyReading
 import fr.acinq.bitcoin.Chain
-import mobi.giza.compose.managers.GroupLightningWalletManager
 import mobi.giza.compose.managers.GroupWalletManager
 import mobi.giza.compose.managers.GuardianManager
 import mobi.giza.compose.managers.GroupWalletDerivation
@@ -157,9 +156,6 @@ class DatabaseChatRepository(
         logger.e("Error reading the guardians of $chatRoomId", e)
         null
     }
-
-    override suspend fun lightningParticipants(chatRoomId: String, chain: Chain): Set<HexKey> =
-        runCatching { GroupLightningWalletManager.current(database, chatRoomId, chain)?.statement?.participants?.toSet() }.getOrNull().orEmpty()
 
     override suspend fun groupWallet(chatRoomId: String, chain: Chain): GroupWallet? = try {
         GroupWalletManager.walletFor(database, chatRoomId, chain)

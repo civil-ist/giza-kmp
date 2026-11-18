@@ -170,7 +170,7 @@ class ProposalListViewModel(
                         ?: ProposedSpend.UNREADABLE
                 )
             } else if (local.session.subject == FrostSigningSubject.SWEEP) {
-                listOf(frostSigningRepository.checkedSweep(local.session.id)?.let(ProposedSpend::summarize) ?: ProposedSpend.UNREADABLE_SWEEP)
+                listOf(ProposedSpend.SWEEP)
             } else {
                 events.map { ProposedEvent.summarize(it) }
             },
