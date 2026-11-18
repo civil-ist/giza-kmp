@@ -1,14 +1,14 @@
-package com.machankura.bennu.compose.managers
+package mobi.giza.compose.managers
 
-import com.machankura.bennu.compose.managers.LineageExample.heldBy
-import com.machankura.bennu.compose.managers.LineageExample.m
-import com.machankura.bennu.compose.managers.LineageExample.n
-import com.machankura.bennu.compose.managers.LineageExample.p
-import com.machankura.bennu.compose.managers.LineageExample.r
-import com.machankura.bennu.compose.managers.LineageExample.rent
-import com.machankura.bennu.compose.managers.LineageExample.rentGuardians
-import com.machankura.bennu.compose.managers.LineageExample.savings
-import com.machankura.bennu.compose.managers.LineageExample.savingsGuardians
+import mobi.giza.compose.managers.LineageExample.heldBy
+import mobi.giza.compose.managers.LineageExample.m
+import mobi.giza.compose.managers.LineageExample.n
+import mobi.giza.compose.managers.LineageExample.p
+import mobi.giza.compose.managers.LineageExample.r
+import mobi.giza.compose.managers.LineageExample.rent
+import mobi.giza.compose.managers.LineageExample.rentGuardians
+import mobi.giza.compose.managers.LineageExample.savings
+import mobi.giza.compose.managers.LineageExample.savingsGuardians
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse

@@ -1,14 +1,14 @@
-package com.machankura.bennu.compose.nostr.frost
+package mobi.giza.compose.nostr.frost
 
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.core.Kind
 import kotlinx.serialization.json.jsonArray
-import com.machankura.bennu.compose.network.serialization.CommonJson
-import com.machankura.bennu.compose.nostr.frost.tags.FrostKeyTag
-import com.machankura.bennu.compose.nostr.frost.tags.FrostSessionIdTag
-import com.machankura.bennu.compose.nostr.frost.tags.FrostSignerIdsTag
-import com.machankura.bennu.compose.nostr.frost.tags.FrostSilentMembersTag
+import mobi.giza.compose.network.serialization.CommonJson
+import mobi.giza.compose.nostr.frost.tags.FrostKeyTag
+import mobi.giza.compose.nostr.frost.tags.FrostSessionIdTag
+import mobi.giza.compose.nostr.frost.tags.FrostSignerIdsTag
+import mobi.giza.compose.nostr.frost.tags.FrostSilentMembersTag
 
 /**
  * The nostr kinds a FROST signing session is carried on.

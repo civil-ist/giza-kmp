@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.nostr.frost.tags
+package mobi.giza.compose.nostr.frost.tags
 
 import com.vitorpamplona.quartz.nip01Core.core.has
 import com.vitorpamplona.quartz.utils.ensure

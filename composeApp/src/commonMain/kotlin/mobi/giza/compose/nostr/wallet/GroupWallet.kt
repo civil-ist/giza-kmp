@@ -1,9 +1,9 @@
-package com.machankura.bennu.compose.nostr.wallet
+package mobi.giza.compose.nostr.wallet
 
-import com.machankura.bennu.compose.nostr.subgroup.allows
-import com.machankura.bennu.compose.nostr.subgroup.WalletPolicyReading
-import com.machankura.bennu.compose.database.model.GroupSignedEvent
-import com.machankura.bennu.compose.managers.GroupWalletDerivation
+import mobi.giza.compose.nostr.subgroup.allows
+import mobi.giza.compose.nostr.subgroup.WalletPolicyReading
+import mobi.giza.compose.database.model.GroupSignedEvent
+import mobi.giza.compose.managers.GroupWalletDerivation
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import fr.acinq.bitcoin.Chain
 import kotlin.time.Instant

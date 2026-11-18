@@ -1,25 +1,25 @@
-package com.machankura.bennu.compose.ui.view.model
+package mobi.giza.compose.ui.view.model
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
-import com.machankura.bennu.compose.database.model.BroadcastStatus
-import com.machankura.bennu.compose.database.model.BroadcastNostrEventRequest
-import com.machankura.bennu.compose.database.model.SynchronizeNostrEventRequest
-import com.machankura.bennu.compose.database.model.types.SynchronizationFilter
-import com.machankura.bennu.compose.network.dto.toRelayDTO
-import com.machankura.bennu.compose.AppLifecycle
-import com.machankura.bennu.compose.managers.LiveSubscriptionManager
-import com.machankura.bennu.compose.network.relays.RelayPool
-import com.machankura.bennu.compose.network.relays.RelaysSocketManager
-import com.machankura.bennu.compose.network.relays.isRelayBackPressure
-import com.machankura.bennu.compose.network.sockets.NostrIncomingMessage
-import com.machankura.bennu.compose.network.sockets.DefaultNostrSocketClientFactory
-import com.machankura.bennu.compose.repository.CachingImportRepository
-import com.machankura.bennu.compose.repository.ChatRepository
-import com.machankura.bennu.compose.repository.NostrRepository
-import com.machankura.bennu.compose.repository.RelayRepository
+import mobi.giza.compose.database.model.BroadcastStatus
+import mobi.giza.compose.database.model.BroadcastNostrEventRequest
+import mobi.giza.compose.database.model.SynchronizeNostrEventRequest
+import mobi.giza.compose.database.model.types.SynchronizationFilter
+import mobi.giza.compose.network.dto.toRelayDTO
+import mobi.giza.compose.AppLifecycle
+import mobi.giza.compose.managers.LiveSubscriptionManager
+import mobi.giza.compose.network.relays.RelayPool
+import mobi.giza.compose.network.relays.RelaysSocketManager
+import mobi.giza.compose.network.relays.isRelayBackPressure
+import mobi.giza.compose.network.sockets.NostrIncomingMessage
+import mobi.giza.compose.network.sockets.DefaultNostrSocketClientFactory
+import mobi.giza.compose.repository.CachingImportRepository
+import mobi.giza.compose.repository.ChatRepository
+import mobi.giza.compose.repository.NostrRepository
+import mobi.giza.compose.repository.RelayRepository
 import co.touchlab.kermit.Logger
 import com.vitorpamplona.negentropy.Negentropy
 import com.vitorpamplona.negentropy.storage.StorageVector
@@ -31,8 +31,8 @@ import com.vitorpamplona.quartz.nip01Core.relay.filters.Filter
 import com.vitorpamplona.quartz.nip77Negentropy.NegCloseCmd
 import com.vitorpamplona.quartz.nip77Negentropy.NegMsgCmd
 import com.vitorpamplona.quartz.nip77Negentropy.NegOpenCmd
-import com.machankura.bennu.compose.identity.Identity
-import com.machankura.bennu.compose.identity.toKeyPair
+import mobi.giza.compose.identity.Identity
+import mobi.giza.compose.identity.toKeyPair
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -57,7 +57,7 @@ import com.vitorpamplona.quartz.nip65RelayList.AdvertisedRelayListEvent
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
-import com.machankura.bennu.compose.nostr.SignInSync
+import mobi.giza.compose.nostr.SignInSync
 import kotlinx.coroutines.sync.withPermit
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
@@ -392,8 +392,8 @@ class SynchronizationViewModel(
      * profile.
      */
     private suspend fun followSignInHop(
-        nostrEvent: com.machankura.bennu.compose.database.model.NostrEvent,
-        request: com.machankura.bennu.compose.database.model.SynchronizeNostrEventRequest,
+        nostrEvent: mobi.giza.compose.database.model.NostrEvent,
+        request: mobi.giza.compose.database.model.SynchronizeNostrEventRequest,
     ) {
         if (request.purpose != SignInSync.PURPOSE || request.level != 0) return
         if (nostrEvent.kind != AdvertisedRelayListEvent.KIND) return
@@ -679,7 +679,7 @@ class SynchronizationViewModel(
      * A row the vector cannot hold is a row this device cannot reconcile; dropping it costs one
      * event's worth of extra transfer, where letting it through costs the entire sync.
      */
-    private fun List<com.machankura.bennu.compose.database.model.NostrEvent>.toNegentropy(): Negentropy {
+    private fun List<mobi.giza.compose.database.model.NostrEvent>.toNegentropy(): Negentropy {
         val storage = StorageVector()
         val seen = HashSet<String>(size)
 
@@ -711,7 +711,7 @@ class SynchronizationViewModel(
      * we have.
      */
     private suspend fun applyReconciliation(
-        negentropySynchronizeRequest: com.machankura.bennu.compose.database.model.NegentropySynchronizeRequest,
+        negentropySynchronizeRequest: mobi.giza.compose.database.model.NegentropySynchronizeRequest,
         needIds: Set<String>,
         sendIds: Set<String>,
         localEventIds: Set<String>,

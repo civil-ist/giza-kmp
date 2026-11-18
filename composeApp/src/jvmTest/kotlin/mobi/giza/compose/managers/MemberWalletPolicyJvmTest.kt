@@ -1,26 +1,26 @@
-package com.machankura.bennu.compose.managers
+package mobi.giza.compose.managers
 
 import kotlin.test.assertFalse
-import com.machankura.bennu.compose.nostr.wallet.MemberWalletCertificateEvent
+import mobi.giza.compose.nostr.wallet.MemberWalletCertificateEvent
 import kotlin.test.assertTrue
 import kotlin.test.assertNotNull
 import kotlin.test.assertFailsWith
-import com.machankura.bennu.compose.managers.GroupFixtures.thresholdKeyOf
-import com.machankura.bennu.compose.nostr.wallet.MemberWalletRequestEvent
+import mobi.giza.compose.managers.GroupFixtures.thresholdKeyOf
+import mobi.giza.compose.nostr.wallet.MemberWalletRequestEvent
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import fr.acinq.secp256k1.Hex
 import fr.acinq.bitcoin.PrivateKey
 import fr.acinq.bitcoin.ByteVector32
 import fr.acinq.bitcoin.Chain
 import androidx.room3.Room
-import com.machankura.bennu.compose.database.BennuDatabase
-import com.machankura.bennu.compose.database.builder.getRoomDatabase
-import com.machankura.bennu.compose.managers.GroupFixtures.filePolicy
-import com.machankura.bennu.compose.managers.GroupFixtures.keyMaterial
-import com.machankura.bennu.compose.managers.GroupFixtures.memberWalletPolicy
-import com.machankura.bennu.compose.managers.GroupFixtures.roomOf
-import com.machankura.bennu.compose.nostr.wallet.MemberWalletPolicyEvent
-import com.machankura.bennu.compose.text.ProposedEvent
+import mobi.giza.compose.database.GizaDatabase
+import mobi.giza.compose.database.builder.getRoomDatabase
+import mobi.giza.compose.managers.GroupFixtures.filePolicy
+import mobi.giza.compose.managers.GroupFixtures.keyMaterial
+import mobi.giza.compose.managers.GroupFixtures.memberWalletPolicy
+import mobi.giza.compose.managers.GroupFixtures.roomOf
+import mobi.giza.compose.nostr.wallet.MemberWalletPolicyEvent
+import mobi.giza.compose.text.ProposedEvent
 import kotlinx.coroutines.runBlocking
 import kotlin.test.AfterTest
 import kotlin.test.Test
@@ -33,7 +33,7 @@ import kotlin.test.assertNull
  * -- `docs/member-wallet-delay.md`.
  */
 class MemberWalletPolicyJvmTest {
-    private val db: BennuDatabase = getRoomDatabase(Room.inMemoryDatabaseBuilder<BennuDatabase>())
+    private val db: GizaDatabase = getRoomDatabase(Room.inMemoryDatabaseBuilder<GizaDatabase>())
 
     @AfterTest
     fun closeDb() = db.close()
@@ -66,7 +66,7 @@ class MemberWalletPolicyJvmTest {
         // Filed under this room, signed by another: nothing a device can act on.
         val forged = memberWalletPolicy(stranger, 6)
         db.groupSignedEventDao().upsert(
-            com.machankura.bennu.compose.database.model.GroupSignedEvent.fromEvent(forged, chatRoomId = groupRoom, derivationPath = null, frostSigningSessionId = null)
+            mobi.giza.compose.database.model.GroupSignedEvent.fromEvent(forged, chatRoomId = groupRoom, derivationPath = null, frostSigningSessionId = null)
         )
         assertNull(MemberWalletManager.policyFor(db, groupRoom))
     }

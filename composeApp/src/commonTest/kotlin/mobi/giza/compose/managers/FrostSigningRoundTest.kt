@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.managers
+package mobi.giza.compose.managers
 
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.crypto.EventHasher
@@ -19,12 +19,12 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlin.time.Instant
-import com.machankura.bennu.compose.database.model.DkgSession
-import com.machankura.bennu.compose.database.model.FrostSigningItem
-import com.machankura.bennu.compose.database.model.FrostSigningSession
-import com.machankura.bennu.compose.database.model.types.FrostSigningStage
-import com.machankura.bennu.compose.extensions.toHex
-import com.machankura.bennu.compose.nostr.frost.FrostSigningEvents
+import mobi.giza.compose.database.model.DkgSession
+import mobi.giza.compose.database.model.FrostSigningItem
+import mobi.giza.compose.database.model.FrostSigningSession
+import mobi.giza.compose.database.model.types.FrostSigningStage
+import mobi.giza.compose.extensions.toHex
+import mobi.giza.compose.nostr.frost.FrostSigningEvents
 
 /**
  * The two rounds a signing session runs, against real FROST.

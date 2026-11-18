@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.ui.view.model
+package mobi.giza.compose.ui.view.model
 
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
@@ -24,9 +24,9 @@ class WriteNewNoteViewModel(
     val replyToNostrEventId: HexKey?,
     val quotedNostrEventId: HexKey?,
 
-    initialWriteNewNoteUIState: com.machankura.bennu.compose.ui.view.state.WriteNewNoteUIState,
-    val writeNewNoteFormState: com.machankura.bennu.compose.ui.view.state.form.WriteNewNoteFormState = com.machankura.bennu.compose.ui.view.state.form.WriteNewNoteFormState(),
-    val nostrRepository: com.machankura.bennu.compose.repository.NostrRepository
+    initialWriteNewNoteUIState: mobi.giza.compose.ui.view.state.WriteNewNoteUIState,
+    val writeNewNoteFormState: mobi.giza.compose.ui.view.state.form.WriteNewNoteFormState = mobi.giza.compose.ui.view.state.form.WriteNewNoteFormState(),
+    val nostrRepository: mobi.giza.compose.repository.NostrRepository
 ): ViewModel() {
     companion object {
         private const val TAG = "WriteNewNoteViewModel"
@@ -35,8 +35,8 @@ class WriteNewNoteViewModel(
             activeUserPublicKey: HexKey,
             replyToNostrEventId: HexKey?,
             quotedNostrEventId: HexKey?,
-            initialWriteNewNoteUIState: com.machankura.bennu.compose.ui.view.state.WriteNewNoteUIState,
-            nostrRepository: com.machankura.bennu.compose.repository.NostrRepository,
+            initialWriteNewNoteUIState: mobi.giza.compose.ui.view.state.WriteNewNoteUIState,
+            nostrRepository: mobi.giza.compose.repository.NostrRepository,
         ): ViewModelProvider.Factory = viewModelFactory {
             initializer {
                 WriteNewNoteViewModel(
@@ -54,13 +54,13 @@ class WriteNewNoteViewModel(
 
     val isActionPending: MutableState<Boolean> = mutableStateOf(false)
 
-    var writeNewNoteUIState: com.machankura.bennu.compose.ui.view.state.WriteNewNoteUIState by mutableStateOf(initialWriteNewNoteUIState)
+    var writeNewNoteUIState: mobi.giza.compose.ui.view.state.WriteNewNoteUIState by mutableStateOf(initialWriteNewNoteUIState)
         private set
 
-    var mentionableProfiles = mutableStateListOf<com.machankura.bennu.compose.database.model.Profile>()
+    var mentionableProfiles = mutableStateListOf<mobi.giza.compose.database.model.Profile>()
         private set
 
-    var mentionedProfiles = mutableStateListOf<com.machankura.bennu.compose.database.model.Profile>()
+    var mentionedProfiles = mutableStateListOf<mobi.giza.compose.database.model.Profile>()
         private set
 
     var atSymbolRange = mutableStateOf<TextRange?>(null)
@@ -78,7 +78,7 @@ class WriteNewNoteViewModel(
         }
     }
 
-    fun addProfileToMentionedProfiles(profile: com.machankura.bennu.compose.database.model.Profile) {
+    fun addProfileToMentionedProfiles(profile: mobi.giza.compose.database.model.Profile) {
         atSymbolRange.value?.let { range ->
             mentionedProfiles.add(profile)
             writeNewNoteFormState.textFieldForm.textFieldState.edit {
@@ -121,27 +121,27 @@ class WriteNewNoteViewModel(
                 activePublicKey
             ).collect { profileWithFollowing ->
                 writeNewNoteUIState = if (profileWithFollowing != null) {
-                    com.machankura.bennu.compose.ui.view.state.WriteNewNoteUIState.InputPrompt(
+                    mobi.giza.compose.ui.view.state.WriteNewNoteUIState.InputPrompt(
                         localProfile = profileWithFollowing,
                         inReplyToNostrEvent = nostrEventBeingRepliedTo,
                         quotedNostrEvent = nostrEventBeingQuoted
                     )
                 } else {
-                    com.machankura.bennu.compose.ui.view.state.WriteNewNoteUIState.Error
+                    mobi.giza.compose.ui.view.state.WriteNewNoteUIState.Error
                 }
             }
         }
     }
 
     fun confirmNote(
-        localProfile: com.machankura.bennu.compose.database.model.intermdiate.LocalProfileWithFollowing,
-        inReplyToNostrEvent: com.machankura.bennu.compose.database.model.intermdiate.LocalNostrEvent?,
-        quotedNostrEvent: com.machankura.bennu.compose.database.model.intermdiate.LocalNostrEvent?
+        localProfile: mobi.giza.compose.database.model.intermdiate.LocalProfileWithFollowing,
+        inReplyToNostrEvent: mobi.giza.compose.database.model.intermdiate.LocalNostrEvent?,
+        quotedNostrEvent: mobi.giza.compose.database.model.intermdiate.LocalNostrEvent?
     ) {
         validateInput().let { isInputValid ->
             if (isInputValid) {
                 writeNewNoteUIState =
-                    com.machankura.bennu.compose.ui.view.state.WriteNewNoteUIState.ConfirmNote(
+                    mobi.giza.compose.ui.view.state.WriteNewNoteUIState.ConfirmNote(
                         localProfile = localProfile,
                         inReplyToNostrEvent = inReplyToNostrEvent,
                         quotedNostrEvent = quotedNostrEvent,
@@ -165,16 +165,16 @@ class WriteNewNoteViewModel(
     fun createNewNote(
         activeUserPublicKey: HexKey,
         onNostrEventPublished: () -> Unit,
-        inReplyToNostrEvent: com.machankura.bennu.compose.database.model.intermdiate.LocalNostrEvent? = null,
-        quotedNostrEvent: com.machankura.bennu.compose.database.model.intermdiate.LocalNostrEvent? = null,
+        inReplyToNostrEvent: mobi.giza.compose.database.model.intermdiate.LocalNostrEvent? = null,
+        quotedNostrEvent: mobi.giza.compose.database.model.intermdiate.LocalNostrEvent? = null,
     ) {
         logger.d { "createAccount" }
         isActionPending.value = true
 
         viewModelScope.launch(Dispatchers.IO) {
-            val mentionedPublicKeys = com.machankura.bennu.compose.ui.composable.widgets.content.ContentParser.parse(
+            val mentionedPublicKeys = mobi.giza.compose.ui.composable.widgets.content.ContentParser.parse(
                 writeNewNoteFormState.textFieldForm.textFieldState.text.toString(),
-            ).filterIsInstance<com.machankura.bennu.compose.ui.composable.widgets.content.ContentSegment.NostrProfileSegment>().map { it.pubkey }
+            ).filterIsInstance<mobi.giza.compose.ui.composable.widgets.content.ContentSegment.NostrProfileSegment>().map { it.pubkey }
 
             nostrRepository.createNewTextNote(
                 publicKey = activeUserPublicKey,
@@ -183,7 +183,7 @@ class WriteNewNoteViewModel(
                 inReplyToNostrEvent = inReplyToNostrEvent,
                 quotedNostrEvent = quotedNostrEvent,
                 onError = {
-                    writeNewNoteUIState = com.machankura.bennu.compose.ui.view.state.WriteNewNoteUIState.Error
+                    writeNewNoteUIState = mobi.giza.compose.ui.view.state.WriteNewNoteUIState.Error
                 },
                 onSuccess = onNostrEventPublished
             )

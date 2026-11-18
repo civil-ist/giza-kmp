@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.ui.composable.navigation
+package mobi.giza.compose.ui.composable.navigation
 
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Forum
@@ -7,15 +7,15 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.navigation.NavDestination
 import androidx.navigation.NavDestination.Companion.hasRoute
-import bennu.composeapp.generated.resources.Res
-import bennu.composeapp.generated.resources.messages
-import bennu.composeapp.generated.resources.profile
-import bennu.composeapp.generated.resources.search
+import mobi.giza.compose.resources.Res
+import mobi.giza.compose.resources.messages
+import mobi.giza.compose.resources.profile
+import mobi.giza.compose.resources.search
 import org.jetbrains.compose.resources.StringResource
-import com.machankura.bennu.compose.ui.composable.navigation.routes.ActiveProfileRoute
-import com.machankura.bennu.compose.ui.composable.navigation.routes.HomeRoute
-import com.machankura.bennu.compose.ui.composable.navigation.routes.Route
-import com.machankura.bennu.compose.ui.composable.navigation.routes.SearchRoute
+import mobi.giza.compose.ui.composable.navigation.routes.ActiveProfileRoute
+import mobi.giza.compose.ui.composable.navigation.routes.HomeRoute
+import mobi.giza.compose.ui.composable.navigation.routes.Route
+import mobi.giza.compose.ui.composable.navigation.routes.SearchRoute
 
 /**
  * The three destinations the navigation component switches between.

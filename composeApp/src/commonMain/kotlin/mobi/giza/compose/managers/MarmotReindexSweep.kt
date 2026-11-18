@@ -1,8 +1,8 @@
-package com.machankura.bennu.compose.managers
+package mobi.giza.compose.managers
 
 import co.touchlab.kermit.Logger
 import kotlinx.coroutines.CancellationException
-import com.machankura.bennu.compose.database.model.types.MarmotReindexReport
+import mobi.giza.compose.database.model.types.MarmotReindexReport
 
 /**
  * Reads a backlog of group events again, repeatedly, until repeating stops helping.

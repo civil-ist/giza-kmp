@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.ui.view.model
+package mobi.giza.compose.ui.view.model
 
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
@@ -12,16 +12,16 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import co.touchlab.kermit.Logger
-import com.machankura.bennu.compose.database.model.MemberWalletSpend
-import com.machankura.bennu.compose.managers.MemberWalletManager
-import com.machankura.bennu.compose.repository.MemberWalletRepository
-import com.machankura.bennu.compose.text.SatsInput
-import com.machankura.bennu.compose.text.parseSats
-import com.machankura.bennu.compose.ui.view.state.MemberSendUIState
-import com.machankura.bennu.compose.wallet.GroupOnchainWallets
-import com.machankura.bennu.compose.wallet.GroupSpend
-import com.machankura.bennu.compose.wallet.GroupSpendBuilder
-import com.machankura.bennu.compose.wallet.GroupWalletRollout
+import mobi.giza.compose.database.model.MemberWalletSpend
+import mobi.giza.compose.managers.MemberWalletManager
+import mobi.giza.compose.repository.MemberWalletRepository
+import mobi.giza.compose.text.SatsInput
+import mobi.giza.compose.text.parseSats
+import mobi.giza.compose.ui.view.state.MemberSendUIState
+import mobi.giza.compose.wallet.GroupOnchainWallets
+import mobi.giza.compose.wallet.GroupSpend
+import mobi.giza.compose.wallet.GroupSpendBuilder
+import mobi.giza.compose.wallet.GroupWalletRollout
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import fr.acinq.bitcoin.Chain
 import fr.acinq.bitcoin.OutPoint

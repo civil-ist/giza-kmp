@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.database.migrations
+package mobi.giza.compose.database.migrations
 
 import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
@@ -28,7 +28,7 @@ class LightningProtocolLinesMigrationJvmTest {
 
     private val schemas: File =
         (File("schemas").takeIf { it.isDirectory } ?: File("composeApp/schemas"))
-            .resolve("com.machankura.bennu.compose.database.BennuDatabase")
+            .resolve("mobi.giza.compose.database.GizaDatabase")
 
     private fun createV32() {
         Json.parseToJsonElement(schemas.resolve("32.json").readText())

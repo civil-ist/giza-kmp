@@ -1,10 +1,10 @@
-package com.machankura.bennu.compose.database.dao
+package mobi.giza.compose.database.dao
 
 import androidx.room3.Dao
 import androidx.room3.Insert
 import androidx.room3.OnConflictStrategy
 import androidx.room3.Query
-import com.machankura.bennu.compose.database.model.GroupLightningSeed
+import mobi.giza.compose.database.model.GroupLightningSeed
 
 @Dao
 interface GroupLightningSeedDao {

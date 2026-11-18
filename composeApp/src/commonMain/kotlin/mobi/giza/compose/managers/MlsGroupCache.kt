@@ -1,8 +1,8 @@
-package com.machankura.bennu.compose.managers
+package mobi.giza.compose.managers
 
 import co.touchlab.kermit.Logger
 import com.vitorpamplona.quartz.marmot.mls.group.MlsGroup
-import com.machankura.bennu.compose.extensions.toHex
+import mobi.giza.compose.extensions.toHex
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 

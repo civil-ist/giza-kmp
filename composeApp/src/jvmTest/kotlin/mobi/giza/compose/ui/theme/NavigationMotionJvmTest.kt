@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.ui.theme
+package mobi.giza.compose.ui.theme
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -75,12 +75,12 @@ class NavigationMotionJvmTest {
                 controller = rememberNavController()
                 // Through the theme's parameter rather than by providing the local
                 // around it. Providing it outside is what this test did first, and
-                // `BennuTheme` silently overwrote it -- the reduced case read 54dp of
-                // slide. That is also why `reducedMotion` is a `BennuTheme` parameter
+                // `GizaTheme` silently overwrote it -- the reduced case read 54dp of
+                // slide. That is also why `reducedMotion` is a `GizaTheme` parameter
                 // rather than something the theme only reads from the platform: the
                 // desktop actual is a hardcoded `false`, and a value nothing can override
                 // is a value nothing can test either.
-                BennuTheme(reducedMotion = reducedMotion) {
+                GizaTheme(reducedMotion = reducedMotion) {
                     NavHost(
                         navController = controller,
                         startDestination = First,

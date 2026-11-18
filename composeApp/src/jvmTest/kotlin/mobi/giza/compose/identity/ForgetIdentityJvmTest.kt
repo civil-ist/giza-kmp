@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.identity
+package mobi.giza.compose.identity
 
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
@@ -11,7 +11,7 @@ import kotlinx.coroutines.runBlocking
 import okio.Path.Companion.toPath
 import org.junit.Rule
 import org.junit.rules.TemporaryFolder
-import com.machankura.bennu.compose.repository.NostrRepository
+import mobi.giza.compose.repository.NostrRepository
 import kotlin.test.Test
 import kotlin.test.assertEquals
 

@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.database.model
+package mobi.giza.compose.database.model
 
 import androidx.room3.Entity
 import androidx.room3.ForeignKey
@@ -33,5 +33,5 @@ data class ChatMessageNostrEventRelation(
     override val createdAt: Instant = Clock.System.now(),
     override val updatedAt: Instant = Clock.System.now(),
     override val savedAt: Instant = Clock.System.now(),
-): com.machankura.bennu.compose.database.model.traits.TimestampedEntity,
-    com.machankura.bennu.compose.database.model.traits.LocalStoreEntity
+): mobi.giza.compose.database.model.traits.TimestampedEntity,
+    mobi.giza.compose.database.model.traits.LocalStoreEntity

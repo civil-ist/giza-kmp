@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.exceptions
+package mobi.giza.compose.exceptions
 
 /**
  * The room is mid-way through settling a fork -- two members committed against

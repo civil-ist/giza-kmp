@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.managers
+package mobi.giza.compose.managers
 
 import androidx.room3.Room
 import com.vitorpamplona.quartz.nip01Core.core.toHexKey
@@ -13,13 +13,13 @@ import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
-import com.machankura.bennu.compose.database.BennuDatabase
-import com.machankura.bennu.compose.database.builder.getRoomDatabase
-import com.machankura.bennu.compose.database.model.NostrEvent
-import com.machankura.bennu.compose.database.model.Profile
-import com.machankura.bennu.compose.database.repository.DatabaseChatRepository
-import com.machankura.bennu.compose.extensions.toHex
-import com.machankura.bennu.compose.nostr.MarmotProfile
+import mobi.giza.compose.database.GizaDatabase
+import mobi.giza.compose.database.builder.getRoomDatabase
+import mobi.giza.compose.database.model.NostrEvent
+import mobi.giza.compose.database.model.Profile
+import mobi.giza.compose.database.repository.DatabaseChatRepository
+import mobi.giza.compose.extensions.toHex
+import mobi.giza.compose.nostr.MarmotProfile
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
 import kotlin.time.Clock
@@ -43,8 +43,8 @@ import kotlin.time.Clock
  */
 class MarmotGroupCreationJvmTest {
 
-    private val db: BennuDatabase = getRoomDatabase(
-        Room.inMemoryDatabaseBuilder<BennuDatabase>()
+    private val db: GizaDatabase = getRoomDatabase(
+        Room.inMemoryDatabaseBuilder<GizaDatabase>()
     )
 
     @AfterTest

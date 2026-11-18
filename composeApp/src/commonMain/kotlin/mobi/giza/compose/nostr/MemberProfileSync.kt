@@ -1,10 +1,10 @@
-package com.machankura.bennu.compose.nostr
+package mobi.giza.compose.nostr
 
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.metadata.MetadataEvent
-import com.machankura.bennu.compose.database.model.NegentropySynchronizeRequest
-import com.machankura.bennu.compose.database.model.intermdiate.LocalChatRoom
-import com.machankura.bennu.compose.database.model.types.SynchronizationFilter
+import mobi.giza.compose.database.model.NegentropySynchronizeRequest
+import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
+import mobi.giza.compose.database.model.types.SynchronizationFilter
 
 /**
  * Asking the relays who a room's members are, for the members this device cannot name.

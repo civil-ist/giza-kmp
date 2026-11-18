@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.exceptions
+package mobi.giza.compose.exceptions
 
 /**
  * A peer's KeyPackage cannot join this room because its leaf is on the wrong Marmot

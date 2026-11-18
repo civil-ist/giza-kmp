@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.nostr.wallet
+package mobi.giza.compose.nostr.wallet
 
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.crypto.EventHasher

@@ -1,14 +1,14 @@
-package com.machankura.bennu.compose.ui.view.model
+package mobi.giza.compose.ui.view.model
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
-import com.machankura.bennu.compose.database.model.intermdiate.LocalAccount
-import com.machankura.bennu.compose.ui.composable.navigation.routes.SovereignWalletStartupRoute
-import com.machankura.bennu.compose.ui.view.state.NavigationUIState
+import mobi.giza.compose.database.model.intermdiate.LocalAccount
+import mobi.giza.compose.ui.composable.navigation.routes.SovereignWalletStartupRoute
+import mobi.giza.compose.ui.view.state.NavigationUIState
 import co.touchlab.kermit.Logger
-import com.machankura.bennu.compose.identity.Identity
+import mobi.giza.compose.identity.Identity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
@@ -25,7 +25,7 @@ import kotlin.time.Duration.Companion.milliseconds
 class NavigationViewModel(
     val activeIdentityStateFlow: StateFlow<Identity?>,
     initialNavigationUIState: NavigationUIState,
-    val nostrRepository: com.machankura.bennu.compose.repository.NostrRepository,
+    val nostrRepository: mobi.giza.compose.repository.NostrRepository,
     val scope: CoroutineScope,
 ): ViewModel() {
 
@@ -38,7 +38,7 @@ class NavigationViewModel(
         fun factory(
             activeIdentity: StateFlow<Identity?>,
             initialNavigationUIState: NavigationUIState,
-            nostrRepository: com.machankura.bennu.compose.repository.NostrRepository,
+            nostrRepository: mobi.giza.compose.repository.NostrRepository,
             scope: CoroutineScope,
         ): ViewModelProvider.Factory = viewModelFactory {
             initializer {

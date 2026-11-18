@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.ui.composable
+package mobi.giza.compose.ui.composable
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -45,50 +45,50 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.lifecycle.viewmodel.compose.viewModel
-import bennu.composeapp.generated.resources.Res
-import bennu.composeapp.generated.resources.backup_confirmation
-import bennu.composeapp.generated.resources.cancel
-import bennu.composeapp.generated.resources.copied_the_nsec
-import bennu.composeapp.generated.resources.copy_nsec
-import bennu.composeapp.generated.resources.could_not_forget_the_key_please_try_again
-import bennu.composeapp.generated.resources.could_not_unlock_your_key_please_try
-import bennu.composeapp.generated.resources.bennu_will_delete_the_nsec_for_s_from_this
-import bennu.composeapp.generated.resources.display_nostr_secret_key
-import bennu.composeapp.generated.resources.forget
-import bennu.composeapp.generated.resources.forget_this_key
-import bennu.composeapp.generated.resources.forget_this_key_question
-import bennu.composeapp.generated.resources.hide
-import bennu.composeapp.generated.resources.i_have_saved_my_nostr_secret_key_somewhere
-import bennu.composeapp.generated.resources.i_understand_that_if_i_lose_this_phone_and_my_key
-import bennu.composeapp.generated.resources.keep_this_key_safe_do_not_share_it
-import bennu.composeapp.generated.resources.key_forgotten
-import bennu.composeapp.generated.resources.loading_preferences
-import bennu.composeapp.generated.resources.lose_this_phone_before_you_do_and_the
-import bennu.composeapp.generated.resources.no_identity_is_open_on_this_device_so_there
-import bennu.composeapp.generated.resources.nostr_secret_key
-import bennu.composeapp.generated.resources.remove_the_key_from_this_device_the_profile
-import bennu.composeapp.generated.resources.the_nsec_is_the_key_that_signs_as_you_this
-import bennu.composeapp.generated.resources.this_device_holds_no_key_for_the_profile
-import bennu.composeapp.generated.resources.unlocking_your_key
-import bennu.composeapp.generated.resources.you_have_not_backed_up_your_nostr_secret_key
+import mobi.giza.compose.resources.Res
+import mobi.giza.compose.resources.backup_confirmation
+import mobi.giza.compose.resources.cancel
+import mobi.giza.compose.resources.copied_the_nsec
+import mobi.giza.compose.resources.copy_nsec
+import mobi.giza.compose.resources.could_not_forget_the_key_please_try_again
+import mobi.giza.compose.resources.could_not_unlock_your_key_please_try
+import mobi.giza.compose.resources.bennu_will_delete_the_nsec_for_s_from_this
+import mobi.giza.compose.resources.display_nostr_secret_key
+import mobi.giza.compose.resources.forget
+import mobi.giza.compose.resources.forget_this_key
+import mobi.giza.compose.resources.forget_this_key_question
+import mobi.giza.compose.resources.hide
+import mobi.giza.compose.resources.i_have_saved_my_nostr_secret_key_somewhere
+import mobi.giza.compose.resources.i_understand_that_if_i_lose_this_phone_and_my_key
+import mobi.giza.compose.resources.keep_this_key_safe_do_not_share_it
+import mobi.giza.compose.resources.key_forgotten
+import mobi.giza.compose.resources.loading_preferences
+import mobi.giza.compose.resources.lose_this_phone_before_you_do_and_the
+import mobi.giza.compose.resources.no_identity_is_open_on_this_device_so_there
+import mobi.giza.compose.resources.nostr_secret_key
+import mobi.giza.compose.resources.remove_the_key_from_this_device_the_profile
+import mobi.giza.compose.resources.the_nsec_is_the_key_that_signs_as_you_this
+import mobi.giza.compose.resources.this_device_holds_no_key_for_the_profile
+import mobi.giza.compose.resources.unlocking_your_key
+import mobi.giza.compose.resources.you_have_not_backed_up_your_nostr_secret_key
 import fr.acinq.phoenix.PhoenixGlobal
 import kotlinx.coroutines.flow.StateFlow
 import org.jetbrains.compose.resources.stringResource
-import com.machankura.bennu.compose.extensions.hexToNpubHrp
-import com.machankura.bennu.compose.identity.Identity
-import com.machankura.bennu.compose.identity.IdentityWriter
-import com.machankura.bennu.compose.repository.NostrRepository
-import com.machankura.bennu.compose.ui.composable.widgets.Decorative
-import com.machankura.bennu.compose.ui.composable.widgets.ErrorState
-import com.machankura.bennu.compose.ui.composable.widgets.LoadingDataIndicator
-import com.machankura.bennu.compose.ui.composable.widgets.LocalSnackbarHostState
-import com.machankura.bennu.compose.ui.composable.widgets.rememberNotifier
-import com.machankura.bennu.compose.ui.composable.widgets.NavigateBackButton
-import com.machankura.bennu.compose.ui.theme.ConformancePreviews
-import com.machankura.bennu.compose.ui.theme.readableContent
-import com.machankura.bennu.compose.ui.theme.spacing
-import com.machankura.bennu.compose.ui.view.model.NostrSecretViewModel
-import com.machankura.bennu.compose.ui.view.state.NostrSecretUIState
+import mobi.giza.compose.extensions.hexToNpubHrp
+import mobi.giza.compose.identity.Identity
+import mobi.giza.compose.identity.IdentityWriter
+import mobi.giza.compose.repository.NostrRepository
+import mobi.giza.compose.ui.composable.widgets.Decorative
+import mobi.giza.compose.ui.composable.widgets.ErrorState
+import mobi.giza.compose.ui.composable.widgets.LoadingDataIndicator
+import mobi.giza.compose.ui.composable.widgets.LocalSnackbarHostState
+import mobi.giza.compose.ui.composable.widgets.rememberNotifier
+import mobi.giza.compose.ui.composable.widgets.NavigateBackButton
+import mobi.giza.compose.ui.theme.ConformancePreviews
+import mobi.giza.compose.ui.theme.readableContent
+import mobi.giza.compose.ui.theme.spacing
+import mobi.giza.compose.ui.view.model.NostrSecretViewModel
+import mobi.giza.compose.ui.view.state.NostrSecretUIState
 
 /**
  * The nostr secret key behind a bare-key identity, shown once and on request.
@@ -457,7 +457,7 @@ private fun BackupCheckbox(
 @ConformancePreviews
 @Composable
 private fun NostrSecretScreenPreview() {
-    com.machankura.bennu.compose.ui.theme.BennuTheme {
+    mobi.giza.compose.ui.theme.GizaTheme {
         Surface(modifier = Modifier.fillMaxSize()) {
             NostrSecretContent(
                 uiState = NostrSecretUIState.Revealed("nsec1" + "q".repeat(58)),

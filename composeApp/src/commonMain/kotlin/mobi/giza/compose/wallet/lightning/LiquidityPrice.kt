@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.wallet.lightning
+package mobi.giza.compose.wallet.lightning
 
 import fr.acinq.bitcoin.ByteVector
 import fr.acinq.bitcoin.OutPoint

@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.ui.composable.widgets.content
+package mobi.giza.compose.ui.composable.widgets.content
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable

@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.managers
+package mobi.giza.compose.managers
 
 import com.vitorpamplona.quartz.marmot.mip00KeyPackages.KeyPackageUtils
 import com.vitorpamplona.quartz.marmot.mls.codec.TlsReader

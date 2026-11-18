@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.ui.composable.widgets.profile
+package mobi.giza.compose.ui.composable.widgets.profile
 
 import androidx.compose.ui.graphics.Color
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
@@ -15,7 +15,7 @@ object ProfileColor {
         )
     }
 
-    fun fromProfile(profile: com.machankura.bennu.compose.database.model.Profile): Color {
+    fun fromProfile(profile: mobi.giza.compose.database.model.Profile): Color {
         return fromPublicKey(
             profile.publicKey
         )

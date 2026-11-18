@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.ui.composable
+package mobi.giza.compose.ui.composable
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -8,18 +8,18 @@ import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.runDesktopComposeUiTest
-import com.machankura.bennu.compose.database.model.Participant
-import com.machankura.bennu.compose.database.model.Profile
-import com.machankura.bennu.compose.database.model.intermdiate.LocalParticipant
-import com.machankura.bennu.compose.repository.ChatRepository
-import com.machankura.bennu.compose.repository.NostrRepository
-import com.machankura.bennu.compose.ui.composable.GroupSignedWorkFixtures.activeUserPublicKey
-import com.machankura.bennu.compose.ui.composable.GroupSignedWorkFixtures.chatRoomId
-import com.machankura.bennu.compose.ui.composable.navigation.routes.ProfilePreviewRoute
-import com.machankura.bennu.compose.ui.composable.navigation.routes.Route
-import com.machankura.bennu.compose.ui.composable.widgets.ProvideSnackbarHost
-import com.machankura.bennu.compose.ui.theme.BennuTheme
-import com.machankura.bennu.compose.ui.view.state.ChatRoomDetailUIState
+import mobi.giza.compose.database.model.Participant
+import mobi.giza.compose.database.model.Profile
+import mobi.giza.compose.database.model.intermdiate.LocalParticipant
+import mobi.giza.compose.repository.ChatRepository
+import mobi.giza.compose.repository.NostrRepository
+import mobi.giza.compose.ui.composable.GroupSignedWorkFixtures.activeUserPublicKey
+import mobi.giza.compose.ui.composable.GroupSignedWorkFixtures.chatRoomId
+import mobi.giza.compose.ui.composable.navigation.routes.ProfilePreviewRoute
+import mobi.giza.compose.ui.composable.navigation.routes.Route
+import mobi.giza.compose.ui.composable.widgets.ProvideSnackbarHost
+import mobi.giza.compose.ui.theme.GizaTheme
+import mobi.giza.compose.ui.view.state.ChatRoomDetailUIState
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
@@ -101,7 +101,7 @@ class ChatRoomMemberRowJvmTest {
         assertions: ComposeUiTest.() -> Unit,
     ) = runDesktopComposeUiTest(width = 400, height = 4000) {
         setContent {
-            BennuTheme {
+            GizaTheme {
                 ProvideSnackbarHost {
                     Box(modifier = Modifier.fillMaxSize()) {
                         ChatRoomDetailScreen(

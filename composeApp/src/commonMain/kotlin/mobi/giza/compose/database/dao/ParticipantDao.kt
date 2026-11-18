@@ -1,10 +1,10 @@
-package com.machankura.bennu.compose.database.dao
+package mobi.giza.compose.database.dao
 
 import androidx.room3.Dao
 import androidx.room3.Delete
 import androidx.room3.Query
 import androidx.room3.Upsert
-import com.machankura.bennu.compose.database.model.Participant
+import mobi.giza.compose.database.model.Participant
 
 @Dao
 interface ParticipantDao {

@@ -1,11 +1,11 @@
-package com.machankura.bennu.compose.repository
+package mobi.giza.compose.repository
 
-import com.machankura.bennu.compose.cryptography.signOrThrow
-import com.machankura.bennu.compose.network.asClientTag
+import mobi.giza.compose.cryptography.signOrThrow
+import mobi.giza.compose.network.asClientTag
 import com.vitorpamplona.quartz.nip19Bech32.toNsec
 import com.vitorpamplona.quartz.nip51Lists.relayLists.RelayFeedsListEvent
 import kotlinx.coroutines.flow.StateFlow
-import com.machankura.bennu.compose.identity.Identity
+import mobi.giza.compose.identity.Identity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
@@ -36,10 +36,10 @@ class NostrNotaryRepository(
     private val _responses = Channel<SignResult>()
     private fun setResponse(response: SignResult) = scope.launch { _responses.send(response) }
 
-    suspend fun signNostrEvent(unsignedNostrEvent: com.machankura.bennu.compose.database.model.UnsignedNostrEvent): SignResult {
+    suspend fun signNostrEvent(unsignedNostrEvent: mobi.giza.compose.database.model.UnsignedNostrEvent): SignResult {
         val result = try {
             signNostrEvent(publicKey = unsignedNostrEvent.pubKey, event = unsignedNostrEvent)
-        } catch (error: com.machankura.bennu.compose.exceptions.SignatureException) {
+        } catch (error: mobi.giza.compose.exceptions.SignatureException) {
             return SignResult.Rejected(error)
         }
 
@@ -53,24 +53,24 @@ class NostrNotaryRepository(
         }
     }
 
-    fun verifySignature(nostrEvent: com.machankura.bennu.compose.database.model.NostrEvent): Boolean {
+    fun verifySignature(nostrEvent: mobi.giza.compose.database.model.NostrEvent): Boolean {
         throw NotImplementedError()
     }
 
-    fun onSuccess(nostrEvent: com.machankura.bennu.compose.database.model.NostrEvent) {
+    fun onSuccess(nostrEvent: mobi.giza.compose.database.model.NostrEvent) {
         setResponse(SignResult.Signed(nostrEvent))
     }
 
     fun onFailure() {
-        setResponse(SignResult.Rejected(com.machankura.bennu.compose.exceptions.SigningRejectedException()))
+        setResponse(SignResult.Rejected(mobi.giza.compose.exceptions.SigningRejectedException()))
     }
 
     private fun findNsecOrThrow(activeUserPublicKey: String): String =
         runCatching {
             activeIdentityStateFlow.value?.nostrPrivateKey?.value?.toByteArray()?.toNsec()
-        }.getOrNull() ?: throw com.machankura.bennu.compose.exceptions.SigningKeyNotFoundException()
+        }.getOrNull() ?: throw mobi.giza.compose.exceptions.SigningKeyNotFoundException()
 
-    private fun signNostrEvent(publicKey: String, event: com.machankura.bennu.compose.database.model.UnsignedNostrEvent): com.machankura.bennu.compose.database.model.NostrEvent {
+    private fun signNostrEvent(publicKey: String, event: mobi.giza.compose.database.model.UnsignedNostrEvent): mobi.giza.compose.database.model.NostrEvent {
         val isExternalSignerLogin = runCatching {
 //            credentialsStore.isExternalSignerCredential(npub = publicKey.hexToNpubHrp())
             false
@@ -83,9 +83,9 @@ class NostrNotaryRepository(
         return event.signOrThrow(nsec = findNsecOrThrow(publicKey))
     }
 
-    suspend fun signRelayListMetadata(userId: String, relays: List<com.machankura.bennu.compose.network.dto.RelayDTO>): SignResult {
+    suspend fun signRelayListMetadata(userId: String, relays: List<mobi.giza.compose.network.dto.RelayDTO>): SignResult {
         return signNostrEvent(
-            unsignedNostrEvent = com.machankura.bennu.compose.database.model.UnsignedNostrEvent(
+            unsignedNostrEvent = mobi.giza.compose.database.model.UnsignedNostrEvent(
                 pubKey = userId,
                 content = "",
                 kind = RelayFeedsListEvent.KIND,
@@ -100,20 +100,20 @@ class NostrNotaryRepository(
                         }
                     )
                 }
-                    .toTypedArray() + listOf(com.machankura.bennu.compose.network.UserAgent.CLIENT_NAME.asClientTag()),
+                    .toTypedArray() + listOf(mobi.giza.compose.network.UserAgent.CLIENT_NAME.asClientTag()),
             ),
         )
     }
 
     sealed class NotarySideEffect {
-        data class RequestSignature(val unsignedEvent: com.machankura.bennu.compose.database.model.UnsignedNostrEvent) : NotarySideEffect()
+        data class RequestSignature(val unsignedEvent: mobi.giza.compose.database.model.UnsignedNostrEvent) : NotarySideEffect()
     }
 
     sealed class SignResult {
-        data class Signed(val event: com.machankura.bennu.compose.database.model.NostrEvent) : SignResult()
-        data class Rejected(val error: com.machankura.bennu.compose.exceptions.SignatureException) : SignResult()
+        data class Signed(val event: mobi.giza.compose.database.model.NostrEvent) : SignResult()
+        data class Rejected(val error: mobi.giza.compose.exceptions.SignatureException) : SignResult()
 
-        fun unwrapOrThrow(onFailure: ((com.machankura.bennu.compose.exceptions.SignatureException) -> Unit)? = null): com.machankura.bennu.compose.database.model.NostrEvent =
+        fun unwrapOrThrow(onFailure: ((mobi.giza.compose.exceptions.SignatureException) -> Unit)? = null): mobi.giza.compose.database.model.NostrEvent =
             when (this) {
                 is Rejected -> {
                     onFailure?.invoke(this.error)
@@ -125,7 +125,7 @@ class NostrNotaryRepository(
                 }
             }
 
-        fun getOrNull(onFailure: ((com.machankura.bennu.compose.exceptions.SignatureException) -> Unit)? = null): com.machankura.bennu.compose.database.model.NostrEvent? =
+        fun getOrNull(onFailure: ((mobi.giza.compose.exceptions.SignatureException) -> Unit)? = null): mobi.giza.compose.database.model.NostrEvent? =
             when (this) {
                 is Rejected -> {
                     onFailure?.invoke(this.error)

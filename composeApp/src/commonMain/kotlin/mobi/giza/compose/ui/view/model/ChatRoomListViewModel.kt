@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.ui.view.model
+package mobi.giza.compose.ui.view.model
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -27,26 +27,26 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
-import com.machankura.bennu.compose.database.model.NegentropySynchronizeRequest
-import com.machankura.bennu.compose.database.model.types.SynchronizationFilter
-import com.machankura.bennu.compose.extensions.toChatListTimestampString
-import com.machankura.bennu.compose.nostr.Nip17Filters
-import com.machankura.bennu.compose.nostr.Relays
-import com.machankura.bennu.compose.repository.ChatRepository
-import com.machankura.bennu.compose.repository.NostrRepository
-import com.machankura.bennu.compose.ui.view.state.ChatRoomListUIState
+import mobi.giza.compose.database.model.NegentropySynchronizeRequest
+import mobi.giza.compose.database.model.types.SynchronizationFilter
+import mobi.giza.compose.extensions.toChatListTimestampString
+import mobi.giza.compose.nostr.Nip17Filters
+import mobi.giza.compose.nostr.Relays
+import mobi.giza.compose.repository.ChatRepository
+import mobi.giza.compose.repository.NostrRepository
+import mobi.giza.compose.ui.view.state.ChatRoomListUIState
 import co.touchlab.kermit.Logger
 import com.vitorpamplona.quartz.marmot.mip03GroupMessages.GroupEvent
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.launch
-import com.machankura.bennu.compose.ui.theme.spacing
-import bennu.composeapp.generated.resources.Res
+import mobi.giza.compose.ui.theme.spacing
+import mobi.giza.compose.resources.Res
 import org.jetbrains.compose.resources.stringResource
-import bennu.composeapp.generated.resources.loading
-import bennu.composeapp.generated.resources.no_messages_go_to_a_profile_and_send_them_a
-import bennu.composeapp.generated.resources.something_went_wrong
-import com.machankura.bennu.compose.ui.composable.widgets.ErrorState
+import mobi.giza.compose.resources.loading
+import mobi.giza.compose.resources.no_messages_go_to_a_profile_and_send_them_a
+import mobi.giza.compose.resources.something_went_wrong
+import mobi.giza.compose.ui.composable.widgets.ErrorState
 
 class ChatRoomListViewModel(
     initialChatRoomListUIState: ChatRoomListUIState,
@@ -146,7 +146,7 @@ class ChatRoomListViewModel(
     @OptIn(ExperimentalMaterial3ExpressiveApi::class)
     @Composable
     fun RenderFeed(
-        onNavigateToDirectMessageDetail: (com.machankura.bennu.compose.ui.composable.navigation.routes.Route) -> Unit
+        onNavigateToDirectMessageDetail: (mobi.giza.compose.ui.composable.navigation.routes.Route) -> Unit
     ) {
         Column(
             modifier = Modifier.fillMaxWidth(),
@@ -180,7 +180,7 @@ class ChatRoomListViewModel(
                                         modifier = Modifier.fillMaxWidth(),
                                         onClick = {
                                             onNavigateToDirectMessageDetail.invoke(
-                                                com.machankura.bennu.compose.ui.composable.navigation.routes.ChatRoomMessagingRoute(
+                                                mobi.giza.compose.ui.composable.navigation.routes.ChatRoomMessagingRoute(
                                                     activeUserPublicKey = publicKey,
                                                     chatRoomId = localChatRoom.chatRoom.id,
                                                     relayHint = localChatRoom.localParticipants.firstOrNull { it.participant.participantPublicKey != localChatRoom.chatRoom.userPublicKey }?.participant?.relayHint

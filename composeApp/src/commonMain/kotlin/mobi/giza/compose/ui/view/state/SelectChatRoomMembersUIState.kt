@@ -1,6 +1,6 @@
-package com.machankura.bennu.compose.ui.view.state
+package mobi.giza.compose.ui.view.state
 
-import com.machankura.bennu.compose.database.model.Profile
+import mobi.giza.compose.database.model.Profile
 
 sealed interface SelectChatRoomMembersUIState {
     data class Loaded(

@@ -1,18 +1,18 @@
-package com.machankura.bennu.compose.managers
+package mobi.giza.compose.managers
 
-import com.machankura.bennu.compose.nostr.wallet.MemberWalletPolicyEvent
+import mobi.giza.compose.nostr.wallet.MemberWalletPolicyEvent
 import androidx.room3.Room
-import com.machankura.bennu.compose.database.BennuDatabase
-import com.machankura.bennu.compose.database.builder.getRoomDatabase
-import com.machankura.bennu.compose.database.model.MarmotInnerEvent
-import com.machankura.bennu.compose.managers.GroupFixtures.fileKeyState
-import com.machankura.bennu.compose.managers.GroupFixtures.guardedCertificate
-import com.machankura.bennu.compose.managers.GroupFixtures.keyMaterial
-import com.machankura.bennu.compose.managers.GroupFixtures.roomOf
-import com.machankura.bennu.compose.managers.GroupFixtures.thresholdKeyOf
-import com.machankura.bennu.compose.managers.MemberWalletManager.asEvent
-import com.machankura.bennu.compose.nostr.subgroup.SubgroupBirthCertificateEvent
-import com.machankura.bennu.compose.nostr.wallet.GroupKeyNoticeEvent
+import mobi.giza.compose.database.GizaDatabase
+import mobi.giza.compose.database.builder.getRoomDatabase
+import mobi.giza.compose.database.model.MarmotInnerEvent
+import mobi.giza.compose.managers.GroupFixtures.fileKeyState
+import mobi.giza.compose.managers.GroupFixtures.guardedCertificate
+import mobi.giza.compose.managers.GroupFixtures.keyMaterial
+import mobi.giza.compose.managers.GroupFixtures.roomOf
+import mobi.giza.compose.managers.GroupFixtures.thresholdKeyOf
+import mobi.giza.compose.managers.MemberWalletManager.asEvent
+import mobi.giza.compose.nostr.subgroup.SubgroupBirthCertificateEvent
+import mobi.giza.compose.nostr.wallet.GroupKeyNoticeEvent
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.toHexKey
 import com.vitorpamplona.quartz.nip01Core.crypto.EventHasher
@@ -36,8 +36,8 @@ import kotlin.time.Instant
  * can prove about itself, and never filed as the room's key state.
  */
 class GroupKeyNoticeJvmTest {
-    private val asking: BennuDatabase = getRoomDatabase(Room.inMemoryDatabaseBuilder<BennuDatabase>())
-    private val answering: BennuDatabase = getRoomDatabase(Room.inMemoryDatabaseBuilder<BennuDatabase>())
+    private val asking: GizaDatabase = getRoomDatabase(Room.inMemoryDatabaseBuilder<GizaDatabase>())
+    private val answering: GizaDatabase = getRoomDatabase(Room.inMemoryDatabaseBuilder<GizaDatabase>())
 
     @AfterTest
     fun closeDbs() {
@@ -55,7 +55,7 @@ class GroupKeyNoticeJvmTest {
     private val signer = KeyPair().pubKey.toHexKey()
 
     /** Carries every row of [kind] in the group's room from [from] to [to], as the room would. */
-    private suspend fun deliver(from: BennuDatabase, to: BennuDatabase) =
+    private suspend fun deliver(from: GizaDatabase, to: GizaDatabase) =
         from.marmotInnerEventDao().getByChatRoomAndKinds(groupRoom, listOf(GroupKeyNoticeEvent.KIND)).forEach { to.marmotInnerEventDao().upsert(it) }
 
     @Test

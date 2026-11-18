@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.ui.view.model
+package mobi.giza.compose.ui.view.model
 
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.runtime.MutableState
@@ -11,11 +11,11 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import co.touchlab.kermit.Logger
-import com.machankura.bennu.compose.repository.ChatRepository
-import com.machankura.bennu.compose.repository.GroupLightningRepository
-import com.machankura.bennu.compose.text.SatsInput
-import com.machankura.bennu.compose.text.parseSats
-import com.machankura.bennu.compose.ui.view.state.GroupLightningReceiveUIState
+import mobi.giza.compose.repository.ChatRepository
+import mobi.giza.compose.repository.GroupLightningRepository
+import mobi.giza.compose.text.SatsInput
+import mobi.giza.compose.text.parseSats
+import mobi.giza.compose.ui.view.state.GroupLightningReceiveUIState
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import fr.acinq.bitcoin.Chain
 import kotlinx.coroutines.Dispatchers

@@ -1,13 +1,13 @@
-package com.machankura.bennu.compose.managers
+package mobi.giza.compose.managers
 
-import com.machankura.bennu.compose.database.BennuDatabase
-import com.machankura.bennu.compose.database.model.ChatMessage
-import com.machankura.bennu.compose.database.model.Participant
-import com.machankura.bennu.compose.database.model.intermdiate.LocalChatRoom
-import com.machankura.bennu.compose.exceptions.MarmotMissingChatGroupException
-import com.machankura.bennu.compose.exceptions.MarmotUnsupportedWireFormatException
-import com.machankura.bennu.compose.extensions.exporterSecret
-import com.machankura.bennu.compose.extensions.toHex
+import mobi.giza.compose.database.GizaDatabase
+import mobi.giza.compose.database.model.ChatMessage
+import mobi.giza.compose.database.model.Participant
+import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
+import mobi.giza.compose.exceptions.MarmotMissingChatGroupException
+import mobi.giza.compose.exceptions.MarmotUnsupportedWireFormatException
+import mobi.giza.compose.extensions.exporterSecret
+import mobi.giza.compose.extensions.toHex
 import co.touchlab.kermit.Logger
 import com.vitorpamplona.quartz.marmot.GroupEventResult
 import com.vitorpamplona.quartz.marmot.foundation.appEvents.MarmotAppEvent
@@ -35,12 +35,12 @@ import com.vitorpamplona.quartz.nip01Core.metadata.MetadataEvent
 import com.vitorpamplona.quartz.nip17Dm.settings.ChatMessageRelayListEvent
 import com.vitorpamplona.quartz.nip65RelayList.AdvertisedRelayListEvent
 import com.vitorpamplona.quartz.nip59Giftwrap.wraps.GiftWrapEvent
-import com.machankura.bennu.compose.database.GENESIS_AT
-import com.machankura.bennu.compose.database.model.NegentropySynchronizeRequest
-import com.machankura.bennu.compose.database.model.Profile
-import com.machankura.bennu.compose.database.model.types.SynchronizationFilter
-import com.machankura.bennu.compose.nostr.MarmotDirectMessage
-import com.machankura.bennu.compose.nostr.Relays
+import mobi.giza.compose.database.GENESIS_AT
+import mobi.giza.compose.database.model.NegentropySynchronizeRequest
+import mobi.giza.compose.database.model.Profile
+import mobi.giza.compose.database.model.types.SynchronizationFilter
+import mobi.giza.compose.nostr.MarmotDirectMessage
+import mobi.giza.compose.nostr.Relays
 import kotlin.time.Clock
 
 object MarmotInboundManager {
@@ -128,7 +128,7 @@ object MarmotInboundManager {
      * later event -- so nothing is lost by closing here.
      */
     suspend fun processGroupMembershipChanges(
-        database: BennuDatabase,
+        database: GizaDatabase,
         localChatRoom: LocalChatRoom,
         mlsGroup: MlsGroup,
         announceAdditions: Boolean = true,
@@ -277,13 +277,13 @@ object MarmotInboundManager {
         }
     }
 
-    private suspend fun memberName(database: BennuDatabase, publicKey: HexKey): String =
+    private suspend fun memberName(database: GizaDatabase, publicKey: HexKey): String =
         database.profileDao().getProfileByPublicKey(publicKey)?.humanReadableNameOrPubkey()
             ?: publicKey.take(8)
 
     /** A membership caption, this device's own account of what the group's state said. */
     private suspend fun announceLine(
-        database: BennuDatabase,
+        database: GizaDatabase,
         localChatRoom: LocalChatRoom,
         messageType: String,
         content: String,
@@ -303,7 +303,7 @@ object MarmotInboundManager {
     }
 
     suspend fun processGroupEvent(
-        database: BennuDatabase,
+        database: GizaDatabase,
         activeKeyPair: KeyPair,
         localChatRoom: LocalChatRoom,
         mlsGroup: MlsGroup,
@@ -370,7 +370,7 @@ object MarmotInboundManager {
 
 
     suspend fun processPrivateMessage(
-        database: BennuDatabase,
+        database: GizaDatabase,
         mlsGroup: MlsGroup,
         mlsMessage: MlsMessage,
         groupEvent: GroupEvent
@@ -447,7 +447,7 @@ object MarmotInboundManager {
     }
 
     private suspend fun decryptMessageBytes(
-        database: BennuDatabase,
+        database: GizaDatabase,
         mlsGroup: MlsGroup,
         messageBytes: ByteArray,
     ): DecryptedMessage {
@@ -493,7 +493,7 @@ object MarmotInboundManager {
     }
 
     public suspend fun processPublicMessage(
-        database: BennuDatabase,
+        database: GizaDatabase,
         mlsGroup: MlsGroup,
         mlsMessage: MlsMessage,
         groupEvent: GroupEvent
@@ -537,7 +537,7 @@ object MarmotInboundManager {
     }
 
     private suspend fun handleCommitEvent(
-        database: BennuDatabase,
+        database: GizaDatabase,
         mlsGroup: MlsGroup,
         groupEvent: GroupEvent
     ): GroupEventResult {
@@ -588,7 +588,7 @@ object MarmotInboundManager {
     }
 
     private suspend fun applyCommit(
-        database: BennuDatabase,
+        database: GizaDatabase,
         mlsGroup: MlsGroup,
         commitEvent: GroupEvent,
     ): GroupEventResult =
@@ -729,7 +729,7 @@ object MarmotInboundManager {
      * @param confirmationTag optional confirmation tag for verification
      */
     suspend fun processCommit(
-        database: BennuDatabase,
+        database: GizaDatabase,
         mlsGroup: MlsGroup,
         commitBytes: ByteArray,
         senderLeafIndex: Int,
@@ -802,7 +802,7 @@ object MarmotInboundManager {
     }
 
     private suspend fun persistGroup(
-        database: BennuDatabase,
+        database: GizaDatabase,
         mlsGroup: MlsGroup
     ) {
         val nostrGroupId = mlsGroup.roomId()

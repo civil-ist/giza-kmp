@@ -275,7 +275,7 @@ roster check the paragraph above forbids.
 ## Phase 2 — schema 16 → 17
 
 Four nullable columns and nothing else, so Room migrates itself and the entry
-joins the list in `BennuDatabase`.
+joins the list in `GizaDatabase`.
 
 | table | column | filled from | trusted? |
 |---|---|---|---|
@@ -535,7 +535,7 @@ object SubgroupManager {
 
     /** Step 2: ask the parent's quorum to certify the child. Runs in the parent room. */
     suspend fun proposeBirthCertificate(
-        database: BennuDatabase,
+        database: GizaDatabase,
         parentRoom: LocalChatRoom,
         userPublicKey: HexKey,
         key: DkgSession,
@@ -546,7 +546,7 @@ object SubgroupManager {
 
     /** The newest certificate for this child that actually certifies it, or null. */
     suspend fun certificateFor(
-        database: BennuDatabase,
+        database: GizaDatabase,
         subgroupChatRoomId: String,
         parentChatRoomId: String
     ): GroupSignedEvent?
@@ -555,10 +555,10 @@ object SubgroupManager {
     suspend fun proposeSubgroupKeyState(...): FrostSigningSession
 
     /** Everything the parent has certified, whether or not the room exists here. */
-    suspend fun subgroupsOf(database: BennuDatabase, parentChatRoomId: String): List<Subgroup>
+    suspend fun subgroupsOf(database: GizaDatabase, parentChatRoomId: String): List<Subgroup>
 
     /** Files a certificate that arrived, or drops it and says why. */
-    suspend fun record(database: BennuDatabase, chatRoomId: String, innerEvent: Event): GroupSignedEvent?
+    suspend fun record(database: GizaDatabase, chatRoomId: String, innerEvent: Event): GroupSignedEvent?
 }
 ```
 
@@ -633,7 +633,7 @@ So it moves, unchanged in behaviour, to `managers/MarmotGroupCreation.kt`:
 
 ```kotlin
 suspend fun create(
-    database: BennuDatabase,
+    database: GizaDatabase,
     chatRepository: ChatRepository,
     groupId: String,
     name: String,

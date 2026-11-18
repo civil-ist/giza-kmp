@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.ui.view.model
+package mobi.giza.compose.ui.view.model
 
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
@@ -21,15 +21,15 @@ import kotlinx.coroutines.withTimeout
 import okio.Path.Companion.toPath
 import org.junit.Rule
 import org.junit.rules.TemporaryFolder
-import com.machankura.bennu.compose.database.model.Profile
-import com.machankura.bennu.compose.database.model.UnsignedNostrEvent
-import com.machankura.bennu.compose.database.model.intermdiate.LocalAccount
-import com.machankura.bennu.compose.identity.Identity
-import com.machankura.bennu.compose.identity.IdentityKind
-import com.machankura.bennu.compose.identity.toWalletId
-import com.machankura.bennu.compose.repository.NostrRepository
-import com.machankura.bennu.compose.ui.composable.navigation.routes.SovereignWalletStartupRoute
-import com.machankura.bennu.compose.ui.view.state.NavigationUIState
+import mobi.giza.compose.database.model.Profile
+import mobi.giza.compose.database.model.UnsignedNostrEvent
+import mobi.giza.compose.database.model.intermdiate.LocalAccount
+import mobi.giza.compose.identity.Identity
+import mobi.giza.compose.identity.IdentityKind
+import mobi.giza.compose.identity.toWalletId
+import mobi.giza.compose.repository.NostrRepository
+import mobi.giza.compose.ui.composable.navigation.routes.SovereignWalletStartupRoute
+import mobi.giza.compose.ui.view.state.NavigationUIState
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith

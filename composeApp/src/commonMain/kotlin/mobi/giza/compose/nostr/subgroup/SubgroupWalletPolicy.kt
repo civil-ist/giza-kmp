@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.nostr.subgroup
+package mobi.giza.compose.nostr.subgroup
 
 /**
  * What a parent decided, at a subgroup's birth, about the subgroup's wallet --

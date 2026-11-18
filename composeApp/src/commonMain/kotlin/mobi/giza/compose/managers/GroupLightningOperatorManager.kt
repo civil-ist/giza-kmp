@@ -1,16 +1,16 @@
-package com.machankura.bennu.compose.managers
+package mobi.giza.compose.managers
 
-import com.machankura.bennu.compose.nostr.wallet.GroupWalletStatementEvent
+import mobi.giza.compose.nostr.wallet.GroupWalletStatementEvent
 import com.vitorpamplona.quartz.nip01Core.core.Event
-import com.machankura.bennu.compose.database.model.ChatMessage
-import com.machankura.bennu.compose.database.BennuDatabase
-import com.machankura.bennu.compose.database.model.FrostSigningSession
-import com.machankura.bennu.compose.database.model.GroupSignedEvent
-import com.machankura.bennu.compose.database.model.intermdiate.LocalChatRoom
-import com.machankura.bennu.compose.network.serialization.CommonJson
-import com.machankura.bennu.compose.nostr.lightning.GroupLightningEvents
-import com.machankura.bennu.compose.nostr.lightning.GroupLightningOperatorStatementEvent
-import com.machankura.bennu.compose.nostr.lightning.GroupLightningWalletStatementEvent
+import mobi.giza.compose.database.model.ChatMessage
+import mobi.giza.compose.database.GizaDatabase
+import mobi.giza.compose.database.model.FrostSigningSession
+import mobi.giza.compose.database.model.GroupSignedEvent
+import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
+import mobi.giza.compose.network.serialization.CommonJson
+import mobi.giza.compose.nostr.lightning.GroupLightningEvents
+import mobi.giza.compose.nostr.lightning.GroupLightningOperatorStatementEvent
+import mobi.giza.compose.nostr.lightning.GroupLightningWalletStatementEvent
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import fr.acinq.bitcoin.Chain
 import kotlinx.serialization.Serializable
@@ -40,15 +40,15 @@ object GroupLightningOperatorManager {
     data class Stopped(val term: Long, val commitmentNumbers: Map<String, Long>)
 
     /** The operator of [chain]'s wallet [wallet] in [chatRoomId], or null when none has been elected. */
-    suspend fun current(database: BennuDatabase, chatRoomId: String, chain: Chain, wallet: Long = 0L): Operator? =
+    suspend fun current(database: GizaDatabase, chatRoomId: String, chain: Chain, wallet: Long = 0L): Operator? =
         terms(database, chatRoomId, chain, wallet).firstOrNull()
 
     /** The operator the group elected for [term], or null when it elected nobody for it. */
-    suspend fun ofTerm(database: BennuDatabase, chatRoomId: String, chain: Chain, wallet: Long, term: Long): Operator? =
+    suspend fun ofTerm(database: GizaDatabase, chatRoomId: String, chain: Chain, wallet: Long, term: Long): Operator? =
         terms(database, chatRoomId, chain, wallet).firstOrNull { it.term == term }
 
     /** Every term's statement, newest first; of two for one term, the lower event id wins, as in [current]. */
-    private suspend fun terms(database: BennuDatabase, chatRoomId: String, chain: Chain, wallet: Long): List<Operator> =
+    private suspend fun terms(database: GizaDatabase, chatRoomId: String, chain: Chain, wallet: Long): List<Operator> =
         database.groupSignedEventDao().getByChatRoomIdAndKind(chatRoomId, GroupLightningOperatorStatementEvent.KIND)
             .filter { it.verifies() }
             .mapNotNull { signed -> GroupLightningOperatorStatementEvent.read(signed.tags)?.let { Operator(it, signed) } }
@@ -59,17 +59,17 @@ object GroupLightningOperatorManager {
      * Proposes [userPublicKey] as the operator, for the term after the current one. A member can only
      * nominate themselves: the elected device has to run a node, and nobody is elected without agreeing.
      */
-    suspend fun nominateSelf(database: BennuDatabase, localChatRoom: LocalChatRoom, userPublicKey: HexKey, chain: Chain, wallet: Long = 0L): FrostSigningSession =
+    suspend fun nominateSelf(database: GizaDatabase, localChatRoom: LocalChatRoom, userPublicKey: HexKey, chain: Chain, wallet: Long = 0L): FrostSigningSession =
         propose(database, localChatRoom, userPublicKey, chain, wallet, operator = userPublicKey)
 
     /** Proposes that nobody runs the node: the wallet stops until somebody is elected. Only the operator may. */
-    suspend fun stepDown(database: BennuDatabase, localChatRoom: LocalChatRoom, userPublicKey: HexKey, chain: Chain, wallet: Long = 0L): FrostSigningSession {
+    suspend fun stepDown(database: GizaDatabase, localChatRoom: LocalChatRoom, userPublicKey: HexKey, chain: Chain, wallet: Long = 0L): FrostSigningSession {
         val current = current(database, localChatRoom.chatRoom.id, chain, wallet)
         require(current?.publicKey == userPublicKey) { "Only the operator can step down" }
         return propose(database, localChatRoom, userPublicKey, chain, wallet, operator = null)
     }
 
-    private suspend fun propose(database: BennuDatabase, localChatRoom: LocalChatRoom, userPublicKey: HexKey, chain: Chain, wallet: Long, operator: HexKey?): FrostSigningSession {
+    private suspend fun propose(database: GizaDatabase, localChatRoom: LocalChatRoom, userPublicKey: HexKey, chain: Chain, wallet: Long, operator: HexKey?): FrostSigningSession {
         requireNotNull(GroupLightningWalletManager.walletFor(database, localChatRoom.chatRoom.id, chain, wallet)) { "This group has no Lightning wallet on ${chain.name}" }
         val current = current(database, localChatRoom.chatRoom.id, chain, wallet)
         val template = GroupLightningOperatorStatementEvent.template(
@@ -85,7 +85,7 @@ object GroupLightningOperatorManager {
      * (they refuse anything from an older term); this gate keeps an old node from becoming the griefing
      * case the plan's trust table describes.
      */
-    suspend fun mayRunNode(database: BennuDatabase, chatRoomId: String, chain: Chain, userPublicKey: HexKey, lastSyncedAt: Instant?, now: Instant, wallet: Long = 0L): Boolean {
+    suspend fun mayRunNode(database: GizaDatabase, chatRoomId: String, chain: Chain, userPublicKey: HexKey, lastSyncedAt: Instant?, now: Instant, wallet: Long = 0L): Boolean {
         if (lastSyncedAt == null || now - lastSyncedAt > START_GATE) return false
         return current(database, chatRoomId, chain, wallet)?.publicKey == userPublicKey
     }
@@ -93,7 +93,7 @@ object GroupLightningOperatorManager {
     private const val STOPPED = "stopped running the group's Lightning node."
 
     /** Tells the room this device's node stopped, and where its channels were (kind 30366). */
-    suspend fun announceStopped(database: BennuDatabase, localChatRoom: LocalChatRoom, userPublicKey: HexKey, chain: Chain, wallet: Long, term: Long, commitmentNumbers: Map<String, Long>) {
+    suspend fun announceStopped(database: GizaDatabase, localChatRoom: LocalChatRoom, userPublicKey: HexKey, chain: Chain, wallet: Long, term: Long, commitmentNumbers: Map<String, Long>) {
         val queued = GroupLightningWalletManager.queue(
             database, localChatRoom, userPublicKey, GroupLightningEvents.STOPPED,
             CommonJson.encodeToString(Stopped.serializer(), Stopped(term, commitmentNumbers)),
@@ -106,7 +106,7 @@ object GroupLightningOperatorManager {
      * An operator's stop, as its line: only from whoever ran that term's node. Their commitment
      * numbers are read by the next operator's node from the stored event, not from here.
      */
-    suspend fun receiveStopped(database: BennuDatabase, localChatRoom: LocalChatRoom, innerEvent: Event) {
+    suspend fun receiveStopped(database: GizaDatabase, localChatRoom: LocalChatRoom, innerEvent: Event) {
         val identifier = innerEvent.tags.firstOrNull { it.size >= 2 && it[0] == "d" }?.get(1)?.split(':') ?: return
         val chain = identifier.getOrNull(0)?.let(GroupWalletStatementEvent::chainNamed) ?: return
         val wallet = identifier.getOrNull(1)?.toLongOrNull() ?: return

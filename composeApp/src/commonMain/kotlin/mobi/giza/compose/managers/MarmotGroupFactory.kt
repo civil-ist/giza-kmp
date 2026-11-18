@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.managers
+package mobi.giza.compose.managers
 
 import com.vitorpamplona.quartz.marmot.appComponents.CurrentProfileGroupFactory
 import com.vitorpamplona.quartz.marmot.appComponents.GroupProfileV1
@@ -13,7 +13,7 @@ import com.vitorpamplona.quartz.nip01Core.core.toHexKey
 import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
 import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerInternal
 import com.vitorpamplona.quartz.utils.RandomInstance
-import com.machankura.bennu.compose.nostr.MarmotProfile
+import mobi.giza.compose.nostr.MarmotProfile
 
 /**
  * The one place a Marmot group is minted, on whichever profile new rooms are on.

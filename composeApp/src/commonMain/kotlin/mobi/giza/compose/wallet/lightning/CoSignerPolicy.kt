@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.wallet.lightning
+package mobi.giza.compose.wallet.lightning
 
 import fr.acinq.lightning.transactions.CommitmentSpec
 import fr.acinq.lightning.transactions.IncomingHtlc

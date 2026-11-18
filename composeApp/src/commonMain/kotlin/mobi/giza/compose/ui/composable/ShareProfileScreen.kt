@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.ui.composable
+package mobi.giza.compose.ui.composable
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -29,33 +29,33 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.machankura.bennu.compose.database.model.NostrEvent
-import com.machankura.bennu.compose.database.model.intermdiate.LocalNostrEvent
-import com.machankura.bennu.compose.extensions.hexToNpubHrp
-import com.machankura.bennu.compose.repository.NostrRepository
-import com.machankura.bennu.compose.ui.composable.navigation.routes.Route
-import com.machankura.bennu.compose.ui.composable.widgets.LoadingDataIndicator
-import com.machankura.bennu.compose.ui.composable.widgets.QRCodeView
-import com.machankura.bennu.compose.ui.composable.widgets.profile.ProfileAvatar
-import com.machankura.bennu.compose.ui.view.model.ShareProfileViewModel
-import com.machankura.bennu.compose.ui.view.state.ShareProfileUIState
+import mobi.giza.compose.database.model.NostrEvent
+import mobi.giza.compose.database.model.intermdiate.LocalNostrEvent
+import mobi.giza.compose.extensions.hexToNpubHrp
+import mobi.giza.compose.repository.NostrRepository
+import mobi.giza.compose.ui.composable.navigation.routes.Route
+import mobi.giza.compose.ui.composable.widgets.LoadingDataIndicator
+import mobi.giza.compose.ui.composable.widgets.QRCodeView
+import mobi.giza.compose.ui.composable.widgets.profile.ProfileAvatar
+import mobi.giza.compose.ui.view.model.ShareProfileViewModel
+import mobi.giza.compose.ui.view.state.ShareProfileUIState
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.metadata.MetadataEvent
-import com.machankura.bennu.compose.ui.composable.widgets.LocalCanSign
-import com.machankura.bennu.compose.ui.theme.spacing
-import bennu.composeapp.generated.resources.Res
+import mobi.giza.compose.ui.composable.widgets.LocalCanSign
+import mobi.giza.compose.ui.theme.spacing
+import mobi.giza.compose.resources.Res
 import org.jetbrains.compose.resources.stringResource
-import bennu.composeapp.generated.resources.profile
-import bennu.composeapp.generated.resources.re_broadcast
-import bennu.composeapp.generated.resources.something_went_wrong
-import bennu.composeapp.generated.resources.we_couldn_t_find_the_local_profile_please
-import com.machankura.bennu.compose.ui.composable.widgets.ErrorState
+import mobi.giza.compose.resources.profile
+import mobi.giza.compose.resources.re_broadcast
+import mobi.giza.compose.resources.something_went_wrong
+import mobi.giza.compose.resources.we_couldn_t_find_the_local_profile_please
+import mobi.giza.compose.ui.composable.widgets.ErrorState
 import androidx.compose.material3.SnackbarHost
-import com.machankura.bennu.compose.ui.composable.widgets.LocalSnackbarHostState
-import com.machankura.bennu.compose.ui.theme.readableContent
-import com.machankura.bennu.compose.ui.composable.widgets.ScreenStateTransition
-import com.machankura.bennu.compose.ui.composable.widgets.NavigateBackButton
-import com.machankura.bennu.compose.ui.theme.ConformancePreviews
+import mobi.giza.compose.ui.composable.widgets.LocalSnackbarHostState
+import mobi.giza.compose.ui.theme.readableContent
+import mobi.giza.compose.ui.composable.widgets.ScreenStateTransition
+import mobi.giza.compose.ui.composable.widgets.NavigateBackButton
+import mobi.giza.compose.ui.theme.ConformancePreviews
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalMaterial3Api::class)
 @Composable
@@ -223,7 +223,7 @@ fun ShareProfileScreen(
 @ConformancePreviews
 @Composable
 private fun UnannouncedProfileScreenPreview() {
-    com.machankura.bennu.compose.ui.theme.BennuTheme {
+    mobi.giza.compose.ui.theme.GizaTheme {
         Surface(
             modifier = Modifier.fillMaxSize()
         ) {
@@ -242,7 +242,7 @@ It has survived not only five centuries, but also the leap into electronic types
                             sig = "",
                             kind = MetadataEvent.KIND
                         ),
-                        profile = com.machankura.bennu.compose.database.model.Profile(
+                        profile = mobi.giza.compose.database.model.Profile(
                             publicKey = "84dee6e676e5bb67b4ad4e042cf70cbd8681155db535942fcc6a0533858a7240",
                             displayName = "John Doe",
                             nostrEventId = "nostrEventId",

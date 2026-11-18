@@ -1,21 +1,21 @@
-package com.machankura.bennu.compose.repository
+package mobi.giza.compose.repository
 
-import com.machankura.bennu.compose.database.model.BroadcastNostrEventReceipt
-import com.machankura.bennu.compose.database.model.BroadcastNostrEventRequest
-import com.machankura.bennu.compose.database.model.Connection
-import com.machankura.bennu.compose.database.model.NegentropySynchronizeRequest
-import com.machankura.bennu.compose.database.model.NostrEvent
-import com.machankura.bennu.compose.database.model.Profile
-import com.machankura.bennu.compose.database.model.RecentSearch
-import com.machankura.bennu.compose.database.model.SynchronizeNostrEventRequest
-import com.machankura.bennu.compose.database.model.UnsignedNostrEvent
-import com.machankura.bennu.compose.database.model.intermdiate.LocalAccount
-import com.machankura.bennu.compose.database.model.intermdiate.LocalBroadcastNostrEventRequest
-import com.machankura.bennu.compose.database.model.intermdiate.LocalNostrEvent
-import com.machankura.bennu.compose.database.model.intermdiate.LocalProfile
-import com.machankura.bennu.compose.database.model.intermdiate.LocalProfileWithFollowers
-import com.machankura.bennu.compose.database.model.intermdiate.LocalProfileWithFollowing
-import com.machankura.bennu.compose.database.model.types.SynchronizationFilter
+import mobi.giza.compose.database.model.BroadcastNostrEventReceipt
+import mobi.giza.compose.database.model.BroadcastNostrEventRequest
+import mobi.giza.compose.database.model.Connection
+import mobi.giza.compose.database.model.NegentropySynchronizeRequest
+import mobi.giza.compose.database.model.NostrEvent
+import mobi.giza.compose.database.model.Profile
+import mobi.giza.compose.database.model.RecentSearch
+import mobi.giza.compose.database.model.SynchronizeNostrEventRequest
+import mobi.giza.compose.database.model.UnsignedNostrEvent
+import mobi.giza.compose.database.model.intermdiate.LocalAccount
+import mobi.giza.compose.database.model.intermdiate.LocalBroadcastNostrEventRequest
+import mobi.giza.compose.database.model.intermdiate.LocalNostrEvent
+import mobi.giza.compose.database.model.intermdiate.LocalProfile
+import mobi.giza.compose.database.model.intermdiate.LocalProfileWithFollowers
+import mobi.giza.compose.database.model.intermdiate.LocalProfileWithFollowing
+import mobi.giza.compose.database.model.types.SynchronizationFilter
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.core.Kind
 import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
@@ -222,7 +222,7 @@ interface NostrRepository {
 
     suspend fun removeRecentSearch(recentSearch: RecentSearch)
 
-    suspend fun saveSearchQuery(query: String, synchronizationFilterArray: com.machankura.bennu.compose.database.model.typealiases.SynchronizationFilterArray? = null)
+    suspend fun saveSearchQuery(query: String, synchronizationFilterArray: mobi.giza.compose.database.model.typealiases.SynchronizationFilterArray? = null)
 
     suspend fun rescheduleBroadcastNostrEventRequests(broadcastNostrEventRequests: List<BroadcastNostrEventRequest>)
 
@@ -455,7 +455,7 @@ interface NostrRepository {
 
             override suspend fun saveSearchQuery(
                 query: String,
-                synchronizationFilterArray: com.machankura.bennu.compose.database.model.typealiases.SynchronizationFilterArray?
+                synchronizationFilterArray: mobi.giza.compose.database.model.typealiases.SynchronizationFilterArray?
             ) {
                 TODO("Not yet implemented")
             }

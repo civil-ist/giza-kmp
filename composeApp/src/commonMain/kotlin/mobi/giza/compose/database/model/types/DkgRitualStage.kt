@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.database.model.types
+package mobi.giza.compose.database.model.types
 
 /**
  * How far a ChillDKG ritual has got, from the point of view of the device

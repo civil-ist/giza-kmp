@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.database.dao
+package mobi.giza.compose.database.dao
 
 import androidx.room3.Dao
 import androidx.room3.Insert
@@ -12,7 +12,7 @@ interface SynchronizeNostrEventRequestDao {
     // once-evaluated `Clock.System.now()` for the life of the Flow and hid every
     // request queued before the observer subscribed.
     @Query("SELECT * FROM SynchronizeNostrEventRequest WHERE status = :status ORDER BY createdAt ASC, id ASC LIMIT 1")
-    fun observeSynchronizeNostrEventRequestsByStatus(status: String): Flow<com.machankura.bennu.compose.database.model.SynchronizeNostrEventRequest?>
+    fun observeSynchronizeNostrEventRequestsByStatus(status: String): Flow<mobi.giza.compose.database.model.SynchronizeNostrEventRequest?>
 
     /**
      * The same head-of-queue, for one identity: its own requests and the ones nobody
@@ -24,13 +24,13 @@ interface SynchronizeNostrEventRequestDao {
             "WHERE status = :status AND (ownerPublicKey = :ownerPublicKey OR ownerPublicKey IS NULL) " +
             "ORDER BY createdAt ASC, id ASC LIMIT 1"
     )
-    fun observeSynchronizeNostrEventRequestsByStatusFor(status: String, ownerPublicKey: String): Flow<com.machankura.bennu.compose.database.model.SynchronizeNostrEventRequest?>
+    fun observeSynchronizeNostrEventRequestsByStatusFor(status: String, ownerPublicKey: String): Flow<mobi.giza.compose.database.model.SynchronizeNostrEventRequest?>
 
     @Query("SELECT COUNT(*) FROM SynchronizeNostrEventRequest WHERE purpose = :purpose AND status IN (:status)")
     fun observeSynchronizeNostrEventRequestByPurposeAndStatusCount(purpose: String, status: List<String>): Flow<Int>
 
     @Upsert
-    suspend fun upsert(synchronizeNostrEventRequest: com.machankura.bennu.compose.database.model.SynchronizeNostrEventRequest)
+    suspend fun upsert(synchronizeNostrEventRequest: mobi.giza.compose.database.model.SynchronizeNostrEventRequest)
 
     /**
      * Records that the relay has said everything it has, *if* nothing arrived: a request
@@ -42,8 +42,8 @@ interface SynchronizeNostrEventRequestDao {
     suspend fun markCompleteIfSent(id: String, status: String, updatedAt: kotlin.time.Instant): Int
 
     @Insert
-    suspend fun insert(synchronizeNostrEventRequests: List<com.machankura.bennu.compose.database.model.SynchronizeNostrEventRequest>)
+    suspend fun insert(synchronizeNostrEventRequests: List<mobi.giza.compose.database.model.SynchronizeNostrEventRequest>)
 
     @Query("SELECT * FROM SynchronizeNostrEventRequest")
-    suspend fun getAll(): List<com.machankura.bennu.compose.database.model.SynchronizeNostrEventRequest>
+    suspend fun getAll(): List<mobi.giza.compose.database.model.SynchronizeNostrEventRequest>
 }

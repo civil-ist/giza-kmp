@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.ui.view.state
+package mobi.giza.compose.ui.view.state
 
 /**
  * What the nostr secret key screen is showing. The key is never held here longer than

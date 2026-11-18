@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.ui.composable.widgets.profile
+package mobi.giza.compose.ui.composable.widgets.profile
 
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -20,14 +20,14 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
-import com.machankura.bennu.compose.ui.theme.spacing
-import com.machankura.bennu.compose.ui.theme.ConformancePreviews
+import mobi.giza.compose.ui.theme.spacing
+import mobi.giza.compose.ui.theme.ConformancePreviews
 
 @Composable
 fun ProfileAvatar(
     size: Dp = 55.dp,
     shape: Shape = CircleShape,
-    profile: com.machankura.bennu.compose.database.model.Profile
+    profile: mobi.giza.compose.database.model.Profile
 ) {
     ProfileAvatar(
         size = size,
@@ -42,7 +42,7 @@ fun ProfileAvatar(
     size: Dp = 55.dp,
     shape: Shape = CircleShape,
     publicKey: String,
-    profile: com.machankura.bennu.compose.database.model.Profile?
+    profile: mobi.giza.compose.database.model.Profile?
 ) {
     ProfileAvatar(
         size = size,
@@ -87,18 +87,18 @@ fun ProfileAvatar(
     } else {
         // Load image...
         val placeHolderGraphic =
-            com.machankura.bennu.compose.ui.composable.widgets.coil.forwardingPainter(
+            mobi.giza.compose.ui.composable.widgets.coil.forwardingPainter(
                 painter = rememberVectorPainter(Icons.Default.Face5),
                 colorFilter = ColorFilter.tint(tintColor)
             )
 
         val fallbackGraphic =
-            com.machankura.bennu.compose.ui.composable.widgets.coil.forwardingPainter(
+            mobi.giza.compose.ui.composable.widgets.coil.forwardingPainter(
                 painter = rememberVectorPainter(Icons.Default.Face5),
                 colorFilter = ColorFilter.tint(tintColor)
             )
         val errorGraphic =
-            com.machankura.bennu.compose.ui.composable.widgets.coil.forwardingPainter(
+            mobi.giza.compose.ui.composable.widgets.coil.forwardingPainter(
                 painter = rememberVectorPainter(Icons.Default.FaceRetouchingOff),
                 colorFilter = ColorFilter.tint(tintColor)
             )
@@ -120,13 +120,13 @@ fun ProfileAvatar(
 @ConformancePreviews
 @Composable
 fun ProfileAvatarPreview() {
-    com.machankura.bennu.compose.ui.theme.BennuTheme {
+    mobi.giza.compose.ui.theme.GizaTheme {
         Surface(
             modifier = Modifier.padding(MaterialTheme.spacing.space250)
         ) {
             ProfileAvatar(
                 publicKey = "hwgwefwase",
-                profile = com.machankura.bennu.compose.database.model.Profile(
+                profile = mobi.giza.compose.database.model.Profile(
                     publicKey = "",
                     nostrEventId = "referenced",
                     displayName = "Frank Talk",

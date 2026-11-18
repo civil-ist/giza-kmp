@@ -1,16 +1,16 @@
-package com.machankura.bennu.compose.managers
+package mobi.giza.compose.managers
 
 import androidx.room3.Room
 import com.vitorpamplona.quartz.marmot.mls.codec.TlsWriter
 import com.vitorpamplona.quartz.marmot.mls.group.RetainedEpochSecrets
 import kotlinx.coroutines.runBlocking
-import com.machankura.bennu.compose.database.BennuDatabase
-import com.machankura.bennu.compose.database.builder.getRoomDatabase
-import com.machankura.bennu.compose.database.model.ChatRoom
-import com.machankura.bennu.compose.database.model.MarmotRouting
-import com.machankura.bennu.compose.database.model.NostrEvent
-import com.machankura.bennu.compose.database.model.Profile
-import com.machankura.bennu.compose.extensions.toHex
+import mobi.giza.compose.database.GizaDatabase
+import mobi.giza.compose.database.builder.getRoomDatabase
+import mobi.giza.compose.database.model.ChatRoom
+import mobi.giza.compose.database.model.MarmotRouting
+import mobi.giza.compose.database.model.NostrEvent
+import mobi.giza.compose.database.model.Profile
+import mobi.giza.compose.extensions.toHex
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
@@ -22,7 +22,7 @@ import kotlin.test.assertNull
  * resolved to the room, and the retained epochs as rows rather than a map.
  */
 class RoomMlsGroupStateStoreJvmTest {
-    private val db: BennuDatabase = getRoomDatabase(Room.inMemoryDatabaseBuilder<BennuDatabase>())
+    private val db: GizaDatabase = getRoomDatabase(Room.inMemoryDatabaseBuilder<GizaDatabase>())
     private val store = RoomMlsGroupStateStore(db)
 
     @AfterTest

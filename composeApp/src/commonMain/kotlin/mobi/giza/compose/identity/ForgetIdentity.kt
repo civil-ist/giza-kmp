@@ -1,6 +1,6 @@
-package com.machankura.bennu.compose.identity
+package mobi.giza.compose.identity
 
-import com.machankura.bennu.compose.repository.NostrRepository
+import mobi.giza.compose.repository.NostrRepository
 
 /**
  * Takes an identity off the device: the credential out of the file, its preference

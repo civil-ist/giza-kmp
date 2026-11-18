@@ -1,4 +1,4 @@
-package com.machankura.bennu.android
+package mobi.giza.android
 
 import android.app.Application
 import android.content.Context
@@ -14,7 +14,7 @@ import fr.acinq.phoenix.utils.preferences.GlobalPrefs
 /** This datastore persists preferences across node ids. */
 val Context.globalPrefs: DataStore<Preferences> by preferencesDataStore(name = "globalprefs")
 
-class BennuApplication: Application(), LightningApplication {
+class GizaApplication: Application(), LightningApplication {
     private lateinit var globalPrefs: GlobalPrefs
     private lateinit var phoenixGlobal: PhoenixGlobal
 

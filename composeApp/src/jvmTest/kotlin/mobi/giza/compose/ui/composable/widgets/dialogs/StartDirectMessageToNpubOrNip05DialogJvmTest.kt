@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.ui.composable.widgets.dialogs
+package mobi.giza.compose.ui.composable.widgets.dialogs
 
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.test.ComposeUiTest
@@ -9,11 +9,11 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.runDesktopComposeUiTest
-import com.machankura.bennu.compose.ui.composable.navigation.routes.ImplementationPendingRoute
-import com.machankura.bennu.compose.ui.composable.navigation.routes.ProfilePreviewRoute
-import com.machankura.bennu.compose.ui.composable.navigation.routes.Route
-import com.machankura.bennu.compose.ui.composable.widgets.ProvideSnackbarHost
-import com.machankura.bennu.compose.ui.theme.BennuTheme
+import mobi.giza.compose.ui.composable.navigation.routes.ImplementationPendingRoute
+import mobi.giza.compose.ui.composable.navigation.routes.ProfilePreviewRoute
+import mobi.giza.compose.ui.composable.navigation.routes.Route
+import mobi.giza.compose.ui.composable.widgets.ProvideSnackbarHost
+import mobi.giza.compose.ui.theme.GizaTheme
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
@@ -95,7 +95,7 @@ class StartDirectMessageToNpubOrNip05DialogJvmTest {
         assertions: ComposeUiTest.() -> Unit,
     ) = runDesktopComposeUiTest(width = 400, height = 800) {
         setContent {
-            BennuTheme {
+            GizaTheme {
                 ProvideSnackbarHost {
                     StartDirectMessageToNpubOrNip05Dialog(
                         activeUserPublicKey = activeUserPublicKey,

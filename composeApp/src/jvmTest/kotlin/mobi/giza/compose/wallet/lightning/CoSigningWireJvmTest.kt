@@ -1,7 +1,7 @@
-package com.machankura.bennu.compose.wallet.lightning
+package mobi.giza.compose.wallet.lightning
 
-import com.machankura.bennu.compose.managers.GroupLightningCoSigner
-import com.machankura.bennu.compose.network.serialization.CommonJson
+import mobi.giza.compose.managers.GroupLightningCoSigner
+import mobi.giza.compose.network.serialization.CommonJson
 import fr.acinq.bitcoin.ByteVector
 import fr.acinq.bitcoin.OutPoint
 import fr.acinq.bitcoin.PrivateKey

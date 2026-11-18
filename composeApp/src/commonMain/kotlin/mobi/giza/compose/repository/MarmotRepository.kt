@@ -1,10 +1,10 @@
-package com.machankura.bennu.compose.repository
+package mobi.giza.compose.repository
 
-import com.machankura.bennu.compose.database.model.MarmotInnerEvent
-import com.machankura.bennu.compose.database.model.MarmotKeyPackageBundle
+import mobi.giza.compose.database.model.MarmotInnerEvent
+import mobi.giza.compose.database.model.MarmotKeyPackageBundle
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
-import com.machankura.bennu.compose.nostr.MarmotProfile
+import mobi.giza.compose.nostr.MarmotProfile
 import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerSync
 import kotlinx.coroutines.flow.Flow
 

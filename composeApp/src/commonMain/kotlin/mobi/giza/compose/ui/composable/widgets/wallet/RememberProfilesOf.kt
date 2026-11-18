@@ -1,12 +1,12 @@
-package com.machankura.bennu.compose.ui.composable.widgets.wallet
+package mobi.giza.compose.ui.composable.widgets.wallet
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.produceState
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
-import com.machankura.bennu.compose.database.model.Profile
-import com.machankura.bennu.compose.repository.NostrRepository
-import com.machankura.bennu.compose.repository.observeProfilesOf
+import mobi.giza.compose.database.model.Profile
+import mobi.giza.compose.repository.NostrRepository
+import mobi.giza.compose.repository.observeProfilesOf
 
 /**
  * The nostr profiles of [publicKeys], for a screen that has no view model to hold them

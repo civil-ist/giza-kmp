@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.ui.view.model
+package mobi.giza.compose.ui.view.model
 
 import fr.acinq.bitcoin.MnemonicCode
 import fr.acinq.bitcoin.PrivateKey
@@ -6,10 +6,10 @@ import fr.acinq.lightning.Lightning
 import fr.acinq.phoenix.managers.nostrPublicKeyHex
 import fr.acinq.phoenix.utils.MnemonicLanguage
 import kotlinx.coroutines.CompletableDeferred
-import com.machankura.bennu.compose.identity.IdentityWriter
-import com.machankura.bennu.compose.identity.NewProfile
-import com.machankura.bennu.compose.identity.NewProfileWriter
-import com.machankura.bennu.compose.identity.StoredIdentity
+import mobi.giza.compose.identity.IdentityWriter
+import mobi.giza.compose.identity.NewProfile
+import mobi.giza.compose.identity.NewProfileWriter
+import mobi.giza.compose.identity.StoredIdentity
 
 /**
  * A profile with a wallet attached: twelve fresh words through the seed writer, which

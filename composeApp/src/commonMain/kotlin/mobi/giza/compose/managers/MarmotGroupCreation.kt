@@ -1,7 +1,7 @@
-package com.machankura.bennu.compose.managers
+package mobi.giza.compose.managers
 
 import co.touchlab.kermit.Logger
-import com.machankura.bennu.compose.nostr.MarmotProfile
+import mobi.giza.compose.nostr.MarmotProfile
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
 import kotlinx.coroutines.async
@@ -11,12 +11,12 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlin.time.Clock
 import kotlinx.coroutines.withTimeoutOrNull
-import com.machankura.bennu.compose.database.BennuDatabase
-import com.machankura.bennu.compose.database.model.MarmotKeyPackage
-import com.machankura.bennu.compose.database.model.intermdiate.LocalChatRoom
-import com.machankura.bennu.compose.extensions.toHex
-import com.machankura.bennu.compose.nostr.Relays
-import com.machankura.bennu.compose.repository.ChatRepository
+import mobi.giza.compose.database.GizaDatabase
+import mobi.giza.compose.database.model.MarmotKeyPackage
+import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
+import mobi.giza.compose.extensions.toHex
+import mobi.giza.compose.nostr.Relays
+import mobi.giza.compose.repository.ChatRepository
 
 /**
  * Creating a Marmot room at an id the group's key derives, once, for every flow
@@ -101,7 +101,7 @@ object MarmotGroupCreation {
      * convention cannot be forgotten.
      */
     suspend fun create(
-        database: BennuDatabase,
+        database: GizaDatabase,
         chatRepository: ChatRepository,
         groupId: String,
         name: String,
@@ -225,7 +225,7 @@ object MarmotGroupCreation {
      * anything being wrong.
      */
     private suspend fun stampAdmins(
-        database: BennuDatabase,
+        database: GizaDatabase,
         groupId: String,
         adminPublicKeys: Set<HexKey>
     ) {

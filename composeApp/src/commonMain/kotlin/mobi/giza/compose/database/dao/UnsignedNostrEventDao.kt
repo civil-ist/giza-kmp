@@ -1,13 +1,13 @@
-package com.machankura.bennu.compose.database.dao
+package mobi.giza.compose.database.dao
 
 import androidx.room3.Dao
 import androidx.room3.Insert
 import androidx.room3.Query
 import androidx.room3.Transaction
 import androidx.room3.Upsert
-import com.machankura.bennu.compose.database.model.intermdiate.LocalAccount
+import mobi.giza.compose.database.model.intermdiate.LocalAccount
 import kotlinx.coroutines.flow.Flow
-import com.machankura.bennu.compose.database.model.UnsignedNostrEvent
+import mobi.giza.compose.database.model.UnsignedNostrEvent
 
 @Dao
 interface UnsignedNostrEventDao {

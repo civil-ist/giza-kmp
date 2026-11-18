@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.nostr.subgroup.tags
+package mobi.giza.compose.nostr.subgroup.tags
 
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.has

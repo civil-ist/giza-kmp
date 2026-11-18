@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.text
+package mobi.giza.compose.text
 
 import androidx.compose.foundation.text.input.TextFieldState
 import fr.acinq.bitcoin.Satoshi

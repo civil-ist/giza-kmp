@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.identity
+package mobi.giza.compose.identity
 
 import co.touchlab.kermit.Logger
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
@@ -25,8 +25,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import com.machankura.bennu.compose.AppVersion
-import com.machankura.bennu.compose.ui.view.model.WritingSeedState
+import mobi.giza.compose.AppVersion
+import mobi.giza.compose.ui.view.model.WritingSeedState
 
 /**
  * Puts a new identity on disk, one function per kind, and prepares the per-identity

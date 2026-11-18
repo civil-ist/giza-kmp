@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.managers
+package mobi.giza.compose.managers
 
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test

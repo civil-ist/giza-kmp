@@ -1,9 +1,9 @@
-package com.machankura.bennu.compose.database.model.intermdiate
+package mobi.giza.compose.database.model.intermdiate
 
-import com.machankura.bennu.compose.database.model.ChatMessage
-import com.machankura.bennu.compose.database.model.ChatRoom
-import com.machankura.bennu.compose.database.model.Participant
-import com.machankura.bennu.compose.database.model.Profile
+import mobi.giza.compose.database.model.ChatMessage
+import mobi.giza.compose.database.model.ChatRoom
+import mobi.giza.compose.database.model.Participant
+import mobi.giza.compose.database.model.Profile
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull

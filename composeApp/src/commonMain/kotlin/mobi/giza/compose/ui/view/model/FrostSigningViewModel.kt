@@ -1,8 +1,8 @@
-package com.machankura.bennu.compose.ui.view.model
+package mobi.giza.compose.ui.view.model
 
-import com.machankura.bennu.compose.wallet.GroupSpend
-import com.machankura.bennu.compose.wallet.lightning.GroupSweep
-import com.machankura.bennu.compose.database.model.types.FrostSigningSubject
+import mobi.giza.compose.wallet.GroupSpend
+import mobi.giza.compose.wallet.lightning.GroupSweep
+import mobi.giza.compose.database.model.types.FrostSigningSubject
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -22,13 +22,13 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
-import com.machankura.bennu.compose.database.model.FrostSignerMessage
-import com.machankura.bennu.compose.database.model.FrostSigningItem
-import com.machankura.bennu.compose.database.model.FrostSigningSession
-import com.machankura.bennu.compose.nostr.frost.FrostSigningEvents
-import com.machankura.bennu.compose.repository.ChatRepository
-import com.machankura.bennu.compose.repository.FrostSigningRepository
-import com.machankura.bennu.compose.ui.view.state.FrostSigningUIState
+import mobi.giza.compose.database.model.FrostSignerMessage
+import mobi.giza.compose.database.model.FrostSigningItem
+import mobi.giza.compose.database.model.FrostSigningSession
+import mobi.giza.compose.nostr.frost.FrostSigningEvents
+import mobi.giza.compose.repository.ChatRepository
+import mobi.giza.compose.repository.FrostSigningRepository
+import mobi.giza.compose.ui.view.state.FrostSigningUIState
 
 class FrostSigningViewModel(
     val chatRoomId: String,

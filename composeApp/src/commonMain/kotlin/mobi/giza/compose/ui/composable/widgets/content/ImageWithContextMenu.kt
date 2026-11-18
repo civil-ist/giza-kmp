@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.ui.composable.widgets.content
+package mobi.giza.compose.ui.composable.widgets.content
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
@@ -32,12 +32,12 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
-import com.machankura.bennu.compose.ui.theme.spacing
-import bennu.composeapp.generated.resources.Res
+import mobi.giza.compose.ui.theme.spacing
+import mobi.giza.compose.resources.Res
 import org.jetbrains.compose.resources.stringResource
-import bennu.composeapp.generated.resources.copy_url
-import bennu.composeapp.generated.resources.download
-import bennu.composeapp.generated.resources.tap_to_load
+import mobi.giza.compose.resources.copy_url
+import mobi.giza.compose.resources.download
+import mobi.giza.compose.resources.tap_to_load
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable

@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.ui.composable.navigation
+package mobi.giza.compose.ui.composable.navigation
 
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -14,12 +14,12 @@ import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
-import com.machankura.bennu.compose.ui.composable.navigation.routes.ActiveProfileRoute
-import com.machankura.bennu.compose.ui.composable.navigation.routes.ChatRoomMessagingRoute
-import com.machankura.bennu.compose.ui.composable.navigation.routes.HomeRoute
-import com.machankura.bennu.compose.ui.composable.navigation.routes.SearchRoute
-import com.machankura.bennu.compose.ui.theme.Breakpoint
-import com.machankura.bennu.compose.ui.theme.BennuTheme
+import mobi.giza.compose.ui.composable.navigation.routes.ActiveProfileRoute
+import mobi.giza.compose.ui.composable.navigation.routes.ChatRoomMessagingRoute
+import mobi.giza.compose.ui.composable.navigation.routes.HomeRoute
+import mobi.giza.compose.ui.composable.navigation.routes.SearchRoute
+import mobi.giza.compose.ui.theme.Breakpoint
+import mobi.giza.compose.ui.theme.GizaTheme
 import kotlin.test.Test
 
 /**
@@ -122,7 +122,7 @@ class NavigationSuiteRenderJvmTest {
     /**
      * The three top-level routes and one pushed route, each rendering only its own name.
      *
-     * A stand-in for the app's graph rather than the graph itself: `BennuNavHost` builds
+     * A stand-in for the app's graph rather than the graph itself: `GizaNavHost` builds
      * a database, six repositories and four view models on the way to its first screen,
      * and none of that decides whether the navigation component appears.
      */
@@ -131,8 +131,8 @@ class NavigationSuiteRenderJvmTest {
         profileNostrEventId: String?,
         navController: NavHostController = rememberNavController(),
     ) {
-        BennuTheme {
-            BennuNavigationSuite(
+        GizaTheme {
+            GizaNavigationSuite(
                 navController = navController,
                 breakpoint = Breakpoint.Large,
                 activeUserPublicKey = publicKey,

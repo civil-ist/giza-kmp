@@ -1,12 +1,12 @@
-package com.machankura.bennu.compose.managers
+package mobi.giza.compose.managers
 
-import com.machankura.bennu.compose.database.BennuDatabase
-import com.machankura.bennu.compose.database.model.FrostSigningSession
-import com.machankura.bennu.compose.database.model.intermdiate.LocalChatRoom
-import com.machankura.bennu.compose.database.model.types.FrostSigningStage
-import com.machankura.bennu.compose.database.model.types.FrostSigningSubject
-import com.machankura.bennu.compose.network.serialization.CommonJson
-import com.machankura.bennu.compose.wallet.lightning.GroupSweep
+import mobi.giza.compose.database.GizaDatabase
+import mobi.giza.compose.database.model.FrostSigningSession
+import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
+import mobi.giza.compose.database.model.types.FrostSigningStage
+import mobi.giza.compose.database.model.types.FrostSigningSubject
+import mobi.giza.compose.network.serialization.CommonJson
+import mobi.giza.compose.wallet.lightning.GroupSweep
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 
 /**
@@ -23,7 +23,7 @@ object GroupLightningSweeps {
     const val FEERATE_SAT_PER_VBYTE: Long = 2
 
     /** The held outputs [report] lists that no open or finished sweep in the room already spends. */
-    suspend fun unswept(database: BennuDatabase, chatRoomId: String, report: GroupLightningReports.Report?): List<GroupSweep.Input> {
+    suspend fun unswept(database: GizaDatabase, chatRoomId: String, report: GroupLightningReports.Report?): List<GroupSweep.Input> {
         val outputs = report?.snapshot?.heldOutputs.orEmpty()
         if (outputs.isEmpty()) return outputs
         val taken = database.groupTransactionDao().getByChatRoomId(chatRoomId)
@@ -38,7 +38,7 @@ object GroupLightningSweeps {
     }
 
     /** Proposes sweeping [inputs] into the onchain wallet [wallet] closes to, at its first receive address. */
-    suspend fun propose(database: BennuDatabase, localChatRoom: LocalChatRoom, userPublicKey: HexKey, wallet: GroupLightningWalletManager.Wallet, inputs: List<GroupSweep.Input>): FrostSigningSession {
+    suspend fun propose(database: GizaDatabase, localChatRoom: LocalChatRoom, userPublicKey: HexKey, wallet: GroupLightningWalletManager.Wallet, inputs: List<GroupSweep.Input>): FrostSigningSession {
         val statement = wallet.statement
         val onchain = GroupWalletManager.walletFor(database, localChatRoom.chatRoom.id, statement.chain, statement.onchainAccount)
             ?: throw IllegalStateException("The onchain wallet this Lightning wallet closes to is not open")

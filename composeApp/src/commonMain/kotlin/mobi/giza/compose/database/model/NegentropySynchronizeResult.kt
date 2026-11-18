@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.database.model
+package mobi.giza.compose.database.model
 
 import androidx.room3.Entity
 import androidx.room3.ForeignKey
@@ -29,4 +29,4 @@ data class NegentropySynchronizeResult(
 
     override val createdAt: Instant = Clock.System.now(),
     override val updatedAt: Instant = createdAt,
-): com.machankura.bennu.compose.database.model.traits.TimestampedEntity
+): mobi.giza.compose.database.model.traits.TimestampedEntity

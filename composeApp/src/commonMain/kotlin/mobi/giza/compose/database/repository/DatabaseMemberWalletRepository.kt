@@ -1,28 +1,28 @@
-package com.machankura.bennu.compose.database.repository
+package mobi.giza.compose.database.repository
 
-import com.machankura.bennu.compose.nostr.wallet.MemberWalletPolicyEvent
+import mobi.giza.compose.nostr.wallet.MemberWalletPolicyEvent
 import co.touchlab.kermit.Logger
-import com.machankura.bennu.compose.database.BennuDatabase
-import com.machankura.bennu.compose.database.model.FrostSigningSession
-import com.machankura.bennu.compose.database.model.MemberWallet
-import com.machankura.bennu.compose.managers.GuardianManager
+import mobi.giza.compose.database.GizaDatabase
+import mobi.giza.compose.database.model.FrostSigningSession
+import mobi.giza.compose.database.model.MemberWallet
+import mobi.giza.compose.managers.GuardianManager
 import com.vitorpamplona.quartz.nip01Core.core.Event
-import com.machankura.bennu.compose.database.model.MemberWalletSpend
+import mobi.giza.compose.database.model.MemberWalletSpend
 import fr.acinq.bitcoin.Transaction
 import fr.acinq.bitcoin.psbt.Psbt
 import kotlinx.coroutines.flow.Flow
 import kotlin.time.Instant
-import com.machankura.bennu.compose.database.model.intermdiate.LocalChatRoom
-import com.machankura.bennu.compose.identity.Identity
-import com.machankura.bennu.compose.managers.MemberWalletManager
-import com.machankura.bennu.compose.repository.MemberWalletRepository
+import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
+import mobi.giza.compose.identity.Identity
+import mobi.giza.compose.managers.MemberWalletManager
+import mobi.giza.compose.repository.MemberWalletRepository
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import fr.acinq.bitcoin.Chain
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
 class DatabaseMemberWalletRepository(
-    private val database: BennuDatabase,
+    private val database: GizaDatabase,
     private val activeIdentity: StateFlow<Identity?> = MutableStateFlow(null),
 ) : MemberWalletRepository {
     private val logger = Logger.withTag(TAG)

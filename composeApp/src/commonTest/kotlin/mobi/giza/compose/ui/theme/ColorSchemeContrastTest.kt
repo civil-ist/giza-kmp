@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.ui.theme
+package mobi.giza.compose.ui.theme
 
 import androidx.compose.material3.ColorScheme
 import androidx.compose.ui.graphics.Color

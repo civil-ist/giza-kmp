@@ -1,6 +1,6 @@
-package com.machankura.bennu.compose.database.model
+package mobi.giza.compose.database.model
 
-import com.machankura.bennu.compose.exceptions.NostrPublishException
+import mobi.giza.compose.exceptions.NostrPublishException
 
 /**
  * What a `BroadcastNostrEventRequest.status` can be, and how a relay's answer

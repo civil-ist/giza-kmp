@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.ui.composable
+package mobi.giza.compose.ui.composable
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -16,15 +16,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import com.machankura.bennu.compose.ui.theme.spacing
-import bennu.composeapp.generated.resources.Res
+import mobi.giza.compose.ui.theme.spacing
+import mobi.giza.compose.resources.Res
 import org.jetbrains.compose.resources.stringResource
-import bennu.composeapp.generated.resources.events_are_indexed_so_that_we_can_deliver_a
-import bennu.composeapp.generated.resources.everything_is_cryptographical_sound_just_2
+import mobi.giza.compose.resources.events_are_indexed_so_that_we_can_deliver_a
+import mobi.giza.compose.resources.everything_is_cryptographical_sound_just_2
 import androidx.compose.material3.SnackbarHost
-import com.machankura.bennu.compose.ui.composable.widgets.LocalSnackbarHostState
-import com.machankura.bennu.compose.ui.theme.readableContent
-import com.machankura.bennu.compose.ui.theme.ConformancePreviews
+import mobi.giza.compose.ui.composable.widgets.LocalSnackbarHostState
+import mobi.giza.compose.ui.theme.readableContent
+import mobi.giza.compose.ui.theme.ConformancePreviews
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -61,7 +61,7 @@ fun UnindexedProfileScreen() {
                 Spacer(
                     modifier = Modifier.weight(1f)
                 )
-                com.machankura.bennu.compose.ui.composable.widgets.LoadingDataIndicator(
+                mobi.giza.compose.ui.composable.widgets.LoadingDataIndicator(
                     fillScreen = false
                 )
 
@@ -79,7 +79,7 @@ fun UnindexedProfileScreen() {
 @ConformancePreviews
 @Composable
 private fun UnannouncedProfileScreenPreview() {
-    com.machankura.bennu.compose.ui.theme.BennuTheme {
+    mobi.giza.compose.ui.theme.GizaTheme {
         Surface(
             modifier = Modifier.fillMaxSize()
         ) {

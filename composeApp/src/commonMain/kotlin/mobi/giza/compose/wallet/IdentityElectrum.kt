@@ -1,7 +1,7 @@
-package com.machankura.bennu.compose.wallet
+package mobi.giza.compose.wallet
 
 import co.touchlab.kermit.Logger
-import com.machankura.bennu.compose.identity.Identity
+import mobi.giza.compose.identity.Identity
 import fr.acinq.bitcoin.Chain
 import fr.acinq.lightning.blockchain.electrum.IElectrumClient
 import fr.acinq.lightning.logging.LoggerFactory

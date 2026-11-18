@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.database.model.intermdiate
+package mobi.giza.compose.database.model.intermdiate
 
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import kotlin.time.Instant
@@ -6,7 +6,7 @@ import kotlin.time.Instant
 /**
  * The newest line in a room, as much of it as a chat list row can show.
  *
- * Not the [com.machankura.bennu.compose.database.model.ChatMessage] itself: embedding the entity
+ * Not the [mobi.giza.compose.database.model.ChatMessage] itself: embedding the entity
  * would mean aliasing thirty-odd columns onto every chat-room query, and colliding with
  * the room's own `id` and its four timestamps on the way. These six are everything a
  * one-line preview and the clock beside it are written from.

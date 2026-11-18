@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.database.dao
+package mobi.giza.compose.database.dao
 
 import androidx.room3.Dao
 import androidx.room3.Query
@@ -7,7 +7,7 @@ import androidx.room3.Upsert
 @Dao
 interface GiftWrapMessageDao {
     @Query("SELECT * FROM GiftWrapMessage")
-    suspend fun  getAllGiftWrapMessages(): List<com.machankura.bennu.compose.database.model.GiftWrapMessage>
+    suspend fun  getAllGiftWrapMessages(): List<mobi.giza.compose.database.model.GiftWrapMessage>
 
     /**
      * Every wrap addressed to [receiverPublicKey] that the device stored and never
@@ -19,9 +19,9 @@ interface GiftWrapMessageDao {
             "AND id NOT IN (SELECT giftWrapMessageId FROM GiftWrapSeal WHERE giftWrapMessageId IS NOT NULL) " +
             "ORDER BY createdAt ASC"
     )
-    suspend fun getUnopenedAddressedTo(receiverPublicKey: String): List<com.machankura.bennu.compose.database.model.GiftWrapMessage>
+    suspend fun getUnopenedAddressedTo(receiverPublicKey: String): List<mobi.giza.compose.database.model.GiftWrapMessage>
 
     @Upsert
-    suspend fun upsert(giftWrapMessage: com.machankura.bennu.compose.database.model.GiftWrapMessage)
+    suspend fun upsert(giftWrapMessage: mobi.giza.compose.database.model.GiftWrapMessage)
 
 }

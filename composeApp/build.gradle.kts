@@ -13,7 +13,7 @@ plugins {
     alias(libs.plugins.ksp)
     // No sqldelight plugin here on purpose. The fr.acinq.phoenix.db.sqldelight databases this
     // module used to generate are the same three lightning-kmp-app's :library generates from an
-    // identical copy of the .sq sources, and nothing under com.machankura.bennu touches them. Generating
+    // identical copy of the .sq sources, and nothing under mobi.giza touches them. Generating
     // them on both sides put every generated class in the apk twice, which debug tolerates and
     // mergeDexRelease rejects as duplicate types. The library's copies are the ones that count.
 }
@@ -184,18 +184,17 @@ tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinNativeLink>().configureEa
 }
 
 android {
-    namespace = "com.machankura.bennu.android"
+    namespace = "mobi.giza.android"
     compileSdk = libs.versions.android.compileSdk.get().toInt()
 
     buildFeatures {
         buildConfig = true
     }
     defaultConfig {
-        // The store identity and the namespace differ again, for one commit of the Giza fork
-        // (docs/giza-rebrand.md, Phase 2): the store identity moves first, so a Giza build can
-        // never be installed over Bennu or open its data, and the namespace -- the package of
-        // `BuildConfig` and of the manifest's relative `android:name=".BennuApplication"` --
-        // moves with the sources in Phase 3, when the two are one value again.
+        // The store identity and the namespace are one value. They were split when the app
+        // was com.it.curated, and again for one commit of the Giza fork, when the store
+        // identity moved ahead of the sources (docs/giza-rebrand.md, Phase 2). `BuildConfig`
+        // and the manifest's relative `android:name=".GizaApplication"` resolve against it.
         applicationId = "mobi.giza.android"
         minSdk = libs.versions.android.minSdk.get().toInt()
         targetSdk = libs.versions.android.targetSdk.get().toInt()
@@ -247,6 +246,19 @@ dependencies {
     // Add any other platform target you use in your project, for example kspDesktop
 }
 
+/**
+ * The package of the generated `Res` class, pinned rather than derived.
+ *
+ * Left alone, compose-resources builds it from the root project's name --
+ * `bennu.composeapp.generated.resources` while the project was Bennu -- so renaming the
+ * project rewrote every one of a thousand imports, and the docs/scripts extractors that
+ * write them. Pinned under the app's own package, a later rename of the root project
+ * changes nothing here (docs/giza-rebrand.md, D6).
+ */
+compose.resources {
+    packageOfResClass = "mobi.giza.compose.resources"
+}
+
 room3 {
     schemaDirectory("$projectDir/schemas")
 }
@@ -273,7 +285,7 @@ val m3Audit = tasks.register("m3Audit") {
 
     val script = rootProject.layout.projectDirectory.file("docs/scripts/m3-audit.sh").asFile
     val uiSources = rootProject.layout.projectDirectory
-        .dir("composeApp/src/commonMain/kotlin/com/machankura/bennu/compose/ui")
+        .dir("composeApp/src/commonMain/kotlin/mobi/giza/compose/ui")
     val projectDirectory = rootProject.layout.projectDirectory.asFile
 
     inputs.file(script).withPropertyName("auditScript")
@@ -323,11 +335,11 @@ tasks.withType<Test>().configureEach {
 
 compose.desktop {
     application {
-        mainClass = "com.machankura.bennu.desktop.MainKt"
+        mainClass = "mobi.giza.desktop.MainKt"
 
         nativeDistributions {
             targetFormats(TargetFormat.Dmg, TargetFormat.Msi, TargetFormat.Deb)
-            packageName = "com.machankura.bennu.desktop"
+            packageName = "mobi.giza.desktop"
             packageVersion = "1.0.0"
         }
     }

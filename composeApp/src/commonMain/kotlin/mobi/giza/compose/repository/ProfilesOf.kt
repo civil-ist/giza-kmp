@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.repository
+package mobi.giza.compose.repository
 
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import kotlinx.coroutines.flow.Flow
@@ -6,7 +6,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
-import com.machankura.bennu.compose.database.model.Profile
+import mobi.giza.compose.database.model.Profile
 
 /**
  * The nostr profile of each of [publicKeys], as one map that moves when any of them

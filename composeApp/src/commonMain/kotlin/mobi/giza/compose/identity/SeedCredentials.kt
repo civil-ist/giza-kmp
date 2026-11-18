@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.identity
+package mobi.giza.compose.identity
 
 import co.touchlab.kermit.Logger
 import com.vitorpamplona.quartz.nip01Core.core.HexKey

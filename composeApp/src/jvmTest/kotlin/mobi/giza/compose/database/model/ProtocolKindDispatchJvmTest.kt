@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.database.model
+package mobi.giza.compose.database.model
 
 import androidx.room3.Room
 import com.vitorpamplona.quartz.marmot.GroupEventResult
@@ -9,7 +9,7 @@ import com.vitorpamplona.quartz.nip01Core.core.toHexKey
 import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
 import kotlinx.coroutines.runBlocking
 import kotlin.test.assertNotNull
-import com.machankura.bennu.compose.nostr.MarmotDirectMessage
+import mobi.giza.compose.nostr.MarmotDirectMessage
 import com.vitorpamplona.quartz.nip17Dm.messages.ChatMessageEvent
 import com.vitorpamplona.quartz.nip01Core.tags.people.PTag
 import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerSync
@@ -19,11 +19,11 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Instant
-import com.machankura.bennu.compose.database.BennuDatabase
-import com.machankura.bennu.compose.database.builder.getRoomDatabase
-import com.machankura.bennu.compose.nostr.dkg.DkgRitualEvents
-import com.machankura.bennu.compose.nostr.frost.FrostSigningEvents
-import com.machankura.bennu.compose.nostr.lightning.GroupLightningEvents
+import mobi.giza.compose.database.GizaDatabase
+import mobi.giza.compose.database.builder.getRoomDatabase
+import mobi.giza.compose.nostr.dkg.DkgRitualEvents
+import mobi.giza.compose.nostr.frost.FrostSigningEvents
+import mobi.giza.compose.nostr.lightning.GroupLightningEvents
 
 /**
  * A key ceremony's or a signing session's message, arriving in a Marmot room,
@@ -36,7 +36,7 @@ import com.machankura.bennu.compose.nostr.lightning.GroupLightningEvents
  */
 class ProtocolKindDispatchJvmTest {
 
-    private val database: BennuDatabase = getRoomDatabase(Room.inMemoryDatabaseBuilder<BennuDatabase>())
+    private val database: GizaDatabase = getRoomDatabase(Room.inMemoryDatabaseBuilder<GizaDatabase>())
 
     @AfterTest
     fun closeDb() = database.close()

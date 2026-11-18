@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.managers
+package mobi.giza.compose.managers
 
 import androidx.room3.Room
 import com.vitorpamplona.quartz.nip01Core.core.Event
@@ -23,19 +23,19 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import kotlin.time.Instant
 import kotlinx.coroutines.runBlocking
-import com.machankura.bennu.compose.database.BennuDatabase
-import com.machankura.bennu.compose.database.builder.getRoomDatabase
-import com.machankura.bennu.compose.database.model.ChatMessage
-import com.machankura.bennu.compose.database.model.ChatRoom
-import com.machankura.bennu.compose.database.model.GroupSignedEvent
-import com.machankura.bennu.compose.database.model.MarmotInnerEvent
-import com.machankura.bennu.compose.database.model.NostrEvent
-import com.machankura.bennu.compose.database.model.Profile
-import com.machankura.bennu.compose.extensions.toHex
-import com.machankura.bennu.compose.nostr.chronicle.ChronicleEvent
-import com.machankura.bennu.compose.nostr.chronicle.TEST_KINDS
-import com.machankura.bennu.compose.nostr.frost.GroupKeyStateEvent
-import com.machankura.bennu.compose.nostr.wallet.GroupWalletStatementEvent
+import mobi.giza.compose.database.GizaDatabase
+import mobi.giza.compose.database.builder.getRoomDatabase
+import mobi.giza.compose.database.model.ChatMessage
+import mobi.giza.compose.database.model.ChatRoom
+import mobi.giza.compose.database.model.GroupSignedEvent
+import mobi.giza.compose.database.model.MarmotInnerEvent
+import mobi.giza.compose.database.model.NostrEvent
+import mobi.giza.compose.database.model.Profile
+import mobi.giza.compose.extensions.toHex
+import mobi.giza.compose.nostr.chronicle.ChronicleEvent
+import mobi.giza.compose.nostr.chronicle.TEST_KINDS
+import mobi.giza.compose.nostr.frost.GroupKeyStateEvent
+import mobi.giza.compose.nostr.wallet.GroupWalletStatementEvent
 
 /**
  * Assembling a room's chronicle out of what a device actually holds.
@@ -50,7 +50,7 @@ import com.machankura.bennu.compose.nostr.wallet.GroupWalletStatementEvent
  * last case holds the default to assembling nothing.
  */
 class ChronicleAssemblyJvmTest {
-    private val db: BennuDatabase = getRoomDatabase(Room.inMemoryDatabaseBuilder<BennuDatabase>())
+    private val db: GizaDatabase = getRoomDatabase(Room.inMemoryDatabaseBuilder<GizaDatabase>())
 
     @AfterTest
     fun closeDb() = db.close()

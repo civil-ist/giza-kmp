@@ -1,12 +1,12 @@
-package com.machankura.bennu.compose.ui.view.state
+package mobi.giza.compose.ui.view.state
 
-import com.machankura.bennu.compose.managers.GroupWalletDerivation
-import com.machankura.bennu.compose.managers.GuardianDerivation
-import com.machankura.bennu.compose.managers.GuardianManager
-import com.machankura.bennu.compose.managers.LineageExample
-import com.machankura.bennu.compose.managers.LineageExample.heldBy
-import com.machankura.bennu.compose.nostr.wallet.GroupWalletStatementEvent
-import com.machankura.bennu.compose.wallet.GroupWalletState
+import mobi.giza.compose.managers.GroupWalletDerivation
+import mobi.giza.compose.managers.GuardianDerivation
+import mobi.giza.compose.managers.GuardianManager
+import mobi.giza.compose.managers.LineageExample
+import mobi.giza.compose.managers.LineageExample.heldBy
+import mobi.giza.compose.nostr.wallet.GroupWalletStatementEvent
+import mobi.giza.compose.wallet.GroupWalletState
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import fr.acinq.bitcoin.ByteVector
 import fr.acinq.bitcoin.ByteVector32

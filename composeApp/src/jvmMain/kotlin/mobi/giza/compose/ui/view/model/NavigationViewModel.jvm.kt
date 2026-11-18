@@ -6,7 +6,7 @@
 // it means an intermediate source set between iosMain and jvmMain, which is a change to how
 // the module is wired rather than to what it does.
 
-package com.machankura.bennu.compose.ui.view.model
+package mobi.giza.compose.ui.view.model
 
 import fr.acinq.phoenix.PhoenixGlobal
 import fr.acinq.phoenix.data.DecryptSeedResult
@@ -15,7 +15,7 @@ import fr.acinq.phoenix.jvm.BusinessManager
 import fr.acinq.phoenix.managers.SeedManager
 import fr.acinq.phoenix.utils.preferences.UserWalletMetadata
 import kotlinx.coroutines.flow.Flow
-import com.machankura.bennu.compose.extensions.JvmGlobalPrefs
+import mobi.giza.compose.extensions.JvmGlobalPrefs
 
 
 actual fun updateBusinessActiveInUI(walletId: WalletId) {

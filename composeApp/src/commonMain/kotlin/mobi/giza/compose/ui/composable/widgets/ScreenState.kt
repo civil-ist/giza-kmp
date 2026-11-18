@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.ui.composable.widgets
+package mobi.giza.compose.ui.composable.widgets
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
@@ -23,12 +23,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextAlign
-import bennu.composeapp.generated.resources.Res
-import bennu.composeapp.generated.resources.something_went_wrong
-import bennu.composeapp.generated.resources.try_again
+import mobi.giza.compose.resources.Res
+import mobi.giza.compose.resources.something_went_wrong
+import mobi.giza.compose.resources.try_again
 import org.jetbrains.compose.resources.stringResource
-import com.machankura.bennu.compose.ui.theme.reducedMotion
-import com.machankura.bennu.compose.ui.theme.spacing
+import mobi.giza.compose.ui.theme.reducedMotion
+import mobi.giza.compose.ui.theme.spacing
 
 /**
  * The two states every list and every screen has, and neither of which had a home.

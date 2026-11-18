@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.network.relays
+package mobi.giza.compose.network.relays
 
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import fr.acinq.bitcoin.ByteVector32
@@ -22,18 +22,18 @@ import kotlinx.serialization.json.JsonObject
 import okio.Path.Companion.toPath
 import org.junit.Rule
 import org.junit.rules.TemporaryFolder
-import com.machankura.bennu.compose.database.model.Relay
-import com.machankura.bennu.compose.identity.Identity
-import com.machankura.bennu.compose.identity.IdentityKind
-import com.machankura.bennu.compose.identity.toWalletId
-import com.machankura.bennu.compose.network.sockets.NostrIncomingMessage
-import com.machankura.bennu.compose.network.sockets.NostrSocketClient
-import com.machankura.bennu.compose.network.sockets.NostrSocketClientFactory
-import com.machankura.bennu.compose.network.sockets.SocketConnectionClosedCallback
-import com.machankura.bennu.compose.network.sockets.SocketConnectionOpenedCallback
-import com.machankura.bennu.compose.network.sockets.SocketConnectionReopenedCallback
-import com.machankura.bennu.compose.repository.CachingImportRepository
-import com.machankura.bennu.compose.repository.RelayRepository
+import mobi.giza.compose.database.model.Relay
+import mobi.giza.compose.identity.Identity
+import mobi.giza.compose.identity.IdentityKind
+import mobi.giza.compose.identity.toWalletId
+import mobi.giza.compose.network.sockets.NostrIncomingMessage
+import mobi.giza.compose.network.sockets.NostrSocketClient
+import mobi.giza.compose.network.sockets.NostrSocketClientFactory
+import mobi.giza.compose.network.sockets.SocketConnectionClosedCallback
+import mobi.giza.compose.network.sockets.SocketConnectionOpenedCallback
+import mobi.giza.compose.network.sockets.SocketConnectionReopenedCallback
+import mobi.giza.compose.repository.CachingImportRepository
+import mobi.giza.compose.repository.RelayRepository
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals

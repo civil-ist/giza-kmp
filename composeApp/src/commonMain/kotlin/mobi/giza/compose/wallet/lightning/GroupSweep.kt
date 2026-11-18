@@ -1,8 +1,8 @@
-package com.machankura.bennu.compose.wallet.lightning
+package mobi.giza.compose.wallet.lightning
 
-import com.machankura.bennu.compose.managers.FrostSigningManager
-import com.machankura.bennu.compose.managers.GroupLightningDerivation
-import com.machankura.bennu.compose.managers.GroupWalletDerivation
+import mobi.giza.compose.managers.FrostSigningManager
+import mobi.giza.compose.managers.GroupLightningDerivation
+import mobi.giza.compose.managers.GroupWalletDerivation
 import fr.acinq.bitcoin.ByteVector
 import fr.acinq.bitcoin.ByteVector32
 import fr.acinq.bitcoin.ByteVector64
@@ -31,7 +31,7 @@ import kotlinx.serialization.Serializable
  * Phase 13): a FROST spend whose inputs are taproot *script* paths, one leaf of an output a commitment
  * or HTLC transaction pays to the group's basepoints.
  *
- * Every member checks a sweep the way [com.machankura.bennu.compose.wallet.GroupSpend] checks a spend,
+ * Every member checks a sweep the way [mobi.giza.compose.wallet.GroupSpend] checks a spend,
  * trusting nothing the proposer computed:
  *
  * - **The key is the group's.** Each input names a basepoint and a tweak; the member derives the leaf key
@@ -49,7 +49,7 @@ import kotlinx.serialization.Serializable
  */
 object GroupSweep {
     /** The highest feerate a sweep may pay, in sats per virtual byte: the onchain wallet's own limit. */
-    const val MAX_FEERATE_SAT_PER_VBYTE: Long = com.machankura.bennu.compose.wallet.GroupSpend.MAX_FEERATE_SAT_PER_VBYTE
+    const val MAX_FEERATE_SAT_PER_VBYTE: Long = mobi.giza.compose.wallet.GroupSpend.MAX_FEERATE_SAT_PER_VBYTE
 
     const val PAYMENT = "payment"
     const val DELAYED = "delayed"
@@ -108,7 +108,7 @@ object GroupSweep {
         if (tx.lockTime != 0L) return Result.Refused("has a lock time")
         if (tx.txOut.isEmpty() || tx.txOut.size != sweep.receiveIndices.size) return Result.Refused("does not say where every output goes")
         tx.txOut.zip(sweep.receiveIndices).forEach { (out, index) ->
-            if (index !in 0..com.machankura.bennu.compose.wallet.GroupSpend.MAX_ADDRESS_INDEX) return Result.Refused("names receive address $index")
+            if (index !in 0..mobi.giza.compose.wallet.GroupSpend.MAX_ADDRESS_INDEX) return Result.Refused("names receive address $index")
             if (out.publicKeyScript != GroupWalletDerivation.derive(account, GroupWalletDerivation.RECEIVE, index).pubkeyScript) {
                 return Result.Refused("pays somewhere that is not the group's onchain wallet")
             }

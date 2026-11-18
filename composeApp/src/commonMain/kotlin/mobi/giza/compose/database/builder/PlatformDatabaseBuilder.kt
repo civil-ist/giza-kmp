@@ -1,25 +1,25 @@
-package com.machankura.bennu.compose.database.builder
+package mobi.giza.compose.database.builder
 
 import androidx.room3.RoomDatabase
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
-import com.machankura.bennu.compose.database.migrations.MIGRATION_3_4
-import com.machankura.bennu.compose.database.migrations.MIGRATION_9_10
-import com.machankura.bennu.compose.database.migrations.MIGRATION_13_14
-import com.machankura.bennu.compose.database.migrations.MIGRATION_14_15
-import com.machankura.bennu.compose.database.migrations.MIGRATION_26_27
-import com.machankura.bennu.compose.database.migrations.MIGRATION_32_33
+import mobi.giza.compose.database.migrations.MIGRATION_3_4
+import mobi.giza.compose.database.migrations.MIGRATION_9_10
+import mobi.giza.compose.database.migrations.MIGRATION_13_14
+import mobi.giza.compose.database.migrations.MIGRATION_14_15
+import mobi.giza.compose.database.migrations.MIGRATION_26_27
+import mobi.giza.compose.database.migrations.MIGRATION_32_33
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
 
 expect object PlatformDatabaseBuilder {
-    fun getDatabaseBuilder(platformContext: com.machankura.bennu.compose.PlatformContext): RoomDatabase.Builder<com.machankura.bennu.compose.database.BennuDatabase>
+    fun getDatabaseBuilder(platformContext: mobi.giza.compose.PlatformContext): RoomDatabase.Builder<mobi.giza.compose.database.GizaDatabase>
 
-    fun getInMemoryDatabaseBuilder(platform: com.machankura.bennu.compose.PlatformContext): RoomDatabase.Builder<com.machankura.bennu.compose.database.BennuDatabase>
+    fun getInMemoryDatabaseBuilder(platform: mobi.giza.compose.PlatformContext): RoomDatabase.Builder<mobi.giza.compose.database.GizaDatabase>
 }
 
 fun getRoomDatabase(
-    builder: RoomDatabase.Builder<com.machankura.bennu.compose.database.BennuDatabase>
-): com.machankura.bennu.compose.database.BennuDatabase {
+    builder: RoomDatabase.Builder<mobi.giza.compose.database.GizaDatabase>
+): mobi.giza.compose.database.GizaDatabase {
     return builder
         // Everything else Room generates itself. These six move data rather than
         // only changing shape, which an AutoMigration cannot express: 3->4 rewrites

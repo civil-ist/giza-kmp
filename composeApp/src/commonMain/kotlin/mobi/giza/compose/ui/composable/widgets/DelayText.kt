@@ -1,16 +1,16 @@
-package com.machankura.bennu.compose.ui.composable.widgets
+package mobi.giza.compose.ui.composable.widgets
 
 import androidx.compose.runtime.Composable
-import bennu.composeapp.generated.resources.Res
-import bennu.composeapp.generated.resources.about_n_days
-import bennu.composeapp.generated.resources.about_n_hours
-import bennu.composeapp.generated.resources.about_n_minutes
-import bennu.composeapp.generated.resources.about_n_months
-import bennu.composeapp.generated.resources.about_n_years
-import bennu.composeapp.generated.resources.blocks_and_about
-import bennu.composeapp.generated.resources.n_blocks
-import com.machankura.bennu.compose.text.BlockDuration
-import com.machankura.bennu.compose.text.groupedBlocks
+import mobi.giza.compose.resources.Res
+import mobi.giza.compose.resources.about_n_days
+import mobi.giza.compose.resources.about_n_hours
+import mobi.giza.compose.resources.about_n_minutes
+import mobi.giza.compose.resources.about_n_months
+import mobi.giza.compose.resources.about_n_years
+import mobi.giza.compose.resources.blocks_and_about
+import mobi.giza.compose.resources.n_blocks
+import mobi.giza.compose.text.BlockDuration
+import mobi.giza.compose.text.groupedBlocks
 import fr.acinq.bitcoin.Chain
 import org.jetbrains.compose.resources.pluralStringResource
 import org.jetbrains.compose.resources.stringResource

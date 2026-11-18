@@ -1,6 +1,6 @@
-package com.machankura.bennu.compose.extensions
+package mobi.giza.compose.extensions
 
-import com.machankura.bennu.compose.database.model.intermdiate.LocalParticipant
+import mobi.giza.compose.database.model.intermdiate.LocalParticipant
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 
 /** Enough of a public key to tell two members apart when neither has a profile yet. */

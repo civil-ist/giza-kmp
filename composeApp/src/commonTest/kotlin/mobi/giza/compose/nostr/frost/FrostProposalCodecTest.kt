@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.nostr.frost
+package mobi.giza.compose.nostr.frost
 
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import kotlin.test.Test

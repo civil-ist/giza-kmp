@@ -1,7 +1,7 @@
-package com.machankura.bennu.compose.ui.view.state
+package mobi.giza.compose.ui.view.state
 
 import fr.acinq.phoenix.data.WalletId
-import com.machankura.bennu.compose.identity.StoredIdentity
+import mobi.giza.compose.identity.StoredIdentity
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull

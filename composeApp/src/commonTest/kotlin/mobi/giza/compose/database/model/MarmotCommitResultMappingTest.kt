@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.database.model
+package mobi.giza.compose.database.model
 
 import com.vitorpamplona.quartz.marmot.mls.messages.CommitResult
 import kotlin.test.Test

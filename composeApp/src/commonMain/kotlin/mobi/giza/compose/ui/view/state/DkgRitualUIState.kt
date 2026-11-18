@@ -1,15 +1,15 @@
-package com.machankura.bennu.compose.ui.view.state
+package mobi.giza.compose.ui.view.state
 
-import com.machankura.bennu.compose.database.model.DkgSession
-import com.machankura.bennu.compose.database.model.FrostSigningSession
-import com.machankura.bennu.compose.database.model.GroupKeyState
-import com.machankura.bennu.compose.database.model.Participant
-import com.machankura.bennu.compose.database.model.intermdiate.LocalChatRoom
-import com.machankura.bennu.compose.database.model.intermdiate.LocalParticipant
-import com.machankura.bennu.compose.database.model.types.DkgApprovalStep
-import com.machankura.bennu.compose.database.model.types.DkgRitualStage
+import mobi.giza.compose.database.model.DkgSession
+import mobi.giza.compose.database.model.FrostSigningSession
+import mobi.giza.compose.database.model.GroupKeyState
+import mobi.giza.compose.database.model.Participant
+import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
+import mobi.giza.compose.database.model.intermdiate.LocalParticipant
+import mobi.giza.compose.database.model.types.DkgApprovalStep
+import mobi.giza.compose.database.model.types.DkgRitualStage
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
-import com.machankura.bennu.compose.managers.ChillDkgRitualManager
+import mobi.giza.compose.managers.ChillDkgRitualManager
 
 sealed interface DkgRitualUIState {
     data class Loaded(

@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.nostr.lightning
+package mobi.giza.compose.nostr.lightning
 
 import com.vitorpamplona.quartz.nip01Core.core.Kind
 

@@ -1,7 +1,7 @@
-package com.machankura.bennu.compose.nostr.wallet
+package mobi.giza.compose.nostr.wallet
 
-import com.machankura.bennu.compose.managers.GroupWalletDerivation
-import com.machankura.bennu.compose.nostr.frost.GroupKeyStateEvent
+import mobi.giza.compose.managers.GroupWalletDerivation
+import mobi.giza.compose.nostr.frost.GroupKeyStateEvent
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.core.Kind

@@ -1,10 +1,10 @@
-package com.machankura.bennu.compose.ui.composable
+package mobi.giza.compose.ui.composable
 
-import com.machankura.bennu.compose.repository.MemberWalletRepository
-import com.machankura.bennu.compose.wallet.GroupOnchainWallets
-import com.machankura.bennu.compose.ui.view.model.MemberWalletsViewModel
-import com.machankura.bennu.compose.ui.composable.navigation.routes.MemberWalletRoute
-import com.machankura.bennu.compose.ui.composable.navigation.routes.NewMemberWalletRoute
+import mobi.giza.compose.repository.MemberWalletRepository
+import mobi.giza.compose.wallet.GroupOnchainWallets
+import mobi.giza.compose.ui.view.model.MemberWalletsViewModel
+import mobi.giza.compose.ui.composable.navigation.routes.MemberWalletRoute
+import mobi.giza.compose.ui.composable.navigation.routes.NewMemberWalletRoute
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -39,56 +39,56 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.machankura.bennu.compose.database.model.NostrEvent
-import com.machankura.bennu.compose.database.model.intermdiate.LocalNostrEvent
-import com.machankura.bennu.compose.extensions.hexToNpubHrp
-import com.machankura.bennu.compose.repository.NostrRepository
-import com.machankura.bennu.compose.ui.composable.navigation.routes.ImplementationPendingRoute
-import com.machankura.bennu.compose.ui.composable.navigation.routes.KeyPackageManagementRoute
-import com.machankura.bennu.compose.ui.composable.navigation.routes.KeyRecoveryRoute
-import com.machankura.bennu.compose.ui.composable.navigation.routes.Route
-import com.machankura.bennu.compose.ui.composable.navigation.routes.ShareProfileRoute
-import com.machankura.bennu.compose.ui.composable.widgets.Decorative
-import com.machankura.bennu.compose.ui.composable.widgets.LoadingDataIndicator
-import com.machankura.bennu.compose.ui.composable.widgets.profile.ProfileAvatar
-import com.machankura.bennu.compose.ui.view.model.ActiveProfileViewModel
-import com.machankura.bennu.compose.ui.view.state.ActiveProfileUIState
+import mobi.giza.compose.database.model.NostrEvent
+import mobi.giza.compose.database.model.intermdiate.LocalNostrEvent
+import mobi.giza.compose.extensions.hexToNpubHrp
+import mobi.giza.compose.repository.NostrRepository
+import mobi.giza.compose.ui.composable.navigation.routes.ImplementationPendingRoute
+import mobi.giza.compose.ui.composable.navigation.routes.KeyPackageManagementRoute
+import mobi.giza.compose.ui.composable.navigation.routes.KeyRecoveryRoute
+import mobi.giza.compose.ui.composable.navigation.routes.Route
+import mobi.giza.compose.ui.composable.navigation.routes.ShareProfileRoute
+import mobi.giza.compose.ui.composable.widgets.Decorative
+import mobi.giza.compose.ui.composable.widgets.LoadingDataIndicator
+import mobi.giza.compose.ui.composable.widgets.profile.ProfileAvatar
+import mobi.giza.compose.ui.view.model.ActiveProfileViewModel
+import mobi.giza.compose.ui.view.state.ActiveProfileUIState
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.metadata.MetadataEvent
-import com.machankura.bennu.compose.ui.composable.widgets.LocalCanSign
-import com.machankura.bennu.compose.ui.theme.spacing
-import bennu.composeapp.generated.resources.Res
+import mobi.giza.compose.ui.composable.widgets.LocalCanSign
+import mobi.giza.compose.ui.theme.spacing
+import mobi.giza.compose.resources.Res
 import org.jetbrains.compose.resources.stringResource
-import bennu.composeapp.generated.resources.edit_profile
-import bennu.composeapp.generated.resources.key_package_management
-import bennu.composeapp.generated.resources.network_relays
-import bennu.composeapp.generated.resources.profile
-import bennu.composeapp.generated.resources.key_recovery
-import bennu.composeapp.generated.resources.share_profile
-import bennu.composeapp.generated.resources.sign_out
-import bennu.composeapp.generated.resources.switch_profile
-import com.machankura.bennu.compose.ui.composable.navigation.routes.ProfilesRoute
-import bennu.composeapp.generated.resources.sign_out_of_this_profile_question
-import bennu.composeapp.generated.resources.could_not_sign_out_please_try_again
-import com.machankura.bennu.compose.identity.Identity
-import com.machankura.bennu.compose.identity.IdentityWriter
-import com.machankura.bennu.compose.ui.composable.widgets.dialogs.SignOutOfReadOnlyDialog
-import com.machankura.bennu.compose.ui.composable.widgets.rememberNotifier
-import com.machankura.bennu.compose.ui.view.model.SignOutViewModel
+import mobi.giza.compose.resources.edit_profile
+import mobi.giza.compose.resources.key_package_management
+import mobi.giza.compose.resources.network_relays
+import mobi.giza.compose.resources.profile
+import mobi.giza.compose.resources.key_recovery
+import mobi.giza.compose.resources.share_profile
+import mobi.giza.compose.resources.sign_out
+import mobi.giza.compose.resources.switch_profile
+import mobi.giza.compose.ui.composable.navigation.routes.ProfilesRoute
+import mobi.giza.compose.resources.sign_out_of_this_profile_question
+import mobi.giza.compose.resources.could_not_sign_out_please_try_again
+import mobi.giza.compose.identity.Identity
+import mobi.giza.compose.identity.IdentityWriter
+import mobi.giza.compose.ui.composable.widgets.dialogs.SignOutOfReadOnlyDialog
+import mobi.giza.compose.ui.composable.widgets.rememberNotifier
+import mobi.giza.compose.ui.view.model.SignOutViewModel
 import kotlinx.coroutines.flow.StateFlow
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.rememberCoroutineScope
-import bennu.composeapp.generated.resources.something_went_wrong
-import bennu.composeapp.generated.resources.we_couldn_t_find_the_local_profile_please
-import com.machankura.bennu.compose.ui.composable.widgets.ErrorState
+import mobi.giza.compose.resources.something_went_wrong
+import mobi.giza.compose.resources.we_couldn_t_find_the_local_profile_please
+import mobi.giza.compose.ui.composable.widgets.ErrorState
 import androidx.compose.material3.SnackbarHost
-import com.machankura.bennu.compose.ui.composable.widgets.LocalSnackbarHostState
+import mobi.giza.compose.ui.composable.widgets.LocalSnackbarHostState
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.ButtonDefaults
-import com.machankura.bennu.compose.ui.theme.readableContent
-import com.machankura.bennu.compose.ui.composable.widgets.ScreenStateTransition
-import com.machankura.bennu.compose.ui.composable.widgets.NavigateBackButton
-import com.machankura.bennu.compose.ui.theme.ConformancePreviews
+import mobi.giza.compose.ui.theme.readableContent
+import mobi.giza.compose.ui.composable.widgets.ScreenStateTransition
+import mobi.giza.compose.ui.composable.widgets.NavigateBackButton
+import mobi.giza.compose.ui.theme.ConformancePreviews
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalMaterial3Api::class)
 @Composable
@@ -488,7 +488,7 @@ class SignOutDependencies(
 @ConformancePreviews
 @Composable
 private fun UnannouncedProfileScreenPreview() {
-    com.machankura.bennu.compose.ui.theme.BennuTheme {
+    mobi.giza.compose.ui.theme.GizaTheme {
         Surface(
             modifier = Modifier.fillMaxSize()
         ) {
@@ -507,7 +507,7 @@ It has survived not only five centuries, but also the leap into electronic types
                             sig = "",
                             kind = MetadataEvent.KIND
                         ),
-                        profile = com.machankura.bennu.compose.database.model.Profile(
+                        profile = mobi.giza.compose.database.model.Profile(
                             publicKey = "84dee6e676e5bb67b4ad4e042cf70cbd8681155db535942fcc6a0533858a7240",
                             displayName = "John Doe",
                             nostrEventId = "nostrEventId",

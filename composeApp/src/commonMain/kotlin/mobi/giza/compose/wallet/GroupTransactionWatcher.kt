@@ -1,10 +1,10 @@
-package com.machankura.bennu.compose.wallet
+package mobi.giza.compose.wallet
 
 import co.touchlab.kermit.Logger
-import com.machankura.bennu.compose.database.BennuDatabase
-import com.machankura.bennu.compose.database.model.GroupTransaction
-import com.machankura.bennu.compose.managers.FrostSigningManager
-import com.machankura.bennu.compose.nostr.wallet.GroupWalletStatementEvent
+import mobi.giza.compose.database.GizaDatabase
+import mobi.giza.compose.database.model.GroupTransaction
+import mobi.giza.compose.managers.FrostSigningManager
+import mobi.giza.compose.nostr.wallet.GroupWalletStatementEvent
 import fr.acinq.bitcoin.Crypto
 import fr.acinq.bitcoin.Transaction
 import fr.acinq.bitcoin.TxId
@@ -49,13 +49,13 @@ import kotlin.time.Instant
  * confirms.
  */
 class GroupTransactionWatcher(
-    private val database: BennuDatabase,
+    private val database: GizaDatabase,
     private val clients: GroupChainClients,
     private val scope: CoroutineScope,
     private val now: () -> Instant = { Clock.System.now() },
 ) {
     /** Every network on [electrum]: what the tests construct. */
-    constructor(database: BennuDatabase, electrum: IElectrumClient, scope: CoroutineScope, now: () -> Instant = { Clock.System.now() }) :
+    constructor(database: GizaDatabase, electrum: IElectrumClient, scope: CoroutineScope, now: () -> Instant = { Clock.System.now() }) :
         this(database, GroupChainClients.single(electrum), scope, now)
 
     /** The client for [transaction]'s own network, which a statement named and the row kept. */

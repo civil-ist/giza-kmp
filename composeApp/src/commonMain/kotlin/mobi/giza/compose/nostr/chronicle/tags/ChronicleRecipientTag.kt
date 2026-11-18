@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.nostr.chronicle.tags
+package mobi.giza.compose.nostr.chronicle.tags
 
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.core.has

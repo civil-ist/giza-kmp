@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.managers
+package mobi.giza.compose.managers
 
 import co.touchlab.kermit.Logger
 import com.vitorpamplona.quartz.marmot.mls.codec.TlsReader
@@ -6,9 +6,9 @@ import com.vitorpamplona.quartz.marmot.mls.codec.TlsWriter
 import com.vitorpamplona.quartz.marmot.mls.group.MlsGroupStateStore
 import com.vitorpamplona.quartz.marmot.mls.group.RetainedEpochSecrets
 import com.vitorpamplona.quartz.nip01Core.core.hexToByteArray
-import com.machankura.bennu.compose.database.BennuDatabase
-import com.machankura.bennu.compose.database.model.MarmotRetainedEpochSecret
-import com.machankura.bennu.compose.extensions.toHex
+import mobi.giza.compose.database.GizaDatabase
+import mobi.giza.compose.database.model.MarmotRetainedEpochSecret
+import mobi.giza.compose.extensions.toHex
 
 /**
  * quartz's group state store over the app's own tables.
@@ -32,7 +32,7 @@ import com.machankura.bennu.compose.extensions.toHex
  * See docs/marmot-v2.md, Phase 5.
  */
 class RoomMlsGroupStateStore(
-    private val database: BennuDatabase,
+    private val database: GizaDatabase,
 ) : MlsGroupStateStore {
     private val logger = Logger.withTag("RoomMlsGroupStateStore")
 

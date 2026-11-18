@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.ui.composable
+package mobi.giza.compose.ui.composable
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -51,27 +51,27 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.machankura.bennu.compose.repository.NostrRepository
-import com.machankura.bennu.compose.repository.SearchRepository
-import com.machankura.bennu.compose.ui.composable.navigation.routes.NostrEventDetailRoute
-import com.machankura.bennu.compose.ui.composable.navigation.routes.Route
-import com.machankura.bennu.compose.ui.composable.navigation.routes.SearchResultRoute
-import com.machankura.bennu.compose.ui.composable.widgets.profile.ProfileAvatar
-import com.machankura.bennu.compose.ui.composable.widgets.profile.ProfileColor
-import com.machankura.bennu.compose.ui.theme.BennuTheme
-import com.machankura.bennu.compose.ui.view.model.SearchViewModel
-import com.machankura.bennu.compose.ui.view.state.SearchUIState
-import com.machankura.bennu.compose.ui.theme.spacing
-import bennu.composeapp.generated.resources.Res
+import mobi.giza.compose.repository.NostrRepository
+import mobi.giza.compose.repository.SearchRepository
+import mobi.giza.compose.ui.composable.navigation.routes.NostrEventDetailRoute
+import mobi.giza.compose.ui.composable.navigation.routes.Route
+import mobi.giza.compose.ui.composable.navigation.routes.SearchResultRoute
+import mobi.giza.compose.ui.composable.widgets.profile.ProfileAvatar
+import mobi.giza.compose.ui.composable.widgets.profile.ProfileColor
+import mobi.giza.compose.ui.theme.GizaTheme
+import mobi.giza.compose.ui.view.model.SearchViewModel
+import mobi.giza.compose.ui.view.state.SearchUIState
+import mobi.giza.compose.ui.theme.spacing
+import mobi.giza.compose.resources.Res
 import org.jetbrains.compose.resources.stringResource
-import bennu.composeapp.generated.resources.profiles
-import bennu.composeapp.generated.resources.recents
-import bennu.composeapp.generated.resources.search
-import bennu.composeapp.generated.resources.search_hashtags
-import bennu.composeapp.generated.resources.trending_notes_functionality_coming_soon_in
+import mobi.giza.compose.resources.profiles
+import mobi.giza.compose.resources.recents
+import mobi.giza.compose.resources.search
+import mobi.giza.compose.resources.search_hashtags
+import mobi.giza.compose.resources.trending_notes_functionality_coming_soon_in
 import androidx.compose.material3.SnackbarHost
-import com.machankura.bennu.compose.ui.composable.widgets.LocalSnackbarHostState
-import com.machankura.bennu.compose.ui.theme.ConformancePreviews
+import mobi.giza.compose.ui.composable.widgets.LocalSnackbarHostState
+import mobi.giza.compose.ui.theme.ConformancePreviews
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -426,7 +426,7 @@ fun SearchScreen(
 @ConformancePreviews
 @Composable
 private fun SearchScreenPreview() {
-    BennuTheme {
+    GizaTheme {
         Surface(
             modifier = Modifier.padding(MaterialTheme.spacing.space250)
         ) {

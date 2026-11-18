@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.identity
+package mobi.giza.compose.identity
 
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip19Bech32.bech32.Bech32

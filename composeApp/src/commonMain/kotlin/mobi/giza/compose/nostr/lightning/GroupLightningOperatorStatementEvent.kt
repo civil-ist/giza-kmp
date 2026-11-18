@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.nostr.lightning
+package mobi.giza.compose.nostr.lightning
 
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.core.Kind
@@ -51,7 +51,7 @@ object GroupLightningOperatorStatementEvent {
         fun value(name: String): String? = tags.firstOrNull { it.size >= 2 && it[0] == name }?.get(1)
         val d = value(D_TAG) ?: return null
         val chainName = d.substringBefore(':', "").takeIf { it.isNotEmpty() } ?: return null
-        val chain = com.machankura.bennu.compose.nostr.wallet.GroupWalletStatementEvent.chainNamed(chainName) ?: return null
+        val chain = mobi.giza.compose.nostr.wallet.GroupWalletStatementEvent.chainNamed(chainName) ?: return null
         val wallet = d.substringAfter(':', "").toLongOrNull() ?: return null
         val term = value(TERM_TAG)?.toLongOrNull()?.takeIf { it >= 1 } ?: return null
         val operator = value(OPERATOR_TAG) ?: return null

@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.text
+package mobi.giza.compose.text
 
 import kotlin.math.abs
 import kotlin.math.roundToInt

@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.ui.view.model
+package mobi.giza.compose.ui.view.model
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -30,23 +30,23 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
-import com.machankura.bennu.compose.ui.theme.spacing
-import bennu.composeapp.generated.resources.Res
+import mobi.giza.compose.ui.theme.spacing
+import mobi.giza.compose.resources.Res
 import org.jetbrains.compose.resources.stringResource
-import bennu.composeapp.generated.resources.loading
-import bennu.composeapp.generated.resources.something_went_wrong
-import bennu.composeapp.generated.resources.nobody_following_you_yet
-import com.machankura.bennu.compose.ui.composable.widgets.ErrorState
-import com.machankura.bennu.compose.ui.composable.widgets.EmptyState
+import mobi.giza.compose.resources.loading
+import mobi.giza.compose.resources.something_went_wrong
+import mobi.giza.compose.resources.nobody_following_you_yet
+import mobi.giza.compose.ui.composable.widgets.ErrorState
+import mobi.giza.compose.ui.composable.widgets.EmptyState
 
 class FollowersListViewModel(
-    initialFollowingListUIState: com.machankura.bennu.compose.ui.view.state.FollowersListUIState,
+    initialFollowingListUIState: mobi.giza.compose.ui.view.state.FollowersListUIState,
     val publicKey: String,
-    val synchronizationFilter: com.machankura.bennu.compose.database.model.types.SynchronizationFilter,
-    val nostrRepository: com.machankura.bennu.compose.repository.NostrRepository
+    val synchronizationFilter: mobi.giza.compose.database.model.types.SynchronizationFilter,
+    val nostrRepository: mobi.giza.compose.repository.NostrRepository
 ): ViewModel() {
     val logger = Logger.withTag(TAG)
-    var followersListUIState: com.machankura.bennu.compose.ui.view.state.FollowersListUIState by mutableStateOf(initialFollowingListUIState)
+    var followersListUIState: mobi.giza.compose.ui.view.state.FollowersListUIState by mutableStateOf(initialFollowingListUIState)
         private set
 
     val isSynchronizationPending: MutableState<Boolean> = mutableStateOf(false)
@@ -64,7 +64,7 @@ class FollowersListViewModel(
             nostrRepository.observeProfileWithFollowers(
                 publicKey
             ).collect { localFollowers ->
-                followersListUIState = com.machankura.bennu.compose.ui.view.state.FollowersListUIState.Loaded(
+                followersListUIState = mobi.giza.compose.ui.view.state.FollowersListUIState.Loaded(
                     followers = localFollowers?.followers ?: emptyList()
                 )
             }
@@ -76,9 +76,9 @@ class FollowersListViewModel(
         viewModelScope.launch(Dispatchers.IO) {
             // Sync Notifications... might want to also run this in the background
             nostrRepository.queueNegentropySynchronizeRequest(
-                com.machankura.bennu.compose.nostr.Relays.DefaultDMRelayList.shuffled().map { normalizedRelayUrl ->
-                    com.machankura.bennu.compose.database.model.NegentropySynchronizeRequest(
-                        id = com.machankura.bennu.compose.database.model.NegentropySynchronizeRequest.computeId(
+                mobi.giza.compose.nostr.Relays.DefaultDMRelayList.shuffled().map { normalizedRelayUrl ->
+                    mobi.giza.compose.database.model.NegentropySynchronizeRequest(
+                        id = mobi.giza.compose.database.model.NegentropySynchronizeRequest.computeId(
                             relayURL = normalizedRelayUrl.url,
                             synchronizationFilter = synchronizationFilter
                         ),
@@ -106,17 +106,17 @@ class FollowersListViewModel(
     @Composable
     fun RenderFeed(
         activeUserPublicKey: String,
-        onNavigateToEvent: (com.machankura.bennu.compose.ui.composable.navigation.routes.Route) -> Unit
+        onNavigateToEvent: (mobi.giza.compose.ui.composable.navigation.routes.Route) -> Unit
     ) {
         Column(
             modifier = Modifier.fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             when (val followersListUIState = followersListUIState) {
-                com.machankura.bennu.compose.ui.view.state.FollowersListUIState.Error -> {
+                mobi.giza.compose.ui.view.state.FollowersListUIState.Error -> {
                     ErrorState()
                 }
-                is com.machankura.bennu.compose.ui.view.state.FollowersListUIState.Loaded -> {
+                is mobi.giza.compose.ui.view.state.FollowersListUIState.Loaded -> {
                     if (followersListUIState.followers.isEmpty()) {
                         EmptyState(message = stringResource(Res.string.nobody_following_you_yet))
                     } else {
@@ -138,7 +138,7 @@ class FollowersListViewModel(
                     }
 
                 }
-                com.machankura.bennu.compose.ui.view.state.FollowersListUIState.Loading -> {
+                mobi.giza.compose.ui.view.state.FollowersListUIState.Loading -> {
                     Column(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalAlignment = Alignment.CenterHorizontally
@@ -165,10 +165,10 @@ class FollowersListViewModel(
         const val TAG = "FollowersListViewModel"
 
         fun factory(
-            initialFeedListUIState: com.machankura.bennu.compose.ui.view.state.FollowersListUIState = com.machankura.bennu.compose.ui.view.state.FollowersListUIState.Loading,
+            initialFeedListUIState: mobi.giza.compose.ui.view.state.FollowersListUIState = mobi.giza.compose.ui.view.state.FollowersListUIState.Loading,
             publicKey: String,
-            synchronizationFilter: com.machankura.bennu.compose.database.model.types.SynchronizationFilter,
-            nostrRepository: com.machankura.bennu.compose.repository.NostrRepository,
+            synchronizationFilter: mobi.giza.compose.database.model.types.SynchronizationFilter,
+            nostrRepository: mobi.giza.compose.repository.NostrRepository,
         ): ViewModelProvider.Factory = viewModelFactory {
             initializer {
                 FollowersListViewModel(

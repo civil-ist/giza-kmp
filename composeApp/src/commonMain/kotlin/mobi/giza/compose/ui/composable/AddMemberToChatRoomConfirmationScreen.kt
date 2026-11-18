@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.ui.composable
+package mobi.giza.compose.ui.composable
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -25,34 +25,34 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.machankura.bennu.compose.database.model.ChatRoom
-import com.machankura.bennu.compose.database.model.MarmotKeyPackage
-import com.machankura.bennu.compose.database.model.Profile
-import com.machankura.bennu.compose.database.model.intermdiate.LocalChatRoom
-import com.machankura.bennu.compose.repository.ChatRepository
-import com.machankura.bennu.compose.repository.NostrRepository
-import com.machankura.bennu.compose.ui.composable.widgets.LoadingDataIndicator
-import com.machankura.bennu.compose.ui.theme.BennuTheme
-import com.machankura.bennu.compose.ui.view.model.AddMemberToChatRoomConfirmationViewModel
-import com.machankura.bennu.compose.ui.view.state.AddMemberToChatRoomConfirmationUIState
+import mobi.giza.compose.database.model.ChatRoom
+import mobi.giza.compose.database.model.MarmotKeyPackage
+import mobi.giza.compose.database.model.Profile
+import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
+import mobi.giza.compose.repository.ChatRepository
+import mobi.giza.compose.repository.NostrRepository
+import mobi.giza.compose.ui.composable.widgets.LoadingDataIndicator
+import mobi.giza.compose.ui.theme.GizaTheme
+import mobi.giza.compose.ui.view.model.AddMemberToChatRoomConfirmationViewModel
+import mobi.giza.compose.ui.view.state.AddMemberToChatRoomConfirmationUIState
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
-import com.machankura.bennu.compose.ui.theme.spacing
-import bennu.composeapp.generated.resources.Res
+import mobi.giza.compose.ui.theme.spacing
+import mobi.giza.compose.resources.Res
 import org.jetbrains.compose.resources.stringResource
-import bennu.composeapp.generated.resources.direct_message_detail
-import bennu.composeapp.generated.resources.direct_message_functionality_will_be_here
-import bennu.composeapp.generated.resources.invite
-import bennu.composeapp.generated.resources.invite_2
-import bennu.composeapp.generated.resources.invite_new_member
-import bennu.composeapp.generated.resources.once_invited_will_be_able_to_receive_and
-import bennu.composeapp.generated.resources.to_join_the_chat_room
+import mobi.giza.compose.resources.direct_message_detail
+import mobi.giza.compose.resources.direct_message_functionality_will_be_here
+import mobi.giza.compose.resources.invite
+import mobi.giza.compose.resources.invite_2
+import mobi.giza.compose.resources.invite_new_member
+import mobi.giza.compose.resources.once_invited_will_be_able_to_receive_and
+import mobi.giza.compose.resources.to_join_the_chat_room
 import androidx.compose.material3.SnackbarHost
-import com.machankura.bennu.compose.ui.composable.widgets.LocalSnackbarHostState
-import com.machankura.bennu.compose.ui.composable.widgets.NavigateBackButton
-import com.machankura.bennu.compose.ui.theme.readableContent
-import com.machankura.bennu.compose.ui.composable.widgets.ScreenStateTransition
-import com.machankura.bennu.compose.ui.composable.widgets.buttons.ExtendedFab
-import com.machankura.bennu.compose.ui.theme.ConformancePreviews
+import mobi.giza.compose.ui.composable.widgets.LocalSnackbarHostState
+import mobi.giza.compose.ui.composable.widgets.NavigateBackButton
+import mobi.giza.compose.ui.theme.readableContent
+import mobi.giza.compose.ui.composable.widgets.ScreenStateTransition
+import mobi.giza.compose.ui.composable.widgets.buttons.ExtendedFab
+import mobi.giza.compose.ui.theme.ConformancePreviews
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalMaterial3Api::class)
 @Composable
@@ -211,7 +211,7 @@ fun AddMemberToChatRoomConfirmationScreen(
 @ConformancePreviews
 @Composable
 private fun ChatRoomDetailScreenPreview() {
-    BennuTheme {
+    GizaTheme {
         Surface(
             modifier = Modifier.fillMaxSize()
         ) {

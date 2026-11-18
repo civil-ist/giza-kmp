@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.network.sockets
+package mobi.giza.compose.network.sockets
 
 import co.touchlab.kermit.Logger
 import io.ktor.client.HttpClient
@@ -165,7 +165,7 @@ internal class NostrSocketClientImpl(
             wsSession = null
             onSocketConnectionClosed?.invoke(socketUrl, error)
             scheduleReconnect()
-            throw com.machankura.bennu.compose.exceptions.NetworkException(cause = error)
+            throw mobi.giza.compose.exceptions.NetworkException(cause = error)
         }
     }
 

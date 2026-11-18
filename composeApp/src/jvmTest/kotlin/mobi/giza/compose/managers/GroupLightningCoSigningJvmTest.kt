@@ -1,9 +1,9 @@
-package com.machankura.bennu.compose.managers
+package mobi.giza.compose.managers
 
-import com.machankura.bennu.compose.database.model.ChatMessage
-import com.machankura.bennu.compose.nostr.lightning.GroupLightningAuthorisationEvent
-import com.machankura.bennu.compose.nostr.lightning.GroupLightningEvents
-import com.machankura.bennu.compose.wallet.GroupLightningRollout
+import mobi.giza.compose.database.model.ChatMessage
+import mobi.giza.compose.nostr.lightning.GroupLightningAuthorisationEvent
+import mobi.giza.compose.nostr.lightning.GroupLightningEvents
+import mobi.giza.compose.wallet.GroupLightningRollout
 import com.vitorpamplona.quartz.nip01Core.core.toHexKey
 import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
 import fr.acinq.bitcoin.ByteVector

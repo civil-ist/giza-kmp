@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.ui.view.model
+package mobi.giza.compose.ui.view.model
 
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
@@ -10,14 +10,14 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import co.touchlab.kermit.Logger
-import com.machankura.bennu.compose.database.model.IcebergKeySession
-import com.machankura.bennu.compose.database.model.intermdiate.LocalChatRoom
-import com.machankura.bennu.compose.database.model.types.IcebergRitualStage
-import com.machankura.bennu.compose.identity.Identity
-import com.machankura.bennu.compose.repository.ChatRepository
-import com.machankura.bennu.compose.repository.GroupLightningRepository
-import com.machankura.bennu.compose.ui.view.state.IcebergCeremonyUIState
-import com.machankura.bennu.compose.wallet.GroupLightningRollout
+import mobi.giza.compose.database.model.IcebergKeySession
+import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
+import mobi.giza.compose.database.model.types.IcebergRitualStage
+import mobi.giza.compose.identity.Identity
+import mobi.giza.compose.repository.ChatRepository
+import mobi.giza.compose.repository.GroupLightningRepository
+import mobi.giza.compose.ui.view.state.IcebergCeremonyUIState
+import mobi.giza.compose.wallet.GroupLightningRollout
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import fr.acinq.bitcoin.Chain
 import kotlinx.coroutines.Dispatchers
@@ -30,7 +30,7 @@ import kotlinx.coroutines.withContext
 /**
  * Watches a group's Lightning wallet key ceremony, opens one, joins it, and abandons it.
  *
- * Nothing here drives the protocol: [com.machankura.bennu.compose.managers.IcebergRitualManager]
+ * Nothing here drives the protocol: [mobi.giza.compose.managers.IcebergRitualManager]
  * advances as messages arrive, and this only reads the session and asks its owner whether to join.
  */
 class IcebergCeremonyViewModel(

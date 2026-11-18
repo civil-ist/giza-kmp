@@ -1,10 +1,10 @@
-package com.machankura.bennu.compose.text
+package mobi.giza.compose.text
 
 import fr.acinq.bitcoin.PrivateKey
 import fr.acinq.bitcoin.ByteVector32
-import com.machankura.bennu.compose.managers.GuardianDerivation
-import com.machankura.bennu.compose.nostr.subgroup.SubgroupWalletPolicy
-import com.machankura.bennu.compose.nostr.subgroup.SubgroupBirthCertificateEvent
+import mobi.giza.compose.managers.GuardianDerivation
+import mobi.giza.compose.nostr.subgroup.SubgroupWalletPolicy
+import mobi.giza.compose.nostr.subgroup.SubgroupBirthCertificateEvent
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.metadata.MetadataEvent
 import com.vitorpamplona.quartz.nip10Notes.TextNoteEvent

@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.ui.composable.widgets.wallet
+package mobi.giza.compose.ui.composable.widgets.wallet
 
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -18,13 +18,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
-import bennu.composeapp.generated.resources.Res
-import bennu.composeapp.generated.resources.create_a_new_profile
-import bennu.composeapp.generated.resources.sign_in_with_a_key
-import bennu.composeapp.generated.resources.the_profile_you_are_in_stays_on_this_device
+import mobi.giza.compose.resources.Res
+import mobi.giza.compose.resources.create_a_new_profile
+import mobi.giza.compose.resources.sign_in_with_a_key
+import mobi.giza.compose.resources.the_profile_you_are_in_stays_on_this_device
 import org.jetbrains.compose.resources.stringResource
-import com.machankura.bennu.compose.ui.composable.widgets.Decorative
-import com.machankura.bennu.compose.ui.theme.spacing
+import mobi.giza.compose.ui.composable.widgets.Decorative
+import mobi.giza.compose.ui.theme.spacing
 
 /**
  * The two ways to add a profile, under the list of the ones the device has -- on the

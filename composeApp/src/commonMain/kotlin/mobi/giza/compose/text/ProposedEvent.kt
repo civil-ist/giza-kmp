@@ -1,19 +1,19 @@
-package com.machankura.bennu.compose.text
+package mobi.giza.compose.text
 
-import com.machankura.bennu.compose.nostr.wallet.MemberWalletPolicyEvent
-import com.machankura.bennu.compose.nostr.subgroup.WalletPolicyReading
-import com.machankura.bennu.compose.nostr.subgroup.SubgroupWalletPolicy
+import mobi.giza.compose.nostr.wallet.MemberWalletPolicyEvent
+import mobi.giza.compose.nostr.subgroup.WalletPolicyReading
+import mobi.giza.compose.nostr.subgroup.SubgroupWalletPolicy
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
-import com.machankura.bennu.compose.nostr.wallet.MemberWalletCertificateEvent
-import com.machankura.bennu.compose.nostr.wallet.MemberWalletRequestEvent
-import com.machankura.bennu.compose.managers.SharedKeyDerivation
-import com.machankura.bennu.compose.nostr.frost.GroupKeyStateEvent
-import com.machankura.bennu.compose.nostr.lightning.GroupLightningAuthorisationEvent
-import com.machankura.bennu.compose.nostr.lightning.GroupLightningOperatorStatementEvent
-import com.machankura.bennu.compose.nostr.lightning.GroupLightningWalletStatementEvent
-import com.machankura.bennu.compose.nostr.subgroup.SubgroupBirthCertificateEvent
-import com.machankura.bennu.compose.nostr.wallet.GroupWalletStatementEvent
+import mobi.giza.compose.nostr.wallet.MemberWalletCertificateEvent
+import mobi.giza.compose.nostr.wallet.MemberWalletRequestEvent
+import mobi.giza.compose.managers.SharedKeyDerivation
+import mobi.giza.compose.nostr.frost.GroupKeyStateEvent
+import mobi.giza.compose.nostr.lightning.GroupLightningAuthorisationEvent
+import mobi.giza.compose.nostr.lightning.GroupLightningOperatorStatementEvent
+import mobi.giza.compose.nostr.lightning.GroupLightningWalletStatementEvent
+import mobi.giza.compose.nostr.subgroup.SubgroupBirthCertificateEvent
+import mobi.giza.compose.nostr.wallet.GroupWalletStatementEvent
 import fr.acinq.bitcoin.Satoshi
 import fr.acinq.lightning.payment.Bolt11Invoice
 

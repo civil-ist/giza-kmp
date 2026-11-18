@@ -1,6 +1,6 @@
-package com.machankura.bennu.compose.ui.composable.widgets.content
+package mobi.giza.compose.ui.composable.widgets.content
 
-import com.machankura.bennu.compose.database.model.NostrEvent
+import mobi.giza.compose.database.model.NostrEvent
 
 data class NoteActions(
     val onReply: (NostrEvent) -> Unit = {},

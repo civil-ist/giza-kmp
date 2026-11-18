@@ -1,16 +1,16 @@
-package com.machankura.bennu.compose.ui.composable
+package mobi.giza.compose.ui.composable
 
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.runDesktopComposeUiTest
-import com.machankura.bennu.compose.database.model.Profile
-import com.machankura.bennu.compose.identity.NewProfileWriter
-import com.machankura.bennu.compose.repository.MarmotRepository
-import com.machankura.bennu.compose.repository.NostrRepository
-import com.machankura.bennu.compose.ui.composable.widgets.ProvideSnackbarHost
-import com.machankura.bennu.compose.ui.theme.BennuTheme
-import com.machankura.bennu.compose.ui.view.state.CreateProfileUIState
+import mobi.giza.compose.database.model.Profile
+import mobi.giza.compose.identity.NewProfileWriter
+import mobi.giza.compose.repository.MarmotRepository
+import mobi.giza.compose.repository.NostrRepository
+import mobi.giza.compose.ui.composable.widgets.ProvideSnackbarHost
+import mobi.giza.compose.ui.theme.GizaTheme
+import mobi.giza.compose.ui.view.state.CreateProfileUIState
 import kotlin.test.Test
 
 /**
@@ -27,7 +27,7 @@ class CreateProfileScreenJvmTest {
     @Test
     fun `the screen that adds a profile cannot wipe the others`() = runDesktopComposeUiTest(400, 900) {
         setContent {
-            BennuTheme {
+            GizaTheme {
                 ProvideSnackbarHost {
                     CreateProfileScreen(
                         initialCreateProfileUIState = CreateProfileUIState.ProfileReady(

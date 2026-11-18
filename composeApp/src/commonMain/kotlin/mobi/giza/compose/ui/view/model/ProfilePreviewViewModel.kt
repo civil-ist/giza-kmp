@@ -1,6 +1,6 @@
-package com.machankura.bennu.compose.ui.view.model
+package mobi.giza.compose.ui.view.model
 
-import com.machankura.bennu.compose.nostr.MarmotProfile
+import mobi.giza.compose.nostr.MarmotProfile
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -18,13 +18,13 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
-import com.machankura.bennu.compose.database.model.MarmotKeyPackage
-import com.machankura.bennu.compose.database.model.Profile
-import com.machankura.bennu.compose.nostr.DirectMessagePeerSync
-import com.machankura.bennu.compose.repository.ChatRepository
-import com.machankura.bennu.compose.repository.NostrRepository
-import com.machankura.bennu.compose.ui.view.state.ProfilePreviewUIState
-import com.machankura.bennu.compose.ui.view.state.ProfilePreviewUIState.Readiness
+import mobi.giza.compose.database.model.MarmotKeyPackage
+import mobi.giza.compose.database.model.Profile
+import mobi.giza.compose.nostr.DirectMessagePeerSync
+import mobi.giza.compose.repository.ChatRepository
+import mobi.giza.compose.repository.NostrRepository
+import mobi.giza.compose.ui.view.state.ProfilePreviewUIState
+import mobi.giza.compose.ui.view.state.ProfilePreviewUIState.Readiness
 import kotlin.concurrent.Volatile
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
@@ -89,7 +89,7 @@ class ProfilePreviewViewModel(
         relaysHadTheirTime = false
         when (val state = profilePreviewUIState) {
             is ProfilePreviewUIState.Loaded -> {
-                if (state.readiness == Readiness.NotYetOnBennu) {
+                if (state.readiness == Readiness.NotYetOnGiza) {
                     profilePreviewUIState = state.copy(readiness = Readiness.Checking)
                 }
                 askTheRelays(profileToo = false)
@@ -135,7 +135,7 @@ class ProfilePreviewViewModel(
         val readiness = when {
             existingRoom != null -> existingRoom
             keyPackage != null -> Readiness.CanStartChat
-            relaysHadTheirTime -> Readiness.NotYetOnBennu
+            relaysHadTheirTime -> Readiness.NotYetOnGiza
             else -> Readiness.Checking
         }
         // The clock stops only when there is nothing left to wait for. A profile on its
@@ -153,7 +153,7 @@ class ProfilePreviewViewModel(
                 ProfilePreviewUIState.Loading -> profilePreviewUIState = ProfilePreviewUIState.NotFound
                 is ProfilePreviewUIState.Loaded ->
                     if (state.readiness == Readiness.Checking) {
-                        profilePreviewUIState = state.copy(readiness = Readiness.NotYetOnBennu)
+                        profilePreviewUIState = state.copy(readiness = Readiness.NotYetOnGiza)
                     }
                 else -> Unit
             }

@@ -1,6 +1,6 @@
-package com.machankura.bennu.compose.ui.composable
+package mobi.giza.compose.ui.composable
 
-import com.machankura.bennu.compose.repository.GroupLightningRepository
+import mobi.giza.compose.repository.GroupLightningRepository
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.ExperimentalTestApi
@@ -17,35 +17,35 @@ import fr.acinq.phoenix.utils.preferences.InternalPrefs
 import fr.acinq.phoenix.utils.preferences.UserPrefs
 import kotlinx.coroutines.flow.MutableStateFlow
 import okio.Path.Companion.toPath
-import com.machankura.bennu.compose.database.GENESIS_AT
-import com.machankura.bennu.compose.database.model.SynchronizeNostrEventRequest
-import com.machankura.bennu.compose.database.model.UnsignedNostrEvent
-import com.machankura.bennu.compose.database.model.intermdiate.LocalAccount
-import com.machankura.bennu.compose.database.model.types.SynchronizationFilter
-import com.machankura.bennu.compose.extensions.hexToNpubHrp
-import com.machankura.bennu.compose.identity.Identity
-import com.machankura.bennu.compose.nostr.SignInSync
+import mobi.giza.compose.database.GENESIS_AT
+import mobi.giza.compose.database.model.SynchronizeNostrEventRequest
+import mobi.giza.compose.database.model.UnsignedNostrEvent
+import mobi.giza.compose.database.model.intermdiate.LocalAccount
+import mobi.giza.compose.database.model.types.SynchronizationFilter
+import mobi.giza.compose.extensions.hexToNpubHrp
+import mobi.giza.compose.identity.Identity
+import mobi.giza.compose.nostr.SignInSync
 import java.nio.file.Files
 import kotlin.time.Instant
 import com.vitorpamplona.quartz.nip01Core.metadata.MetadataEvent
 import com.vitorpamplona.quartz.nip10Notes.TextNoteEvent
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
-import com.machankura.bennu.compose.database.model.NostrEvent
-import com.machankura.bennu.compose.database.model.Profile
-import com.machankura.bennu.compose.database.model.intermdiate.LocalChatRoom
-import com.machankura.bennu.compose.database.model.intermdiate.LocalNostrEvent
-import com.machankura.bennu.compose.database.model.intermdiate.LocalProfileWithFollowing
-import com.machankura.bennu.compose.repository.ChatRepository
-import com.machankura.bennu.compose.repository.DkgRepository
-import com.machankura.bennu.compose.repository.FrostSigningRepository
-import com.machankura.bennu.compose.repository.NostrRepository
-import com.machankura.bennu.compose.ui.composable.widgets.LocalCanSign
-import com.machankura.bennu.compose.ui.composable.widgets.ProvideSnackbarHost
-import com.machankura.bennu.compose.ui.theme.BennuTheme
-import com.machankura.bennu.compose.ui.view.state.ActiveProfileUIState
-import com.machankura.bennu.compose.ui.view.state.HomeScreenUIState
-import com.machankura.bennu.compose.ui.view.state.ProfilePreviewUIState
+import mobi.giza.compose.database.model.NostrEvent
+import mobi.giza.compose.database.model.Profile
+import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
+import mobi.giza.compose.database.model.intermdiate.LocalNostrEvent
+import mobi.giza.compose.database.model.intermdiate.LocalProfileWithFollowing
+import mobi.giza.compose.repository.ChatRepository
+import mobi.giza.compose.repository.DkgRepository
+import mobi.giza.compose.repository.FrostSigningRepository
+import mobi.giza.compose.repository.NostrRepository
+import mobi.giza.compose.ui.composable.widgets.LocalCanSign
+import mobi.giza.compose.ui.composable.widgets.ProvideSnackbarHost
+import mobi.giza.compose.ui.theme.GizaTheme
+import mobi.giza.compose.ui.view.state.ActiveProfileUIState
+import mobi.giza.compose.ui.view.state.HomeScreenUIState
+import mobi.giza.compose.ui.view.state.ProfilePreviewUIState
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
@@ -262,7 +262,7 @@ class ReadOnlyEntrancesJvmTest {
 
     @Composable
     private fun AsIdentity(canSign: Boolean, content: @Composable () -> Unit) {
-        BennuTheme {
+        GizaTheme {
             ProvideSnackbarHost {
                 CompositionLocalProvider(LocalCanSign provides canSign) {
                     content()

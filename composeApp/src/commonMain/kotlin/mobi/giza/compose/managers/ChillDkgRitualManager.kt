@@ -1,21 +1,21 @@
-package com.machankura.bennu.compose.managers
+package mobi.giza.compose.managers
 
-import com.machankura.bennu.compose.nostr.subgroup.tags.GuardianDelayTag
-import com.machankura.bennu.compose.database.model.subgroupWalletPolicy
-import com.machankura.bennu.compose.nostr.subgroup.tags.WalletPolicyTag
-import com.machankura.bennu.compose.nostr.subgroup.SubgroupWalletPolicy
-import com.machankura.bennu.compose.database.BennuDatabase
-import com.machankura.bennu.compose.database.model.ChatMessage
-import com.machankura.bennu.compose.database.model.DkgParticipantMessage
-import com.machankura.bennu.compose.database.model.DkgSession
-import com.machankura.bennu.compose.database.model.GiftWrapPayload
-import com.machankura.bennu.compose.database.model.MarmotInnerEvent
-import com.machankura.bennu.compose.database.model.intermdiate.LocalChatRoom
-import com.machankura.bennu.compose.database.model.types.ChatRoomType
-import com.machankura.bennu.compose.database.model.types.DkgApprovalStep
-import com.machankura.bennu.compose.database.model.types.DkgRitualStage
-import com.machankura.bennu.compose.extensions.toHex
-import com.machankura.bennu.compose.nostr.dkg.DkgRitualEvents
+import mobi.giza.compose.nostr.subgroup.tags.GuardianDelayTag
+import mobi.giza.compose.database.model.subgroupWalletPolicy
+import mobi.giza.compose.nostr.subgroup.tags.WalletPolicyTag
+import mobi.giza.compose.nostr.subgroup.SubgroupWalletPolicy
+import mobi.giza.compose.database.GizaDatabase
+import mobi.giza.compose.database.model.ChatMessage
+import mobi.giza.compose.database.model.DkgParticipantMessage
+import mobi.giza.compose.database.model.DkgSession
+import mobi.giza.compose.database.model.GiftWrapPayload
+import mobi.giza.compose.database.model.MarmotInnerEvent
+import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
+import mobi.giza.compose.database.model.types.ChatRoomType
+import mobi.giza.compose.database.model.types.DkgApprovalStep
+import mobi.giza.compose.database.model.types.DkgRitualStage
+import mobi.giza.compose.extensions.toHex
+import mobi.giza.compose.nostr.dkg.DkgRitualEvents
 import co.touchlab.kermit.Logger
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
@@ -202,7 +202,7 @@ object ChillDkgRitualManager {
      * user error.
      */
     suspend fun proposeRitual(
-        database: BennuDatabase,
+        database: GizaDatabase,
         localChatRoom: LocalChatRoom,
         userPublicKey: HexKey,
         nostrPrivateKey: ByteArray,
@@ -389,7 +389,7 @@ object ChillDkgRitualManager {
      * signature on the payload.
      */
     suspend fun processRitualPayload(
-        database: BennuDatabase,
+        database: GizaDatabase,
         localChatRoom: LocalChatRoom,
         innerEvent: Event,
         userPublicKey: HexKey,
@@ -444,7 +444,7 @@ object ChillDkgRitualManager {
      * session, whether it was just created or already known.
      */
     private suspend fun acceptProposal(
-        database: BennuDatabase,
+        database: GizaDatabase,
         localChatRoom: LocalChatRoom,
         innerEvent: Event,
         sessionId: String,
@@ -607,7 +607,7 @@ object ChillDkgRitualManager {
      * in the wrong one is a stall with nothing to blame it on.
      */
     private suspend fun replayStoredMessages(
-        database: BennuDatabase,
+        database: GizaDatabase,
         localChatRoom: LocalChatRoom,
         session: DkgSession
     ) {
@@ -666,7 +666,7 @@ object ChillDkgRitualManager {
      * clobber each other's columns.
      */
     private suspend fun record(
-        database: BennuDatabase,
+        database: GizaDatabase,
         localChatRoom: LocalChatRoom,
         session: DkgSession,
         innerEvent: Event
@@ -782,7 +782,7 @@ object ChillDkgRitualManager {
      * message is delivered twice — repeats no work and skips none.
      */
     private suspend fun advance(
-        database: BennuDatabase,
+        database: GizaDatabase,
         localChatRoom: LocalChatRoom,
         sessionId: String,
         nostrPrivateKey: ByteArray
@@ -958,7 +958,7 @@ object ChillDkgRitualManager {
      * threshold, and hashes them into the session identity itself.
      */
     private suspend fun hostPublicKeys(
-        database: BennuDatabase,
+        database: GizaDatabase,
         session: DkgSession
     ): List<PublicKey>? {
         val hostKeys = database.dkgSessionDao().getMessagesByKind(session.id, DkgRitualEvents.HOST_KEY)
@@ -1033,7 +1033,7 @@ object ChillDkgRitualManager {
      * coordinator steps require exactly `n` entries.
      */
     private suspend fun orderedPayloads(
-        database: BennuDatabase,
+        database: GizaDatabase,
         session: DkgSession,
         kind: Kind
     ): List<ByteArray>? {
@@ -1067,7 +1067,7 @@ object ChillDkgRitualManager {
 
     /** This device's own message of [kind], if it has published one. */
     private suspend fun ownMessage(
-        database: BennuDatabase,
+        database: GizaDatabase,
         session: DkgSession,
         kind: Kind
     ): DkgParticipantMessage? = database.dkgSessionDao().getMessage(
@@ -1084,7 +1084,7 @@ object ChillDkgRitualManager {
      * copying from a stale snapshot.
      */
     private suspend fun update(
-        database: BennuDatabase,
+        database: GizaDatabase,
         session: DkgSession,
         transform: (DkgSession) -> DkgSession
     ): DkgSession {
@@ -1105,7 +1105,7 @@ object ChillDkgRitualManager {
      * out of order cannot walk the UI back down the ladder.
      */
     private suspend fun moveTo(
-        database: BennuDatabase,
+        database: GizaDatabase,
         session: DkgSession,
         stage: DkgRitualStage
     ): DkgSession = update(database, session) { current ->
@@ -1115,7 +1115,7 @@ object ChillDkgRitualManager {
     }
 
     private suspend fun fail(
-        database: BennuDatabase,
+        database: GizaDatabase,
         session: DkgSession,
         reason: String,
         // Whoever ended it. A member who sent FAILURE, or this device when it hit a
@@ -1146,7 +1146,7 @@ object ChillDkgRitualManager {
         )
     }
 
-    private suspend fun announceStarted(database: BennuDatabase, session: DkgSession) = announce(
+    private suspend fun announceStarted(database: GizaDatabase, session: DkgSession) = announce(
         database = database,
         session = session,
         messageType = ChatMessage.TYPE_DKG_STARTED,
@@ -1181,7 +1181,7 @@ object ChillDkgRitualManager {
      * screen offers an approval that does nothing, or none while the ritual sits
      * still.
      */
-    suspend fun pendingApproval(database: BennuDatabase, session: DkgSession): DkgApprovalStep? {
+    suspend fun pendingApproval(database: GizaDatabase, session: DkgSession): DkgApprovalStep? {
         if (session.stage == DkgRitualStage.COMPLETE || session.stage == DkgRitualStage.FAILED) return null
 
         if (session.hostKeyApprovedAt == null) return DkgApprovalStep.HOST_KEY
@@ -1217,7 +1217,7 @@ object ChillDkgRitualManager {
      * device is not in or one that is already over: a stale screen may ask.
      */
     suspend fun abandon(
-        database: BennuDatabase,
+        database: GizaDatabase,
         localChatRoom: LocalChatRoom,
         sessionId: String,
     ): Boolean {
@@ -1256,7 +1256,7 @@ object ChillDkgRitualManager {
      * the caller has no way to know the ritual has moved on since it was drawn.
      */
     suspend fun approve(
-        database: BennuDatabase,
+        database: GizaDatabase,
         localChatRoom: LocalChatRoom,
         sessionId: String,
         step: DkgApprovalStep,
@@ -1301,7 +1301,7 @@ object ChillDkgRitualManager {
      * one.
      */
     private suspend fun announceApprovalNeeded(
-        database: BennuDatabase,
+        database: GizaDatabase,
         session: DkgSession,
         step: DkgApprovalStep
     ) {
@@ -1353,7 +1353,7 @@ object ChillDkgRitualManager {
      * cannot.
      */
     private suspend fun announceStep(
-        database: BennuDatabase,
+        database: GizaDatabase,
         session: DkgSession,
         kind: Kind,
         actor: HexKey
@@ -1393,7 +1393,7 @@ object ChillDkgRitualManager {
     }
 
     /** The stored session, for reading a column back before overwriting it. */
-    private suspend fun current(database: BennuDatabase, session: DkgSession): DkgSession =
+    private suspend fun current(database: GizaDatabase, session: DkgSession): DkgSession =
         database.dkgSessionDao().getSessionById(session.id) ?: session
 
     /**
@@ -1413,7 +1413,7 @@ object ChillDkgRitualManager {
      * write over. Those guards are what keep the transcript honest.
      */
     private suspend fun announce(
-        database: BennuDatabase,
+        database: GizaDatabase,
         session: DkgSession,
         messageType: String,
         content: String,
@@ -1438,7 +1438,7 @@ object ChillDkgRitualManager {
     }
 
     private suspend fun publishHostKey(
-        database: BennuDatabase,
+        database: GizaDatabase,
         localChatRoom: LocalChatRoom,
         session: DkgSession
     ) = publishOwn(database, localChatRoom, session, DkgRitualEvents.HOST_KEY, session.hostPublicKey)
@@ -1454,7 +1454,7 @@ object ChillDkgRitualManager {
      * group waits on forever.
      */
     private suspend fun publishOwn(
-        database: BennuDatabase,
+        database: GizaDatabase,
         localChatRoom: LocalChatRoom,
         session: DkgSession,
         kind: Kind,
@@ -1504,7 +1504,7 @@ object ChillDkgRitualManager {
      * invite the whole parent into the child's key.
      */
     private suspend fun broadcast(
-        database: BennuDatabase,
+        database: GizaDatabase,
         localChatRoom: LocalChatRoom,
         session: DkgSession,
         kind: Kind,

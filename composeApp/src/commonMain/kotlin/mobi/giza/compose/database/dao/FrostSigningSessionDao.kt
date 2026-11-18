@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.database.dao
+package mobi.giza.compose.database.dao
 
 import androidx.room3.Dao
 import androidx.room3.Query
@@ -7,11 +7,11 @@ import androidx.room3.Upsert
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.core.Kind
 import kotlinx.coroutines.flow.Flow
-import com.machankura.bennu.compose.database.model.FrostSignerMessage
-import com.machankura.bennu.compose.database.model.FrostSigningItem
-import com.machankura.bennu.compose.database.model.FrostSigningSession
-import com.machankura.bennu.compose.database.model.intermdiate.FrostSignerTally
-import com.machankura.bennu.compose.database.model.intermdiate.LocalFrostSigningSession
+import mobi.giza.compose.database.model.FrostSignerMessage
+import mobi.giza.compose.database.model.FrostSigningItem
+import mobi.giza.compose.database.model.FrostSigningSession
+import mobi.giza.compose.database.model.intermdiate.FrostSignerTally
+import mobi.giza.compose.database.model.intermdiate.LocalFrostSigningSession
 
 @Dao
 interface FrostSigningSessionDao {

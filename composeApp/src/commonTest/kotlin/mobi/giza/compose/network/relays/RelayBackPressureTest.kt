@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.network.relays
+package mobi.giza.compose.network.relays
 
 import kotlin.test.Test
 import kotlin.test.assertFalse

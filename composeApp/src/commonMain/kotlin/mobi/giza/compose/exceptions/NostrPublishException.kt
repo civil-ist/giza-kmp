@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.exceptions
+package mobi.giza.compose.exceptions
 
 class NostrPublishException(
     override val cause: Throwable? = null,

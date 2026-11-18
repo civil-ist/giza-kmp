@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.database.dao
+package mobi.giza.compose.database.dao
 
 import androidx.room3.Dao
 import androidx.room3.Upsert
@@ -7,5 +7,5 @@ import androidx.room3.Upsert
 interface ChatMessageNostrEventRelationDao {
 
     @Upsert
-    suspend fun upsert(chatMessageNostrEventRelation: com.machankura.bennu.compose.database.model.ChatMessageNostrEventRelation)
+    suspend fun upsert(chatMessageNostrEventRelation: mobi.giza.compose.database.model.ChatMessageNostrEventRelation)
 }

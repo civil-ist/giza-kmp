@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.ui.composable
+package mobi.giza.compose.ui.composable
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -33,8 +33,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.material3.TextButton
-import com.machankura.bennu.compose.ui.composable.navigation.routes.CreateSharedKeyRoute
-import bennu.composeapp.generated.resources.start_the_key_ceremony
+import mobi.giza.compose.ui.composable.navigation.routes.CreateSharedKeyRoute
+import mobi.giza.compose.resources.start_the_key_ceremony
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -42,42 +42,42 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.machankura.bennu.compose.database.model.Profile
-import com.machankura.bennu.compose.database.model.types.ChatRoomType
-import com.machankura.bennu.compose.repository.ChatRepository
-import com.machankura.bennu.compose.repository.DkgRepository
-import com.machankura.bennu.compose.repository.NostrRepository
-import com.machankura.bennu.compose.ui.composable.navigation.routes.Route
-import com.machankura.bennu.compose.ui.composable.widgets.LoadingDataIndicator
-import com.machankura.bennu.compose.ui.theme.BennuTheme
-import com.machankura.bennu.compose.ui.view.model.SelectChatRoomTypeViewModel
-import com.machankura.bennu.compose.ui.view.state.SelectChatRoomTypeUIState
+import mobi.giza.compose.database.model.Profile
+import mobi.giza.compose.database.model.types.ChatRoomType
+import mobi.giza.compose.repository.ChatRepository
+import mobi.giza.compose.repository.DkgRepository
+import mobi.giza.compose.repository.NostrRepository
+import mobi.giza.compose.ui.composable.navigation.routes.Route
+import mobi.giza.compose.ui.composable.widgets.LoadingDataIndicator
+import mobi.giza.compose.ui.theme.GizaTheme
+import mobi.giza.compose.ui.view.model.SelectChatRoomTypeViewModel
+import mobi.giza.compose.ui.view.state.SelectChatRoomTypeUIState
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
-import com.machankura.bennu.compose.identity.Identity
+import mobi.giza.compose.identity.Identity
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import com.machankura.bennu.compose.ui.theme.spacing
-import com.machankura.bennu.compose.ui.composable.widgets.Decorative
-import bennu.composeapp.generated.resources.Res
+import mobi.giza.compose.ui.theme.spacing
+import mobi.giza.compose.ui.composable.widgets.Decorative
+import mobi.giza.compose.resources.Res
 import org.jetbrains.compose.resources.stringResource
-import bennu.composeapp.generated.resources.create_chat
-import bennu.composeapp.generated.resources.how_many_admins_have_to_approve_a_change
-import bennu.composeapp.generated.resources.just_you_for_now
-import bennu.composeapp.generated.resources.open_chat
-import bennu.composeapp.generated.resources.this_decides_who_can_change_the_group_later
-import bennu.composeapp.generated.resources.you_and_1_other
-import bennu.composeapp.generated.resources.how_should_be_run
-import bennu.composeapp.generated.resources.of
-import bennu.composeapp.generated.resources.was_created_but_couldn_t_be_added_yet_invite
-import bennu.composeapp.generated.resources.was_created_but_its_shared_key_ceremony
-import bennu.composeapp.generated.resources.you_and_others
+import mobi.giza.compose.resources.create_chat
+import mobi.giza.compose.resources.how_many_admins_have_to_approve_a_change
+import mobi.giza.compose.resources.just_you_for_now
+import mobi.giza.compose.resources.open_chat
+import mobi.giza.compose.resources.this_decides_who_can_change_the_group_later
+import mobi.giza.compose.resources.you_and_1_other
+import mobi.giza.compose.resources.how_should_be_run
+import mobi.giza.compose.resources.of
+import mobi.giza.compose.resources.was_created_but_couldn_t_be_added_yet_invite
+import mobi.giza.compose.resources.was_created_but_its_shared_key_ceremony
+import mobi.giza.compose.resources.you_and_others
 import androidx.compose.material3.SnackbarHost
-import com.machankura.bennu.compose.ui.composable.widgets.LocalSnackbarHostState
-import com.machankura.bennu.compose.ui.composable.widgets.NavigateBackButton
-import com.machankura.bennu.compose.ui.theme.readableContent
-import com.machankura.bennu.compose.ui.composable.widgets.ScreenStateTransition
-import com.machankura.bennu.compose.ui.composable.widgets.buttons.ExtendedFab
-import com.machankura.bennu.compose.ui.theme.ConformancePreviews
+import mobi.giza.compose.ui.composable.widgets.LocalSnackbarHostState
+import mobi.giza.compose.ui.composable.widgets.NavigateBackButton
+import mobi.giza.compose.ui.theme.readableContent
+import mobi.giza.compose.ui.composable.widgets.ScreenStateTransition
+import mobi.giza.compose.ui.composable.widgets.buttons.ExtendedFab
+import mobi.giza.compose.ui.theme.ConformancePreviews
 
 /**
  * Last step of group creation: convenient (one admin) or robust (everyone
@@ -483,7 +483,7 @@ private fun QuorumPicker(
 @ConformancePreviews
 @Composable
 private fun SelectChatRoomTypeScreenPreview() {
-    BennuTheme {
+    GizaTheme {
         Surface(
             modifier = Modifier.fillMaxSize()
         ) {

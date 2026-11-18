@@ -1,16 +1,16 @@
-package com.machankura.bennu.compose.managers
+package mobi.giza.compose.managers
 
 import co.touchlab.kermit.Logger
-import com.machankura.bennu.compose.database.BennuDatabase
-import com.machankura.bennu.compose.database.model.intermdiate.LocalChatRoom
-import com.machankura.bennu.compose.nostr.lightning.GroupLightningAuthorisationEvent
-import com.machankura.bennu.compose.nostr.lightning.GroupLightningEvents
-import com.machankura.bennu.compose.nostr.lightning.GroupLightningWalletStatementEvent
-import com.machankura.bennu.compose.wallet.GroupChainClients
-import com.machankura.bennu.compose.wallet.GroupLightningRollout
-import com.machankura.bennu.compose.wallet.lightning.GroupNodeKeyManager
-import com.machankura.bennu.compose.wallet.lightning.GroupSweep
-import com.machankura.bennu.compose.wallet.lightning.WalletWire
+import mobi.giza.compose.database.GizaDatabase
+import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
+import mobi.giza.compose.nostr.lightning.GroupLightningAuthorisationEvent
+import mobi.giza.compose.nostr.lightning.GroupLightningEvents
+import mobi.giza.compose.nostr.lightning.GroupLightningWalletStatementEvent
+import mobi.giza.compose.wallet.GroupChainClients
+import mobi.giza.compose.wallet.GroupLightningRollout
+import mobi.giza.compose.wallet.lightning.GroupNodeKeyManager
+import mobi.giza.compose.wallet.lightning.GroupSweep
+import mobi.giza.compose.wallet.lightning.WalletWire
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import fr.acinq.bitcoin.ByteVector
 import fr.acinq.bitcoin.ByteVector32
@@ -33,7 +33,7 @@ import fr.acinq.lightning.blockchain.fee.FeeratePerKw
 import fr.acinq.lightning.blockchain.fee.OnChainFeerates
 import fr.acinq.lightning.channel.ChannelCommand
 import kotlinx.coroutines.flow.update
-import com.machankura.bennu.compose.wallet.lightning.CoSigningWire
+import mobi.giza.compose.wallet.lightning.CoSigningWire
 import fr.acinq.lightning.channel.ChannelFundingResponse
 import fr.acinq.lightning.channel.GroupHeldOutputs
 import fr.acinq.lightning.channel.states.ChannelStateWithCommitments
@@ -88,7 +88,7 @@ import kotlinx.coroutines.sync.withLock
  * The node itself is behind [PeerHandle], so the life cycle can be tested without an LSP to connect to.
  */
 class GroupLightningNode(
-    private val database: BennuDatabase,
+    private val database: GizaDatabase,
     private val localChatRoom: LocalChatRoom,
     private val userPublicKey: HexKey,
     val wallet: GroupLightningWalletManager.Wallet,

@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.database.model
+package mobi.giza.compose.database.model
 
 import androidx.room3.Entity
 import androidx.room3.ForeignKey
@@ -84,7 +84,7 @@ data class FrostSigningItem(
     val signature: HexKey? = null,
 
     /**
-     * For a [com.machankura.bennu.compose.database.model.types.FrostSigningSubject.TRANSACTION]
+     * For a [mobi.giza.compose.database.model.types.FrostSigningSubject.TRANSACTION]
      * session, the transaction input this item signs; null for an event.
      *
      * Equal to [itemIndex] whenever it is set -- a transaction's items are its

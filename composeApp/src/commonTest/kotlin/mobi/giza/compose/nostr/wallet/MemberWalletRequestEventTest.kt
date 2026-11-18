@@ -1,8 +1,8 @@
-package com.machankura.bennu.compose.nostr.wallet
+package mobi.giza.compose.nostr.wallet
 
-import com.machankura.bennu.compose.managers.GuardianDerivation
-import com.machankura.bennu.compose.managers.MemberWalletDerivation
-import com.machankura.bennu.compose.managers.SharedKeyDerivation
+import mobi.giza.compose.managers.GuardianDerivation
+import mobi.giza.compose.managers.MemberWalletDerivation
+import mobi.giza.compose.managers.SharedKeyDerivation
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.crypto.EventHasher
 import fr.acinq.bitcoin.ByteVector32

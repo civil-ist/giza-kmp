@@ -1,7 +1,7 @@
-package com.machankura.bennu.compose.ui.composable.navigation.routes
+package mobi.giza.compose.ui.composable.navigation.routes
 
 import kotlinx.serialization.Serializable
-import com.machankura.bennu.compose.ui.view.state.ProposalFilter
+import mobi.giza.compose.ui.view.state.ProposalFilter
 
 /**
  * Everything a group has asked its shared key to sign.

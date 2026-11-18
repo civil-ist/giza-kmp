@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.managers
+package mobi.giza.compose.managers
 
 import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
 import com.vitorpamplona.quartz.nip01Core.relay.commands.toRelay.ReqCmd
@@ -13,16 +13,16 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
-import com.machankura.bennu.compose.database.model.ChatRoom
-import com.machankura.bennu.compose.database.model.NegentropySynchronizeRequest
-import com.machankura.bennu.compose.database.model.NostrEvent
-import com.machankura.bennu.compose.database.model.intermdiate.LocalChatRoom
-import com.machankura.bennu.compose.managers.LiveSubscriptionManager.Companion.GIFT_WRAP_SUB_ID
-import com.machankura.bennu.compose.managers.LiveSubscriptionManager.Companion.groupSubId
-import com.machankura.bennu.compose.network.relays.LiveSubscriptionTransport
-import com.machankura.bennu.compose.network.sockets.NostrIncomingMessage
-import com.machankura.bennu.compose.repository.ChatRepository
-import com.machankura.bennu.compose.repository.NostrRepository
+import mobi.giza.compose.database.model.ChatRoom
+import mobi.giza.compose.database.model.NegentropySynchronizeRequest
+import mobi.giza.compose.database.model.NostrEvent
+import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
+import mobi.giza.compose.managers.LiveSubscriptionManager.Companion.GIFT_WRAP_SUB_ID
+import mobi.giza.compose.managers.LiveSubscriptionManager.Companion.groupSubId
+import mobi.giza.compose.network.relays.LiveSubscriptionTransport
+import mobi.giza.compose.network.sockets.NostrIncomingMessage
+import mobi.giza.compose.repository.ChatRepository
+import mobi.giza.compose.repository.NostrRepository
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue

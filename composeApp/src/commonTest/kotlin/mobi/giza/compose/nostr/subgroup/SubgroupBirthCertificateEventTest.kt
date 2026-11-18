@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.nostr.subgroup
+package mobi.giza.compose.nostr.subgroup
 
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.hexToByteArray
@@ -16,11 +16,11 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
-import com.machankura.bennu.compose.extensions.toHex
-import com.machankura.bennu.compose.managers.GuardianDerivation
-import com.machankura.bennu.compose.managers.SharedKeyDerivation
-import com.machankura.bennu.compose.nostr.subgroup.tags.GuardianTag
-import com.machankura.bennu.compose.nostr.subgroup.tags.WalletPolicyTag
+import mobi.giza.compose.extensions.toHex
+import mobi.giza.compose.managers.GuardianDerivation
+import mobi.giza.compose.managers.SharedKeyDerivation
+import mobi.giza.compose.nostr.subgroup.tags.GuardianTag
+import mobi.giza.compose.nostr.subgroup.tags.WalletPolicyTag
 
 /**
  * What a birth certificate is allowed to convince a member of.

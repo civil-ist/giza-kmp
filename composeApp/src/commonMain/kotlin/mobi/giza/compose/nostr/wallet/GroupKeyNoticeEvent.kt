@@ -1,9 +1,9 @@
-package com.machankura.bennu.compose.nostr.wallet
+package mobi.giza.compose.nostr.wallet
 
-import com.machankura.bennu.compose.managers.GuardianDerivation
-import com.machankura.bennu.compose.managers.SharedKeyDerivation
-import com.machankura.bennu.compose.nostr.subgroup.SubgroupBirthCertificateEvent
-import com.machankura.bennu.compose.nostr.subgroup.tags.SubgroupBirthCertificateTag
+import mobi.giza.compose.managers.GuardianDerivation
+import mobi.giza.compose.managers.SharedKeyDerivation
+import mobi.giza.compose.nostr.subgroup.SubgroupBirthCertificateEvent
+import mobi.giza.compose.nostr.subgroup.tags.SubgroupBirthCertificateTag
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.core.Kind

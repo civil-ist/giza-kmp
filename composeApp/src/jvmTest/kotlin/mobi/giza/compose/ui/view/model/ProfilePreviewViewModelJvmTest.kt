@@ -1,6 +1,6 @@
-package com.machankura.bennu.compose.ui.view.model
+package mobi.giza.compose.ui.view.model
 
-import com.machankura.bennu.compose.nostr.MarmotProfile
+import mobi.giza.compose.nostr.MarmotProfile
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -12,20 +12,20 @@ import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withTimeout
-import com.machankura.bennu.compose.database.GENESIS_AT
-import com.machankura.bennu.compose.database.model.ChatRoom
-import com.machankura.bennu.compose.database.model.MarmotKeyPackage
-import com.machankura.bennu.compose.database.model.NegentropySynchronizeRequest
-import com.machankura.bennu.compose.database.model.Participant
-import com.machankura.bennu.compose.database.model.Profile
-import com.machankura.bennu.compose.database.model.SynchronizeNostrEventRequest
-import com.machankura.bennu.compose.database.model.intermdiate.LocalChatRoom
-import com.machankura.bennu.compose.database.model.intermdiate.LocalParticipant
-import com.machankura.bennu.compose.nostr.DirectMessagePeerSync
-import com.machankura.bennu.compose.repository.ChatRepository
-import com.machankura.bennu.compose.repository.NostrRepository
-import com.machankura.bennu.compose.ui.view.state.ProfilePreviewUIState
-import com.machankura.bennu.compose.ui.view.state.ProfilePreviewUIState.Readiness
+import mobi.giza.compose.database.GENESIS_AT
+import mobi.giza.compose.database.model.ChatRoom
+import mobi.giza.compose.database.model.MarmotKeyPackage
+import mobi.giza.compose.database.model.NegentropySynchronizeRequest
+import mobi.giza.compose.database.model.Participant
+import mobi.giza.compose.database.model.Profile
+import mobi.giza.compose.database.model.SynchronizeNostrEventRequest
+import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
+import mobi.giza.compose.database.model.intermdiate.LocalParticipant
+import mobi.giza.compose.nostr.DirectMessagePeerSync
+import mobi.giza.compose.repository.ChatRepository
+import mobi.giza.compose.repository.NostrRepository
+import mobi.giza.compose.ui.view.state.ProfilePreviewUIState
+import mobi.giza.compose.ui.view.state.ProfilePreviewUIState.Readiness
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -253,7 +253,7 @@ class ProfilePreviewViewModelJvmTest {
 
         viewModel.initiate()
         await { viewModel.profilePreviewUIState == loaded(Readiness.Checking) }
-        await { viewModel.profilePreviewUIState == loaded(Readiness.NotYetOnBennu) }
+        await { viewModel.profilePreviewUIState == loaded(Readiness.NotYetOnGiza) }
 
         rooms.keyPackage.value = keyPackage(alice)
         await { viewModel.profilePreviewUIState == loaded(Readiness.CanStartChat) }
@@ -266,7 +266,7 @@ class ProfilePreviewViewModelJvmTest {
         val viewModel = viewModel(recorder, Rooms())
 
         viewModel.initiate()
-        await { viewModel.profilePreviewUIState == loaded(Readiness.NotYetOnBennu) }
+        await { viewModel.profilePreviewUIState == loaded(Readiness.NotYetOnGiza) }
         assertEquals(bothAsks, recorder.effects)
 
         viewModel.retry()
@@ -274,7 +274,7 @@ class ProfilePreviewViewModelJvmTest {
         await { recorder.effects.size == 3 }
         assertEquals(bothAsks + chatAsk, recorder.effects)
 
-        await { viewModel.profilePreviewUIState == loaded(Readiness.NotYetOnBennu) }
+        await { viewModel.profilePreviewUIState == loaded(Readiness.NotYetOnGiza) }
     }
 
     // --- fixtures -----------------------------------------------------------------------

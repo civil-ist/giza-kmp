@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.ui.composable
+package mobi.giza.compose.ui.composable
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -32,46 +32,46 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.machankura.bennu.compose.repository.MarmotRepository
-import com.machankura.bennu.compose.identity.NewProfileWriter
+import mobi.giza.compose.repository.MarmotRepository
+import mobi.giza.compose.identity.NewProfileWriter
 import fr.acinq.phoenix.data.WalletId
-import com.machankura.bennu.compose.ui.theme.LocalExtendedColors
-import com.machankura.bennu.compose.ui.view.model.CreateProfileViewModel
-import com.machankura.bennu.compose.ui.view.state.CreateProfileUIState
-import com.machankura.bennu.compose.ui.theme.spacing
-import bennu.composeapp.generated.resources.Res
+import mobi.giza.compose.ui.theme.LocalExtendedColors
+import mobi.giza.compose.ui.view.model.CreateProfileViewModel
+import mobi.giza.compose.ui.view.state.CreateProfileUIState
+import mobi.giza.compose.ui.theme.spacing
+import mobi.giza.compose.resources.Res
 import org.jetbrains.compose.resources.stringResource
-import bennu.composeapp.generated.resources.after_this_there_is_no_turning_back
-import bennu.composeapp.generated.resources.bio
-import bennu.composeapp.generated.resources.create_profile
-import bennu.composeapp.generated.resources.enter_the_name_you_want_to_use_for_your_2
-import bennu.composeapp.generated.resources.introduce_yourself
-import bennu.composeapp.generated.resources.it_is_cryptographical_secure_and
-import bennu.composeapp.generated.resources.name
-import bennu.composeapp.generated.resources.name_eg_alan_turing
-import bennu.composeapp.generated.resources.next
-import bennu.composeapp.generated.resources.profile_is_ready
-import bennu.composeapp.generated.resources.see_how_deep_the_rabbit_hole_goes
-import bennu.composeapp.generated.resources.something_went_wrong_and_we_were_unable_to_2
-import bennu.composeapp.generated.resources.start
-import bennu.composeapp.generated.resources.the_above_will_be_your_profile
-import bennu.composeapp.generated.resources.this_will_be_shown_when_people_open_your
-import bennu.composeapp.generated.resources.this_will_be_the_display_name_for_your
-import bennu.composeapp.generated.resources.what_should_people_know_about_you
-import bennu.composeapp.generated.resources.you_are_about_to_create_a_nostr_profile
-import bennu.composeapp.generated.resources.you_will_be_in_full_control_of_this_profile
+import mobi.giza.compose.resources.after_this_there_is_no_turning_back
+import mobi.giza.compose.resources.bio
+import mobi.giza.compose.resources.create_profile
+import mobi.giza.compose.resources.enter_the_name_you_want_to_use_for_your_2
+import mobi.giza.compose.resources.introduce_yourself
+import mobi.giza.compose.resources.it_is_cryptographical_secure_and
+import mobi.giza.compose.resources.name
+import mobi.giza.compose.resources.name_eg_alan_turing
+import mobi.giza.compose.resources.next
+import mobi.giza.compose.resources.profile_is_ready
+import mobi.giza.compose.resources.see_how_deep_the_rabbit_hole_goes
+import mobi.giza.compose.resources.something_went_wrong_and_we_were_unable_to_2
+import mobi.giza.compose.resources.start
+import mobi.giza.compose.resources.the_above_will_be_your_profile
+import mobi.giza.compose.resources.this_will_be_shown_when_people_open_your
+import mobi.giza.compose.resources.this_will_be_the_display_name_for_your
+import mobi.giza.compose.resources.what_should_people_know_about_you
+import mobi.giza.compose.resources.you_are_about_to_create_a_nostr_profile
+import mobi.giza.compose.resources.you_will_be_in_full_control_of_this_profile
 import androidx.compose.material3.SnackbarHost
-import com.machankura.bennu.compose.ui.composable.widgets.LocalSnackbarHostState
-import com.machankura.bennu.compose.ui.composable.widgets.NavigateBackButton
-import com.machankura.bennu.compose.ui.theme.readableContent
-import com.machankura.bennu.compose.ui.theme.ConformancePreviews
+import mobi.giza.compose.ui.composable.widgets.LocalSnackbarHostState
+import mobi.giza.compose.ui.composable.widgets.NavigateBackButton
+import mobi.giza.compose.ui.theme.readableContent
+import mobi.giza.compose.ui.theme.ConformancePreviews
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun CreateProfileScreen(
     initialCreateProfileUIState: CreateProfileUIState = CreateProfileUIState.Declaration,
     onNavigateBack: () -> Unit,
-    nostrRepository: com.machankura.bennu.compose.repository.NostrRepository,
+    nostrRepository: mobi.giza.compose.repository.NostrRepository,
     marmotRepository: MarmotRepository,
     /** Which secret the profile is made of -- a seed from Landing, a bare key from the switcher. The screen does not know which. */
     newProfile: NewProfileWriter,
@@ -386,7 +386,7 @@ fun CreateProfileScreen(
 @ConformancePreviews
 @Composable
 fun CreateAccountScreenPreview() {
-    com.machankura.bennu.compose.ui.theme.BennuTheme {
+    mobi.giza.compose.ui.theme.GizaTheme {
         Surface(
             modifier = Modifier.fillMaxSize()
         ) {
@@ -419,8 +419,8 @@ fun CreateAccountScreenPreview() {
 //                        name = "Alan Turing",
 //                        bio = "Polyglot: Math... is my middle name, computer scientist. cryptographer, and gold hider."
 //                    ),
-//                    com.machankura.bennu.compose.ui.view.state.CreateProfileUIState.ProfileReady(
-//                        profile = com.machankura.bennu.compose.database.model.Profile(
+//                    mobi.giza.compose.ui.view.state.CreateProfileUIState.ProfileReady(
+//                        profile = mobi.giza.compose.database.model.Profile(
 //                            publicKey = "",
 //                            nostrEventId = "",
 //                            displayName = "Alan Turing",
@@ -430,7 +430,7 @@ fun CreateAccountScreenPreview() {
                 onNavigateBack = {},
                 newProfile = NewProfileWriter { Result.failure(IllegalStateException("a preview")) },
                 onProfileCreated = {},
-                nostrRepository = com.machankura.bennu.compose.repository.NostrRepository.NO_OP_NOSTR_REPOSITORY,
+                nostrRepository = mobi.giza.compose.repository.NostrRepository.NO_OP_NOSTR_REPOSITORY,
                 marmotRepository = MarmotRepository.NO_OP_MARMOT_KEY_PACKAGE_BUNDLE
             )
         }

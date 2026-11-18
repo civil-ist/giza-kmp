@@ -1,10 +1,10 @@
-package com.machankura.bennu.compose.network.sockets
+package mobi.giza.compose.network.sockets
 
 import io.ktor.client.HttpClient
 import io.ktor.client.plugins.websocket.WebSockets
 import io.ktor.serialization.kotlinx.KotlinxWebsocketSerializationConverter
 import kotlinx.serialization.json.Json
-import com.machankura.bennu.compose.network.platformHttpClientEngineFactory
+import mobi.giza.compose.network.platformHttpClientEngineFactory
 
 internal val defaultSocketsHttpClient by lazy {
 
@@ -21,7 +21,7 @@ internal val defaultSocketsHttpClient by lazy {
 
 
 /**
- * How [com.machankura.bennu.compose.network.relays.RelayPool] gets a socket for a relay.
+ * How [mobi.giza.compose.network.relays.RelayPool] gets a socket for a relay.
  *
  * An interface rather than the object directly, so the pool's subscription bookkeeping — what
  * it retains, when it replays, when it lets a socket stop reconnecting — can be exercised

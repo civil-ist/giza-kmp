@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.ui.composable
+package mobi.giza.compose.ui.composable
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -33,36 +33,36 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.machankura.bennu.compose.database.model.MarmotKeyPackageBundle
-import com.machankura.bennu.compose.extensions.toFormattedTimeAndDateString
-import com.machankura.bennu.compose.repository.MarmotRepository
-import com.machankura.bennu.compose.ui.composable.navigation.routes.Route
-import com.machankura.bennu.compose.ui.composable.widgets.LoadingDataIndicator
-import com.machankura.bennu.compose.ui.view.model.KeyPackageManagementViewModel
-import com.machankura.bennu.compose.identity.Identity
+import mobi.giza.compose.database.model.MarmotKeyPackageBundle
+import mobi.giza.compose.extensions.toFormattedTimeAndDateString
+import mobi.giza.compose.repository.MarmotRepository
+import mobi.giza.compose.ui.composable.navigation.routes.Route
+import mobi.giza.compose.ui.composable.widgets.LoadingDataIndicator
+import mobi.giza.compose.ui.view.model.KeyPackageManagementViewModel
+import mobi.giza.compose.identity.Identity
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import com.machankura.bennu.compose.ui.view.state.KeyPackageManagementUIState
+import mobi.giza.compose.ui.view.state.KeyPackageManagementUIState
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
-import com.machankura.bennu.compose.ui.theme.spacing
-import bennu.composeapp.generated.resources.Res
+import mobi.giza.compose.ui.theme.spacing
+import mobi.giza.compose.resources.Res
 import org.jetbrains.compose.resources.stringResource
-import bennu.composeapp.generated.resources.key_package_management
-import bennu.composeapp.generated.resources.publish_new_key_package
-import bennu.composeapp.generated.resources.something_went_wrong
-import bennu.composeapp.generated.resources.we_couldn_t_find_the_local_profile_please
-import bennu.composeapp.generated.resources.key_packages
-import com.machankura.bennu.compose.ui.composable.widgets.ErrorState
+import mobi.giza.compose.resources.key_package_management
+import mobi.giza.compose.resources.publish_new_key_package
+import mobi.giza.compose.resources.something_went_wrong
+import mobi.giza.compose.resources.we_couldn_t_find_the_local_profile_please
+import mobi.giza.compose.resources.key_packages
+import mobi.giza.compose.ui.composable.widgets.ErrorState
 import androidx.compose.material3.SnackbarHost
-import com.machankura.bennu.compose.ui.composable.widgets.LocalSnackbarHostState
+import mobi.giza.compose.ui.composable.widgets.LocalSnackbarHostState
 import androidx.compose.runtime.rememberCoroutineScope
-import com.machankura.bennu.compose.ui.composable.widgets.rememberNotifier
-import bennu.composeapp.generated.resources.key_package_published
-import bennu.composeapp.generated.resources.key_package_rotated
-import com.machankura.bennu.compose.ui.theme.readableContent
-import com.machankura.bennu.compose.ui.composable.widgets.ScreenStateTransition
-import com.machankura.bennu.compose.ui.composable.widgets.NavigateBackButton
-import com.machankura.bennu.compose.ui.theme.ConformancePreviews
+import mobi.giza.compose.ui.composable.widgets.rememberNotifier
+import mobi.giza.compose.resources.key_package_published
+import mobi.giza.compose.resources.key_package_rotated
+import mobi.giza.compose.ui.theme.readableContent
+import mobi.giza.compose.ui.composable.widgets.ScreenStateTransition
+import mobi.giza.compose.ui.composable.widgets.NavigateBackButton
+import mobi.giza.compose.ui.theme.ConformancePreviews
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalMaterial3Api::class)
 @Composable
@@ -240,7 +240,7 @@ fun KeyPackageManagementScreen(
 @ConformancePreviews
 @Composable
 private fun UnannouncedProfileScreenPreview() {
-    com.machankura.bennu.compose.ui.theme.BennuTheme {
+    mobi.giza.compose.ui.theme.GizaTheme {
         Surface(
             modifier = Modifier.fillMaxSize()
         ) {

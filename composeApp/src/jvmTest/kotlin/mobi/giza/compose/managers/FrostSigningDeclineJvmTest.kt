@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.managers
+package mobi.giza.compose.managers
 
 import androidx.room3.Room
 import com.vitorpamplona.quartz.nip01Core.core.Event
@@ -18,23 +18,23 @@ import kotlin.test.assertTrue
 import kotlin.time.Clock
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
-import com.machankura.bennu.compose.database.BennuDatabase
-import com.machankura.bennu.compose.database.builder.getRoomDatabase
-import com.machankura.bennu.compose.database.model.ChatMessage
-import com.machankura.bennu.compose.database.model.ChatRoom
-import com.machankura.bennu.compose.database.model.DkgParticipantMessage
-import com.machankura.bennu.compose.database.model.DkgSession
-import com.machankura.bennu.compose.database.model.FrostSigningItem
-import com.machankura.bennu.compose.database.model.FrostSigningSession
-import com.machankura.bennu.compose.database.model.NostrEvent
-import com.machankura.bennu.compose.database.model.Profile
-import com.machankura.bennu.compose.database.repository.DatabaseFrostSigningRepository
-import com.machankura.bennu.compose.database.model.intermdiate.LocalChatRoom
-import com.machankura.bennu.compose.database.model.types.DkgRitualStage
-import com.machankura.bennu.compose.database.model.types.FrostSigningStage
-import com.machankura.bennu.compose.extensions.toHex
-import com.machankura.bennu.compose.nostr.dkg.DkgRitualEvents
-import com.machankura.bennu.compose.nostr.frost.FrostSigningEvents
+import mobi.giza.compose.database.GizaDatabase
+import mobi.giza.compose.database.builder.getRoomDatabase
+import mobi.giza.compose.database.model.ChatMessage
+import mobi.giza.compose.database.model.ChatRoom
+import mobi.giza.compose.database.model.DkgParticipantMessage
+import mobi.giza.compose.database.model.DkgSession
+import mobi.giza.compose.database.model.FrostSigningItem
+import mobi.giza.compose.database.model.FrostSigningSession
+import mobi.giza.compose.database.model.NostrEvent
+import mobi.giza.compose.database.model.Profile
+import mobi.giza.compose.database.repository.DatabaseFrostSigningRepository
+import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
+import mobi.giza.compose.database.model.types.DkgRitualStage
+import mobi.giza.compose.database.model.types.FrostSigningStage
+import mobi.giza.compose.extensions.toHex
+import mobi.giza.compose.nostr.dkg.DkgRitualEvents
+import mobi.giza.compose.nostr.frost.FrostSigningEvents
 
 /**
  * What one member's refusal does to a signing session, against a real
@@ -81,7 +81,7 @@ class FrostSigningDeclineJvmTest {
     /** A member of the room who holds no share: never in the ceremony at all. */
     private val stranger = "d".repeat(64)
 
-    private lateinit var db: BennuDatabase
+    private lateinit var db: GizaDatabase
     private lateinit var room: LocalChatRoom
 
     @AfterTest
@@ -97,7 +97,7 @@ class FrostSigningDeclineJvmTest {
      * order the signer ids come from -- is the same on every device.
      */
     private suspend fun openDevice(owner: HexKey = alice) {
-        db = getRoomDatabase(Room.inMemoryDatabaseBuilder<BennuDatabase>())
+        db = getRoomDatabase(Room.inMemoryDatabaseBuilder<GizaDatabase>())
 
         val index = members.indexOf(owner)
 

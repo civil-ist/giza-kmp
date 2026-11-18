@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.ui.composable
+package mobi.giza.compose.ui.composable
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -40,36 +40,36 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import fr.acinq.phoenix.PhoenixGlobal
-import com.machankura.bennu.compose.identity.Identity
+import mobi.giza.compose.identity.Identity
 import kotlinx.coroutines.flow.StateFlow
-import bennu.composeapp.generated.resources.Res
-import bennu.composeapp.generated.resources.backup_confirmation
-import bennu.composeapp.generated.resources.bip39_seed_with_the_standard_bip84
-import bennu.composeapp.generated.resources.could_not_unlock_your_phrase_please_try
-import bennu.composeapp.generated.resources.display_recovery_phrase
-import bennu.composeapp.generated.resources.hide
-import bennu.composeapp.generated.resources.i_have_saved_my_recovery_phrase_somewhere
-import bennu.composeapp.generated.resources.i_understand_that_if_i_lose_this_phone_and
-import bennu.composeapp.generated.resources.keep_this_phrase_safe_do_not_share_it
-import bennu.composeapp.generated.resources.loading_preferences
-import bennu.composeapp.generated.resources.lose_this_phone_before_you_do_and_the
-import bennu.composeapp.generated.resources.no_wallet_is_open_on_this_device_so_there
-import bennu.composeapp.generated.resources.recovery_phrase
-import bennu.composeapp.generated.resources.the_recovery_phrase_sometimes_called_a_seed
-import bennu.composeapp.generated.resources.this_device_holds_no_phrase_for_the_profile
-import bennu.composeapp.generated.resources.unlocking_your_phrase
-import bennu.composeapp.generated.resources.word_position
-import bennu.composeapp.generated.resources.you_have_not_backed_up_your_recovery_phrase
+import mobi.giza.compose.resources.Res
+import mobi.giza.compose.resources.backup_confirmation
+import mobi.giza.compose.resources.bip39_seed_with_the_standard_bip84
+import mobi.giza.compose.resources.could_not_unlock_your_phrase_please_try
+import mobi.giza.compose.resources.display_recovery_phrase
+import mobi.giza.compose.resources.hide
+import mobi.giza.compose.resources.i_have_saved_my_recovery_phrase_somewhere
+import mobi.giza.compose.resources.i_understand_that_if_i_lose_this_phone_and
+import mobi.giza.compose.resources.keep_this_phrase_safe_do_not_share_it
+import mobi.giza.compose.resources.loading_preferences
+import mobi.giza.compose.resources.lose_this_phone_before_you_do_and_the
+import mobi.giza.compose.resources.no_wallet_is_open_on_this_device_so_there
+import mobi.giza.compose.resources.recovery_phrase
+import mobi.giza.compose.resources.the_recovery_phrase_sometimes_called_a_seed
+import mobi.giza.compose.resources.this_device_holds_no_phrase_for_the_profile
+import mobi.giza.compose.resources.unlocking_your_phrase
+import mobi.giza.compose.resources.word_position
+import mobi.giza.compose.resources.you_have_not_backed_up_your_recovery_phrase
 import org.jetbrains.compose.resources.stringResource
-import com.machankura.bennu.compose.ui.composable.widgets.Decorative
-import com.machankura.bennu.compose.ui.composable.widgets.ErrorState
-import com.machankura.bennu.compose.ui.composable.widgets.LoadingDataIndicator
-import com.machankura.bennu.compose.ui.composable.widgets.NavigateBackButton
-import com.machankura.bennu.compose.ui.theme.ConformancePreviews
-import com.machankura.bennu.compose.ui.theme.readableContent
-import com.machankura.bennu.compose.ui.theme.spacing
-import com.machankura.bennu.compose.ui.view.model.RecoveryPhraseViewModel
-import com.machankura.bennu.compose.ui.view.state.RecoveryPhraseUIState
+import mobi.giza.compose.ui.composable.widgets.Decorative
+import mobi.giza.compose.ui.composable.widgets.ErrorState
+import mobi.giza.compose.ui.composable.widgets.LoadingDataIndicator
+import mobi.giza.compose.ui.composable.widgets.NavigateBackButton
+import mobi.giza.compose.ui.theme.ConformancePreviews
+import mobi.giza.compose.ui.theme.readableContent
+import mobi.giza.compose.ui.theme.spacing
+import mobi.giza.compose.ui.view.model.RecoveryPhraseViewModel
+import mobi.giza.compose.ui.view.state.RecoveryPhraseUIState
 
 /**
  * The twelve words behind this profile, shown once and on request.
@@ -448,7 +448,7 @@ private fun RecoveryPhraseCheckbox(
 @ConformancePreviews
 @Composable
 private fun RecoveryPhraseScreenPreview() {
-    com.machankura.bennu.compose.ui.theme.BennuTheme {
+    mobi.giza.compose.ui.theme.GizaTheme {
         Surface(
             modifier = Modifier.fillMaxSize()
         ) {
@@ -475,7 +475,7 @@ private fun RecoveryPhraseScreenPreview() {
 @ConformancePreviews
 @Composable
 private fun RecoveryPhraseScreenHiddenPreview() {
-    com.machankura.bennu.compose.ui.theme.BennuTheme {
+    mobi.giza.compose.ui.theme.GizaTheme {
         Surface(
             modifier = Modifier.fillMaxSize()
         ) {

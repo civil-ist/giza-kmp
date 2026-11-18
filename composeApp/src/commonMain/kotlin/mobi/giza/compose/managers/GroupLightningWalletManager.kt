@@ -1,21 +1,21 @@
-package com.machankura.bennu.compose.managers
+package mobi.giza.compose.managers
 
-import com.machankura.bennu.compose.database.model.ChatMessage
+import mobi.giza.compose.database.model.ChatMessage
 import co.touchlab.kermit.Logger
-import com.machankura.bennu.compose.database.BennuDatabase
-import com.machankura.bennu.compose.database.model.FrostSigningSession
-import com.machankura.bennu.compose.database.model.GroupLightningSeed
-import com.machankura.bennu.compose.database.model.GroupSignedEvent
-import com.machankura.bennu.compose.database.model.IcebergKeySession
-import com.machankura.bennu.compose.database.model.MarmotInnerEvent
-import com.machankura.bennu.compose.database.model.intermdiate.LocalChatRoom
-import com.machankura.bennu.compose.database.model.types.IcebergRitualStage
-import com.machankura.bennu.compose.extensions.toHex
-import com.machankura.bennu.compose.network.serialization.CommonJson
-import com.machankura.bennu.compose.nostr.lightning.GroupLightningEvents
-import com.machankura.bennu.compose.nostr.lightning.GroupLightningWalletStatementEvent
-import com.machankura.bennu.compose.nostr.wallet.GroupWalletStatementEvent
-import com.machankura.bennu.compose.wallet.GroupLightningRollout
+import mobi.giza.compose.database.GizaDatabase
+import mobi.giza.compose.database.model.FrostSigningSession
+import mobi.giza.compose.database.model.GroupLightningSeed
+import mobi.giza.compose.database.model.GroupSignedEvent
+import mobi.giza.compose.database.model.IcebergKeySession
+import mobi.giza.compose.database.model.MarmotInnerEvent
+import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
+import mobi.giza.compose.database.model.types.IcebergRitualStage
+import mobi.giza.compose.extensions.toHex
+import mobi.giza.compose.network.serialization.CommonJson
+import mobi.giza.compose.nostr.lightning.GroupLightningEvents
+import mobi.giza.compose.nostr.lightning.GroupLightningWalletStatementEvent
+import mobi.giza.compose.nostr.wallet.GroupWalletStatementEvent
+import mobi.giza.compose.wallet.GroupLightningRollout
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.core.hexToByteArray
@@ -66,7 +66,7 @@ object GroupLightningWalletManager {
      * statement for each wallet number, lowest number first. The last is the current one; the others are
      * wallets a re-key left behind, whose channels are still to be closed (Phase 14).
      */
-    suspend fun wallets(database: BennuDatabase, chatRoomId: String, chain: Chain): List<Wallet> =
+    suspend fun wallets(database: GizaDatabase, chatRoomId: String, chain: Chain): List<Wallet> =
         database.groupSignedEventDao().getByChatRoomIdAndKind(chatRoomId, GroupLightningWalletStatementEvent.KIND)
             .sortedWith(compareByDescending<GroupSignedEvent> { it.createdAt }.thenBy { it.id })
             .mapNotNull { verify(database, chatRoomId, it)?.takeIf { wallet -> wallet.statement.chain == chain } }
@@ -74,10 +74,10 @@ object GroupLightningWalletManager {
             .sortedBy { it.statement.wallet }
 
     /** The wallet a room uses on [chain] now: the highest-numbered one it has opened, or null. */
-    suspend fun current(database: BennuDatabase, chatRoomId: String, chain: Chain): Wallet? = wallets(database, chatRoomId, chain).lastOrNull()
+    suspend fun current(database: GizaDatabase, chatRoomId: String, chain: Chain): Wallet? = wallets(database, chatRoomId, chain).lastOrNull()
 
     /** The participants of [wallet] who are no longer in its room: each still holds a share and the seed. */
-    suspend fun departed(database: BennuDatabase, wallet: Wallet): List<HexKey> {
+    suspend fun departed(database: GizaDatabase, wallet: Wallet): List<HexKey> {
         val inRoom = database.participantDao().findParticipantsByChatRoomId(wallet.signedEvent.chatRoomId).filter { it.deletedAt == null }.map { it.participantPublicKey.lowercase() }.toSet()
         return wallet.statement.participants.filter { it !in inRoom }
     }
@@ -86,7 +86,7 @@ object GroupLightningWalletManager {
      * A completed Iceberg key in [chatRoomId] that this device holds a share of and that no wallet the
      * room opened uses yet: what a new wallet -- the first, or the one a re-key makes -- is opened under.
      */
-    suspend fun unusedKey(database: BennuDatabase, chatRoomId: String, chain: Chain): IcebergKeySession? {
+    suspend fun unusedKey(database: GizaDatabase, chatRoomId: String, chain: Chain): IcebergKeySession? {
         val used = database.groupSignedEventDao().getByChatRoomIdAndKind(chatRoomId, GroupLightningWalletStatementEvent.KIND)
             .mapNotNull { GroupLightningWalletStatementEvent.read(it.tags)?.ceremonyId }.toSet()
         return database.icebergKeySessionDao().getSessionsForChatRoom(chatRoomId)
@@ -94,7 +94,7 @@ object GroupLightningWalletManager {
     }
 
     /** The newest statement for [chain] and [wallet] in [chatRoomId] that this device believes, or null. */
-    suspend fun walletFor(database: BennuDatabase, chatRoomId: String, chain: Chain, wallet: Long = 0L): Wallet? =
+    suspend fun walletFor(database: GizaDatabase, chatRoomId: String, chain: Chain, wallet: Long = 0L): Wallet? =
         database.groupSignedEventDao().getByChatRoomIdAndKind(chatRoomId, GroupLightningWalletStatementEvent.KIND)
             .sortedWith(compareByDescending<GroupSignedEvent> { it.createdAt }.thenBy { it.id })
             .firstNotNullOfOrNull { signed ->
@@ -107,7 +107,7 @@ object GroupLightningWalletManager {
      * device's ceremony made (when this device was in it), and its participants are the people who hold
      * the onchain key (D1). Null otherwise, with the reason in the log.
      */
-    suspend fun verify(database: BennuDatabase, chatRoomId: String, signed: GroupSignedEvent): Wallet? {
+    suspend fun verify(database: GizaDatabase, chatRoomId: String, signed: GroupSignedEvent): Wallet? {
         if (signed.kind != GroupLightningWalletStatementEvent.KIND || !signed.verifies()) return null
         val statement = GroupLightningWalletStatementEvent.read(signed.tags) ?: return null
         val roomKey = GroupWalletManager.thresholdKeyFor(database, chatRoomId) ?: return null
@@ -148,7 +148,7 @@ object GroupLightningWalletManager {
      * (kind 30357), and opens a signing session over the statement. The wallet exists once a quorum signs.
      */
     suspend fun proposeWallet(
-        database: BennuDatabase,
+        database: GizaDatabase,
         localChatRoom: LocalChatRoom,
         userPublicKey: HexKey,
         nostrPrivateKey: ByteArray,
@@ -199,7 +199,7 @@ object GroupLightningWalletManager {
      * claimed. The claim is all the sender gets to say: the node id is recomputed here, and a statement
      * names a node, not a seed.
      */
-    suspend fun receiveSeed(database: BennuDatabase, localChatRoom: LocalChatRoom, innerEvent: Event, userPublicKey: HexKey, nostrPrivateKey: ByteArray) {
+    suspend fun receiveSeed(database: GizaDatabase, localChatRoom: LocalChatRoom, innerEvent: Event, userPublicKey: HexKey, nostrPrivateKey: ByteArray) {
         val message = runCatching { CommonJson.decodeFromString(SeedMessage.serializer(), innerEvent.content) }.getOrNull() ?: return
         val chain = GroupWalletStatementEvent.chainNamed(message.chain) ?: return
         suspend fun line() = GroupLightningLines.write(
@@ -225,7 +225,7 @@ object GroupLightningWalletManager {
      * Queues one of this device's messages as a Marmot inner event for the room, as the ritual managers do,
      * and returns the row: a message worth a line gets it from here, since this device never reads its own back.
      */
-    internal suspend fun queue(database: BennuDatabase, localChatRoom: LocalChatRoom, userPublicKey: HexKey, kind: Int, content: String, tags: Array<Array<String>> = emptyArray()): MarmotInnerEvent {
+    internal suspend fun queue(database: GizaDatabase, localChatRoom: LocalChatRoom, userPublicKey: HexKey, kind: Int, content: String, tags: Array<Array<String>> = emptyArray()): MarmotInnerEvent {
         val createdAt = Clock.System.now().epochSeconds
         val id = EventHasher.hashId(pubKey = userPublicKey, createdAt = createdAt, kind = kind, tags = tags, content = content)
         val queued = MarmotInnerEvent(id = id, publicKey = userPublicKey, kind = kind, createdAt = Instant.fromEpochSeconds(createdAt), tags = tags, content = content, chatRoomId = localChatRoom.chatRoom.id)

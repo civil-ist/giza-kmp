@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.database.dao
+package mobi.giza.compose.database.dao
 
 import androidx.room3.Room
 import com.vitorpamplona.quartz.nip01Core.core.toHexKey
@@ -7,9 +7,9 @@ import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerSync
 import com.vitorpamplona.quartz.nip59Giftwrap.seals.SealedRumorEvent
 import com.vitorpamplona.quartz.nip59Giftwrap.wraps.GiftWrapEvent
 import kotlinx.coroutines.runBlocking
-import com.machankura.bennu.compose.database.BennuDatabase
-import com.machankura.bennu.compose.database.builder.getRoomDatabase
-import com.machankura.bennu.compose.database.model.NostrEvent
+import mobi.giza.compose.database.GizaDatabase
+import mobi.giza.compose.database.builder.getRoomDatabase
+import mobi.giza.compose.database.model.NostrEvent
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -32,8 +32,8 @@ import kotlin.time.Instant
  */
 class ReadOnlyGiftWrapDaoJvmTest {
 
-    private val db: BennuDatabase = getRoomDatabase(
-        Room.inMemoryDatabaseBuilder<BennuDatabase>()
+    private val db: GizaDatabase = getRoomDatabase(
+        Room.inMemoryDatabaseBuilder<GizaDatabase>()
     )
 
     @AfterTest

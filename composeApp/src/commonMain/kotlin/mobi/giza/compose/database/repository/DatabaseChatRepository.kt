@@ -1,37 +1,37 @@
-package com.machankura.bennu.compose.database.repository
+package mobi.giza.compose.database.repository
 
-import com.machankura.bennu.compose.managers.GuardianDerivation
-import com.machankura.bennu.compose.nostr.subgroup.WalletPolicyReading
+import mobi.giza.compose.managers.GuardianDerivation
+import mobi.giza.compose.nostr.subgroup.WalletPolicyReading
 import fr.acinq.bitcoin.Chain
-import com.machankura.bennu.compose.managers.GroupLightningWalletManager
-import com.machankura.bennu.compose.managers.GroupWalletManager
-import com.machankura.bennu.compose.managers.GuardianManager
-import com.machankura.bennu.compose.managers.GroupWalletDerivation
-import com.machankura.bennu.compose.nostr.wallet.GroupWallet
-import com.machankura.bennu.compose.database.GENESIS_AT
-import com.machankura.bennu.compose.database.BennuDatabase
+import mobi.giza.compose.managers.GroupLightningWalletManager
+import mobi.giza.compose.managers.GroupWalletManager
+import mobi.giza.compose.managers.GuardianManager
+import mobi.giza.compose.managers.GroupWalletDerivation
+import mobi.giza.compose.nostr.wallet.GroupWallet
+import mobi.giza.compose.database.GENESIS_AT
+import mobi.giza.compose.database.GizaDatabase
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import com.machankura.bennu.compose.database.model.MarmotRouting
-import com.machankura.bennu.compose.nostr.MarmotProfile
-import com.machankura.bennu.compose.identity.Identity
-import com.machankura.bennu.compose.identity.toKeyPair
-import com.machankura.bennu.compose.database.model.GroupKeyState
-import com.machankura.bennu.compose.database.model.GroupSignedEvent
-import com.machankura.bennu.compose.managers.ChronicleManager
-import com.machankura.bennu.compose.managers.FrostSigningManager
-import com.machankura.bennu.compose.managers.GroupKeyStateManager
-import com.machankura.bennu.compose.managers.MarmotGroupCreation
-import com.machankura.bennu.compose.managers.SubgroupManager
-import com.machankura.bennu.compose.database.model.ChatMessage
-import com.machankura.bennu.compose.database.model.ChatRoom
-import com.machankura.bennu.compose.database.model.GiftWrapPayload
-import com.machankura.bennu.compose.database.model.MarmotInnerEvent
-import com.machankura.bennu.compose.database.model.MarmotKeyPackage
-import com.machankura.bennu.compose.database.model.Participant
-import com.machankura.bennu.compose.database.model.intermdiate.LocalChatMessage
-import com.machankura.bennu.compose.database.model.intermdiate.LocalChatRoom
-import com.machankura.bennu.compose.database.model.types.MarmotReindexReport
+import mobi.giza.compose.database.model.MarmotRouting
+import mobi.giza.compose.nostr.MarmotProfile
+import mobi.giza.compose.identity.Identity
+import mobi.giza.compose.identity.toKeyPair
+import mobi.giza.compose.database.model.GroupKeyState
+import mobi.giza.compose.database.model.GroupSignedEvent
+import mobi.giza.compose.managers.ChronicleManager
+import mobi.giza.compose.managers.FrostSigningManager
+import mobi.giza.compose.managers.GroupKeyStateManager
+import mobi.giza.compose.managers.MarmotGroupCreation
+import mobi.giza.compose.managers.SubgroupManager
+import mobi.giza.compose.database.model.ChatMessage
+import mobi.giza.compose.database.model.ChatRoom
+import mobi.giza.compose.database.model.GiftWrapPayload
+import mobi.giza.compose.database.model.MarmotInnerEvent
+import mobi.giza.compose.database.model.MarmotKeyPackage
+import mobi.giza.compose.database.model.Participant
+import mobi.giza.compose.database.model.intermdiate.LocalChatMessage
+import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
+import mobi.giza.compose.database.model.types.MarmotReindexReport
 import co.touchlab.kermit.Logger
 import com.vitorpamplona.quartz.marmot.mip02Welcome.WelcomeEvent
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
@@ -62,10 +62,10 @@ import kotlin.time.Instant
  *   that has only the public key still gets a legacy room without it.
  */
 class DatabaseChatRepository(
-    private val database: BennuDatabase,
+    private val database: GizaDatabase,
     private val scope: CoroutineScope,
     private val activeIdentity: StateFlow<Identity?> = MutableStateFlow(null),
-): com.machankura.bennu.compose.repository.ChatRepository {
+): mobi.giza.compose.repository.ChatRepository {
     val logger = Logger.withTag(TAG)
 
     override suspend fun createMarmotGroup(
@@ -557,7 +557,7 @@ class DatabaseChatRepository(
     override fun updateChatRoomSubject(
         publicKey: String,
         subject: String
-    ): com.machankura.bennu.compose.database.model.ChatRoom? {
+    ): mobi.giza.compose.database.model.ChatRoom? {
         // TODO: Update chatRoom with subject...
         return null
     }

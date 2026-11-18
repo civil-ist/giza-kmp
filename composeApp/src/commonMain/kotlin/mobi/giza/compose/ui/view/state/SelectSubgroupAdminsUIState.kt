@@ -1,12 +1,12 @@
-package com.machankura.bennu.compose.ui.view.state
+package mobi.giza.compose.ui.view.state
 
-import com.machankura.bennu.compose.managers.GuardianDerivation
-import com.machankura.bennu.compose.nostr.subgroup.isDecided
-import com.machankura.bennu.compose.nostr.subgroup.SubgroupWalletPolicy
-import com.machankura.bennu.compose.nostr.subgroup.WalletPolicyReading
+import mobi.giza.compose.managers.GuardianDerivation
+import mobi.giza.compose.nostr.subgroup.isDecided
+import mobi.giza.compose.nostr.subgroup.SubgroupWalletPolicy
+import mobi.giza.compose.nostr.subgroup.WalletPolicyReading
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
-import com.machankura.bennu.compose.database.model.intermdiate.LocalChatRoom
-import com.machankura.bennu.compose.database.model.intermdiate.LocalParticipant
+import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
+import mobi.giza.compose.database.model.intermdiate.LocalParticipant
 
 sealed interface SelectSubgroupAdminsUIState {
     data class Loaded(

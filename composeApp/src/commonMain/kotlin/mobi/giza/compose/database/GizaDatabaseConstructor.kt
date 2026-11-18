@@ -1,9 +1,9 @@
-package com.machankura.bennu.compose.database
+package mobi.giza.compose.database
 
 import androidx.room3.RoomDatabaseConstructor
 
 @Suppress("KotlinNoActualForExpect", "NO_ACTUAL_FOR_EXPECT")
-expect object BennuDatabaseConstructor: RoomDatabaseConstructor<BennuDatabase> {
+expect object GizaDatabaseConstructor: RoomDatabaseConstructor<GizaDatabase> {
 
-    override fun initialize(): BennuDatabase
+    override fun initialize(): GizaDatabase
 }

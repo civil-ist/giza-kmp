@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.ui.composable
+package mobi.giza.compose.ui.composable
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -29,24 +29,24 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.machankura.bennu.compose.database.model.types.DkgApprovalStep
-import com.machankura.bennu.compose.repository.ChatRepository
-import com.machankura.bennu.compose.repository.DkgRepository
-import com.machankura.bennu.compose.ui.view.model.DkgRitualViewModel
-import com.machankura.bennu.compose.ui.view.state.DkgRitualUIState
+import mobi.giza.compose.database.model.types.DkgApprovalStep
+import mobi.giza.compose.repository.ChatRepository
+import mobi.giza.compose.repository.DkgRepository
+import mobi.giza.compose.ui.view.model.DkgRitualViewModel
+import mobi.giza.compose.ui.view.state.DkgRitualUIState
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
-import com.machankura.bennu.compose.identity.Identity
+import mobi.giza.compose.identity.Identity
 import kotlinx.coroutines.flow.StateFlow
-import com.machankura.bennu.compose.ui.theme.spacing
-import com.machankura.bennu.compose.ui.composable.widgets.Decorative
-import bennu.composeapp.generated.resources.Res
+import mobi.giza.compose.ui.theme.spacing
+import mobi.giza.compose.ui.composable.widgets.Decorative
+import mobi.giza.compose.resources.Res
 import org.jetbrains.compose.resources.stringResource
-import bennu.composeapp.generated.resources.back
-import bennu.composeapp.generated.resources.not_now
+import mobi.giza.compose.resources.back
+import mobi.giza.compose.resources.not_now
 import androidx.compose.material3.SnackbarHost
-import com.machankura.bennu.compose.ui.composable.widgets.LocalSnackbarHostState
-import com.machankura.bennu.compose.ui.composable.widgets.NavigateBackButton
-import com.machankura.bennu.compose.ui.theme.readableContent
+import mobi.giza.compose.ui.composable.widgets.LocalSnackbarHostState
+import mobi.giza.compose.ui.composable.widgets.NavigateBackButton
+import mobi.giza.compose.ui.theme.readableContent
 
 /**
  * The frame every ChillDKG approval screen sits in: the view model, the states

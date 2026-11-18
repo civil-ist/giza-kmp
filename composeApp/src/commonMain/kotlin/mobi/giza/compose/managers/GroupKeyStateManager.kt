@@ -1,19 +1,19 @@
-package com.machankura.bennu.compose.managers
+package mobi.giza.compose.managers
 
 import co.touchlab.kermit.Logger
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import kotlin.time.Clock
 import kotlin.time.Instant
-import com.machankura.bennu.compose.database.BennuDatabase
-import com.machankura.bennu.compose.database.model.DkgSession
-import com.machankura.bennu.compose.database.model.FrostSigningSession
-import com.machankura.bennu.compose.database.model.GroupKeyState
-import com.machankura.bennu.compose.database.model.GroupSignedEvent
-import com.machankura.bennu.compose.database.model.intermdiate.LocalChatRoom
-import com.machankura.bennu.compose.nostr.frost.GroupKeyStateEvent
-import com.machankura.bennu.compose.nostr.subgroup.SubgroupBirthCertificateEvent
-import com.machankura.bennu.compose.nostr.subgroup.SubgroupParentage
+import mobi.giza.compose.database.GizaDatabase
+import mobi.giza.compose.database.model.DkgSession
+import mobi.giza.compose.database.model.FrostSigningSession
+import mobi.giza.compose.database.model.GroupKeyState
+import mobi.giza.compose.database.model.GroupSignedEvent
+import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
+import mobi.giza.compose.nostr.frost.GroupKeyStateEvent
+import mobi.giza.compose.nostr.subgroup.SubgroupBirthCertificateEvent
+import mobi.giza.compose.nostr.subgroup.SubgroupParentage
 
 /**
  * Puts what key a room signs with to the group, and files what the group says.
@@ -68,7 +68,7 @@ object GroupKeyStateManager {
     private val logger = Logger.withTag(TAG)
 
     /** The key state a room signs under, or null while it has none. */
-    suspend fun keyStateFor(database: BennuDatabase, chatRoomId: String): GroupKeyState? =
+    suspend fun keyStateFor(database: GizaDatabase, chatRoomId: String): GroupKeyState? =
         database.groupKeyStateDao().getByChatRoomId(chatRoomId)
 
     /**
@@ -107,7 +107,7 @@ object GroupKeyStateManager {
      * that dialect's aggregation succeeding.
      */
     suspend fun propose(
-        database: BennuDatabase,
+        database: GizaDatabase,
         localChatRoom: LocalChatRoom,
         userPublicKey: HexKey,
         key: DkgSession,
@@ -198,7 +198,7 @@ object GroupKeyStateManager {
      * signed event waits on file in the meantime.
      */
     suspend fun record(
-        database: BennuDatabase,
+        database: GizaDatabase,
         chatRoomId: String,
         innerEvent: Event
     ): GroupKeyState? {
@@ -235,7 +235,7 @@ object GroupKeyStateManager {
      * Idempotent: `replace` keeps the newest state per room, so adopting twice
      * settles on the same row.
      */
-    suspend fun adopt(database: BennuDatabase, chatRoomId: String): GroupKeyState? {
+    suspend fun adopt(database: GizaDatabase, chatRoomId: String): GroupKeyState? {
         val state = signedStateFor(database, chatRoomId) ?: return null
 
         logger.i("Room $chatRoomId adopts the key state its group signed at ${state.announcedAt}")
@@ -253,7 +253,7 @@ object GroupKeyStateManager {
      * the ritual screen gates the "create the room" button on, and what [adopt]
      * files once there is a room to file it against.
      */
-    suspend fun signedStateFor(database: BennuDatabase, chatRoomId: String): GroupKeyState? =
+    suspend fun signedStateFor(database: GizaDatabase, chatRoomId: String): GroupKeyState? =
         stateAmong(database.groupSignedEventDao().getByKind(GroupKeyStateEvent.KIND), chatRoomId)
 
     /**
@@ -268,7 +268,7 @@ object GroupKeyStateManager {
      * room its ceremony ran in.
      */
     suspend fun signedEventFor(
-        database: BennuDatabase,
+        database: GizaDatabase,
         chatRoomId: String
     ): GroupSignedEvent? =
         signedAmong(database.groupSignedEventDao().getByKind(GroupKeyStateEvent.KIND), chatRoomId)

@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.ui.view.model
+package mobi.giza.compose.ui.view.model
 
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -39,11 +39,11 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-import com.machankura.bennu.compose.identity.Identity
-import com.machankura.bennu.compose.identity.IdentityKind
-import com.machankura.bennu.compose.identity.IdentityWriter
-import com.machankura.bennu.compose.identity.SeedCredentials
-import com.machankura.bennu.compose.identity.StoredIdentity
+import mobi.giza.compose.identity.Identity
+import mobi.giza.compose.identity.IdentityKind
+import mobi.giza.compose.identity.IdentityWriter
+import mobi.giza.compose.identity.SeedCredentials
+import mobi.giza.compose.identity.StoredIdentity
 
 sealed class WritingSeedState {
     data object Init : WritingSeedState()
@@ -125,17 +125,17 @@ class SovereignWalletViewModel(
     val exchangeRates = phoenixGlobal.currencyManager.ratesFlow
         .stateIn(viewModelScope, started = SharingStarted.Lazily, initialValue = emptyList())
 
-    var walletUIState: com.machankura.bennu.compose.ui.view.state.SovereignWalletUIState by mutableStateOf(
-        com.machankura.bennu.compose.ui.view.state.SovereignWalletUIState.Loading)
+    var walletUIState: mobi.giza.compose.ui.view.state.SovereignWalletUIState by mutableStateOf(
+        mobi.giza.compose.ui.view.state.SovereignWalletUIState.Loading)
         private set
 
     fun retryLoad() {
-        walletUIState = com.machankura.bennu.compose.ui.view.state.SovereignWalletUIState.Loading
+        walletUIState = mobi.giza.compose.ui.view.state.SovereignWalletUIState.Loading
     }
 
 
     fun loadSovereignData(walletId: WalletId) {
-        walletUIState = com.machankura.bennu.compose.ui.view.state.SovereignWalletUIState.Success(
+        walletUIState = mobi.giza.compose.ui.view.state.SovereignWalletUIState.Success(
             publicKey = walletId.nodeIdHash,
             balanceInSatoshis = 0 // TODO: Get balance...
         )
@@ -337,7 +337,7 @@ class SovereignWalletViewModel(
                         phoenixGlobal = phoenixGlobal,
                         walletId = walletId,
                         name = null,
-                        avatar = com.machankura.bennu.compose.ui.composable.widgets.wallet.WalletAvatars.list.random(),
+                        avatar = mobi.giza.compose.ui.composable.widgets.wallet.WalletAvatars.list.random(),
                         isHidden = false
                     )
                 }
@@ -413,7 +413,7 @@ class SovereignWalletViewModel(
     }
 
     fun getGlobalPrefs(): GlobalPrefs {
-        return com.machankura.bennu.compose.extensions.getGlobalPrefs(
+        return mobi.giza.compose.extensions.getGlobalPrefs(
             phoenixGlobal
         )
     }

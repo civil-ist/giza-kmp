@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.ui.view.model
+package mobi.giza.compose.ui.view.model
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -17,11 +17,11 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
-import com.machankura.bennu.compose.identity.Identity
-import com.machankura.bennu.compose.identity.StoredIdentity
-import com.machankura.bennu.compose.repository.NostrRepository
-import com.machankura.bennu.compose.repository.observeProfilesOf
-import com.machankura.bennu.compose.ui.view.state.ProfilesUIState
+import mobi.giza.compose.identity.Identity
+import mobi.giza.compose.identity.StoredIdentity
+import mobi.giza.compose.repository.NostrRepository
+import mobi.giza.compose.repository.observeProfilesOf
+import mobi.giza.compose.ui.view.state.ProfilesUIState
 
 /**
  * What the switcher shows: the device's profiles, which one is open, and each one's

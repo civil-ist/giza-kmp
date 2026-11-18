@@ -1,6 +1,6 @@
-package com.machankura.bennu.compose.ui.composable
+package mobi.giza.compose.ui.composable
 
-import com.machankura.bennu.compose.repository.GroupLightningRepository
+import mobi.giza.compose.repository.GroupLightningRepository
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -44,48 +44,48 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.rememberViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.machankura.bennu.compose.database.model.NostrEvent
-import com.machankura.bennu.compose.database.model.Profile
-import com.machankura.bennu.compose.database.model.intermdiate.LocalProfileWithFollowing
-import com.machankura.bennu.compose.repository.ChatRepository
-import com.machankura.bennu.compose.repository.NostrRepository
-import com.machankura.bennu.compose.ui.composable.navigation.routes.Route
-import com.machankura.bennu.compose.ui.composable.navigation.routes.SignInRoute
-import com.machankura.bennu.compose.ui.composable.widgets.LoadingDataIndicator
-import com.machankura.bennu.compose.ui.composable.widgets.dialogs.NewChatBottomSheetDialog
-import com.machankura.bennu.compose.ui.composable.widgets.dialogs.StartDirectMessageToNpubOrNip05Dialog
-import com.machankura.bennu.compose.ui.theme.BennuTheme
-import com.machankura.bennu.compose.ui.view.model.ChatRoomListViewModel
-import com.machankura.bennu.compose.ui.view.model.HomeScreenType
-import com.machankura.bennu.compose.ui.view.model.HomeViewModel
-import com.machankura.bennu.compose.ui.view.state.HomeScreenUIState
+import mobi.giza.compose.database.model.NostrEvent
+import mobi.giza.compose.database.model.Profile
+import mobi.giza.compose.database.model.intermdiate.LocalProfileWithFollowing
+import mobi.giza.compose.repository.ChatRepository
+import mobi.giza.compose.repository.NostrRepository
+import mobi.giza.compose.ui.composable.navigation.routes.Route
+import mobi.giza.compose.ui.composable.navigation.routes.SignInRoute
+import mobi.giza.compose.ui.composable.widgets.LoadingDataIndicator
+import mobi.giza.compose.ui.composable.widgets.dialogs.NewChatBottomSheetDialog
+import mobi.giza.compose.ui.composable.widgets.dialogs.StartDirectMessageToNpubOrNip05Dialog
+import mobi.giza.compose.ui.theme.GizaTheme
+import mobi.giza.compose.ui.view.model.ChatRoomListViewModel
+import mobi.giza.compose.ui.view.model.HomeScreenType
+import mobi.giza.compose.ui.view.model.HomeViewModel
+import mobi.giza.compose.ui.view.state.HomeScreenUIState
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip10Notes.TextNoteEvent
 import kotlinx.coroutines.launch
-import com.machankura.bennu.compose.ui.theme.spacing
-import bennu.composeapp.generated.resources.Res
+import mobi.giza.compose.ui.theme.spacing
+import mobi.giza.compose.resources.Res
 import org.jetbrains.compose.resources.stringResource
-import bennu.composeapp.generated.resources.bennu
-import bennu.composeapp.generated.resources.new_chat
-import com.machankura.bennu.compose.ui.composable.widgets.ErrorState
+import mobi.giza.compose.resources.bennu
+import mobi.giza.compose.resources.new_chat
+import mobi.giza.compose.ui.composable.widgets.ErrorState
 import androidx.compose.material3.SnackbarHost
-import com.machankura.bennu.compose.ui.composable.widgets.LocalSnackbarHostState
+import mobi.giza.compose.ui.composable.widgets.LocalSnackbarHostState
 import androidx.compose.ui.Alignment
-import com.machankura.bennu.compose.repository.DkgRepository
-import com.machankura.bennu.compose.repository.FrostSigningRepository
-import com.machankura.bennu.compose.ui.composable.navigation.routes.ChatRoomMessagingRoute
-import com.machankura.bennu.compose.ui.composable.widgets.Decorative
-import com.machankura.bennu.compose.ui.composable.widgets.EmptyState
-import com.machankura.bennu.compose.ui.theme.breakpoint
-import com.machankura.bennu.compose.ui.theme.listPaneWidthFor
-import com.machankura.bennu.compose.ui.theme.readableContent
-import bennu.composeapp.generated.resources.pick_a_conversation_to_read_it_here
-import bennu.composeapp.generated.resources.messages_need_the_secret_key_this_profile
-import bennu.composeapp.generated.resources.sign_in_with_the_nsec
-import com.machankura.bennu.compose.ui.composable.widgets.LocalCanSign
-import com.machankura.bennu.compose.ui.composable.widgets.ScreenStateTransition
-import com.machankura.bennu.compose.ui.composable.widgets.buttons.ExtendedFab
-import com.machankura.bennu.compose.ui.theme.ConformancePreviews
+import mobi.giza.compose.repository.DkgRepository
+import mobi.giza.compose.repository.FrostSigningRepository
+import mobi.giza.compose.ui.composable.navigation.routes.ChatRoomMessagingRoute
+import mobi.giza.compose.ui.composable.widgets.Decorative
+import mobi.giza.compose.ui.composable.widgets.EmptyState
+import mobi.giza.compose.ui.theme.breakpoint
+import mobi.giza.compose.ui.theme.listPaneWidthFor
+import mobi.giza.compose.ui.theme.readableContent
+import mobi.giza.compose.resources.pick_a_conversation_to_read_it_here
+import mobi.giza.compose.resources.messages_need_the_secret_key_this_profile
+import mobi.giza.compose.resources.sign_in_with_the_nsec
+import mobi.giza.compose.ui.composable.widgets.LocalCanSign
+import mobi.giza.compose.ui.composable.widgets.ScreenStateTransition
+import mobi.giza.compose.ui.composable.widgets.buttons.ExtendedFab
+import mobi.giza.compose.ui.theme.ConformancePreviews
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -173,7 +173,7 @@ fun HomeScreen(
                                 // the wire, as the `client` tag on a published relay list. The three
                                 // brands before it are gone from live code too -- what was
                                 // `TorchTheme`, then `CuratedTheme`, then `CurareTheme`, is
-                                // `BennuTheme`, and no error string names any of them.
+                                // `GizaTheme`, and no error string names any of them.
                                 Text(stringResource(Res.string.bennu))
                             },
                             // No navigation icon and no actions. The avatar in the leading
@@ -237,7 +237,7 @@ fun HomeScreen(
                                         val chatRoomListViewModel: ChatRoomListViewModel = viewModel(
                                             key = homeScreenTypeType.name,
                                             factory = ChatRoomListViewModel.factory(
-                                                initialChatRoomListUIState = com.machankura.bennu.compose.ui.view.state.ChatRoomListUIState.Loading,
+                                                initialChatRoomListUIState = mobi.giza.compose.ui.view.state.ChatRoomListUIState.Loading,
                                                 publicKey = homeScreenUIState.profileWithFollowing.profile.publicKey,
                                                 nostrRepository = nostrRepository,
                                                 chatRepository = chatRepository
@@ -411,7 +411,7 @@ fun HomeScreen(
 @ConformancePreviews
 @Composable
 private fun HomeScreenPreview() {
-    BennuTheme {
+    GizaTheme {
         Surface(
             modifier = Modifier.padding(MaterialTheme.spacing.space250)
         ) {

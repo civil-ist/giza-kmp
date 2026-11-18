@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.database.model.types
+package mobi.giza.compose.database.model.types
 
 import kotlinx.serialization.Serializable
 

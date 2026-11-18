@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.ui.composable.widgets.buttons
+package mobi.giza.compose.ui.composable.widgets.buttons
 
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.width
@@ -12,7 +12,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.semantics
-import com.machankura.bennu.compose.ui.theme.spacing
+import mobi.giza.compose.ui.theme.spacing
 
 /**
  * A screen's one primary action, as an extended FAB with a label beside its icon.

@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.network.sockets
+package mobi.giza.compose.network.sockets
 
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.filter

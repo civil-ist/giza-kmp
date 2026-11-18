@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.ui.view.model
+package mobi.giza.compose.ui.view.model
 
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
@@ -10,16 +10,16 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import co.touchlab.kermit.Logger
-import com.machankura.bennu.compose.repository.MemberWalletRepository
-import com.machankura.bennu.compose.ui.view.state.MemberWalletUIState
-import com.machankura.bennu.compose.ui.view.state.TakenLine
-import com.machankura.bennu.compose.wallet.GroupOnchainWallets
+import mobi.giza.compose.repository.MemberWalletRepository
+import mobi.giza.compose.ui.view.state.MemberWalletUIState
+import mobi.giza.compose.ui.view.state.TakenLine
+import mobi.giza.compose.wallet.GroupOnchainWallets
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChangedBy
-import com.machankura.bennu.compose.database.model.MemberWalletSpend
+import mobi.giza.compose.database.model.MemberWalletSpend
 import fr.acinq.bitcoin.Chain
 import fr.acinq.bitcoin.Transaction
 import kotlin.time.Clock

@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.managers
+package mobi.giza.compose.managers
 
 import fr.acinq.bitcoin.ByteVector32
 import fr.acinq.bitcoin.Chain

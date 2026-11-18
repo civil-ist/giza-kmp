@@ -1,15 +1,15 @@
-package com.machankura.bennu.compose.managers
+package mobi.giza.compose.managers
 
-import com.machankura.bennu.compose.nostr.subgroup.SubgroupParentage
-import com.machankura.bennu.compose.nostr.frost.GroupKeyStateEvent
-import com.machankura.bennu.compose.nostr.subgroup.tags.WalletPolicyTag
-import com.machankura.bennu.compose.nostr.subgroup.WalletPolicyReading
-import com.machankura.bennu.compose.nostr.subgroup.SubgroupWalletPolicy
+import mobi.giza.compose.nostr.subgroup.SubgroupParentage
+import mobi.giza.compose.nostr.frost.GroupKeyStateEvent
+import mobi.giza.compose.nostr.subgroup.tags.WalletPolicyTag
+import mobi.giza.compose.nostr.subgroup.WalletPolicyReading
+import mobi.giza.compose.nostr.subgroup.SubgroupWalletPolicy
 import androidx.room3.Room
 import com.vitorpamplona.quartz.marmot.mip01Groups.MarmotGroupData
 import com.vitorpamplona.quartz.marmot.mls.crypto.Ed25519
 import com.vitorpamplona.quartz.marmot.mls.group.MlsGroup
-import com.machankura.bennu.compose.nostr.Relays
+import mobi.giza.compose.nostr.Relays
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.hexToByteArray
 import com.vitorpamplona.quartz.nip01Core.core.toHexKey
@@ -33,22 +33,22 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Instant
-import com.machankura.bennu.compose.database.BennuDatabase
-import com.machankura.bennu.compose.database.builder.getRoomDatabase
-import com.machankura.bennu.compose.database.model.ChatRoom
-import com.machankura.bennu.compose.database.model.DkgParticipantMessage
-import com.machankura.bennu.compose.database.model.DkgSession
-import com.machankura.bennu.compose.database.model.types.DkgRitualStage
-import com.machankura.bennu.compose.database.model.GroupKeyState
-import com.machankura.bennu.compose.database.model.GroupSignedEvent
-import com.machankura.bennu.compose.nostr.subgroup.tags.GuardianTag
-import com.machankura.bennu.compose.database.model.NostrEvent
-import com.machankura.bennu.compose.database.model.Participant
-import com.machankura.bennu.compose.database.model.Profile
-import com.machankura.bennu.compose.database.model.intermdiate.LocalChatRoom
-import com.machankura.bennu.compose.extensions.toHex
-import com.machankura.bennu.compose.nostr.dkg.DkgRitualEvents
-import com.machankura.bennu.compose.nostr.subgroup.SubgroupBirthCertificateEvent
+import mobi.giza.compose.database.GizaDatabase
+import mobi.giza.compose.database.builder.getRoomDatabase
+import mobi.giza.compose.database.model.ChatRoom
+import mobi.giza.compose.database.model.DkgParticipantMessage
+import mobi.giza.compose.database.model.DkgSession
+import mobi.giza.compose.database.model.types.DkgRitualStage
+import mobi.giza.compose.database.model.GroupKeyState
+import mobi.giza.compose.database.model.GroupSignedEvent
+import mobi.giza.compose.nostr.subgroup.tags.GuardianTag
+import mobi.giza.compose.database.model.NostrEvent
+import mobi.giza.compose.database.model.Participant
+import mobi.giza.compose.database.model.Profile
+import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
+import mobi.giza.compose.extensions.toHex
+import mobi.giza.compose.nostr.dkg.DkgRitualEvents
+import mobi.giza.compose.nostr.subgroup.SubgroupBirthCertificateEvent
 
 /**
  * What a parent's own record says about its children, and what it refuses to say.
@@ -73,8 +73,8 @@ import com.machankura.bennu.compose.nostr.subgroup.SubgroupBirthCertificateEvent
  */
 class SubgroupManagerJvmTest {
 
-    private val db: BennuDatabase = getRoomDatabase(
-        Room.inMemoryDatabaseBuilder<BennuDatabase>()
+    private val db: GizaDatabase = getRoomDatabase(
+        Room.inMemoryDatabaseBuilder<GizaDatabase>()
     )
 
     @AfterTest

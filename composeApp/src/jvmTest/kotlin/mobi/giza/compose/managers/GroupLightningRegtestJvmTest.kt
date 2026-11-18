@@ -1,15 +1,15 @@
-package com.machankura.bennu.compose.managers
+package mobi.giza.compose.managers
 
-import com.machankura.bennu.compose.database.model.ChatMessage
+import mobi.giza.compose.database.model.ChatMessage
 import co.touchlab.kermit.Severity
 import co.touchlab.kermit.StaticConfig
 import co.touchlab.kermit.platformLogWriter
-import com.machankura.bennu.compose.database.model.MarmotGroupEvent
-import com.machankura.bennu.compose.database.model.NostrEvent
-import com.machankura.bennu.compose.nostr.frost.FrostSigningEvents
-import com.machankura.bennu.compose.nostr.lightning.GroupLightningEvents
-import com.machankura.bennu.compose.wallet.GroupChainClients
-import com.machankura.bennu.compose.wallet.GroupTransactionWatcher
+import mobi.giza.compose.database.model.MarmotGroupEvent
+import mobi.giza.compose.database.model.NostrEvent
+import mobi.giza.compose.nostr.frost.FrostSigningEvents
+import mobi.giza.compose.nostr.lightning.GroupLightningEvents
+import mobi.giza.compose.wallet.GroupChainClients
+import mobi.giza.compose.wallet.GroupTransactionWatcher
 import fr.acinq.bitcoin.Bitcoin
 import fr.acinq.bitcoin.Chain
 import fr.acinq.bitcoin.PublicKey
@@ -282,13 +282,13 @@ class GroupLightningRegtestJvmTest {
         // from the operator's snapshot, the group authorises it, the operator's node splices, and every
         // co-signer checks the first commitment on the new output and the shared input before the group signs.
         val priced = mineUntil("the LSP's prices in a member's snapshot", 1.minutes) { report(all[3])?.snapshot?.takeIf { it.fundingRates != null && it.feeratePerByte != null } }
-        val price = com.machankura.bennu.compose.wallet.lightning.LiquidityPrice.price(priced.fundingRates!!, 200_000, priced.feeratePerByte!!)!!
-        val buy = GroupLightningAuthorisations.prepareBuyLiquidity(wallet, channel.channelId, channel.capacitySat, 200_000, com.machankura.bennu.compose.wallet.lightning.LiquidityPrice.defaultCap(price)).getOrThrow()
+        val price = mobi.giza.compose.wallet.lightning.LiquidityPrice.price(priced.fundingRates!!, 200_000, priced.feeratePerByte!!)!!
+        val buy = GroupLightningAuthorisations.prepareBuyLiquidity(wallet, channel.channelId, channel.capacitySat, 200_000, mobi.giza.compose.wallet.lightning.LiquidityPrice.defaultCap(price)).getOrThrow()
         signed(all, all[2], GroupLightningAuthorisations.proposeBuyLiquidity(all[2].db, all[2].room, all[2].publicKey, buy).id)
         mineUntil("eclair to see the chain's tip", 1.minutes) { lsp("getinfo").jsonObject["blockHeight"]!!.jsonPrimitive.long.takeIf { it >= btc("getblockcount").jsonPrimitive.long } }
         node.buyAuthorised()
         val bought = mineUntil("every member to see the purchase locked", 4.minutes, confirming = true) {
-            all.map { report(it) }.takeIf { reports -> reports.all { r -> r?.snapshot?.purchases?.singleOrNull()?.state == com.machankura.bennu.compose.wallet.lightning.WalletWire.LOCKED } }
+            all.map { report(it) }.takeIf { reports -> reports.all { r -> r?.snapshot?.purchases?.singleOrNull()?.state == mobi.giza.compose.wallet.lightning.WalletWire.LOCKED } }
         }
         val spliced = bought.first()!!.snapshot.channels.single()
         println("REGTEST bought: ${spliced.capacitySat} sats now, for ${bought.first()!!.snapshot.purchases.single().feeSat} sats; estimated ${price.totalSat}")

@@ -1,7 +1,7 @@
-package com.machankura.bennu.compose.ui.view.model
+package mobi.giza.compose.ui.view.model
 
-import com.machankura.bennu.compose.text.ProposedSpend
-import com.machankura.bennu.compose.database.model.types.FrostSigningSubject
+import mobi.giza.compose.text.ProposedSpend
+import mobi.giza.compose.database.model.types.FrostSigningSubject
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableStateSetOf
@@ -18,17 +18,17 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
-import com.machankura.bennu.compose.database.model.intermdiate.FrostSignerTally
-import com.machankura.bennu.compose.database.model.intermdiate.LocalFrostSigningSession
-import com.machankura.bennu.compose.database.model.types.FrostSigningStage
-import com.machankura.bennu.compose.extensions.shortened
-import com.machankura.bennu.compose.managers.FrostSigningManager
-import com.machankura.bennu.compose.nostr.frost.FrostSigningEvents
-import com.machankura.bennu.compose.repository.ChatRepository
-import com.machankura.bennu.compose.repository.FrostSigningRepository
-import com.machankura.bennu.compose.text.ProposedEvent
-import com.machankura.bennu.compose.ui.view.state.ProposalFilter
-import com.machankura.bennu.compose.ui.view.state.ProposalListUIState
+import mobi.giza.compose.database.model.intermdiate.FrostSignerTally
+import mobi.giza.compose.database.model.intermdiate.LocalFrostSigningSession
+import mobi.giza.compose.database.model.types.FrostSigningStage
+import mobi.giza.compose.extensions.shortened
+import mobi.giza.compose.managers.FrostSigningManager
+import mobi.giza.compose.nostr.frost.FrostSigningEvents
+import mobi.giza.compose.repository.ChatRepository
+import mobi.giza.compose.repository.FrostSigningRepository
+import mobi.giza.compose.text.ProposedEvent
+import mobi.giza.compose.ui.view.state.ProposalFilter
+import mobi.giza.compose.ui.view.state.ProposalListUIState
 
 /**
  * Everything a group has asked its shared key to sign.

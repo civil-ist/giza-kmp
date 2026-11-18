@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.database.migrations
+package mobi.giza.compose.database.migrations
 
 import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver

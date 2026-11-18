@@ -1,6 +1,6 @@
-package com.machankura.bennu.compose.ui.composable
+package mobi.giza.compose.ui.composable
 
-import com.machankura.bennu.compose.nostr.MarmotProfile
+import mobi.giza.compose.nostr.MarmotProfile
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.CompositionLocalProvider
@@ -15,26 +15,26 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.runDesktopComposeUiTest
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
-import com.machankura.bennu.compose.database.model.MarmotKeyPackage
-import com.machankura.bennu.compose.database.model.NegentropySynchronizeRequest
-import com.machankura.bennu.compose.database.model.Profile
-import com.machankura.bennu.compose.database.model.SynchronizeNostrEventRequest
-import com.machankura.bennu.compose.database.model.intermdiate.LocalChatRoom
-import com.machankura.bennu.compose.repository.ChatRepository
-import com.machankura.bennu.compose.repository.MemberWalletRepository
-import com.machankura.bennu.compose.managers.LineageExample
-import com.machankura.bennu.compose.managers.MemberWalletManager
+import mobi.giza.compose.database.model.MarmotKeyPackage
+import mobi.giza.compose.database.model.NegentropySynchronizeRequest
+import mobi.giza.compose.database.model.Profile
+import mobi.giza.compose.database.model.SynchronizeNostrEventRequest
+import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
+import mobi.giza.compose.repository.ChatRepository
+import mobi.giza.compose.repository.MemberWalletRepository
+import mobi.giza.compose.managers.LineageExample
+import mobi.giza.compose.managers.MemberWalletManager
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
-import com.machankura.bennu.compose.extensions.hexToNpubHrp
-import com.machankura.bennu.compose.repository.NostrRepository
-import com.machankura.bennu.compose.ui.composable.navigation.routes.ChatRoomMessagingRoute
-import com.machankura.bennu.compose.ui.composable.navigation.routes.Route
-import com.machankura.bennu.compose.ui.composable.widgets.LocalCanSign
-import com.machankura.bennu.compose.ui.composable.widgets.ProvideSnackbarHost
-import com.machankura.bennu.compose.ui.theme.BennuTheme
-import com.machankura.bennu.compose.ui.view.state.ProfilePreviewUIState
-import com.machankura.bennu.compose.ui.view.state.ProfilePreviewUIState.Readiness
+import mobi.giza.compose.extensions.hexToNpubHrp
+import mobi.giza.compose.repository.NostrRepository
+import mobi.giza.compose.ui.composable.navigation.routes.ChatRoomMessagingRoute
+import mobi.giza.compose.ui.composable.navigation.routes.Route
+import mobi.giza.compose.ui.composable.widgets.LocalCanSign
+import mobi.giza.compose.ui.composable.widgets.ProvideSnackbarHost
+import mobi.giza.compose.ui.theme.GizaTheme
+import mobi.giza.compose.ui.view.state.ProfilePreviewUIState
+import mobi.giza.compose.ui.view.state.ProfilePreviewUIState.Readiness
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
@@ -131,7 +131,7 @@ class ProfilePreviewScreenJvmTest {
 
     @Test
     fun `a person not yet on Bennu cannot be written to, and the reason is under the button`() = render(
-        ProfilePreviewUIState.Loaded(profile = alice, readiness = Readiness.NotYetOnBennu)
+        ProfilePreviewUIState.Loaded(profile = alice, readiness = Readiness.NotYetOnGiza)
     ) {
         onNodeWithText("Start new chat").assertIsNotEnabled()
         onNodeWithText("Alice hasn't set up messaging on Bennu yet. Try again later, or ask them to open Bennu.").assertIsDisplayed()
@@ -204,7 +204,7 @@ class ProfilePreviewScreenJvmTest {
         assertions: ComposeUiTest.() -> Unit,
     ) = runDesktopComposeUiTest(width = 400, height = 1200) {
         setContent {
-            BennuTheme {
+            GizaTheme {
                 ProvideSnackbarHost {
                     CompositionLocalProvider(LocalCanSign provides canSign) {
                         Box(modifier = Modifier.fillMaxSize()) {

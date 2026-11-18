@@ -1,24 +1,24 @@
-package com.machankura.bennu.compose.managers
+package mobi.giza.compose.managers
 
-import com.machankura.bennu.compose.ui.view.state.GuardedWalletRow
-import com.machankura.bennu.compose.database.model.GroupKeyState
-import com.machankura.bennu.compose.nostr.subgroup.SubgroupWalletPolicy
+import mobi.giza.compose.ui.view.state.GuardedWalletRow
+import mobi.giza.compose.database.model.GroupKeyState
+import mobi.giza.compose.nostr.subgroup.SubgroupWalletPolicy
 import androidx.room3.Room
-import com.machankura.bennu.compose.database.BennuDatabase
-import com.machankura.bennu.compose.database.builder.getRoomDatabase
-import com.machankura.bennu.compose.database.model.ChatRoom
-import com.machankura.bennu.compose.database.model.DkgParticipantMessage
-import com.machankura.bennu.compose.database.model.DkgSession
-import com.machankura.bennu.compose.database.model.MarmotInnerEvent
-import com.machankura.bennu.compose.database.model.NostrEvent
-import com.machankura.bennu.compose.database.model.Profile
-import com.machankura.bennu.compose.database.model.intermdiate.LocalChatRoom
-import com.machankura.bennu.compose.database.model.types.DkgRitualStage
-import com.machankura.bennu.compose.database.model.types.FrostSigningStage
-import com.machankura.bennu.compose.extensions.toHex
-import com.machankura.bennu.compose.nostr.dkg.DkgRitualEvents
-import com.machankura.bennu.compose.nostr.frost.FrostSigningEvents
-import com.machankura.bennu.compose.nostr.subgroup.SubgroupBirthCertificateEvent
+import mobi.giza.compose.database.GizaDatabase
+import mobi.giza.compose.database.builder.getRoomDatabase
+import mobi.giza.compose.database.model.ChatRoom
+import mobi.giza.compose.database.model.DkgParticipantMessage
+import mobi.giza.compose.database.model.DkgSession
+import mobi.giza.compose.database.model.MarmotInnerEvent
+import mobi.giza.compose.database.model.NostrEvent
+import mobi.giza.compose.database.model.Profile
+import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
+import mobi.giza.compose.database.model.types.DkgRitualStage
+import mobi.giza.compose.database.model.types.FrostSigningStage
+import mobi.giza.compose.extensions.toHex
+import mobi.giza.compose.nostr.dkg.DkgRitualEvents
+import mobi.giza.compose.nostr.frost.FrostSigningEvents
+import mobi.giza.compose.nostr.subgroup.SubgroupBirthCertificateEvent
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import fr.acinq.bitcoin.ByteVector32
@@ -32,9 +32,9 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.time.Instant
-import com.machankura.bennu.compose.database.model.GroupSignedEvent
-import com.machankura.bennu.compose.nostr.wallet.GroupWalletStatementEvent
-import com.machankura.bennu.compose.nostr.wallet.GuardedWalletNoticeEvent
+import mobi.giza.compose.database.model.GroupSignedEvent
+import mobi.giza.compose.nostr.wallet.GroupWalletStatementEvent
+import mobi.giza.compose.nostr.wallet.GuardedWalletNoticeEvent
 import com.vitorpamplona.quartz.nip01Core.core.hexToByteArray
 import com.vitorpamplona.quartz.nip01Core.crypto.EventHasher
 import fr.acinq.bitcoin.ByteVector
@@ -43,10 +43,10 @@ import fr.acinq.bitcoin.crypto.frost.IndividualNonce
 import fr.acinq.bitcoin.crypto.frost.SecretNonce
 import fr.acinq.bitcoin.crypto.frost.Session
 import kotlin.test.assertTrue
-import com.machankura.bennu.compose.wallet.GroupSpend
-import com.machankura.bennu.compose.wallet.GroupSpendBuilder
-import com.machankura.bennu.compose.wallet.GroupWalletState
-import com.machankura.bennu.compose.database.model.types.FrostSigningSubject
+import mobi.giza.compose.wallet.GroupSpend
+import mobi.giza.compose.wallet.GroupSpendBuilder
+import mobi.giza.compose.wallet.GroupWalletState
+import mobi.giza.compose.database.model.types.FrostSigningSubject
 import fr.acinq.bitcoin.OutPoint
 import fr.acinq.bitcoin.Satoshi
 import fr.acinq.bitcoin.Script
@@ -90,7 +90,7 @@ class GuardianSigningJvmTest {
     @AfterTest
     fun closeDatabases() = devices.forEach { it.db.close() }
 
-    private inner class Device(val publicKey: HexKey, val db: BennuDatabase, val room: LocalChatRoom) {
+    private inner class Device(val publicKey: HexKey, val db: GizaDatabase, val room: LocalChatRoom) {
         val received = mutableSetOf<String>()
 
         suspend fun store(queued: Queued) = db.marmotInnerEventDao().upsert(
@@ -104,7 +104,7 @@ class GuardianSigningJvmTest {
     }
 
     private suspend fun device(publicKey: HexKey, signerIndex: Int): Device {
-        val db = getRoomDatabase(Room.inMemoryDatabaseBuilder<BennuDatabase>())
+        val db = getRoomDatabase(Room.inMemoryDatabaseBuilder<GizaDatabase>())
         members.forEach { member ->
             val nostrEventId = "e$member".take(64)
             db.nostrEventDao().upsert(NostrEvent(id = nostrEventId, pubKey = member, kind = 0, tags = emptyArray(), content = "{}", sig = "0".repeat(128)))
@@ -452,7 +452,7 @@ class GuardianSigningJvmTest {
         // This device is also in the child's room, and holds its signed statement there.
         member.db.chatRoomDao().upsert(ChatRoom(id = guardedChildRoomId, userPublicKey = member.publicKey, subject = "Translation team", description = null, mlsGroupState = "00"))
         member.db.groupKeyStateDao().upsert(
-            com.machankura.bennu.compose.database.model.GroupKeyState(
+            mobi.giza.compose.database.model.GroupKeyState(
                 chatRoomId = guardedChildRoomId, dkgSessionId = "child-ceremony", thresholdPublicKey = guardedChildKey,
                 derivationPath = SharedKeyDerivation.formatPath(), announcedBy = guardedChildRoomId,
                 announcedAt = Instant.fromEpochSeconds(1_700_000_000),
@@ -658,7 +658,7 @@ class GuardianSigningJvmTest {
         assertEquals(1, GuardianManager.recordTaken(proposer.db, guardedChildRoomId, taken))
         assertEquals(0, GuardianManager.recordTaken(proposer.db, guardedChildRoomId, taken), "a second reading of the chain writes nothing")
         val line = proposer.db.chatMessageDao().getChatMessagesByChatRoomId(guardedChildRoomId).map { it.chatMessage }
-            .single { it.messageType == com.machankura.bennu.compose.database.model.ChatMessage.TYPE_GUARDIAN_SPEND }
+            .single { it.messageType == mobi.giza.compose.database.model.ChatMessage.TYPE_GUARDIAN_SPEND }
         assertTrue(line.content.startsWith("Council took 50000 sats from this wallet through its guardian leaf"), line.content)
     }
 
@@ -739,11 +739,11 @@ class GuardianSigningJvmTest {
         assertEquals(guardedChildRoomId, funding.wallet.descendantChatRoomId)
         assertEquals(2L, funding.derived.index)
         assertEquals(
-            com.machankura.bennu.compose.text.ProposedEvent.Summary(
+            mobi.giza.compose.text.ProposedEvent.Summary(
                 "Fund Translation team's guarded wallet",
                 "Send 30,000 sats to Translation team's guarded wallet, address 2",
             ),
-            com.machankura.bennu.compose.text.ProposedSpend.summarize(seen, chain),
+            mobi.giza.compose.text.ProposedSpend.summarize(seen, chain),
         )
         assertEquals(setOf(2L), FrostSigningManager.reservedFundingIndices(other.db, roomId, guarded.account))
 
@@ -807,7 +807,7 @@ class GuardianSigningJvmTest {
         assertEquals(emptyList(), seen.fundings)
         assertEquals(
             "Send 30,000 sats to ${destination.derived.address(chain)}",
-            com.machankura.bennu.compose.text.ProposedSpend.summarize(seen, chain).detail,
+            mobi.giza.compose.text.ProposedSpend.summarize(seen, chain).detail,
         )
         assertEquals(1, assertNotNull(FrostSigningManager.checkedSpend(proposer.db, session.id)).fundings.size, "and the proposer's own device still names it")
     }

@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.ui.view.state
+package mobi.giza.compose.ui.view.state
 
 abstract class NavigationUIState {
     data object Error: NavigationUIState()
@@ -11,28 +11,28 @@ abstract class NavigationUIState {
     data object Landing: NavigationUIState()
 
     data class UnsignedProfile(
-        val unsignedNostrEvent: com.machankura.bennu.compose.database.model.UnsignedNostrEvent,
+        val unsignedNostrEvent: mobi.giza.compose.database.model.UnsignedNostrEvent,
     ) : NavigationUIState()
 
     data class UnsyncedProfile(
-        val unsignedNostrEvent: com.machankura.bennu.compose.database.model.UnsignedNostrEvent,
+        val unsignedNostrEvent: mobi.giza.compose.database.model.UnsignedNostrEvent,
     ) : NavigationUIState()
 
     data class UnqueuedProfileSynchronization(
-        val unsignedNostrEvent: com.machankura.bennu.compose.database.model.UnsignedNostrEvent,
+        val unsignedNostrEvent: mobi.giza.compose.database.model.UnsignedNostrEvent,
     ) : NavigationUIState()
 
     data class UnindexedProfile(
-        val nostrEvent: com.machankura.bennu.compose.database.model.NostrEvent,
+        val nostrEvent: mobi.giza.compose.database.model.NostrEvent,
     ) : NavigationUIState()
 
     data class UnqueuedProfile(
-        val profile: com.machankura.bennu.compose.database.model.Profile,
+        val profile: mobi.giza.compose.database.model.Profile,
     ) : NavigationUIState()
 
 
     data class UnannouncedProfile(
-        val broadcastNostrEventRequest: com.machankura.bennu.compose.database.model.BroadcastNostrEventRequest,
+        val broadcastNostrEventRequest: mobi.giza.compose.database.model.BroadcastNostrEventRequest,
     ) : NavigationUIState()
 
 

@@ -1,6 +1,6 @@
-package com.machankura.bennu.compose.network.relays
+package mobi.giza.compose.network.relays
 
-import com.machankura.bennu.compose.network.sockets.NostrIncomingMessage
+import mobi.giza.compose.network.sockets.NostrIncomingMessage
 
 data class NostrPublishResult(
     val result: NostrIncomingMessage? = null,

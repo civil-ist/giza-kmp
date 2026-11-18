@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.ui.composable.widgets
+package mobi.giza.compose.ui.composable.widgets
 
 /**
  * An icon or image that adds nothing a screen reader user would miss.

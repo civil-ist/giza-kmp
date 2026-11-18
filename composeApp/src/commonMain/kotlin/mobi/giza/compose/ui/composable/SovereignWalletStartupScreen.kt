@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.ui.composable
+package mobi.giza.compose.ui.composable
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.HorizontalDivider
@@ -16,7 +16,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.machankura.bennu.compose.ui.composable.widgets.LoadingDataIndicator
+import mobi.giza.compose.ui.composable.widgets.LoadingDataIndicator
 import fr.acinq.phoenix.data.ListWalletState
 import fr.acinq.phoenix.data.WalletId
 import fr.acinq.phoenix.managers.DataStoreManager
@@ -25,30 +25,30 @@ import fr.acinq.phoenix.utils.preferences.UserPrefs
 import fr.acinq.phoenix.utils.preferences.UserWalletMetadata
 import fr.acinq.phoenix.utils.preferences.getByWalletIdOrDefault
 import kotlinx.coroutines.flow.first
-import com.machankura.bennu.compose.identity.Identity
-import com.machankura.bennu.compose.identity.IdentityKind
-import com.machankura.bennu.compose.identity.StoredIdentity
-import com.machankura.bennu.compose.repository.NostrRepository
-import com.machankura.bennu.compose.ui.composable.widgets.wallet.AddProfileRows
-import com.machankura.bennu.compose.ui.composable.widgets.wallet.rememberProfilesOf
-import com.machankura.bennu.compose.ui.theme.spacing
-import bennu.composeapp.generated.resources.Res
+import mobi.giza.compose.identity.Identity
+import mobi.giza.compose.identity.IdentityKind
+import mobi.giza.compose.identity.StoredIdentity
+import mobi.giza.compose.repository.NostrRepository
+import mobi.giza.compose.ui.composable.widgets.wallet.AddProfileRows
+import mobi.giza.compose.ui.composable.widgets.wallet.rememberProfilesOf
+import mobi.giza.compose.ui.theme.spacing
+import mobi.giza.compose.resources.Res
 import org.jetbrains.compose.resources.stringResource
-import bennu.composeapp.generated.resources.choose_a_profile
-import bennu.composeapp.generated.resources.could_not_load_the_profiles_on_this_device
-import bennu.composeapp.generated.resources.decrypting
-import bennu.composeapp.generated.resources.loading_preferences
-import bennu.composeapp.generated.resources.lock_prompt_coming_soon
-import bennu.composeapp.generated.resources.opening_profile
-import bennu.composeapp.generated.resources.preparing_profiles
-import bennu.composeapp.generated.resources.starting_wallet
-import bennu.composeapp.generated.resources.startup_error
-import bennu.composeapp.generated.resources.unlock_to_continue
-import com.machankura.bennu.compose.ui.view.state.StartupChoice
+import mobi.giza.compose.resources.choose_a_profile
+import mobi.giza.compose.resources.could_not_load_the_profiles_on_this_device
+import mobi.giza.compose.resources.decrypting
+import mobi.giza.compose.resources.loading_preferences
+import mobi.giza.compose.resources.lock_prompt_coming_soon
+import mobi.giza.compose.resources.opening_profile
+import mobi.giza.compose.resources.preparing_profiles
+import mobi.giza.compose.resources.starting_wallet
+import mobi.giza.compose.resources.startup_error
+import mobi.giza.compose.resources.unlock_to_continue
+import mobi.giza.compose.ui.view.state.StartupChoice
 
 @Composable
 fun SovereignWalletStartupScreen(
-    sovereignWalletViewModel: com.machankura.bennu.compose.ui.view.model.SovereignWalletViewModel,
+    sovereignWalletViewModel: mobi.giza.compose.ui.view.model.SovereignWalletViewModel,
     /** For the selector's rows: the nostr profile of each listed key, where the device has one. */
     nostrRepository: NostrRepository,
     onNavigateToWalletLandingPage: () -> Unit,
@@ -58,8 +58,8 @@ fun SovereignWalletStartupScreen(
     onNavigateToCreateProfile: () -> Unit,
     forceWalletId: WalletId?,
 ) {
-    val sovereignWalletStartupViewModel = viewModel<com.machankura.bennu.compose.ui.view.model.SovereignWalletStartupViewModel>(
-        factory = com.machankura.bennu.compose.ui.view.model.SovereignWalletStartupViewModel.factory(
+    val sovereignWalletStartupViewModel = viewModel<mobi.giza.compose.ui.view.model.SovereignWalletStartupViewModel>(
+        factory = mobi.giza.compose.ui.view.model.SovereignWalletStartupViewModel.factory(
             phoenixGlobal = sovereignWalletViewModel.phoenixGlobal,
         )
     )
@@ -130,7 +130,7 @@ fun SovereignWalletStartupScreen(
                     }
                     else -> {
                         when (val startupState = sovereignWalletStartupViewModel.state.value) {
-                            is com.machankura.bennu.compose.ui.view.model.StartupViewState.Init -> {
+                            is mobi.giza.compose.ui.view.model.StartupViewState.Init -> {
                                 // The table is StartupChoice's, where it can be read and
                                 // tested; the one thing decided here is that the saved default
                                 // is only a default when it names a wallet.
@@ -151,7 +151,7 @@ fun SovereignWalletStartupScreen(
                                             publicKeys = availableIdentities.values.map { it.nostrPublicKey },
                                             nostrRepository = nostrRepository,
                                         )
-                                        com.machankura.bennu.compose.ui.composable.widgets.wallet.WalletsSelector(
+                                        mobi.giza.compose.ui.composable.widgets.wallet.WalletsSelector(
                                             wallets = availableIdentities,
                                             walletsMetadata = availableWalletMetadata,
                                             activeWalletId = null,
@@ -255,7 +255,7 @@ fun SovereignWalletStartupScreen(
                                     }
                                 }
                             }
-                            is com.machankura.bennu.compose.ui.view.model.StartupViewState.StartingBusiness -> {
+                            is mobi.giza.compose.ui.view.model.StartupViewState.StartingBusiness -> {
                                 // The one place the word "wallet" stays: only the branch with
                                 // a wallet attached reaches this state, and what is starting is
                                 // a Lightning node. A bare-key profile never sees it.
@@ -263,12 +263,12 @@ fun SovereignWalletStartupScreen(
                                     text = stringResource(Res.string.starting_wallet)
                                 )
                             }
-                            is com.machankura.bennu.compose.ui.view.model.StartupViewState.BusinessActive -> {
+                            is mobi.giza.compose.ui.view.model.StartupViewState.BusinessActive -> {
                                 LoadingDataIndicator(
                                     text = stringResource(Res.string.opening_profile)
                                 )
                             }
-                            is com.machankura.bennu.compose.ui.view.model.StartupViewState.Error -> {
+                            is mobi.giza.compose.ui.view.model.StartupViewState.Error -> {
 
                                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                     Text(
@@ -276,7 +276,7 @@ fun SovereignWalletStartupScreen(
                                     )
 
                                     when (startupState) {
-                                        is com.machankura.bennu.compose.ui.view.model.StartupViewState.Error.Generic -> {
+                                        is mobi.giza.compose.ui.view.model.StartupViewState.Error.Generic -> {
                                             startupState.cause?.message?.let { message ->
                                                 Text(
                                                     text = message,

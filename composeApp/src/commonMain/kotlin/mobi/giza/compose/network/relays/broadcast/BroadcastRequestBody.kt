@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.network.relays.broadcast
+package mobi.giza.compose.network.relays.broadcast
 
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import kotlinx.serialization.Serializable

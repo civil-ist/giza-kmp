@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.identity
+package mobi.giza.compose.identity
 
 import fr.acinq.bitcoin.ByteVector32
 import fr.acinq.bitcoin.PrivateKey

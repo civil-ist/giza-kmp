@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.network.sockets
+package mobi.giza.compose.network.sockets
 
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.serialization.json.JsonObject

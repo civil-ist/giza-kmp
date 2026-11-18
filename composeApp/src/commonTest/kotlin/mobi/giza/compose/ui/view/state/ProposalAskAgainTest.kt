@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.ui.view.state
+package mobi.giza.compose.ui.view.state
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -7,9 +7,9 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
-import com.machankura.bennu.compose.database.model.FrostSigningSession
-import com.machankura.bennu.compose.database.model.types.FrostSigningStage
-import com.machankura.bennu.compose.managers.FrostSigningManager
+import mobi.giza.compose.database.model.FrostSigningSession
+import mobi.giza.compose.database.model.types.FrostSigningStage
+import mobi.giza.compose.managers.FrostSigningManager
 
 /**
  * When a row offers to ask the quiet members again, and when it only looks like
@@ -136,8 +136,8 @@ class ProposalAskAgainTest {
         proposals: List<ProposalListUIState.Proposal>,
         filter: ProposalFilter = ProposalFilter.ALL,
     ) = ProposalListUIState.Loaded(
-        localChatRoom = com.machankura.bennu.compose.database.model.intermdiate.LocalChatRoom(
-            chatRoom = com.machankura.bennu.compose.database.model.ChatRoom(
+        localChatRoom = mobi.giza.compose.database.model.intermdiate.LocalChatRoom(
+            chatRoom = mobi.giza.compose.database.model.ChatRoom(
                 id = roomId,
                 userPublicKey = me,
                 subject = "#Ekklesia",

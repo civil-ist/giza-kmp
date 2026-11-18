@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.ui.composable.widgets.content
+package mobi.giza.compose.ui.composable.widgets.content
 
 import androidx.collection.LruCache
 

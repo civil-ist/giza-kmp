@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-package com.machankura.bennu.compose.ui.composable.widgets.buttons
+package mobi.giza.compose.ui.composable.widgets.buttons
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Indication
@@ -37,13 +37,13 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
-import com.machankura.bennu.compose.ui.theme.spacing
+import mobi.giza.compose.ui.theme.spacing
 
 /**
  * A tappable surface with no chrome of its own -- vendored from ACINQ's phoenix app.
  *
- * Two things were changed when it moved into `com.machankura.bennu` from the `com.machankura`
- * package it was still declaring:
+ * Two things were changed when it moved into the app's own package (then `com.machankura.bennu`,
+ * now `mobi.giza`) from the `com.machankura` package it was still declaring:
  *
  *  - **`minimumInteractiveComponentSize()` is applied unconditionally.** Its defaults are
  *    `RectangleShape` and `PaddingValues(0.dp)`, so a `Clickable` is exactly as big as

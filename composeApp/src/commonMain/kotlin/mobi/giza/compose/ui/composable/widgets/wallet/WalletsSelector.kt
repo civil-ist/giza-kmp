@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-package com.machankura.bennu.compose.ui.composable.widgets.wallet
+package mobi.giza.compose.ui.composable.widgets.wallet
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -43,20 +43,20 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.machankura.bennu.compose.ui.composable.widgets.buttons.Clickable
+import mobi.giza.compose.ui.composable.widgets.buttons.Clickable
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import fr.acinq.phoenix.data.WalletId
 import fr.acinq.phoenix.utils.preferences.UserWalletMetadata
 import fr.acinq.phoenix.utils.preferences.getByWalletIdOrDefault
-import com.machankura.bennu.compose.extensions.hexToNpubHrp
-import bennu.composeapp.generated.resources.Res
-import bennu.composeapp.generated.resources.read_only
-import bennu.composeapp.generated.resources.wallet
+import mobi.giza.compose.extensions.hexToNpubHrp
+import mobi.giza.compose.resources.Res
+import mobi.giza.compose.resources.read_only
+import mobi.giza.compose.resources.wallet
 import org.jetbrains.compose.resources.stringResource
-import com.machankura.bennu.compose.database.model.Profile
-import com.machankura.bennu.compose.identity.StoredIdentity
-import com.machankura.bennu.compose.ui.composable.widgets.profile.ProfileAvatar
-import com.machankura.bennu.compose.ui.theme.spacing
+import mobi.giza.compose.database.model.Profile
+import mobi.giza.compose.identity.StoredIdentity
+import mobi.giza.compose.ui.composable.widgets.profile.ProfileAvatar
+import mobi.giza.compose.ui.theme.spacing
 
 /**
  * The device's profiles as a list: the open one above a divider, the others below,
@@ -145,7 +145,7 @@ private fun AvailableWalletView(
 ) {
     var showWalletEditDialog by remember { mutableStateOf(false) }
     if (showWalletEditDialog) {
-        com.machankura.bennu.compose.ui.composable.widgets.LoadingDataIndicator(
+        mobi.giza.compose.ui.composable.widgets.LoadingDataIndicator(
             text = "Edit function coming soon"
         )
 //        EditWalletDialog(

@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.ui.view.model
+package mobi.giza.compose.ui.view.model
 
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -8,10 +8,10 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
-import com.machankura.bennu.compose.repository.ChatRepository
-import com.machankura.bennu.compose.ui.view.state.GroupWalletAddressesUIState
-import com.machankura.bennu.compose.wallet.GroupAddress
-import com.machankura.bennu.compose.wallet.GroupOnchainWallets
+import mobi.giza.compose.repository.ChatRepository
+import mobi.giza.compose.ui.view.state.GroupWalletAddressesUIState
+import mobi.giza.compose.wallet.GroupAddress
+import mobi.giza.compose.wallet.GroupOnchainWallets
 import fr.acinq.bitcoin.Chain
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch

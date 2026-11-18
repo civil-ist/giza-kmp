@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.ui.view.model
+package mobi.giza.compose.ui.view.model
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -14,10 +14,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import com.machankura.bennu.compose.identity.ForgetIdentity
-import com.machankura.bennu.compose.identity.Identity
-import com.machankura.bennu.compose.identity.IdentityWriter
-import com.machankura.bennu.compose.repository.NostrRepository
+import mobi.giza.compose.identity.ForgetIdentity
+import mobi.giza.compose.identity.Identity
+import mobi.giza.compose.identity.IdentityWriter
+import mobi.giza.compose.repository.NostrRepository
 
 /**
  * Signing out of a read-only identity, which is forgetting it: there is nothing on the

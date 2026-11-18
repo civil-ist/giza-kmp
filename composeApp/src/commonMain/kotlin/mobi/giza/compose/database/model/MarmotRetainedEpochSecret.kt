@@ -1,9 +1,9 @@
-package com.machankura.bennu.compose.database.model
+package mobi.giza.compose.database.model
 
 import androidx.room3.Entity
 import androidx.room3.ForeignKey
-import com.machankura.bennu.compose.database.model.traits.LocalStoreEntity
-import com.machankura.bennu.compose.database.model.traits.TimestampedEntity
+import mobi.giza.compose.database.model.traits.LocalStoreEntity
+import mobi.giza.compose.database.model.traits.TimestampedEntity
 import kotlin.time.Clock
 import kotlin.time.Instant
 

@@ -1,10 +1,10 @@
-package com.machankura.bennu.compose.database.dao
+package mobi.giza.compose.database.dao
 
 import androidx.room3.Dao
 import androidx.room3.Query
 import androidx.room3.Upsert
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
-import com.machankura.bennu.compose.database.model.MarmotGroupEvent
+import mobi.giza.compose.database.model.MarmotGroupEvent
 
 @Dao
 interface MarmotGroupEventDao {

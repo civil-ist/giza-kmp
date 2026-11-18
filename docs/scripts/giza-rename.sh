@@ -87,9 +87,11 @@ if (( MOVES_ONLY )); then
 fi
 
 # Every text file git knows that still names the old packages, Res or identifiers, but for
-# the two files that name them on purpose.
+# the two files that name them on purpose. The pattern is the sed expressions' own, so a
+# renamed tree matches nothing -- `com.machankura.bennu` in prose, with no separator after
+# it, and the code.sigidli.com/machankura/bennu-kmp URL are left for a person to word.
 mapfile -t files < <(
-    git grep -lIE 'com[./]machankura[./]bennu|bennu\.composeapp\.generated\.resources|Bennu(Database|Global|Application|App|Converters|NavHost|NavigationSuite|Theme|Shapes)|bennuGlobal|NotYetOnBennu|defaultBennuDir' \
+    git grep -lIE 'com\.machankura\.bennu\.|com/machankura/bennu/|bennu\.composeapp\.generated\.resources|\bBennu(Database|DatabaseConstructor|DatabaseJvmTest|Global|Application|App|Converters|NavHost|NavigationSuite|Theme|Shapes)\b|\bbennuGlobal\b|\bNotYetOnBennu\b|\bdefaultBennuDir\b' \
         -- . ':!lightning-kmp-app' ':!docs/giza-rebrand.md' ':!docs/scripts/giza-rename.sh' || true
 )
 

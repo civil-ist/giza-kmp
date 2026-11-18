@@ -1,6 +1,6 @@
-package com.machankura.bennu.compose.nostr
+package mobi.giza.compose.nostr
 
-import com.machankura.bennu.compose.database.model.ChatMessage
+import mobi.giza.compose.database.model.ChatMessage
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals

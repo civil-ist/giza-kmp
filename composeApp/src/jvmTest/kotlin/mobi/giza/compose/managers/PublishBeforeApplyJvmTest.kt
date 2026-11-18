@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.managers
+package mobi.giza.compose.managers
 
 import androidx.room3.Room
 import com.vitorpamplona.quartz.marmot.appComponents.CurrentProfileGroupFactory
@@ -9,18 +9,18 @@ import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerInternal
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
-import com.machankura.bennu.compose.database.BennuDatabase
-import com.machankura.bennu.compose.database.builder.getRoomDatabase
-import com.machankura.bennu.compose.database.model.BroadcastNostrEventRequest
-import com.machankura.bennu.compose.database.model.BroadcastStatus
-import com.machankura.bennu.compose.database.model.ChatMessage
-import com.machankura.bennu.compose.database.model.MarmotKeyPackage
-import com.machankura.bennu.compose.database.model.NostrEvent
-import com.machankura.bennu.compose.database.model.Profile
-import com.machankura.bennu.compose.database.repository.DatabaseChatRepository
-import com.machankura.bennu.compose.database.repository.DatabaseNostrRepository
-import com.machankura.bennu.compose.exceptions.MarmotCommitPendingException
-import com.machankura.bennu.compose.nostr.MarmotProfile
+import mobi.giza.compose.database.GizaDatabase
+import mobi.giza.compose.database.builder.getRoomDatabase
+import mobi.giza.compose.database.model.BroadcastNostrEventRequest
+import mobi.giza.compose.database.model.BroadcastStatus
+import mobi.giza.compose.database.model.ChatMessage
+import mobi.giza.compose.database.model.MarmotKeyPackage
+import mobi.giza.compose.database.model.NostrEvent
+import mobi.giza.compose.database.model.Profile
+import mobi.giza.compose.database.repository.DatabaseChatRepository
+import mobi.giza.compose.database.repository.DatabaseNostrRepository
+import mobi.giza.compose.exceptions.MarmotCommitPendingException
+import mobi.giza.compose.nostr.MarmotProfile
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -40,7 +40,7 @@ import kotlin.test.assertTrue
  */
 class PublishBeforeApplyJvmTest {
 
-    private val db: BennuDatabase = getRoomDatabase(Room.inMemoryDatabaseBuilder<BennuDatabase>())
+    private val db: GizaDatabase = getRoomDatabase(Room.inMemoryDatabaseBuilder<GizaDatabase>())
     private val scope = CoroutineScope(Dispatchers.Default)
     private val chatRepository = DatabaseChatRepository(db, scope)
     private val nostrRepository = DatabaseNostrRepository(db, scope)

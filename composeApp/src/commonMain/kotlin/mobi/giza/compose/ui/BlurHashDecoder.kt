@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.ui
+package mobi.giza.compose.ui
 
 import coil3.Bitmap
 import kotlin.math.pow

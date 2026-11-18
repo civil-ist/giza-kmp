@@ -1,18 +1,18 @@
-package com.machankura.bennu.compose.managers
+package mobi.giza.compose.managers
 
 import androidx.room3.Room
-import com.machankura.bennu.compose.database.BennuDatabase
-import com.machankura.bennu.compose.database.builder.getRoomDatabase
-import com.machankura.bennu.compose.database.model.GroupSignedEvent
-import com.machankura.bennu.compose.database.model.MarmotInnerEvent
-import com.machankura.bennu.compose.managers.GroupFixtures.fileKeyState
-import com.machankura.bennu.compose.managers.GroupFixtures.guardedCertificate
-import com.machankura.bennu.compose.managers.GroupFixtures.keyMaterial
-import com.machankura.bennu.compose.managers.GroupFixtures.roomOf
-import com.machankura.bennu.compose.managers.GroupFixtures.signedAsRoom
-import com.machankura.bennu.compose.managers.GroupFixtures.signingRoom
-import com.machankura.bennu.compose.nostr.wallet.GuardedWalletNoticeEvent
-import com.machankura.bennu.compose.nostr.wallet.MemberWalletCertificateEvent
+import mobi.giza.compose.database.GizaDatabase
+import mobi.giza.compose.database.builder.getRoomDatabase
+import mobi.giza.compose.database.model.GroupSignedEvent
+import mobi.giza.compose.database.model.MarmotInnerEvent
+import mobi.giza.compose.managers.GroupFixtures.fileKeyState
+import mobi.giza.compose.managers.GroupFixtures.guardedCertificate
+import mobi.giza.compose.managers.GroupFixtures.keyMaterial
+import mobi.giza.compose.managers.GroupFixtures.roomOf
+import mobi.giza.compose.managers.GroupFixtures.signedAsRoom
+import mobi.giza.compose.managers.GroupFixtures.signingRoom
+import mobi.giza.compose.nostr.wallet.GuardedWalletNoticeEvent
+import mobi.giza.compose.nostr.wallet.MemberWalletCertificateEvent
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import fr.acinq.bitcoin.ByteVector32
 import fr.acinq.bitcoin.Chain
@@ -33,7 +33,7 @@ import kotlin.time.Instant
  * guards them.
  */
 class MemberWalletPagesJvmTest {
-    private val db: BennuDatabase = getRoomDatabase(Room.inMemoryDatabaseBuilder<BennuDatabase>())
+    private val db: GizaDatabase = getRoomDatabase(Room.inMemoryDatabaseBuilder<GizaDatabase>())
 
     @AfterTest
     fun closeDb() = db.close()

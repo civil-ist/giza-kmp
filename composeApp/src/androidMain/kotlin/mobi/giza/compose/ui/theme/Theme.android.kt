@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.ui.theme
+package mobi.giza.compose.ui.theme
 
 import android.app.UiModeManager
 import android.content.Context

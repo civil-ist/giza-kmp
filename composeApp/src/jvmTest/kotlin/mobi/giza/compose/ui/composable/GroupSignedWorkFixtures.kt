@@ -1,8 +1,8 @@
-package com.machankura.bennu.compose.ui.composable
+package mobi.giza.compose.ui.composable
 
-import com.machankura.bennu.compose.database.model.ChatRoom
-import com.machankura.bennu.compose.database.model.GroupKeyState
-import com.machankura.bennu.compose.database.model.intermdiate.LocalChatRoom
+import mobi.giza.compose.database.model.ChatRoom
+import mobi.giza.compose.database.model.GroupKeyState
+import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
 import kotlin.time.Instant
 
 /**

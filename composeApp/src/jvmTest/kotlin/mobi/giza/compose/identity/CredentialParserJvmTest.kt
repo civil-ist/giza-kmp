@@ -1,6 +1,6 @@
-package com.machankura.bennu.compose.identity
+package mobi.giza.compose.identity
 
-import com.machankura.bennu.compose.extensions.hexToNpubHrp
+import mobi.giza.compose.extensions.hexToNpubHrp
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs

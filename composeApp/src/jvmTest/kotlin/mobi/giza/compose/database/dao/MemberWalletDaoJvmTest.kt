@@ -1,11 +1,11 @@
-package com.machankura.bennu.compose.database.dao
+package mobi.giza.compose.database.dao
 
 import androidx.room3.Room
-import com.machankura.bennu.compose.database.BennuDatabase
-import com.machankura.bennu.compose.database.builder.getRoomDatabase
-import com.machankura.bennu.compose.database.model.MemberWallet
-import com.machankura.bennu.compose.database.model.MemberWalletSpend
-import com.machankura.bennu.compose.managers.GroupFixtures
+import mobi.giza.compose.database.GizaDatabase
+import mobi.giza.compose.database.builder.getRoomDatabase
+import mobi.giza.compose.database.model.MemberWallet
+import mobi.giza.compose.database.model.MemberWalletSpend
+import mobi.giza.compose.managers.GroupFixtures
 import kotlinx.coroutines.runBlocking
 import kotlin.test.AfterTest
 import kotlin.test.Test
@@ -20,7 +20,7 @@ import kotlin.time.Instant
  * that matters most -- outlive the room of the group that guards them.
  */
 class MemberWalletDaoJvmTest {
-    private val db: BennuDatabase = getRoomDatabase(Room.inMemoryDatabaseBuilder<BennuDatabase>())
+    private val db: GizaDatabase = getRoomDatabase(Room.inMemoryDatabaseBuilder<GizaDatabase>())
 
     @AfterTest
     fun closeDb() = db.close()

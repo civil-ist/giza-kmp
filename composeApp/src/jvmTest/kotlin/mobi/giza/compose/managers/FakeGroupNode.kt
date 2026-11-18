@@ -1,7 +1,7 @@
-package com.machankura.bennu.compose.managers
+package mobi.giza.compose.managers
 
-import com.machankura.bennu.compose.wallet.lightning.GroupSweep
-import com.machankura.bennu.compose.wallet.lightning.WalletWire
+import mobi.giza.compose.wallet.lightning.GroupSweep
+import mobi.giza.compose.wallet.lightning.WalletWire
 import fr.acinq.bitcoin.ByteVector
 import fr.acinq.bitcoin.utils.Either
 import fr.acinq.lightning.CltvExpiryDelta

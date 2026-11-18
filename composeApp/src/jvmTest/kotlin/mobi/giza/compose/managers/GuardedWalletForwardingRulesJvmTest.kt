@@ -1,13 +1,13 @@
-package com.machankura.bennu.compose.managers
+package mobi.giza.compose.managers
 
-import com.machankura.bennu.compose.managers.GroupFixtures.keyMaterial
-import com.machankura.bennu.compose.managers.GroupFixtures.roomOf
-import com.machankura.bennu.compose.managers.GroupFixtures.signedAsRoom
-import com.machankura.bennu.compose.managers.GroupFixtures.thresholdKeyOf
-import com.machankura.bennu.compose.managers.GuardianManager.GuardedSubject
-import com.machankura.bennu.compose.nostr.wallet.GroupWalletStatementEvent
-import com.machankura.bennu.compose.nostr.wallet.MemberWalletCertificateEvent
-import com.machankura.bennu.compose.nostr.wallet.MemberWalletRequestEvent
+import mobi.giza.compose.managers.GroupFixtures.keyMaterial
+import mobi.giza.compose.managers.GroupFixtures.roomOf
+import mobi.giza.compose.managers.GroupFixtures.signedAsRoom
+import mobi.giza.compose.managers.GroupFixtures.thresholdKeyOf
+import mobi.giza.compose.managers.GuardianManager.GuardedSubject
+import mobi.giza.compose.nostr.wallet.GroupWalletStatementEvent
+import mobi.giza.compose.nostr.wallet.MemberWalletCertificateEvent
+import mobi.giza.compose.nostr.wallet.MemberWalletRequestEvent
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import fr.acinq.bitcoin.ByteVector32
 import fr.acinq.bitcoin.Chain

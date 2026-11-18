@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.ui.composable.widgets.feed
+package mobi.giza.compose.ui.composable.widgets.feed
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -22,23 +22,23 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import com.machankura.bennu.compose.extensions.toFormattedTimeAndDateString
+import mobi.giza.compose.extensions.toFormattedTimeAndDateString
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
-import com.machankura.bennu.compose.ui.theme.spacing
-import bennu.composeapp.generated.resources.Res
+import mobi.giza.compose.ui.theme.spacing
+import mobi.giza.compose.resources.Res
 import org.jetbrains.compose.resources.stringResource
-import bennu.composeapp.generated.resources.loading_author_information
-import bennu.composeapp.generated.resources.loading_information
-import com.machankura.bennu.compose.ui.theme.ConformancePreviews
+import mobi.giza.compose.resources.loading_author_information
+import mobi.giza.compose.resources.loading_information
+import mobi.giza.compose.ui.theme.ConformancePreviews
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun TextNoteFeedItem(
-    nostrEvent: com.machankura.bennu.compose.database.model.NostrEvent,
-    profile: com.machankura.bennu.compose.database.model.Profile?,
-    localInReplyToNostrEvent: com.machankura.bennu.compose.database.model.intermdiate.LocalInReplyToNostrEvent?,
-    localQuotedNostrEvent: com.machankura.bennu.compose.database.model.intermdiate.LocalQuotedNostrEvent?,
-    mentionedProfiles: List<com.machankura.bennu.compose.database.model.intermdiate.LocalMention>,
+    nostrEvent: mobi.giza.compose.database.model.NostrEvent,
+    profile: mobi.giza.compose.database.model.Profile?,
+    localInReplyToNostrEvent: mobi.giza.compose.database.model.intermdiate.LocalInReplyToNostrEvent?,
+    localQuotedNostrEvent: mobi.giza.compose.database.model.intermdiate.LocalQuotedNostrEvent?,
+    mentionedProfiles: List<mobi.giza.compose.database.model.intermdiate.LocalMention>,
     onNavigateToEvent: (HexKey) -> Unit
 ) {
     val expended = mutableStateOf(false)
@@ -66,7 +66,7 @@ internal fun TextNoteFeedItem(
                         }
                     ),
                     style = MaterialTheme.typography.labelLargeEmphasized,
-                    color = com.machankura.bennu.compose.ui.composable.widgets.profile.ProfileColor.fromPublicKey(localInReplyToNostrEvent.nostrEvent.pubKey),
+                    color = mobi.giza.compose.ui.composable.widgets.profile.ProfileColor.fromPublicKey(localInReplyToNostrEvent.nostrEvent.pubKey),
                     text = localInReplyToNostrEvent.profile?.humanReadableNameOrPubkey() ?: stringResource(Res.string.loading_information)
                 )
             }
@@ -96,7 +96,7 @@ internal fun TextNoteFeedItem(
                         horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.space125, Alignment.Start),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        com.machankura.bennu.compose.ui.composable.widgets.profile.ProfileAvatar(
+                        mobi.giza.compose.ui.composable.widgets.profile.ProfileAvatar(
                             publicKey = nostrEvent.pubKey,
                             profile = profile
                         )
@@ -113,7 +113,7 @@ internal fun TextNoteFeedItem(
                                 Text(
                                     text = staticIdentifier,
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = com.machankura.bennu.compose.ui.composable.widgets.profile.ProfileColor.fromProfile(profile)
+                                    color = mobi.giza.compose.ui.composable.widgets.profile.ProfileColor.fromProfile(profile)
                                 )
                             }
                         }
@@ -124,7 +124,7 @@ internal fun TextNoteFeedItem(
                     )
                 }
 
-                com.machankura.bennu.compose.ui.composable.widgets.content.RichContent(
+                mobi.giza.compose.ui.composable.widgets.content.RichContent(
                     modifier = Modifier.fillMaxWidth(),
                     nostrEvent = nostrEvent,
                     localQuotedNostrEvent = localQuotedNostrEvent,
@@ -187,12 +187,12 @@ internal fun TextNoteFeedItem(
 @ConformancePreviews
 @Composable
 private fun TextNoteFeedItemPreview() {
-    com.machankura.bennu.compose.ui.theme.BennuTheme {
+    mobi.giza.compose.ui.theme.GizaTheme {
         Surface(
             modifier = Modifier.padding(MaterialTheme.spacing.space250)
         ) {
             TextNoteFeedItem(
-                nostrEvent = com.machankura.bennu.compose.database.model.NostrEvent(
+                nostrEvent = mobi.giza.compose.database.model.NostrEvent(
                     id = "hex",
                     content = "You are either alive and proud or you are dead, and when you are dead, you can't care anyway. https://www.brainyquote.com/authors/steven-biko-quotes",
                     pubKey = "hexpubkeypubkeypubkeypubkey",
@@ -200,7 +200,7 @@ private fun TextNoteFeedItemPreview() {
                     sig = "hexsig",
                     tags = emptyArray()
                 ),
-                profile = com.machankura.bennu.compose.database.model.Profile(
+                profile = mobi.giza.compose.database.model.Profile(
                     publicKey = "",
                     nostrEventId = "referenced",
                     displayName = "Frank Talk",
@@ -218,12 +218,12 @@ private fun TextNoteFeedItemPreview() {
 @ConformancePreviews
 @Composable
 private fun TextNoteFeedItemInReplyToPreview() {
-    com.machankura.bennu.compose.ui.theme.BennuTheme {
+    mobi.giza.compose.ui.theme.GizaTheme {
         Surface(
             modifier = Modifier.padding(MaterialTheme.spacing.space250)
         ) {
             TextNoteFeedItem(
-                nostrEvent = com.machankura.bennu.compose.database.model.NostrEvent(
+                nostrEvent = mobi.giza.compose.database.model.NostrEvent(
                     id = "hex",
                     content = "It is better to die for an idea that will live, than to live for an idea that will die",
                     pubKey = "hexpubkeypubkeypubkeypubkey",
@@ -231,22 +231,22 @@ private fun TextNoteFeedItemInReplyToPreview() {
                     sig = "hexsig",
                     tags = emptyArray()
                 ),
-                profile = com.machankura.bennu.compose.database.model.Profile(
+                profile = mobi.giza.compose.database.model.Profile(
                     publicKey = "",
                     nostrEventId = "referenced",
                     displayName = "Frank Talk",
                     nip05 = "frank@talk.at"
                 ),
                 localQuotedNostrEvent = null,
-                localInReplyToNostrEvent = com.machankura.bennu.compose.database.model.intermdiate.LocalInReplyToNostrEvent(
-                    inReplyToRelation = com.machankura.bennu.compose.database.model.InReplyToRelation(
+                localInReplyToNostrEvent = mobi.giza.compose.database.model.intermdiate.LocalInReplyToNostrEvent(
+                    inReplyToRelation = mobi.giza.compose.database.model.InReplyToRelation(
                         inReplyToNostrEventId = "nostrEvent",
                         inReplyToRootNostrEventId = "rootId",
                         inReplyToProfilePublicKey = "inReplyToProfileKey",
                         inReplyToRootProfilePublicKey = "rootPubKey",
                         replyingNostrEventId = "hex"
                     ),
-                    nostrEvent = com.machankura.bennu.compose.database.model.NostrEvent(
+                    nostrEvent = mobi.giza.compose.database.model.NostrEvent(
                         id = "hex",
                         content = "Something something something",
                         pubKey = "hexie",
@@ -254,7 +254,7 @@ private fun TextNoteFeedItemInReplyToPreview() {
                         sig = "hexsig",
                         tags = emptyArray()
                     ),
-                    profile = com.machankura.bennu.compose.database.model.Profile(
+                    profile = mobi.giza.compose.database.model.Profile(
                         publicKey = "hesd",
                         nostrEventId = "referenced",
                         displayName = "Steve Biko",
@@ -272,12 +272,12 @@ private fun TextNoteFeedItemInReplyToPreview() {
 @ConformancePreviews
 @Composable
 private fun TextNoteFeedItemQuoteNostrEventPreview() {
-    com.machankura.bennu.compose.ui.theme.BennuTheme {
+    mobi.giza.compose.ui.theme.GizaTheme {
         Surface(
             modifier = Modifier.padding(MaterialTheme.spacing.space250)
         ) {
             TextNoteFeedItem(
-                nostrEvent = com.machankura.bennu.compose.database.model.NostrEvent(
+                nostrEvent = mobi.giza.compose.database.model.NostrEvent(
                     id = "hex",
                     content = "The revolutionary sees his task as liberation not only of the oppressed but also of the oppressor. Happiness can never truly exist in a state of tension.\n" +
                             "Read more at nostr:npub1uh366qnj68a7atvwgwdy4569xd6v5jtferftapqztwjwlzh9553q47pqsx\nnostr:nevent1qqspcusnzxx5u97xht2udvg3yhcq2cvmc0jrxa90lwwdvjplve0atespzpmhxue69uhkummnw3ezuamfdejsyg8h5g639qhuv803hzwexfwhyud6t6suxfu364anddqvrmn9j4cahvxksr8q",
@@ -286,14 +286,14 @@ private fun TextNoteFeedItemQuoteNostrEventPreview() {
                     sig = "hexsig",
                     tags = emptyArray()
                 ),
-                profile = com.machankura.bennu.compose.database.model.Profile(
+                profile = mobi.giza.compose.database.model.Profile(
                     publicKey = "",
                     nostrEventId = "referenced",
                     displayName = "Frank Talk",
                     nip05 = "frank@talk.at"
                 ),
-                localQuotedNostrEvent = com.machankura.bennu.compose.database.model.intermdiate.LocalQuotedNostrEvent(
-                    nostrEvent = com.machankura.bennu.compose.database.model.NostrEvent(
+                localQuotedNostrEvent = mobi.giza.compose.database.model.intermdiate.LocalQuotedNostrEvent(
+                    nostrEvent = mobi.giza.compose.database.model.NostrEvent(
                         id = "1c7213118d4e17c6bad5c6b11125f005619bc3e43374affb9cd6483f665fd5e6",
                         content = "God is not in the habit of coming down from heaven to solve people’s problems on earth.",
                         pubKey = "e5e3ad0272d1fbeead8e439a4ad3453374ca4969c8d2be84025ba4ef8ae5a522",
@@ -301,26 +301,26 @@ private fun TextNoteFeedItemQuoteNostrEventPreview() {
                         sig = "hexsig",
                         tags = emptyArray()
                     ),
-                    quotedRelation = com.machankura.bennu.compose.database.model.QuotedRelation(
+                    quotedRelation = mobi.giza.compose.database.model.QuotedRelation(
                         quotingNostrEventId = "e5e3ad0272d1fbeead8e439a4ad3453374ca4969c8d2be84025ba4ef8ae5a520",
                         quotedProfilePublicKey = "e5e3ad0272d1fbeead8e439a4ad3453374ca4969c8d2be84025ba4ef8ae5a522",
                         quotedNostrEventId = "1c7213118d4e17c6bad5c6b11125f005619bc3e43374affb9cd6483f665fd5e6"
                     ),
-                    profile = com.machankura.bennu.compose.database.model.Profile(
+                    profile = mobi.giza.compose.database.model.Profile(
                         publicKey = "e5e3ad0272d1fbeead8e439a4ad3453374ca4969c8d2be84025ba4ef8ae5a522",
                         nostrEventId = "referenced",
                         displayName = "Steve Biko"
                     ),
                 ),
-                localInReplyToNostrEvent = com.machankura.bennu.compose.database.model.intermdiate.LocalInReplyToNostrEvent(
-                    inReplyToRelation = com.machankura.bennu.compose.database.model.InReplyToRelation(
+                localInReplyToNostrEvent = mobi.giza.compose.database.model.intermdiate.LocalInReplyToNostrEvent(
+                    inReplyToRelation = mobi.giza.compose.database.model.InReplyToRelation(
                         inReplyToNostrEventId = "nostrEvent",
                         inReplyToRootNostrEventId = "rootId",
                         inReplyToProfilePublicKey = "inReplyToProfileKey",
                         inReplyToRootProfilePublicKey = "rootPubKey",
                         replyingNostrEventId = "hex"
                     ),
-                    nostrEvent = com.machankura.bennu.compose.database.model.NostrEvent(
+                    nostrEvent = mobi.giza.compose.database.model.NostrEvent(
                         id = "hex",
                         content = "Something something something",
                         pubKey = "hexie",
@@ -328,7 +328,7 @@ private fun TextNoteFeedItemQuoteNostrEventPreview() {
                         sig = "hexsig",
                         tags = emptyArray()
                     ),
-                    profile = com.machankura.bennu.compose.database.model.Profile(
+                    profile = mobi.giza.compose.database.model.Profile(
                         publicKey = "hesd",
                         nostrEventId = "referenced",
                         displayName = "Steve Biko",
@@ -337,12 +337,12 @@ private fun TextNoteFeedItemQuoteNostrEventPreview() {
                     mentionedProfiles = emptyList()
                 ),
                 mentionedProfiles = listOf(
-                    com.machankura.bennu.compose.database.model.intermdiate.LocalMention(
-                        mention = com.machankura.bennu.compose.database.model.Mention(
+                    mobi.giza.compose.database.model.intermdiate.LocalMention(
+                        mention = mobi.giza.compose.database.model.Mention(
                             mentioningNostrEventId = "000067b3f15cac88ba066b28c370083a4fc80dacc054e554ab1dc0def974c89c",
                             mentionedPublicKey = "e5e3ad0272d1fbeead8e439a4ad3453374ca4969c8d2be84025ba4ef8ae5a522"
                         ),
-                        profile = com.machankura.bennu.compose.database.model.Profile(
+                        profile = mobi.giza.compose.database.model.Profile(
                             publicKey = "e5e3ad0272d1fbeead8e439a4ad3453374ca4969c8d2be84025ba4ef8ae5a522",
                             nostrEventId = "referenced",
                             displayName = "Steve Biko",

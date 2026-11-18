@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.ui.theme
+package mobi.giza.compose.ui.theme
 
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.widthIn

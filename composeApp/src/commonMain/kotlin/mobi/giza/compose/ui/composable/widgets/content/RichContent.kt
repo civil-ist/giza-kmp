@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.ui.composable.widgets.content
+package mobi.giza.compose.ui.composable.widgets.content
 
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -30,18 +30,18 @@ import androidx.compose.ui.unit.dp
 import co.touchlab.kermit.Logger
 import coil3.compose.AsyncImage
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
-import com.machankura.bennu.compose.ui.theme.spacing
-import bennu.composeapp.generated.resources.Res
+import mobi.giza.compose.ui.theme.spacing
+import mobi.giza.compose.resources.Res
 import org.jetbrains.compose.resources.stringResource
-import bennu.composeapp.generated.resources.nostr
-import bennu.composeapp.generated.resources.nostr_2
-import com.machankura.bennu.compose.ui.theme.ConformancePreviews
+import mobi.giza.compose.resources.nostr
+import mobi.giza.compose.resources.nostr_2
+import mobi.giza.compose.ui.theme.ConformancePreviews
 
 @Composable
 fun RichContent(
-    nostrEvent: com.machankura.bennu.compose.database.model.NostrEvent,
-    localQuotedNostrEvent: com.machankura.bennu.compose.database.model.intermdiate.LocalQuotedNostrEvent?,
-    mentionedProfiles: List<com.machankura.bennu.compose.database.model.intermdiate.LocalMention>,
+    nostrEvent: mobi.giza.compose.database.model.NostrEvent,
+    localQuotedNostrEvent: mobi.giza.compose.database.model.intermdiate.LocalQuotedNostrEvent?,
+    mentionedProfiles: List<mobi.giza.compose.database.model.intermdiate.LocalMention>,
     style: TextStyle = MaterialTheme.typography.bodyLarge,
     color: Color = MaterialTheme.colorScheme.onSurface,
     linkColor: Color = Color.Unspecified,
@@ -202,7 +202,7 @@ fun RichContent(
                                             onProfileClick?.invoke(pubkey)
                                         }
                                     ) {
-                                        withStyle(SpanStyle(color = com.machankura.bennu.compose.ui.composable.widgets.profile.ProfileColor.fromPublicKey(seg.pubkey), textDecoration = linkDecoration)) {
+                                        withStyle(SpanStyle(color = mobi.giza.compose.ui.composable.widgets.profile.ProfileColor.fromPublicKey(seg.pubkey), textDecoration = linkDecoration)) {
                                             append("@${displayName.trimEnd()}")
                                         }
                                     }
@@ -401,7 +401,7 @@ fun RichContent(
 @ConformancePreviews
 @Composable
 private fun RichContentPreview() {
-    com.machankura.bennu.compose.ui.theme.BennuTheme {
+    mobi.giza.compose.ui.theme.GizaTheme {
         Surface(
             modifier = Modifier.padding(MaterialTheme.spacing.space250)
         ) {
@@ -410,7 +410,7 @@ private fun RichContentPreview() {
             ) {
                 RichContent(
                     modifier = Modifier.padding(MaterialTheme.spacing.space125),
-                    nostrEvent = com.machankura.bennu.compose.database.model.NostrEvent(
+                    nostrEvent = mobi.giza.compose.database.model.NostrEvent(
                         id = "e5e3ad0272d1fbeead8e439a4ad3453374ca4969c8d2be84025ba4ef8ae5a520",
                         content = "Something something something nostr:npub1uh366qnj68a7atvwgwdy4569xd6v5jtferftapqztwjwlzh9553q47pqsx\nhttps://www.brainyquote.com/authors/steven-biko-quotes\nnostr:nevent1qqspcusnzxx5u97xht2udvg3yhcq2cvmc0jrxa90lwwdvjplve0atespzpmhxue69uhkummnw3ezuamfdejsyg8h5g639qhuv803hzwexfwhyud6t6suxfu364anddqvrmn9j4cahvxksr8q",
                         pubKey = "e5e3ad0272d1fbeead8e439a4ad3453374ca4969c8d2be84025ba4ef8ae5a522",
@@ -418,8 +418,8 @@ private fun RichContentPreview() {
                         sig = "hexsig",
                         tags = emptyArray()
                     ),
-                    localQuotedNostrEvent = com.machankura.bennu.compose.database.model.intermdiate.LocalQuotedNostrEvent(
-                        nostrEvent = com.machankura.bennu.compose.database.model.NostrEvent(
+                    localQuotedNostrEvent = mobi.giza.compose.database.model.intermdiate.LocalQuotedNostrEvent(
+                        nostrEvent = mobi.giza.compose.database.model.NostrEvent(
                             id = "1c7213118d4e17c6bad5c6b11125f005619bc3e43374affb9cd6483f665fd5e6",
                             content = "God is not in the habit of coming down from heaven to solve people’s problems on earth.",
                             pubKey = "e5e3ad0272d1fbeead8e439a4ad3453374ca4969c8d2be84025ba4ef8ae5a522",
@@ -427,24 +427,24 @@ private fun RichContentPreview() {
                             sig = "hexsig",
                             tags = emptyArray()
                         ),
-                        quotedRelation = com.machankura.bennu.compose.database.model.QuotedRelation(
+                        quotedRelation = mobi.giza.compose.database.model.QuotedRelation(
                             quotingNostrEventId = "e5e3ad0272d1fbeead8e439a4ad3453374ca4969c8d2be84025ba4ef8ae5a520",
                             quotedProfilePublicKey = "e5e3ad0272d1fbeead8e439a4ad3453374ca4969c8d2be84025ba4ef8ae5a522",
                             quotedNostrEventId = "1c7213118d4e17c6bad5c6b11125f005619bc3e43374affb9cd6483f665fd5e6"
                         ),
-                        profile = com.machankura.bennu.compose.database.model.Profile(
+                        profile = mobi.giza.compose.database.model.Profile(
                             publicKey = "e5e3ad0272d1fbeead8e439a4ad3453374ca4969c8d2be84025ba4ef8ae5a522",
                             nostrEventId = "referenced",
                             displayName = "Steve Biko"
                         ),
                     ),
                     mentionedProfiles = listOf(
-                        com.machankura.bennu.compose.database.model.intermdiate.LocalMention(
-                            mention = com.machankura.bennu.compose.database.model.Mention(
+                        mobi.giza.compose.database.model.intermdiate.LocalMention(
+                            mention = mobi.giza.compose.database.model.Mention(
                                 id = 1,
                                 mentionedPublicKey = "e5e3ad0272d1fbeead8e439a4ad3453374ca4969c8d2be84025ba4ef8ae5a522",
                             ),
-                            profile = com.machankura.bennu.compose.database.model.Profile(
+                            profile = mobi.giza.compose.database.model.Profile(
                                 publicKey = "e5e3ad0272d1fbeead8e439a4ad3453374ca4969c8d2be84025ba4ef8ae5a522",
                                 nostrEventId = "referenced",
                                 displayName = "Frank Talk"

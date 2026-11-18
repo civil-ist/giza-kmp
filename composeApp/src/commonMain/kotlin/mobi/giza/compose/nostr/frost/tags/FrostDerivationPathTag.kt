@@ -1,8 +1,8 @@
-package com.machankura.bennu.compose.nostr.frost.tags
+package mobi.giza.compose.nostr.frost.tags
 
 import com.vitorpamplona.quartz.nip01Core.core.has
 import com.vitorpamplona.quartz.utils.ensure
-import com.machankura.bennu.compose.managers.SharedKeyDerivation
+import mobi.giza.compose.managers.SharedKeyDerivation
 
 /**
  * The path the room's id was derived at, `m/9420/0/0` style.

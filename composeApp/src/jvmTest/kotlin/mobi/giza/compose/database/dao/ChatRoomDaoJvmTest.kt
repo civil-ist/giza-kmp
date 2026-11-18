@@ -1,13 +1,13 @@
-package com.machankura.bennu.compose.database.dao
+package mobi.giza.compose.database.dao
 
 import androidx.room3.Room
 import kotlinx.coroutines.runBlocking
-import com.machankura.bennu.compose.database.BennuDatabase
-import com.machankura.bennu.compose.database.builder.getRoomDatabase
-import com.machankura.bennu.compose.database.model.ChatMessage
-import com.machankura.bennu.compose.database.model.ChatRoom
-import com.machankura.bennu.compose.database.model.NostrEvent
-import com.machankura.bennu.compose.database.model.Profile
+import mobi.giza.compose.database.GizaDatabase
+import mobi.giza.compose.database.builder.getRoomDatabase
+import mobi.giza.compose.database.model.ChatMessage
+import mobi.giza.compose.database.model.ChatRoom
+import mobi.giza.compose.database.model.NostrEvent
+import mobi.giza.compose.database.model.Profile
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -22,13 +22,13 @@ import kotlin.time.Instant
  *
  * The parts that can only be checked against a real SQLite are here -- which row the
  * correlated subquery picks, and how the ordering treats a room nothing has been said
- * in. What the picked row is then rendered as is [com.machankura.bennu.compose.database.model.intermdiate.LocalChatRoom]'s
+ * in. What the picked row is then rendered as is [mobi.giza.compose.database.model.intermdiate.LocalChatRoom]'s
  * own business and is tested against it directly.
  */
 class ChatRoomDaoJvmTest {
 
-    private val db: BennuDatabase = getRoomDatabase(
-        Room.inMemoryDatabaseBuilder<BennuDatabase>()
+    private val db: GizaDatabase = getRoomDatabase(
+        Room.inMemoryDatabaseBuilder<GizaDatabase>()
     )
 
     @AfterTest

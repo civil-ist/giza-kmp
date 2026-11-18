@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.managers
+package mobi.giza.compose.managers
 
 import co.touchlab.kermit.Logger
 import com.vitorpamplona.quartz.nip01Core.core.Event
@@ -8,17 +8,17 @@ import com.vitorpamplona.quartz.nip01Core.crypto.EventHasher
 import com.vitorpamplona.quartz.nip01Core.signers.EventTemplate
 import com.vitorpamplona.quartz.utils.RandomInstance
 import com.vitorpamplona.quartz.utils.TimeUtils
-import com.machankura.bennu.compose.database.BennuDatabase
-import com.machankura.bennu.compose.database.model.ChatMessage
-import com.machankura.bennu.compose.database.model.GroupSignedEvent
-import com.machankura.bennu.compose.database.model.MarmotInnerEvent
-import com.machankura.bennu.compose.extensions.toHex
+import mobi.giza.compose.database.GizaDatabase
+import mobi.giza.compose.database.model.ChatMessage
+import mobi.giza.compose.database.model.GroupSignedEvent
+import mobi.giza.compose.database.model.MarmotInnerEvent
+import mobi.giza.compose.extensions.toHex
 import kotlin.time.Clock
 import kotlin.time.Instant
-import com.machankura.bennu.compose.nostr.chronicle.ChronicleEvent
-import com.machankura.bennu.compose.nostr.chronicle.ChronicleRequestEvent
-import com.machankura.bennu.compose.nostr.frost.GroupKeyStateEvent
-import com.machankura.bennu.compose.nostr.chronicle.ChronicleKinds
+import mobi.giza.compose.nostr.chronicle.ChronicleEvent
+import mobi.giza.compose.nostr.chronicle.ChronicleRequestEvent
+import mobi.giza.compose.nostr.frost.GroupKeyStateEvent
+import mobi.giza.compose.nostr.chronicle.ChronicleKinds
 
 /**
  * Building the group's signed record into pages a member who lacks it can apply.
@@ -78,7 +78,7 @@ object ChronicleManager {
      * is nothing.
      */
     suspend fun assemble(
-        database: BennuDatabase,
+        database: GizaDatabase,
         chatRoomId: String,
         recipient: HexKey,
         chronicleId: String = RandomInstance.bytes(32).toHex(),
@@ -150,7 +150,7 @@ object ChronicleManager {
      * into the room has processed its Welcome.
      */
     suspend fun requestIfEmpty(
-        database: BennuDatabase,
+        database: GizaDatabase,
         chatRoomId: String,
         userPublicKey: HexKey,
         kinds: ChronicleKinds = ChronicleEvent.KINDS,
@@ -209,7 +209,7 @@ object ChronicleManager {
      * would look like an answer.
      */
     suspend fun sendTo(
-        database: BennuDatabase,
+        database: GizaDatabase,
         chatRoomId: String,
         userPublicKey: HexKey,
         recipient: HexKey,
@@ -264,7 +264,7 @@ object ChronicleManager {
      * [ChatMessage.CHRONICLE_TYPES].
      */
     private suspend fun announce(
-        database: BennuDatabase,
+        database: GizaDatabase,
         chatRoomId: String,
         userPublicKey: HexKey,
         messageType: String,
@@ -300,7 +300,7 @@ object ChronicleManager {
      * pages of a chronicle are indistinguishable from each other at this point.
      */
     private suspend fun queue(
-        database: BennuDatabase,
+        database: GizaDatabase,
         chatRoomId: String,
         userPublicKey: HexKey,
         kind: Int,
@@ -366,7 +366,7 @@ object ChronicleManager {
      * builds the list.
      */
     suspend fun receive(
-        database: BennuDatabase,
+        database: GizaDatabase,
         chatRoomId: String,
         userPublicKey: HexKey,
         page: Event,
@@ -416,7 +416,7 @@ object ChronicleManager {
      * never apply, and what is still waiting on something that has not arrived.
      */
     suspend fun sweep(
-        database: BennuDatabase,
+        database: GizaDatabase,
         chatRoomId: String,
         userPublicKey: HexKey,
         kinds: ChronicleKinds = ChronicleEvent.KINDS,
@@ -509,7 +509,7 @@ object ChronicleManager {
      * [ChronicleEvent.decodePage] for why those two are not in tension.
      */
     private suspend fun applyPage(
-        database: BennuDatabase,
+        database: GizaDatabase,
         chatRoomId: String,
         stored: MarmotInnerEvent,
         kinds: ChronicleKinds,
@@ -612,7 +612,7 @@ object ChronicleManager {
      * it afterwards.
      */
     private suspend fun signedEventsOf(
-        database: BennuDatabase,
+        database: GizaDatabase,
         chatRoomId: String,
         kinds: ChronicleKinds,
     ): List<Event> = database.groupSignedEventDao()

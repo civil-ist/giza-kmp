@@ -1,11 +1,11 @@
-package com.machankura.bennu.compose.database.dao
+package mobi.giza.compose.database.dao
 
 import androidx.room3.Dao
 import androidx.room3.Insert
 import androidx.room3.Query
 import androidx.room3.Upsert
-import com.machankura.bennu.compose.database.model.BroadcastNostrEventRequest
-import com.machankura.bennu.compose.database.model.intermdiate.LocalBroadcastNostrEventRequest
+import mobi.giza.compose.database.model.BroadcastNostrEventRequest
+import mobi.giza.compose.database.model.intermdiate.LocalBroadcastNostrEventRequest
 import kotlinx.coroutines.flow.Flow
 import kotlin.time.Instant
 
@@ -39,7 +39,7 @@ interface BroadcastNostrEventRequestDao {
      * "failed", so those rows are dead weight. Requeue everything a previous process left behind
      * when we start up, so an interrupted publish is retried instead of lost. Not "rejected":
      * that is a relay's answer to these exact bytes, and it does not change on a retry -- see
-     * [com.machankura.bennu.compose.database.model.BroadcastStatus].
+     * [mobi.giza.compose.database.model.BroadcastStatus].
      */
     @Query("UPDATE BroadcastNostrEventRequest SET status = 'pending' WHERE status IN ('processing', 'failed') AND createdAt <= :staleBefore")
     suspend fun requeueStaleBroadcastNostrEventRequests(staleBefore: Instant): Int

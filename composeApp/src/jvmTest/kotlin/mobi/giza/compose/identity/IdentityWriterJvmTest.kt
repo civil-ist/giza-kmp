@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.identity
+package mobi.giza.compose.identity
 
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import co.touchlab.kermit.Logger
@@ -30,7 +30,7 @@ import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withTimeout
 import okio.FileSystem
 import okio.SYSTEM
-import com.machankura.bennu.compose.ui.view.model.WritingSeedState
+import mobi.giza.compose.ui.view.model.WritingSeedState
 import java.io.File
 import java.nio.file.Files
 import kotlin.test.AfterTest

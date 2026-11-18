@@ -1,21 +1,21 @@
-package com.machankura.bennu.compose.managers
+package mobi.giza.compose.managers
 
-import com.machankura.bennu.compose.database.model.ChatMessage
+import mobi.giza.compose.database.model.ChatMessage
 import co.touchlab.kermit.Logger
-import com.machankura.bennu.compose.database.BennuDatabase
-import com.machankura.bennu.compose.database.model.IcebergChannelLedger
-import com.machankura.bennu.compose.database.model.IcebergEchoRow
-import com.machankura.bennu.compose.database.model.IcebergLabelLedger
-import com.machankura.bennu.compose.database.model.IcebergNonceRow
-import com.machankura.bennu.compose.database.model.IcebergShareRow
-import com.machankura.bennu.compose.database.model.intermdiate.LocalChatRoom
-import com.machankura.bennu.compose.extensions.toHex
-import com.machankura.bennu.compose.network.serialization.CommonJson
-import com.machankura.bennu.compose.nostr.lightning.GroupLightningEvents
-import com.machankura.bennu.compose.nostr.wallet.GroupWalletStatementEvent
-import com.machankura.bennu.compose.wallet.GroupLightningRollout
-import com.machankura.bennu.compose.wallet.lightning.CoSignerPolicy
-import com.machankura.bennu.compose.wallet.lightning.CoSigningWire
+import mobi.giza.compose.database.GizaDatabase
+import mobi.giza.compose.database.model.IcebergChannelLedger
+import mobi.giza.compose.database.model.IcebergEchoRow
+import mobi.giza.compose.database.model.IcebergLabelLedger
+import mobi.giza.compose.database.model.IcebergNonceRow
+import mobi.giza.compose.database.model.IcebergShareRow
+import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
+import mobi.giza.compose.extensions.toHex
+import mobi.giza.compose.network.serialization.CommonJson
+import mobi.giza.compose.nostr.lightning.GroupLightningEvents
+import mobi.giza.compose.nostr.wallet.GroupWalletStatementEvent
+import mobi.giza.compose.wallet.GroupLightningRollout
+import mobi.giza.compose.wallet.lightning.CoSignerPolicy
+import mobi.giza.compose.wallet.lightning.CoSigningWire
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import fr.acinq.bitcoin.ByteVector
@@ -124,11 +124,11 @@ object GroupLightningCoSigner {
      * What the last counterparty commitment this device signed for [channelId] left the group, HTLCs it
      * offered excluded, or null when this device has signed none for that channel.
      */
-    suspend fun signedOursMsat(database: BennuDatabase, walletKey: String, channelId: String): Long? =
+    suspend fun signedOursMsat(database: GizaDatabase, walletKey: String, channelId: String): Long? =
         database.icebergCoSigningDao().channelLedger(walletKey, channelId)?.let { load(it.ledger).oursMsat }
 
     /** The wallet a message for [walletKey] is about, if this device believes it. */
-    internal suspend fun walletOf(database: BennuDatabase, chatRoomId: String, walletKey: String): GroupLightningWalletManager.Wallet? {
+    internal suspend fun walletOf(database: GizaDatabase, chatRoomId: String, walletKey: String): GroupLightningWalletManager.Wallet? {
         val parts = walletKey.split(":")
         if (parts.size != 3 || parts[0] != chatRoomId) return null
         val chain = GroupWalletStatementEvent.chainNamed(parts[1]) ?: return null
@@ -139,7 +139,7 @@ object GroupLightningCoSigner {
         wallet.statement.participants.indexOf(participant.lowercase()).takeIf { it >= 0 }?.plus(1)
 
     /** Publishes this device's round-one contributions for every pool counter up to [upTo] it has not published yet. */
-    suspend fun provision(database: BennuDatabase, localChatRoom: LocalChatRoom, userPublicKey: HexKey, wallet: GroupLightningWalletManager.Wallet, upTo: Long) {
+    suspend fun provision(database: GizaDatabase, localChatRoom: LocalChatRoom, userPublicKey: HexKey, wallet: GroupLightningWalletManager.Wallet, upTo: Long) {
         val share = wallet.ceremony?.let(IcebergRitualManager::shareOf) ?: return
         val key = walletKey(localChatRoom.chatRoom.id, wallet.statement.chain, wallet.statement.wallet)
         val me = userPublicKey.lowercase()
@@ -155,7 +155,7 @@ object GroupLightningCoSigner {
     }
 
     /** Routes one inbound co-signing message. [nostrPrivateKey] is not needed to sign: the share is. */
-    suspend fun process(database: BennuDatabase, localChatRoom: LocalChatRoom, innerEvent: Event, userPublicKey: HexKey) {
+    suspend fun process(database: GizaDatabase, localChatRoom: LocalChatRoom, innerEvent: Event, userPublicKey: HexKey) {
         try {
             when (innerEvent.kind) {
                 GroupLightningEvents.NONCE_BATCH -> fileNonces(database, localChatRoom, innerEvent)
@@ -169,7 +169,7 @@ object GroupLightningCoSigner {
         }
     }
 
-    private suspend fun fileNonces(database: BennuDatabase, localChatRoom: LocalChatRoom, event: Event) {
+    private suspend fun fileNonces(database: GizaDatabase, localChatRoom: LocalChatRoom, event: Event) {
         val batch = CommonJson.decodeFromString(CoSigningWire.NonceBatch.serializer(), event.content)
         val wallet = walletOf(database, localChatRoom.chatRoom.id, batch.wallet) ?: return
         if (indexOf(wallet, event.pubKey) == null) return
@@ -179,7 +179,7 @@ object GroupLightningCoSigner {
         }
     }
 
-    private suspend fun fileShare(database: BennuDatabase, localChatRoom: LocalChatRoom, event: Event) {
+    private suspend fun fileShare(database: GizaDatabase, localChatRoom: LocalChatRoom, event: Event) {
         val message = CommonJson.decodeFromString(CoSigningWire.SignatureShareMessage.serializer(), event.content)
         val wallet = walletOf(database, localChatRoom.chatRoom.id, message.wallet) ?: return
         if (indexOf(wallet, event.pubKey) == null) return
@@ -192,7 +192,7 @@ object GroupLightningCoSigner {
     /** The context type of a splice's shared input. */
     const val SPLICE = "splice"
 
-    private suspend fun handleRequest(database: BennuDatabase, localChatRoom: LocalChatRoom, event: Event, userPublicKey: HexKey) {
+    private suspend fun handleRequest(database: GizaDatabase, localChatRoom: LocalChatRoom, event: Event, userPublicKey: HexKey) {
         val request = CommonJson.decodeFromString(CoSigningWire.SigningRequest.serializer(), event.content)
         val roomId = localChatRoom.chatRoom.id
         val wallet = walletOf(database, roomId, request.wallet) ?: return
@@ -240,7 +240,7 @@ object GroupLightningCoSigner {
         maybeSign(database, localChatRoom, wallet, request.wallet, request.label, userPublicKey)
     }
 
-    private suspend fun fileEcho(database: BennuDatabase, localChatRoom: LocalChatRoom, event: Event, userPublicKey: HexKey) {
+    private suspend fun fileEcho(database: GizaDatabase, localChatRoom: LocalChatRoom, event: Event, userPublicKey: HexKey) {
         val echo = CommonJson.decodeFromString(CoSigningWire.Echo.serializer(), event.content)
         val wallet = walletOf(database, localChatRoom.chatRoom.id, echo.wallet) ?: return
         if (indexOf(wallet, event.pubKey) == null) return
@@ -252,7 +252,7 @@ object GroupLightningCoSigner {
      * The alarm the echo rule exists to raise: the operator's node asked for two messages under one
      * label. Said once per label, in the error tint, attributed to the operator whose node asked.
      */
-    private suspend fun raiseEquivocation(database: BennuDatabase, chatRoomId: String, label: String, operator: HexKey) =
+    private suspend fun raiseEquivocation(database: GizaDatabase, chatRoomId: String, label: String, operator: HexKey) =
         GroupLightningLines.writeFact(
             database, chatRoomId, ChatMessage.TYPE_LIGHTNING_EQUIVOCATION, label, operator,
             "The operator's node asked the group to sign two different things under one label. Nobody will sign either.",
@@ -260,7 +260,7 @@ object GroupLightningCoSigner {
         )
 
     /** Signs under [label] once enough participants echoed this device's hash and nobody echoed another. */
-    private suspend fun maybeSign(database: BennuDatabase, localChatRoom: LocalChatRoom, wallet: GroupLightningWalletManager.Wallet, key: String, label: String, userPublicKey: HexKey) {
+    private suspend fun maybeSign(database: GizaDatabase, localChatRoom: LocalChatRoom, wallet: GroupLightningWalletManager.Wallet, key: String, label: String, userPublicKey: HexKey) {
         val dao = database.icebergCoSigningDao()
         val mine = dao.ledgerFor(key, label) ?: return
         if (mine.signedAt != null) return
@@ -299,7 +299,7 @@ object GroupLightningCoSigner {
         }
     }
 
-    private suspend fun requestFor(database: BennuDatabase, chatRoomId: String, requestId: String): CoSigningWire.SigningRequest? =
+    private suspend fun requestFor(database: GizaDatabase, chatRoomId: String, requestId: String): CoSigningWire.SigningRequest? =
         database.marmotInnerEventDao().getByChatRoomAndKinds(chatRoomId, listOf(GroupLightningEvents.SIGNING_REQUEST))
             .mapNotNull { runCatching { CommonJson.decodeFromString(CoSigningWire.SigningRequest.serializer(), it.content) }.getOrNull() }
             .firstOrNull { it.requestId == requestId }
@@ -323,7 +323,7 @@ object GroupLightningCoSigner {
      * Every check before an echo, as the plan numbers them. Null when the request may be signed;
      * otherwise why not.
      */
-    private suspend fun check(database: BennuDatabase, roomId: String, wallet: GroupLightningWalletManager.Wallet, request: CoSigningWire.SigningRequest): String? {
+    private suspend fun check(database: GizaDatabase, roomId: String, wallet: GroupLightningWalletManager.Wallet, request: CoSigningWire.SigningRequest): String? {
         val statement = wallet.statement
         val dao = database.icebergCoSigningDao()
 
@@ -391,7 +391,7 @@ object GroupLightningCoSigner {
     /** The first commitment on a splice's new funding output: refused, or the ledger it opens. */
     private sealed class Opening {
         data class Refused(val reason: String) : Opening()
-        data class Opens(val parent: IcebergChannelLedger, val ledger: CoSignerPolicy.Ledger, val purchase: com.machankura.bennu.compose.nostr.lightning.GroupLightningAuthorisationEvent.BuyLiquidity) : Opening()
+        data class Opens(val parent: IcebergChannelLedger, val ledger: CoSignerPolicy.Ledger, val purchase: mobi.giza.compose.nostr.lightning.GroupLightningAuthorisationEvent.BuyLiquidity) : Opening()
     }
 
     /**
@@ -404,7 +404,7 @@ object GroupLightningCoSigner {
      * one of them can ever confirm.
      */
     private suspend fun openingOf(
-        database: BennuDatabase,
+        database: GizaDatabase,
         wallet: GroupLightningWalletManager.Wallet,
         request: CoSigningWire.SigningRequest,
         context: CoSigningWire.Context,
@@ -442,7 +442,7 @@ object GroupLightningCoSigner {
      * which the signature commits to, so a request that misstates one gets nothing a miner would take.
      */
     private suspend fun checkSplice(
-        database: BennuDatabase,
+        database: GizaDatabase,
         wallet: GroupLightningWalletManager.Wallet,
         request: CoSigningWire.SigningRequest,
         context: CoSigningWire.Context,
@@ -495,7 +495,7 @@ object GroupLightningCoSigner {
      * has revoked, and publishing it would hand the counterparty everything.
      */
     private suspend fun checkLocal(
-        database: BennuDatabase,
+        database: GizaDatabase,
         wallet: GroupLightningWalletManager.Wallet,
         request: CoSigningWire.SigningRequest,
         context: CoSigningWire.Context,
@@ -525,7 +525,7 @@ object GroupLightningCoSigner {
     }
 
     private suspend fun checkRemote(
-        database: BennuDatabase,
+        database: GizaDatabase,
         wallet: GroupLightningWalletManager.Wallet,
         request: CoSigningWire.SigningRequest,
         context: CoSigningWire.Context,
@@ -588,7 +588,7 @@ object GroupLightningCoSigner {
         return if (rebuilt.tx != tx) "the commitment its context rebuilds to is not the one it asks to sign" else null
     }
 
-    private fun checkClosing(statement: com.machankura.bennu.compose.nostr.lightning.GroupLightningWalletStatementEvent.Statement, context: CoSigningWire.Context, tx: Transaction, closeTo: ByteVector): String? {
+    private fun checkClosing(statement: mobi.giza.compose.nostr.lightning.GroupLightningWalletStatementEvent.Statement, context: CoSigningWire.Context, tx: Transaction, closeTo: ByteVector): String? {
         val local = ByteVector(context.localScript ?: return "no closing script")
         val remote = ByteVector(context.remoteScript ?: return "no counterparty script")
         if (local != closeTo) return "the close does not pay the group's onchain wallet"
@@ -600,7 +600,7 @@ object GroupLightningCoSigner {
     }
 
     /** Records what this device let the commitment do, at echo time: it is committed to it from here. */
-    private suspend fun commitLedger(database: BennuDatabase, roomId: String, wallet: GroupLightningWalletManager.Wallet, request: CoSigningWire.SigningRequest) {
+    private suspend fun commitLedger(database: GizaDatabase, roomId: String, wallet: GroupLightningWalletManager.Wallet, request: CoSigningWire.SigningRequest) {
         val context = request.context ?: return
         if (context.type != "remote") return
         val params = CoSigningWire.params(context.params)

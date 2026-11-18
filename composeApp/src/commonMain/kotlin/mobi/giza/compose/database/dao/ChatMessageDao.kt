@@ -1,10 +1,10 @@
-package com.machankura.bennu.compose.database.dao
+package mobi.giza.compose.database.dao
 
 import androidx.room3.Dao
 import androidx.room3.Query
 import androidx.room3.Transaction
 import androidx.room3.Upsert
-import com.machankura.bennu.compose.database.model.ChatMessage
+import mobi.giza.compose.database.model.ChatMessage
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import kotlinx.coroutines.flow.Flow
 
@@ -12,7 +12,7 @@ import kotlinx.coroutines.flow.Flow
  * The room's transcript, newest first -- the order the feed's `reverseLayout` draws from the
  * bottom up, so the first row is the line sitting above the composer.
  *
- * `id DESC` is not decoration. [com.machankura.bennu.compose.database.converters.BennuConverters]
+ * `id DESC` is not decoration. [mobi.giza.compose.database.converters.GizaConverters]
  * stores an `Instant` as epoch seconds, so lines written inside one second tie: a ceremony
  * puts a dozen into a room faster than that, and a request with the answer it triggers
  * routinely lands inside one. `createdAt DESC` alone left those to whatever order the sorter
@@ -33,11 +33,11 @@ private const val TRANSCRIPT =
 interface ChatMessageDao {
     @Transaction
     @Query(TRANSCRIPT)
-    fun observeChatMessagesByChatRoomId(chatRoomId: String): Flow<List<com.machankura.bennu.compose.database.model.intermdiate.LocalChatMessage>>
+    fun observeChatMessagesByChatRoomId(chatRoomId: String): Flow<List<mobi.giza.compose.database.model.intermdiate.LocalChatMessage>>
 
     @Transaction
     @Query(TRANSCRIPT)
-    suspend fun getChatMessagesByChatRoomId(chatRoomId: String): List<com.machankura.bennu.compose.database.model.intermdiate.LocalChatMessage>
+    suspend fun getChatMessagesByChatRoomId(chatRoomId: String): List<mobi.giza.compose.database.model.intermdiate.LocalChatMessage>
 
     @Query("SELECT * FROM ChatMessage WHERE giftWrapPayloadId = :giftWrapPayloadId ORDER BY createdAt DESC")
     suspend fun getChatMessagesByGiftWrapPayloadId(giftWrapPayloadId: HexKey): ChatMessage?
@@ -62,7 +62,7 @@ interface ChatMessageDao {
      * a lookup per event -- `marmotGroupEventId` carries no index, so each of those
      * is a scan of the whole table.
      *
-     * [unresolvedTypes] is [com.machankura.bennu.compose.database.model.ChatMessage.UNRESOLVED_MARMOT_TYPES]:
+     * [unresolvedTypes] is [mobi.giza.compose.database.model.ChatMessage.UNRESOLVED_MARMOT_TYPES]:
      * lines that stand in for a message still to come rather than reporting one.
      */
     @Query(
@@ -76,5 +76,5 @@ interface ChatMessageDao {
     ): List<HexKey>
 
     @Upsert
-    suspend fun upsert(chatMessage: com.machankura.bennu.compose.database.model.ChatMessage): Long
+    suspend fun upsert(chatMessage: mobi.giza.compose.database.model.ChatMessage): Long
 }

@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.database.dao
+package mobi.giza.compose.database.dao
 
 import androidx.room3.Dao
 import androidx.room3.Insert
@@ -8,8 +8,8 @@ import androidx.room3.RawQuery
 import androidx.room3.RoomRawQuery
 import androidx.room3.Transaction
 import androidx.room3.Upsert
-import com.machankura.bennu.compose.database.model.MarmotGroupEvent
-import com.machankura.bennu.compose.database.model.NostrEvent
+import mobi.giza.compose.database.model.MarmotGroupEvent
+import mobi.giza.compose.database.model.NostrEvent
 import com.vitorpamplona.quartz.marmot.mip03GroupMessages.GroupEvent
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.core.Kind
@@ -21,35 +21,35 @@ import kotlin.time.Instant
 interface NostrEventDao {
     @Transaction
     @Query("SELECT * FROM NostrEvent WHERE kind in (:kinds) ORDER BY createdAt DESC")
-    fun  observeNostrEvents(kinds: Array<Kind>): Flow<List<com.machankura.bennu.compose.database.model.intermdiate.LocalNostrEvent>>
+    fun  observeNostrEvents(kinds: Array<Kind>): Flow<List<mobi.giza.compose.database.model.intermdiate.LocalNostrEvent>>
 
     @Transaction
     @Query("SELECT * FROM NostrEvent WHERE content LIKE '%' || :search || '%' AND kind in (:kinds) ORDER BY createdAt DESC")
     fun  observeFilteredNostrEvents(
         kinds: Array<Kind>,
         search: String
-    ): Flow<List<com.machankura.bennu.compose.database.model.intermdiate.LocalNostrEvent>>
+    ): Flow<List<mobi.giza.compose.database.model.intermdiate.LocalNostrEvent>>
 
     @Transaction
     @Query("SELECT * FROM NostrEvent WHERE kind in (:kinds) AND id in (:ids) ORDER BY createdAt DESC")
     fun  observeFilteredNostrEvents(
         kinds: Array<Kind>,
         ids: Array<HexKey>,
-    ): Flow<List<com.machankura.bennu.compose.database.model.intermdiate.LocalNostrEvent>>
+    ): Flow<List<mobi.giza.compose.database.model.intermdiate.LocalNostrEvent>>
 
     @Transaction
     @Query("SELECT * FROM NostrEvent WHERE kind in (:kinds) AND pubKey in (:authors) ORDER BY createdAt DESC LIMIT 50")
     fun  observeAuthoredNostrEvents(
         kinds: Array<Kind>,
         authors: Array<HexKey>,
-    ): Flow<List<com.machankura.bennu.compose.database.model.intermdiate.LocalNostrEvent>>
+    ): Flow<List<mobi.giza.compose.database.model.intermdiate.LocalNostrEvent>>
 
     @Transaction
     @Query("SELECT * FROM NostrEvent WHERE tags LIKE '%' || :publicKey || '%' AND kind in (:kinds) ORDER BY createdAt DESC")
     fun  observePublicKeyMentionedNostrEvents(
         kinds: Array<Kind>,
         publicKey: HexKey
-    ): Flow<List<com.machankura.bennu.compose.database.model.intermdiate.LocalNostrEvent>>
+    ): Flow<List<mobi.giza.compose.database.model.intermdiate.LocalNostrEvent>>
 
     @Transaction
     @Query("SELECT * FROM NostrEvent WHERE tags LIKE '%' || :eventId || '%reply%' AND kind in (:kinds) AND createdAt > :since ORDER BY createdAt DESC")
@@ -57,17 +57,17 @@ interface NostrEventDao {
         kinds: Array<Kind>,
         eventId: HexKey,
         since: Instant
-    ): Flow<List<com.machankura.bennu.compose.database.model.intermdiate.LocalNostrEvent>>
+    ): Flow<List<mobi.giza.compose.database.model.intermdiate.LocalNostrEvent>>
 
     @Transaction
     @RawQuery
     fun  observePublicKeyFollowingNostrEvents(
         query: RoomRawQuery
-    ): Flow<List<com.machankura.bennu.compose.database.model.intermdiate.LocalNostrEvent>>
+    ): Flow<List<mobi.giza.compose.database.model.intermdiate.LocalNostrEvent>>
 
     /**
      * Events matching an arbitrary NIP-01 filter, built by
-     * [com.machankura.bennu.compose.database.query.NostrEventFilterQuery]. Raw because a nostr filter is
+     * [mobi.giza.compose.database.query.NostrEventFilterQuery]. Raw because a nostr filter is
      * a variable set of constraints over variable-length lists, which `@Query` cannot express
      * without one method per shape — and the per-shape methods this replaced each dropped the
      * constraints they had no parameter for.
@@ -83,10 +83,10 @@ interface NostrEventDao {
      * author's kind 0 arrives after the row does re-emits with the name filled in.
      */
     @Transaction
-    @RawQuery(observedEntities = [NostrEvent::class, com.machankura.bennu.compose.database.model.Profile::class])
+    @RawQuery(observedEntities = [NostrEvent::class, mobi.giza.compose.database.model.Profile::class])
     fun  observeNostrEventsMatchingFilter(
         query: RoomRawQuery
-    ): Flow<List<com.machankura.bennu.compose.database.model.intermdiate.LocalNostrEvent>>
+    ): Flow<List<mobi.giza.compose.database.model.intermdiate.LocalNostrEvent>>
 
     @Transaction
     @Query("SELECT * FROM NostrEvent WHERE kind in (:kinds) AND createdAt > :since ORDER BY createdAt ASC LIMIT :limit")
@@ -206,7 +206,7 @@ interface NostrEventDao {
 
     @Transaction
     @Query("SELECT * FROM NostrEvent WHERE id = :id")
-    fun observeNostrEventById(id: String): Flow<com.machankura.bennu.compose.database.model.intermdiate.LocalNostrEvent?>
+    fun observeNostrEventById(id: String): Flow<mobi.giza.compose.database.model.intermdiate.LocalNostrEvent?>
 
     @Query("SELECT * FROM NostrEvent WHERE id = :id")
     suspend fun getNostrEventById(id: String): NostrEvent?

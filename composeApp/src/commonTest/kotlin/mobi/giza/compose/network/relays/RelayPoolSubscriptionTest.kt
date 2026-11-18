@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.network.relays
+package mobi.giza.compose.network.relays
 
 import com.vitorpamplona.quartz.nip01Core.relay.commands.toRelay.CloseCmd
 import com.vitorpamplona.quartz.nip01Core.relay.commands.toRelay.ReqCmd
@@ -13,14 +13,14 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
-import com.machankura.bennu.compose.network.dto.RelayDTO
-import com.machankura.bennu.compose.network.sockets.NostrIncomingMessage
-import com.machankura.bennu.compose.network.sockets.NostrSocketClient
-import com.machankura.bennu.compose.network.sockets.NostrSocketClientFactory
-import com.machankura.bennu.compose.network.sockets.SocketConnectionClosedCallback
-import com.machankura.bennu.compose.network.sockets.SocketConnectionOpenedCallback
-import com.machankura.bennu.compose.network.sockets.SocketConnectionReopenedCallback
-import com.machankura.bennu.compose.repository.CachingImportRepository
+import mobi.giza.compose.network.dto.RelayDTO
+import mobi.giza.compose.network.sockets.NostrIncomingMessage
+import mobi.giza.compose.network.sockets.NostrSocketClient
+import mobi.giza.compose.network.sockets.NostrSocketClientFactory
+import mobi.giza.compose.network.sockets.SocketConnectionClosedCallback
+import mobi.giza.compose.network.sockets.SocketConnectionOpenedCallback
+import mobi.giza.compose.network.sockets.SocketConnectionReopenedCallback
+import mobi.giza.compose.repository.CachingImportRepository
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse

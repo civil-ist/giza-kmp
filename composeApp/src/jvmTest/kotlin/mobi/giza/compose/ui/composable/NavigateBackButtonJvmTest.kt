@@ -1,21 +1,21 @@
-package com.machankura.bennu.compose.ui.composable
+package mobi.giza.compose.ui.composable
 
-import com.machankura.bennu.compose.repository.GroupLightningRepository
+import mobi.giza.compose.repository.GroupLightningRepository
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.runDesktopComposeUiTest
-import com.machankura.bennu.compose.database.model.ChatRoom
-import com.machankura.bennu.compose.database.model.intermdiate.LocalChatRoom
-import com.machankura.bennu.compose.repository.ChatRepository
-import com.machankura.bennu.compose.repository.DkgRepository
-import com.machankura.bennu.compose.repository.FrostSigningRepository
-import com.machankura.bennu.compose.repository.NostrRepository
-import com.machankura.bennu.compose.ui.composable.widgets.ProvideSnackbarHost
-import com.machankura.bennu.compose.ui.theme.BennuTheme
-import com.machankura.bennu.compose.ui.view.state.ChatRoomMessagingUIState
+import mobi.giza.compose.database.model.ChatRoom
+import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
+import mobi.giza.compose.repository.ChatRepository
+import mobi.giza.compose.repository.DkgRepository
+import mobi.giza.compose.repository.FrostSigningRepository
+import mobi.giza.compose.repository.NostrRepository
+import mobi.giza.compose.ui.composable.widgets.ProvideSnackbarHost
+import mobi.giza.compose.ui.theme.GizaTheme
+import mobi.giza.compose.ui.view.state.ChatRoomMessagingUIState
 import kotlin.test.Test
 import kotlin.test.assertTrue
 
@@ -71,7 +71,7 @@ class NavigateBackButtonJvmTest {
 
     @Composable
     private fun Chat(onNavigateBack: (() -> Unit)?) {
-        BennuTheme {
+        GizaTheme {
             ProvideSnackbarHost {
                 ChatRoomMessagingScreen(
                     activeUserPublicKey = "a".repeat(64),
@@ -104,7 +104,7 @@ class NavigateBackButtonJvmTest {
 
     @Composable
     private fun Placeholder(onNavigateBack: (() -> Unit)?) {
-        BennuTheme {
+        GizaTheme {
             ProvideSnackbarHost {
                 ImplementationPendingScreen(text = "Learn more", onNavigateBack = onNavigateBack)
             }

@@ -1,9 +1,9 @@
-package com.machankura.bennu.compose.nostr
+package mobi.giza.compose.nostr
 
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.relay.filters.Filter
 import com.vitorpamplona.quartz.nip59Giftwrap.wraps.GiftWrapEvent
-import com.machankura.bennu.compose.database.model.types.SynchronizationFilter
+import mobi.giza.compose.database.model.types.SynchronizationFilter
 
 /**
  * The one filter shape that can return a NIP-17 message we are able to read.

@@ -1,14 +1,14 @@
-package com.machankura.bennu.compose.ui.view.model
+package mobi.giza.compose.ui.view.model
 
-import com.machankura.bennu.compose.database.model.ChatRoom
-import com.machankura.bennu.compose.database.model.FrostSigningSession
-import com.machankura.bennu.compose.database.model.intermdiate.LocalChatRoom
-import com.machankura.bennu.compose.managers.GroupFixtures
-import com.machankura.bennu.compose.nostr.wallet.MemberWalletPolicyEvent
-import com.machankura.bennu.compose.repository.ChatRepository
-import com.machankura.bennu.compose.repository.FrostSigningRepository
-import com.machankura.bennu.compose.repository.MemberWalletRepository
-import com.machankura.bennu.compose.ui.view.state.MemberWalletPolicyUIState
+import mobi.giza.compose.database.model.ChatRoom
+import mobi.giza.compose.database.model.FrostSigningSession
+import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
+import mobi.giza.compose.managers.GroupFixtures
+import mobi.giza.compose.nostr.wallet.MemberWalletPolicyEvent
+import mobi.giza.compose.repository.ChatRepository
+import mobi.giza.compose.repository.FrostSigningRepository
+import mobi.giza.compose.repository.MemberWalletRepository
+import mobi.giza.compose.ui.view.state.MemberWalletPolicyUIState
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.core.Kind
 import kotlinx.coroutines.Dispatchers

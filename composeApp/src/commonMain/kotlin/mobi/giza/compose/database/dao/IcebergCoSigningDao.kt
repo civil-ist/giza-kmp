@@ -1,17 +1,17 @@
-package com.machankura.bennu.compose.database.dao
+package mobi.giza.compose.database.dao
 
 import androidx.room3.Dao
 import androidx.room3.Insert
 import androidx.room3.OnConflictStrategy
 import androidx.room3.Query
 import androidx.room3.Upsert
-import com.machankura.bennu.compose.database.model.IcebergBudgetSpend
-import com.machankura.bennu.compose.database.model.IcebergChannelLedger
-import com.machankura.bennu.compose.database.model.IcebergEchoRow
-import com.machankura.bennu.compose.database.model.IcebergLabelAssignment
-import com.machankura.bennu.compose.database.model.IcebergLabelLedger
-import com.machankura.bennu.compose.database.model.IcebergNonceRow
-import com.machankura.bennu.compose.database.model.IcebergShareRow
+import mobi.giza.compose.database.model.IcebergBudgetSpend
+import mobi.giza.compose.database.model.IcebergChannelLedger
+import mobi.giza.compose.database.model.IcebergEchoRow
+import mobi.giza.compose.database.model.IcebergLabelAssignment
+import mobi.giza.compose.database.model.IcebergLabelLedger
+import mobi.giza.compose.database.model.IcebergNonceRow
+import mobi.giza.compose.database.model.IcebergShareRow
 
 @Dao
 interface IcebergCoSigningDao {

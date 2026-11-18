@@ -1,10 +1,10 @@
-package com.machankura.bennu.compose.ui.view.state
+package mobi.giza.compose.ui.view.state
 
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import fr.acinq.phoenix.data.WalletId
 import fr.acinq.phoenix.utils.preferences.UserWalletMetadata
-import com.machankura.bennu.compose.database.model.Profile
-import com.machankura.bennu.compose.identity.StoredIdentity
+import mobi.giza.compose.database.model.Profile
+import mobi.giza.compose.identity.StoredIdentity
 
 /**
  * The switcher's states. Three, not four: an empty list cannot happen while something

@@ -1,6 +1,6 @@
-package com.machankura.bennu.compose.ui.view.state
+package mobi.giza.compose.ui.view.state
 
-import com.machankura.bennu.compose.database.model.intermdiate.LocalChatRoom
+import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
 
 sealed interface CreateSharedKeyUIState {
     /** The room, and how many people a ceremony in it would be split across. */

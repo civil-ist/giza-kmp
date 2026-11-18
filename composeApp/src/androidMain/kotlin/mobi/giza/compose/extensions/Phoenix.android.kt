@@ -1,6 +1,6 @@
-package com.machankura.bennu.compose.extensions
+package mobi.giza.compose.extensions
 
-import com.machankura.bennu.android.BennuApplication
+import mobi.giza.android.GizaApplication
 import fr.acinq.phoenix.PhoenixGlobal
 import fr.acinq.phoenix.android.BusinessManager
 import fr.acinq.phoenix.android.services.ChannelsWatcher
@@ -23,11 +23,11 @@ actual fun schedulePlatformLogic(phoenixGlobal: PhoenixGlobal) {
     ContactsPhotoCleaner.schedule(phoenixGlobal.ctx.applicationContext)
 }
 actual fun getShowIntroFlow(phoenixGlobal: PhoenixGlobal): Flow<Boolean> {
-    val machankuraApplication = phoenixGlobal.ctx.applicationContext as BennuApplication
+    val machankuraApplication = phoenixGlobal.ctx.applicationContext as GizaApplication
     return machankuraApplication.getGlobalPrefs().getShowIntro
 }
 
 actual fun getGlobalPrefs(phoenixGlobal: PhoenixGlobal): GlobalPrefs {
-    val machankuraApplication = phoenixGlobal.ctx.applicationContext as BennuApplication
+    val machankuraApplication = phoenixGlobal.ctx.applicationContext as GizaApplication
     return machankuraApplication.getGlobalPrefs()
 }

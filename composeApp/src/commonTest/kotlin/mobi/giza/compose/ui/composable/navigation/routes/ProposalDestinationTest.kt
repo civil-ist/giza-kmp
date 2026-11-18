@@ -1,9 +1,9 @@
-package com.machankura.bennu.compose.ui.composable.navigation.routes
+package mobi.giza.compose.ui.composable.navigation.routes
 
 import kotlinx.serialization.descriptors.SerialKind
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.serializer
-import com.machankura.bennu.compose.ui.view.state.ProposalFilter
+import mobi.giza.compose.ui.view.state.ProposalFilter
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue

@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.database.model.types
+package mobi.giza.compose.database.model.types
 
 /**
  * What an Iceberg ceremony asks a member before their device publishes anything of theirs.

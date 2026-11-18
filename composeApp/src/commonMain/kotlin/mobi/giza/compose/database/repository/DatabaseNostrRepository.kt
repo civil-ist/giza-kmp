@@ -1,19 +1,19 @@
-package com.machankura.bennu.compose.database.repository
+package mobi.giza.compose.database.repository
 
-import com.machankura.bennu.compose.database.model.MarmotCommitResult
-import com.machankura.bennu.compose.database.GENESIS_AT
-import com.machankura.bennu.compose.database.model.BroadcastNostrEventRequest
-import com.machankura.bennu.compose.database.model.BroadcastStatus
-import com.machankura.bennu.compose.database.model.NostrEvent
-import com.machankura.bennu.compose.database.model.Profile
-import com.machankura.bennu.compose.database.model.UnsignedNostrEvent
-import com.machankura.bennu.compose.database.model.intermdiate.LocalAccount
-import com.machankura.bennu.compose.database.model.intermdiate.LocalBroadcastNostrEventRequest
-import com.machankura.bennu.compose.database.model.types.SynchronizationFilter
-import com.machankura.bennu.compose.database.dao.NostrEventDao
-import com.machankura.bennu.compose.database.query.NostrEventFilterQuery
-import com.machankura.bennu.compose.extensions.toHex
-import com.machankura.bennu.compose.nostr.Relays
+import mobi.giza.compose.database.model.MarmotCommitResult
+import mobi.giza.compose.database.GENESIS_AT
+import mobi.giza.compose.database.model.BroadcastNostrEventRequest
+import mobi.giza.compose.database.model.BroadcastStatus
+import mobi.giza.compose.database.model.NostrEvent
+import mobi.giza.compose.database.model.Profile
+import mobi.giza.compose.database.model.UnsignedNostrEvent
+import mobi.giza.compose.database.model.intermdiate.LocalAccount
+import mobi.giza.compose.database.model.intermdiate.LocalBroadcastNostrEventRequest
+import mobi.giza.compose.database.model.types.SynchronizationFilter
+import mobi.giza.compose.database.dao.NostrEventDao
+import mobi.giza.compose.database.query.NostrEventFilterQuery
+import mobi.giza.compose.extensions.toHex
+import mobi.giza.compose.nostr.Relays
 import co.touchlab.kermit.Logger
 import com.vitorpamplona.quartz.marmot.mip00KeyPackages.KeyPackageRelayListEvent
 import com.vitorpamplona.quartz.marmot.mip03GroupMessages.GroupEvent
@@ -56,7 +56,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import com.machankura.bennu.compose.identity.Identity
+import mobi.giza.compose.identity.Identity
 import kotlin.time.Clock
 import kotlin.time.Instant
 
@@ -68,10 +68,10 @@ import kotlin.time.Instant
  *   and is what a test that has no identity gets.
  */
 class DatabaseNostrRepository(
-    private val database: com.machankura.bennu.compose.database.BennuDatabase,
+    private val database: mobi.giza.compose.database.GizaDatabase,
     private val scope: CoroutineScope,
     private val activeIdentity: StateFlow<Identity?> = MutableStateFlow(null),
-): com.machankura.bennu.compose.repository.NostrRepository, com.machankura.bennu.compose.repository.RelayRepository {
+): mobi.giza.compose.repository.NostrRepository, mobi.giza.compose.repository.RelayRepository {
     companion object {
         const val TAG = "DatabaseNostrRepository"
 
@@ -102,14 +102,14 @@ class DatabaseNostrRepository(
     override suspend fun observeRelation(
         publicKey: HexKey,
         activePublicKey: HexKey
-    ): Flow<List<com.machankura.bennu.compose.database.model.Connection>> {
+    ): Flow<List<mobi.giza.compose.database.model.Connection>> {
         return database.connectionDao().observeRelation(
             alicePublicKey = publicKey,
             bobPublicKey = activePublicKey
         )
     }
 
-    override suspend fun deleteConnection(connection: com.machankura.bennu.compose.database.model.Connection) {
+    override suspend fun deleteConnection(connection: mobi.giza.compose.database.model.Connection) {
         database.connectionDao().delete(connection)
     }
 
@@ -121,11 +121,11 @@ class DatabaseNostrRepository(
         return database.broadcastNostrEventRequestDao().observeBroadcastNostrEventRequestsByStatus("pending")
     }
 
-    override suspend fun observePendingSynchronizeNostrEventRequests(ownerPublicKey: HexKey): Flow<com.machankura.bennu.compose.database.model.SynchronizeNostrEventRequest?> {
+    override suspend fun observePendingSynchronizeNostrEventRequests(ownerPublicKey: HexKey): Flow<mobi.giza.compose.database.model.SynchronizeNostrEventRequest?> {
         return database.synchronizeNostrEventRequestDao().observeSynchronizeNostrEventRequestsByStatusFor("pending", ownerPublicKey)
     }
 
-    override suspend fun observePendingNegentropySynchronizeRequests(ownerPublicKey: HexKey): Flow<com.machankura.bennu.compose.database.model.NegentropySynchronizeRequest?> {
+    override suspend fun observePendingNegentropySynchronizeRequests(ownerPublicKey: HexKey): Flow<mobi.giza.compose.database.model.NegentropySynchronizeRequest?> {
         return database.negentropySynchronizeRequestDao().observeNegentropySynchronizeRequestsByStatusFor("pending", ownerPublicKey)
     }
 
@@ -306,8 +306,8 @@ class DatabaseNostrRepository(
         publicKey: HexKey,
         mentionedPublicKeys: List<HexKey>,
         textInput: String,
-        inReplyToNostrEvent: com.machankura.bennu.compose.database.model.intermdiate.LocalNostrEvent?,
-        quotedNostrEvent: com.machankura.bennu.compose.database.model.intermdiate.LocalNostrEvent?,
+        inReplyToNostrEvent: mobi.giza.compose.database.model.intermdiate.LocalNostrEvent?,
+        quotedNostrEvent: mobi.giza.compose.database.model.intermdiate.LocalNostrEvent?,
         onError: () -> Unit,
         onSuccess: () -> Unit
     ) {
@@ -489,7 +489,7 @@ class DatabaseNostrRepository(
 
         if (status == BroadcastStatus.PUBLISHED) {
             val broadcastNostrEventReceiptId = database.broadcastNostrEventReceiptDao().upsert(
-                com.machankura.bennu.compose.database.model.BroadcastNostrEventReceipt(
+                mobi.giza.compose.database.model.BroadcastNostrEventReceipt(
                     nostrEventId = broadcastNostrEventRequest.nostrEventId,
                     unsignedNostrEventId = broadcastNostrEventRequest.unsignedNostrEventId,
                     isAccepted = true,
@@ -502,7 +502,7 @@ class DatabaseNostrRepository(
             )?.let { chatMessageBroadcastNostrEventRequestRelation ->
                 // This is actually a chatMessage related broadcast event...
                 database.chatMessageBroadcastNostrEventReceiptRelationDao().upsert(
-                    com.machankura.bennu.compose.database.model.ChatMessageBroadcastNostrEventReceiptRelation(
+                    mobi.giza.compose.database.model.ChatMessageBroadcastNostrEventReceiptRelation(
                         chatMessageId = chatMessageBroadcastNostrEventRequestRelation.chatMessageId,
                         broadcastNostrEventReceiptId = broadcastNostrEventReceiptId
                     )
@@ -619,7 +619,7 @@ class DatabaseNostrRepository(
         }
     }
 
-    override suspend fun synchronizeNostrEventRequestProcessed(synchronizeNostrEventRequest: com.machankura.bennu.compose.database.model.SynchronizeNostrEventRequest) {
+    override suspend fun synchronizeNostrEventRequestProcessed(synchronizeNostrEventRequest: mobi.giza.compose.database.model.SynchronizeNostrEventRequest) {
         database.synchronizeNostrEventRequestDao().upsert(
             synchronizeNostrEventRequest.copy(
                 status = "sent",
@@ -628,15 +628,15 @@ class DatabaseNostrRepository(
         )
     }
 
-    override suspend fun synchronizeNostrEventRequestCompleted(synchronizeNostrEventRequest: com.machankura.bennu.compose.database.model.SynchronizeNostrEventRequest) {
+    override suspend fun synchronizeNostrEventRequestCompleted(synchronizeNostrEventRequest: mobi.giza.compose.database.model.SynchronizeNostrEventRequest) {
         database.synchronizeNostrEventRequestDao().markCompleteIfSent(
             id = synchronizeNostrEventRequest.id,
-            status = com.machankura.bennu.compose.nostr.SignInSync.STATUS_COMPLETE,
+            status = mobi.giza.compose.nostr.SignInSync.STATUS_COMPLETE,
             updatedAt = Clock.System.now(),
         )
     }
 
-    override suspend fun negentropySynchronizeRequestProcessed(negentropySynchronizeRequest: com.machankura.bennu.compose.database.model.NegentropySynchronizeRequest) {
+    override suspend fun negentropySynchronizeRequestProcessed(negentropySynchronizeRequest: mobi.giza.compose.database.model.NegentropySynchronizeRequest) {
         database.negentropySynchronizeRequestDao().upsert(
             negentropySynchronizeRequest.copy(
                 status = "sent",
@@ -645,7 +645,7 @@ class DatabaseNostrRepository(
         )
     }
 
-    override suspend fun saveBroadcastReceipt(broadcastNostrEventReceipt: com.machankura.bennu.compose.database.model.BroadcastNostrEventReceipt) {
+    override suspend fun saveBroadcastReceipt(broadcastNostrEventReceipt: mobi.giza.compose.database.model.BroadcastNostrEventReceipt) {
         database.broadcastNostrEventReceiptDao().upsert(
             broadcastNostrEventReceipt
         )
@@ -653,7 +653,7 @@ class DatabaseNostrRepository(
 
     override suspend fun saveNostrEvent(
         nostrEvent: NostrEvent,
-        synchronizeNostrEventRequest: com.machankura.bennu.compose.database.model.SynchronizeNostrEventRequest,
+        synchronizeNostrEventRequest: mobi.giza.compose.database.model.SynchronizeNostrEventRequest,
         synchronizationRelayURLs: List<String>,
         activeKeyPair: KeyPair,
     ) {
@@ -685,7 +685,7 @@ class DatabaseNostrRepository(
 
     override suspend fun saveNostrEvent(
         nostrEvent: NostrEvent,
-        negentropySynchronizeRequest: com.machankura.bennu.compose.database.model.NegentropySynchronizeRequest,
+        negentropySynchronizeRequest: mobi.giza.compose.database.model.NegentropySynchronizeRequest,
         synchronizationRelayURLs: List<String>,
         activeKeyPair: KeyPair
     ) {
@@ -745,7 +745,7 @@ class DatabaseNostrRepository(
      * queued while nothing is active stays nobody's, which any identity may drain.
      */
     override suspend fun queueSynchronizeNostrEvent(
-        synchronizeNostrEventRequests: List<com.machankura.bennu.compose.database.model.SynchronizeNostrEventRequest>,
+        synchronizeNostrEventRequests: List<mobi.giza.compose.database.model.SynchronizeNostrEventRequest>,
     ) {
         val owner = activeIdentity.value?.nostrPublicKey
         database.synchronizeNostrEventRequestDao().insert(
@@ -753,7 +753,7 @@ class DatabaseNostrRepository(
         )
     }
 
-    override suspend fun queueNegentropySynchronizeRequest(negentropySynchronizeRequests: List<com.machankura.bennu.compose.database.model.NegentropySynchronizeRequest>) {
+    override suspend fun queueNegentropySynchronizeRequest(negentropySynchronizeRequests: List<mobi.giza.compose.database.model.NegentropySynchronizeRequest>) {
         val owner = activeIdentity.value?.nostrPublicKey
         database.negentropySynchronizeRequestDao().insert(
             negentropySynchronizeRequests.map { it.copy(ownerPublicKey = it.ownerPublicKey ?: owner) }
@@ -774,7 +774,7 @@ class DatabaseNostrRepository(
         )
     }
 
-    override suspend fun observeNostrFeed(): Flow<List<com.machankura.bennu.compose.database.model.intermdiate.LocalNostrEvent>> {
+    override suspend fun observeNostrFeed(): Flow<List<mobi.giza.compose.database.model.intermdiate.LocalNostrEvent>> {
         return database.nostrEventDao().observeNostrEvents(
             kinds = arrayOf(
                 TextNoteEvent.KIND,
@@ -785,7 +785,7 @@ class DatabaseNostrRepository(
         )
     }
 
-    override suspend fun observeNostrFeed(synchronizationFilter: SynchronizationFilter): Flow<List<com.machankura.bennu.compose.database.model.intermdiate.LocalNostrEvent>> {
+    override suspend fun observeNostrFeed(synchronizationFilter: SynchronizationFilter): Flow<List<mobi.giza.compose.database.model.intermdiate.LocalNostrEvent>> {
         return when {
             synchronizationFilter.kinds != null && synchronizationFilter.search != null -> {
                 logger.d("observeFilteredNostrEvents: $synchronizationFilter")
@@ -834,7 +834,7 @@ class DatabaseNostrRepository(
         }
     }
 
-    override suspend fun observeNostrEventsMatching(synchronizationFilter: SynchronizationFilter): Flow<List<com.machankura.bennu.compose.database.model.intermdiate.LocalNostrEvent>> {
+    override suspend fun observeNostrEventsMatching(synchronizationFilter: SynchronizationFilter): Flow<List<mobi.giza.compose.database.model.intermdiate.LocalNostrEvent>> {
         return database.nostrEventDao().observeNostrEventsMatchingFilter(
             NostrEventFilterQuery.build(synchronizationFilter)
         )
@@ -925,50 +925,50 @@ class DatabaseNostrRepository(
         return if (onlyGroupEvents && nothingElseAsked) rooms.toTypedArray() else null
     }
 
-    override suspend fun observeLocalNostrEventById(nostrEventId: String): Flow<com.machankura.bennu.compose.database.model.intermdiate.LocalNostrEvent?> {
+    override suspend fun observeLocalNostrEventById(nostrEventId: String): Flow<mobi.giza.compose.database.model.intermdiate.LocalNostrEvent?> {
         return database.nostrEventDao().observeNostrEventById(nostrEventId)
     }
 
-    override suspend fun searchableProfiles(excludingPublicKeys: Array<HexKey>): List<com.machankura.bennu.compose.database.model.Profile> {
+    override suspend fun searchableProfiles(excludingPublicKeys: Array<HexKey>): List<mobi.giza.compose.database.model.Profile> {
         return database.profileDao().getAllProfilesExcludingOnesWithThesePublicKeys(
             excludedPublicKeys = excludingPublicKeys
         )
     }
 
-    override suspend fun filterProfiles(searchTerm: String): List<com.machankura.bennu.compose.database.model.intermdiate.LocalProfile> {
+    override suspend fun filterProfiles(searchTerm: String): List<mobi.giza.compose.database.model.intermdiate.LocalProfile> {
         return database.profileDao().filterProfiles(searchTerm = searchTerm)
     }
 
 
-    override suspend fun observeProfileWithFollowers(publicKey: String): Flow<com.machankura.bennu.compose.database.model.intermdiate.LocalProfileWithFollowers?> {
+    override suspend fun observeProfileWithFollowers(publicKey: String): Flow<mobi.giza.compose.database.model.intermdiate.LocalProfileWithFollowers?> {
         return database.profileDao().observeProfileWithFollowersByPublicKey(publicKey)
     }
 
-    override suspend fun observeProfileWithFollowing(publicKey: String): Flow<com.machankura.bennu.compose.database.model.intermdiate.LocalProfileWithFollowing?> {
+    override suspend fun observeProfileWithFollowing(publicKey: String): Flow<mobi.giza.compose.database.model.intermdiate.LocalProfileWithFollowing?> {
         return database.profileDao().observeProfileWithFollowingByPublicKey(publicKey)
     }
 
-    override suspend fun getRecentSearches(): List<com.machankura.bennu.compose.database.model.RecentSearch> {
+    override suspend fun getRecentSearches(): List<mobi.giza.compose.database.model.RecentSearch> {
         return database.recentSearchDao().getAllRecentSearches()
     }
 
-    override suspend fun removeRecentSearch(recentSearch: com.machankura.bennu.compose.database.model.RecentSearch) {
+    override suspend fun removeRecentSearch(recentSearch: mobi.giza.compose.database.model.RecentSearch) {
         database.recentSearchDao().deleteRecentSearch(recentSearch)
     }
 
     override suspend fun saveSearchQuery(
         query: String,
-        synchronizationFilterArray: com.machankura.bennu.compose.database.model.typealiases.SynchronizationFilterArray?
+        synchronizationFilterArray: mobi.giza.compose.database.model.typealiases.SynchronizationFilterArray?
     ) {
         database.recentSearchDao().upsert(
-            com.machankura.bennu.compose.database.model.RecentSearch(
+            mobi.giza.compose.database.model.RecentSearch(
                 query = query,
                 synchronizationFilters = synchronizationFilterArray
             )
         )
     }
 
-    override suspend fun observePublicKeyRelays(publicKey: String): Flow<List<com.machankura.bennu.compose.database.model.Relay>> {
+    override suspend fun observePublicKeyRelays(publicKey: String): Flow<List<mobi.giza.compose.database.model.Relay>> {
         return database.relayDao().observePublicKeyRelays(publicKey)
     }
 

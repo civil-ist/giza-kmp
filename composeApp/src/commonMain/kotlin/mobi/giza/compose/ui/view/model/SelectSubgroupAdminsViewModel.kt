@@ -1,10 +1,10 @@
-package com.machankura.bennu.compose.ui.view.model
+package mobi.giza.compose.ui.view.model
 
-import com.machankura.bennu.compose.ui.view.state.canGuard
-import com.machankura.bennu.compose.ui.view.state.onlyGuarded
-import com.machankura.bennu.compose.database.model.subgroupWalletPolicy
-import com.machankura.bennu.compose.nostr.subgroup.isDecided
-import com.machankura.bennu.compose.nostr.subgroup.SubgroupWalletPolicy
+import mobi.giza.compose.ui.view.state.canGuard
+import mobi.giza.compose.ui.view.state.onlyGuarded
+import mobi.giza.compose.database.model.subgroupWalletPolicy
+import mobi.giza.compose.nostr.subgroup.isDecided
+import mobi.giza.compose.nostr.subgroup.SubgroupWalletPolicy
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -17,20 +17,20 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import androidx.lifecycle.viewModelScope
 import co.touchlab.kermit.Logger
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
-import com.machankura.bennu.compose.identity.Identity
+import mobi.giza.compose.identity.Identity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import com.machankura.bennu.compose.database.model.types.ChatRoomType
-import com.machankura.bennu.compose.managers.MarmotGroupCreation
-import com.machankura.bennu.compose.repository.ChatRepository
-import com.machankura.bennu.compose.repository.DkgRepository
-import com.machankura.bennu.compose.ui.composable.navigation.routes.ChatRoomMessagingRoute
-import com.machankura.bennu.compose.ui.composable.navigation.routes.Route
-import com.machankura.bennu.compose.ui.view.state.SelectSubgroupAdminsUIState
+import mobi.giza.compose.database.model.types.ChatRoomType
+import mobi.giza.compose.managers.MarmotGroupCreation
+import mobi.giza.compose.repository.ChatRepository
+import mobi.giza.compose.repository.DkgRepository
+import mobi.giza.compose.ui.composable.navigation.routes.ChatRoomMessagingRoute
+import mobi.giza.compose.ui.composable.navigation.routes.Route
+import mobi.giza.compose.ui.view.state.SelectSubgroupAdminsUIState
 
 /**
  * Who runs a subgroup, what it is called, on what quorum, and whether its wallet

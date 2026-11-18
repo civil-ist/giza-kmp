@@ -1,36 +1,36 @@
-package com.machankura.bennu.compose.database.model
+package mobi.giza.compose.database.model
 
-import com.machankura.bennu.compose.managers.GroupLightningWalletManager
-import com.machankura.bennu.compose.nostr.lightning.GroupLightningOperatorStatementEvent
-import com.machankura.bennu.compose.text.grouped
+import mobi.giza.compose.managers.GroupLightningWalletManager
+import mobi.giza.compose.nostr.lightning.GroupLightningOperatorStatementEvent
+import mobi.giza.compose.text.grouped
 import fr.acinq.bitcoin.Satoshi
-import com.machankura.bennu.compose.nostr.lightning.GroupLightningAuthorisationEvent
-import com.machankura.bennu.compose.nostr.lightning.GroupLightningWalletStatementEvent
-import com.machankura.bennu.compose.nostr.lightning.GroupLightningEvents
-import com.machankura.bennu.compose.text.describe
-import com.machankura.bennu.compose.text.BlockDuration
-import com.machankura.bennu.compose.nostr.wallet.MemberWalletPolicyEvent
+import mobi.giza.compose.nostr.lightning.GroupLightningAuthorisationEvent
+import mobi.giza.compose.nostr.lightning.GroupLightningWalletStatementEvent
+import mobi.giza.compose.nostr.lightning.GroupLightningEvents
+import mobi.giza.compose.text.describe
+import mobi.giza.compose.text.BlockDuration
+import mobi.giza.compose.nostr.wallet.MemberWalletPolicyEvent
 import androidx.room3.Entity
 import androidx.room3.ForeignKey
 import androidx.room3.Index
 import androidx.room3.PrimaryKey
 import com.vitorpamplona.quartz.experimental.nip82SoftwareApps.application.name
-import com.machankura.bennu.compose.database.BennuDatabase
-import com.machankura.bennu.compose.database.model.traits.LocalStoreEntity
-import com.machankura.bennu.compose.database.model.traits.SoftDeletableEntity
-import com.machankura.bennu.compose.database.model.traits.TimestampedEntity
-import com.machankura.bennu.compose.database.model.traits.UserViewableEntity
-import com.machankura.bennu.compose.exceptions.MarmotUnprocessableInnerEventException
-import com.machankura.bennu.compose.managers.ChronicleManager
-import com.machankura.bennu.compose.managers.MemberWalletManager
-import com.machankura.bennu.compose.nostr.wallet.GroupKeyNoticeEvent
-import com.machankura.bennu.compose.nostr.wallet.MemberWalletCertificateEvent
-import com.machankura.bennu.compose.nostr.wallet.MemberWalletRequestEvent
-import com.machankura.bennu.compose.managers.GroupKeyStateManager
-import com.machankura.bennu.compose.managers.GroupWalletManager
-import com.machankura.bennu.compose.managers.GuardianManager
-import com.machankura.bennu.compose.managers.SubgroupManager
-import com.machankura.bennu.compose.extensions.toHex
+import mobi.giza.compose.database.GizaDatabase
+import mobi.giza.compose.database.model.traits.LocalStoreEntity
+import mobi.giza.compose.database.model.traits.SoftDeletableEntity
+import mobi.giza.compose.database.model.traits.TimestampedEntity
+import mobi.giza.compose.database.model.traits.UserViewableEntity
+import mobi.giza.compose.exceptions.MarmotUnprocessableInnerEventException
+import mobi.giza.compose.managers.ChronicleManager
+import mobi.giza.compose.managers.MemberWalletManager
+import mobi.giza.compose.nostr.wallet.GroupKeyNoticeEvent
+import mobi.giza.compose.nostr.wallet.MemberWalletCertificateEvent
+import mobi.giza.compose.nostr.wallet.MemberWalletRequestEvent
+import mobi.giza.compose.managers.GroupKeyStateManager
+import mobi.giza.compose.managers.GroupWalletManager
+import mobi.giza.compose.managers.GuardianManager
+import mobi.giza.compose.managers.SubgroupManager
+import mobi.giza.compose.extensions.toHex
 import com.vitorpamplona.quartz.marmot.GroupEventResult
 import com.vitorpamplona.quartz.marmot.foundation.appEvents.MarmotAppEvent
 import com.vitorpamplona.quartz.marmot.mip03GroupMessages.GroupEvent
@@ -43,19 +43,19 @@ import com.vitorpamplona.quartz.nip50Search.SearchRelayListEvent
 import com.vitorpamplona.quartz.nip51Lists.relayLists.BlockedRelayListEvent
 import com.vitorpamplona.quartz.nip65RelayList.AdvertisedRelayListEvent
 import com.vitorpamplona.quartz.nipC7Chats.ChatEvent
-import com.machankura.bennu.compose.nostr.dkg.DkgRitualEvents
-import com.machankura.bennu.compose.nostr.frost.FrostSigningEvents
-import com.machankura.bennu.compose.nostr.frost.GroupKeyStateEvent
-import com.machankura.bennu.compose.nostr.subgroup.SubgroupBirthCertificateEvent
-import com.machankura.bennu.compose.nostr.wallet.GroupWallet
-import com.machankura.bennu.compose.nostr.wallet.GroupWalletStatementEvent
-import com.machankura.bennu.compose.nostr.wallet.GuardedWalletNoticeEvent
-import com.machankura.bennu.compose.nostr.chronicle.ChronicleEvent
-import com.machankura.bennu.compose.nostr.chronicle.ChronicleRequestEvent
+import mobi.giza.compose.nostr.dkg.DkgRitualEvents
+import mobi.giza.compose.nostr.frost.FrostSigningEvents
+import mobi.giza.compose.nostr.frost.GroupKeyStateEvent
+import mobi.giza.compose.nostr.subgroup.SubgroupBirthCertificateEvent
+import mobi.giza.compose.nostr.wallet.GroupWallet
+import mobi.giza.compose.nostr.wallet.GroupWalletStatementEvent
+import mobi.giza.compose.nostr.wallet.GuardedWalletNoticeEvent
+import mobi.giza.compose.nostr.chronicle.ChronicleEvent
+import mobi.giza.compose.nostr.chronicle.ChronicleRequestEvent
 import co.touchlab.kermit.Logger
 import com.vitorpamplona.quartz.nip01Core.core.firstTagValue
 import com.vitorpamplona.quartz.nip59Giftwrap.wraps.GiftWrapEvent
-import com.machankura.bennu.compose.nostr.MarmotDirectMessage
+import mobi.giza.compose.nostr.MarmotDirectMessage
 import kotlin.time.Clock
 import kotlin.time.Instant
 
@@ -899,7 +899,7 @@ data class ChatMessage(
          * key that says so.
          */
         private suspend fun directMessage(
-            database: BennuDatabase,
+            database: GizaDatabase,
             activeKeyPair: KeyPair,
             groupEvent: GroupEvent,
             chatRoomId: String,
@@ -1012,7 +1012,7 @@ data class ChatMessage(
          * which yields false, exactly as before.
          */
         suspend fun fromGroupEventResult(
-            database: BennuDatabase,
+            database: GizaDatabase,
             activeKeyPair: KeyPair,
             groupEvent: GroupEvent,
             groupEventResult: GroupEventResult,
@@ -1309,11 +1309,11 @@ data class ChatMessage(
          * writes carries it.
          */
         /** A member as a transcript line names them: their profile's name, or the start of their key. */
-        internal suspend fun memberName(database: BennuDatabase, publicKey: HexKey): String =
+        internal suspend fun memberName(database: GizaDatabase, publicKey: HexKey): String =
             database.profileDao().getProfileByPublicKey(publicKey)?.humanReadableNameOrPubkey() ?: publicKey.take(8)
 
         internal suspend fun applyInnerEvent(
-            database: BennuDatabase,
+            database: GizaDatabase,
             groupId: String,
             event: Event,
             marmotGroupEventId: HexKey?,

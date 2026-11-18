@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.ui.composable
+package mobi.giza.compose.ui.composable
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -20,21 +20,21 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import com.machankura.bennu.compose.ui.composable.widgets.LocalCanSign
-import com.machankura.bennu.compose.ui.theme.spacing
-import bennu.composeapp.generated.resources.Res
+import mobi.giza.compose.ui.composable.widgets.LocalCanSign
+import mobi.giza.compose.ui.theme.spacing
+import mobi.giza.compose.resources.Res
 import org.jetbrains.compose.resources.stringResource
-import bennu.composeapp.generated.resources.invite_a_friend
-import bennu.composeapp.generated.resources.skip_for_now
-import bennu.composeapp.generated.resources.tell_friends_to_join_you_so_your_feed_stays
-import bennu.composeapp.generated.resources.view_and_accept_invites_you_may_have
-import bennu.composeapp.generated.resources.view_invites
-import bennu.composeapp.generated.resources.who_will_you_be_passing_the_aux_to
+import mobi.giza.compose.resources.invite_a_friend
+import mobi.giza.compose.resources.skip_for_now
+import mobi.giza.compose.resources.tell_friends_to_join_you_so_your_feed_stays
+import mobi.giza.compose.resources.view_and_accept_invites_you_may_have
+import mobi.giza.compose.resources.view_invites
+import mobi.giza.compose.resources.who_will_you_be_passing_the_aux_to
 import androidx.compose.material3.SnackbarHost
-import com.machankura.bennu.compose.ui.composable.widgets.LocalSnackbarHostState
-import com.machankura.bennu.compose.ui.composable.widgets.buttons.ExtendedFab
-import com.machankura.bennu.compose.ui.theme.readableContent
-import com.machankura.bennu.compose.ui.theme.ConformancePreviews
+import mobi.giza.compose.ui.composable.widgets.LocalSnackbarHostState
+import mobi.giza.compose.ui.composable.widgets.buttons.ExtendedFab
+import mobi.giza.compose.ui.theme.readableContent
+import mobi.giza.compose.ui.theme.ConformancePreviews
 
 @Composable
 fun SocialPreconditionScreen(
@@ -124,7 +124,7 @@ fun SocialPreconditionScreen(
 @ConformancePreviews
 @Composable
 private fun SocialPreconditionScreenPreview() {
-    com.machankura.bennu.compose.ui.theme.BennuTheme {
+    mobi.giza.compose.ui.theme.GizaTheme {
         Surface(
             modifier = Modifier.padding(MaterialTheme.spacing.space250)
         ) {

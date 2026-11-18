@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.wallet
+package mobi.giza.compose.wallet
 
 import fr.acinq.bitcoin.Block
 import fr.acinq.bitcoin.Chain

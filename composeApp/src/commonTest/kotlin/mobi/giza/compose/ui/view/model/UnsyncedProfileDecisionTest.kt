@@ -1,14 +1,14 @@
-package com.machankura.bennu.compose.ui.view.model
+package mobi.giza.compose.ui.view.model
 
-import com.machankura.bennu.compose.database.GENESIS_AT
-import com.machankura.bennu.compose.database.model.NostrEvent
-import com.machankura.bennu.compose.database.model.Profile
-import com.machankura.bennu.compose.database.model.SynchronizeNostrEventRequest
-import com.machankura.bennu.compose.database.model.UnsignedNostrEvent
-import com.machankura.bennu.compose.database.model.intermdiate.LocalAccount
-import com.machankura.bennu.compose.database.model.types.SynchronizationFilter
-import com.machankura.bennu.compose.nostr.SignInSync
-import com.machankura.bennu.compose.ui.view.state.UnsyncedProfileUIState
+import mobi.giza.compose.database.GENESIS_AT
+import mobi.giza.compose.database.model.NostrEvent
+import mobi.giza.compose.database.model.Profile
+import mobi.giza.compose.database.model.SynchronizeNostrEventRequest
+import mobi.giza.compose.database.model.UnsignedNostrEvent
+import mobi.giza.compose.database.model.intermdiate.LocalAccount
+import mobi.giza.compose.database.model.types.SynchronizationFilter
+import mobi.giza.compose.nostr.SignInSync
+import mobi.giza.compose.ui.view.state.UnsyncedProfileUIState
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.time.Instant

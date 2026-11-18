@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.ui.composable.widgets.content
+package mobi.giza.compose.ui.composable.widgets.content
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
@@ -19,23 +19,23 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.machankura.bennu.compose.ui.theme.spacing
-import bennu.composeapp.generated.resources.Res
+import mobi.giza.compose.ui.theme.spacing
+import mobi.giza.compose.resources.Res
 import org.jetbrains.compose.resources.stringResource
-import bennu.composeapp.generated.resources.ended
-import bennu.composeapp.generated.resources.live
-import bennu.composeapp.generated.resources.live_stream
-import bennu.composeapp.generated.resources.loading_stream
+import mobi.giza.compose.resources.ended
+import mobi.giza.compose.resources.live
+import mobi.giza.compose.resources.live_stream
+import mobi.giza.compose.resources.loading_stream
 
 @Composable
 internal fun LiveStreamCardContent(
-    event: com.machankura.bennu.compose.database.model.NostrEvent?,
+    event: mobi.giza.compose.database.model.NostrEvent?,
     streamUrl: String?,
     image: String?,
     title: String?,
     summary: String?,
     status: String?,
-    profile: com.machankura.bennu.compose.database.model.Profile?,
+    profile: mobi.giza.compose.database.model.Profile?,
     author: String,
     onProfileClick: ((String) -> Unit)?
 ) {
@@ -141,7 +141,7 @@ internal fun LiveStreamCardContent(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.padding(top = MaterialTheme.spacing.space75)
                 ) {
-                    com.machankura.bennu.compose.ui.composable.widgets.profile.ProfileAvatar(
+                    mobi.giza.compose.ui.composable.widgets.profile.ProfileAvatar(
                         profile = profile,
                         publicKey = event.pubKey,
                         size = 20.dp

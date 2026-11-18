@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.database.repository
+package mobi.giza.compose.database.repository
 
 import androidx.room3.Room
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
@@ -6,12 +6,12 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
-import com.machankura.bennu.compose.database.BennuDatabase
-import com.machankura.bennu.compose.database.builder.getRoomDatabase
-import com.machankura.bennu.compose.database.model.ChatRoom
-import com.machankura.bennu.compose.database.model.NostrEvent
-import com.machankura.bennu.compose.database.model.Participant
-import com.machankura.bennu.compose.database.model.Profile
+import mobi.giza.compose.database.GizaDatabase
+import mobi.giza.compose.database.builder.getRoomDatabase
+import mobi.giza.compose.database.model.ChatRoom
+import mobi.giza.compose.database.model.NostrEvent
+import mobi.giza.compose.database.model.Participant
+import mobi.giza.compose.database.model.Profile
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -26,8 +26,8 @@ import kotlin.test.assertNull
  */
 class FindDirectMessageRoomJvmTest {
 
-    private val db: BennuDatabase = getRoomDatabase(
-        Room.inMemoryDatabaseBuilder<BennuDatabase>()
+    private val db: GizaDatabase = getRoomDatabase(
+        Room.inMemoryDatabaseBuilder<GizaDatabase>()
     )
     private val scope = CoroutineScope(Job())
     private val repository = DatabaseChatRepository(db, scope)

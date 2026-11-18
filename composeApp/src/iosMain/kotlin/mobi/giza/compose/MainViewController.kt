@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose
+package mobi.giza.compose
 
 import androidx.compose.ui.window.ComposeUIViewController
 import androidx.navigation.compose.rememberNavController
@@ -7,9 +7,9 @@ import fr.acinq.phoenix.PhoenixGlobal
 fun MainViewController() = ComposeUIViewController {
     val navController = rememberNavController()
 
-    BennuApp(
+    GizaApp(
         navController = navController,
-        bennuGlobal = BennuGlobal(
+        gizaGlobal = GizaGlobal(
             platformContext = PlatformContext()
         ),
         phoenixGlobal = PhoenixGlobal(

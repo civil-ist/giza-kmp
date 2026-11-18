@@ -1,18 +1,18 @@
-package com.machankura.bennu.compose.managers
+package mobi.giza.compose.managers
 
-import com.machankura.bennu.compose.nostr.subgroup.allows
+import mobi.giza.compose.nostr.subgroup.allows
 import co.touchlab.kermit.Logger
-import com.machankura.bennu.compose.database.BennuDatabase
-import com.machankura.bennu.compose.database.model.ChatMessage
-import com.machankura.bennu.compose.database.model.MarmotInnerEvent
-import com.machankura.bennu.compose.database.model.intermdiate.LocalChatRoom
-import com.machankura.bennu.compose.nostr.frost.GroupKeyStateEvent
-import com.machankura.bennu.compose.nostr.subgroup.SubgroupBirthCertificateEvent
-import com.machankura.bennu.compose.nostr.wallet.GroupWalletStatementEvent
-import com.machankura.bennu.compose.nostr.wallet.GuardedWalletNoticeEvent
-import com.machankura.bennu.compose.nostr.wallet.MemberWalletCertificateEvent
-import com.machankura.bennu.compose.wallet.GroupSpend
-import com.machankura.bennu.compose.wallet.GroupWalletRollout
+import mobi.giza.compose.database.GizaDatabase
+import mobi.giza.compose.database.model.ChatMessage
+import mobi.giza.compose.database.model.MarmotInnerEvent
+import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
+import mobi.giza.compose.nostr.frost.GroupKeyStateEvent
+import mobi.giza.compose.nostr.subgroup.SubgroupBirthCertificateEvent
+import mobi.giza.compose.nostr.wallet.GroupWalletStatementEvent
+import mobi.giza.compose.nostr.wallet.GuardedWalletNoticeEvent
+import mobi.giza.compose.nostr.wallet.MemberWalletCertificateEvent
+import mobi.giza.compose.wallet.GroupSpend
+import mobi.giza.compose.wallet.GroupWalletRollout
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.crypto.EventHasher
@@ -263,7 +263,7 @@ object GuardianManager {
      * them. [known] are birth certificates that came to hand some other way --
      * those the statements told to the holding room carry.
      */
-    private suspend fun named(database: BennuDatabase, wallet: GuardedWallet, known: List<Event> = emptyList()): GuardedWallet {
+    private suspend fun named(database: GizaDatabase, wallet: GuardedWallet, known: List<Event> = emptyList()): GuardedWallet {
         val member = wallet.subject as? GuardedSubject.Member ?: return wallet
         val name = database.profileDao().getProfileByPublicKey(member.ownerPublicKey)?.humanReadableNameOrPubkey()
         val guardians = wallet.account.guardians
@@ -298,7 +298,7 @@ object GuardianManager {
      * own key state (every device in the room). `docs/member-wallet-guarding-group.md`, D3.
      */
     suspend fun foundingNameOf(
-        database: BennuDatabase,
+        database: GizaDatabase,
         roomId: String,
         parentRoomId: String,
         carried: List<Event> = emptyList(),
@@ -306,7 +306,7 @@ object GuardianManager {
 
     /** The birth certificate [foundingNameOf] reads the name off, checked, or null. */
     suspend fun foundingCertificateOf(
-        database: BennuDatabase,
+        database: GizaDatabase,
         roomId: String,
         parentRoomId: String,
         carried: List<Event> = emptyList(),
@@ -357,7 +357,7 @@ object GuardianManager {
      * the earliest decides the guardians and a later one naming others is
      * ignored, so a forwarder cannot move the addresses an ancestor watches.
      */
-    suspend fun guardedWalletsOf(database: BennuDatabase, ancestorChatRoomId: String): List<GuardedWallet> {
+    suspend fun guardedWalletsOf(database: GizaDatabase, ancestorChatRoomId: String): List<GuardedWallet> {
         val thresholdPublicKey = GroupWalletManager.thresholdKeyFor(database, ancestorChatRoomId) ?: return emptyList()
         val order = compareBy<GuardedWallet>({ it.openedAt }, { it.statement.id })
 
@@ -392,7 +392,7 @@ object GuardianManager {
 
     /** The guarded wallet [ancestorChatRoomId] holds for [descendantChatRoomId] on [chain] at [account], or null. */
     suspend fun guardedWalletFor(
-        database: BennuDatabase,
+        database: GizaDatabase,
         ancestorChatRoomId: String,
         descendantChatRoomId: String,
         chain: Chain,
@@ -420,7 +420,7 @@ object GuardianManager {
      * about -- passed on a generation further. Each with the guardian rooms this
      * device is a member of and has not told yet.
      */
-    suspend fun shareableFrom(database: BennuDatabase, chatRoomId: String, chain: Chain): List<Shareable> {
+    suspend fun shareableFrom(database: GizaDatabase, chatRoomId: String, chain: Chain): List<Shareable> {
         val own = GroupWalletManager.walletFor(database, chatRoomId, chain)
             ?.takeIf { it.account.isGuarded }
             ?.let { wallet ->
@@ -454,7 +454,7 @@ object GuardianManager {
      * profile that is not the one in it -- and not told yet. Nothing for a
      * statement this device does not believe ([believable]).
      */
-    private suspend fun targetsFor(database: BennuDatabase, statement: Event, fromChatRoomId: String, withCertificate: Boolean = false): List<LocalChatRoom> {
+    private suspend fun targetsFor(database: GizaDatabase, statement: Event, fromChatRoomId: String, withCertificate: Boolean = false): List<LocalChatRoom> {
         val believed = believable(statement) ?: return emptyList()
         val profile = database.chatRoomDao().findChatRoomById(fromChatRoomId)?.chatRoom?.userPublicKey
 
@@ -475,7 +475,7 @@ object GuardianManager {
      * notices carried it is told again, once, so the name reaches it.
      * `docs/member-wallet-guarding-group.md`, D5.
      */
-    internal suspend fun told(database: BennuDatabase, chatRoomId: String, statementId: HexKey, withCertificate: Boolean = false): Boolean =
+    internal suspend fun told(database: GizaDatabase, chatRoomId: String, statementId: HexKey, withCertificate: Boolean = false): Boolean =
         database.groupSignedEventDao().getById(statementId)?.chatRoomId.equals(chatRoomId, ignoreCase = true) ||
             database.marmotInnerEventDao()
                 .getByChatRoomAndKinds(chatRoomId, listOf(GuardedWalletNoticeEvent.KIND))
@@ -488,7 +488,7 @@ object GuardianManager {
      * Null for a subgroup's statement, which carries its own.
      * `docs/member-wallet-guarding-group.md`, D4.
      */
-    private suspend fun guardianCertificateFor(database: BennuDatabase, statement: Event, chatRoomId: String): Event? {
+    private suspend fun guardianCertificateFor(database: GizaDatabase, statement: Event, chatRoomId: String): Event? {
         if (statement.kind != MemberWalletCertificateEvent.KIND) return null
         val guardians = believable(statement)?.guardians ?: return null
         val parent = guardians.getOrNull(1) ?: return null
@@ -511,7 +511,7 @@ object GuardianManager {
      *
      * Returns the rooms told.
      */
-    suspend fun forward(database: BennuDatabase, statement: Event, chatRoomId: String, whenElected: Boolean): List<LocalChatRoom> {
+    suspend fun forward(database: GizaDatabase, statement: Event, chatRoomId: String, whenElected: Boolean): List<LocalChatRoom> {
         val sender = database.chatRoomDao().findChatRoomById(chatRoomId)?.chatRoom?.userPublicKey ?: return emptyList()
         val members = database.participantDao().findParticipantsByChatRoomId(chatRoomId).map { it.participantPublicKey.lowercase() }.toSet()
 
@@ -539,7 +539,7 @@ object GuardianManager {
      * `docs/guarded-wallet-forwarding.md`, Phase 4. Run as the group's chat and
      * its wallet screen open. Returns how many groups were told.
      */
-    suspend fun forwardAll(database: BennuDatabase, chatRoomId: String): Int {
+    suspend fun forwardAll(database: GizaDatabase, chatRoomId: String): Int {
         if (!GroupWalletRollout.FORWARDS_GUARDED_WALLETS) return 0
         val own = CHAINS.mapNotNull { chain ->
             GroupWalletManager.walletFor(database, chatRoomId, chain)?.takeIf { it.account.isGuarded }?.signedEvent?.toEvent()
@@ -558,7 +558,7 @@ object GuardianManager {
      * `GroupWalletRollout.FORWARDS_GUARDED_WALLETS`, and never failing the
      * arrival it rides on -- forwarding is an extra, and the arrival is the thing.
      */
-    suspend fun forwardOnArrival(database: BennuDatabase, statement: Event, chatRoomId: String) {
+    suspend fun forwardOnArrival(database: GizaDatabase, statement: Event, chatRoomId: String) {
         if (!GroupWalletRollout.FORWARDS_GUARDED_WALLETS) return
         runCatching { forward(database, statement, chatRoomId, whenElected = true) }
             .onSuccess { told -> if (told.isNotEmpty()) logger.i("Forwarded ${statement.id.take(8)} from $chatRoomId to ${told.size} group(s) above") }
@@ -578,7 +578,7 @@ object GuardianManager {
      * carried as a tag -- `GuardedWalletNoticeEvent`.
      */
     suspend fun share(
-        database: BennuDatabase,
+        database: GizaDatabase,
         statement: Event,
         rooms: List<LocalChatRoom>,
         userPublicKey: HexKey,
@@ -672,7 +672,7 @@ object GuardianManager {
      * written by whichever device reads the chain first, and every device that
      * reads it afterwards finds it already there.
      */
-    suspend fun recordTaken(database: BennuDatabase, chatRoomId: String, taken: List<Taken>): Int {
+    suspend fun recordTaken(database: GizaDatabase, chatRoomId: String, taken: List<Taken>): Int {
         val written = database.chatMessageDao().getChatMessagesByChatRoomId(chatRoomId)
             .map { it.chatMessage }
             .filter { it.messageType == ChatMessage.TYPE_GUARDIAN_SPEND }
@@ -707,7 +707,7 @@ object GuardianManager {
      * line saying a wallet was shared would read as the group being told
      * something it was not.
      */
-    suspend fun describeNotice(database: BennuDatabase, chatRoomId: String, notice: Event): String? {
+    suspend fun describeNotice(database: GizaDatabase, chatRoomId: String, notice: Event): String? {
         val statement = GuardedWalletNoticeEvent.statementOf(notice) ?: return null
         val thresholdPublicKey = GroupWalletManager.thresholdKeyFor(database, chatRoomId) ?: return null
         val wallet = verify(statement, chatRoomId, thresholdPublicKey) ?: return null
@@ -726,7 +726,7 @@ object GuardianManager {
     }
 
     /** [subject] with its member's profile name, where this device knows one. */
-    private suspend fun named(database: BennuDatabase, subject: GuardedSubject): GuardedSubject {
+    private suspend fun named(database: GizaDatabase, subject: GuardedSubject): GuardedSubject {
         val member = subject as? GuardedSubject.Member ?: return subject
         val name = database.profileDao().getProfileByPublicKey(member.ownerPublicKey)?.humanReadableNameOrPubkey()
         return member.copy(ownerName = name)
@@ -737,7 +737,7 @@ object GuardianManager {
      * filed or sent -- is the first [chatRoomId] holds: no other notice in the
      * room carries the statement, and the room did not sign it itself.
      */
-    private suspend fun firstNoticeOf(database: BennuDatabase, chatRoomId: String, statementId: HexKey, excludingNotice: HexKey): Boolean {
+    private suspend fun firstNoticeOf(database: GizaDatabase, chatRoomId: String, statementId: HexKey, excludingNotice: HexKey): Boolean {
         if (database.groupSignedEventDao().getById(statementId)?.chatRoomId.equals(chatRoomId, ignoreCase = true)) return false
         return database.marmotInnerEventDao()
             .getByChatRoomAndKinds(chatRoomId, listOf(GuardedWalletNoticeEvent.KIND))

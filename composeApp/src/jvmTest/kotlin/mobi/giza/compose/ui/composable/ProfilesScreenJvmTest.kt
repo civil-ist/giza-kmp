@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.ui.composable
+package mobi.giza.compose.ui.composable
 
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.test.ComposeUiTest
@@ -25,15 +25,15 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
 import okio.Path.Companion.toPath
-import com.machankura.bennu.compose.database.model.Profile
-import com.machankura.bennu.compose.extensions.hexToNpubHrp
-import com.machankura.bennu.compose.identity.Identity
-import com.machankura.bennu.compose.identity.IdentityKind
-import com.machankura.bennu.compose.identity.StoredIdentity
-import com.machankura.bennu.compose.repository.NostrRepository
-import com.machankura.bennu.compose.ui.composable.widgets.ProvideSnackbarHost
-import com.machankura.bennu.compose.ui.theme.BennuTheme
-import com.machankura.bennu.compose.ui.view.model.ProfilesViewModel
+import mobi.giza.compose.database.model.Profile
+import mobi.giza.compose.extensions.hexToNpubHrp
+import mobi.giza.compose.identity.Identity
+import mobi.giza.compose.identity.IdentityKind
+import mobi.giza.compose.identity.StoredIdentity
+import mobi.giza.compose.repository.NostrRepository
+import mobi.giza.compose.ui.composable.widgets.ProvideSnackbarHost
+import mobi.giza.compose.ui.theme.GizaTheme
+import mobi.giza.compose.ui.view.model.ProfilesViewModel
 import java.nio.file.Files
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -98,7 +98,7 @@ class ProfilesScreenJvmTest {
 
     @Composable
     private fun Screen(viewModel: ProfilesViewModel, onRetry: () -> Unit = {}) {
-        BennuTheme {
+        GizaTheme {
             ProvideSnackbarHost {
                 ProfilesScreen(
                     viewModel = viewModel,

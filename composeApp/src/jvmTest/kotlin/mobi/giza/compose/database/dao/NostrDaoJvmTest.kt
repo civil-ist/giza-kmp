@@ -1,16 +1,16 @@
-package com.machankura.bennu.compose.database.dao
+package mobi.giza.compose.database.dao
 
 import androidx.room3.Room
 import com.vitorpamplona.quartz.nip01Core.core.toHexKey
 import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
 import kotlinx.coroutines.runBlocking
-import com.machankura.bennu.compose.database.BennuDatabase
-import com.machankura.bennu.compose.database.builder.getRoomDatabase
-import com.machankura.bennu.compose.database.model.BroadcastNostrEventRequest
-import com.machankura.bennu.compose.database.model.ChatRoom
-import com.machankura.bennu.compose.database.model.NostrEvent
-import com.machankura.bennu.compose.database.model.Profile
-import com.machankura.bennu.compose.database.model.UnsignedNostrEvent
+import mobi.giza.compose.database.GizaDatabase
+import mobi.giza.compose.database.builder.getRoomDatabase
+import mobi.giza.compose.database.model.BroadcastNostrEventRequest
+import mobi.giza.compose.database.model.ChatRoom
+import mobi.giza.compose.database.model.NostrEvent
+import mobi.giza.compose.database.model.Profile
+import mobi.giza.compose.database.model.UnsignedNostrEvent
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -32,8 +32,8 @@ import kotlin.time.Instant
  */
 class NostrDaoJvmTest {
 
-    private val db: BennuDatabase = getRoomDatabase(
-        Room.inMemoryDatabaseBuilder<BennuDatabase>()
+    private val db: GizaDatabase = getRoomDatabase(
+        Room.inMemoryDatabaseBuilder<GizaDatabase>()
     )
 
     @AfterTest
@@ -296,7 +296,7 @@ class NostrDaoJvmTest {
             event(marmotGroupEventId, Instant.fromEpochSeconds(1_000), kind = 445)
         )
         db.marmotGroupEventDao().upsert(
-            com.machankura.bennu.compose.database.model.MarmotGroupEvent(
+            mobi.giza.compose.database.model.MarmotGroupEvent(
                 id = marmotGroupEventId,
                 userPublicKey = author,
                 publicKey = author,
@@ -307,7 +307,7 @@ class NostrDaoJvmTest {
             )
         )
         db.chatMessageDao().upsert(
-            com.machankura.bennu.compose.database.model.ChatMessage(
+            mobi.giza.compose.database.model.ChatMessage(
                 content = "a sent message",
                 chatRoomId = roomId,
                 senderPublicKey = author,

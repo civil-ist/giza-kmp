@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.ui.composable.widgets.dialogs
+package mobi.giza.compose.ui.composable.widgets.dialogs
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -25,16 +25,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import com.machankura.bennu.compose.ui.composable.navigation.routes.Route
+import mobi.giza.compose.ui.composable.navigation.routes.Route
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
-import com.machankura.bennu.compose.ui.theme.spacing
-import bennu.composeapp.generated.resources.Res
+import mobi.giza.compose.ui.theme.spacing
+import mobi.giza.compose.resources.Res
 import org.jetbrains.compose.resources.stringResource
-import bennu.composeapp.generated.resources.close
-import bennu.composeapp.generated.resources.create_new_chat
-import bennu.composeapp.generated.resources.direct_message_via_npub
-import bennu.composeapp.generated.resources.start_a_group_chat
+import mobi.giza.compose.resources.close
+import mobi.giza.compose.resources.create_new_chat
+import mobi.giza.compose.resources.direct_message_via_npub
+import mobi.giza.compose.resources.start_a_group_chat
 
 
 @OptIn(ExperimentalMaterial3Api::class)

@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.identity
+package mobi.giza.compose.identity
 
 import androidx.room3.Room
 import fr.acinq.bitcoin.PrivateKey
@@ -24,24 +24,24 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
-import com.machankura.bennu.compose.database.BennuDatabase
-import com.machankura.bennu.compose.database.builder.getRoomDatabase
-import com.machankura.bennu.compose.database.model.UnsignedNostrEvent
-import com.machankura.bennu.compose.database.repository.DatabaseChatRepository
-import com.machankura.bennu.compose.database.repository.DatabaseMarmotRepository
-import com.machankura.bennu.compose.database.repository.DatabaseNostrRepository
-import com.machankura.bennu.compose.extensions.getGlobalPrefs
-import com.machankura.bennu.compose.ui.view.model.CreateProfileViewModel
-import com.machankura.bennu.compose.ui.view.model.NavigationViewModel
-import com.machankura.bennu.compose.ui.view.model.NotaryViewModel
-import com.machankura.bennu.compose.ui.view.model.SignInToProfileViewModel
-import com.machankura.bennu.compose.ui.view.model.SovereignWalletViewModel
-import com.machankura.bennu.compose.ui.view.model.WritingSeedState
-import com.machankura.bennu.compose.ui.view.model.bareKeyProfileWriter
-import com.machankura.bennu.compose.ui.view.model.seedProfileWriter
-import com.machankura.bennu.compose.ui.view.state.CreateProfileUIState
-import com.machankura.bennu.compose.ui.view.state.NavigationUIState
-import com.machankura.bennu.compose.ui.view.state.StartupChoice
+import mobi.giza.compose.database.GizaDatabase
+import mobi.giza.compose.database.builder.getRoomDatabase
+import mobi.giza.compose.database.model.UnsignedNostrEvent
+import mobi.giza.compose.database.repository.DatabaseChatRepository
+import mobi.giza.compose.database.repository.DatabaseMarmotRepository
+import mobi.giza.compose.database.repository.DatabaseNostrRepository
+import mobi.giza.compose.extensions.getGlobalPrefs
+import mobi.giza.compose.ui.view.model.CreateProfileViewModel
+import mobi.giza.compose.ui.view.model.NavigationViewModel
+import mobi.giza.compose.ui.view.model.NotaryViewModel
+import mobi.giza.compose.ui.view.model.SignInToProfileViewModel
+import mobi.giza.compose.ui.view.model.SovereignWalletViewModel
+import mobi.giza.compose.ui.view.model.WritingSeedState
+import mobi.giza.compose.ui.view.model.bareKeyProfileWriter
+import mobi.giza.compose.ui.view.model.seedProfileWriter
+import mobi.giza.compose.ui.view.state.CreateProfileUIState
+import mobi.giza.compose.ui.view.state.NavigationUIState
+import mobi.giza.compose.ui.view.state.StartupChoice
 import java.io.File
 import java.nio.file.Files
 import kotlin.test.AfterTest
@@ -74,7 +74,7 @@ class MultipleProfilesRoundTripJvmTest {
     private lateinit var appDir: File
     private lateinit var phoenixGlobal: PhoenixGlobal
 
-    private val db: BennuDatabase = getRoomDatabase(Room.inMemoryDatabaseBuilder<BennuDatabase>())
+    private val db: GizaDatabase = getRoomDatabase(Room.inMemoryDatabaseBuilder<GizaDatabase>())
     private val scope = CoroutineScope(Job() + Dispatchers.IO)
     private val nostrRepository = DatabaseNostrRepository(db, scope)
     private val chatRepository = DatabaseChatRepository(db, scope)

@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose
+package mobi.giza.compose
 
 import java.io.File
 import kotlin.test.Test

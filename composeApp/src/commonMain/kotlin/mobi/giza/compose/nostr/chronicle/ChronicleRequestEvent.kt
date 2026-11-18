@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.nostr.chronicle
+package mobi.giza.compose.nostr.chronicle
 
 import androidx.compose.runtime.Immutable
 import com.vitorpamplona.quartz.nip01Core.core.Event

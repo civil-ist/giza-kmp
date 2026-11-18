@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.database.migrations
+package mobi.giza.compose.database.migrations
 
 import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
@@ -42,7 +42,7 @@ class RemoveDocumentsMigrationJvmTest {
 
     private val schemas: File =
         (File("schemas").takeIf { it.isDirectory } ?: File("composeApp/schemas"))
-            .resolve("com.machankura.bennu.compose.database.BennuDatabase")
+            .resolve("mobi.giza.compose.database.GizaDatabase")
 
     private fun entities(version: Int): List<JsonObject> =
         Json.parseToJsonElement(schemas.resolve("$version.json").readText())

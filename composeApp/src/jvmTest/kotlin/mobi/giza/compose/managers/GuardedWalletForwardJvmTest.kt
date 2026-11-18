@@ -1,20 +1,20 @@
-package com.machankura.bennu.compose.managers
+package mobi.giza.compose.managers
 
 import androidx.room3.Room
-import com.machankura.bennu.compose.database.BennuDatabase
-import com.machankura.bennu.compose.database.builder.getRoomDatabase
-import com.machankura.bennu.compose.database.model.GroupSignedEvent
-import com.machankura.bennu.compose.managers.GroupFixtures.birthCertificate
-import com.machankura.bennu.compose.managers.GroupFixtures.fileKeyState
-import com.machankura.bennu.compose.managers.GroupFixtures.keyMaterial
-import com.machankura.bennu.compose.managers.GroupFixtures.roomOf
-import com.machankura.bennu.compose.managers.GroupFixtures.signedAsRoom
-import com.machankura.bennu.compose.managers.GroupFixtures.signingRoom
-import com.machankura.bennu.compose.managers.GroupFixtures.thresholdKeyOf
-import com.machankura.bennu.compose.nostr.subgroup.SubgroupBirthCertificateEvent
-import com.machankura.bennu.compose.nostr.wallet.GuardedWalletNoticeEvent
-import com.machankura.bennu.compose.nostr.wallet.MemberWalletCertificateEvent
-import com.machankura.bennu.compose.nostr.wallet.MemberWalletRequestEvent
+import mobi.giza.compose.database.GizaDatabase
+import mobi.giza.compose.database.builder.getRoomDatabase
+import mobi.giza.compose.database.model.GroupSignedEvent
+import mobi.giza.compose.managers.GroupFixtures.birthCertificate
+import mobi.giza.compose.managers.GroupFixtures.fileKeyState
+import mobi.giza.compose.managers.GroupFixtures.keyMaterial
+import mobi.giza.compose.managers.GroupFixtures.roomOf
+import mobi.giza.compose.managers.GroupFixtures.signedAsRoom
+import mobi.giza.compose.managers.GroupFixtures.signingRoom
+import mobi.giza.compose.managers.GroupFixtures.thresholdKeyOf
+import mobi.giza.compose.nostr.subgroup.SubgroupBirthCertificateEvent
+import mobi.giza.compose.nostr.wallet.GuardedWalletNoticeEvent
+import mobi.giza.compose.nostr.wallet.MemberWalletCertificateEvent
+import mobi.giza.compose.nostr.wallet.MemberWalletRequestEvent
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import fr.acinq.bitcoin.ByteVector32
 import fr.acinq.bitcoin.Chain
@@ -38,7 +38,7 @@ import kotlin.test.assertTrue
  * guards a member's wallet: the wallet's guardians are `G`, `M` and `R`.
  */
 class GuardedWalletForwardJvmTest {
-    private val db: BennuDatabase = getRoomDatabase(Room.inMemoryDatabaseBuilder<BennuDatabase>())
+    private val db: GizaDatabase = getRoomDatabase(Room.inMemoryDatabaseBuilder<GizaDatabase>())
 
     @AfterTest
     fun closeDb() = db.close()
@@ -189,7 +189,7 @@ class GuardedWalletForwardJvmTest {
 
     /** [event] arriving in [chatRoomId] as the inbound path and a completed signing session both deliver it. */
     private suspend fun arrives(event: Event, chatRoomId: String) {
-        com.machankura.bennu.compose.database.model.ChatMessage.applyInnerEvent(
+        mobi.giza.compose.database.model.ChatMessage.applyInnerEvent(
             database = db,
             groupId = chatRoomId,
             event = event,
@@ -233,7 +233,7 @@ class GuardedWalletForwardJvmTest {
         inAllThree()
         val guardians = SubgroupBirthCertificateEvent.parseGuardians(groupCertificate.tags)!!
         val account = GroupWalletDerivation.account(thresholdKeyOf(group), chain, 0, guardians)
-        val template = com.machankura.bennu.compose.nostr.wallet.GroupWalletStatementEvent.template(account, groupCertificate)
+        val template = mobi.giza.compose.nostr.wallet.GroupWalletStatementEvent.template(account, groupCertificate)
         val statement = signedAsRoom(group, template.kind, template.tags, template.content, template.createdAt)
 
         arrives(statement, groupRoom)
@@ -244,7 +244,7 @@ class GuardedWalletForwardJvmTest {
     @Test
     fun `a plain wallet statement is told to nobody`(): Unit = runBlocking {
         inAllThree()
-        val template = com.machankura.bennu.compose.nostr.wallet.GroupWalletStatementEvent.template(GroupWalletDerivation.account(thresholdKeyOf(middle), chain))
+        val template = mobi.giza.compose.nostr.wallet.GroupWalletStatementEvent.template(GroupWalletDerivation.account(thresholdKeyOf(middle), chain))
         arrives(signedAsRoom(middle, template.kind, template.tags, template.content, template.createdAt), middleRoom)
         assertTrue(noticesIn(rootRoom).isEmpty())
     }
@@ -270,7 +270,7 @@ class GuardedWalletForwardJvmTest {
     fun `the catch-up through the repository, as opening the room runs it`(): Unit = runBlocking {
         inAllThree()
         signedInGroup()
-        val repository = com.machankura.bennu.compose.database.repository.DatabaseChatRepository(db, kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO))
+        val repository = mobi.giza.compose.database.repository.DatabaseChatRepository(db, kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO))
 
         assertEquals(2, repository.forwardGuardedWallets(groupRoom), "the middle group and the root")
         assertEquals(0, repository.forwardGuardedWallets(middleRoom), "the root has heard, and the group signed it")
@@ -280,14 +280,14 @@ class GuardedWalletForwardJvmTest {
 
     private suspend fun sharedLinesIn(chatRoomId: String) =
         db.chatMessageDao().getChatMessagesByChatRoomId(chatRoomId).map { it.chatMessage }
-            .filter { it.messageType == com.machankura.bennu.compose.database.model.ChatMessage.TYPE_GUARDED_WALLET_SHARED }
+            .filter { it.messageType == mobi.giza.compose.database.model.ChatMessage.TYPE_GUARDED_WALLET_SHARED }
 
     /** A notice of [statement] from [forwarder], filed in [chatRoomId] as the inbound path files one. */
     private suspend fun noticeFrom(forwarder: String, chatRoomId: String, statement: Event, at: Long): Event {
         val tags = arrayOf(arrayOf("h", chatRoomId))
         val id = com.vitorpamplona.quartz.nip01Core.crypto.EventHasher.hashId(forwarder, at, GuardedWalletNoticeEvent.KIND, tags, statement.toJson())
         db.marmotInnerEventDao().upsert(
-            com.machankura.bennu.compose.database.model.MarmotInnerEvent(
+            mobi.giza.compose.database.model.MarmotInnerEvent(
                 id = id, publicKey = forwarder, kind = GuardedWalletNoticeEvent.KIND,
                 createdAt = kotlin.time.Instant.fromEpochSeconds(at), tags = tags, content = statement.toJson(), chatRoomId = chatRoomId,
             )

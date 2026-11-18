@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.ui.composable
+package mobi.giza.compose.ui.composable
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -31,43 +31,43 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
-import bennu.composeapp.generated.resources.Res
-import bennu.composeapp.generated.resources.a_shared_key_needs_at_least_members
-import bennu.composeapp.generated.resources.couldn_t_load_this_group
-import bennu.composeapp.generated.resources.couldn_t_read_your_keys
-import bennu.composeapp.generated.resources.couldn_t_start_the_key_ceremony
-import bennu.composeapp.generated.resources.everyone_has_to_be_online_at_the_same_time
-import bennu.composeapp.generated.resources.how_many_members_will_it_take_to_sign
-import bennu.composeapp.generated.resources.of
-import bennu.composeapp.generated.resources.shared_key
-import bennu.composeapp.generated.resources.shared_key_for
-import bennu.composeapp.generated.resources.start_key_ceremony
-import bennu.composeapp.generated.resources.the_group_can_hold_one_key_together_split_so
-import bennu.composeapp.generated.resources.this_is_fixed_once_the_ceremony_runs
-import bennu.composeapp.generated.resources.this_room_was_made_from_a_key_the_group_already_holds
+import mobi.giza.compose.resources.Res
+import mobi.giza.compose.resources.a_shared_key_needs_at_least_members
+import mobi.giza.compose.resources.couldn_t_load_this_group
+import mobi.giza.compose.resources.couldn_t_read_your_keys
+import mobi.giza.compose.resources.couldn_t_start_the_key_ceremony
+import mobi.giza.compose.resources.everyone_has_to_be_online_at_the_same_time
+import mobi.giza.compose.resources.how_many_members_will_it_take_to_sign
+import mobi.giza.compose.resources.of
+import mobi.giza.compose.resources.shared_key
+import mobi.giza.compose.resources.shared_key_for
+import mobi.giza.compose.resources.start_key_ceremony
+import mobi.giza.compose.resources.the_group_can_hold_one_key_together_split_so
+import mobi.giza.compose.resources.this_is_fixed_once_the_ceremony_runs
+import mobi.giza.compose.resources.this_room_was_made_from_a_key_the_group_already_holds
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import org.jetbrains.compose.resources.stringResource
-import com.machankura.bennu.compose.database.model.ChatRoom
-import com.machankura.bennu.compose.database.model.intermdiate.LocalChatRoom
-import com.machankura.bennu.compose.identity.Identity
-import com.machankura.bennu.compose.managers.ChillDkgRitualManager
-import com.machankura.bennu.compose.repository.ChatRepository
-import com.machankura.bennu.compose.repository.DkgRepository
-import com.machankura.bennu.compose.ui.composable.widgets.Decorative
-import com.machankura.bennu.compose.ui.composable.widgets.EmptyState
-import com.machankura.bennu.compose.ui.composable.widgets.ErrorState
-import com.machankura.bennu.compose.ui.composable.widgets.LoadingDataIndicator
-import com.machankura.bennu.compose.ui.composable.widgets.LocalSnackbarHostState
-import com.machankura.bennu.compose.ui.composable.widgets.NavigateBackButton
-import com.machankura.bennu.compose.ui.composable.widgets.ScreenStateTransition
-import com.machankura.bennu.compose.ui.theme.BennuTheme
-import com.machankura.bennu.compose.ui.theme.ConformancePreviews
-import com.machankura.bennu.compose.ui.theme.readableContent
-import com.machankura.bennu.compose.ui.theme.spacing
-import com.machankura.bennu.compose.ui.view.model.CreateSharedKeyViewModel
-import com.machankura.bennu.compose.ui.view.state.CreateSharedKeyUIState
+import mobi.giza.compose.database.model.ChatRoom
+import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
+import mobi.giza.compose.identity.Identity
+import mobi.giza.compose.managers.ChillDkgRitualManager
+import mobi.giza.compose.repository.ChatRepository
+import mobi.giza.compose.repository.DkgRepository
+import mobi.giza.compose.ui.composable.widgets.Decorative
+import mobi.giza.compose.ui.composable.widgets.EmptyState
+import mobi.giza.compose.ui.composable.widgets.ErrorState
+import mobi.giza.compose.ui.composable.widgets.LoadingDataIndicator
+import mobi.giza.compose.ui.composable.widgets.LocalSnackbarHostState
+import mobi.giza.compose.ui.composable.widgets.NavigateBackButton
+import mobi.giza.compose.ui.composable.widgets.ScreenStateTransition
+import mobi.giza.compose.ui.theme.GizaTheme
+import mobi.giza.compose.ui.theme.ConformancePreviews
+import mobi.giza.compose.ui.theme.readableContent
+import mobi.giza.compose.ui.theme.spacing
+import mobi.giza.compose.ui.view.model.CreateSharedKeyViewModel
+import mobi.giza.compose.ui.view.state.CreateSharedKeyUIState
 
 /**
  * Starts a NIP-17 group's own key ceremony: the quorum, and one button.
@@ -278,7 +278,7 @@ private fun SharedKeyQuorumStepper(
 @ConformancePreviews
 @Composable
 private fun CreateSharedKeyScreenPreview() {
-    BennuTheme {
+    GizaTheme {
         Surface(modifier = Modifier.fillMaxSize()) {
             CreateSharedKeyScreen(
                 activeUserPublicKey = "",

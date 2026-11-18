@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.ui.view.model
+package mobi.giza.compose.ui.view.model
 
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.runtime.MutableState
@@ -10,9 +10,9 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
-import com.machankura.bennu.compose.database.model.NegentropySynchronizeRequest
-import com.machankura.bennu.compose.database.model.types.SynchronizationFilter
-import com.machankura.bennu.compose.nostr.Relays
+import mobi.giza.compose.database.model.NegentropySynchronizeRequest
+import mobi.giza.compose.database.model.types.SynchronizationFilter
+import mobi.giza.compose.nostr.Relays
 import co.touchlab.kermit.Logger
 import com.vitorpamplona.quartz.marmot.mip00KeyPackages.KeyPackageEvent
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
@@ -44,16 +44,16 @@ enum class MetadataEventDetailType {
 }
 
 class MetadataEventDetailViewModel(
-    initialMetadataEventDetailUIState: com.machankura.bennu.compose.ui.view.state.MetadataEventDetailUIState = com.machankura.bennu.compose.ui.view.state.MetadataEventDetailUIState.Loading,
+    initialMetadataEventDetailUIState: mobi.giza.compose.ui.view.state.MetadataEventDetailUIState = mobi.giza.compose.ui.view.state.MetadataEventDetailUIState.Loading,
     val activeUserPublicKey: HexKey,
     val eventPublicKey: HexKey,
-    val nostrRepository: com.machankura.bennu.compose.repository.NostrRepository,
+    val nostrRepository: mobi.giza.compose.repository.NostrRepository,
     val pagerState: PagerState
 ): ViewModel() {
 
     val isActionPending: MutableState<Boolean> = mutableStateOf(false)
 
-    var metadataEventDetailUIState: com.machankura.bennu.compose.ui.view.state.MetadataEventDetailUIState by mutableStateOf(initialMetadataEventDetailUIState)
+    var metadataEventDetailUIState: mobi.giza.compose.ui.view.state.MetadataEventDetailUIState by mutableStateOf(initialMetadataEventDetailUIState)
         private set
 
     val logger = Logger.withTag("MetadataEventDetailViewModel")
@@ -99,7 +99,7 @@ class MetadataEventDetailViewModel(
             ).collect { relations ->
                 logger.d("We found relations: $relations")
 
-                metadataEventDetailUIState = com.machankura.bennu.compose.ui.view.state.MetadataEventDetailUIState.Loaded(
+                metadataEventDetailUIState = mobi.giza.compose.ui.view.state.MetadataEventDetailUIState.Loaded(
                     isActiveUser = isActiveUser(activeUserPublicKey),
                     followingActiveUserConnection = relations.find { connection -> connection.sourcePublicKey == eventPublicKey && connection.destinationPublicKey == activeUserPublicKey },
                     followedByActiveUserConnection = relations.find { connection -> connection.sourcePublicKey == activeUserPublicKey && connection.destinationPublicKey == eventPublicKey }
@@ -127,7 +127,7 @@ class MetadataEventDetailViewModel(
         metadataEventDetailType: MetadataEventDetailType
     ) = when (metadataEventDetailType) {
         MetadataEventDetailType.Posts -> {
-            com.machankura.bennu.compose.database.model.types.SynchronizationFilter(
+            mobi.giza.compose.database.model.types.SynchronizationFilter(
                 authors = arrayOf(
                     eventPublicKey
                 ),
@@ -139,7 +139,7 @@ class MetadataEventDetailViewModel(
             )
         }
         MetadataEventDetailType.Replies -> {
-            com.machankura.bennu.compose.database.model.types.SynchronizationFilter(
+            mobi.giza.compose.database.model.types.SynchronizationFilter(
                 authors = arrayOf(
                     eventPublicKey
                 ),
@@ -152,7 +152,7 @@ class MetadataEventDetailViewModel(
             )
         }
         MetadataEventDetailType.Articles -> {
-            com.machankura.bennu.compose.database.model.types.SynchronizationFilter(
+            mobi.giza.compose.database.model.types.SynchronizationFilter(
                 authors = arrayOf(
                     eventPublicKey
                 ),
@@ -163,7 +163,7 @@ class MetadataEventDetailViewModel(
             )
         }
         MetadataEventDetailType.Followers -> {
-            com.machankura.bennu.compose.database.model.types.SynchronizationFilter(
+            mobi.giza.compose.database.model.types.SynchronizationFilter(
                 authors = arrayOf(
                     eventPublicKey
                 ),
@@ -175,7 +175,7 @@ class MetadataEventDetailViewModel(
             )
         }
         MetadataEventDetailType.Following -> {
-            com.machankura.bennu.compose.database.model.types.SynchronizationFilter(
+            mobi.giza.compose.database.model.types.SynchronizationFilter(
                 authors = arrayOf(
                     eventPublicKey
                 ),
@@ -186,7 +186,7 @@ class MetadataEventDetailViewModel(
             )
         }
         MetadataEventDetailType.Zaps -> {
-            com.machankura.bennu.compose.database.model.types.SynchronizationFilter(
+            mobi.giza.compose.database.model.types.SynchronizationFilter(
                 authors = arrayOf(
                     eventPublicKey
                 ),
@@ -198,7 +198,7 @@ class MetadataEventDetailViewModel(
             )
         }
         MetadataEventDetailType.Photos -> {
-            com.machankura.bennu.compose.database.model.types.SynchronizationFilter(
+            mobi.giza.compose.database.model.types.SynchronizationFilter(
                 authors = arrayOf(
                     eventPublicKey
                 ),
@@ -209,7 +209,7 @@ class MetadataEventDetailViewModel(
             )
         }
         MetadataEventDetailType.Shorts -> {
-            com.machankura.bennu.compose.database.model.types.SynchronizationFilter(
+            mobi.giza.compose.database.model.types.SynchronizationFilter(
                 authors = arrayOf(
                     eventPublicKey
                 ),
@@ -220,7 +220,7 @@ class MetadataEventDetailViewModel(
             )
         }
         MetadataEventDetailType.Videos -> {
-            com.machankura.bennu.compose.database.model.types.SynchronizationFilter(
+            mobi.giza.compose.database.model.types.SynchronizationFilter(
                 authors = arrayOf(
                     eventPublicKey
                 ),
@@ -231,7 +231,7 @@ class MetadataEventDetailViewModel(
             )
         }
         MetadataEventDetailType.Bookmarks -> {
-            com.machankura.bennu.compose.database.model.types.SynchronizationFilter(
+            mobi.giza.compose.database.model.types.SynchronizationFilter(
                 authors = arrayOf(
                     eventPublicKey
                 ),
@@ -242,7 +242,7 @@ class MetadataEventDetailViewModel(
             )
         }
         MetadataEventDetailType.Reports -> {
-            com.machankura.bennu.compose.database.model.types.SynchronizationFilter(
+            mobi.giza.compose.database.model.types.SynchronizationFilter(
                 authors = arrayOf(
                     eventPublicKey
                 ),
@@ -253,7 +253,7 @@ class MetadataEventDetailViewModel(
             )
         }
         MetadataEventDetailType.Relays -> {
-            com.machankura.bennu.compose.database.model.types.SynchronizationFilter(
+            mobi.giza.compose.database.model.types.SynchronizationFilter(
                 authors = arrayOf(
                     eventPublicKey
                 ),
@@ -297,7 +297,7 @@ class MetadataEventDetailViewModel(
             val contactListTagList = followUsers.map { it }
 
             nostrRepository.saveUnsignedNostrEvent(
-                com.machankura.bennu.compose.database.model.UnsignedNostrEvent(
+                mobi.giza.compose.database.model.UnsignedNostrEvent(
                     pubKey = activeUserPublicKey,
                     kind = ContactListEvent.KIND,
                     tags = contactListTagList.toTypedArray(),
@@ -309,7 +309,7 @@ class MetadataEventDetailViewModel(
         }
     }
 
-    fun unfollow(connection: com.machankura.bennu.compose.database.model.Connection) {
+    fun unfollow(connection: mobi.giza.compose.database.model.Connection) {
         isActionPending.value = true
 
         viewModelScope.launch(Dispatchers.IO) {
@@ -324,7 +324,7 @@ class MetadataEventDetailViewModel(
                     logger.d("User is not being followed so no need to unfollow: $eventPublicKey")
                 } else {
                     nostrRepository.saveUnsignedNostrEvent(
-                        com.machankura.bennu.compose.database.model.UnsignedNostrEvent(
+                        mobi.giza.compose.database.model.UnsignedNostrEvent(
                             pubKey = activeUserPublicKey,
                             kind = ContactListEvent.KIND,
                             tags = contactListEvent.tags.filter { it.size > 1 && it[1] != eventPublicKey }
@@ -348,7 +348,7 @@ class MetadataEventDetailViewModel(
         fun factory(
             activeUserPublicKey: HexKey,
             publicKey: HexKey,
-            nostrRepository: com.machankura.bennu.compose.repository.NostrRepository,
+            nostrRepository: mobi.giza.compose.repository.NostrRepository,
             pagerState: PagerState
         ): ViewModelProvider.Factory = viewModelFactory {
             initializer {

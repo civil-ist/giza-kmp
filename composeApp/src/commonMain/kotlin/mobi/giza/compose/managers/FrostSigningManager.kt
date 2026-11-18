@@ -1,13 +1,13 @@
-package com.machankura.bennu.compose.managers
+package mobi.giza.compose.managers
 
-import com.machankura.bennu.compose.nostr.subgroup.allows
-import com.machankura.bennu.compose.nostr.frost.GroupKeyStateEvent
+import mobi.giza.compose.nostr.subgroup.allows
+import mobi.giza.compose.nostr.frost.GroupKeyStateEvent
 import fr.acinq.bitcoin.OutPoint
-import com.machankura.bennu.compose.database.model.GroupTransaction
-import com.machankura.bennu.compose.database.model.types.FrostSigningSubject
-import com.machankura.bennu.compose.nostr.wallet.GroupWalletStatementEvent
-import com.machankura.bennu.compose.nostr.wallet.MemberWalletCertificateEvent
-import com.machankura.bennu.compose.wallet.GroupSpend
+import mobi.giza.compose.database.model.GroupTransaction
+import mobi.giza.compose.database.model.types.FrostSigningSubject
+import mobi.giza.compose.nostr.wallet.GroupWalletStatementEvent
+import mobi.giza.compose.nostr.wallet.MemberWalletCertificateEvent
+import mobi.giza.compose.wallet.GroupSpend
 import fr.acinq.bitcoin.ByteVector64
 import fr.acinq.bitcoin.Chain
 import fr.acinq.bitcoin.Crypto
@@ -17,8 +17,8 @@ import fr.acinq.bitcoin.crypto.frost.TweakCache
 import fr.acinq.bitcoin.psbt.Psbt
 import fr.acinq.secp256k1.Hex
 import co.touchlab.kermit.Logger
-import com.machankura.bennu.compose.network.serialization.CommonJson
-import com.machankura.bennu.compose.wallet.lightning.GroupSweep
+import mobi.giza.compose.network.serialization.CommonJson
+import mobi.giza.compose.wallet.lightning.GroupSweep
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.core.Kind
@@ -44,23 +44,23 @@ import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
-import com.machankura.bennu.compose.database.BennuDatabase
-import com.machankura.bennu.compose.database.model.ChatMessage
-import com.machankura.bennu.compose.database.model.DkgSession
-import com.machankura.bennu.compose.database.model.FrostSignerMessage
-import com.machankura.bennu.compose.database.model.FrostSigningItem
-import com.machankura.bennu.compose.database.model.FrostSigningSession
-import com.machankura.bennu.compose.database.model.GiftWrapPayload
-import com.machankura.bennu.compose.database.model.GroupKeyState
-import com.machankura.bennu.compose.database.model.GroupSignedEvent
-import com.machankura.bennu.compose.database.model.MarmotInnerEvent
-import com.machankura.bennu.compose.database.model.intermdiate.LocalChatRoom
-import com.machankura.bennu.compose.database.model.types.DkgRitualStage
-import com.machankura.bennu.compose.database.model.types.FrostSigningStage
-import com.machankura.bennu.compose.extensions.toHex
-import com.machankura.bennu.compose.nostr.dkg.DkgRitualEvents
-import com.machankura.bennu.compose.nostr.frost.FrostSigningEvents
-import com.machankura.bennu.compose.nostr.subgroup.SubgroupBirthCertificateEvent
+import mobi.giza.compose.database.GizaDatabase
+import mobi.giza.compose.database.model.ChatMessage
+import mobi.giza.compose.database.model.DkgSession
+import mobi.giza.compose.database.model.FrostSignerMessage
+import mobi.giza.compose.database.model.FrostSigningItem
+import mobi.giza.compose.database.model.FrostSigningSession
+import mobi.giza.compose.database.model.GiftWrapPayload
+import mobi.giza.compose.database.model.GroupKeyState
+import mobi.giza.compose.database.model.GroupSignedEvent
+import mobi.giza.compose.database.model.MarmotInnerEvent
+import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
+import mobi.giza.compose.database.model.types.DkgRitualStage
+import mobi.giza.compose.database.model.types.FrostSigningStage
+import mobi.giza.compose.extensions.toHex
+import mobi.giza.compose.nostr.dkg.DkgRitualEvents
+import mobi.giza.compose.nostr.frost.FrostSigningEvents
+import mobi.giza.compose.nostr.subgroup.SubgroupBirthCertificateEvent
 
 /**
  * Signs a nostr event with a group's FROST threshold key, in one of its rooms.
@@ -245,7 +245,7 @@ object FrostSigningManager {
      * got; anything else falls back as though none was given.
      */
     suspend fun proposeSigning(
-        database: BennuDatabase,
+        database: GizaDatabase,
         localChatRoom: LocalChatRoom,
         userPublicKey: HexKey,
         kind: Kind,
@@ -282,7 +282,7 @@ object FrostSigningManager {
      * session by construction.
      */
     suspend fun proposeSigningBatch(
-        database: BennuDatabase,
+        database: GizaDatabase,
         localChatRoom: LocalChatRoom,
         userPublicKey: HexKey,
         events: List<EventTemplate<*>>,
@@ -317,7 +317,7 @@ object FrostSigningManager {
      * chunk row whose chapter does not exist yet is a foreign key violation.
      */
     suspend fun proposeSigningBatch(
-        database: BennuDatabase,
+        database: GizaDatabase,
         localChatRoom: LocalChatRoom,
         userPublicKey: HexKey,
         lead: EventTemplate<*>,
@@ -394,7 +394,7 @@ object FrostSigningManager {
      * and every step recomputed from stored inputs.
      */
     suspend fun processSigningPayload(
-        database: BennuDatabase,
+        database: GizaDatabase,
         localChatRoom: LocalChatRoom,
         innerEvent: Event,
         userPublicKey: HexKey
@@ -477,7 +477,7 @@ object FrostSigningManager {
      * enough to make it happen.
      */
     private suspend fun acceptProposal(
-        database: BennuDatabase,
+        database: GizaDatabase,
         localChatRoom: LocalChatRoom,
         innerEvent: Event,
         sessionId: String,
@@ -685,7 +685,7 @@ object FrostSigningManager {
      * share of it, or the group has not opened a wallet on [chain] at [account]
      */
     suspend fun proposeSpend(
-        database: BennuDatabase,
+        database: GizaDatabase,
         localChatRoom: LocalChatRoom,
         userPublicKey: HexKey,
         psbt: Psbt,
@@ -762,7 +762,7 @@ object FrostSigningManager {
      * [chain] at [account]
      */
     suspend fun proposeGuardianSpend(
-        database: BennuDatabase,
+        database: GizaDatabase,
         localChatRoom: LocalChatRoom,
         userPublicKey: HexKey,
         psbt: Psbt,
@@ -835,7 +835,7 @@ object FrostSigningManager {
      * wallet nobody opened.
      */
     private suspend fun acceptSpendProposal(
-        database: BennuDatabase,
+        database: GizaDatabase,
         localChatRoom: LocalChatRoom,
         innerEvent: Event,
         sessionId: String,
@@ -949,7 +949,7 @@ object FrostSigningManager {
      * under the account, and the transaction row -- the three things a spend is.
      */
     private suspend fun writeSpend(
-        database: BennuDatabase,
+        database: GizaDatabase,
         session: FrostSigningSession,
         checked: GroupSpend.Checked,
         chain: Chain,
@@ -1001,7 +1001,7 @@ object FrostSigningManager {
      * computation, and a cache taken apart from it could sign for another leaf.
      */
     private suspend fun spendCaches(
-        database: BennuDatabase,
+        database: GizaDatabase,
         session: FrostSigningSession,
         thresholdPublicKey: HexKey,
         items: List<FrostSigningItem>,
@@ -1015,7 +1015,7 @@ object FrostSigningManager {
     }
 
     private suspend fun spendDerivations(
-        database: BennuDatabase,
+        database: GizaDatabase,
         session: FrostSigningSession,
         thresholdPublicKey: HexKey,
         items: List<FrostSigningItem>,
@@ -1040,7 +1040,7 @@ object FrostSigningManager {
      * as this room holds it, with this group as the spender.
      */
     private suspend fun spendContext(
-        database: BennuDatabase,
+        database: GizaDatabase,
         session: FrostSigningSession,
         thresholdPublicKey: HexKey,
     ): SpendContext? {
@@ -1053,7 +1053,7 @@ object FrostSigningManager {
     }
 
     private suspend fun spendAccount(
-        database: BennuDatabase,
+        database: GizaDatabase,
         session: FrostSigningSession,
         thresholdPublicKey: HexKey,
     ): Pair<GroupTransaction, GroupWalletDerivation.Account>? {
@@ -1072,7 +1072,7 @@ object FrostSigningManager {
      * makes. Like a spend, proposing it is agreeing to it.
      */
     suspend fun proposeSweep(
-        database: BennuDatabase,
+        database: GizaDatabase,
         localChatRoom: LocalChatRoom,
         userPublicKey: HexKey,
         sweep: GroupSweep.Sweep,
@@ -1127,7 +1127,7 @@ object FrostSigningManager {
      * as a spend is.
      */
     private suspend fun acceptSweepProposal(
-        database: BennuDatabase,
+        database: GizaDatabase,
         localChatRoom: LocalChatRoom,
         innerEvent: Event,
         sessionId: String,
@@ -1198,7 +1198,7 @@ object FrostSigningManager {
      * network and number, whose basepoints derive from [thresholdPublicKey], and
      * the onchain wallet at [account] it must pay.
      */
-    private suspend fun checkSweep(database: BennuDatabase, chatRoomId: String, thresholdPublicKey: HexKey, chain: Chain, account: Long, sweep: GroupSweep.Sweep): GroupSweep.Result {
+    private suspend fun checkSweep(database: GizaDatabase, chatRoomId: String, thresholdPublicKey: HexKey, chain: Chain, account: Long, sweep: GroupSweep.Sweep): GroupSweep.Result {
         GroupLightningWalletManager.walletFor(database, chatRoomId, chain, sweep.wallet)
             ?: return GroupSweep.Result.Refused("sweeps a Lightning wallet the group has not opened")
         val onchain = GroupWalletManager.walletFor(database, chatRoomId, thresholdPublicKey, chain, account)
@@ -1206,7 +1206,7 @@ object FrostSigningManager {
         return GroupSweep.check(sweep, GroupLightningDerivation.basepoints(thresholdPublicKey, chain, sweep.wallet), onchain.account)
     }
 
-    private suspend fun writeSweep(database: BennuDatabase, session: FrostSigningSession, checked: GroupSweep.Checked, chain: Chain, account: Long) {
+    private suspend fun writeSweep(database: GizaDatabase, session: FrostSigningSession, checked: GroupSweep.Checked, chain: Chain, account: Long) {
         database.frostSigningSessionDao().upsert(session)
         database.frostSigningSessionDao().upsertItems(
             checked.inputs.map { input ->
@@ -1238,7 +1238,7 @@ object FrostSigningManager {
         runCatching { CommonJson.decodeFromString(GroupSweep.Sweep.serializer(), content) }.getOrNull()
 
     /** The sweep a sweep session signs, checked again from its row, or null. */
-    private suspend fun sweepOf(database: BennuDatabase, session: FrostSigningSession, thresholdPublicKey: HexKey): GroupSweep.Checked? {
+    private suspend fun sweepOf(database: GizaDatabase, session: FrostSigningSession, thresholdPublicKey: HexKey): GroupSweep.Checked? {
         val transaction = database.groupTransactionDao().getBySessionId(session.id) ?: return null
         val sweep = decodeSweep(transaction.psbt) ?: return null
         val chain = GroupWalletStatementEvent.chainNamed(transaction.chain) ?: return null
@@ -1246,7 +1246,7 @@ object FrostSigningManager {
     }
 
     /** The sweep [sessionId] signs, as the approval screen shows it, or null for any other session. */
-    suspend fun checkedSweep(database: BennuDatabase, sessionId: String): GroupSweep.Checked? {
+    suspend fun checkedSweep(database: GizaDatabase, sessionId: String): GroupSweep.Checked? {
         val session = database.frostSigningSessionDao().getSessionById(sessionId) ?: return null
         if (session.subject != FrostSigningSubject.SWEEP) return null
         val thresholdPublicKey = database.dkgSessionDao().getSessionById(session.dkgSessionId)?.thresholdPublicKey ?: return null
@@ -1254,7 +1254,7 @@ object FrostSigningManager {
     }
 
     /** A sweep's signatures, each checked under its leaf key, witnessed, and run through the interpreter. */
-    private suspend fun completeSweep(database: BennuDatabase, session: FrostSigningSession, items: List<FrostSigningItem>) {
+    private suspend fun completeSweep(database: GizaDatabase, session: FrostSigningSession, items: List<FrostSigningItem>) {
         val thresholdPublicKey = database.dkgSessionDao().getSessionById(session.dkgSessionId)?.thresholdPublicKey
             ?: throw IllegalStateException("The ceremony this sweep signs under is gone")
         val checked = sweepOf(database, session, thresholdPublicKey) ?: throw IllegalStateException("This sweep no longer checks out")
@@ -1295,7 +1295,7 @@ object FrostSigningManager {
      * vouched for: every input's place under the account, which outputs are
      * change, and a fee computed from amounts the sighashes commit to.
      */
-    suspend fun checkedSpend(database: BennuDatabase, sessionId: String): GroupSpend.Checked? {
+    suspend fun checkedSpend(database: GizaDatabase, sessionId: String): GroupSpend.Checked? {
         val session = database.frostSigningSessionDao().getSessionById(sessionId) ?: return null
         if (session.subject != FrostSigningSubject.TRANSACTION) return null
         val thresholdPublicKey = database.dkgSessionDao().getSessionById(session.dkgSessionId)?.thresholdPublicKey
@@ -1315,7 +1315,7 @@ object FrostSigningManager {
      * A spend none of whose payments claims anything -- every spend to a typed
      * address -- reads no guarded wallets at all.
      */
-    private suspend fun GroupSpend.Result.withFundings(database: BennuDatabase, chatRoomId: String): GroupSpend.Result {
+    private suspend fun GroupSpend.Result.withFundings(database: GizaDatabase, chatRoomId: String): GroupSpend.Result {
         val checked = (this as? GroupSpend.Result.Ok)?.checked ?: return this
         if (checked.payments.all { checked.psbt.outputs[it.index].taprootDerivationPaths.isEmpty() }) return this
         return when (val reading = GroupSpend.fundingsOf(checked, GuardianManager.guardedWalletsOf(database, chatRoomId))) {
@@ -1330,7 +1330,7 @@ object FrostSigningManager {
      * holds them, a finished one included -- until its transaction is on chain,
      * the coins are still unspent as far as Electrum can say.
      */
-    suspend fun reservedOutPoints(database: BennuDatabase, chatRoomId: String): Set<OutPoint> =
+    suspend fun reservedOutPoints(database: GizaDatabase, chatRoomId: String): Set<OutPoint> =
         openSpends(database, chatRoomId)
             .flatMap { psbt -> psbt.global.tx.txIn.map { it.outPoint } }
             .toSet()
@@ -1342,7 +1342,7 @@ object FrostSigningManager {
      * change address reads as unused, and the next spend would pick it again.
      */
     suspend fun reservedChangeIndices(
-        database: BennuDatabase,
+        database: GizaDatabase,
         chatRoomId: String,
         account: GroupWalletDerivation.Account,
     ): Set<Long> =
@@ -1357,7 +1357,7 @@ object FrostSigningManager {
      * [reservedChangeIndices] gives.
      */
     suspend fun reservedFundingIndices(
-        database: BennuDatabase,
+        database: GizaDatabase,
         chatRoomId: String,
         account: GroupWalletDerivation.Account,
     ): Set<Long> =
@@ -1366,7 +1366,7 @@ object FrostSigningManager {
             .toSet()
 
     /** The PSBT of every spend in the room whose session has not failed. */
-    private suspend fun openSpends(database: BennuDatabase, chatRoomId: String): List<Psbt> =
+    private suspend fun openSpends(database: GizaDatabase, chatRoomId: String): List<Psbt> =
         database.groupTransactionDao().getByChatRoomId(chatRoomId)
             .filter { database.frostSigningSessionDao().getSessionById(it.frostSigningSessionId)?.stage != FrostSigningStage.FAILED }
             .mapNotNull { GroupSpend.decode(it.psbt) }
@@ -1385,7 +1385,7 @@ object FrostSigningManager {
      * Once per transaction, by the read of `confirmedAt` before the write; the
      * transcript line rides on the same guard.
      */
-    suspend fun recordConfirmed(database: BennuDatabase, sessionId: String, at: Instant = Clock.System.now()) {
+    suspend fun recordConfirmed(database: GizaDatabase, sessionId: String, at: Instant = Clock.System.now()) {
         val confirmed = database.groupTransactionDao().getBySessionId(sessionId) ?: return
         if (confirmed.confirmedAt != null) return
         val session = database.frostSigningSessionDao().getSessionById(sessionId) ?: return
@@ -1417,7 +1417,7 @@ object FrostSigningManager {
      * spend's coins are still there, and calls this when one was taken by a
      * confirmed transaction. Once per spend, by the read of `replacedByTxid`.
      */
-    suspend fun recordReplaced(database: BennuDatabase, sessionId: String, conflictTxid: String) {
+    suspend fun recordReplaced(database: GizaDatabase, sessionId: String, conflictTxid: String) {
         val lost = database.groupTransactionDao().getBySessionId(sessionId) ?: return
         if (lost.confirmedAt != null || lost.replacedByTxid != null) return
 
@@ -1437,7 +1437,7 @@ object FrostSigningManager {
      * did.
      */
     private suspend fun settleSpendsOf(
-        database: BennuDatabase,
+        database: GizaDatabase,
         chatRoomId: String,
         coins: Set<OutPoint>,
         byTxid: String,
@@ -1482,7 +1482,7 @@ object FrostSigningManager {
      * reads that table.
      */
     private suspend fun completeSpend(
-        database: BennuDatabase,
+        database: GizaDatabase,
         session: FrostSigningSession,
         items: List<FrostSigningItem>,
     ) {
@@ -1533,7 +1533,7 @@ object FrostSigningManager {
             content = when (val guardian = checked.spender as? GroupSpend.Spender.Guardian) {
                 null -> "The group signed a transaction sending ${checked.amountSent.sat} sats, "
                 else -> "The group signed a transaction sending ${checked.amountSent.sat} sats from " +
-                    "${com.machankura.bennu.compose.text.ProposedSpend.guardedWallet(guardian.name, guardian.label)}, "
+                    "${mobi.giza.compose.text.ProposedSpend.guardedWallet(guardian.name, guardian.label)}, "
             } + "with ${checked.fee.sat} sats in fees. It took ${session.threshold} of " +
                 "${session.participantCount} members.",
             actor = session.coordinatorPublicKey
@@ -1555,7 +1555,7 @@ object FrostSigningManager {
      * in the wrong one is a stall with nothing to blame it on.
      */
     private suspend fun replayStoredMessages(
-        database: BennuDatabase,
+        database: GizaDatabase,
         localChatRoom: LocalChatRoom,
         session: FrostSigningSession
     ) {
@@ -1610,7 +1610,7 @@ object FrostSigningManager {
      * so the caller stops rather than trying to advance a dead one.
      */
     private suspend fun record(
-        database: BennuDatabase,
+        database: GizaDatabase,
         session: FrostSigningSession,
         innerEvent: Event
     ): Boolean {
@@ -1731,7 +1731,7 @@ object FrostSigningManager {
      * [fail]'s own guard.
      */
     private suspend fun recordDecline(
-        database: BennuDatabase,
+        database: GizaDatabase,
         session: FrostSigningSession,
         member: HexKey,
         reason: String
@@ -1817,7 +1817,7 @@ object FrostSigningManager {
      * message is delivered twice — repeats no work and skips none.
      */
     private suspend fun advance(
-        database: BennuDatabase,
+        database: GizaDatabase,
         localChatRoom: LocalChatRoom,
         sessionId: String
     ) {
@@ -2075,7 +2075,7 @@ object FrostSigningManager {
      * on a settled one -- so the milestone is written once by construction,
      * like every other line in the transcript.
      */
-    private suspend fun complete(database: BennuDatabase, session: FrostSigningSession) {
+    private suspend fun complete(database: GizaDatabase, session: FrostSigningSession) {
         val items = database.frostSigningSessionDao().getItems(session.id)
         if (items.isEmpty() || items.any { !it.isSigned() }) return
 
@@ -2155,7 +2155,7 @@ object FrostSigningManager {
      * this returns a boolean rather than nothing.
      */
     private suspend fun recordSignedEvents(
-        database: BennuDatabase,
+        database: GizaDatabase,
         session: FrostSigningSession,
         signedEvents: List<Event>
     ): Boolean = try {
@@ -2191,7 +2191,7 @@ object FrostSigningManager {
      * succeeded. It is logged and the session still completes.
      */
     private suspend fun applySignedEvent(
-        database: BennuDatabase,
+        database: GizaDatabase,
         session: FrostSigningSession,
         signedEvent: Event,
         recorded: Boolean
@@ -2277,7 +2277,7 @@ object FrostSigningManager {
      * set on a batch that is entirely ready.
      */
     private suspend fun applyAggregate(
-        database: BennuDatabase,
+        database: GizaDatabase,
         session: FrostSigningSession,
         signerIds: List<Int>,
         aggregatedNonces: List<HexKey>
@@ -2309,7 +2309,7 @@ object FrostSigningManager {
      * signature against the old ones.
      */
     private suspend fun applySignatures(
-        database: BennuDatabase,
+        database: GizaDatabase,
         session: FrostSigningSession,
         signatures: List<HexKey>
     ): Boolean {
@@ -2336,7 +2336,7 @@ object FrostSigningManager {
      * describes. A session with no items is not signed — it is one whose proposal
      * has not landed yet.
      */
-    private suspend fun isSigned(database: BennuDatabase, session: FrostSigningSession): Boolean {
+    private suspend fun isSigned(database: GizaDatabase, session: FrostSigningSession): Boolean {
         val total = database.frostSigningSessionDao().countItems(session.id)
 
         return total > 0 && database.frostSigningSessionDao().countSignedItems(session.id) == total
@@ -2355,7 +2355,7 @@ object FrostSigningManager {
      * aggregate.
      */
     private suspend fun orderedNonces(
-        database: BennuDatabase,
+        database: GizaDatabase,
         session: FrostSigningSession,
         items: Int
     ): List<Pair<Int, List<IndividualNonce>>>? {
@@ -2392,7 +2392,7 @@ object FrostSigningManager {
      * matched to the set the session was created with.
      */
     private suspend fun orderedPartialSignatures(
-        database: BennuDatabase,
+        database: GizaDatabase,
         session: FrostSigningSession,
         signerIds: List<Int>,
         items: Int
@@ -2446,7 +2446,7 @@ object FrostSigningManager {
 
     /** [splitPayload] against the number of events this session signs. */
     private suspend fun splitForSession(
-        database: BennuDatabase,
+        database: GizaDatabase,
         session: FrostSigningSession,
         payload: String
     ): List<HexKey>? {
@@ -2471,7 +2471,7 @@ object FrostSigningManager {
      * with the ceremony that made the key.
      */
     private suspend fun signerIds(
-        database: BennuDatabase,
+        database: GizaDatabase,
         key: DkgSession
     ): Map<HexKey, Int> {
         val hostKeys = database.dkgSessionDao()
@@ -2486,7 +2486,7 @@ object FrostSigningManager {
     }
 
     private suspend fun signerIdOf(
-        database: BennuDatabase,
+        database: GizaDatabase,
         key: DkgSession,
         member: HexKey
     ): Int? = signerIds(database, key)[member]
@@ -2534,7 +2534,7 @@ object FrostSigningManager {
      * runs in is the NIP-17 room the ceremony was held in, which signs nothing
      * else and has no key state of its own.
      */
-    suspend fun completedKey(database: BennuDatabase, chatRoomId: String): DkgSession? {
+    suspend fun completedKey(database: GizaDatabase, chatRoomId: String): DkgSession? {
         GroupKeyStateManager.keyStateFor(database, chatRoomId)?.let { state ->
             database.dkgSessionDao().getSessionById(state.dkgSessionId)?.takeIf { key ->
                 key.stage == DkgRitualStage.COMPLETE &&
@@ -2556,7 +2556,7 @@ object FrostSigningManager {
     }
 
     /** Whether this group can sign at all, read by the UI so it offers nothing that would fail. */
-    suspend fun canSign(database: BennuDatabase, chatRoomId: String): Boolean =
+    suspend fun canSign(database: GizaDatabase, chatRoomId: String): Boolean =
         completedKey(database, chatRoomId) != null
 
     /**
@@ -2610,7 +2610,7 @@ object FrostSigningManager {
      * signs as the group's threshold key, which is what it always did.
      */
     private suspend fun signingPath(
-        database: BennuDatabase,
+        database: GizaDatabase,
         localChatRoom: LocalChatRoom,
         key: DkgSession
     ): List<Long>? {
@@ -2698,7 +2698,7 @@ object FrostSigningManager {
 
     /** This device's own message of [kind], if it has published one. */
     private suspend fun ownMessage(
-        database: BennuDatabase,
+        database: GizaDatabase,
         session: FrostSigningSession,
         kind: Kind
     ): FrostSignerMessage? = database.frostSigningSessionDao().getMessage(
@@ -2715,7 +2715,7 @@ object FrostSigningManager {
      * copying from a stale snapshot.
      */
     private suspend fun update(
-        database: BennuDatabase,
+        database: GizaDatabase,
         session: FrostSigningSession,
         transform: (FrostSigningSession) -> FrostSigningSession
     ): FrostSigningSession {
@@ -2736,7 +2736,7 @@ object FrostSigningManager {
      * walk the UI back down the ladder.
      */
     private suspend fun moveTo(
-        database: BennuDatabase,
+        database: GizaDatabase,
         session: FrostSigningSession,
         stage: FrostSigningStage
     ): FrostSigningSession = update(database, session) { current ->
@@ -2755,7 +2755,7 @@ object FrostSigningManager {
      * is that a member declined, and the abandonment is the arithmetic of it.
      */
     private suspend fun fail(
-        database: BennuDatabase,
+        database: GizaDatabase,
         session: FrostSigningSession,
         reason: String,
         culprit: HexKey = session.userPublicKey,
@@ -2787,7 +2787,7 @@ object FrostSigningManager {
 
     /** The stored session, for reading a column back before overwriting it. */
     private suspend fun current(
-        database: BennuDatabase,
+        database: GizaDatabase,
         session: FrostSigningSession
     ): FrostSigningSession =
         database.frostSigningSessionDao().getSessionById(session.id) ?: session
@@ -2827,7 +2827,7 @@ object FrostSigningManager {
      * stale screen left open across a redelivery should not publish anything.
      */
     suspend fun approve(
-        database: BennuDatabase,
+        database: GizaDatabase,
         localChatRoom: LocalChatRoom,
         sessionId: String
     ) {
@@ -2866,7 +2866,7 @@ object FrostSigningManager {
      * it on the next message rather than never.
      */
     suspend fun decline(
-        database: BennuDatabase,
+        database: GizaDatabase,
         localChatRoom: LocalChatRoom,
         sessionId: String
     ) {
@@ -2983,7 +2983,7 @@ object FrostSigningManager {
      * of three" rather than claiming all of them.
      */
     suspend fun resendAll(
-        database: BennuDatabase,
+        database: GizaDatabase,
         localChatRoom: LocalChatRoom,
         sessionIds: List<String>
     ): Int {
@@ -3003,7 +3003,7 @@ object FrostSigningManager {
     }
 
     suspend fun resend(
-        database: BennuDatabase,
+        database: GizaDatabase,
         localChatRoom: LocalChatRoom,
         sessionId: String
     ): Boolean {
@@ -3184,7 +3184,7 @@ object FrostSigningManager {
      * question they have already closed.
      */
     suspend fun membersOwing(
-        database: BennuDatabase,
+        database: GizaDatabase,
         session: FrostSigningSession
     ): Set<HexKey> {
         val key = database.dkgSessionDao().getSessionById(session.dkgSessionId) ?: return emptySet()
@@ -3244,7 +3244,7 @@ object FrostSigningManager {
      * than leaving the group waiting on a member who has already made up their
      * mind.
      */
-    suspend fun resumeAnswered(database: BennuDatabase, localChatRoom: LocalChatRoom) {
+    suspend fun resumeAnswered(database: GizaDatabase, localChatRoom: LocalChatRoom) {
         val answered = database.frostSigningSessionDao()
             .getSessionsForChatRoom(localChatRoom.chatRoom.id)
             .filter { session ->
@@ -3296,7 +3296,7 @@ object FrostSigningManager {
      * is not a trigger to leave lying around.
      */
     private suspend fun republishOwn(
-        database: BennuDatabase,
+        database: GizaDatabase,
         localChatRoom: LocalChatRoom,
         session: FrostSigningSession
     ) {
@@ -3325,7 +3325,7 @@ object FrostSigningManager {
     }
 
     private suspend fun publishDecline(
-        database: BennuDatabase,
+        database: GizaDatabase,
         localChatRoom: LocalChatRoom,
         session: FrostSigningSession
     ) {
@@ -3360,7 +3360,7 @@ object FrostSigningManager {
      * nobody reads.
      */
     private suspend fun announceResent(
-        database: BennuDatabase,
+        database: GizaDatabase,
         session: FrostSigningSession,
         owed: Int
     ) {
@@ -3386,7 +3386,7 @@ object FrostSigningManager {
         )
     }
 
-    private suspend fun announceStarted(database: BennuDatabase, session: FrostSigningSession) {
+    private suspend fun announceStarted(database: GizaDatabase, session: FrostSigningSession) {
         val count = database.frostSigningSessionDao().countItems(session.id)
 
         announce(
@@ -3409,7 +3409,7 @@ object FrostSigningManager {
      * each one.
      */
     private suspend fun announceApprovalNeeded(
-        database: BennuDatabase,
+        database: GizaDatabase,
         session: FrostSigningSession
     ) {
         if (current(database, session).approvalRequestedAt != null) return
@@ -3439,7 +3439,7 @@ object FrostSigningManager {
      * than what it is called.
      */
     private suspend fun announceStep(
-        database: BennuDatabase,
+        database: GizaDatabase,
         session: FrostSigningSession,
         kind: Kind,
         actor: HexKey
@@ -3500,7 +3500,7 @@ object FrostSigningManager {
      * see [ChatMessage.frostSigningSessionId].
      */
     private suspend fun announce(
-        database: BennuDatabase,
+        database: GizaDatabase,
         session: FrostSigningSession,
         messageType: String,
         content: String,
@@ -3536,7 +3536,7 @@ object FrostSigningManager {
      * again.
      */
     private suspend fun publishOwn(
-        database: BennuDatabase,
+        database: GizaDatabase,
         localChatRoom: LocalChatRoom,
         session: FrostSigningSession,
         kind: Kind,
@@ -3586,7 +3586,7 @@ object FrostSigningManager {
      * failing to tag somebody only stops them hearing.
      */
     private suspend fun broadcast(
-        database: BennuDatabase,
+        database: GizaDatabase,
         localChatRoom: LocalChatRoom,
         session: FrostSigningSession,
         kind: Kind,
@@ -3692,7 +3692,7 @@ object FrostSigningManager {
 
     /** Whether this id is already an outbound row on the room's transport. */
     private suspend fun isQueued(
-        database: BennuDatabase,
+        database: GizaDatabase,
         isMarmotRoom: Boolean,
         id: HexKey
     ): Boolean = if (isMarmotRoom) {

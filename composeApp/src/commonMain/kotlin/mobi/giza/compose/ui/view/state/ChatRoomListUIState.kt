@@ -1,8 +1,8 @@
-package com.machankura.bennu.compose.ui.view.state
+package mobi.giza.compose.ui.view.state
 
 sealed interface ChatRoomListUIState {
     data class Loaded(
-        val chatRoomList: List<com.machankura.bennu.compose.database.model.intermdiate.LocalChatRoom>
+        val chatRoomList: List<mobi.giza.compose.database.model.intermdiate.LocalChatRoom>
     ): ChatRoomListUIState
 
     data object Error: ChatRoomListUIState

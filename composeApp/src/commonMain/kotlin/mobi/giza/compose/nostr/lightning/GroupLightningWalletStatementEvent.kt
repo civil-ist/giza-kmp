@@ -1,6 +1,6 @@
-package com.machankura.bennu.compose.nostr.lightning
+package mobi.giza.compose.nostr.lightning
 
-import com.machankura.bennu.compose.nostr.wallet.GroupWalletStatementEvent
+import mobi.giza.compose.nostr.wallet.GroupWalletStatementEvent
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.core.Kind
 import com.vitorpamplona.quartz.nip01Core.signers.EventTemplate

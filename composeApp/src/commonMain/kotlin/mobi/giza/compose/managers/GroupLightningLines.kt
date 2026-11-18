@@ -1,8 +1,8 @@
-package com.machankura.bennu.compose.managers
+package mobi.giza.compose.managers
 
 import co.touchlab.kermit.Logger
-import com.machankura.bennu.compose.database.BennuDatabase
-import com.machankura.bennu.compose.database.model.ChatMessage
+import mobi.giza.compose.database.GizaDatabase
+import mobi.giza.compose.database.model.ChatMessage
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import kotlin.time.Instant
 
@@ -21,7 +21,7 @@ internal object GroupLightningLines {
     private val logger = Logger.withTag("GroupLightningLines")
 
     suspend fun write(
-        database: BennuDatabase,
+        database: GizaDatabase,
         chatRoomId: String,
         innerEventId: HexKey,
         messageType: String,
@@ -55,7 +55,7 @@ internal object GroupLightningLines {
      * being true, so [factKey] -- the channel, the payment -- is what makes it one line.
      */
     suspend fun writeFact(
-        database: BennuDatabase,
+        database: GizaDatabase,
         chatRoomId: String,
         messageType: String,
         factKey: String,

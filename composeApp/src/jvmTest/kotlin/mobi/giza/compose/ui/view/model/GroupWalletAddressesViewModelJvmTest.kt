@@ -1,14 +1,14 @@
-package com.machankura.bennu.compose.ui.view.model
+package mobi.giza.compose.ui.view.model
 
-import com.machankura.bennu.compose.database.model.GroupSignedEvent
-import com.machankura.bennu.compose.managers.GroupWalletDerivation
-import com.machankura.bennu.compose.nostr.wallet.GroupWallet
-import com.machankura.bennu.compose.nostr.wallet.GroupWalletStatementEvent
-import com.machankura.bennu.compose.repository.ChatRepository
-import com.machankura.bennu.compose.ui.view.state.GroupWalletAddressesUIState
-import com.machankura.bennu.compose.wallet.FakeElectrum
-import com.machankura.bennu.compose.wallet.GroupAddress
-import com.machankura.bennu.compose.wallet.GroupOnchainWallets
+import mobi.giza.compose.database.model.GroupSignedEvent
+import mobi.giza.compose.managers.GroupWalletDerivation
+import mobi.giza.compose.nostr.wallet.GroupWallet
+import mobi.giza.compose.nostr.wallet.GroupWalletStatementEvent
+import mobi.giza.compose.repository.ChatRepository
+import mobi.giza.compose.ui.view.state.GroupWalletAddressesUIState
+import mobi.giza.compose.wallet.FakeElectrum
+import mobi.giza.compose.wallet.GroupAddress
+import mobi.giza.compose.wallet.GroupOnchainWallets
 import fr.acinq.bitcoin.ByteVector32
 import fr.acinq.bitcoin.Chain
 import fr.acinq.bitcoin.PrivateKey

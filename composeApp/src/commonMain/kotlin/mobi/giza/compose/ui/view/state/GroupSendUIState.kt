@@ -1,11 +1,11 @@
-package com.machankura.bennu.compose.ui.view.state
+package mobi.giza.compose.ui.view.state
 
-import com.machankura.bennu.compose.database.model.intermdiate.LocalChatRoom
-import com.machankura.bennu.compose.managers.GuardianManager
-import com.machankura.bennu.compose.wallet.GroupAddress
-import com.machankura.bennu.compose.nostr.wallet.GroupWallet
-import com.machankura.bennu.compose.wallet.GroupSpend
-import com.machankura.bennu.compose.wallet.GroupWalletState
+import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
+import mobi.giza.compose.managers.GuardianManager
+import mobi.giza.compose.wallet.GroupAddress
+import mobi.giza.compose.nostr.wallet.GroupWallet
+import mobi.giza.compose.wallet.GroupSpend
+import mobi.giza.compose.wallet.GroupWalletState
 import fr.acinq.bitcoin.OutPoint
 
 sealed interface GroupSendUIState {

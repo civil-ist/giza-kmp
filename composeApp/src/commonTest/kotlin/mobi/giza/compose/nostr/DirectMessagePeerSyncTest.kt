@@ -1,10 +1,10 @@
-package com.machankura.bennu.compose.nostr
+package mobi.giza.compose.nostr
 
 import com.vitorpamplona.quartz.marmot.mip00KeyPackages.KeyPackageEvent
 import com.vitorpamplona.quartz.nip01Core.metadata.MetadataEvent
 import com.vitorpamplona.quartz.nip17Dm.settings.ChatMessageRelayListEvent
 import com.vitorpamplona.quartz.nip65RelayList.AdvertisedRelayListEvent
-import com.machankura.bennu.compose.database.model.NegentropySynchronizeRequest
+import mobi.giza.compose.database.model.NegentropySynchronizeRequest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull

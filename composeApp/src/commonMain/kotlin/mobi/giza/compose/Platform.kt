@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose
+package mobi.giza.compose
 
 interface Platform {
     val name: String

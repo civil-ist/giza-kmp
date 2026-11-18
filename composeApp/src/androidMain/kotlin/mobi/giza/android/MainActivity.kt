@@ -1,4 +1,4 @@
-package com.machankura.bennu.android
+package mobi.giza.android
 
 import android.content.Intent
 import android.nfc.NfcAdapter
@@ -8,9 +8,9 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.navigation.compose.rememberNavController
 import fr.acinq.phoenix.NFCActivity
-import com.machankura.bennu.compose.PlatformContext
-import com.machankura.bennu.compose.BennuApp
-import com.machankura.bennu.compose.BennuGlobal
+import mobi.giza.compose.PlatformContext
+import mobi.giza.compose.GizaApp
+import mobi.giza.compose.GizaGlobal
 import fr.acinq.phoenix.PhoenixGlobal
 import fr.acinq.phoenix.android.services.HceService
 
@@ -25,9 +25,9 @@ class MainActivity : ComponentActivity(), NFCActivity {
         setContent {
             val navController = rememberNavController()
 
-            BennuApp(
+            GizaApp(
                 navController = navController,
-                bennuGlobal = BennuGlobal(
+                gizaGlobal = GizaGlobal(
                     platformContext = PlatformContext(
                         applicationContext = applicationContext
                     )

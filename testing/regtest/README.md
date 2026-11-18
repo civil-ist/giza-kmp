@@ -72,7 +72,7 @@ call eclair's API, for example `./regtest.sh lsp channels` or `./regtest.sh paye
 
 - **The run's own lines and the node's log.** With Gradle's `-q`, or whenever the test passes, nothing
   reaches the console. Everything the test printed is in
-  `composeApp/build/test-results/jvmTest/TEST-com.machankura.bennu.compose.managers.GroupLightningRegtestJvmTest.xml`,
+  `composeApp/build/test-results/jvmTest/TEST-mobi.giza.compose.managers.GroupLightningRegtestJvmTest.xml`,
   under `<system-out>`: the `REGTEST …` progress lines, lightning-kmp's log (`fr.acinq.lightning.*`),
   and the app's managers (`GroupLightningNode`, `GroupLightningCoSigner`, `FrostSigningManager`). The
   HTML report beside it, `composeApp/build/reports/tests/jvmTest/index.html`, shows the same.

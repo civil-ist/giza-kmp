@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.ui.composable.widgets
+package mobi.giza.compose.ui.composable.widgets
 
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState

@@ -1,10 +1,10 @@
-package com.machankura.bennu.compose.database.model
+package mobi.giza.compose.database.model
 
 import androidx.room3.Entity
 import androidx.room3.ForeignKey
 import androidx.room3.Index
 import androidx.room3.PrimaryKey
-import com.machankura.bennu.compose.network.serialization.encodeToJsonString
+import mobi.giza.compose.network.serialization.encodeToJsonString
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.utils.sha256.sha256
 import io.ktor.utils.io.core.toByteArray
@@ -40,7 +40,7 @@ data class NegentropySynchronizeRequest(
 
     val level: Int,
 
-    val synchronizationFilter: com.machankura.bennu.compose.database.model.types.SynchronizationFilter,
+    val synchronizationFilter: mobi.giza.compose.database.model.types.SynchronizationFilter,
 
     /** The identity that asked; null for rows from before, which any identity may drain. See [SynchronizeNostrEventRequest.ownerPublicKey]. */
     val ownerPublicKey: HexKey? = null,
@@ -48,8 +48,8 @@ data class NegentropySynchronizeRequest(
     override val nostrEventId: HexKey? = null,
     override val createdAt: Instant = Clock.System.now(),
     override val updatedAt: Instant = createdAt,
-): com.machankura.bennu.compose.database.model.traits.OptionalNostrEventEntity,
-    com.machankura.bennu.compose.database.model.traits.TimestampedEntity {
+): mobi.giza.compose.database.model.traits.OptionalNostrEventEntity,
+    mobi.giza.compose.database.model.traits.TimestampedEntity {
 
     fun toSynchronizeNostrEventRequest(): SynchronizeNostrEventRequest {
         val since = synchronizationFilter.since // TODO: Update since -> until based on what we have in the local db...
@@ -73,7 +73,7 @@ data class NegentropySynchronizeRequest(
     companion object {
         fun computeId(
             relayURL: String,
-            synchronizationFilter: com.machankura.bennu.compose.database.model.types.SynchronizationFilter,
+            synchronizationFilter: mobi.giza.compose.database.model.types.SynchronizationFilter,
         ): String {
             return sha256(
                 data = relayURL.toByteArray()

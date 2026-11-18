@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.database.dao
+package mobi.giza.compose.database.dao
 
 import androidx.room3.Dao
 import androidx.room3.Insert
@@ -11,8 +11,8 @@ interface MentionDao {
     @Insert(
         onConflict = IGNORE
     )
-    suspend fun insert(mention: com.machankura.bennu.compose.database.model.Mention)
+    suspend fun insert(mention: mobi.giza.compose.database.model.Mention)
 
     @Upsert
-    suspend fun upsert(mention: com.machankura.bennu.compose.database.model.Mention)
+    suspend fun upsert(mention: mobi.giza.compose.database.model.Mention)
 }

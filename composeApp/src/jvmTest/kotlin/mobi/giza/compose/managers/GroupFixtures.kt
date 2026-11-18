@@ -1,26 +1,26 @@
-package com.machankura.bennu.compose.managers
+package mobi.giza.compose.managers
 
-import com.machankura.bennu.compose.database.model.GroupSignedEvent
-import com.machankura.bennu.compose.nostr.wallet.MemberWalletPolicyEvent
-import com.machankura.bennu.compose.database.BennuDatabase
-import com.machankura.bennu.compose.database.model.ChatRoom
-import com.machankura.bennu.compose.database.model.DkgParticipantMessage
-import com.machankura.bennu.compose.database.model.DkgSession
-import com.machankura.bennu.compose.database.model.Participant
-import com.machankura.bennu.compose.database.model.intermdiate.LocalChatRoom
-import com.machankura.bennu.compose.database.model.types.DkgRitualStage
-import com.machankura.bennu.compose.nostr.Relays
-import com.machankura.bennu.compose.nostr.dkg.DkgRitualEvents
+import mobi.giza.compose.database.model.GroupSignedEvent
+import mobi.giza.compose.nostr.wallet.MemberWalletPolicyEvent
+import mobi.giza.compose.database.GizaDatabase
+import mobi.giza.compose.database.model.ChatRoom
+import mobi.giza.compose.database.model.DkgParticipantMessage
+import mobi.giza.compose.database.model.DkgSession
+import mobi.giza.compose.database.model.Participant
+import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
+import mobi.giza.compose.database.model.types.DkgRitualStage
+import mobi.giza.compose.nostr.Relays
+import mobi.giza.compose.nostr.dkg.DkgRitualEvents
 import com.vitorpamplona.quartz.marmot.mip01Groups.MarmotGroupData
 import com.vitorpamplona.quartz.marmot.mls.crypto.Ed25519
 import com.vitorpamplona.quartz.marmot.mls.group.MlsGroup
 import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
-import com.machankura.bennu.compose.database.model.GroupKeyState
-import com.machankura.bennu.compose.database.model.NostrEvent
-import com.machankura.bennu.compose.database.model.Profile
-import com.machankura.bennu.compose.extensions.toHex
-import com.machankura.bennu.compose.nostr.subgroup.SubgroupBirthCertificateEvent
-import com.machankura.bennu.compose.nostr.subgroup.SubgroupWalletPolicy
+import mobi.giza.compose.database.model.GroupKeyState
+import mobi.giza.compose.database.model.NostrEvent
+import mobi.giza.compose.database.model.Profile
+import mobi.giza.compose.extensions.toHex
+import mobi.giza.compose.nostr.subgroup.SubgroupBirthCertificateEvent
+import mobi.giza.compose.nostr.subgroup.SubgroupWalletPolicy
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.core.hexToByteArray
@@ -81,13 +81,13 @@ internal object GroupFixtures {
      * wallet test needs before a member can ask, since a group with none does
      * not guard members' wallets. `docs/member-wallet-delay.md`, D8.
      */
-    suspend fun openToMembers(db: BennuDatabase, group: KeyMaterial, delay: Long = GuardianDerivation.DEFAULT_DELAY, createdAt: Long = 1_600_000_000) {
+    suspend fun openToMembers(db: GizaDatabase, group: KeyMaterial, delay: Long = GuardianDerivation.DEFAULT_DELAY, createdAt: Long = 1_600_000_000) {
         if (db.chatRoomDao().findChatRoomById(roomOf(group)) == null) seedRoom(db, roomOf(group))
         filePolicy(db, group, memberWalletPolicy(group, delay, createdAt))
     }
 
     /** [policy] filed as [group]'s room files a signed event: a `GroupSignedEvent` row. */
-    suspend fun filePolicy(db: BennuDatabase, group: KeyMaterial, policy: Event) {
+    suspend fun filePolicy(db: GizaDatabase, group: KeyMaterial, policy: Event) {
         db.groupSignedEventDao().upsert(
             GroupSignedEvent.fromEvent(policy, chatRoomId = roomOf(group), derivationPath = SharedKeyDerivation.formatPath(path), frostSigningSessionId = null)
         )
@@ -125,7 +125,7 @@ internal object GroupFixtures {
         birthCertificate(parent, child, GuardianDerivation.grant(thresholdKeyOf(parent), roomOf(parent), emptyList(), roomOf(child)))
 
     /** [material]'s verified key state on this device, carrying [certificate] when it is somebody's subgroup. */
-    suspend fun fileKeyState(db: BennuDatabase, material: KeyMaterial, certificate: Event? = null) {
+    suspend fun fileKeyState(db: GizaDatabase, material: KeyMaterial, certificate: Event? = null) {
         seedRoom(db, roomOf(material))
         db.groupKeyStateDao().upsert(
             GroupKeyState(
@@ -144,7 +144,7 @@ internal object GroupFixtures {
     /** The device's own profile, which every room row names. */
     val owner: HexKey = "0e".repeat(32)
 
-    suspend fun seedProfile(db: BennuDatabase, publicKey: HexKey, name: String = "member") {
+    suspend fun seedProfile(db: GizaDatabase, publicKey: HexKey, name: String = "member") {
         if (db.profileDao().getProfileByPublicKey(publicKey) != null) return
         val nostrEventId = publicKey.take(63) + "f"
         db.nostrEventDao().upsert(
@@ -154,7 +154,7 @@ internal object GroupFixtures {
     }
 
     /** A room row for [chatRoomId], if there is none: what a key state, a signed event or a session hangs off. */
-    suspend fun seedRoom(db: BennuDatabase, chatRoomId: String, subject: String? = null) {
+    suspend fun seedRoom(db: GizaDatabase, chatRoomId: String, subject: String? = null) {
         seedProfile(db, owner)
         if (db.chatRoomDao().findChatRoomById(chatRoomId) != null) return
         db.chatRoomDao().upsert(ChatRoom(id = chatRoomId, userPublicKey = owner, subject = subject, description = null, mlsGroupState = null))
@@ -167,7 +167,7 @@ internal object GroupFixtures {
      * group's own key -- for the reason `SubgroupManagerJvmTest.parentWith` gives.
      */
     suspend fun signingRoom(
-        db: BennuDatabase,
+        db: GizaDatabase,
         material: KeyMaterial,
         members: List<HexKey>,
         subject: String = "#Ekklesia",

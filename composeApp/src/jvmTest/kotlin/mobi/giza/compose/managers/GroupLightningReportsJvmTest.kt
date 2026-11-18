@@ -1,14 +1,14 @@
-package com.machankura.bennu.compose.managers
+package mobi.giza.compose.managers
 
 import kotlin.time.Instant
-import com.machankura.bennu.compose.database.model.ChatMessage
-import com.machankura.bennu.compose.database.model.IcebergChannelLedger
-import com.machankura.bennu.compose.database.model.MarmotGroupEvent
-import com.machankura.bennu.compose.database.model.NostrEvent
-import com.machankura.bennu.compose.network.serialization.CommonJson
-import com.machankura.bennu.compose.nostr.lightning.GroupLightningEvents
-import com.machankura.bennu.compose.wallet.lightning.CoSignerPolicy
-import com.machankura.bennu.compose.wallet.lightning.WalletWire
+import mobi.giza.compose.database.model.ChatMessage
+import mobi.giza.compose.database.model.IcebergChannelLedger
+import mobi.giza.compose.database.model.MarmotGroupEvent
+import mobi.giza.compose.database.model.NostrEvent
+import mobi.giza.compose.network.serialization.CommonJson
+import mobi.giza.compose.nostr.lightning.GroupLightningEvents
+import mobi.giza.compose.wallet.lightning.CoSignerPolicy
+import mobi.giza.compose.wallet.lightning.WalletWire
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.toHexKey
 import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair

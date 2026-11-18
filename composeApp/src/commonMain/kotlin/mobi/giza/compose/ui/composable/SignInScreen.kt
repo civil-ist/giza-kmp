@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.ui.composable
+package mobi.giza.compose.ui.composable
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -37,50 +37,50 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.lifecycle.viewmodel.compose.viewModel
-import bennu.composeapp.generated.resources.Res
-import bennu.composeapp.generated.resources.a_password_protected_key_ncryptsec_is_not
-import bennu.composeapp.generated.resources.enter_a_recovery_phrase_or_an_nsec_to_sign_in
-import bennu.composeapp.generated.resources.next
-import bennu.composeapp.generated.resources.paste
-import bennu.composeapp.generated.resources.recognised_as_a_nostr_secret_key_no_wallet
-import bennu.composeapp.generated.resources.recognised_as_a_public_key_you_will_see
-import bennu.composeapp.generated.resources.recognised_as_a_recovery_phrase_it_also
-import bennu.composeapp.generated.resources.recovery_phrase_nsec_or_npub
-import bennu.composeapp.generated.resources.sign_in
-import bennu.composeapp.generated.resources.signed_in
-import bennu.composeapp.generated.resources.switch_to_it
-import bennu.composeapp.generated.resources.signing_you_in
-import bennu.composeapp.generated.resources.that_is_not_a_recovery_phrase_or_a_nostr_key
-import bennu.composeapp.generated.resources.that_nostr_secret_key_is_not_valid
-import bennu.composeapp.generated.resources.that_recovery_phrase_is_not_valid_check
-import bennu.composeapp.generated.resources.the_key_could_not_be_saved_on_this_device
-import bennu.composeapp.generated.resources.the_words_or_the_key_never_leave_this_device
-import bennu.composeapp.generated.resources.this_key_is_already_on_this_device
-import bennu.composeapp.generated.resources.twelve_words_nsec1_or_npub1
-import bennu.composeapp.generated.resources.use_a_different_key
-import bennu.composeapp.generated.resources.you_are_signing_in_as
+import mobi.giza.compose.resources.Res
+import mobi.giza.compose.resources.a_password_protected_key_ncryptsec_is_not
+import mobi.giza.compose.resources.enter_a_recovery_phrase_or_an_nsec_to_sign_in
+import mobi.giza.compose.resources.next
+import mobi.giza.compose.resources.paste
+import mobi.giza.compose.resources.recognised_as_a_nostr_secret_key_no_wallet
+import mobi.giza.compose.resources.recognised_as_a_public_key_you_will_see
+import mobi.giza.compose.resources.recognised_as_a_recovery_phrase_it_also
+import mobi.giza.compose.resources.recovery_phrase_nsec_or_npub
+import mobi.giza.compose.resources.sign_in
+import mobi.giza.compose.resources.signed_in
+import mobi.giza.compose.resources.switch_to_it
+import mobi.giza.compose.resources.signing_you_in
+import mobi.giza.compose.resources.that_is_not_a_recovery_phrase_or_a_nostr_key
+import mobi.giza.compose.resources.that_nostr_secret_key_is_not_valid
+import mobi.giza.compose.resources.that_recovery_phrase_is_not_valid_check
+import mobi.giza.compose.resources.the_key_could_not_be_saved_on_this_device
+import mobi.giza.compose.resources.the_words_or_the_key_never_leave_this_device
+import mobi.giza.compose.resources.this_key_is_already_on_this_device
+import mobi.giza.compose.resources.twelve_words_nsec1_or_npub1
+import mobi.giza.compose.resources.use_a_different_key
+import mobi.giza.compose.resources.you_are_signing_in_as
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import fr.acinq.bitcoin.PrivateKey
 import fr.acinq.phoenix.data.WalletId
 import org.jetbrains.compose.resources.stringResource
-import com.machankura.bennu.compose.extensions.hexToNpubHrp
-import com.machankura.bennu.compose.identity.CredentialProblem
-import com.machankura.bennu.compose.identity.IdentityWriter
-import com.machankura.bennu.compose.identity.SignInCredential
-import com.machankura.bennu.compose.repository.NostrRepository
-import com.machankura.bennu.compose.ui.composable.widgets.Decorative
-import com.machankura.bennu.compose.ui.composable.widgets.ErrorState
-import com.machankura.bennu.compose.ui.composable.widgets.LoadingDataIndicator
-import com.machankura.bennu.compose.ui.composable.widgets.LocalSnackbarHostState
-import com.machankura.bennu.compose.ui.composable.widgets.ScreenStateTransition
-import com.machankura.bennu.compose.ui.composable.widgets.rememberNotifier
-import com.machankura.bennu.compose.ui.composable.widgets.NavigateBackButton
-import com.machankura.bennu.compose.ui.theme.ConformancePreviews
-import com.machankura.bennu.compose.ui.theme.readableContent
-import com.machankura.bennu.compose.ui.theme.spacing
-import com.machankura.bennu.compose.ui.view.model.SignInToProfileViewModel
-import com.machankura.bennu.compose.ui.view.model.WritingSeedState
-import com.machankura.bennu.compose.ui.view.state.SignInToProfileUIState
+import mobi.giza.compose.extensions.hexToNpubHrp
+import mobi.giza.compose.identity.CredentialProblem
+import mobi.giza.compose.identity.IdentityWriter
+import mobi.giza.compose.identity.SignInCredential
+import mobi.giza.compose.repository.NostrRepository
+import mobi.giza.compose.ui.composable.widgets.Decorative
+import mobi.giza.compose.ui.composable.widgets.ErrorState
+import mobi.giza.compose.ui.composable.widgets.LoadingDataIndicator
+import mobi.giza.compose.ui.composable.widgets.LocalSnackbarHostState
+import mobi.giza.compose.ui.composable.widgets.ScreenStateTransition
+import mobi.giza.compose.ui.composable.widgets.rememberNotifier
+import mobi.giza.compose.ui.composable.widgets.NavigateBackButton
+import mobi.giza.compose.ui.theme.ConformancePreviews
+import mobi.giza.compose.ui.theme.readableContent
+import mobi.giza.compose.ui.theme.spacing
+import mobi.giza.compose.ui.view.model.SignInToProfileViewModel
+import mobi.giza.compose.ui.view.model.WritingSeedState
+import mobi.giza.compose.ui.view.state.SignInToProfileUIState
 
 /**
  * Signing in with a secret the user already has.
@@ -325,7 +325,7 @@ private fun problemMessage(problem: CredentialProblem): String = stringResource(
 @ConformancePreviews
 @Composable
 private fun SignInToProfileScreenPreview() {
-    com.machankura.bennu.compose.ui.theme.BennuTheme {
+    mobi.giza.compose.ui.theme.GizaTheme {
         Surface(
             modifier = Modifier.fillMaxSize()
         ) {

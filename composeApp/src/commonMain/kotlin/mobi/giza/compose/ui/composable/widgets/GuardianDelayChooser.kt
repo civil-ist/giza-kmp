@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.ui.composable.widgets
+package mobi.giza.compose.ui.composable.widgets
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -13,18 +13,18 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
-import bennu.composeapp.generated.resources.Res
-import bennu.composeapp.generated.resources.delay_custom
-import bennu.composeapp.generated.resources.delay_in_blocks
-import bennu.composeapp.generated.resources.delay_longest
-import bennu.composeapp.generated.resources.delay_one_day
-import bennu.composeapp.generated.resources.delay_one_hour
-import bennu.composeapp.generated.resources.delay_one_month
-import bennu.composeapp.generated.resources.delay_one_week
-import bennu.composeapp.generated.resources.delay_six_months
-import bennu.composeapp.generated.resources.delay_two_hours
-import com.machankura.bennu.compose.ui.theme.spacing
-import com.machankura.bennu.compose.ui.view.model.GuardianDelayInput
+import mobi.giza.compose.resources.Res
+import mobi.giza.compose.resources.delay_custom
+import mobi.giza.compose.resources.delay_in_blocks
+import mobi.giza.compose.resources.delay_longest
+import mobi.giza.compose.resources.delay_one_day
+import mobi.giza.compose.resources.delay_one_hour
+import mobi.giza.compose.resources.delay_one_month
+import mobi.giza.compose.resources.delay_one_week
+import mobi.giza.compose.resources.delay_six_months
+import mobi.giza.compose.resources.delay_two_hours
+import mobi.giza.compose.ui.theme.spacing
+import mobi.giza.compose.ui.view.model.GuardianDelayInput
 import org.jetbrains.compose.resources.stringResource
 
 /**

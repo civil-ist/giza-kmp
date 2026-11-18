@@ -1,7 +1,7 @@
-package com.machankura.bennu.compose.wallet
+package mobi.giza.compose.wallet
 
 import co.touchlab.kermit.Logger
-import com.machankura.bennu.compose.managers.GroupWalletDerivation
+import mobi.giza.compose.managers.GroupWalletDerivation
 import fr.acinq.bitcoin.ByteVector
 import fr.acinq.bitcoin.Satoshi
 import fr.acinq.lightning.blockchain.electrum.ElectrumConnectionStatus

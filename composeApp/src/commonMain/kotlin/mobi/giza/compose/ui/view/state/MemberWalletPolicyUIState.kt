@@ -1,7 +1,7 @@
-package com.machankura.bennu.compose.ui.view.state
+package mobi.giza.compose.ui.view.state
 
-import com.machankura.bennu.compose.database.model.intermdiate.LocalChatRoom
-import com.machankura.bennu.compose.nostr.wallet.MemberWalletPolicyEvent
+import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
+import mobi.giza.compose.nostr.wallet.MemberWalletPolicyEvent
 
 sealed interface MemberWalletPolicyUIState {
     data object Loading : MemberWalletPolicyUIState

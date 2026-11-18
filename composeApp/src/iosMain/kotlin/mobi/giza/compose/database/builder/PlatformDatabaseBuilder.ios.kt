@@ -1,18 +1,18 @@
-package com.machankura.bennu.compose.database.builder
+package mobi.giza.compose.database.builder
 
 import androidx.room3.Room
 import androidx.room3.RoomDatabase
-import com.machankura.bennu.compose.PlatformContext
-import com.machankura.bennu.compose.database.BennuDatabase
+import mobi.giza.compose.PlatformContext
+import mobi.giza.compose.database.GizaDatabase
 import kotlinx.cinterop.ExperimentalForeignApi
 import platform.Foundation.NSDocumentDirectory
 import platform.Foundation.NSFileManager
 import platform.Foundation.NSUserDomainMask
 
 actual object PlatformDatabaseBuilder {
-    actual fun getDatabaseBuilder(platformContext: PlatformContext): RoomDatabase.Builder<BennuDatabase> {
+    actual fun getDatabaseBuilder(platformContext: PlatformContext): RoomDatabase.Builder<GizaDatabase> {
         val dbFilePath = documentDirectory() + "/aux.db"
-        return Room.databaseBuilder<BennuDatabase>(
+        return Room.databaseBuilder<GizaDatabase>(
             name = dbFilePath,
         )
     }
@@ -29,7 +29,7 @@ actual object PlatformDatabaseBuilder {
         return requireNotNull(documentDirectory?.path)
     }
 
-    actual fun getInMemoryDatabaseBuilder(platform: PlatformContext): RoomDatabase.Builder<BennuDatabase> {
+    actual fun getInMemoryDatabaseBuilder(platform: PlatformContext): RoomDatabase.Builder<GizaDatabase> {
         return Room.inMemoryDatabaseBuilder()
     }
 

@@ -1,11 +1,11 @@
-package com.machankura.bennu.compose.ui.view.state
+package mobi.giza.compose.ui.view.state
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
 import kotlin.time.Clock
-import com.machankura.bennu.compose.database.model.FrostSigningSession
-import com.machankura.bennu.compose.database.model.types.FrostSigningStage
+import mobi.giza.compose.database.model.FrostSigningSession
+import mobi.giza.compose.database.model.types.FrostSigningStage
 
 /**
  * How far along a proposal says it is, and when it says nothing.

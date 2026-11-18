@@ -1,23 +1,23 @@
-package com.machankura.bennu.compose.database.repository
+package mobi.giza.compose.database.repository
 
-import com.machankura.bennu.compose.nostr.subgroup.SubgroupWalletPolicy
-import com.machankura.bennu.compose.database.BennuDatabase
-import com.machankura.bennu.compose.database.model.DkgParticipantMessage
-import com.machankura.bennu.compose.database.model.DkgSession
-import com.machankura.bennu.compose.database.model.types.DkgRitualStage
-import com.machankura.bennu.compose.database.model.FrostSigningSession
-import com.machankura.bennu.compose.database.model.GroupKeyState
-import com.machankura.bennu.compose.database.model.GroupSignedEvent
-import com.machankura.bennu.compose.database.model.intermdiate.LocalChatRoom
-import com.machankura.bennu.compose.database.model.intermdiate.LocalFrostSigningSession
-import com.machankura.bennu.compose.database.model.types.DkgApprovalStep
-import com.machankura.bennu.compose.managers.ChillDkgRitualManager
-import com.machankura.bennu.compose.managers.GroupKeyStateManager
-import com.machankura.bennu.compose.managers.SubgroupManager
-import com.machankura.bennu.compose.managers.SharedKeyDerivation
-import com.machankura.bennu.compose.nostr.frost.GroupKeyStateEvent
-import com.machankura.bennu.compose.nostr.subgroup.SubgroupBirthCertificateEvent
-import com.machankura.bennu.compose.repository.DkgRepository
+import mobi.giza.compose.nostr.subgroup.SubgroupWalletPolicy
+import mobi.giza.compose.database.GizaDatabase
+import mobi.giza.compose.database.model.DkgParticipantMessage
+import mobi.giza.compose.database.model.DkgSession
+import mobi.giza.compose.database.model.types.DkgRitualStage
+import mobi.giza.compose.database.model.FrostSigningSession
+import mobi.giza.compose.database.model.GroupKeyState
+import mobi.giza.compose.database.model.GroupSignedEvent
+import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
+import mobi.giza.compose.database.model.intermdiate.LocalFrostSigningSession
+import mobi.giza.compose.database.model.types.DkgApprovalStep
+import mobi.giza.compose.managers.ChillDkgRitualManager
+import mobi.giza.compose.managers.GroupKeyStateManager
+import mobi.giza.compose.managers.SubgroupManager
+import mobi.giza.compose.managers.SharedKeyDerivation
+import mobi.giza.compose.nostr.frost.GroupKeyStateEvent
+import mobi.giza.compose.nostr.subgroup.SubgroupBirthCertificateEvent
+import mobi.giza.compose.repository.DkgRepository
 import co.touchlab.kermit.Logger
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import kotlinx.coroutines.CoroutineScope
@@ -25,7 +25,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
 class DatabaseDkgRepository(
-    private val database: BennuDatabase,
+    private val database: GizaDatabase,
     private val scope: CoroutineScope
 ): DkgRepository {
     private val logger = Logger.withTag(TAG)

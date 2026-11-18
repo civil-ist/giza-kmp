@@ -1,7 +1,7 @@
-package com.machankura.bennu.compose.nostr
+package mobi.giza.compose.nostr
 
-import com.machankura.bennu.compose.database.query.NostrEventFilterQuery
-import com.machankura.bennu.compose.network.serialization.encodeToJsonString
+import mobi.giza.compose.database.query.NostrEventFilterQuery
+import mobi.giza.compose.network.serialization.encodeToJsonString
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull

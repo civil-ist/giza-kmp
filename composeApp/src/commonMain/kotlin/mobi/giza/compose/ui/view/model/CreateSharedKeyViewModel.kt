@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.ui.view.model
+package mobi.giza.compose.ui.view.model
 
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
@@ -17,14 +17,14 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import com.machankura.bennu.compose.database.model.types.ChatRoomType
-import com.machankura.bennu.compose.database.model.types.DkgRitualStage
-import com.machankura.bennu.compose.identity.Identity
-import com.machankura.bennu.compose.managers.ChillDkgRitualManager
-import com.machankura.bennu.compose.repository.ChatRepository
-import com.machankura.bennu.compose.repository.DkgRepository
-import com.machankura.bennu.compose.ui.view.state.CreateSharedKeyUIState
-import com.machankura.bennu.compose.ui.view.state.CreateSharedKeyUIState.Refused.Reason
+import mobi.giza.compose.database.model.types.ChatRoomType
+import mobi.giza.compose.database.model.types.DkgRitualStage
+import mobi.giza.compose.identity.Identity
+import mobi.giza.compose.managers.ChillDkgRitualManager
+import mobi.giza.compose.repository.ChatRepository
+import mobi.giza.compose.repository.DkgRepository
+import mobi.giza.compose.ui.view.state.CreateSharedKeyUIState
+import mobi.giza.compose.ui.view.state.CreateSharedKeyUIState.Refused.Reason
 
 /**
  * Starts a NIP-17 group's own key ceremony.

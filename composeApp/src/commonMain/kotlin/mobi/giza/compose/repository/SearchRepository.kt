@@ -1,14 +1,14 @@
-package com.machankura.bennu.compose.repository
+package mobi.giza.compose.repository
 
 interface SearchRepository {
 
     suspend fun submitSearch(
-        synchronizeNostrEventRequests: List<com.machankura.bennu.compose.database.model.SynchronizeNostrEventRequest>,
+        synchronizeNostrEventRequests: List<mobi.giza.compose.database.model.SynchronizeNostrEventRequest>,
     )
 
     companion object {
         val NO_OP_SEARCH_REPOSITORY = object: SearchRepository {
-            override suspend fun submitSearch(synchronizeNostrEventRequests: List<com.machankura.bennu.compose.database.model.SynchronizeNostrEventRequest>) {
+            override suspend fun submitSearch(synchronizeNostrEventRequests: List<mobi.giza.compose.database.model.SynchronizeNostrEventRequest>) {
                 TODO("Not yet implemented")
             }
         }

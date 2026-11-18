@@ -1,7 +1,7 @@
-package com.machankura.bennu.compose.database.query
+package mobi.giza.compose.database.query
 
 import androidx.sqlite.SQLiteStatement
-import com.machankura.bennu.compose.database.model.types.SynchronizationFilter
+import mobi.giza.compose.database.model.types.SynchronizationFilter
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.time.Instant

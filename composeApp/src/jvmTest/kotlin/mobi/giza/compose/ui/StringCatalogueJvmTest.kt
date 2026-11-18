@@ -1,16 +1,16 @@
-package com.machankura.bennu.compose.ui
+package mobi.giza.compose.ui
 
 import kotlinx.coroutines.runBlocking
-import bennu.composeapp.generated.resources.Res
-import bennu.composeapp.generated.resources.currently_no_messages_have_been_shared
-import bennu.composeapp.generated.resources.don_t_sign
-import bennu.composeapp.generated.resources.something_went_wrong
-import bennu.composeapp.generated.resources.recovered_of_still_unreadable
-import bennu.composeapp.generated.resources.sent_a_private_message_to
+import mobi.giza.compose.resources.Res
+import mobi.giza.compose.resources.currently_no_messages_have_been_shared
+import mobi.giza.compose.resources.don_t_sign
+import mobi.giza.compose.resources.something_went_wrong
+import mobi.giza.compose.resources.recovered_of_still_unreadable
+import mobi.giza.compose.resources.sent_a_private_message_to
 import org.jetbrains.compose.resources.getString
 import org.jetbrains.compose.resources.getPluralString
-import bennu.composeapp.generated.resources.about_n_hours
-import bennu.composeapp.generated.resources.n_blocks
+import mobi.giza.compose.resources.about_n_hours
+import mobi.giza.compose.resources.n_blocks
 import kotlin.test.Test
 import kotlin.test.assertEquals
 

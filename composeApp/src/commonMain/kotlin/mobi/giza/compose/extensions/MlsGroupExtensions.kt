@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.extensions
+package mobi.giza.compose.extensions
 
 import com.vitorpamplona.quartz.marmot.mls.group.MlsGroup
 

@@ -1,37 +1,37 @@
-package com.machankura.bennu.compose.database.dao
+package mobi.giza.compose.database.dao
 
 import androidx.room3.Dao
 import androidx.room3.Transaction
-import com.machankura.bennu.compose.database.BennuDatabase
-import com.machankura.bennu.compose.managers.ChronicleManager
-import com.machankura.bennu.compose.database.model.BroadcastNostrEventRequest
-import com.machankura.bennu.compose.database.model.ChatMessage
-import com.machankura.bennu.compose.database.model.ChatMessageBroadcastNostrEventRequestRelation
-import com.machankura.bennu.compose.database.model.ChatMessageNostrEventRelation
-import com.machankura.bennu.compose.database.model.ChatRoom
-import com.machankura.bennu.compose.database.model.GiftWrapPayload
-import com.machankura.bennu.compose.database.model.MarmotCommitResult
-import com.machankura.bennu.compose.database.model.MarmotGroupEvent
-import com.machankura.bennu.compose.database.model.MarmotInnerEvent
-import com.machankura.bennu.compose.database.model.MarmotInnerEvent.Companion.disappearingExpiration
-import com.machankura.bennu.compose.database.model.MarmotKeyPackage
-import com.machankura.bennu.compose.database.model.MarmotRouting
-import com.machankura.bennu.compose.managers.MarmotGroupFactory
-import com.machankura.bennu.compose.nostr.MarmotProfile
-import com.machankura.bennu.compose.database.model.MarmotRetainedEpochSecret
-import com.machankura.bennu.compose.database.model.NostrEvent
-import com.machankura.bennu.compose.database.model.Participant
-import com.machankura.bennu.compose.exceptions.MarmotCommitPendingException
-import com.machankura.bennu.compose.exceptions.MarmotKeyPackageProfileException
-import com.machankura.bennu.compose.exceptions.MarmotMissingChatGroupException
-import com.machankura.bennu.compose.database.model.intermdiate.LocalChatRoom
-import com.machankura.bennu.compose.extensions.exporterSecret
-import com.machankura.bennu.compose.extensions.shortened
-import com.machankura.bennu.compose.extensions.toHex
-import com.machankura.bennu.compose.managers.MarmotInboundManager.EPOCH_RETENTION_WINDOW
-import com.machankura.bennu.compose.nostr.MarmotDelivery
-import com.machankura.bennu.compose.nostr.MarmotDirectMessage
-import com.machankura.bennu.compose.nostr.Relays
+import mobi.giza.compose.database.GizaDatabase
+import mobi.giza.compose.managers.ChronicleManager
+import mobi.giza.compose.database.model.BroadcastNostrEventRequest
+import mobi.giza.compose.database.model.ChatMessage
+import mobi.giza.compose.database.model.ChatMessageBroadcastNostrEventRequestRelation
+import mobi.giza.compose.database.model.ChatMessageNostrEventRelation
+import mobi.giza.compose.database.model.ChatRoom
+import mobi.giza.compose.database.model.GiftWrapPayload
+import mobi.giza.compose.database.model.MarmotCommitResult
+import mobi.giza.compose.database.model.MarmotGroupEvent
+import mobi.giza.compose.database.model.MarmotInnerEvent
+import mobi.giza.compose.database.model.MarmotInnerEvent.Companion.disappearingExpiration
+import mobi.giza.compose.database.model.MarmotKeyPackage
+import mobi.giza.compose.database.model.MarmotRouting
+import mobi.giza.compose.managers.MarmotGroupFactory
+import mobi.giza.compose.nostr.MarmotProfile
+import mobi.giza.compose.database.model.MarmotRetainedEpochSecret
+import mobi.giza.compose.database.model.NostrEvent
+import mobi.giza.compose.database.model.Participant
+import mobi.giza.compose.exceptions.MarmotCommitPendingException
+import mobi.giza.compose.exceptions.MarmotKeyPackageProfileException
+import mobi.giza.compose.exceptions.MarmotMissingChatGroupException
+import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
+import mobi.giza.compose.extensions.exporterSecret
+import mobi.giza.compose.extensions.shortened
+import mobi.giza.compose.extensions.toHex
+import mobi.giza.compose.managers.MarmotInboundManager.EPOCH_RETENTION_WINDOW
+import mobi.giza.compose.nostr.MarmotDelivery
+import mobi.giza.compose.nostr.MarmotDirectMessage
+import mobi.giza.compose.nostr.Relays
 import co.touchlab.kermit.Logger
 import com.vitorpamplona.quartz.marmot.foundation.appEvents.MarmotAppEvent
 import com.vitorpamplona.quartz.marmot.appComponents.AppComponentIds
@@ -64,7 +64,7 @@ import kotlin.time.Instant
 
 @Dao
 abstract class MarmotOutboundDao(
-    private val database: BennuDatabase
+    private val database: GizaDatabase
 ) {
     val logger = Logger.withTag(TAG)
 

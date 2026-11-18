@@ -1,13 +1,13 @@
-package com.machankura.bennu.compose.ui.view.state
+package mobi.giza.compose.ui.view.state
 
-import com.machankura.bennu.compose.database.model.IcebergKeySession
+import mobi.giza.compose.database.model.IcebergKeySession
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
-import com.machankura.bennu.compose.database.model.intermdiate.LocalChatRoom
-import com.machankura.bennu.compose.database.model.GroupLightningPaymentRow
-import com.machankura.bennu.compose.managers.GroupLightningOperatorManager
-import com.machankura.bennu.compose.managers.GroupLightningReports
-import com.machankura.bennu.compose.managers.GroupLightningWalletManager
-import com.machankura.bennu.compose.wallet.lightning.GroupSweep
+import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
+import mobi.giza.compose.database.model.GroupLightningPaymentRow
+import mobi.giza.compose.managers.GroupLightningOperatorManager
+import mobi.giza.compose.managers.GroupLightningReports
+import mobi.giza.compose.managers.GroupLightningWalletManager
+import mobi.giza.compose.wallet.lightning.GroupSweep
 
 /**
  * The group's Lightning wallet screen, through every state a group passes on its way to one: no onchain

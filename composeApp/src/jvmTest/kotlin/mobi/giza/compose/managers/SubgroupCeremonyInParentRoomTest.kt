@@ -1,6 +1,6 @@
-package com.machankura.bennu.compose.managers
+package mobi.giza.compose.managers
 
-import com.machankura.bennu.compose.nostr.subgroup.tags.GuardianDelayTag
+import mobi.giza.compose.nostr.subgroup.tags.GuardianDelayTag
 import androidx.room3.Room
 import com.vitorpamplona.quartz.marmot.mip01Groups.MarmotGroupData
 import com.vitorpamplona.quartz.marmot.mls.crypto.Ed25519
@@ -21,24 +21,24 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Instant
-import com.machankura.bennu.compose.database.BennuDatabase
-import com.machankura.bennu.compose.database.builder.getRoomDatabase
-import com.machankura.bennu.compose.database.model.ChatRoom
-import com.machankura.bennu.compose.database.model.DkgParticipantMessage
-import com.machankura.bennu.compose.database.model.DkgSession
-import com.machankura.bennu.compose.database.model.MarmotInnerEvent
-import com.machankura.bennu.compose.database.model.NostrEvent
-import com.machankura.bennu.compose.database.model.Participant
-import com.machankura.bennu.compose.database.model.Profile
-import com.machankura.bennu.compose.database.model.intermdiate.LocalChatRoom
-import com.machankura.bennu.compose.database.model.types.DkgApprovalStep
-import com.machankura.bennu.compose.database.model.types.DkgRitualStage
-import com.machankura.bennu.compose.extensions.toHex
-import com.machankura.bennu.compose.nostr.Relays
-import com.machankura.bennu.compose.nostr.dkg.DkgRitualEvents
-import com.machankura.bennu.compose.nostr.subgroup.SubgroupWalletPolicy
-import com.machankura.bennu.compose.nostr.subgroup.tags.WalletPolicyTag
-import com.machankura.bennu.compose.database.model.subgroupWalletPolicy
+import mobi.giza.compose.database.GizaDatabase
+import mobi.giza.compose.database.builder.getRoomDatabase
+import mobi.giza.compose.database.model.ChatRoom
+import mobi.giza.compose.database.model.DkgParticipantMessage
+import mobi.giza.compose.database.model.DkgSession
+import mobi.giza.compose.database.model.MarmotInnerEvent
+import mobi.giza.compose.database.model.NostrEvent
+import mobi.giza.compose.database.model.Participant
+import mobi.giza.compose.database.model.Profile
+import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
+import mobi.giza.compose.database.model.types.DkgApprovalStep
+import mobi.giza.compose.database.model.types.DkgRitualStage
+import mobi.giza.compose.extensions.toHex
+import mobi.giza.compose.nostr.Relays
+import mobi.giza.compose.nostr.dkg.DkgRitualEvents
+import mobi.giza.compose.nostr.subgroup.SubgroupWalletPolicy
+import mobi.giza.compose.nostr.subgroup.tags.WalletPolicyTag
+import mobi.giza.compose.database.model.subgroupWalletPolicy
 
 /**
  * A subgroup's key ceremony, held in the room of the group making it.
@@ -68,13 +68,13 @@ import com.machankura.bennu.compose.database.model.subgroupWalletPolicy
  */
 class SubgroupCeremonyInParentRoomTest {
 
-    private val parent: BennuDatabase = getRoomDatabase(
-        Room.inMemoryDatabaseBuilder<BennuDatabase>()
+    private val parent: GizaDatabase = getRoomDatabase(
+        Room.inMemoryDatabaseBuilder<GizaDatabase>()
     )
 
     /** A second device's database, so a proposal can be received rather than made. */
-    private val receiver: BennuDatabase = getRoomDatabase(
-        Room.inMemoryDatabaseBuilder<BennuDatabase>()
+    private val receiver: GizaDatabase = getRoomDatabase(
+        Room.inMemoryDatabaseBuilder<GizaDatabase>()
     )
 
     @AfterTest
@@ -132,7 +132,7 @@ class SubgroupCeremonyInParentRoomTest {
         guardianDelay = guardianDelay
     )
 
-    private suspend fun innerEvents(database: BennuDatabase) = database.marmotInnerEventDao()
+    private suspend fun innerEvents(database: GizaDatabase) = database.marmotInnerEventDao()
         .getByChatRoomAndKinds(parentRoomId, DkgRitualEvents.ALL.toList())
 
     /** The rumor as the manager queued it, which is what the other side receives. */
@@ -911,7 +911,7 @@ class SubgroupCeremonyInParentRoomTest {
         return assertNotNull(receiver.chatRoomDao().findChatRoomById(parentRoomId))
     }
 
-    private suspend fun seedProfile(database: BennuDatabase, publicKey: String) {
+    private suspend fun seedProfile(database: GizaDatabase, publicKey: String) {
         if (database.profileDao().getProfileByPublicKey(publicKey) != null) return
 
         val nostrEventId = publicKey.take(63) + "f"

@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.nostr
+package mobi.giza.compose.nostr
 
 /**
  * Which Marmot profile a group, a KeyPackage or a bundle is on.

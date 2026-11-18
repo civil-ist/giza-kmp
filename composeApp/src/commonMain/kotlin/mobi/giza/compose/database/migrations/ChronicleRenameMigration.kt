@@ -1,9 +1,9 @@
-package com.machankura.bennu.compose.database.migrations
+package mobi.giza.compose.database.migrations
 
 import androidx.room3.migration.Migration
 import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.execSQL
-import com.machankura.bennu.compose.database.model.ChatMessage
+import mobi.giza.compose.database.model.ChatMessage
 
 /**
  * Renames the group's signed record from "archive" to "chronicle", everywhere the

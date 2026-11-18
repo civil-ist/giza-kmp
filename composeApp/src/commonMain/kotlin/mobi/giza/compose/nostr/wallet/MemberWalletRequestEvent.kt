@@ -1,10 +1,10 @@
-package com.machankura.bennu.compose.nostr.wallet
+package mobi.giza.compose.nostr.wallet
 
-import com.machankura.bennu.compose.managers.GroupWalletDerivation
-import com.machankura.bennu.compose.managers.GuardianDerivation
-import com.machankura.bennu.compose.managers.MemberWalletDerivation
-import com.machankura.bennu.compose.nostr.frost.GroupKeyStateEvent
-import com.machankura.bennu.compose.nostr.subgroup.tags.GuardianTag
+import mobi.giza.compose.managers.GroupWalletDerivation
+import mobi.giza.compose.managers.GuardianDerivation
+import mobi.giza.compose.managers.MemberWalletDerivation
+import mobi.giza.compose.nostr.frost.GroupKeyStateEvent
+import mobi.giza.compose.nostr.subgroup.tags.GuardianTag
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.core.Kind

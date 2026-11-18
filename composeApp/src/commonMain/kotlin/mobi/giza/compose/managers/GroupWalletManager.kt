@@ -1,10 +1,10 @@
-package com.machankura.bennu.compose.managers
+package mobi.giza.compose.managers
 
-import com.machankura.bennu.compose.nostr.subgroup.WalletPolicyReading
-import com.machankura.bennu.compose.database.BennuDatabase
-import com.machankura.bennu.compose.nostr.wallet.GroupWallet
-import com.machankura.bennu.compose.nostr.wallet.GroupWalletStatementEvent
-import com.machankura.bennu.compose.nostr.subgroup.SubgroupBirthCertificateEvent
+import mobi.giza.compose.nostr.subgroup.WalletPolicyReading
+import mobi.giza.compose.database.GizaDatabase
+import mobi.giza.compose.nostr.wallet.GroupWallet
+import mobi.giza.compose.nostr.wallet.GroupWalletStatementEvent
+import mobi.giza.compose.nostr.subgroup.SubgroupBirthCertificateEvent
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import fr.acinq.bitcoin.Chain
@@ -23,7 +23,7 @@ object GroupWalletManager {
      * Either way it is a key the room's id rederives from, so a wallet read under
      * it is the room's.
      */
-    suspend fun thresholdKeyFor(database: BennuDatabase, chatRoomId: String): HexKey? =
+    suspend fun thresholdKeyFor(database: GizaDatabase, chatRoomId: String): HexKey? =
         GroupKeyStateManager.keyStateFor(database, chatRoomId)
             ?.takeIf { it.verifies() }
             ?.thresholdPublicKey
@@ -31,7 +31,7 @@ object GroupWalletManager {
 
     /** The account [chatRoomId] would open on [chain], whether or not it has: what a statement proposing it carries. */
     suspend fun accountFor(
-        database: BennuDatabase,
+        database: GizaDatabase,
         chatRoomId: String,
         chain: Chain,
         account: Long = 0L,
@@ -54,7 +54,7 @@ object GroupWalletManager {
      * member cannot sign, either.
      */
     suspend fun guardedAccountFor(
-        database: BennuDatabase,
+        database: GizaDatabase,
         chatRoomId: String,
         chain: Chain,
         account: Long = 0L,
@@ -80,7 +80,7 @@ object GroupWalletManager {
      * a statement is only that ceremony's wallet if that ceremony's key reaches it.
      */
     suspend fun walletFor(
-        database: BennuDatabase,
+        database: GizaDatabase,
         chatRoomId: String,
         thresholdPublicKey: HexKey,
         chain: Chain,
@@ -96,7 +96,7 @@ object GroupWalletManager {
 
     /** The wallet [chatRoomId] has opened on [chain], or null when the group has not opened one. */
     suspend fun walletFor(
-        database: BennuDatabase,
+        database: GizaDatabase,
         chatRoomId: String,
         chain: Chain,
         account: Long = 0L,
@@ -120,6 +120,6 @@ object GroupWalletManager {
      * `SubgroupManager.walletPolicyOf`, so the wallet a device opens, offers and
      * signs for cannot disagree with what the group was made as.
      */
-    suspend fun walletPolicyFor(database: BennuDatabase, chatRoomId: String): WalletPolicyReading? =
+    suspend fun walletPolicyFor(database: GizaDatabase, chatRoomId: String): WalletPolicyReading? =
         SubgroupManager.walletPolicyOf(database, chatRoomId)
 }

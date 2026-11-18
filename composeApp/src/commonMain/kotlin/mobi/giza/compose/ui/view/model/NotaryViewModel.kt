@@ -1,10 +1,10 @@
-package com.machankura.bennu.compose.ui.view.model
+package mobi.giza.compose.ui.view.model
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
-import com.machankura.bennu.compose.repository.MarmotRepository
+import mobi.giza.compose.repository.MarmotRepository
 import co.touchlab.kermit.Logger
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.toHexKey
@@ -12,11 +12,11 @@ import com.vitorpamplona.quartz.marmot.mip00KeyPackages.KeyPackageEvent
 import com.vitorpamplona.quartz.marmot.mip00KeyPackages.KeyPackageFetcher
 import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
 import com.vitorpamplona.quartz.nip65RelayList.AdvertisedRelayListEvent
-import com.machankura.bennu.compose.nostr.SignInSync
-import com.machankura.bennu.compose.nostr.MarmotProfile
+import mobi.giza.compose.nostr.SignInSync
+import mobi.giza.compose.nostr.MarmotProfile
 import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerSync
 import com.vitorpamplona.quartz.nip51Lists.encryption.PrivateTagsInContent
-import com.machankura.bennu.compose.identity.Identity
+import mobi.giza.compose.identity.Identity
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.coroutineScope
@@ -26,14 +26,14 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
-import com.machankura.bennu.compose.database.model.NostrEvent
+import mobi.giza.compose.database.model.NostrEvent
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
 
 class NotaryViewModel(
     val activeIdentityStateFlow: StateFlow<Identity?>,
-    val nostrRepository: com.machankura.bennu.compose.repository.NostrRepository,
-    val chatRepository: com.machankura.bennu.compose.repository.ChatRepository,
+    val nostrRepository: mobi.giza.compose.repository.NostrRepository,
+    val chatRepository: mobi.giza.compose.repository.ChatRepository,
     val marmotRepository: MarmotRepository,
     val scope: CoroutineScope,
 ): ViewModel() {
@@ -44,8 +44,8 @@ class NotaryViewModel(
 
         fun factory(
             activeIdentityStateFlow: StateFlow<Identity?>,
-            nostrRepository: com.machankura.bennu.compose.repository.NostrRepository,
-            chatRepository: com.machankura.bennu.compose.repository.ChatRepository,
+            nostrRepository: mobi.giza.compose.repository.NostrRepository,
+            chatRepository: mobi.giza.compose.repository.ChatRepository,
             marmotRepository: MarmotRepository,
             scope: CoroutineScope,
         ): ViewModelProvider.Factory = viewModelFactory {
@@ -108,7 +108,7 @@ class NotaryViewModel(
      * peer still on the MIP-era path keeps finding us on the relays it always did.
      */
     private suspend fun publishRelaysFor(event: Event): List<String> {
-        val defaults = com.machankura.bennu.compose.nostr.Relays.DefaultDMRelayList
+        val defaults = mobi.giza.compose.nostr.Relays.DefaultDMRelayList
         if (event.kind != KeyPackageEvent.KIND) return defaults.map { it.url }
 
         val outbox = nostrRepository.getNostrEvent(event.pubKey, AdvertisedRelayListEvent.KIND)

@@ -1,8 +1,8 @@
-package com.machankura.bennu.compose.ui.composable
+package mobi.giza.compose.ui.composable
 
-import com.machankura.bennu.compose.ui.composable.navigation.routes.IcebergCeremonyRoute
-import com.machankura.bennu.compose.ui.composable.navigation.routes.GroupLightningWalletRoute
-import com.machankura.bennu.compose.repository.GroupLightningRepository
+import mobi.giza.compose.ui.composable.navigation.routes.IcebergCeremonyRoute
+import mobi.giza.compose.ui.composable.navigation.routes.GroupLightningWalletRoute
+import mobi.giza.compose.repository.GroupLightningRepository
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -43,41 +43,41 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.machankura.bennu.compose.database.model.ChatRoom
-import com.machankura.bennu.compose.database.model.intermdiate.LocalChatRoom
-import com.machankura.bennu.compose.repository.ChatRepository
-import com.machankura.bennu.compose.repository.DkgRepository
-import com.machankura.bennu.compose.repository.FrostSigningRepository
-import com.machankura.bennu.compose.repository.NostrRepository
-import com.machankura.bennu.compose.ui.composable.navigation.routes.ChatRoomDetailRoute
-import com.machankura.bennu.compose.ui.composable.navigation.routes.DkgRitualRoute
-import com.machankura.bennu.compose.ui.composable.navigation.routes.FrostSigningRoute
-import com.machankura.bennu.compose.ui.composable.navigation.routes.ProposalListRoute
-import com.machankura.bennu.compose.ui.composable.navigation.routes.proposalDestination
-import com.machankura.bennu.compose.ui.composable.navigation.routes.Route
-import com.machankura.bennu.compose.ui.composable.widgets.LoadingDataIndicator
-import com.machankura.bennu.compose.ui.theme.BennuTheme
-import com.machankura.bennu.compose.ui.view.model.ChatRoomMessagingViewModel
-import com.machankura.bennu.compose.ui.view.state.ChatRoomMessagingUIState
-import com.machankura.bennu.compose.ui.view.state.ProposalFilter
+import mobi.giza.compose.database.model.ChatRoom
+import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
+import mobi.giza.compose.repository.ChatRepository
+import mobi.giza.compose.repository.DkgRepository
+import mobi.giza.compose.repository.FrostSigningRepository
+import mobi.giza.compose.repository.NostrRepository
+import mobi.giza.compose.ui.composable.navigation.routes.ChatRoomDetailRoute
+import mobi.giza.compose.ui.composable.navigation.routes.DkgRitualRoute
+import mobi.giza.compose.ui.composable.navigation.routes.FrostSigningRoute
+import mobi.giza.compose.ui.composable.navigation.routes.ProposalListRoute
+import mobi.giza.compose.ui.composable.navigation.routes.proposalDestination
+import mobi.giza.compose.ui.composable.navigation.routes.Route
+import mobi.giza.compose.ui.composable.widgets.LoadingDataIndicator
+import mobi.giza.compose.ui.theme.GizaTheme
+import mobi.giza.compose.ui.view.model.ChatRoomMessagingViewModel
+import mobi.giza.compose.ui.view.state.ChatRoomMessagingUIState
+import mobi.giza.compose.ui.view.state.ProposalFilter
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
-import com.machankura.bennu.compose.ui.composable.widgets.chat.ChatTranscript
-import com.machankura.bennu.compose.ui.theme.spacing
-import com.machankura.bennu.compose.ui.composable.widgets.Decorative
-import bennu.composeapp.generated.resources.Res
+import mobi.giza.compose.ui.composable.widgets.chat.ChatTranscript
+import mobi.giza.compose.ui.theme.spacing
+import mobi.giza.compose.ui.composable.widgets.Decorative
+import mobi.giza.compose.resources.Res
 import org.jetbrains.compose.resources.stringResource
-import bennu.composeapp.generated.resources.creating_new_chat
-import bennu.composeapp.generated.resources.direct_message_detail
-import bennu.composeapp.generated.resources.direct_message_functionality_will_be_here
-import bennu.composeapp.generated.resources.say_what_now
-import bennu.composeapp.generated.resources.private_message_to
-import bennu.composeapp.generated.resources.private_to
+import mobi.giza.compose.resources.creating_new_chat
+import mobi.giza.compose.resources.direct_message_detail
+import mobi.giza.compose.resources.direct_message_functionality_will_be_here
+import mobi.giza.compose.resources.say_what_now
+import mobi.giza.compose.resources.private_message_to
+import mobi.giza.compose.resources.private_to
 import androidx.compose.material3.SnackbarHost
-import com.machankura.bennu.compose.ui.composable.widgets.LocalSnackbarHostState
-import com.machankura.bennu.compose.ui.composable.widgets.NavigateBackButton
-import com.machankura.bennu.compose.ui.theme.readableContent
-import com.machankura.bennu.compose.ui.composable.widgets.ScreenStateTransition
-import com.machankura.bennu.compose.ui.theme.ConformancePreviews
+import mobi.giza.compose.ui.composable.widgets.LocalSnackbarHostState
+import mobi.giza.compose.ui.composable.widgets.NavigateBackButton
+import mobi.giza.compose.ui.theme.readableContent
+import mobi.giza.compose.ui.composable.widgets.ScreenStateTransition
+import mobi.giza.compose.ui.theme.ConformancePreviews
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalMaterial3Api::class)
 @Composable
@@ -130,8 +130,8 @@ fun ChatRoomMessagingScreen(
             is ChatRoomMessagingUIState.Loaded -> {
                 val textFieldState = rememberTextFieldState()
 
-                val chatMessageListViewModel: com.machankura.bennu.compose.ui.view.model.ChatMessageListViewModel = viewModel(
-                    factory = com.machankura.bennu.compose.ui.view.model.ChatMessageListViewModel.factory(
+                val chatMessageListViewModel: mobi.giza.compose.ui.view.model.ChatMessageListViewModel = viewModel(
+                    factory = mobi.giza.compose.ui.view.model.ChatMessageListViewModel.factory(
                         localChatRoom = chatRoomDetailUIState.localChatRoom,
                         nostrRepository = nostrRepository,
                         chatRepository = chatRepository,
@@ -489,7 +489,7 @@ fun ChatRoomMessagingScreen(
 @ConformancePreviews
 @Composable
 private fun ChatRoomMessagingScreenPreview() {
-    BennuTheme {
+    GizaTheme {
         Surface(
             modifier = Modifier.fillMaxSize()
         ) {

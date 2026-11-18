@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose
+package mobi.giza.compose
 
 /**
  * Android reads these from `BuildConfig`, which the android plugin generates. There is no

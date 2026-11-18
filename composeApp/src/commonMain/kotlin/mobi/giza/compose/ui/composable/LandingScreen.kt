@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.ui.composable
+package mobi.giza.compose.ui.composable
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -18,20 +18,20 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import com.machankura.bennu.compose.ui.theme.spacing
-import bennu.composeapp.generated.resources.Res
+import mobi.giza.compose.ui.theme.spacing
+import mobi.giza.compose.resources.Res
 import org.jetbrains.compose.resources.stringResource
-import bennu.composeapp.generated.resources.create_profile
-import bennu.composeapp.generated.resources.if_you_are_new_to_torch_or_just_want_to
-import bennu.composeapp.generated.resources.keep_the_feed_alive
-import bennu.composeapp.generated.resources.learn_more
-import bennu.composeapp.generated.resources.bennu
-import bennu.composeapp.generated.resources.sign_in
-import bennu.composeapp.generated.resources.sign_in_with_a_recovery_phrase_an_nsec_or
+import mobi.giza.compose.resources.create_profile
+import mobi.giza.compose.resources.if_you_are_new_to_torch_or_just_want_to
+import mobi.giza.compose.resources.keep_the_feed_alive
+import mobi.giza.compose.resources.learn_more
+import mobi.giza.compose.resources.bennu
+import mobi.giza.compose.resources.sign_in
+import mobi.giza.compose.resources.sign_in_with_a_recovery_phrase_an_nsec_or
 import androidx.compose.material3.SnackbarHost
-import com.machankura.bennu.compose.ui.composable.widgets.LocalSnackbarHostState
-import com.machankura.bennu.compose.ui.theme.readableContent
-import com.machankura.bennu.compose.ui.theme.ConformancePreviews
+import mobi.giza.compose.ui.composable.widgets.LocalSnackbarHostState
+import mobi.giza.compose.ui.theme.readableContent
+import mobi.giza.compose.ui.theme.ConformancePreviews
 
 @Composable
 fun LandingScreen(
@@ -115,7 +115,7 @@ fun LandingScreen(
 @ConformancePreviews
 @Composable
 private fun LandingScreenPreview() {
-    com.machankura.bennu.compose.ui.theme.BennuTheme {
+    mobi.giza.compose.ui.theme.GizaTheme {
         Surface(
             modifier = Modifier.fillMaxSize()
         ) {

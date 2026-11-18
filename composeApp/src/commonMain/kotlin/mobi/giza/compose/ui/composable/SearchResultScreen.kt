@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.ui.composable
+package mobi.giza.compose.ui.composable
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -48,34 +48,34 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.machankura.bennu.compose.ui.composable.widgets.feed.ListView
-import com.machankura.bennu.compose.ui.view.model.SearchResultType
-import com.machankura.bennu.compose.ui.view.model.SearchResultViewModel
-import com.machankura.bennu.compose.ui.view.state.SearchResultListUIState
+import mobi.giza.compose.ui.composable.widgets.feed.ListView
+import mobi.giza.compose.ui.view.model.SearchResultType
+import mobi.giza.compose.ui.view.model.SearchResultViewModel
+import mobi.giza.compose.ui.view.state.SearchResultListUIState
 import kotlinx.coroutines.launch
-import com.machankura.bennu.compose.ui.theme.spacing
-import bennu.composeapp.generated.resources.Res
+import mobi.giza.compose.ui.theme.spacing
+import mobi.giza.compose.resources.Res
 import org.jetbrains.compose.resources.stringResource
-import bennu.composeapp.generated.resources.profiles
-import bennu.composeapp.generated.resources.search
-import bennu.composeapp.generated.resources.something_went_wrong
-import bennu.composeapp.generated.resources.searching_for_on
-import bennu.composeapp.generated.resources.nothing_matched_that_search
-import com.machankura.bennu.compose.ui.composable.widgets.ErrorState
-import com.machankura.bennu.compose.ui.composable.widgets.EmptyState
+import mobi.giza.compose.resources.profiles
+import mobi.giza.compose.resources.search
+import mobi.giza.compose.resources.something_went_wrong
+import mobi.giza.compose.resources.searching_for_on
+import mobi.giza.compose.resources.nothing_matched_that_search
+import mobi.giza.compose.ui.composable.widgets.ErrorState
+import mobi.giza.compose.ui.composable.widgets.EmptyState
 import androidx.compose.material3.SnackbarHost
-import com.machankura.bennu.compose.ui.composable.widgets.LocalSnackbarHostState
-import com.machankura.bennu.compose.ui.theme.ConformancePreviews
+import mobi.giza.compose.ui.composable.widgets.LocalSnackbarHostState
+import mobi.giza.compose.ui.theme.ConformancePreviews
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun SearchResultScreen(
     activeUserPublicKey: String,
     searchQuery: String,
-    nostrRepository: com.machankura.bennu.compose.repository.NostrRepository,
-    searchRepository: com.machankura.bennu.compose.repository.SearchRepository,
+    nostrRepository: mobi.giza.compose.repository.NostrRepository,
+    searchRepository: mobi.giza.compose.repository.SearchRepository,
     onNavigateBack: () -> Unit,
-    onNavigateToEvent: (com.machankura.bennu.compose.ui.composable.navigation.routes.Route) -> Unit
+    onNavigateToEvent: (mobi.giza.compose.ui.composable.navigation.routes.Route) -> Unit
 ) {
     val scope = rememberCoroutineScope()
 
@@ -237,7 +237,7 @@ fun SearchResultScreen(
                                                 localNostrEvent.ListView(
                                                     onNavigateToEvent = { nostrEventId ->
                                                         onNavigateToEvent.invoke(
-                                                            com.machankura.bennu.compose.ui.composable.navigation.routes.NostrEventDetailRoute(
+                                                            mobi.giza.compose.ui.composable.navigation.routes.NostrEventDetailRoute(
                                                                 activeUserPublicKey = activeUserPublicKey,
                                                                 nostrEventId = nostrEventId
                                                             )
@@ -284,15 +284,15 @@ fun SearchResultScreen(
 @ConformancePreviews
 @Composable
 private fun SearchResultScreenPreview() {
-    com.machankura.bennu.compose.ui.theme.BennuTheme {
+    mobi.giza.compose.ui.theme.GizaTheme {
         Surface(
             modifier = Modifier.padding(MaterialTheme.spacing.space250)
         ) {
             SearchResultScreen(
                 activeUserPublicKey = "",
                 searchQuery = "What happened...",
-                nostrRepository = com.machankura.bennu.compose.repository.NostrRepository.NO_OP_NOSTR_REPOSITORY,
-                searchRepository = com.machankura.bennu.compose.repository.SearchRepository.NO_OP_SEARCH_REPOSITORY,
+                nostrRepository = mobi.giza.compose.repository.NostrRepository.NO_OP_NOSTR_REPOSITORY,
+                searchRepository = mobi.giza.compose.repository.SearchRepository.NO_OP_SEARCH_REPOSITORY,
                 onNavigateBack = {},
                 onNavigateToEvent = {}
             )

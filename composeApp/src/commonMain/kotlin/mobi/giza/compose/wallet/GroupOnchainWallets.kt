@@ -1,8 +1,8 @@
-package com.machankura.bennu.compose.wallet
+package mobi.giza.compose.wallet
 
-import com.machankura.bennu.compose.managers.GroupWalletDerivation
+import mobi.giza.compose.managers.GroupWalletDerivation
 import fr.acinq.bitcoin.Chain
-import com.machankura.bennu.compose.managers.GuardianManager
+import mobi.giza.compose.managers.GuardianManager
 import fr.acinq.bitcoin.Crypto
 import fr.acinq.bitcoin.OutPoint
 import fr.acinq.bitcoin.Transaction

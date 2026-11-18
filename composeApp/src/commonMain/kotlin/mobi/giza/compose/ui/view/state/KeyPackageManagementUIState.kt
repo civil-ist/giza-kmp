@@ -1,6 +1,6 @@
-package com.machankura.bennu.compose.ui.view.state
+package mobi.giza.compose.ui.view.state
 
-import com.machankura.bennu.compose.database.model.MarmotKeyPackageBundle
+import mobi.giza.compose.database.model.MarmotKeyPackageBundle
 
 sealed interface KeyPackageManagementUIState {
     data class Loaded(

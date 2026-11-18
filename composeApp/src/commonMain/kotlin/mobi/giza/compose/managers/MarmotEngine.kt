@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.managers
+package mobi.giza.compose.managers
 
 import co.touchlab.kermit.Logger
 import com.vitorpamplona.quartz.marmot.GroupEventResult
@@ -19,8 +19,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import com.machankura.bennu.compose.database.BennuDatabase
-import com.machankura.bennu.compose.exceptions.MarmotConvergencePendingException
+import mobi.giza.compose.database.GizaDatabase
+import mobi.giza.compose.exceptions.MarmotConvergencePendingException
 
 /**
  * quartz's Marmot engine, over this database, for the rooms on the current profile.
@@ -41,7 +41,7 @@ import com.machankura.bennu.compose.exceptions.MarmotConvergencePendingException
  * processor also has no carve-out for the bare gift wrap a legacy room carries a
  * direct message in, which is the other reason legacy rooms stay where they are.
  *
- * One engine per database, owned by it ([BennuDatabase.marmotEngine]): the manager
+ * One engine per database, owned by it ([GizaDatabase.marmotEngine]): the manager
  * keys groups by routing address, which is unique across identities, and a room row
  * belongs to one identity anyway.
  *
@@ -59,7 +59,7 @@ import com.machankura.bennu.compose.exceptions.MarmotConvergencePendingException
  * within a process, exactly as `MlsGroupCache` did, and no further.
  */
 class MarmotEngine(
-    private val database: BennuDatabase,
+    private val database: GizaDatabase,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
 ) {
     private val logger = Logger.withTag("MarmotEngine")

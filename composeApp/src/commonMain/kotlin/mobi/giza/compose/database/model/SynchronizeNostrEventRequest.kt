@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.database.model
+package mobi.giza.compose.database.model
 
 import androidx.room3.Entity
 import androidx.room3.ForeignKey
@@ -41,7 +41,7 @@ data class SynchronizeNostrEventRequest(
 
     val level: Int,
 
-    val synchronizationFilters: Array<com.machankura.bennu.compose.database.model.types.SynchronizationFilter>,
+    val synchronizationFilters: Array<mobi.giza.compose.database.model.types.SynchronizationFilter>,
 
     /**
      * The identity that asked, so that only its pump answers: what a fetch brings back
@@ -54,9 +54,9 @@ data class SynchronizeNostrEventRequest(
     override val unsignedNostrEventId: Long? = null,
     override val createdAt: Instant = Clock.System.now(),
     override val updatedAt: Instant = createdAt,
-): com.machankura.bennu.compose.database.model.traits.OptionalNostrEventEntity,
-    com.machankura.bennu.compose.database.model.traits.UnsignedNostrEventEntity,
-    com.machankura.bennu.compose.database.model.traits.TimestampedEntity {
+): mobi.giza.compose.database.model.traits.OptionalNostrEventEntity,
+    mobi.giza.compose.database.model.traits.UnsignedNostrEventEntity,
+    mobi.giza.compose.database.model.traits.TimestampedEntity {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (other == null || this::class != other::class) return false

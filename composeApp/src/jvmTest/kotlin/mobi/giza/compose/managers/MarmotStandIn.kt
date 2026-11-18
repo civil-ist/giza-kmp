@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.managers
+package mobi.giza.compose.managers
 
 import com.vitorpamplona.quartz.marmot.MarmotInboundProcessor
 import com.vitorpamplona.quartz.marmot.MarmotOutboundProcessor
@@ -22,12 +22,12 @@ import com.vitorpamplona.quartz.nip59Giftwrap.rumors.RumorAssembler
 import com.vitorpamplona.quartz.nip59Giftwrap.seals.SealedRumorEvent
 import com.vitorpamplona.quartz.nip59Giftwrap.wraps.GiftWrapEvent
 import com.vitorpamplona.quartz.utils.RandomInstance
-import com.machankura.bennu.compose.database.BennuDatabase
-import com.machankura.bennu.compose.database.model.NostrEvent
-import com.machankura.bennu.compose.database.model.Profile
-import com.machankura.bennu.compose.database.repository.DatabaseMarmotRepository
-import com.machankura.bennu.compose.nostr.MarmotProfile
-import com.machankura.bennu.compose.nostr.Relays
+import mobi.giza.compose.database.GizaDatabase
+import mobi.giza.compose.database.model.NostrEvent
+import mobi.giza.compose.database.model.Profile
+import mobi.giza.compose.database.repository.DatabaseMarmotRepository
+import mobi.giza.compose.nostr.MarmotProfile
+import mobi.giza.compose.nostr.Relays
 import kotlin.io.encoding.Base64
 import kotlin.test.assertNotNull
 import kotlin.time.Instant
@@ -105,7 +105,7 @@ internal class MarmotStandIn(val keyPair: KeyPair = KeyPair()) {
      * throwaway key and p-tagged to the app, through the sync funnel. The app's
      * current-profile package is published first. Returns the app's room id.
      */
-    suspend fun inviteApp(db: BennuDatabase, marmotRepository: DatabaseMarmotRepository, user: KeyPair, routingId: String): String {
+    suspend fun inviteApp(db: GizaDatabase, marmotRepository: DatabaseMarmotRepository, user: KeyPair, routingId: String): String {
         val userHex = user.pubKey.toHexKey()
         marmotRepository.publishMarmotKeyPackageBundle(user, setOf(MarmotProfile.CURRENT))
         val unsigned = db.unsignedNostrEventDao().getAllUnprocessedUnsignedNostrEvents()
@@ -136,14 +136,14 @@ internal class MarmotStandIn(val keyPair: KeyPair = KeyPair()) {
 
     companion object {
         /** Seeds the profile rows a member needs before the app can hold one as a participant. */
-        suspend fun seedProfile(db: BennuDatabase, publicKey: String, name: String = publicKey.take(8)) {
+        suspend fun seedProfile(db: GizaDatabase, publicKey: String, name: String = publicKey.take(8)) {
             val eventId = publicKey.take(32).padEnd(64, 'e')
             db.nostrEventDao().upsert(NostrEvent(id = eventId, pubKey = publicKey, kind = 0, tags = emptyArray(), content = "{}", sig = "0".repeat(128)))
             db.profileDao().upsert(Profile(publicKey = publicKey, userName = name, nostrEventId = eventId))
         }
 
         /** [event] as the sync funnel hands it to the app. */
-        suspend fun storeInApp(db: BennuDatabase, user: KeyPair, event: Event, relay: String = "wss://relay.example") =
+        suspend fun storeInApp(db: GizaDatabase, user: KeyPair, event: Event, relay: String = "wss://relay.example") =
             db.nostrDao().storeNostrEvent(
                 nostrEvent = NostrEvent(
                     id = event.id, pubKey = event.pubKey, kind = event.kind, tags = event.tags,

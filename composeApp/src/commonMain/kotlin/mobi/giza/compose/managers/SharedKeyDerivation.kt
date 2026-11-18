@@ -1,6 +1,6 @@
-package com.machankura.bennu.compose.managers
+package mobi.giza.compose.managers
 
-import com.machankura.bennu.compose.extensions.toHex
+import mobi.giza.compose.extensions.toHex
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.core.hexToByteArray
 import fr.acinq.bitcoin.ByteVector
@@ -134,7 +134,7 @@ object SharedKeyDerivation {
      * A bare `m/9420/0/0` as indices, or null if it is not one.
      *
      * Split out from [parsePath] because a path also travels on its own, in a
-     * `GroupKeyStateEvent`'s [com.machankura.bennu.compose.nostr.frost.tags.FrostDerivationPathTag],
+     * `GroupKeyStateEvent`'s [mobi.giza.compose.nostr.frost.tags.FrostDerivationPathTag],
      * where there is no description to dig it out of. Both spellings have to
      * agree on what a path is, so there is only one reader of one.
      *

@@ -34,7 +34,7 @@ kept as written; where the build chose differently the table below says so.
 | `receiveAddress` is the first unused address | it is, and that is `ElectrumMiniWallet`'s rule: the *lowest* unused index, so a gap below a paid address is refilled before the next one is offered. Null until Electrum has answered, rather than `/0/0` |
 | members who can sign see *Open a group wallet* on the group's screen; others see nothing | every member sees a *Group wallet* row, saying *Open on mainnet* or *Not opened yet*; the open action lives on the wallet screen's empty state, behind the same `canSign` gate, with Phase 10's sentence about unencrypted shares above the button |
 | the wallet's network is the identity's | `NodeParamsManager.chain`, read statically. An nsec or npub profile has no node, and still has to know which network's statement to look for |
-| `GroupOnchainWallets` started under the identity's `collectLatest` | made in `BennuNavHost`, remembered on the identity's `PhoenixBusiness` and stopped in a `DisposableEffect` when it changes — the same lifetime, held where the business already is |
+| `GroupOnchainWallets` started under the identity's `collectLatest` | made in `GizaNavHost`, remembered on the identity's `PhoenixBusiness` and stopped in a `DisposableEffect` when it changes — the same lifetime, held where the business already is |
 | `FrostSigningItem.eventId` and `unsignedEventJson` renamed in Kotlin to `message` and `payload` with `@ColumnInfo(name = …)` | not renamed: `message` and `payload` are getters over them. `eventId` is spelled the same way in thirty files that have nothing to do with this table, and a rename a search cannot tell apart from them is not worth what it would tidy |
 | `GroupTransaction` has `broadcastAt` and `confirmedAt` | and `seenAt`, because Electrum's broadcast reports success whatever the server said: sent and seen are the two facts there are, and confirmed is a third. Inserted with `IGNORE` so the proposed PSBT is write-once at the database, not only in the manager |
 | a claimed index is bounded by the range the wallet has generated | by a constant, `GroupSpend.MAX_ADDRESS_INDEX` (100,000). The bound is on work, and a member with no node — who can still sign — has no generated range to bound it by |
@@ -304,7 +304,7 @@ bitcoin-kmp; there is no `tr()` builder in the library, so it is formatted here.
 
 **A day. Pure functions, no I/O, no schema.**
 
-`composeApp/src/commonMain/kotlin/com/machankura/bennu/compose/managers/GroupWalletDerivation.kt`,
+`composeApp/src/commonMain/kotlin/mobi/giza/compose/managers/GroupWalletDerivation.kt`,
 an `object` beside `SharedKeyDerivation` and shaped like it:
 
 ```kotlin
@@ -474,7 +474,7 @@ group's signed record.
 **Two days.**
 
 `GroupOnchainWallet`, the counterpart of `FinalWallet`, in
-`composeApp/src/commonMain/kotlin/com/machankura/bennu/compose/wallet/`:
+`composeApp/src/commonMain/kotlin/mobi/giza/compose/wallet/`:
 
 ```kotlin
 class GroupOnchainWallet(
@@ -541,7 +541,7 @@ address; two groups on one client see only their own coins.
 **Two days, most of it in the screen.**
 
 - `GroupWalletRoute(activeUserPublicKey, chatRoomId, relayHint)` and a
-  `composable<GroupWalletRoute>` in `BennuNavHost`, with `onNavigateBack` and
+  `composable<GroupWalletRoute>` in `GizaNavHost`, with `onNavigateBack` and
   `NavigateBackButton` — it is a pushed screen.
 - A `SignedWorkRow` on `ChatRoomDetailScreen`, fed by a `groupWallet` field on
   `ChatRoomDetailUIState.Loaded`. With no statement, members who can sign see
@@ -654,7 +654,7 @@ that overpays a fee. Phase 2 has the test.
 
 ```kotlin
 suspend fun proposeSpend(
-    database: BennuDatabase,
+    database: GizaDatabase,
     localChatRoom: LocalChatRoom,
     userPublicKey: HexKey,
     psbt: Psbt,

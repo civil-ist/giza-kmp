@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.ui.view.model
+package mobi.giza.compose.ui.view.model
 
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableStateOf
@@ -17,13 +17,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import com.machankura.bennu.compose.identity.CredentialParser
-import com.machankura.bennu.compose.identity.CredentialProblem
-import com.machankura.bennu.compose.identity.IdentityWriter
-import com.machankura.bennu.compose.identity.SignInCredential
-import com.machankura.bennu.compose.repository.NostrRepository
-import com.machankura.bennu.compose.ui.view.state.SignInToProfileUIState
-import com.machankura.bennu.compose.ui.view.state.form.SignInToProfileFormState
+import mobi.giza.compose.identity.CredentialParser
+import mobi.giza.compose.identity.CredentialProblem
+import mobi.giza.compose.identity.IdentityWriter
+import mobi.giza.compose.identity.SignInCredential
+import mobi.giza.compose.repository.NostrRepository
+import mobi.giza.compose.ui.view.state.SignInToProfileUIState
+import mobi.giza.compose.ui.view.state.form.SignInToProfileFormState
 
 /**
  * Signs in with something the user already has: a recovery phrase, an nsec, or -- to

@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.ui.view.state
+package mobi.giza.compose.ui.view.state
 
 /** What the screen waiting on a sign-in sync is showing. */
 sealed interface UnsyncedProfileUIState {

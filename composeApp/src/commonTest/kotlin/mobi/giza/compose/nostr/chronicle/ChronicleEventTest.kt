@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.nostr.chronicle
+package mobi.giza.compose.nostr.chronicle
 
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import kotlin.test.Test
@@ -8,13 +8,13 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
-import com.machankura.bennu.compose.nostr.chronicle.tags.ChronicleIdTag
-import com.machankura.bennu.compose.nostr.chronicle.tags.ChroniclePageTag
-import com.machankura.bennu.compose.nostr.chronicle.tags.ChronicleRecipientTag
-import com.machankura.bennu.compose.nostr.frost.FrostSigningEvents
-import com.machankura.bennu.compose.nostr.frost.GroupKeyStateEvent
-import com.machankura.bennu.compose.nostr.subgroup.SubgroupBirthCertificateEvent
-import com.machankura.bennu.compose.nostr.wallet.GroupWalletStatementEvent
+import mobi.giza.compose.nostr.chronicle.tags.ChronicleIdTag
+import mobi.giza.compose.nostr.chronicle.tags.ChroniclePageTag
+import mobi.giza.compose.nostr.chronicle.tags.ChronicleRecipientTag
+import mobi.giza.compose.nostr.frost.FrostSigningEvents
+import mobi.giza.compose.nostr.frost.GroupKeyStateEvent
+import mobi.giza.compose.nostr.subgroup.SubgroupBirthCertificateEvent
+import mobi.giza.compose.nostr.wallet.GroupWalletStatementEvent
 import com.vitorpamplona.quartz.nip01Core.metadata.MetadataEvent
 import com.vitorpamplona.quartz.nip10Notes.TextNoteEvent
 import com.vitorpamplona.quartz.nip65RelayList.AdvertisedRelayListEvent

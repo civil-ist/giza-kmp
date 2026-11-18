@@ -1,9 +1,9 @@
-package com.machankura.bennu.compose.ui.view.state
+package mobi.giza.compose.ui.view.state
 
 /**
  * Where a proposal has got to, as a reader scanning a list of them cares.
  *
- * Deliberately not [com.machankura.bennu.compose.database.model.types.FrostSigningStage],
+ * Deliberately not [mobi.giza.compose.database.model.types.FrostSigningStage],
  * although it has come to be the stage plus one. The one is the point: a
  * proposal waiting on *this* member is `COLLECTING_NONCES` like every other open
  * one, and what sets it apart is `FrostSigningSession.signApprovedAt` and

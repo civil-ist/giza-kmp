@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.nostr
+package mobi.giza.compose.nostr
 
 import com.vitorpamplona.quartz.nip01Core.relay.normalizer.RelayUrlNormalizer
 import com.vitorpamplona.quartz.nip28PublicChat.list.tags.ChannelTag

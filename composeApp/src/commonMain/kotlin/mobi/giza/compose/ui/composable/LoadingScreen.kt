@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.ui.composable
+package mobi.giza.compose.ui.composable
 
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -8,9 +8,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.material3.SnackbarHost
-import com.machankura.bennu.compose.ui.composable.widgets.LocalSnackbarHostState
-import com.machankura.bennu.compose.ui.theme.readableContent
-import com.machankura.bennu.compose.ui.theme.ConformancePreviews
+import mobi.giza.compose.ui.composable.widgets.LocalSnackbarHostState
+import mobi.giza.compose.ui.theme.readableContent
+import mobi.giza.compose.ui.theme.ConformancePreviews
 
 @Composable
 fun LoadingScreen(
@@ -21,7 +21,7 @@ fun LoadingScreen(
             modifier = Modifier.padding(innerPadding)
             .readableContent()
         ) {
-            com.machankura.bennu.compose.ui.composable.widgets.LoadingDataIndicator(
+            mobi.giza.compose.ui.composable.widgets.LoadingDataIndicator(
                 text = text
             )
         }
@@ -31,7 +31,7 @@ fun LoadingScreen(
 @ConformancePreviews
 @Composable
 private fun LoadingScreenPreview() {
-    com.machankura.bennu.compose.ui.theme.BennuTheme {
+    mobi.giza.compose.ui.theme.GizaTheme {
         Surface(
             modifier = Modifier.fillMaxSize()
         ) {

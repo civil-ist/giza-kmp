@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.ui.composable.widgets.dialogs
+package mobi.giza.compose.ui.composable.widgets.dialogs
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -32,26 +32,26 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
-import com.machankura.bennu.compose.identity.CredentialParser
-import com.machankura.bennu.compose.ui.composable.navigation.routes.ImplementationPendingRoute
-import com.machankura.bennu.compose.ui.composable.navigation.routes.ProfilePreviewRoute
-import com.machankura.bennu.compose.ui.composable.navigation.routes.Route
-import com.machankura.bennu.compose.ui.theme.BennuTheme
+import mobi.giza.compose.identity.CredentialParser
+import mobi.giza.compose.ui.composable.navigation.routes.ImplementationPendingRoute
+import mobi.giza.compose.ui.composable.navigation.routes.ProfilePreviewRoute
+import mobi.giza.compose.ui.composable.navigation.routes.Route
+import mobi.giza.compose.ui.theme.GizaTheme
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import fr.acinq.phoenix.utils.Parser
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
-import com.machankura.bennu.compose.ui.theme.spacing
+import mobi.giza.compose.ui.theme.spacing
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import bennu.composeapp.generated.resources.Res
+import mobi.giza.compose.resources.Res
 import org.jetbrains.compose.resources.stringResource
-import bennu.composeapp.generated.resources.find_profile
-import bennu.composeapp.generated.resources.input_npub_or_nip05
-import bennu.composeapp.generated.resources.start_chat_via_npub_or_nip05
-import com.machankura.bennu.compose.ui.composable.widgets.Decorative
-import com.machankura.bennu.compose.ui.theme.ConformancePreviews
+import mobi.giza.compose.resources.find_profile
+import mobi.giza.compose.resources.input_npub_or_nip05
+import mobi.giza.compose.resources.start_chat_via_npub_or_nip05
+import mobi.giza.compose.ui.composable.widgets.Decorative
+import mobi.giza.compose.ui.theme.ConformancePreviews
 
 /**
  * Whom to write to, as an npub or a nip05.
@@ -193,7 +193,7 @@ fun StartDirectMessageToNpubOrNip05Dialog(
 @ConformancePreviews
 @Composable
 private fun StartDirectMessageToNpubOrNip05DialogPreview() {
-    BennuTheme {
+    GizaTheme {
         Surface(
             modifier = Modifier.fillMaxSize()
         ) {

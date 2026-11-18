@@ -1,6 +1,6 @@
-package com.machankura.bennu.compose.nostr.subgroup.tags
+package mobi.giza.compose.nostr.subgroup.tags
 
-import com.machankura.bennu.compose.managers.GuardianDerivation
+import mobi.giza.compose.managers.GuardianDerivation
 
 /**
  * The delay a coordinator chose for the parent's own leaf in a guarded

@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.ui.view.model
+package mobi.giza.compose.ui.view.model
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -25,7 +25,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
-import com.machankura.bennu.compose.ui.composable.widgets.feed.ListView
+import mobi.giza.compose.ui.composable.widgets.feed.ListView
 import co.touchlab.kermit.Logger
 import com.vitorpamplona.quartz.nip10Notes.TextNoteEvent
 import com.vitorpamplona.quartz.nip18Reposts.RepostEvent
@@ -35,24 +35,24 @@ import kotlinx.coroutines.IO
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlin.time.Instant
-import com.machankura.bennu.compose.ui.theme.spacing
-import bennu.composeapp.generated.resources.Res
+import mobi.giza.compose.ui.theme.spacing
+import mobi.giza.compose.resources.Res
 import org.jetbrains.compose.resources.stringResource
-import bennu.composeapp.generated.resources.loading
-import bennu.composeapp.generated.resources.something_went_wrong
-import bennu.composeapp.generated.resources.no_replies_to_this_yet
-import com.machankura.bennu.compose.ui.composable.widgets.ErrorState
-import com.machankura.bennu.compose.ui.composable.widgets.EmptyState
+import mobi.giza.compose.resources.loading
+import mobi.giza.compose.resources.something_went_wrong
+import mobi.giza.compose.resources.no_replies_to_this_yet
+import mobi.giza.compose.ui.composable.widgets.ErrorState
+import mobi.giza.compose.ui.composable.widgets.EmptyState
 
 class InReplyToViewModel(
-    val nostrEvent: com.machankura.bennu.compose.database.model.NostrEvent,
-    val profile: com.machankura.bennu.compose.database.model.Profile?,
-    initialFeedListUIState: com.machankura.bennu.compose.ui.view.state.FeedListUIState,
-    val synchronizationFilter: com.machankura.bennu.compose.database.model.types.SynchronizationFilter,
-    val nostrRepository: com.machankura.bennu.compose.repository.NostrRepository
+    val nostrEvent: mobi.giza.compose.database.model.NostrEvent,
+    val profile: mobi.giza.compose.database.model.Profile?,
+    initialFeedListUIState: mobi.giza.compose.ui.view.state.FeedListUIState,
+    val synchronizationFilter: mobi.giza.compose.database.model.types.SynchronizationFilter,
+    val nostrRepository: mobi.giza.compose.repository.NostrRepository
 ): ViewModel() {
     val logger = Logger.withTag(TAG)
-    var inReplyToFeedListUIState: com.machankura.bennu.compose.ui.view.state.FeedListUIState by mutableStateOf(initialFeedListUIState)
+    var inReplyToFeedListUIState: mobi.giza.compose.ui.view.state.FeedListUIState by mutableStateOf(initialFeedListUIState)
         private set
 
     val isSynchronizationPending: MutableState<Boolean> = mutableStateOf(false)
@@ -70,7 +70,7 @@ class InReplyToViewModel(
             nostrRepository.observeNostrFeed(
                 synchronizationFilter
             ).distinctUntilChanged().collect { localNostrEvents ->
-                inReplyToFeedListUIState = com.machankura.bennu.compose.ui.view.state.FeedListUIState.Loaded(
+                inReplyToFeedListUIState = mobi.giza.compose.ui.view.state.FeedListUIState.Loaded(
                     localNostrEvents = localNostrEvents
                 )
             }
@@ -83,12 +83,12 @@ class InReplyToViewModel(
             // Sync Notifications... might want to also run this in the background
             val publicRelays = profile?.profilePublicRelays(
                 nostrRepository
-            ) ?: com.machankura.bennu.compose.nostr.Relays.DefaultDMRelayList
+            ) ?: mobi.giza.compose.nostr.Relays.DefaultDMRelayList
 
             nostrRepository.queueNegentropySynchronizeRequest(
                 publicRelays.take(3).map { normalizedRelayUrl ->
-                    com.machankura.bennu.compose.database.model.NegentropySynchronizeRequest(
-                        id = com.machankura.bennu.compose.database.model.NegentropySynchronizeRequest.computeId(
+                    mobi.giza.compose.database.model.NegentropySynchronizeRequest(
+                        id = mobi.giza.compose.database.model.NegentropySynchronizeRequest.computeId(
                             relayURL = normalizedRelayUrl.url,
                             synchronizationFilter = synchronizationFilter
                         ),
@@ -116,17 +116,17 @@ class InReplyToViewModel(
     @Composable
     fun RenderFeed(
         activeUserPublicKey: String,
-        onNavigateToEvent: (com.machankura.bennu.compose.ui.composable.navigation.routes.Route) -> Unit
+        onNavigateToEvent: (mobi.giza.compose.ui.composable.navigation.routes.Route) -> Unit
     ) {
         Column(
             modifier = Modifier.fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             when (val feedListUIState = inReplyToFeedListUIState) {
-                com.machankura.bennu.compose.ui.view.state.FeedListUIState.Error -> {
+                mobi.giza.compose.ui.view.state.FeedListUIState.Error -> {
                     ErrorState()
                 }
-                is com.machankura.bennu.compose.ui.view.state.FeedListUIState.Loaded -> {
+                is mobi.giza.compose.ui.view.state.FeedListUIState.Loaded -> {
                     if (feedListUIState.localNostrEvents.isEmpty()) {
                         EmptyState(message = stringResource(Res.string.no_replies_to_this_yet))
                     } else {
@@ -142,7 +142,7 @@ class InReplyToViewModel(
                                 localNostrEvent.ListView(
                                     onNavigateToEvent = { nostrEventId ->
                                         onNavigateToEvent.invoke(
-                                            com.machankura.bennu.compose.ui.composable.navigation.routes.NostrEventDetailRoute(
+                                            mobi.giza.compose.ui.composable.navigation.routes.NostrEventDetailRoute(
                                                 activeUserPublicKey = activeUserPublicKey,
                                                 nostrEventId = nostrEventId
                                             )
@@ -154,7 +154,7 @@ class InReplyToViewModel(
                     }
 
                 }
-                com.machankura.bennu.compose.ui.view.state.FeedListUIState.Loading -> {
+                mobi.giza.compose.ui.view.state.FeedListUIState.Loading -> {
                     Column(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalAlignment = Alignment.CenterHorizontally
@@ -181,11 +181,11 @@ class InReplyToViewModel(
         const val TAG = "InReplyToViewModel"
 
         fun factory(
-            nostrEvent: com.machankura.bennu.compose.database.model.NostrEvent,
-            profile: com.machankura.bennu.compose.database.model.Profile?,
+            nostrEvent: mobi.giza.compose.database.model.NostrEvent,
+            profile: mobi.giza.compose.database.model.Profile?,
             createdAt: Instant,
-            initialFeedListUIState: com.machankura.bennu.compose.ui.view.state.FeedListUIState = com.machankura.bennu.compose.ui.view.state.FeedListUIState.Loading,
-            synchronizationFilter: com.machankura.bennu.compose.database.model.types.SynchronizationFilter = com.machankura.bennu.compose.database.model.types.SynchronizationFilter(
+            initialFeedListUIState: mobi.giza.compose.ui.view.state.FeedListUIState = mobi.giza.compose.ui.view.state.FeedListUIState.Loading,
+            synchronizationFilter: mobi.giza.compose.database.model.types.SynchronizationFilter = mobi.giza.compose.database.model.types.SynchronizationFilter(
                 kinds = arrayOf(
                     TextNoteEvent.KIND,
                     ReactionEvent.KIND,
@@ -198,7 +198,7 @@ class InReplyToViewModel(
                 ),
                 since = createdAt
             ),
-            nostrRepository: com.machankura.bennu.compose.repository.NostrRepository,
+            nostrRepository: mobi.giza.compose.repository.NostrRepository,
         ): ViewModelProvider.Factory = viewModelFactory {
             initializer {
                 InReplyToViewModel(

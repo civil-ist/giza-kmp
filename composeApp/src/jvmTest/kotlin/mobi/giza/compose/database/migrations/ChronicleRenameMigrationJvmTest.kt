@@ -1,10 +1,10 @@
-package com.machankura.bennu.compose.database.migrations
+package mobi.giza.compose.database.migrations
 
 import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import androidx.sqlite.execSQL
 import kotlinx.coroutines.runBlocking
-import com.machankura.bennu.compose.database.model.ChatMessage
+import mobi.giza.compose.database.model.ChatMessage
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals

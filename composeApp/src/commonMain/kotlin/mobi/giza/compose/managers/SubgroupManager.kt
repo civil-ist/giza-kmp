@@ -1,22 +1,22 @@
-package com.machankura.bennu.compose.managers
+package mobi.giza.compose.managers
 
-import com.machankura.bennu.compose.nostr.frost.GroupKeyStateEvent
-import com.machankura.bennu.compose.database.model.subgroupWalletPolicy
-import com.machankura.bennu.compose.nostr.subgroup.isDecided
-import com.machankura.bennu.compose.nostr.subgroup.SubgroupWalletPolicy
-import com.machankura.bennu.compose.nostr.subgroup.WalletPolicyReading
+import mobi.giza.compose.nostr.frost.GroupKeyStateEvent
+import mobi.giza.compose.database.model.subgroupWalletPolicy
+import mobi.giza.compose.nostr.subgroup.isDecided
+import mobi.giza.compose.nostr.subgroup.SubgroupWalletPolicy
+import mobi.giza.compose.nostr.subgroup.WalletPolicyReading
 import co.touchlab.kermit.Logger
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
-import com.machankura.bennu.compose.database.BennuDatabase
-import com.machankura.bennu.compose.database.model.DkgSession
-import com.machankura.bennu.compose.database.model.FrostSigningSession
-import com.machankura.bennu.compose.database.model.GroupKeyState
-import com.machankura.bennu.compose.database.model.GroupSignedEvent
-import com.machankura.bennu.compose.database.model.intermdiate.LocalChatRoom
-import com.machankura.bennu.compose.database.model.types.DkgRitualStage
-import com.machankura.bennu.compose.nostr.subgroup.SubgroupBirthCertificateEvent
-import com.machankura.bennu.compose.nostr.subgroup.SubgroupParentage
+import mobi.giza.compose.database.GizaDatabase
+import mobi.giza.compose.database.model.DkgSession
+import mobi.giza.compose.database.model.FrostSigningSession
+import mobi.giza.compose.database.model.GroupKeyState
+import mobi.giza.compose.database.model.GroupSignedEvent
+import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
+import mobi.giza.compose.database.model.types.DkgRitualStage
+import mobi.giza.compose.nostr.subgroup.SubgroupBirthCertificateEvent
+import mobi.giza.compose.nostr.subgroup.SubgroupParentage
 
 /**
  * A group making another group, and the four steps that take.
@@ -65,7 +65,7 @@ object SubgroupManager {
     /**
      * The fewest admins a subgroup can be run by, the coordinator included.
      *
-     * The same floor [com.machankura.bennu.compose.database.model.types.ChatRoomType.MINIMUM_ROBUST_GROUP_SIZE]
+     * The same floor [mobi.giza.compose.database.model.types.ChatRoomType.MINIMUM_ROBUST_GROUP_SIZE]
      * states and for the same reason: below three a quorum is not a check, since
      * two admins means every decision needs both of them and one means the
      * coordinator is deciding alone.
@@ -87,7 +87,7 @@ object SubgroupManager {
      * wrong.
      */
     suspend fun refuseSubgroup(
-        database: BennuDatabase,
+        database: GizaDatabase,
         parentRoom: LocalChatRoom,
         adminPublicKeys: Set<HexKey>,
         coordinatorPublicKey: HexKey
@@ -215,7 +215,7 @@ object SubgroupManager {
      * parent, with the reason and the remedy
      */
     suspend fun proposeBirthCertificate(
-        database: BennuDatabase,
+        database: GizaDatabase,
         parentRoom: LocalChatRoom,
         userPublicKey: HexKey,
         key: DkgSession,
@@ -318,7 +318,7 @@ object SubgroupManager {
      * Off the verified key state, which only holds a certificate
      * `GroupKeyStateManager.stateFrom` checked.
      */
-    suspend fun guardiansOf(database: BennuDatabase, chatRoomId: String): List<GuardianDerivation.Guardian>? {
+    suspend fun guardiansOf(database: GizaDatabase, chatRoomId: String): List<GuardianDerivation.Guardian>? {
         val certificate = database.groupKeyStateDao().getByChatRoomId(chatRoomId)
             ?.birthCertificateJson
             ?.let { Event.fromJsonOrNull(it) }
@@ -339,7 +339,7 @@ object SubgroupManager {
      * The one reader the picker, every parent signer and the wallet screen share,
      * so the three cannot disagree about what a group is.
      */
-    suspend fun walletPolicyOf(database: BennuDatabase, chatRoomId: String): WalletPolicyReading? {
+    suspend fun walletPolicyOf(database: GizaDatabase, chatRoomId: String): WalletPolicyReading? {
         val certificate = database.groupKeyStateDao().getByChatRoomId(chatRoomId)
             ?.birthCertificateJson
             ?.let { Event.fromJsonOrNull(it) }
@@ -357,7 +357,7 @@ object SubgroupManager {
      * certificate carries. Null when those cannot be read.
      */
     suspend fun grantFor(
-        database: BennuDatabase,
+        database: GizaDatabase,
         parentChatRoomId: String,
         thresholdPublicKey: HexKey,
         subgroupChatRoomId: String,
@@ -388,7 +388,7 @@ object SubgroupManager {
      * under any other group. See `docs/subgroup-wallet-policy.md`.
      */
     suspend fun refuseCertificate(
-        database: BennuDatabase,
+        database: GizaDatabase,
         chatRoomId: String,
         thresholdPublicKey: HexKey,
         certificate: Event
@@ -438,7 +438,7 @@ object SubgroupManager {
      * than an accumulation, which is what it is for.
      */
     suspend fun certificateFor(
-        database: BennuDatabase,
+        database: GizaDatabase,
         subgroupChatRoomId: String,
         parentChatRoomId: String
     ): GroupSignedEvent? =
@@ -473,7 +473,7 @@ object SubgroupManager {
      * a statement nobody will keep.
      */
     suspend fun proposeSubgroupKeyState(
-        database: BennuDatabase,
+        database: GizaDatabase,
         ceremonyRoom: LocalChatRoom,
         userPublicKey: HexKey,
         key: DkgSession,
@@ -604,7 +604,7 @@ object SubgroupManager {
      * child replaces the first rather than standing beside it.
      */
     suspend fun subgroupsOf(
-        database: BennuDatabase,
+        database: GizaDatabase,
         parentChatRoomId: String
     ): List<Subgroup> =
         database.groupSignedEventDao()
@@ -650,7 +650,7 @@ object SubgroupManager {
      * unverified hint in the room's own description is the most they get, and it
      * must never be written here.
      */
-    suspend fun parentOf(database: BennuDatabase, chatRoomId: String): HexKey? =
+    suspend fun parentOf(database: GizaDatabase, chatRoomId: String): HexKey? =
         database.groupKeyStateDao().getByChatRoomId(chatRoomId)?.parentChatRoomId
 
     /**
@@ -669,7 +669,7 @@ object SubgroupManager {
      * refusal.
      */
     suspend fun record(
-        database: BennuDatabase,
+        database: GizaDatabase,
         chatRoomId: String,
         innerEvent: Event
     ): GroupSignedEvent? {

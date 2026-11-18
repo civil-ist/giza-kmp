@@ -1,7 +1,7 @@
-package com.machankura.bennu.compose.text
+package mobi.giza.compose.text
 
-import com.machankura.bennu.compose.wallet.GroupSpend
-import com.machankura.bennu.compose.wallet.lightning.GroupSweep
+import mobi.giza.compose.wallet.GroupSpend
+import mobi.giza.compose.wallet.lightning.GroupSweep
 import fr.acinq.bitcoin.Bitcoin
 import fr.acinq.bitcoin.ByteVector
 import fr.acinq.bitcoin.Chain

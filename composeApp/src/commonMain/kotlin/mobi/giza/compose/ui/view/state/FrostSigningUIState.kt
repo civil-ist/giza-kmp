@@ -1,17 +1,17 @@
-package com.machankura.bennu.compose.ui.view.state
+package mobi.giza.compose.ui.view.state
 
-import com.machankura.bennu.compose.wallet.GroupSpend
-import com.machankura.bennu.compose.wallet.lightning.GroupSweep
+import mobi.giza.compose.wallet.GroupSpend
+import mobi.giza.compose.wallet.lightning.GroupSweep
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import kotlin.time.Clock
 import kotlin.time.Instant
-import com.machankura.bennu.compose.database.model.FrostSigningItem
-import com.machankura.bennu.compose.database.model.FrostSigningSession
-import com.machankura.bennu.compose.database.model.Participant
-import com.machankura.bennu.compose.database.model.intermdiate.LocalChatRoom
-import com.machankura.bennu.compose.database.model.intermdiate.LocalParticipant
-import com.machankura.bennu.compose.database.model.types.FrostSigningStage
-import com.machankura.bennu.compose.managers.FrostSigningManager
+import mobi.giza.compose.database.model.FrostSigningItem
+import mobi.giza.compose.database.model.FrostSigningSession
+import mobi.giza.compose.database.model.Participant
+import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
+import mobi.giza.compose.database.model.intermdiate.LocalParticipant
+import mobi.giza.compose.database.model.types.FrostSigningStage
+import mobi.giza.compose.managers.FrostSigningManager
 
 sealed interface FrostSigningUIState {
     data class Loaded(
@@ -60,7 +60,7 @@ sealed interface FrostSigningUIState {
         val silent: Set<HexKey> = emptySet(),
 
         /**
-         * For a session over a transaction, the spend as [com.machankura.bennu.compose.wallet.GroupSpend.check]
+         * For a session over a transaction, the spend as [mobi.giza.compose.wallet.GroupSpend.check]
          * vouched for it -- every output, which are change, and the fee. Null for
          * an event session, and for a spend this device could not check, which
          * the screen refuses to let anybody sign.

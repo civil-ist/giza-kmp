@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.extensions
+package mobi.giza.compose.extensions
 
 import fr.acinq.bitcoin.Chain
 import fr.acinq.phoenix.PhoenixGlobal

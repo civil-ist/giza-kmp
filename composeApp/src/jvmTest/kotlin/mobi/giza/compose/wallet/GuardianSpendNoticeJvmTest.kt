@@ -1,9 +1,9 @@
-package com.machankura.bennu.compose.wallet
+package mobi.giza.compose.wallet
 
-import com.machankura.bennu.compose.managers.GroupWalletDerivation
-import com.machankura.bennu.compose.managers.GuardianDerivation
-import com.machankura.bennu.compose.managers.GuardianManager
-import com.machankura.bennu.compose.managers.SharedKeyDerivation
+import mobi.giza.compose.managers.GroupWalletDerivation
+import mobi.giza.compose.managers.GuardianDerivation
+import mobi.giza.compose.managers.GuardianManager
+import mobi.giza.compose.managers.SharedKeyDerivation
 import fr.acinq.bitcoin.ByteVector
 import fr.acinq.bitcoin.ByteVector32
 import fr.acinq.bitcoin.Chain

@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.ui.composable
+package mobi.giza.compose.ui.composable
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -40,39 +40,39 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
-import com.machankura.bennu.compose.identity.Identity
-import com.machankura.bennu.compose.identity.IdentityKind
+import mobi.giza.compose.identity.Identity
+import mobi.giza.compose.identity.IdentityKind
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.flowOf
-import bennu.composeapp.generated.resources.Res
-import bennu.composeapp.generated.resources.cloud_backup
-import bennu.composeapp.generated.resources.download_and_securely_store_everything
-import bennu.composeapp.generated.resources.emergency_kit
-import bennu.composeapp.generated.resources.encrypt_and_back_your_recovery_information
-import bennu.composeapp.generated.resources.key_recovery
-import bennu.composeapp.generated.resources.not_backed_up_yet
-import bennu.composeapp.generated.resources.nostr_secret_key
-import bennu.composeapp.generated.resources.recovery_phrase
-import bennu.composeapp.generated.resources.store_the_nsec_that_signs_as_this_profile
-import bennu.composeapp.generated.resources.these_are_your_keys_keep_them_safe_no_wallet
-import bennu.composeapp.generated.resources.you_said_you_stored_it
-import bennu.composeapp.generated.resources.these_are_your_keys_keep_them_safe_so_they
-import bennu.composeapp.generated.resources.write_down_and_secure_the_12_word_phrase
-import bennu.composeapp.generated.resources.yolo
-import bennu.composeapp.generated.resources.you_only_live_once_lose_this_phone_and_the
-import bennu.composeapp.generated.resources.you_said_you_wrote_it_down
+import mobi.giza.compose.resources.Res
+import mobi.giza.compose.resources.cloud_backup
+import mobi.giza.compose.resources.download_and_securely_store_everything
+import mobi.giza.compose.resources.emergency_kit
+import mobi.giza.compose.resources.encrypt_and_back_your_recovery_information
+import mobi.giza.compose.resources.key_recovery
+import mobi.giza.compose.resources.not_backed_up_yet
+import mobi.giza.compose.resources.nostr_secret_key
+import mobi.giza.compose.resources.recovery_phrase
+import mobi.giza.compose.resources.store_the_nsec_that_signs_as_this_profile
+import mobi.giza.compose.resources.these_are_your_keys_keep_them_safe_no_wallet
+import mobi.giza.compose.resources.you_said_you_stored_it
+import mobi.giza.compose.resources.these_are_your_keys_keep_them_safe_so_they
+import mobi.giza.compose.resources.write_down_and_secure_the_12_word_phrase
+import mobi.giza.compose.resources.yolo
+import mobi.giza.compose.resources.you_only_live_once_lose_this_phone_and_the
+import mobi.giza.compose.resources.you_said_you_wrote_it_down
 import org.jetbrains.compose.resources.stringResource
-import com.machankura.bennu.compose.extensions.hexToNpubHrp
-import com.machankura.bennu.compose.ui.composable.navigation.routes.ImplementationPendingRoute
-import com.machankura.bennu.compose.ui.composable.navigation.routes.NostrSecretRoute
-import com.machankura.bennu.compose.ui.composable.navigation.routes.RecoveryPhraseRoute
-import com.machankura.bennu.compose.ui.composable.navigation.routes.Route
-import com.machankura.bennu.compose.ui.composable.widgets.Decorative
-import com.machankura.bennu.compose.ui.composable.widgets.NavigateBackButton
-import com.machankura.bennu.compose.ui.theme.ConformancePreviews
-import com.machankura.bennu.compose.ui.theme.readableContent
-import com.machankura.bennu.compose.ui.theme.spacing
+import mobi.giza.compose.extensions.hexToNpubHrp
+import mobi.giza.compose.ui.composable.navigation.routes.ImplementationPendingRoute
+import mobi.giza.compose.ui.composable.navigation.routes.NostrSecretRoute
+import mobi.giza.compose.ui.composable.navigation.routes.RecoveryPhraseRoute
+import mobi.giza.compose.ui.composable.navigation.routes.Route
+import mobi.giza.compose.ui.composable.widgets.Decorative
+import mobi.giza.compose.ui.composable.widgets.NavigateBackButton
+import mobi.giza.compose.ui.theme.ConformancePreviews
+import mobi.giza.compose.ui.theme.readableContent
+import mobi.giza.compose.ui.theme.spacing
 
 /**
  * Everything that can put this profile back on another phone.
@@ -341,7 +341,7 @@ private fun KeyRecoveryOption(
 @ConformancePreviews
 @Composable
 private fun KeyRecoveryScreenPreview() {
-    com.machankura.bennu.compose.ui.theme.BennuTheme {
+    mobi.giza.compose.ui.theme.GizaTheme {
         Surface(
             modifier = Modifier.fillMaxSize()
         ) {

@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.identity
+package mobi.giza.compose.identity
 
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.room3.Room
@@ -27,17 +27,17 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
-import com.machankura.bennu.compose.database.BennuDatabase
-import com.machankura.bennu.compose.database.GENESIS_AT
-import com.machankura.bennu.compose.database.builder.getRoomDatabase
-import com.machankura.bennu.compose.database.model.NostrEvent
-import com.machankura.bennu.compose.database.repository.DatabaseChatRepository
-import com.machankura.bennu.compose.database.repository.DatabaseMarmotRepository
-import com.machankura.bennu.compose.database.repository.DatabaseNostrRepository
-import com.machankura.bennu.compose.ui.view.model.NavigationViewModel
-import com.machankura.bennu.compose.ui.view.model.NotaryViewModel
-import com.machankura.bennu.compose.ui.view.model.SignInToProfileViewModel
-import com.machankura.bennu.compose.ui.view.state.NavigationUIState
+import mobi.giza.compose.database.GizaDatabase
+import mobi.giza.compose.database.GENESIS_AT
+import mobi.giza.compose.database.builder.getRoomDatabase
+import mobi.giza.compose.database.model.NostrEvent
+import mobi.giza.compose.database.repository.DatabaseChatRepository
+import mobi.giza.compose.database.repository.DatabaseMarmotRepository
+import mobi.giza.compose.database.repository.DatabaseNostrRepository
+import mobi.giza.compose.ui.view.model.NavigationViewModel
+import mobi.giza.compose.ui.view.model.NotaryViewModel
+import mobi.giza.compose.ui.view.model.SignInToProfileViewModel
+import mobi.giza.compose.ui.view.state.NavigationUIState
 import java.io.File
 import java.nio.file.Files
 import kotlin.test.AfterTest
@@ -48,7 +48,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
-import com.machankura.bennu.compose.nostr.MarmotProfile
+import mobi.giza.compose.nostr.MarmotProfile
 import kotlin.time.Instant
 
 /**
@@ -76,8 +76,8 @@ class NpubPreviewRoundTripJvmTest {
     private lateinit var phoenixGlobal: PhoenixGlobal
     private lateinit var globalPrefs: GlobalPrefs
 
-    private val db: BennuDatabase = getRoomDatabase(
-        Room.inMemoryDatabaseBuilder<BennuDatabase>()
+    private val db: GizaDatabase = getRoomDatabase(
+        Room.inMemoryDatabaseBuilder<GizaDatabase>()
     )
     private val scope = CoroutineScope(Job() + Dispatchers.IO)
     private val nostrRepository = DatabaseNostrRepository(db, scope)
@@ -116,7 +116,7 @@ class NpubPreviewRoundTripJvmTest {
         nostrRepository = nostrRepository,
         writeNostrKey = { key -> IdentityWriter.writeNostrKey(log, phoenixGlobal, globalPrefs, key, isTorEnabled = false, customElectrumServer = null) },
         writeNostrPublicKey = { pubkey -> IdentityWriter.writeNostrPublicKey(log, phoenixGlobal, globalPrefs, pubkey, isTorEnabled = false, customElectrumServer = null) },
-        writeRecoveryPhrase = { _, _, onError -> onError(com.machankura.bennu.compose.ui.view.model.WritingSeedState.Error.CannotLoadSeedMap) },
+        writeRecoveryPhrase = { _, _, onError -> onError(mobi.giza.compose.ui.view.model.WritingSeedState.Error.CannotLoadSeedMap) },
     )
 
     private fun listed() = StoredIdentity.merge(

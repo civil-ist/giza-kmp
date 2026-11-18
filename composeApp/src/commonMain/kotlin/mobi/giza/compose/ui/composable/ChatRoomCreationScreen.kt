@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.ui.composable
+package mobi.giza.compose.ui.composable
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -26,25 +26,25 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.machankura.bennu.compose.ui.composable.navigation.routes.Route
-import com.machankura.bennu.compose.ui.view.model.ChatRoomCreationViewModel
+import mobi.giza.compose.ui.composable.navigation.routes.Route
+import mobi.giza.compose.ui.view.model.ChatRoomCreationViewModel
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
-import com.machankura.bennu.compose.ui.theme.spacing
-import bennu.composeapp.generated.resources.Res
+import mobi.giza.compose.ui.theme.spacing
+import mobi.giza.compose.resources.Res
 import org.jetbrains.compose.resources.stringResource
-import bennu.composeapp.generated.resources.choose_who_to_chat_with
-import bennu.composeapp.generated.resources.enter_the_name_you_want_to_use_for_your
-import bennu.composeapp.generated.resources.name_eg_group_discussions
-import bennu.composeapp.generated.resources.new_chat
-import bennu.composeapp.generated.resources.this_will_be_shown_when_people_open_the_chat
-import bennu.composeapp.generated.resources.this_will_be_the_display_name_for_this_chat
-import bennu.composeapp.generated.resources.what_should_people_know_about_you
-import bennu.composeapp.generated.resources.what_will_be_discussed_in_this_chat_room
+import mobi.giza.compose.resources.choose_who_to_chat_with
+import mobi.giza.compose.resources.enter_the_name_you_want_to_use_for_your
+import mobi.giza.compose.resources.name_eg_group_discussions
+import mobi.giza.compose.resources.new_chat
+import mobi.giza.compose.resources.this_will_be_shown_when_people_open_the_chat
+import mobi.giza.compose.resources.this_will_be_the_display_name_for_this_chat
+import mobi.giza.compose.resources.what_should_people_know_about_you
+import mobi.giza.compose.resources.what_will_be_discussed_in_this_chat_room
 import androidx.compose.material3.SnackbarHost
-import com.machankura.bennu.compose.ui.composable.widgets.LocalSnackbarHostState
-import com.machankura.bennu.compose.ui.composable.widgets.NavigateBackButton
-import com.machankura.bennu.compose.ui.theme.readableContent
-import com.machankura.bennu.compose.ui.theme.ConformancePreviews
+import mobi.giza.compose.ui.composable.widgets.LocalSnackbarHostState
+import mobi.giza.compose.ui.composable.widgets.NavigateBackButton
+import mobi.giza.compose.ui.theme.readableContent
+import mobi.giza.compose.ui.theme.ConformancePreviews
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -190,7 +190,7 @@ fun ChatRoomCreationScreen(
 @ConformancePreviews
 @Composable
 private fun LoadingScreenPreview() {
-    com.machankura.bennu.compose.ui.theme.BennuTheme {
+    mobi.giza.compose.ui.theme.GizaTheme {
         Surface(
             modifier = Modifier.fillMaxSize()
         ) {

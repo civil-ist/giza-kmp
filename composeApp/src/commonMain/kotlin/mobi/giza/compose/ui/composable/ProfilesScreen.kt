@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.ui.composable
+package mobi.giza.compose.ui.composable
 
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -13,22 +13,22 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
-import bennu.composeapp.generated.resources.Res
-import bennu.composeapp.generated.resources.loading_profiles
-import bennu.composeapp.generated.resources.profiles
+import mobi.giza.compose.resources.Res
+import mobi.giza.compose.resources.loading_profiles
+import mobi.giza.compose.resources.profiles
 import fr.acinq.phoenix.data.WalletId
 import org.jetbrains.compose.resources.stringResource
-import com.machankura.bennu.compose.ui.composable.widgets.ErrorState
-import com.machankura.bennu.compose.ui.composable.widgets.LoadingDataIndicator
-import com.machankura.bennu.compose.ui.composable.widgets.LocalSnackbarHostState
-import com.machankura.bennu.compose.ui.composable.widgets.NavigateBackButton
-import com.machankura.bennu.compose.ui.composable.widgets.ScreenStateTransition
-import com.machankura.bennu.compose.ui.composable.widgets.wallet.AddProfileRows
-import com.machankura.bennu.compose.ui.composable.widgets.wallet.WalletsSelector
-import com.machankura.bennu.compose.ui.theme.readableContent
-import com.machankura.bennu.compose.ui.theme.spacing
-import com.machankura.bennu.compose.ui.view.model.ProfilesViewModel
-import com.machankura.bennu.compose.ui.view.state.ProfilesUIState
+import mobi.giza.compose.ui.composable.widgets.ErrorState
+import mobi.giza.compose.ui.composable.widgets.LoadingDataIndicator
+import mobi.giza.compose.ui.composable.widgets.LocalSnackbarHostState
+import mobi.giza.compose.ui.composable.widgets.NavigateBackButton
+import mobi.giza.compose.ui.composable.widgets.ScreenStateTransition
+import mobi.giza.compose.ui.composable.widgets.wallet.AddProfileRows
+import mobi.giza.compose.ui.composable.widgets.wallet.WalletsSelector
+import mobi.giza.compose.ui.theme.readableContent
+import mobi.giza.compose.ui.theme.spacing
+import mobi.giza.compose.ui.view.model.ProfilesViewModel
+import mobi.giza.compose.ui.view.state.ProfilesUIState
 
 /**
  * The profiles on this device -- the one that is open above a divider, the others

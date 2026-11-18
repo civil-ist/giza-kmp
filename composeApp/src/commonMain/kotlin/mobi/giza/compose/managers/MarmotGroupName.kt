@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.managers
+package mobi.giza.compose.managers
 
 /**
  * What a Marmot room is called: a `#`, then the name.

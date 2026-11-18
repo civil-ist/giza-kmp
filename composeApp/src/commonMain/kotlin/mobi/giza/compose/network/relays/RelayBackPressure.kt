@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.network.relays
+package mobi.giza.compose.network.relays
 
 /**
  * Whether a relay's CLOSED/NOTICE reason means "you are asking for too much" rather than

@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.ui.view.model
+package mobi.giza.compose.ui.view.model
 
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -8,9 +8,9 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
-import com.machankura.bennu.compose.database.model.types.SynchronizationFilter
-import com.machankura.bennu.compose.extensions.bech32ToHexOrNull
-import com.machankura.bennu.compose.ui.view.state.SearchResultListUIState
+import mobi.giza.compose.database.model.types.SynchronizationFilter
+import mobi.giza.compose.extensions.bech32ToHexOrNull
+import mobi.giza.compose.ui.view.state.SearchResultListUIState
 import co.touchlab.kermit.Logger
 import com.vitorpamplona.quartz.nip01Core.metadata.MetadataEvent
 import kotlinx.coroutines.Dispatchers
@@ -25,8 +25,8 @@ enum class SearchResultType {
 class SearchResultViewModel(
     initialSearchResultType: SearchResultType,
     val searchQuery: String,
-    val nostrRepository: com.machankura.bennu.compose.repository.NostrRepository,
-    val searchRepository: com.machankura.bennu.compose.repository.SearchRepository,
+    val nostrRepository: mobi.giza.compose.repository.NostrRepository,
+    val searchRepository: mobi.giza.compose.repository.SearchRepository,
 ): ViewModel() {
     val logger = Logger.withTag(TAG)
 
@@ -101,8 +101,8 @@ class SearchResultViewModel(
         viewModelScope.launch(Dispatchers.IO) {
             // Sync Notifications... might want to also run this in the background
             searchRepository.submitSearch(
-                com.machankura.bennu.compose.nostr.Relays.eventFinderRelaySet.map { normalizedRelay -> // TODO: Search all relays instead of the first
-                    com.machankura.bennu.compose.database.model.SynchronizeNostrEventRequest(
+                mobi.giza.compose.nostr.Relays.eventFinderRelaySet.map { normalizedRelay -> // TODO: Search all relays instead of the first
+                    mobi.giza.compose.database.model.SynchronizeNostrEventRequest(
                         purpose = "search",
                         synchronizationFilters = arrayOf(
                             synchronizationFilter
@@ -133,8 +133,8 @@ class SearchResultViewModel(
         fun factory(
             initialSearchResultType: SearchResultType = SearchResultType.Profiles,
             searchQuery: String,
-            nostrRepository: com.machankura.bennu.compose.repository.NostrRepository,
-            searchRepository: com.machankura.bennu.compose.repository.SearchRepository,
+            nostrRepository: mobi.giza.compose.repository.NostrRepository,
+            searchRepository: mobi.giza.compose.repository.SearchRepository,
         ): ViewModelProvider.Factory = viewModelFactory {
             initializer {
                 SearchResultViewModel(

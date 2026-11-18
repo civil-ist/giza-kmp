@@ -1,10 +1,10 @@
-package com.machankura.bennu.compose.network.relays
+package mobi.giza.compose.network.relays
 
 import androidx.annotation.VisibleForTesting
-import com.machankura.bennu.compose.network.dto.toRelayDTO
-import com.machankura.bennu.compose.network.sockets.filterByEventId
-import com.machankura.bennu.compose.network.sockets.filterBySubscriptionId
-import com.machankura.bennu.compose.network.sockets.completeOnSubscriptionEnd
+import mobi.giza.compose.network.dto.toRelayDTO
+import mobi.giza.compose.network.sockets.filterByEventId
+import mobi.giza.compose.network.sockets.filterBySubscriptionId
+import mobi.giza.compose.network.sockets.completeOnSubscriptionEnd
 import co.touchlab.kermit.Logger
 import com.vitorpamplona.quartz.nip01Core.core.OptimizedJsonMapper
 import com.vitorpamplona.quartz.nip01Core.relay.commands.toRelay.CloseCmd
@@ -40,8 +40,8 @@ import kotlin.time.Duration.Companion.milliseconds
  * https://github.com/PrimalHQ/primal-android-app/blob/8a912053131764c39711cd0dc5012645498c9a4f/app/src/main/kotlin/net/primal/android/networking/relays/RelayPool.kt
  */
 class RelayPool(
-    private val nostrSocketClientFactory: com.machankura.bennu.compose.network.sockets.NostrSocketClientFactory,
-    private val cachingImportRepository: com.machankura.bennu.compose.repository.CachingImportRepository,
+    private val nostrSocketClientFactory: mobi.giza.compose.network.sockets.NostrSocketClientFactory,
+    private val cachingImportRepository: mobi.giza.compose.repository.CachingImportRepository,
     /**
      * Where this pool's own fire-and-forget work runs: status updates, the socket closes that
      * a relay-list change triggers, and the subscription replay a reconnect triggers.
@@ -55,7 +55,7 @@ class RelayPool(
         const val PUBLISH_TIMEOUT = 30_000
     }
 
-    val relays: MutableSet<com.machankura.bennu.compose.network.dto.RelayDTO> = mutableSetOf()
+    val relays: MutableSet<mobi.giza.compose.network.dto.RelayDTO> = mutableSetOf()
 
     private val relayMutex = Mutex()
 
@@ -74,7 +74,7 @@ class RelayPool(
     private val retainedRequestsMutex = Mutex()
 
     @VisibleForTesting
-    var socketClients = setOf<com.machankura.bennu.compose.network.sockets.NostrSocketClient>()
+    var socketClients = setOf<mobi.giza.compose.network.sockets.NostrSocketClient>()
 
     private val _relayPoolStatus = MutableStateFlow(mapOf<String, Boolean>())
     val relayPoolStatus = _relayPoolStatus.asStateFlow()
@@ -85,19 +85,19 @@ class RelayPool(
             }
         }
 
-    private val onSocketConnectionOpenedCallback: com.machankura.bennu.compose.network.sockets.SocketConnectionOpenedCallback = { url ->
+    private val onSocketConnectionOpenedCallback: mobi.giza.compose.network.sockets.SocketConnectionOpenedCallback = { url ->
         updateRelayStatus(url = url, connected = true)
     }
 
-    private val onSocketConnectionClosedCallback: com.machankura.bennu.compose.network.sockets.SocketConnectionClosedCallback = { url, _ ->
+    private val onSocketConnectionClosedCallback: mobi.giza.compose.network.sockets.SocketConnectionClosedCallback = { url, _ ->
         updateRelayStatus(url = url, connected = false)
     }
 
-    private val onSocketConnectionReopenedCallback: com.machankura.bennu.compose.network.sockets.SocketConnectionReopenedCallback = { url ->
+    private val onSocketConnectionReopenedCallback: mobi.giza.compose.network.sockets.SocketConnectionReopenedCallback = { url ->
         scope.launch { replayRetainedRequests(url) }
     }
 
-    fun changeRelays(relays: List<com.machankura.bennu.compose.network.dto.RelayDTO>) {
+    fun changeRelays(relays: List<mobi.giza.compose.network.dto.RelayDTO>) {
         val existingRelayUrls = socketClients.map { it.socketUrl }
         val newRelayUrls = relays.map { it.url }
 
@@ -120,7 +120,7 @@ class RelayPool(
         this.relays.addAll(relays)
     }
 
-    fun removeRelays(relays: Set<com.machankura.bennu.compose.network.dto.RelayDTO>) {
+    fun removeRelays(relays: Set<mobi.giza.compose.network.dto.RelayDTO>) {
         val relayUrls = relays.map { it.url }
 
         val toRemoveSocketClients = socketClients.filter { it.socketUrl in relayUrls }
@@ -138,7 +138,7 @@ class RelayPool(
         this.relays.removeAll(relays)
     }
 
-    suspend fun addRelaysIfMissing(relays: Set<com.machankura.bennu.compose.network.dto.RelayDTO>) {
+    suspend fun addRelaysIfMissing(relays: Set<mobi.giza.compose.network.dto.RelayDTO>) {
         relayMutex.withLock {
             val existingRelayUrls = socketClients.map { NormalizedRelayUrl(it.socketUrl).displayUrl() }
             val newRelayUrls = relays.map { it.url }
@@ -197,7 +197,7 @@ class RelayPool(
         }
     }
 
-    private fun socketClientFor(relayUrl: String): com.machankura.bennu.compose.network.sockets.NostrSocketClient? {
+    private fun socketClientFor(relayUrl: String): mobi.giza.compose.network.sockets.NostrSocketClient? {
         val wanted = NormalizedRelayUrl(relayUrl).displayUrl()
 
         return socketClients.find { NormalizedRelayUrl(it.socketUrl).displayUrl() == wanted }
@@ -276,7 +276,7 @@ class RelayPool(
         }
     }
 
-    private fun List<com.machankura.bennu.compose.network.dto.RelayDTO>.mapAsNostrSocketClient() =
+    private fun List<mobi.giza.compose.network.dto.RelayDTO>.mapAsNostrSocketClient() =
         this.map {
             nostrSocketClientFactory.create(
                 wssUrl = it.url,
@@ -286,8 +286,8 @@ class RelayPool(
             )
         }
 
-    @Throws(com.machankura.bennu.compose.exceptions.NostrPublishException::class, kotlin.coroutines.cancellation.CancellationException::class)
-    suspend fun publishEvent(nostrEvent: com.machankura.bennu.compose.database.model.NostrEvent, relays: Set<com.machankura.bennu.compose.network.dto.RelayDTO> = emptySet()): Flow<NostrPublishResult> {
+    @Throws(mobi.giza.compose.exceptions.NostrPublishException::class, kotlin.coroutines.cancellation.CancellationException::class)
+    suspend fun publishEvent(nostrEvent: mobi.giza.compose.database.model.NostrEvent, relays: Set<mobi.giza.compose.network.dto.RelayDTO> = emptySet()): Flow<NostrPublishResult> {
         val relayUrls = relays.map { NormalizedRelayUrl(it.url).displayUrl() }
 
         return if (relayUrls.isEmpty()) {
@@ -304,7 +304,7 @@ class RelayPool(
         }
     }
 
-    suspend fun query(reqCommand: ReqCmd, relayUrl: String): Flow<com.machankura.bennu.compose.network.sockets.NostrIncomingMessage> {
+    suspend fun query(reqCommand: ReqCmd, relayUrl: String): Flow<mobi.giza.compose.network.sockets.NostrIncomingMessage> {
         addRelaysIfMissing(
             setOf(
                 NormalizedRelayUrl(relayUrl).url.toRelayDTO()
@@ -317,7 +317,7 @@ class RelayPool(
         val filterRequest = OptimizedJsonMapper.toJson(reqCommand)
 
         if (nostrSocketClient == null) {
-            throw com.machankura.bennu.compose.exceptions.NetworkException("$relayUrl is not connected")
+            throw mobi.giza.compose.exceptions.NetworkException("$relayUrl is not connected")
         }
 
         // Retained BEFORE the send, so a socket that dies between here and the relay's
@@ -349,7 +349,7 @@ class RelayPool(
      * so it survives a drop: the socket reconnects, [replayRetainedRequests] re-sends this
      * REQ, and the same collector starts receiving again without anything being rebuilt.
      */
-    suspend fun openLiveSubscription(reqCommand: ReqCmd, relayUrl: String): Flow<com.machankura.bennu.compose.network.sockets.NostrIncomingMessage> {
+    suspend fun openLiveSubscription(reqCommand: ReqCmd, relayUrl: String): Flow<mobi.giza.compose.network.sockets.NostrIncomingMessage> {
         addRelaysIfMissing(
             setOf(
                 NormalizedRelayUrl(relayUrl).url.toRelayDTO()
@@ -357,7 +357,7 @@ class RelayPool(
         )
 
         val nostrSocketClient = socketClientFor(relayUrl)
-            ?: throw com.machankura.bennu.compose.exceptions.NetworkException("$relayUrl is not connected")
+            ?: throw mobi.giza.compose.exceptions.NetworkException("$relayUrl is not connected")
 
         val filterRequest = OptimizedJsonMapper.toJson(reqCommand)
 
@@ -402,7 +402,7 @@ class RelayPool(
     suspend fun closeLiveSubscription(subId: String, relayUrl: String) =
         closeQuery(CloseCmd(subId = subId), relayUrl)
 
-    suspend fun negentropySync(negOpenCmd: NegOpenCmd, relayUrl: String): Flow<com.machankura.bennu.compose.network.sockets.NostrIncomingMessage> {
+    suspend fun negentropySync(negOpenCmd: NegOpenCmd, relayUrl: String): Flow<mobi.giza.compose.network.sockets.NostrIncomingMessage> {
         addRelaysIfMissing(
             setOf(
                 NormalizedRelayUrl(relayUrl).url.toRelayDTO()
@@ -415,7 +415,7 @@ class RelayPool(
         val negentropySyncRequest = OptimizedJsonMapper.toJson(negOpenCmd)
 
         if (nostrSocketClient == null) {
-            throw com.machankura.bennu.compose.exceptions.NetworkException("$relayUrl is not connected")
+            throw mobi.giza.compose.exceptions.NetworkException("$relayUrl is not connected")
         }
         return coroutineScope {
             val eventFlow =  nostrSocketClient.queryAsFlow(negOpenCmd.subId)
@@ -433,7 +433,7 @@ class RelayPool(
      */
     suspend fun sendNegentropyMessage(negMsgCmd: NegMsgCmd, relayUrl: String) {
         val nostrSocketClient = socketClientFor(relayUrl)
-            ?: throw com.machankura.bennu.compose.exceptions.NetworkException("$relayUrl is not connected")
+            ?: throw mobi.giza.compose.exceptions.NetworkException("$relayUrl is not connected")
 
         nostrSocketClient.sendMESSAGE(OptimizedJsonMapper.toJson(negMsgCmd))
     }
@@ -452,7 +452,7 @@ class RelayPool(
         val closeSubscription = OptimizedJsonMapper.toJson(closeCmd)
 
         if (nostrSocketClient == null) {
-            throw com.machankura.bennu.compose.exceptions.NetworkException("$relayUrl is not connected")
+            throw mobi.giza.compose.exceptions.NetworkException("$relayUrl is not connected")
         }
         coroutineScope {
             with(nostrSocketClient) {
@@ -474,7 +474,7 @@ class RelayPool(
         val closeNegentropySubscription = OptimizedJsonMapper.toJson(negCloseCmd)
 
         if (nostrSocketClient == null) {
-            throw com.machankura.bennu.compose.exceptions.NetworkException("$relayUrl is not connected")
+            throw mobi.giza.compose.exceptions.NetworkException("$relayUrl is not connected")
         }
         coroutineScope {
             with(nostrSocketClient) {
@@ -483,14 +483,14 @@ class RelayPool(
         }
     }
 
-    private fun Flow<com.machankura.bennu.compose.network.sockets.NostrIncomingMessage>.transformWhileEventsAreIncoming() =
+    private fun Flow<mobi.giza.compose.network.sockets.NostrIncomingMessage>.transformWhileEventsAreIncoming() =
         transformWhile {
             emit(it)
-            it is com.machankura.bennu.compose.network.sockets.NostrIncomingMessage.EventMessage || it is com.machankura.bennu.compose.network.sockets.NostrIncomingMessage.EventsMessage
+            it is mobi.giza.compose.network.sockets.NostrIncomingMessage.EventMessage || it is mobi.giza.compose.network.sockets.NostrIncomingMessage.EventsMessage
         }
 
     @OptIn(FlowPreview::class)
-    private suspend fun com.machankura.bennu.compose.network.sockets.NostrSocketClient.queryAsFlow(subscriptionId: String): Flow<com.machankura.bennu.compose.network.sockets.NostrIncomingMessage> {
+    private suspend fun mobi.giza.compose.network.sockets.NostrSocketClient.queryAsFlow(subscriptionId: String): Flow<mobi.giza.compose.network.sockets.NostrIncomingMessage> {
         return this.incomingMessages
             .filterBySubscriptionId(id = subscriptionId)
             // The socket's incomingMessages is a hot flow, so a filtered view of it
@@ -501,7 +501,7 @@ class RelayPool(
     }
 
     @OptIn(FlowPreview::class)
-    private suspend fun handlePublishEventToRelays(relayConnections: Set<com.machankura.bennu.compose.network.sockets.NostrSocketClient>, nostrEvent: com.machankura.bennu.compose.database.model.NostrEvent): Flow<NostrPublishResult> {
+    private suspend fun handlePublishEventToRelays(relayConnections: Set<mobi.giza.compose.network.sockets.NostrSocketClient>, nostrEvent: mobi.giza.compose.database.model.NostrEvent): Flow<NostrPublishResult> {
         val responseFlow = MutableSharedFlow<NostrPublishResult>()
         relayConnections.forEach { nostrSocketClient ->
             scope.launch {
@@ -517,7 +517,7 @@ class RelayPool(
                         // an event that was never stored, and preserves the relay's reason.
                         val rejection = if (!it.success) {
                             logger.w { "relay $socketUrl rejected ${nostrEvent.id}: ${it.message}" }
-                            com.machankura.bennu.compose.exceptions.NostrPublishException(
+                            mobi.giza.compose.exceptions.NostrPublishException(
                                 message = it.message ?: "rejected by $socketUrl"
                             )
                         } else {
@@ -562,15 +562,15 @@ class RelayPool(
     }
 
     @FlowPreview
-    private suspend fun com.machankura.bennu.compose.network.sockets.NostrSocketClient.collectPublishResponse(eventId: String): com.machankura.bennu.compose.network.sockets.NostrIncomingMessage.OkMessage {
+    private suspend fun mobi.giza.compose.network.sockets.NostrSocketClient.collectPublishResponse(eventId: String): mobi.giza.compose.network.sockets.NostrIncomingMessage.OkMessage {
         return incomingMessages
             .filterByEventId(id = eventId)
-            .filterIsInstance<com.machankura.bennu.compose.network.sockets.NostrIncomingMessage.OkMessage>()
+            .filterIsInstance<mobi.giza.compose.network.sockets.NostrIncomingMessage.OkMessage>()
             .timeout(PUBLISH_TIMEOUT.milliseconds)
             .first()
     }
 
     private fun NostrPublishResult.isSuccessful(): Boolean {
-        return result is com.machankura.bennu.compose.network.sockets.NostrIncomingMessage.OkMessage && result.success
+        return result is mobi.giza.compose.network.sockets.NostrIncomingMessage.OkMessage && result.success
     }
 }

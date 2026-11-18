@@ -1,7 +1,7 @@
-package com.machankura.bennu.compose.ui.view.state
+package mobi.giza.compose.ui.view.state
 
 import fr.acinq.phoenix.data.WalletId
-import com.machankura.bennu.compose.identity.StoredIdentity
+import mobi.giza.compose.identity.StoredIdentity
 
 /**
  * Which profile the startup screen opens without asking, and when it asks instead.

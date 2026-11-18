@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.ui.composable.widgets.feed
+package mobi.giza.compose.ui.composable.widgets.feed
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -18,21 +18,21 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import com.machankura.bennu.compose.extensions.toFormattedTimeAndDateString
+import mobi.giza.compose.extensions.toFormattedTimeAndDateString
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip10Notes.TextNoteEvent
 import com.vitorpamplona.quartz.nip18Reposts.RepostEvent
 import kotlin.time.Instant
-import com.machankura.bennu.compose.ui.theme.spacing
-import bennu.composeapp.generated.resources.Res
+import mobi.giza.compose.ui.theme.spacing
+import mobi.giza.compose.resources.Res
 import org.jetbrains.compose.resources.stringResource
-import bennu.composeapp.generated.resources.loading_author_information_2
-import bennu.composeapp.generated.resources.malformed_note
-import bennu.composeapp.generated.resources.reposted
-import com.machankura.bennu.compose.ui.theme.ConformancePreviews
+import mobi.giza.compose.resources.loading_author_information_2
+import mobi.giza.compose.resources.malformed_note
+import mobi.giza.compose.resources.reposted
+import mobi.giza.compose.ui.theme.ConformancePreviews
 
 @Composable
-fun com.machankura.bennu.compose.database.model.intermdiate.LocalNostrEvent.ListView(
+fun mobi.giza.compose.database.model.intermdiate.LocalNostrEvent.ListView(
     onNavigateToEvent: (HexKey) -> Unit
 ) {
     when (nostrEvent.kind) {
@@ -68,7 +68,7 @@ fun com.machankura.bennu.compose.database.model.intermdiate.LocalNostrEvent.List
                     Text(
                         text = profile?.humanReadableNameOrPubkey() ?: nostrEvent.pubKey,
                         style = MaterialTheme.typography.labelSmall,
-                        color = com.machankura.bennu.compose.ui.composable.widgets.profile.ProfileColor.fromPublicKey(profile?.publicKey ?: nostrEvent.pubKey)
+                        color = mobi.giza.compose.ui.composable.widgets.profile.ProfileColor.fromPublicKey(profile?.publicKey ?: nostrEvent.pubKey)
                     )
                     Text(
                         text = stringResource(Res.string.reposted),
@@ -129,12 +129,12 @@ fun com.machankura.bennu.compose.database.model.intermdiate.LocalNostrEvent.List
 @ConformancePreviews
 @Composable
 private fun EventListViewRepostedPreview() {
-    com.machankura.bennu.compose.ui.theme.BennuTheme {
+    mobi.giza.compose.ui.theme.GizaTheme {
         Surface(
             modifier = Modifier.padding(MaterialTheme.spacing.space250)
         ) {
-            com.machankura.bennu.compose.database.model.intermdiate.LocalNostrEvent(
-                nostrEvent = com.machankura.bennu.compose.database.model.NostrEvent(
+            mobi.giza.compose.database.model.intermdiate.LocalNostrEvent(
+                nostrEvent = mobi.giza.compose.database.model.NostrEvent(
                     id = "hex",
                     content = "Reposting",
                     pubKey = "hexpubkeypubkeypubkeypubkey",
@@ -142,13 +142,13 @@ private fun EventListViewRepostedPreview() {
                     sig = "hexsig",
                     tags = emptyArray()
                 ),
-                localRepostedNostrEvent = com.machankura.bennu.compose.database.model.intermdiate.LocalRepostedNostrEvent(
-                    repostedRelation = com.machankura.bennu.compose.database.model.RepostedRelation(
+                localRepostedNostrEvent = mobi.giza.compose.database.model.intermdiate.LocalRepostedNostrEvent(
+                    repostedRelation = mobi.giza.compose.database.model.RepostedRelation(
                         repostingNostrEventId = "hex",
                         repostedNostrEventId = "repostedhex",
                         repostedProfilePublicKey = "reposterHex"
                     ),
-                    nostrEvent = com.machankura.bennu.compose.database.model.NostrEvent(
+                    nostrEvent = mobi.giza.compose.database.model.NostrEvent(
                         id = "hex",
                         content = "Something something something",
                         pubKey = "hexpubkeypubkeypubkeypubkey",
@@ -156,7 +156,7 @@ private fun EventListViewRepostedPreview() {
                         sig = "hexsig",
                         tags = emptyArray()
                     ),
-                    profile = com.machankura.bennu.compose.database.model.Profile(
+                    profile = mobi.giza.compose.database.model.Profile(
                         publicKey = "hesd",
                         nostrEventId = "referenced",
                         displayName = "Frank Talk",
@@ -164,7 +164,7 @@ private fun EventListViewRepostedPreview() {
                     ),
                     mentionedProfiles = emptyList()
                 ),
-                profile = com.machankura.bennu.compose.database.model.Profile(
+                profile = mobi.giza.compose.database.model.Profile(
                     publicKey = "",
                     nostrEventId = "referenced",
                     displayName = "Steve Biko",
@@ -180,12 +180,12 @@ private fun EventListViewRepostedPreview() {
 @ConformancePreviews
 @Composable
 private fun EventListViewInReplyPreview() {
-    com.machankura.bennu.compose.ui.theme.BennuTheme {
+    mobi.giza.compose.ui.theme.GizaTheme {
         Surface(
             modifier = Modifier.padding(MaterialTheme.spacing.space250)
         ) {
-            com.machankura.bennu.compose.database.model.intermdiate.LocalNostrEvent(
-                nostrEvent = com.machankura.bennu.compose.database.model.NostrEvent(
+            mobi.giza.compose.database.model.intermdiate.LocalNostrEvent(
+                nostrEvent = mobi.giza.compose.database.model.NostrEvent(
                     id = "hex",
                     content = "Reposting",
                     pubKey = "hexpubkeypubkeypubkeypubkey",
@@ -193,15 +193,15 @@ private fun EventListViewInReplyPreview() {
                     sig = "hexsig",
                     tags = emptyArray()
                 ),
-                localInReplyToNostrEvent = com.machankura.bennu.compose.database.model.intermdiate.LocalInReplyToNostrEvent(
-                    inReplyToRelation = com.machankura.bennu.compose.database.model.InReplyToRelation(
+                localInReplyToNostrEvent = mobi.giza.compose.database.model.intermdiate.LocalInReplyToNostrEvent(
+                    inReplyToRelation = mobi.giza.compose.database.model.InReplyToRelation(
                         inReplyToNostrEventId = "nostrEvent",
                         inReplyToRootNostrEventId = "rootId",
                         inReplyToProfilePublicKey = "inReplyToProfileKey",
                         inReplyToRootProfilePublicKey = "rootPubKey",
                         replyingNostrEventId = "hex"
                     ),
-                    nostrEvent = com.machankura.bennu.compose.database.model.NostrEvent(
+                    nostrEvent = mobi.giza.compose.database.model.NostrEvent(
                         id = "hex",
                         content = "Something something something",
                         pubKey = "hexpubkeypubkeypubkeypubkey",
@@ -209,7 +209,7 @@ private fun EventListViewInReplyPreview() {
                         sig = "hexsig",
                         tags = emptyArray()
                     ),
-                    profile = com.machankura.bennu.compose.database.model.Profile(
+                    profile = mobi.giza.compose.database.model.Profile(
                         publicKey = "hesd",
                         nostrEventId = "referenced",
                         displayName = "Frank Talk",
@@ -217,7 +217,7 @@ private fun EventListViewInReplyPreview() {
                     ),
                     mentionedProfiles = emptyList()
                 ),
-                profile = com.machankura.bennu.compose.database.model.Profile(
+                profile = mobi.giza.compose.database.model.Profile(
                     publicKey = "",
                     nostrEventId = "referenced",
                     displayName = "Steve Biko",

@@ -1,11 +1,11 @@
-package com.machankura.bennu.compose.database.dao
+package mobi.giza.compose.database.dao
 
 import androidx.room3.Dao
 import androidx.room3.Delete
 import androidx.room3.Insert
 import androidx.room3.OnConflictStrategy.Companion.IGNORE
 import androidx.room3.Query
-import com.machankura.bennu.compose.database.model.MarmotRetainedEpochSecret
+import mobi.giza.compose.database.model.MarmotRetainedEpochSecret
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 
 @Dao

@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.ui.view.state
+package mobi.giza.compose.ui.view.state
 
 abstract class CreateProfileUIState {
     data object Error: CreateProfileUIState()
@@ -13,6 +13,6 @@ abstract class CreateProfileUIState {
     ) : CreateProfileUIState()
 
     data class ProfileReady(
-        val profile: com.machankura.bennu.compose.database.model.Profile
+        val profile: mobi.giza.compose.database.model.Profile
     ) : CreateProfileUIState()
 }

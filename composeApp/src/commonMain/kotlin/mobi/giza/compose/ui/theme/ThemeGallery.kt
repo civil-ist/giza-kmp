@@ -2,7 +2,7 @@
 // pairings, not UI text. Nobody navigates here and nothing here is translated;
 // putting these eight strings in the catalogue would add eight entries that no
 // screen shows and that a translator would have to be told to ignore.
-package com.machankura.bennu.compose.ui.theme
+package mobi.giza.compose.ui.theme
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -24,7 +24,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.tooling.preview.Preview
-import com.machankura.bennu.compose.ui.composable.widgets.Decorative
+import mobi.giza.compose.ui.composable.widgets.Decorative
 
 /**
  * All six schemes, side by side, over the components that carry text.
@@ -44,7 +44,7 @@ import com.machankura.bennu.compose.ui.composable.widgets.Decorative
 @Preview(name = "Six schemes", group = "schemes", widthDp = 1200, heightDp = 900)
 @Composable
 private fun ThemeGalleryPreview() {
-    // One render holding all six, not six renders. The contrast step is a `BennuTheme`
+    // One render holding all six, not six renders. The contrast step is a `GizaTheme`
     // parameter and no preview annotation can set it, so the combinations have to be laid
     // out in the body -- and laying them out side by side is what makes them comparable,
     // which is the only reason to look at them at all.
@@ -70,7 +70,7 @@ private fun ThemeGalleryPreview() {
  */
 @Composable
 fun ThemeGallery(darkTheme: Boolean, contrast: ThemeContrast) {
-    BennuTheme(darkTheme = darkTheme, contrast = contrast, dynamicColor = false) {
+    GizaTheme(darkTheme = darkTheme, contrast = contrast, dynamicColor = false) {
         Surface {
             Column(
                 modifier = Modifier.padding(MaterialTheme.spacing.compactPadding),

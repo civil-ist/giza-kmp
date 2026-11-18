@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.identity
+package mobi.giza.compose.identity
 
 import androidx.room3.Room
 import co.touchlab.kermit.Logger
@@ -20,15 +20,15 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
-import com.machankura.bennu.compose.database.BennuDatabase
-import com.machankura.bennu.compose.database.builder.getRoomDatabase
-import com.machankura.bennu.compose.database.repository.DatabaseMarmotRepository
-import com.machankura.bennu.compose.database.repository.DatabaseNostrRepository
-import com.machankura.bennu.compose.ui.view.model.CreateProfileViewModel
-import com.machankura.bennu.compose.ui.view.model.SignInToProfileViewModel
-import com.machankura.bennu.compose.ui.view.model.SovereignWalletViewModel
-import com.machankura.bennu.compose.ui.view.model.bareKeyProfileWriter
-import com.machankura.bennu.compose.ui.view.state.CreateProfileUIState
+import mobi.giza.compose.database.GizaDatabase
+import mobi.giza.compose.database.builder.getRoomDatabase
+import mobi.giza.compose.database.repository.DatabaseMarmotRepository
+import mobi.giza.compose.database.repository.DatabaseNostrRepository
+import mobi.giza.compose.ui.view.model.CreateProfileViewModel
+import mobi.giza.compose.ui.view.model.SignInToProfileViewModel
+import mobi.giza.compose.ui.view.model.SovereignWalletViewModel
+import mobi.giza.compose.ui.view.model.bareKeyProfileWriter
+import mobi.giza.compose.ui.view.state.CreateProfileUIState
 import java.io.File
 import java.nio.file.Files
 import kotlin.test.AfterTest
@@ -57,7 +57,7 @@ class AddProfileFromInsideJvmTest {
     private lateinit var appDir: File
     private lateinit var phoenixGlobal: PhoenixGlobal
 
-    private val db: BennuDatabase = getRoomDatabase(Room.inMemoryDatabaseBuilder<BennuDatabase>())
+    private val db: GizaDatabase = getRoomDatabase(Room.inMemoryDatabaseBuilder<GizaDatabase>())
     private val scope = CoroutineScope(Job() + Dispatchers.IO)
     private val nostrRepository = DatabaseNostrRepository(db, scope)
     private val marmotRepository = DatabaseMarmotRepository(db, scope)
@@ -94,7 +94,7 @@ class AddProfileFromInsideJvmTest {
         nostrRepository = nostrRepository,
         writeNostrKey = { key -> sovereign.writeNostrKey(key) },
         writeNostrPublicKey = { pubkey -> sovereign.writeNostrPublicKey(pubkey) },
-        writeRecoveryPhrase = { _, _, onError -> onError(com.machankura.bennu.compose.ui.view.model.WritingSeedState.Error.CannotLoadSeedMap) },
+        writeRecoveryPhrase = { _, _, onError -> onError(mobi.giza.compose.ui.view.model.WritingSeedState.Error.CannotLoadSeedMap) },
     )
 
     private fun activated(stored: StoredIdentity.NostrSecret): Identity {

@@ -1,13 +1,13 @@
-package com.machankura.bennu.compose.managers
+package mobi.giza.compose.managers
 
-import com.machankura.bennu.compose.database.BennuDatabase
-import com.machankura.bennu.compose.database.model.FrostSigningSession
-import com.machankura.bennu.compose.database.model.IcebergBudgetSpend
-import com.machankura.bennu.compose.database.model.intermdiate.LocalChatRoom
-import com.machankura.bennu.compose.extensions.toHex
-import com.machankura.bennu.compose.nostr.lightning.GroupLightningAuthorisationEvent
-import com.machankura.bennu.compose.nostr.lightning.GroupLightningWalletStatementEvent
-import com.machankura.bennu.compose.wallet.GroupLightningRollout
+import mobi.giza.compose.database.GizaDatabase
+import mobi.giza.compose.database.model.FrostSigningSession
+import mobi.giza.compose.database.model.IcebergBudgetSpend
+import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
+import mobi.giza.compose.extensions.toHex
+import mobi.giza.compose.nostr.lightning.GroupLightningAuthorisationEvent
+import mobi.giza.compose.nostr.lightning.GroupLightningWalletStatementEvent
+import mobi.giza.compose.wallet.GroupLightningRollout
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.utils.RandomInstance
 import fr.acinq.bitcoin.ByteVector32
@@ -31,7 +31,7 @@ object GroupLightningAuthorisations {
     val DEFAULT_LIFETIME: Duration = 24.hours
 
     /** Every payment the group has authorised for [wallet], as this device verifies it, oldest first. */
-    suspend fun payments(database: BennuDatabase, wallet: GroupLightningWalletManager.Wallet): List<GroupLightningAuthorisationEvent.Pay> =
+    suspend fun payments(database: GizaDatabase, wallet: GroupLightningWalletManager.Wallet): List<GroupLightningAuthorisationEvent.Pay> =
         database.groupSignedEventDao().getByChatRoomIdAndKind(wallet.signedEvent.chatRoomId, GroupLightningAuthorisationEvent.KIND)
             .filter { it.verifies() }
             .sortedWith(compareBy({ it.createdAt }, { it.id }))
@@ -39,22 +39,22 @@ object GroupLightningAuthorisations {
             .filter { it.chain == wallet.statement.chain && it.wallet == wallet.statement.wallet }
 
     /** Every payment the group has authorised, with its whole budget, by payment hash, in millisatoshi. */
-    suspend fun authorisedPayments(database: BennuDatabase, wallet: GroupLightningWalletManager.Wallet): Map<String, Long> =
+    suspend fun authorisedPayments(database: GizaDatabase, wallet: GroupLightningWalletManager.Wallet): Map<String, Long> =
         payments(database, wallet).groupBy { it.paymentHash }.mapValues { (_, all) -> all.maxOf { it.budgetMsat } }
 
     /** The payment hashes whose every authorisation has expired at [now]: no new HTLC pays them. */
-    suspend fun expired(database: BennuDatabase, wallet: GroupLightningWalletManager.Wallet, now: Instant = Clock.System.now()): Set<String> =
+    suspend fun expired(database: GizaDatabase, wallet: GroupLightningWalletManager.Wallet, now: Instant = Clock.System.now()): Set<String> =
         payments(database, wallet).groupBy { it.paymentHash }.filterValues { all -> all.all { it.expiresAt <= now.epochSeconds } }.keys
 
     /** What each authorised payment has left to spend, by payment hash, in millisatoshi. */
-    suspend fun budgets(database: BennuDatabase, wallet: GroupLightningWalletManager.Wallet): Map<String, Long> {
+    suspend fun budgets(database: GizaDatabase, wallet: GroupLightningWalletManager.Wallet): Map<String, Long> {
         val key = GroupLightningCoSigner.walletKey(wallet.signedEvent.chatRoomId, wallet.statement.chain, wallet.statement.wallet)
         val spent = database.icebergCoSigningDao().budgetSpends(key).associate { it.paymentHash to it.consumedMsat }
         return authorisedPayments(database, wallet).mapValues { (hash, amount) -> amount - (spent[hash] ?: 0) }.filterValues { it > 0 }
     }
 
     /** Records that a commitment spent [consumed] of each authorisation, by payment hash. */
-    suspend fun consume(database: BennuDatabase, wallet: GroupLightningWalletManager.Wallet, consumed: Map<String, Long>) {
+    suspend fun consume(database: GizaDatabase, wallet: GroupLightningWalletManager.Wallet, consumed: Map<String, Long>) {
         if (consumed.isEmpty()) return
         val key = GroupLightningCoSigner.walletKey(wallet.signedEvent.chatRoomId, wallet.statement.chain, wallet.statement.wallet)
         val dao = database.icebergCoSigningDao()
@@ -63,7 +63,7 @@ object GroupLightningAuthorisations {
     }
 
     /** The authorised payments the operator's node should make at [now]: open, one per payment hash, oldest first. */
-    suspend fun toPay(database: BennuDatabase, wallet: GroupLightningWalletManager.Wallet, now: Instant = Clock.System.now()): List<GroupLightningAuthorisationEvent.Pay> =
+    suspend fun toPay(database: GizaDatabase, wallet: GroupLightningWalletManager.Wallet, now: Instant = Clock.System.now()): List<GroupLightningAuthorisationEvent.Pay> =
         payments(database, wallet).filter { it.expiresAt > now.epochSeconds }.distinctBy { it.paymentHash }
 
     /** Why [bolt11] cannot be authorised for [wallet], or null when it can. */
@@ -94,7 +94,7 @@ object GroupLightningAuthorisations {
     class ProblemException(val problem: Problem) : IllegalArgumentException(problem.toString())
 
     /** Proposes [pay] to the group; it is authorised once a quorum signs. */
-    suspend fun propose(database: BennuDatabase, localChatRoom: LocalChatRoom, userPublicKey: HexKey, pay: GroupLightningAuthorisationEvent.Pay): FrostSigningSession {
+    suspend fun propose(database: GizaDatabase, localChatRoom: LocalChatRoom, userPublicKey: HexKey, pay: GroupLightningAuthorisationEvent.Pay): FrostSigningSession {
         val template = GroupLightningAuthorisationEvent.template(pay)
         return FrostSigningManager.proposeSigning(database, localChatRoom, userPublicKey, template.kind, template.tags, template.content)
     }
@@ -103,7 +103,7 @@ object GroupLightningAuthorisations {
     val CHANNEL_ACTION_LIFETIME: Duration = 72.hours
 
     /** Every close and force close the group has authorised in [chatRoomId] for the wallet [statement] names, open at [now]. */
-    suspend fun channelActions(database: BennuDatabase, chatRoomId: String, statement: GroupLightningWalletStatementEvent.Statement, now: Instant = Clock.System.now()): List<GroupLightningAuthorisationEvent.ChannelAction> =
+    suspend fun channelActions(database: GizaDatabase, chatRoomId: String, statement: GroupLightningWalletStatementEvent.Statement, now: Instant = Clock.System.now()): List<GroupLightningAuthorisationEvent.ChannelAction> =
         database.groupSignedEventDao().getByChatRoomIdAndKind(chatRoomId, GroupLightningAuthorisationEvent.KIND)
             .filter { it.verifies() }
             .sortedWith(compareBy({ it.createdAt }, { it.id }))
@@ -111,11 +111,11 @@ object GroupLightningAuthorisations {
             .filter { it.chain == statement.chain && it.wallet == statement.wallet && it.expiresAt > now.epochSeconds }
 
     /** Whether the group has authorised a force close of [channelId] that is still open. */
-    suspend fun forceCloseAuthorised(database: BennuDatabase, chatRoomId: String, statement: GroupLightningWalletStatementEvent.Statement, channelId: ByteVector32): Boolean =
+    suspend fun forceCloseAuthorised(database: GizaDatabase, chatRoomId: String, statement: GroupLightningWalletStatementEvent.Statement, channelId: ByteVector32): Boolean =
         channelActions(database, chatRoomId, statement).any { it.action == GroupLightningAuthorisationEvent.FORCE_CLOSE && it.channelId == channelId.toHex() }
 
     /** Proposes closing every one of [channelIds] of [wallet] to the onchain wallet, as one signing session. */
-    suspend fun proposeCloseAll(database: BennuDatabase, localChatRoom: LocalChatRoom, userPublicKey: HexKey, wallet: GroupLightningWalletManager.Wallet, channelIds: List<String>): FrostSigningSession {
+    suspend fun proposeCloseAll(database: GizaDatabase, localChatRoom: LocalChatRoom, userPublicKey: HexKey, wallet: GroupLightningWalletManager.Wallet, channelIds: List<String>): FrostSigningSession {
         require(channelIds.isNotEmpty()) { "There are no channels to close" }
         val expires = (Clock.System.now() + CHANNEL_ACTION_LIFETIME).epochSeconds
         val templates = channelIds.map { channelId ->
@@ -125,7 +125,7 @@ object GroupLightningAuthorisations {
     }
 
     /** Proposes that the operator's node close [channelId] -- mutually, or by force when [force]. */
-    suspend fun proposeChannelAction(database: BennuDatabase, localChatRoom: LocalChatRoom, userPublicKey: HexKey, wallet: GroupLightningWalletManager.Wallet, channelId: String, force: Boolean): FrostSigningSession {
+    suspend fun proposeChannelAction(database: GizaDatabase, localChatRoom: LocalChatRoom, userPublicKey: HexKey, wallet: GroupLightningWalletManager.Wallet, channelId: String, force: Boolean): FrostSigningSession {
         val action = GroupLightningAuthorisationEvent.ChannelAction(
             if (force) GroupLightningAuthorisationEvent.FORCE_CLOSE else GroupLightningAuthorisationEvent.CLOSE,
             wallet.statement.chain, wallet.statement.wallet, channelId, (Clock.System.now() + CHANNEL_ACTION_LIFETIME).epochSeconds,
@@ -152,7 +152,7 @@ object GroupLightningAuthorisations {
      * (`docs/group-lightning-liquidity.md`, Phase 4). Whether one has already been spent is each
      * co-signer's ledger to say.
      */
-    suspend fun liquidityPurchases(database: BennuDatabase, wallet: GroupLightningWalletManager.Wallet, now: Instant = Clock.System.now()): List<GroupLightningAuthorisationEvent.BuyLiquidity> =
+    suspend fun liquidityPurchases(database: GizaDatabase, wallet: GroupLightningWalletManager.Wallet, now: Instant = Clock.System.now()): List<GroupLightningAuthorisationEvent.BuyLiquidity> =
         database.groupSignedEventDao().getByChatRoomIdAndKind(wallet.signedEvent.chatRoomId, GroupLightningAuthorisationEvent.KIND)
             .filter { it.verifies() }
             .sortedWith(compareBy({ it.createdAt }, { it.id }))
@@ -178,7 +178,7 @@ object GroupLightningAuthorisations {
     }
 
     /** Proposes [buy] to the group; the operator's node buys once a quorum signs. */
-    suspend fun proposeBuyLiquidity(database: BennuDatabase, localChatRoom: LocalChatRoom, userPublicKey: HexKey, buy: GroupLightningAuthorisationEvent.BuyLiquidity): FrostSigningSession {
+    suspend fun proposeBuyLiquidity(database: GizaDatabase, localChatRoom: LocalChatRoom, userPublicKey: HexKey, buy: GroupLightningAuthorisationEvent.BuyLiquidity): FrostSigningSession {
         val template = GroupLightningAuthorisationEvent.template(buy)
         return FrostSigningManager.proposeSigning(database, localChatRoom, userPublicKey, template.kind, template.tags, template.content)
     }

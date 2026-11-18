@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.ui.composable.widgets.content
+package mobi.giza.compose.ui.composable.widgets.content
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
@@ -19,15 +19,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
-import com.machankura.bennu.compose.ui.theme.spacing
-import bennu.composeapp.generated.resources.Res
+import mobi.giza.compose.ui.theme.spacing
+import mobi.giza.compose.resources.Res
 import org.jetbrains.compose.resources.stringResource
-import bennu.composeapp.generated.resources.loading_note
-import com.machankura.bennu.compose.ui.theme.ConformancePreviews
+import mobi.giza.compose.resources.loading_note
+import mobi.giza.compose.ui.theme.ConformancePreviews
 
 @Composable
 fun QuotedNote(
-    localQuotedNostrEvent: com.machankura.bennu.compose.database.model.intermdiate.LocalQuotedNostrEvent? = null,
+    localQuotedNostrEvent: mobi.giza.compose.database.model.intermdiate.LocalQuotedNostrEvent? = null,
     onNavigateToEvent:(HexKey) -> Unit,
     noteActions: NoteActions? = null
 ) {
@@ -120,14 +120,14 @@ fun QuotedNote(
 @ConformancePreviews
 @Composable
 private fun QuotedNotePreview() {
-    com.machankura.bennu.compose.ui.theme.BennuTheme {
+    mobi.giza.compose.ui.theme.GizaTheme {
         Surface(
             modifier = Modifier.padding(MaterialTheme.spacing.space250)
         ) {
 
             QuotedNote(
-                localQuotedNostrEvent = com.machankura.bennu.compose.database.model.intermdiate.LocalQuotedNostrEvent(
-                    nostrEvent = com.machankura.bennu.compose.database.model.NostrEvent(
+                localQuotedNostrEvent = mobi.giza.compose.database.model.intermdiate.LocalQuotedNostrEvent(
+                    nostrEvent = mobi.giza.compose.database.model.NostrEvent(
                         id = "1c7213118d4e17c6bad5c6b11125f005619bc3e43374affb9cd6483f665fd5e6",
                         content = "God is not in the habit of coming down from heaven to solve people’s problems on earth.",
                         pubKey = "e5e3ad0272d1fbeead8e439a4ad3453374ca4969c8d2be84025ba4ef8ae5a522",
@@ -135,12 +135,12 @@ private fun QuotedNotePreview() {
                         sig = "hexsig",
                         tags = emptyArray()
                     ),
-                    quotedRelation = com.machankura.bennu.compose.database.model.QuotedRelation(
+                    quotedRelation = mobi.giza.compose.database.model.QuotedRelation(
                         quotingNostrEventId = "e5e3ad0272d1fbeead8e439a4ad3453374ca4969c8d2be84025ba4ef8ae5a520",
                         quotedProfilePublicKey = "e5e3ad0272d1fbeead8e439a4ad3453374ca4969c8d2be84025ba4ef8ae5a522",
                         quotedNostrEventId = "1c7213118d4e17c6bad5c6b11125f005619bc3e43374affb9cd6483f665fd5e6"
                     ),
-                    profile = com.machankura.bennu.compose.database.model.Profile(
+                    profile = mobi.giza.compose.database.model.Profile(
                         publicKey = "e5e3ad0272d1fbeead8e439a4ad3453374ca4969c8d2be84025ba4ef8ae5a522",
                         nostrEventId = "referenced",
                         displayName = "Steve Biko"

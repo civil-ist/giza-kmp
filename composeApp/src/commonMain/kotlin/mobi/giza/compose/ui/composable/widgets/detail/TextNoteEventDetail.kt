@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.ui.composable.widgets.detail
+package mobi.giza.compose.ui.composable.widgets.detail
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -43,40 +43,40 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.machankura.bennu.compose.extensions.toFormattedTimeAndDateString
+import mobi.giza.compose.extensions.toFormattedTimeAndDateString
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip10Notes.TextNoteEvent
-import com.machankura.bennu.compose.ui.theme.spacing
-import bennu.composeapp.generated.resources.Res
+import mobi.giza.compose.ui.theme.spacing
+import mobi.giza.compose.resources.Res
 import org.jetbrains.compose.resources.stringResource
-import bennu.composeapp.generated.resources.be_the_first_to_comment
-import bennu.composeapp.generated.resources.post
-import bennu.composeapp.generated.resources.something_went_wrong
-import bennu.composeapp.generated.resources.reply_to
-import com.machankura.bennu.compose.ui.composable.widgets.ErrorState
+import mobi.giza.compose.resources.be_the_first_to_comment
+import mobi.giza.compose.resources.post
+import mobi.giza.compose.resources.something_went_wrong
+import mobi.giza.compose.resources.reply_to
+import mobi.giza.compose.ui.composable.widgets.ErrorState
 import androidx.compose.material3.SnackbarHost
-import com.machankura.bennu.compose.ui.composable.widgets.LocalSnackbarHostState
-import com.machankura.bennu.compose.ui.composable.widgets.NavigateBackButton
-import com.machankura.bennu.compose.ui.theme.readableContent
-import com.machankura.bennu.compose.ui.theme.ConformancePreviews
+import mobi.giza.compose.ui.composable.widgets.LocalSnackbarHostState
+import mobi.giza.compose.ui.composable.widgets.NavigateBackButton
+import mobi.giza.compose.ui.theme.readableContent
+import mobi.giza.compose.ui.theme.ConformancePreviews
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun TextNoteEventDetail(
-    localNostrEvent: com.machankura.bennu.compose.database.model.intermdiate.LocalNostrEvent,
+    localNostrEvent: mobi.giza.compose.database.model.intermdiate.LocalNostrEvent,
     onNavigateBack: () -> Unit,
-    nostrRepository: com.machankura.bennu.compose.repository.NostrRepository,
+    nostrRepository: mobi.giza.compose.repository.NostrRepository,
     onNavigateToWriteAReply: (String) -> Unit,
     onNavigateToNostrEvent: (HexKey) -> Unit,
 ) {
     val scrollBehavior = BottomAppBarDefaults.exitAlwaysScrollBehavior()
 
-    val inReplyToNostrEventFeedListViewModel: com.machankura.bennu.compose.ui.view.model.InReplyToViewModel = viewModel(
+    val inReplyToNostrEventFeedListViewModel: mobi.giza.compose.ui.view.model.InReplyToViewModel = viewModel(
         key = "replies-${localNostrEvent.nostrEvent.id}",
-        factory = com.machankura.bennu.compose.ui.view.model.InReplyToViewModel.factory(
+        factory = mobi.giza.compose.ui.view.model.InReplyToViewModel.factory(
             nostrEvent = localNostrEvent.nostrEvent,
             profile = localNostrEvent.profile,
-            initialFeedListUIState = com.machankura.bennu.compose.ui.view.state.FeedListUIState.Loading,
+            initialFeedListUIState = mobi.giza.compose.ui.view.state.FeedListUIState.Loading,
             nostrRepository = nostrRepository,
             createdAt = localNostrEvent.nostrEvent.createdAt
         ),
@@ -126,7 +126,7 @@ fun TextNoteEventDetail(
                         Icon(
                             Icons.Default.Person,
                             contentDescription = "User profile",
-                            tint = com.machankura.bennu.compose.ui.composable.widgets.profile.ProfileColor.fromPublicKey("profile")
+                            tint = mobi.giza.compose.ui.composable.widgets.profile.ProfileColor.fromPublicKey("profile")
                         )
 //                                    ProfileAvatar(
 //                                        profile = localProfile.profile,
@@ -210,7 +210,7 @@ fun TextNoteEventDetail(
                         ) {
                             val profile = localNostrEvent.profile
 
-                            com.machankura.bennu.compose.ui.composable.widgets.profile.ProfileAvatar(
+                            mobi.giza.compose.ui.composable.widgets.profile.ProfileAvatar(
                                 profile = localNostrEvent.profile,
                                 publicKey = localNostrEvent.nostrEvent.pubKey
                             )
@@ -227,7 +227,7 @@ fun TextNoteEventDetail(
                                     Text(
                                         text = staticIdentifier,
                                         style = MaterialTheme.typography.labelMedium,
-                                        color = com.machankura.bennu.compose.ui.composable.widgets.profile.ProfileColor.fromProfile(
+                                        color = mobi.giza.compose.ui.composable.widgets.profile.ProfileColor.fromProfile(
                                             profile
                                         )
                                     )
@@ -257,7 +257,7 @@ fun TextNoteEventDetail(
                             }
                         }
 
-                        com.machankura.bennu.compose.ui.composable.widgets.content.RichContent(
+                        mobi.giza.compose.ui.composable.widgets.content.RichContent(
                             modifier = Modifier.fillMaxWidth().padding(
                                 horizontal = MaterialTheme.spacing.space250
                             ),
@@ -344,7 +344,7 @@ fun TextNoteEventDetail(
                 }
 
                 when (val inReplyToFeedListUIState = inReplyToNostrEventFeedListViewModel.inReplyToFeedListUIState) {
-                    is com.machankura.bennu.compose.ui.view.state.FeedListUIState.Loaded -> {
+                    is mobi.giza.compose.ui.view.state.FeedListUIState.Loaded -> {
                         if (inReplyToFeedListUIState.localNostrEvents.isEmpty()) {
                             item {
                                 Text(
@@ -362,10 +362,10 @@ fun TextNoteEventDetail(
                             }
                         }
                     }
-                    com.machankura.bennu.compose.ui.view.state.FeedListUIState.Error -> {
+                    mobi.giza.compose.ui.view.state.FeedListUIState.Error -> {
                         item { ErrorState() }
                     }
-                    com.machankura.bennu.compose.ui.view.state.FeedListUIState.Loading -> {
+                    mobi.giza.compose.ui.view.state.FeedListUIState.Loading -> {
                         item {
                             LoadingIndicator()
                         }
@@ -384,13 +384,13 @@ fun TextNoteEventDetail(
 @Composable
 private fun TextNoteEventDetailPreview() {
 
-    com.machankura.bennu.compose.ui.theme.BennuTheme {
+    mobi.giza.compose.ui.theme.GizaTheme {
         Surface(
             modifier = Modifier.padding(MaterialTheme.spacing.space250)
         ) {
             TextNoteEventDetail(
-                localNostrEvent = com.machankura.bennu.compose.database.model.intermdiate.LocalNostrEvent(
-                    nostrEvent = com.machankura.bennu.compose.database.model.NostrEvent(
+                localNostrEvent = mobi.giza.compose.database.model.intermdiate.LocalNostrEvent(
+                    nostrEvent = mobi.giza.compose.database.model.NostrEvent(
                         id = "eventId",
                         pubKey = "publicKey",
                         content = """Lorem Ipsum is simply dummy text of the printing and typesetting industry. 
@@ -402,7 +402,7 @@ It has survived not only five centuries, but also the leap into electronic types
                         sig = "",
                         kind = TextNoteEvent.KIND
                     ),
-                    profile = com.machankura.bennu.compose.database.model.Profile(
+                    profile = mobi.giza.compose.database.model.Profile(
                         publicKey = "pubKey",
                         displayName = "John Doe",
                         nip05 = "john@doe.me",
@@ -412,7 +412,7 @@ It has survived not only five centuries, but also the leap into electronic types
                 onNavigateBack = {},
                 onNavigateToWriteAReply = {},
                 onNavigateToNostrEvent = {},
-                nostrRepository = com.machankura.bennu.compose.repository.NostrRepository.NO_OP_NOSTR_REPOSITORY
+                nostrRepository = mobi.giza.compose.repository.NostrRepository.NO_OP_NOSTR_REPOSITORY
             )
         }
     }

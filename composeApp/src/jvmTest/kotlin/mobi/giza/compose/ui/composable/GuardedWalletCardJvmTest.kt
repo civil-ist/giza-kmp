@@ -1,13 +1,13 @@
-package com.machankura.bennu.compose.ui.composable
+package mobi.giza.compose.ui.composable
 
-import com.machankura.bennu.compose.wallet.GroupOnchainWallets
-import com.machankura.bennu.compose.wallet.FakeElectrum
+import mobi.giza.compose.wallet.GroupOnchainWallets
+import mobi.giza.compose.wallet.FakeElectrum
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.CoroutineScope
-import com.machankura.bennu.compose.managers.GuardianDerivation
-import com.machankura.bennu.compose.managers.LineageExample
-import com.machankura.bennu.compose.managers.LineageExample.heldBy
-import com.machankura.bennu.compose.ui.composable.navigation.routes.ProfilePreviewRoute
+import mobi.giza.compose.managers.GuardianDerivation
+import mobi.giza.compose.managers.LineageExample
+import mobi.giza.compose.managers.LineageExample.heldBy
+import mobi.giza.compose.ui.composable.navigation.routes.ProfilePreviewRoute
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.CompositionLocalProvider
@@ -21,22 +21,22 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.runDesktopComposeUiTest
 import androidx.compose.ui.unit.Density
-import com.machankura.bennu.compose.database.model.ChatRoom
-import com.machankura.bennu.compose.database.model.GroupSignedEvent
-import com.machankura.bennu.compose.database.model.intermdiate.LocalChatRoom
-import com.machankura.bennu.compose.managers.GroupWalletDerivation
-import com.machankura.bennu.compose.managers.GuardianManager
-import com.machankura.bennu.compose.nostr.wallet.GroupWallet
-import com.machankura.bennu.compose.nostr.wallet.GroupWalletStatementEvent
-import com.machankura.bennu.compose.repository.ChatRepository
-import com.machankura.bennu.compose.repository.FrostSigningRepository
-import com.machankura.bennu.compose.ui.composable.navigation.routes.GroupSendRoute
-import com.machankura.bennu.compose.ui.composable.navigation.routes.Route
-import com.machankura.bennu.compose.ui.composable.widgets.ProvideSnackbarHost
-import com.machankura.bennu.compose.ui.theme.BennuTheme
-import com.machankura.bennu.compose.ui.view.state.GroupWalletUIState
-import com.machankura.bennu.compose.ui.view.state.GuardedWalletRow
-import com.machankura.bennu.compose.wallet.GroupWalletState
+import mobi.giza.compose.database.model.ChatRoom
+import mobi.giza.compose.database.model.GroupSignedEvent
+import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
+import mobi.giza.compose.managers.GroupWalletDerivation
+import mobi.giza.compose.managers.GuardianManager
+import mobi.giza.compose.nostr.wallet.GroupWallet
+import mobi.giza.compose.nostr.wallet.GroupWalletStatementEvent
+import mobi.giza.compose.repository.ChatRepository
+import mobi.giza.compose.repository.FrostSigningRepository
+import mobi.giza.compose.ui.composable.navigation.routes.GroupSendRoute
+import mobi.giza.compose.ui.composable.navigation.routes.Route
+import mobi.giza.compose.ui.composable.widgets.ProvideSnackbarHost
+import mobi.giza.compose.ui.theme.GizaTheme
+import mobi.giza.compose.ui.view.state.GroupWalletUIState
+import mobi.giza.compose.ui.view.state.GuardedWalletRow
+import mobi.giza.compose.wallet.GroupWalletState
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import fr.acinq.bitcoin.ByteVector
 import fr.acinq.bitcoin.ByteVector32
@@ -122,7 +122,7 @@ class GuardedWalletCardJvmTest {
     private fun render(state: GroupWalletUIState, fontScale: Float = 1f, width: Int = 400, onRoute: (Route) -> Unit = {}, assertions: ComposeUiTest.() -> Unit) =
         runDesktopComposeUiTest(width = width, height = 2400) {
             setContent {
-                BennuTheme {
+                GizaTheme {
                     ProvideSnackbarHost {
                         CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale)) {
                             Box(modifier = Modifier.fillMaxSize()) {

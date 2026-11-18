@@ -1,7 +1,7 @@
-package com.machankura.bennu.compose.ui.view.state
+package mobi.giza.compose.ui.view.state
 
-import com.machankura.bennu.compose.database.model.intermdiate.LocalChatRoom
-import com.machankura.bennu.compose.managers.GroupLightningWalletManager
+import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
+import mobi.giza.compose.managers.GroupLightningWalletManager
 
 /** Proposing a payment from the group's Lightning wallet. */
 sealed class GroupLightningSendUIState {

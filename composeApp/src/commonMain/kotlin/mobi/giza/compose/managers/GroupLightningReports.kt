@@ -1,19 +1,19 @@
-package com.machankura.bennu.compose.managers
+package mobi.giza.compose.managers
 
-import com.machankura.bennu.compose.text.grouped
+import mobi.giza.compose.text.grouped
 import fr.acinq.bitcoin.Satoshi
-import com.machankura.bennu.compose.database.model.ChatMessage
+import mobi.giza.compose.database.model.ChatMessage
 import co.touchlab.kermit.Logger
-import com.machankura.bennu.compose.database.BennuDatabase
-import com.machankura.bennu.compose.database.model.GroupLightningInvoiceRow
-import com.machankura.bennu.compose.database.model.GroupLightningPaymentRow
-import com.machankura.bennu.compose.database.model.GroupLightningSnapshotRow
-import com.machankura.bennu.compose.database.model.IcebergLabelAssignment
-import com.machankura.bennu.compose.database.model.intermdiate.LocalChatRoom
-import com.machankura.bennu.compose.extensions.toHex
-import com.machankura.bennu.compose.network.serialization.CommonJson
-import com.machankura.bennu.compose.nostr.lightning.GroupLightningEvents
-import com.machankura.bennu.compose.wallet.lightning.WalletWire
+import mobi.giza.compose.database.GizaDatabase
+import mobi.giza.compose.database.model.GroupLightningInvoiceRow
+import mobi.giza.compose.database.model.GroupLightningPaymentRow
+import mobi.giza.compose.database.model.GroupLightningSnapshotRow
+import mobi.giza.compose.database.model.IcebergLabelAssignment
+import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
+import mobi.giza.compose.extensions.toHex
+import mobi.giza.compose.network.serialization.CommonJson
+import mobi.giza.compose.nostr.lightning.GroupLightningEvents
+import mobi.giza.compose.wallet.lightning.WalletWire
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.utils.RandomInstance
@@ -52,13 +52,13 @@ object GroupLightningReports {
     fun recipientMsat(amountMsat: Long, feesMsat: Long): Long = amountMsat - feesMsat
 
     /** Sends [snapshot] to the room, and files it here as every member would. */
-    suspend fun publishSnapshot(database: BennuDatabase, localChatRoom: LocalChatRoom, userPublicKey: HexKey, snapshot: WalletWire.Snapshot) {
+    suspend fun publishSnapshot(database: GizaDatabase, localChatRoom: LocalChatRoom, userPublicKey: HexKey, snapshot: WalletWire.Snapshot) {
         GroupLightningWalletManager.queue(database, localChatRoom, userPublicKey, GroupLightningEvents.SNAPSHOT, CommonJson.encodeToString(WalletWire.Snapshot.serializer(), snapshot))
         file(database, localChatRoom.chatRoom.id, userPublicKey, snapshot)
     }
 
     /** Routes one inbound snapshot or invoice. Invoice requests are read by the running node, not here. */
-    suspend fun process(database: BennuDatabase, localChatRoom: LocalChatRoom, innerEvent: Event) {
+    suspend fun process(database: GizaDatabase, localChatRoom: LocalChatRoom, innerEvent: Event) {
         runCatching {
             when (innerEvent.kind) {
                 GroupLightningEvents.SNAPSHOT -> receiveSnapshot(database, localChatRoom, innerEvent)
@@ -68,7 +68,7 @@ object GroupLightningReports {
         }.onFailure { logger.w("Could not read wallet report ${innerEvent.id}: ${it.message}") }
     }
 
-    private suspend fun receiveSnapshot(database: BennuDatabase, localChatRoom: LocalChatRoom, innerEvent: Event) {
+    private suspend fun receiveSnapshot(database: GizaDatabase, localChatRoom: LocalChatRoom, innerEvent: Event) {
         val snapshot = CommonJson.decodeFromString(WalletWire.Snapshot.serializer(), innerEvent.content)
         val wallet = GroupLightningCoSigner.walletOf(database, localChatRoom.chatRoom.id, snapshot.wallet) ?: return
         if (snapshot.nodeId != wallet.statement.nodeId) return logger.w("Snapshot ${innerEvent.id} is for a node the group did not sign for")
@@ -98,7 +98,7 @@ object GroupLightningReports {
         return OfferManager.deterministicOffer(wallet.statement.chain.chainHash, nodeKey, PublicKey.fromHex(wallet.statement.lspNodeId), null, null, null).offer.encode()
     }
 
-    private suspend fun file(database: BennuDatabase, chatRoomId: String, sentBy: HexKey, snapshot: WalletWire.Snapshot) {
+    private suspend fun file(database: GizaDatabase, chatRoomId: String, sentBy: HexKey, snapshot: WalletWire.Snapshot) {
         val dao = database.groupLightningRecordsDao()
         val held = dao.snapshot(snapshot.wallet)
         val previous = held?.let { runCatching { CommonJson.decodeFromString(WalletWire.Snapshot.serializer(), it.content) }.getOrNull() }
@@ -124,7 +124,7 @@ object GroupLightningReports {
      * a channel it held that this one does not is gone, and closed.
      */
     private suspend fun sayWhatHappened(
-        database: BennuDatabase,
+        database: GizaDatabase,
         chatRoomId: String,
         sentBy: HexKey,
         snapshot: WalletWire.Snapshot,
@@ -205,7 +205,7 @@ object GroupLightningReports {
     data class Report(val snapshot: WalletWire.Snapshot, val checks: List<ChannelCheck>)
 
     /** The newest snapshot this device holds for [walletKey], with each channel checked against its own ledger. */
-    suspend fun latest(database: BennuDatabase, walletKey: String): Report? {
+    suspend fun latest(database: GizaDatabase, walletKey: String): Report? {
         val row = database.groupLightningRecordsDao().snapshot(walletKey) ?: return null
         val snapshot = CommonJson.decodeFromString(WalletWire.Snapshot.serializer(), row.content)
         return Report(snapshot, snapshot.channels.map { ChannelCheck(it, GroupLightningCoSigner.signedOursMsat(database, walletKey, it.channelId)) })
@@ -213,7 +213,7 @@ object GroupLightningReports {
 
     /** Asks the operator for an invoice; the answer arrives under the returned request id. */
     suspend fun requestInvoice(
-        database: BennuDatabase,
+        database: GizaDatabase,
         localChatRoom: LocalChatRoom,
         userPublicKey: HexKey,
         wallet: GroupLightningWalletManager.Wallet,
@@ -229,7 +229,7 @@ object GroupLightningReports {
     }
 
     /** A member's invoice request, as its line: only for a wallet this room has. The operator's node answers it. */
-    private suspend fun receiveInvoiceRequest(database: BennuDatabase, localChatRoom: LocalChatRoom, innerEvent: Event) {
+    private suspend fun receiveInvoiceRequest(database: GizaDatabase, localChatRoom: LocalChatRoom, innerEvent: Event) {
         val request = CommonJson.decodeFromString(WalletWire.InvoiceRequest.serializer(), innerEvent.content)
         GroupLightningCoSigner.walletOf(database, localChatRoom.chatRoom.id, request.wallet) ?: return
         GroupLightningLines.write(
@@ -247,7 +247,7 @@ object GroupLightningReports {
     }
 
     /** The node's answer to [requestId], as its line: naming whoever asked, when this device has their request. */
-    private suspend fun invoiceIssued(database: BennuDatabase, chatRoomId: String, requestId: String): String {
+    private suspend fun invoiceIssued(database: GizaDatabase, chatRoomId: String, requestId: String): String {
         val asker = database.marmotInnerEventDao().getByChatRoomAndKinds(chatRoomId, listOf(GroupLightningEvents.INVOICE_REQUEST))
             .firstOrNull { runCatching { CommonJson.decodeFromString(WalletWire.InvoiceRequest.serializer(), it.content) }.getOrNull()?.requestId == requestId }
             ?.publicKey
@@ -255,14 +255,14 @@ object GroupLightningReports {
     }
 
     /** The invoice requests for [walletKey] in the room that no invoice answers yet, oldest first. */
-    suspend fun unanswered(database: BennuDatabase, chatRoomId: String, walletKey: String): List<WalletWire.InvoiceRequest> =
+    suspend fun unanswered(database: GizaDatabase, chatRoomId: String, walletKey: String): List<WalletWire.InvoiceRequest> =
         database.marmotInnerEventDao().getByChatRoomAndKinds(chatRoomId, listOf(GroupLightningEvents.INVOICE_REQUEST))
             .sortedBy { it.createdAt }
             .mapNotNull { runCatching { CommonJson.decodeFromString(WalletWire.InvoiceRequest.serializer(), it.content) }.getOrNull() }
             .filter { it.wallet == walletKey && database.groupLightningRecordsDao().invoice(walletKey, it.requestId) == null }
 
     /** Sends the room the operator's invoice for [request], and files it here. */
-    suspend fun answer(database: BennuDatabase, localChatRoom: LocalChatRoom, userPublicKey: HexKey, request: WalletWire.InvoiceRequest, bolt11: String) {
+    suspend fun answer(database: GizaDatabase, localChatRoom: LocalChatRoom, userPublicKey: HexKey, request: WalletWire.InvoiceRequest, bolt11: String) {
         val reply = WalletWire.InvoiceReply(request.wallet, request.requestId, bolt11)
         val queued = GroupLightningWalletManager.queue(database, localChatRoom, userPublicKey, GroupLightningEvents.INVOICE, CommonJson.encodeToString(WalletWire.InvoiceReply.serializer(), reply))
         database.groupLightningRecordsDao().upsertInvoice(GroupLightningInvoiceRow(request.wallet, request.requestId, bolt11))
@@ -272,7 +272,7 @@ object GroupLightningReports {
         )
     }
 
-    private suspend fun receiveInvoice(database: BennuDatabase, localChatRoom: LocalChatRoom, innerEvent: Event) {
+    private suspend fun receiveInvoice(database: GizaDatabase, localChatRoom: LocalChatRoom, innerEvent: Event) {
         val reply = CommonJson.decodeFromString(WalletWire.InvoiceReply.serializer(), innerEvent.content)
         val wallet = GroupLightningCoSigner.walletOf(database, localChatRoom.chatRoom.id, reply.wallet) ?: return
         val operator = GroupLightningOperatorManager.current(database, localChatRoom.chatRoom.id, wallet.statement.chain, wallet.statement.wallet)

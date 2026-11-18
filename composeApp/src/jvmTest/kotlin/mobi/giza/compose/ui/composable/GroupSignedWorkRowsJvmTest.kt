@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.ui.composable
+package mobi.giza.compose.ui.composable
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -11,22 +11,22 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.runDesktopComposeUiTest
-import com.machankura.bennu.compose.database.model.GroupSignedEvent
-import com.machankura.bennu.compose.managers.GroupWalletDerivation
-import com.machankura.bennu.compose.nostr.wallet.GroupWallet
-import com.machankura.bennu.compose.nostr.wallet.GroupWalletStatementEvent
-import com.machankura.bennu.compose.repository.ChatRepository
-import com.machankura.bennu.compose.repository.NostrRepository
-import com.machankura.bennu.compose.ui.composable.GroupSignedWorkFixtures.activeUserPublicKey
-import com.machankura.bennu.compose.ui.composable.GroupSignedWorkFixtures.chatRoomId
-import com.machankura.bennu.compose.ui.composable.navigation.routes.GroupLightningWalletRoute
-import com.machankura.bennu.compose.ui.composable.navigation.routes.GroupWalletRoute
-import com.machankura.bennu.compose.ui.composable.navigation.routes.Route
-import com.machankura.bennu.compose.ui.composable.widgets.ProvideSnackbarHost
-import com.machankura.bennu.compose.ui.theme.BennuTheme
-import com.machankura.bennu.compose.ui.view.state.ChatRoomDetailUIState
-import com.machankura.bennu.compose.wallet.GroupLightningRollout
-import com.machankura.bennu.compose.wallet.GroupWalletRollout
+import mobi.giza.compose.database.model.GroupSignedEvent
+import mobi.giza.compose.managers.GroupWalletDerivation
+import mobi.giza.compose.nostr.wallet.GroupWallet
+import mobi.giza.compose.nostr.wallet.GroupWalletStatementEvent
+import mobi.giza.compose.repository.ChatRepository
+import mobi.giza.compose.repository.NostrRepository
+import mobi.giza.compose.ui.composable.GroupSignedWorkFixtures.activeUserPublicKey
+import mobi.giza.compose.ui.composable.GroupSignedWorkFixtures.chatRoomId
+import mobi.giza.compose.ui.composable.navigation.routes.GroupLightningWalletRoute
+import mobi.giza.compose.ui.composable.navigation.routes.GroupWalletRoute
+import mobi.giza.compose.ui.composable.navigation.routes.Route
+import mobi.giza.compose.ui.composable.widgets.ProvideSnackbarHost
+import mobi.giza.compose.ui.theme.GizaTheme
+import mobi.giza.compose.ui.view.state.ChatRoomDetailUIState
+import mobi.giza.compose.wallet.GroupLightningRollout
+import mobi.giza.compose.wallet.GroupWalletRollout
 import fr.acinq.bitcoin.ByteVector32
 import fr.acinq.bitcoin.PrivateKey
 import fr.acinq.secp256k1.Hex
@@ -164,7 +164,7 @@ class GroupSignedWorkRowsJvmTest {
         assertions: ComposeUiTest.() -> Unit
     ) = runDesktopComposeUiTest(width = 400, height = 4000) {
         setContent {
-            BennuTheme {
+            GizaTheme {
                 ProvideSnackbarHost {
                     Box(modifier = Modifier.fillMaxSize()) {
                         ChatRoomDetailScreen(

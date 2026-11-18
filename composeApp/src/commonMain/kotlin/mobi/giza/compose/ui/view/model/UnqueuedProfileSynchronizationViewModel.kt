@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.ui.view.model
+package mobi.giza.compose.ui.view.model
 
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableStateOf
@@ -12,12 +12,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import com.machankura.bennu.compose.nostr.SignInSync
+import mobi.giza.compose.nostr.SignInSync
 
 class UnqueuedProfileSynchronizationViewModel(
     val unsignedNostrEventId: Long,
     val profilePublicKey: String,
-    val nostrRepository: com.machankura.bennu.compose.repository.NostrRepository
+    val nostrRepository: mobi.giza.compose.repository.NostrRepository
 ): ViewModel() {
     companion object {
         private const val TAG = "UnqueuedProfileSynchronizationViewModel"
@@ -25,7 +25,7 @@ class UnqueuedProfileSynchronizationViewModel(
         fun factory(
             unsignedNostrEventId: Long,
             profilePublicKey: String,
-            nostrRepository: com.machankura.bennu.compose.repository.NostrRepository
+            nostrRepository: mobi.giza.compose.repository.NostrRepository
         ): ViewModelProvider.Factory = viewModelFactory {
             initializer {
                 UnqueuedProfileSynchronizationViewModel(

@@ -1,27 +1,27 @@
-package com.machankura.bennu.compose.managers
+package mobi.giza.compose.managers
 
 import androidx.room3.Room
-import com.machankura.bennu.compose.database.BennuDatabase
-import com.machankura.bennu.compose.database.builder.getRoomDatabase
-import com.machankura.bennu.compose.database.model.ChatMessage
-import com.machankura.bennu.compose.database.model.ChatRoom
-import com.machankura.bennu.compose.database.model.DkgParticipantMessage
-import com.machankura.bennu.compose.database.model.DkgSession
-import com.machankura.bennu.compose.database.model.MarmotInnerEvent
-import com.machankura.bennu.compose.database.model.NostrEvent
-import com.machankura.bennu.compose.database.model.Profile
-import com.machankura.bennu.compose.database.model.intermdiate.LocalChatRoom
-import com.machankura.bennu.compose.database.model.types.DkgRitualStage
-import com.machankura.bennu.compose.database.model.types.FrostSigningStage
-import com.machankura.bennu.compose.database.model.types.FrostSigningSubject
-import com.machankura.bennu.compose.extensions.toHex
-import com.machankura.bennu.compose.nostr.dkg.DkgRitualEvents
-import com.machankura.bennu.compose.nostr.frost.FrostSigningEvents
-import com.machankura.bennu.compose.nostr.wallet.GroupWalletStatementEvent
-import com.machankura.bennu.compose.wallet.GroupSpend
-import com.machankura.bennu.compose.text.ProposedSpend
-import com.machankura.bennu.compose.wallet.GroupSpendBuilder
-import com.machankura.bennu.compose.wallet.GroupWalletState
+import mobi.giza.compose.database.GizaDatabase
+import mobi.giza.compose.database.builder.getRoomDatabase
+import mobi.giza.compose.database.model.ChatMessage
+import mobi.giza.compose.database.model.ChatRoom
+import mobi.giza.compose.database.model.DkgParticipantMessage
+import mobi.giza.compose.database.model.DkgSession
+import mobi.giza.compose.database.model.MarmotInnerEvent
+import mobi.giza.compose.database.model.NostrEvent
+import mobi.giza.compose.database.model.Profile
+import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
+import mobi.giza.compose.database.model.types.DkgRitualStage
+import mobi.giza.compose.database.model.types.FrostSigningStage
+import mobi.giza.compose.database.model.types.FrostSigningSubject
+import mobi.giza.compose.extensions.toHex
+import mobi.giza.compose.nostr.dkg.DkgRitualEvents
+import mobi.giza.compose.nostr.frost.FrostSigningEvents
+import mobi.giza.compose.nostr.wallet.GroupWalletStatementEvent
+import mobi.giza.compose.wallet.GroupSpend
+import mobi.giza.compose.text.ProposedSpend
+import mobi.giza.compose.wallet.GroupSpendBuilder
+import mobi.giza.compose.wallet.GroupWalletState
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.crypto.EventHasher
@@ -90,7 +90,7 @@ class GroupSpendSigningJvmTest {
     @AfterTest
     fun closeDatabases() = devices.forEach { it.db.close() }
 
-    private inner class Device(val publicKey: HexKey, val db: BennuDatabase, val room: LocalChatRoom) {
+    private inner class Device(val publicKey: HexKey, val db: GizaDatabase, val room: LocalChatRoom) {
         val received = mutableSetOf<String>()
 
         suspend fun store(queued: Queued) = db.marmotInnerEventDao().upsert(
@@ -105,7 +105,7 @@ class GroupSpendSigningJvmTest {
     }
 
     private suspend fun device(publicKey: HexKey, signerIndex: Int): Device {
-        val db = getRoomDatabase(Room.inMemoryDatabaseBuilder<BennuDatabase>())
+        val db = getRoomDatabase(Room.inMemoryDatabaseBuilder<GizaDatabase>())
         members.forEach { member ->
             val nostrEventId = "e$member".take(64)
             db.nostrEventDao().upsert(NostrEvent(id = nostrEventId, pubKey = member, kind = 0, tags = emptyArray(), content = "{}", sig = "0".repeat(128)))
@@ -466,7 +466,7 @@ class GroupSpendSigningJvmTest {
         val guardians = GuardianDerivation.grant(
             PrivateKey(ByteVector32(ByteArray(32) { 0x0c })).publicKey().toString(), parentRoomId, emptyList(), roomId,
         )
-        val tags = com.machankura.bennu.compose.nostr.subgroup.SubgroupBirthCertificateEvent.assembleTags(
+        val tags = mobi.giza.compose.nostr.subgroup.SubgroupBirthCertificateEvent.assembleTags(
             subgroupChatRoomId = roomId, parentChatRoomId = parentRoomId, thresholdPublicKey = thresholdPublicKey,
             adminPublicKeys = members, name = "Treasury", guardians = guardians,
         )
@@ -475,7 +475,7 @@ class GroupSpendSigningJvmTest {
             fr.acinq.bitcoin.Crypto.signSchnorr(ByteVector32(id), parentKey, null).toString())
 
         device.db.groupKeyStateDao().upsert(
-            com.machankura.bennu.compose.database.model.GroupKeyState(
+            mobi.giza.compose.database.model.GroupKeyState(
                 chatRoomId = roomId, dkgSessionId = ceremonyId, thresholdPublicKey = thresholdPublicKey,
                 derivationPath = SharedKeyDerivation.formatPath(), announcedBy = roomId,
                 announcedAt = Instant.fromEpochSeconds(1_700_000_000),

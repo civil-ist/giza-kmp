@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.ui.view.model
+package mobi.giza.compose.ui.view.model
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -24,13 +24,13 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import com.machankura.bennu.compose.extensions.hexToNsecHrp
-import com.machankura.bennu.compose.identity.ForgetIdentity
-import com.machankura.bennu.compose.identity.Identity
-import com.machankura.bennu.compose.identity.IdentityKind
-import com.machankura.bennu.compose.identity.IdentityWriter
-import com.machankura.bennu.compose.repository.NostrRepository
-import com.machankura.bennu.compose.ui.view.state.NostrSecretUIState
+import mobi.giza.compose.extensions.hexToNsecHrp
+import mobi.giza.compose.identity.ForgetIdentity
+import mobi.giza.compose.identity.Identity
+import mobi.giza.compose.identity.IdentityKind
+import mobi.giza.compose.identity.IdentityWriter
+import mobi.giza.compose.repository.NostrRepository
+import mobi.giza.compose.ui.view.state.NostrSecretUIState
 
 /**
  * Reads back the nostr secret key an identity was signed in with.

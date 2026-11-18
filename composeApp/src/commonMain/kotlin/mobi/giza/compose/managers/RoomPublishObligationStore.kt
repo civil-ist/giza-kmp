@@ -1,17 +1,17 @@
-package com.machankura.bennu.compose.managers
+package mobi.giza.compose.managers
 
 import com.vitorpamplona.quartz.marmot.protocolCore.MarmotPublishObligationStore
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
-import com.machankura.bennu.compose.database.BennuDatabase
-import com.machankura.bennu.compose.database.model.MarmotOutboundGate
-import com.machankura.bennu.compose.database.model.MarmotPublishObligation
+import mobi.giza.compose.database.GizaDatabase
+import mobi.giza.compose.database.model.MarmotOutboundGate
+import mobi.giza.compose.database.model.MarmotPublishObligation
 
 /**
  * The publish gate's durable half, over the app's tables. See
- * [com.machankura.bennu.compose.database.model.MarmotPublishObligation].
+ * [mobi.giza.compose.database.model.MarmotPublishObligation].
  */
 class RoomPublishObligationStore(
-    private val database: BennuDatabase,
+    private val database: GizaDatabase,
 ) : MarmotPublishObligationStore {
     override suspend fun save(obligationId: HexKey, bytes: ByteArray) {
         database.marmotPublishObligationDao().upsert(MarmotPublishObligation(obligationId, bytes))

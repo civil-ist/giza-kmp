@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.ui.composable.navigation
+package mobi.giza.compose.ui.composable.navigation
 
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
@@ -12,9 +12,9 @@ import androidx.navigation.NavDestination
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.currentBackStackEntryAsState
 import org.jetbrains.compose.resources.stringResource
-import com.machankura.bennu.compose.ui.composable.widgets.Decorative
-import com.machankura.bennu.compose.ui.composable.navigation.routes.HomeRoute
-import com.machankura.bennu.compose.ui.theme.Breakpoint
+import mobi.giza.compose.ui.composable.widgets.Decorative
+import mobi.giza.compose.ui.composable.navigation.routes.HomeRoute
+import mobi.giza.compose.ui.theme.Breakpoint
 
 /**
  * The navigation bar, collapsed rail or expanded rail, around whatever the nav host draws.
@@ -52,7 +52,7 @@ import com.machankura.bennu.compose.ui.theme.Breakpoint
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-fun BennuNavigationSuite(
+fun GizaNavigationSuite(
     navController: NavHostController,
     breakpoint: Breakpoint,
     activeUserPublicKey: String?,

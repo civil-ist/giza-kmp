@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.database.model.types
+package mobi.giza.compose.database.model.types
 
 /**
  * One thing a ChillDKG ritual needs this device's owner to agree to before it

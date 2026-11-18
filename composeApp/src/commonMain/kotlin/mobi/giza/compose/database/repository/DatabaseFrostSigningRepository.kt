@@ -1,8 +1,8 @@
-package com.machankura.bennu.compose.database.repository
+package mobi.giza.compose.database.repository
 
-import com.machankura.bennu.compose.database.model.GroupTransaction
-import com.machankura.bennu.compose.wallet.GroupSpend
-import com.machankura.bennu.compose.wallet.lightning.GroupSweep
+import mobi.giza.compose.database.model.GroupTransaction
+import mobi.giza.compose.wallet.GroupSpend
+import mobi.giza.compose.wallet.lightning.GroupSweep
 import fr.acinq.bitcoin.Chain
 import fr.acinq.bitcoin.OutPoint
 import fr.acinq.bitcoin.psbt.Psbt
@@ -14,21 +14,21 @@ import com.vitorpamplona.quartz.nip01Core.signers.EventTemplate
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
-import com.machankura.bennu.compose.database.BennuDatabase
-import com.machankura.bennu.compose.database.model.FrostSignerMessage
-import com.machankura.bennu.compose.database.model.FrostSigningItem
-import com.machankura.bennu.compose.database.model.FrostSigningSession
-import com.machankura.bennu.compose.database.model.intermdiate.FrostSignerTally
-import com.machankura.bennu.compose.database.model.intermdiate.LocalChatRoom
-import com.machankura.bennu.compose.database.model.intermdiate.LocalFrostSigningSession
-import com.machankura.bennu.compose.managers.FrostSigningManager
-import com.machankura.bennu.compose.managers.GroupWalletDerivation
-import com.machankura.bennu.compose.nostr.dkg.DkgRitualEvents
-import com.machankura.bennu.compose.nostr.frost.FrostSigningEvents
-import com.machankura.bennu.compose.repository.FrostSigningRepository
+import mobi.giza.compose.database.GizaDatabase
+import mobi.giza.compose.database.model.FrostSignerMessage
+import mobi.giza.compose.database.model.FrostSigningItem
+import mobi.giza.compose.database.model.FrostSigningSession
+import mobi.giza.compose.database.model.intermdiate.FrostSignerTally
+import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
+import mobi.giza.compose.database.model.intermdiate.LocalFrostSigningSession
+import mobi.giza.compose.managers.FrostSigningManager
+import mobi.giza.compose.managers.GroupWalletDerivation
+import mobi.giza.compose.nostr.dkg.DkgRitualEvents
+import mobi.giza.compose.nostr.frost.FrostSigningEvents
+import mobi.giza.compose.repository.FrostSigningRepository
 
 class DatabaseFrostSigningRepository(
-    private val database: BennuDatabase,
+    private val database: GizaDatabase,
     private val scope: CoroutineScope
 ): FrostSigningRepository {
     private val logger = Logger.withTag(TAG)

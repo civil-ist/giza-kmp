@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.database.repository
+package mobi.giza.compose.database.repository
 
 import androidx.room3.Room
 import kotlinx.coroutines.CoroutineScope
@@ -6,9 +6,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
-import com.machankura.bennu.compose.database.BennuDatabase
-import com.machankura.bennu.compose.database.GENESIS_AT
-import com.machankura.bennu.compose.database.builder.getRoomDatabase
+import mobi.giza.compose.database.GizaDatabase
+import mobi.giza.compose.database.GENESIS_AT
+import mobi.giza.compose.database.builder.getRoomDatabase
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -26,8 +26,8 @@ import kotlin.test.assertTrue
  */
 class SetUpProfileForExistingKeyJvmTest {
 
-    private val db: BennuDatabase = getRoomDatabase(
-        Room.inMemoryDatabaseBuilder<BennuDatabase>()
+    private val db: GizaDatabase = getRoomDatabase(
+        Room.inMemoryDatabaseBuilder<GizaDatabase>()
     )
     private val scope = CoroutineScope(Job())
     private val repository = DatabaseNostrRepository(db, scope)

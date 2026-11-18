@@ -1,6 +1,6 @@
-package com.machankura.bennu.compose.network.relays
+package mobi.giza.compose.network.relays
 
-import com.machankura.bennu.compose.network.dto.toRelayDTO
+import mobi.giza.compose.network.dto.toRelayDTO
 
 val FALLBACK_RELAYS = listOf(
     "wss://relay.primal.net",

@@ -1,9 +1,9 @@
-package com.machankura.bennu.compose.ui.view.state
+package mobi.giza.compose.ui.view.state
 
-import com.machankura.bennu.compose.database.model.intermdiate.LocalChatRoom
-import com.machankura.bennu.compose.managers.GroupLightningWalletManager
-import com.machankura.bennu.compose.wallet.lightning.LiquidityPrice
-import com.machankura.bennu.compose.wallet.lightning.WalletWire
+import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
+import mobi.giza.compose.managers.GroupLightningWalletManager
+import mobi.giza.compose.wallet.lightning.LiquidityPrice
+import mobi.giza.compose.wallet.lightning.WalletWire
 
 /** Asking the group to buy inbound liquidity (`docs/group-lightning-liquidity.md`, Phase 7). */
 sealed class GroupLightningLiquidityUIState {

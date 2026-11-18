@@ -1,13 +1,13 @@
-package com.machankura.bennu.compose.database.repository
+package mobi.giza.compose.database.repository
 
-import com.machankura.bennu.compose.database.BennuDatabase
-import com.machankura.bennu.compose.database.model.MarmotInnerEvent
-import com.machankura.bennu.compose.database.model.MarmotKeyPackageBundle
-import com.machankura.bennu.compose.database.model.UnsignedNostrEvent
-import com.machankura.bennu.compose.exceptions.MarmotMissingChatGroupException
-import com.machankura.bennu.compose.extensions.toHex
-import com.machankura.bennu.compose.nostr.Relays
-import com.machankura.bennu.compose.repository.MarmotRepository
+import mobi.giza.compose.database.GizaDatabase
+import mobi.giza.compose.database.model.MarmotInnerEvent
+import mobi.giza.compose.database.model.MarmotKeyPackageBundle
+import mobi.giza.compose.database.model.UnsignedNostrEvent
+import mobi.giza.compose.exceptions.MarmotMissingChatGroupException
+import mobi.giza.compose.extensions.toHex
+import mobi.giza.compose.nostr.Relays
+import mobi.giza.compose.repository.MarmotRepository
 import co.touchlab.kermit.Logger
 import com.vitorpamplona.quartz.marmot.mip00KeyPackages.KeyPackageEvent
 import com.vitorpamplona.quartz.marmot.appComponents.CurrentProfileGroupFactory
@@ -15,7 +15,7 @@ import com.vitorpamplona.quartz.nip01Core.core.hexToByteArray
 import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
 import com.vitorpamplona.quartz.nip01Core.signers.EventTemplate
 import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerInternal
-import com.machankura.bennu.compose.nostr.MarmotProfile
+import mobi.giza.compose.nostr.MarmotProfile
 import com.vitorpamplona.quartz.marmot.mip00KeyPackages.KeyPackageRotationManager.Companion.KEY_PACKAGE_LIFETIME_SECONDS
 import com.vitorpamplona.quartz.marmot.mip00KeyPackages.KeyPackageUtils
 import com.vitorpamplona.quartz.marmot.mls.crypto.Ed25519
@@ -43,7 +43,7 @@ import kotlin.time.Instant
  * Based on MlsGroupManager in quarts...
  */
 class DatabaseMarmotRepository(
-    val database: BennuDatabase,
+    val database: GizaDatabase,
     val scope: CoroutineScope
 ): MarmotRepository {
     private val logger = Logger.withTag(TAG)

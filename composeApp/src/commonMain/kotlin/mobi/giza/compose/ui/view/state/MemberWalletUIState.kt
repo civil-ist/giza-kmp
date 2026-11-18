@@ -1,8 +1,8 @@
-package com.machankura.bennu.compose.ui.view.state
+package mobi.giza.compose.ui.view.state
 
-import com.machankura.bennu.compose.database.model.MemberWalletSpend
-import com.machankura.bennu.compose.managers.MemberWalletManager
-import com.machankura.bennu.compose.wallet.GroupWalletState
+import mobi.giza.compose.database.model.MemberWalletSpend
+import mobi.giza.compose.managers.MemberWalletManager
+import mobi.giza.compose.wallet.GroupWalletState
 import fr.acinq.bitcoin.Satoshi
 
 sealed interface MemberWalletUIState {

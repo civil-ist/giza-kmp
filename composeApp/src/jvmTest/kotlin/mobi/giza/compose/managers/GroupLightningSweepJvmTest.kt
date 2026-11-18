@@ -1,8 +1,8 @@
-package com.machankura.bennu.compose.managers
+package mobi.giza.compose.managers
 
-import com.machankura.bennu.compose.database.model.types.FrostSigningStage
-import com.machankura.bennu.compose.wallet.lightning.GroupSweep
-import com.machankura.bennu.compose.wallet.lightning.WalletWire
+import mobi.giza.compose.database.model.types.FrostSigningStage
+import mobi.giza.compose.wallet.lightning.GroupSweep
+import mobi.giza.compose.wallet.lightning.WalletWire
 import com.vitorpamplona.quartz.nip01Core.core.toHexKey
 import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
 import fr.acinq.bitcoin.ByteVector

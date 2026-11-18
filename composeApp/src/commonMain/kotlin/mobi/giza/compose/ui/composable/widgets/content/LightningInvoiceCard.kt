@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.ui.composable.widgets.content
+package mobi.giza.compose.ui.composable.widgets.content
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Column
@@ -33,18 +33,18 @@ import androidx.compose.ui.unit.dp
 import fr.acinq.lightning.payment.Bolt11Invoice
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import com.machankura.bennu.compose.ui.theme.spacing
-import com.machankura.bennu.compose.ui.composable.widgets.Decorative
-import bennu.composeapp.generated.resources.Res
+import mobi.giza.compose.ui.theme.spacing
+import mobi.giza.compose.ui.composable.widgets.Decorative
+import mobi.giza.compose.resources.Res
 import org.jetbrains.compose.resources.stringResource
-import bennu.composeapp.generated.resources.any_amount
-import bennu.composeapp.generated.resources.cancel
-import bennu.composeapp.generated.resources.expired
-import bennu.composeapp.generated.resources.failed
-import bennu.composeapp.generated.resources.lightning_invoice
-import bennu.composeapp.generated.resources.paid
-import bennu.composeapp.generated.resources.pay
-import bennu.composeapp.generated.resources.pay_now
+import mobi.giza.compose.resources.any_amount
+import mobi.giza.compose.resources.cancel
+import mobi.giza.compose.resources.expired
+import mobi.giza.compose.resources.failed
+import mobi.giza.compose.resources.lightning_invoice
+import mobi.giza.compose.resources.paid
+import mobi.giza.compose.resources.pay
+import mobi.giza.compose.resources.pay_now
 
 @Composable
 internal fun LightningInvoiceCard(

@@ -1,8 +1,8 @@
-package com.machankura.bennu.compose.database.query
+package mobi.giza.compose.database.query
 
 import androidx.room3.RoomRawQuery
 import androidx.sqlite.SQLiteStatement
-import com.machankura.bennu.compose.database.model.types.SynchronizationFilter
+import mobi.giza.compose.database.model.types.SynchronizationFilter
 import kotlinx.serialization.json.Json
 
 /**

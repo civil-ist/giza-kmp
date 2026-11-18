@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.database.model
+package mobi.giza.compose.database.model
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -20,14 +20,14 @@ import androidx.room3.Index
 import androidx.room3.PrimaryKey
 import com.vitorpamplona.quartz.nip01Core.relay.normalizer.NormalizedRelayUrl
 import com.vitorpamplona.quartz.nip51Lists.relayLists.RelayFeedsListEvent
-import com.machankura.bennu.compose.ui.composable.navigation.routes.NostrEventDetailRoute
-import com.machankura.bennu.compose.ui.composable.widgets.profile.ProfileAvatar
-import com.machankura.bennu.compose.ui.composable.widgets.profile.ProfileColor
-import com.machankura.bennu.compose.ui.theme.BennuTheme
-import com.machankura.bennu.compose.database.GENESIS_AT
+import mobi.giza.compose.ui.composable.navigation.routes.NostrEventDetailRoute
+import mobi.giza.compose.ui.composable.widgets.profile.ProfileAvatar
+import mobi.giza.compose.ui.composable.widgets.profile.ProfileColor
+import mobi.giza.compose.ui.theme.GizaTheme
+import mobi.giza.compose.database.GENESIS_AT
 import kotlin.time.Clock
 import kotlin.time.Instant
-import com.machankura.bennu.compose.ui.theme.ConformancePreviews
+import mobi.giza.compose.ui.theme.ConformancePreviews
 
 @Entity(
     foreignKeys = [
@@ -67,12 +67,12 @@ data class Profile(
     override val viewedAt: Instant? = null,
     override val deletedAt: Instant? = null,
     override val broadcastedAt: Instant? = null,
-): com.machankura.bennu.compose.database.model.traits.NostrEventEntity,
-    com.machankura.bennu.compose.database.model.traits.TimestampedEntity,
-    com.machankura.bennu.compose.database.model.traits.LocalStoreEntity,
-    com.machankura.bennu.compose.database.model.traits.UserViewableEntity,
-    com.machankura.bennu.compose.database.model.traits.BroadcastableEntity,
-    com.machankura.bennu.compose.database.model.traits.SoftDeletableEntity {
+): mobi.giza.compose.database.model.traits.NostrEventEntity,
+    mobi.giza.compose.database.model.traits.TimestampedEntity,
+    mobi.giza.compose.database.model.traits.LocalStoreEntity,
+    mobi.giza.compose.database.model.traits.UserViewableEntity,
+    mobi.giza.compose.database.model.traits.BroadcastableEntity,
+    mobi.giza.compose.database.model.traits.SoftDeletableEntity {
     /**
      * Read off a kind 0, as against the "LOADING..." placeholder minted when a pubkey
      * is first seen (`NostrDao.indexNostrEvent`), which is stamped [GENESIS_AT] so that
@@ -108,7 +108,7 @@ data class Profile(
     }
 
     suspend fun profilePublicRelays(
-        nostrRepository: com.machankura.bennu.compose.repository.NostrRepository
+        nostrRepository: mobi.giza.compose.repository.NostrRepository
     ): List<NormalizedRelayUrl>? {
         val relays = nostrRepository.getNostrEvent(
             publicKey,
@@ -136,7 +136,7 @@ data class Profile(
     @Composable
     fun RenderAsListItem(
         activeUserPublicKey: String,
-        onNavigateToEvent: (com.machankura.bennu.compose.ui.composable.navigation.routes.Route) -> Unit
+        onNavigateToEvent: (mobi.giza.compose.ui.composable.navigation.routes.Route) -> Unit
     ) {
         Card(
             modifier = Modifier.fillMaxWidth().padding(
@@ -189,7 +189,7 @@ fun ProfileRenderAsListItemPreview() {
         about = "I am the stone that the builder refused.",
         nostrEventId = "nostrEventId"
     )
-    BennuTheme {
+    GizaTheme {
         Surface(
             modifier = Modifier.padding(20.dp)
         ) {

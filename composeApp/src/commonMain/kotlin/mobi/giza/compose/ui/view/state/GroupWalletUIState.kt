@@ -1,18 +1,18 @@
-package com.machankura.bennu.compose.ui.view.state
+package mobi.giza.compose.ui.view.state
 
-import com.machankura.bennu.compose.nostr.subgroup.WalletPolicyReading
-import com.machankura.bennu.compose.database.model.intermdiate.LocalChatRoom
-import com.machankura.bennu.compose.managers.GroupWalletDerivation
-import com.machankura.bennu.compose.managers.GroupWalletManager
-import com.machankura.bennu.compose.managers.GuardianManager
+import mobi.giza.compose.nostr.subgroup.WalletPolicyReading
+import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
+import mobi.giza.compose.managers.GroupWalletDerivation
+import mobi.giza.compose.managers.GroupWalletManager
+import mobi.giza.compose.managers.GuardianManager
 import fr.acinq.bitcoin.Satoshi
 import fr.acinq.lightning.utils.sum
-import com.machankura.bennu.compose.nostr.wallet.GroupWallet
-import com.machankura.bennu.compose.wallet.GroupWalletState
-import com.machankura.bennu.compose.wallet.GroupSpend
-import com.machankura.bennu.compose.wallet.lightning.GroupSweep
-import com.machankura.bennu.compose.database.model.GroupTransaction
-import com.machankura.bennu.compose.database.model.types.FrostSigningStage
+import mobi.giza.compose.nostr.wallet.GroupWallet
+import mobi.giza.compose.wallet.GroupWalletState
+import mobi.giza.compose.wallet.GroupSpend
+import mobi.giza.compose.wallet.lightning.GroupSweep
+import mobi.giza.compose.database.model.GroupTransaction
+import mobi.giza.compose.database.model.types.FrostSigningStage
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 
 sealed interface GroupWalletUIState {

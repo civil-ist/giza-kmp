@@ -1,13 +1,13 @@
-package com.machankura.bennu.compose.nostr.dkg
+package mobi.giza.compose.nostr.dkg
 
-import com.machankura.bennu.compose.nostr.subgroup.tags.GuardianDelayTag
-import com.machankura.bennu.compose.nostr.dkg.tags.DkgSessionIdTag
-import com.machankura.bennu.compose.nostr.dkg.tags.DkgThresholdTag
+import mobi.giza.compose.nostr.subgroup.tags.GuardianDelayTag
+import mobi.giza.compose.nostr.dkg.tags.DkgSessionIdTag
+import mobi.giza.compose.nostr.dkg.tags.DkgThresholdTag
 import com.vitorpamplona.quartz.nip01Core.core.Kind
 import com.vitorpamplona.quartz.nip14Subject.SubjectTag
-import com.machankura.bennu.compose.nostr.subgroup.SubgroupWalletPolicy
-import com.machankura.bennu.compose.nostr.subgroup.tags.SubgroupParentTag
-import com.machankura.bennu.compose.nostr.subgroup.tags.WalletPolicyTag
+import mobi.giza.compose.nostr.subgroup.SubgroupWalletPolicy
+import mobi.giza.compose.nostr.subgroup.tags.SubgroupParentTag
+import mobi.giza.compose.nostr.subgroup.tags.WalletPolicyTag
 
 /**
  * The nostr kinds a ChillDKG ritual is carried on.

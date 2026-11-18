@@ -1,25 +1,25 @@
-package com.machankura.bennu.compose.managers
+package mobi.giza.compose.managers
 
 import androidx.room3.Room
-import com.machankura.bennu.compose.database.BennuDatabase
-import com.machankura.bennu.compose.database.builder.getRoomDatabase
-import com.machankura.bennu.compose.database.model.GroupSignedEvent
-import com.machankura.bennu.compose.database.model.MarmotInnerEvent
-import com.machankura.bennu.compose.managers.GroupFixtures.fileKeyState
-import com.machankura.bennu.compose.managers.GroupFixtures.guardedCertificate
-import com.machankura.bennu.compose.managers.GroupFixtures.keyMaterial
-import com.machankura.bennu.compose.managers.GroupFixtures.roomOf
-import com.machankura.bennu.compose.managers.GroupFixtures.signWith
-import com.machankura.bennu.compose.managers.GroupFixtures.signedAsRoom
-import com.machankura.bennu.compose.managers.GroupFixtures.signingRoom
-import com.machankura.bennu.compose.managers.GroupFixtures.thresholdKeyOf
-import com.machankura.bennu.compose.managers.GuardianManager.GuardedSubject
-import com.machankura.bennu.compose.nostr.wallet.GuardedWalletNoticeEvent
-import com.machankura.bennu.compose.nostr.wallet.MemberWalletCertificateEvent
-import com.machankura.bennu.compose.nostr.wallet.MemberWalletRequestEvent
-import com.machankura.bennu.compose.wallet.GroupSpend
-import com.machankura.bennu.compose.wallet.GroupSpendBuilder
-import com.machankura.bennu.compose.wallet.GroupWalletState
+import mobi.giza.compose.database.GizaDatabase
+import mobi.giza.compose.database.builder.getRoomDatabase
+import mobi.giza.compose.database.model.GroupSignedEvent
+import mobi.giza.compose.database.model.MarmotInnerEvent
+import mobi.giza.compose.managers.GroupFixtures.fileKeyState
+import mobi.giza.compose.managers.GroupFixtures.guardedCertificate
+import mobi.giza.compose.managers.GroupFixtures.keyMaterial
+import mobi.giza.compose.managers.GroupFixtures.roomOf
+import mobi.giza.compose.managers.GroupFixtures.signWith
+import mobi.giza.compose.managers.GroupFixtures.signedAsRoom
+import mobi.giza.compose.managers.GroupFixtures.signingRoom
+import mobi.giza.compose.managers.GroupFixtures.thresholdKeyOf
+import mobi.giza.compose.managers.GuardianManager.GuardedSubject
+import mobi.giza.compose.nostr.wallet.GuardedWalletNoticeEvent
+import mobi.giza.compose.nostr.wallet.MemberWalletCertificateEvent
+import mobi.giza.compose.nostr.wallet.MemberWalletRequestEvent
+import mobi.giza.compose.wallet.GroupSpend
+import mobi.giza.compose.wallet.GroupSpendBuilder
+import mobi.giza.compose.wallet.GroupWalletState
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import fr.acinq.bitcoin.ByteVector
 import fr.acinq.bitcoin.ByteVector32
@@ -52,7 +52,7 @@ import kotlin.time.Instant
  * that leaf is one the script interpreter takes once the coin is 12 blocks old.
  */
 class MemberWalletGuardianJvmTest {
-    private val db: BennuDatabase = getRoomDatabase(Room.inMemoryDatabaseBuilder<BennuDatabase>())
+    private val db: GizaDatabase = getRoomDatabase(Room.inMemoryDatabaseBuilder<GizaDatabase>())
 
     @AfterTest
     fun closeDb() = db.close()
@@ -236,7 +236,7 @@ class MemberWalletGuardianJvmTest {
         val funded = reading.fundings.single()
         assertEquals(walletId, funded.wallet.descendantChatRoomId)
         assertEquals(target.pubkeyScript, checked.tx.txOut[funded.outputIndex].publicKeyScript)
-        val summary = com.machankura.bennu.compose.text.ProposedSpend.summarize(checked.copy(fundings = reading.fundings), chain)
+        val summary = mobi.giza.compose.text.ProposedSpend.summarize(checked.copy(fundings = reading.fundings), chain)
         assertEquals("Fund @alice's guarded wallet “Savings”", summary.label)
     }
 }

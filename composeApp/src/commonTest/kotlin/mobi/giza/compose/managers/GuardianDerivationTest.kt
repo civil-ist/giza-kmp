@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.managers
+package mobi.giza.compose.managers
 
 import fr.acinq.bitcoin.ByteVector
 import fr.acinq.bitcoin.ByteVector32
@@ -9,7 +9,7 @@ import fr.acinq.bitcoin.Script
 import fr.acinq.bitcoin.ScriptTree
 import fr.acinq.secp256k1.Hex
 import kotlin.test.Test
-import com.machankura.bennu.compose.nostr.subgroup.tags.GuardianTag
+import mobi.giza.compose.nostr.subgroup.tags.GuardianTag
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNotEquals

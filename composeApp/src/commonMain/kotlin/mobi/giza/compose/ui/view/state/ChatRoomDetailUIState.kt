@@ -1,14 +1,14 @@
-package com.machankura.bennu.compose.ui.view.state
+package mobi.giza.compose.ui.view.state
 
-import com.machankura.bennu.compose.nostr.wallet.MemberWalletPolicyEvent
-import com.machankura.bennu.compose.managers.MemberWalletManager
-import com.machankura.bennu.compose.nostr.subgroup.WalletPolicyReading
-import com.machankura.bennu.compose.nostr.wallet.GroupWallet
+import mobi.giza.compose.nostr.wallet.MemberWalletPolicyEvent
+import mobi.giza.compose.managers.MemberWalletManager
+import mobi.giza.compose.nostr.subgroup.WalletPolicyReading
+import mobi.giza.compose.nostr.wallet.GroupWallet
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
-import com.machankura.bennu.compose.database.model.GroupKeyState
-import com.machankura.bennu.compose.managers.SubgroupManager
-import com.machankura.bennu.compose.database.model.GroupSignedEvent
-import com.machankura.bennu.compose.database.model.intermdiate.LocalChatRoom
+import mobi.giza.compose.database.model.GroupKeyState
+import mobi.giza.compose.managers.SubgroupManager
+import mobi.giza.compose.database.model.GroupSignedEvent
+import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
 
 sealed interface ChatRoomDetailUIState {
     data class Loaded(

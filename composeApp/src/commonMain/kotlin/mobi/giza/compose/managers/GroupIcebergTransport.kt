@@ -1,13 +1,13 @@
-package com.machankura.bennu.compose.managers
+package mobi.giza.compose.managers
 
 import co.touchlab.kermit.Logger
-import com.machankura.bennu.compose.database.BennuDatabase
-import com.machankura.bennu.compose.database.model.IcebergLabelAssignment
-import com.machankura.bennu.compose.database.model.intermdiate.LocalChatRoom
-import com.machankura.bennu.compose.extensions.toHex
-import com.machankura.bennu.compose.network.serialization.CommonJson
-import com.machankura.bennu.compose.nostr.lightning.GroupLightningEvents
-import com.machankura.bennu.compose.wallet.lightning.CoSigningWire
+import mobi.giza.compose.database.GizaDatabase
+import mobi.giza.compose.database.model.IcebergLabelAssignment
+import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
+import mobi.giza.compose.extensions.toHex
+import mobi.giza.compose.network.serialization.CommonJson
+import mobi.giza.compose.nostr.lightning.GroupLightningEvents
+import mobi.giza.compose.wallet.lightning.CoSigningWire
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.utils.RandomInstance
@@ -52,7 +52,7 @@ import kotlin.time.Duration.Companion.seconds
  * already hold under another message, and every one of them refuses it.
  */
 class GroupIcebergTransport private constructor(
-    private val database: BennuDatabase,
+    private val database: GizaDatabase,
     private val localChatRoom: LocalChatRoom,
     private val userPublicKey: HexKey,
     private val wallet: GroupLightningWalletManager.Wallet,
@@ -211,7 +211,7 @@ class GroupIcebergTransport private constructor(
          * The transport for [wallet], with its pool and assignments loaded. The first counter it hands out
          * is past every one this device has recorded assigning.
          */
-        suspend fun create(database: BennuDatabase, localChatRoom: LocalChatRoom, userPublicKey: HexKey, wallet: GroupLightningWalletManager.Wallet, term: Long, scope: CoroutineScope): GroupIcebergTransport =
+        suspend fun create(database: GizaDatabase, localChatRoom: LocalChatRoom, userPublicKey: HexKey, wallet: GroupLightningWalletManager.Wallet, term: Long, scope: CoroutineScope): GroupIcebergTransport =
             GroupIcebergTransport(database, localChatRoom, userPublicKey, wallet, term, scope).also { it.reload() }
     }
 }

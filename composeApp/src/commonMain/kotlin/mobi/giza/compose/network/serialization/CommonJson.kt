@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.network.serialization
+package mobi.giza.compose.network.serialization
 
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonBuilder

@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.ui.composable
+package mobi.giza.compose.ui.composable
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.Arrangement
@@ -41,43 +41,43 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.machankura.bennu.compose.extensions.toFormattedTimeAndDateString
+import mobi.giza.compose.extensions.toFormattedTimeAndDateString
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip10Notes.TextNoteEvent
 import kotlin.time.Clock
-import com.machankura.bennu.compose.ui.theme.spacing
-import bennu.composeapp.generated.resources.Res
+import mobi.giza.compose.ui.theme.spacing
+import mobi.giza.compose.resources.Res
 import org.jetbrains.compose.resources.stringResource
-import bennu.composeapp.generated.resources.new_note
-import bennu.composeapp.generated.resources.next
-import bennu.composeapp.generated.resources.something_went_wrong_and_we_were_unable_to_3
-import bennu.composeapp.generated.resources.the_above_will_be_your_new_note
-import bennu.composeapp.generated.resources.transmit_note
-import bennu.composeapp.generated.resources.type_out_what_you_would_like_to_publish
-import bennu.composeapp.generated.resources.what_s_your_comment_on_the_below
-import bennu.composeapp.generated.resources.what_s_your_reply_to_the_above
-import bennu.composeapp.generated.resources.what_vibrations_do_you_want_to_send_out
-import bennu.composeapp.generated.resources.replying_to
+import mobi.giza.compose.resources.new_note
+import mobi.giza.compose.resources.next
+import mobi.giza.compose.resources.something_went_wrong_and_we_were_unable_to_3
+import mobi.giza.compose.resources.the_above_will_be_your_new_note
+import mobi.giza.compose.resources.transmit_note
+import mobi.giza.compose.resources.type_out_what_you_would_like_to_publish
+import mobi.giza.compose.resources.what_s_your_comment_on_the_below
+import mobi.giza.compose.resources.what_s_your_reply_to_the_above
+import mobi.giza.compose.resources.what_vibrations_do_you_want_to_send_out
+import mobi.giza.compose.resources.replying_to
 import androidx.compose.material3.SnackbarHost
-import com.machankura.bennu.compose.ui.composable.widgets.LocalSnackbarHostState
-import com.machankura.bennu.compose.ui.composable.widgets.NavigateBackButton
-import com.machankura.bennu.compose.ui.theme.readableContent
-import com.machankura.bennu.compose.ui.theme.ConformancePreviews
+import mobi.giza.compose.ui.composable.widgets.LocalSnackbarHostState
+import mobi.giza.compose.ui.composable.widgets.NavigateBackButton
+import mobi.giza.compose.ui.theme.readableContent
+import mobi.giza.compose.ui.theme.ConformancePreviews
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun WriteNewNoteScreen(
     activeUserPublicKey: HexKey,
-    initialWriteNewNoteUIState: com.machankura.bennu.compose.ui.view.state.WriteNewNoteUIState = com.machankura.bennu.compose.ui.view.state.WriteNewNoteUIState.Loading,
+    initialWriteNewNoteUIState: mobi.giza.compose.ui.view.state.WriteNewNoteUIState = mobi.giza.compose.ui.view.state.WriteNewNoteUIState.Loading,
     replyToNostrEventId: HexKey?,
     quotedNostrEventId: HexKey?,
     onNostrEventPublished: () -> Unit,
     onNavigateToNostrEvent: (HexKey) -> Unit,
     onNavigateBack: () -> Unit,
-    nostrRepository: com.machankura.bennu.compose.repository.NostrRepository
+    nostrRepository: mobi.giza.compose.repository.NostrRepository
 ) {
-    val writeNewNoteViewModel: com.machankura.bennu.compose.ui.view.model.WriteNewNoteViewModel =  viewModel (
-        factory = com.machankura.bennu.compose.ui.view.model.WriteNewNoteViewModel.factory(
+    val writeNewNoteViewModel: mobi.giza.compose.ui.view.model.WriteNewNoteViewModel =  viewModel (
+        factory = mobi.giza.compose.ui.view.model.WriteNewNoteViewModel.factory(
             activeUserPublicKey = activeUserPublicKey,
             replyToNostrEventId = replyToNostrEventId,
             quotedNostrEventId = quotedNostrEventId,
@@ -114,10 +114,10 @@ fun WriteNewNoteScreen(
             ) {
 
                 when (val writeNewNoteUIState = writeNewNoteViewModel.writeNewNoteUIState) {
-                    is com.machankura.bennu.compose.ui.view.state.WriteNewNoteUIState.Loading -> {
-                        com.machankura.bennu.compose.ui.composable.widgets.LoadingDataIndicator()
+                    is mobi.giza.compose.ui.view.state.WriteNewNoteUIState.Loading -> {
+                        mobi.giza.compose.ui.composable.widgets.LoadingDataIndicator()
                     }
-                    is com.machankura.bennu.compose.ui.view.state.WriteNewNoteUIState.InputPrompt -> {
+                    is mobi.giza.compose.ui.view.state.WriteNewNoteUIState.InputPrompt -> {
 
                         val listState = rememberLazyListState()
 
@@ -196,7 +196,7 @@ fun WriteNewNoteScreen(
                                             )
                                         },
                                         leadingIcon = {
-                                            com.machankura.bennu.compose.ui.composable.widgets.profile.ProfileAvatar(
+                                            mobi.giza.compose.ui.composable.widgets.profile.ProfileAvatar(
                                                 profile = writeNewNoteUIState.localProfile.profile,
                                                 size = 35.dp
                                             )
@@ -213,8 +213,8 @@ fun WriteNewNoteScreen(
                                         },
                                         outputTransformation = OutputTransformation {
                                             val content = originalText.toString()
-                                            val nostrProfiles = com.machankura.bennu.compose.ui.composable.widgets.content.ContentParser.parse(content.trimEnd('\n', '\r'), emptyMap(), emptyMap(), trimBlankLines = true)
-                                                .filterIsInstance<com.machankura.bennu.compose.ui.composable.widgets.content.ContentSegment.NostrProfileSegment>()
+                                            val nostrProfiles = mobi.giza.compose.ui.composable.widgets.content.ContentParser.parse(content.trimEnd('\n', '\r'), emptyMap(), emptyMap(), trimBlankLines = true)
+                                                .filterIsInstance<mobi.giza.compose.ui.composable.widgets.content.ContentSegment.NostrProfileSegment>()
                                                 // TODO: We might want to order these profiles by the startIndex so that we can replace the better
 
                                             if (writeNewNoteViewModel.mentionedProfiles.isNotEmpty()) {
@@ -230,7 +230,7 @@ fun WriteNewNoteScreen(
 
                                                         addStyle(
                                                             SpanStyle(
-                                                                color = com.machankura.bennu.compose.ui.composable.widgets.profile.ProfileColor.fromPublicKey(mentionedProfile.publicKey)
+                                                                color = mobi.giza.compose.ui.composable.widgets.profile.ProfileColor.fromPublicKey(mentionedProfile.publicKey)
                                                             ),
                                                             nostrProfile.startIndex,
                                                             nostrProfile.startIndex + profileMention.length
@@ -257,7 +257,7 @@ fun WriteNewNoteScreen(
                                                     )
                                                 },
                                                 leadingIcon = {
-                                                    com.machankura.bennu.compose.ui.composable.widgets.profile.ProfileAvatar(
+                                                    mobi.giza.compose.ui.composable.widgets.profile.ProfileAvatar(
                                                         profile = profile
                                                     )
                                                 },
@@ -312,7 +312,7 @@ fun WriteNewNoteScreen(
                         }
 
                     }
-                    is com.machankura.bennu.compose.ui.view.state.WriteNewNoteUIState.ConfirmNote-> {
+                    is mobi.giza.compose.ui.view.state.WriteNewNoteUIState.ConfirmNote-> {
 
                         val listState = rememberLazyListState()
 
@@ -362,7 +362,7 @@ fun WriteNewNoteScreen(
                                         )
                                     }
 
-                                    com.machankura.bennu.compose.ui.composable.widgets.profile.ProfileAvatar(
+                                    mobi.giza.compose.ui.composable.widgets.profile.ProfileAvatar(
                                         profile = writeNewNoteUIState.localProfile.profile
                                     )
 
@@ -374,9 +374,9 @@ fun WriteNewNoteScreen(
                                         )
                                     }
 
-                                    com.machankura.bennu.compose.ui.composable.widgets.content.RichContent(
+                                    mobi.giza.compose.ui.composable.widgets.content.RichContent(
                                         // Hack to have the thing rendered for a preview...
-                                        nostrEvent = com.machankura.bennu.compose.database.model.NostrEvent(
+                                        nostrEvent = mobi.giza.compose.database.model.NostrEvent(
                                             id = "",
                                             content = writeNewNoteUIState.text,
                                             sig = "",
@@ -387,8 +387,8 @@ fun WriteNewNoteScreen(
                                         ),
                                         localQuotedNostrEvent = null,
                                         mentionedProfiles = writeNewNoteViewModel.mentionableProfiles.map {
-                                            com.machankura.bennu.compose.database.model.intermdiate.LocalMention(
-                                                mention = com.machankura.bennu.compose.database.model.Mention(
+                                            mobi.giza.compose.database.model.intermdiate.LocalMention(
+                                                mention = mobi.giza.compose.database.model.Mention(
                                                     mentionedPublicKey = it.publicKey,
                                                     mentioningNostrEventId = ""
                                                 ),
@@ -457,7 +457,7 @@ fun WriteNewNoteScreen(
                         }
 
                     }
-                    is com.machankura.bennu.compose.ui.view.state.WriteNewNoteUIState.Error -> {
+                    is mobi.giza.compose.ui.view.state.WriteNewNoteUIState.Error -> {
                         Spacer(
                             modifier = Modifier.weight(1f)
                         )
@@ -483,7 +483,7 @@ fun WriteNewNoteScreen(
 @ConformancePreviews
 @Composable
 private fun WriteNewNoteScreenPreview() {
-    com.machankura.bennu.compose.ui.theme.BennuTheme {
+    mobi.giza.compose.ui.theme.GizaTheme {
         Surface(
             modifier = Modifier.fillMaxSize()
         ) {
@@ -492,10 +492,10 @@ private fun WriteNewNoteScreenPreview() {
                 replyToNostrEventId = null,
                 quotedNostrEventId = null,
                 initialWriteNewNoteUIState =
-                    com.machankura.bennu.compose.ui.view.state.WriteNewNoteUIState.InputPrompt(
+                    mobi.giza.compose.ui.view.state.WriteNewNoteUIState.InputPrompt(
 //                        text = "Yes, I did it. So WHAT?!",
-                        inReplyToNostrEvent = com.machankura.bennu.compose.database.model.intermdiate.LocalNostrEvent(
-                            nostrEvent = com.machankura.bennu.compose.database.model.NostrEvent(
+                        inReplyToNostrEvent = mobi.giza.compose.database.model.intermdiate.LocalNostrEvent(
+                            nostrEvent = mobi.giza.compose.database.model.NostrEvent(
                                 id = "eventId",
                                 pubKey = "publicKey",
                                 content = """Lorem Ipsum is simply dummy text of the printing and typesetting industry. 
@@ -507,14 +507,14 @@ It has survived not only five centuries, but also the leap into electronic types
                                 sig = "",
                                 kind = TextNoteEvent.KIND
                             ),
-                            profile = com.machankura.bennu.compose.database.model.Profile(
+                            profile = mobi.giza.compose.database.model.Profile(
                                 publicKey = "pubKey",
                                 displayName = "John Doe",
                                 nostrEventId = "nostrEventId"
                             ),
                         ),
-                        localProfile = com.machankura.bennu.compose.database.model.intermdiate.LocalProfileWithFollowing(
-                            nostrEvent = com.machankura.bennu.compose.database.model.NostrEvent(
+                        localProfile = mobi.giza.compose.database.model.intermdiate.LocalProfileWithFollowing(
+                            nostrEvent = mobi.giza.compose.database.model.NostrEvent(
                                 id = "eventId",
                                 pubKey = "publicKey",
                                 content = """Lorem Ipsum is simply dummy text of the printing and typesetting industry. 
@@ -526,7 +526,7 @@ It has survived not only five centuries, but also the leap into electronic types
                                 sig = "",
                                 kind = TextNoteEvent.KIND
                             ),
-                            profile = com.machankura.bennu.compose.database.model.Profile(
+                            profile = mobi.giza.compose.database.model.Profile(
                                 publicKey = "pubKey",
                                 displayName = "John Doe",
                                 nip05 = "john@doe.com",
@@ -538,7 +538,7 @@ It has survived not only five centuries, but also the leap into electronic types
                 onNostrEventPublished = {},
                 onNavigateToNostrEvent = {},
                 onNavigateBack = {},
-                nostrRepository = com.machankura.bennu.compose.repository.NostrRepository.NO_OP_NOSTR_REPOSITORY
+                nostrRepository = mobi.giza.compose.repository.NostrRepository.NO_OP_NOSTR_REPOSITORY
             )
         }
     }

@@ -1,6 +1,6 @@
-package com.machankura.bennu.compose.ui.view.state
+package mobi.giza.compose.ui.view.state
 
-import com.machankura.bennu.compose.wallet.GroupAddress
+import mobi.giza.compose.wallet.GroupAddress
 
 sealed interface GroupWalletAddressesUIState {
     /**

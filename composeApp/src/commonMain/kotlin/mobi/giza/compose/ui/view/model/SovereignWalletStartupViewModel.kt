@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.ui.view.model
+package mobi.giza.compose.ui.view.model
 
 import androidx.compose.runtime.mutableStateOf
 import androidx.lifecycle.ViewModel
@@ -48,11 +48,11 @@ class SovereignWalletStartupViewModel(
             state.value = StartupViewState.StartingBusiness(walletId)
 
             val startResult: StartBusinessResult =
-                com.machankura.bennu.compose.extensions.platformStartupLogic(
+                mobi.giza.compose.extensions.platformStartupLogic(
                     words
                 )
 
-            com.machankura.bennu.compose.extensions.schedulePlatformLogic(
+            mobi.giza.compose.extensions.schedulePlatformLogic(
                 phoenixGlobal = phoenixGlobal,
             )
             when (startResult) {
@@ -69,7 +69,7 @@ class SovereignWalletStartupViewModel(
     }
 
     fun getShowIntroFlow(): Flow<Boolean> {
-        return com.machankura.bennu.compose.extensions.getShowIntroFlow(phoenixGlobal)
+        return mobi.giza.compose.extensions.getShowIntroFlow(phoenixGlobal)
     }
 
     companion object {

@@ -1,15 +1,15 @@
-package com.machankura.bennu.compose.ui.view.model
+package mobi.giza.compose.ui.view.model
 
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import fr.acinq.bitcoin.ByteVector32
 import fr.acinq.bitcoin.PrivateKey
 import fr.acinq.phoenix.data.WalletId
 import kotlinx.coroutines.runBlocking
-import com.machankura.bennu.compose.identity.CredentialProblem
-import com.machankura.bennu.compose.identity.IdentityWriter
-import com.machankura.bennu.compose.identity.SignInCredential
-import com.machankura.bennu.compose.identity.StoredIdentity
-import com.machankura.bennu.compose.repository.NostrRepository
+import mobi.giza.compose.identity.CredentialProblem
+import mobi.giza.compose.identity.IdentityWriter
+import mobi.giza.compose.identity.SignInCredential
+import mobi.giza.compose.identity.StoredIdentity
+import mobi.giza.compose.repository.NostrRepository
 import kotlin.test.Test
 import kotlin.test.assertEquals
 

@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.database.model.intermdiate
+package mobi.giza.compose.database.model.intermdiate
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -13,43 +13,43 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.room3.Embedded
 import androidx.room3.Relation
-import com.machankura.bennu.compose.extensions.toFormattedTimeAndDateString
+import mobi.giza.compose.extensions.toFormattedTimeAndDateString
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
-import com.machankura.bennu.compose.ui.composable.widgets.content.RichContent
-import com.machankura.bennu.compose.ui.composable.widgets.profile.ProfileAvatar
+import mobi.giza.compose.ui.composable.widgets.content.RichContent
+import mobi.giza.compose.ui.composable.widgets.profile.ProfileAvatar
 
 data class LocalNostrEvent(
-    @Embedded val nostrEvent: com.machankura.bennu.compose.database.model.NostrEvent,
+    @Embedded val nostrEvent: mobi.giza.compose.database.model.NostrEvent,
 
     @Relation(
         parentColumns = ["pubKey"],
         entityColumns = ["publicKey"]
     )
-    val profile: com.machankura.bennu.compose.database.model.Profile?,
+    val profile: mobi.giza.compose.database.model.Profile?,
 
     @Relation(
-        entity = com.machankura.bennu.compose.database.model.RepostedRelation::class,
+        entity = mobi.giza.compose.database.model.RepostedRelation::class,
         parentColumns = ["id"],
         entityColumns = ["repostingNostrEventId"]
     )
     val localRepostedNostrEvent: LocalRepostedNostrEvent? = null,
 
     @Relation(
-        entity = com.machankura.bennu.compose.database.model.QuotedRelation::class,
+        entity = mobi.giza.compose.database.model.QuotedRelation::class,
         parentColumns = ["id"],
         entityColumns = ["quotingNostrEventId"]
     )
     val localQuotedNostrEvent: LocalQuotedNostrEvent? = null,
 
     @Relation(
-        entity = com.machankura.bennu.compose.database.model.InReplyToRelation::class,
+        entity = mobi.giza.compose.database.model.InReplyToRelation::class,
         parentColumns = ["id"],
         entityColumns = ["replyingNostrEventId"]
     )
     val localInReplyToNostrEvent: LocalInReplyToNostrEvent? = null,
 
     @Relation(
-        entity = com.machankura.bennu.compose.database.model.Mention::class,
+        entity = mobi.giza.compose.database.model.Mention::class,
         parentColumns = ["id"],
         entityColumns = ["mentioningNostrEventId"],
     )

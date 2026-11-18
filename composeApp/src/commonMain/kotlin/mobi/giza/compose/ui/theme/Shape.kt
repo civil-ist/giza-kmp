@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.ui.theme
+package mobi.giza.compose.ui.theme
 
 import androidx.compose.material3.Shapes
 
@@ -38,4 +38,4 @@ import androidx.compose.material3.Shapes
  * Declared explicitly rather than left to `MaterialTheme`'s default so that every slot of
  * the theme has a named home, and so this note has somewhere to live.
  */
-val BennuShapes = Shapes()
+val GizaShapes = Shapes()

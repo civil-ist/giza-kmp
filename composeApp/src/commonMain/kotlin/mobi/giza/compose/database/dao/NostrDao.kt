@@ -1,57 +1,57 @@
-package com.machankura.bennu.compose.database.dao
+package mobi.giza.compose.database.dao
 
-import com.machankura.bennu.compose.managers.GroupLightningOperatorManager
-import com.machankura.bennu.compose.managers.GroupLightningCoSigner
-import com.machankura.bennu.compose.managers.GroupLightningReports
-import com.machankura.bennu.compose.managers.GroupLightningWalletManager
-import com.machankura.bennu.compose.nostr.lightning.GroupLightningEvents
-import com.machankura.bennu.compose.managers.IcebergRitualManager
+import mobi.giza.compose.managers.GroupLightningOperatorManager
+import mobi.giza.compose.managers.GroupLightningCoSigner
+import mobi.giza.compose.managers.GroupLightningReports
+import mobi.giza.compose.managers.GroupLightningWalletManager
+import mobi.giza.compose.nostr.lightning.GroupLightningEvents
+import mobi.giza.compose.managers.IcebergRitualManager
 import androidx.room3.Dao
 import androidx.room3.Transaction
-import com.machankura.bennu.compose.database.GENESIS_AT
-import com.machankura.bennu.compose.database.model.BroadcastNostrEventRequest
-import com.machankura.bennu.compose.database.model.ChatMessage
-import com.machankura.bennu.compose.database.model.ChatMessageBroadcastNostrEventRequestRelation
-import com.machankura.bennu.compose.database.model.ChatRoom
-import com.machankura.bennu.compose.database.model.Connection
-import com.machankura.bennu.compose.database.model.GiftWrapPayload
-import com.machankura.bennu.compose.database.model.MarmotGroupEvent
-import com.machankura.bennu.compose.database.model.MarmotKeyPackage
-import com.machankura.bennu.compose.database.model.Mention
-import com.machankura.bennu.compose.database.model.NegentropySynchronizeRequest
-import com.machankura.bennu.compose.database.model.NostrEvent
-import com.machankura.bennu.compose.database.model.NostrEventRelay
-import com.machankura.bennu.compose.database.model.Participant
-import com.machankura.bennu.compose.database.model.Post
-import com.machankura.bennu.compose.database.model.Profile
-import com.machankura.bennu.compose.database.model.intermdiate.LocalChatRoom
-import com.machankura.bennu.compose.database.model.types.MarmotReindexReport
-import com.machankura.bennu.compose.database.model.types.SynchronizationFilter
-import com.machankura.bennu.compose.exceptions.GiftWrapImpersonationException
-import com.machankura.bennu.compose.exceptions.GiftWrapSealDecryptionException
-import com.machankura.bennu.compose.exceptions.GiftWrapUnsealException
-import com.machankura.bennu.compose.exceptions.MarmotMissingChatGroupException
-import com.machankura.bennu.compose.exceptions.MarmotMissingKeyPackageBundleException
-import com.machankura.bennu.compose.exceptions.MarmotMissingNostrGroupDataExtension
-import com.machankura.bennu.compose.exceptions.MarmotNotMemberOfChatGroupException
-import com.machankura.bennu.compose.extensions.toHex
-import com.machankura.bennu.compose.managers.ChillDkgRitualManager
-import com.machankura.bennu.compose.nostr.MarmotProfile
-import com.machankura.bennu.compose.nostr.Relays
-import com.machankura.bennu.compose.nostr.dkg.DkgRitualEvents
-import com.machankura.bennu.compose.nostr.frost.FrostSigningEvents
-import com.machankura.bennu.compose.managers.FrostSigningManager
-import com.machankura.bennu.compose.managers.GroupKeyStateManager
-import com.machankura.bennu.compose.managers.MlsGroupCache
-import com.machankura.bennu.compose.managers.MarmotInboundManager
-import com.machankura.bennu.compose.managers.MarmotReindexSweep
-import com.machankura.bennu.compose.managers.MarmotEngine.Companion.inRoom
-import com.machankura.bennu.compose.managers.WelcomeBundleMatch
-import com.machankura.bennu.compose.managers.roomDescription
-import com.machankura.bennu.compose.managers.roomName
-import com.machankura.bennu.compose.managers.roomId
-import com.machankura.bennu.compose.managers.routingId
-import com.machankura.bennu.compose.database.model.MarmotRouting
+import mobi.giza.compose.database.GENESIS_AT
+import mobi.giza.compose.database.model.BroadcastNostrEventRequest
+import mobi.giza.compose.database.model.ChatMessage
+import mobi.giza.compose.database.model.ChatMessageBroadcastNostrEventRequestRelation
+import mobi.giza.compose.database.model.ChatRoom
+import mobi.giza.compose.database.model.Connection
+import mobi.giza.compose.database.model.GiftWrapPayload
+import mobi.giza.compose.database.model.MarmotGroupEvent
+import mobi.giza.compose.database.model.MarmotKeyPackage
+import mobi.giza.compose.database.model.Mention
+import mobi.giza.compose.database.model.NegentropySynchronizeRequest
+import mobi.giza.compose.database.model.NostrEvent
+import mobi.giza.compose.database.model.NostrEventRelay
+import mobi.giza.compose.database.model.Participant
+import mobi.giza.compose.database.model.Post
+import mobi.giza.compose.database.model.Profile
+import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
+import mobi.giza.compose.database.model.types.MarmotReindexReport
+import mobi.giza.compose.database.model.types.SynchronizationFilter
+import mobi.giza.compose.exceptions.GiftWrapImpersonationException
+import mobi.giza.compose.exceptions.GiftWrapSealDecryptionException
+import mobi.giza.compose.exceptions.GiftWrapUnsealException
+import mobi.giza.compose.exceptions.MarmotMissingChatGroupException
+import mobi.giza.compose.exceptions.MarmotMissingKeyPackageBundleException
+import mobi.giza.compose.exceptions.MarmotMissingNostrGroupDataExtension
+import mobi.giza.compose.exceptions.MarmotNotMemberOfChatGroupException
+import mobi.giza.compose.extensions.toHex
+import mobi.giza.compose.managers.ChillDkgRitualManager
+import mobi.giza.compose.nostr.MarmotProfile
+import mobi.giza.compose.nostr.Relays
+import mobi.giza.compose.nostr.dkg.DkgRitualEvents
+import mobi.giza.compose.nostr.frost.FrostSigningEvents
+import mobi.giza.compose.managers.FrostSigningManager
+import mobi.giza.compose.managers.GroupKeyStateManager
+import mobi.giza.compose.managers.MlsGroupCache
+import mobi.giza.compose.managers.MarmotInboundManager
+import mobi.giza.compose.managers.MarmotReindexSweep
+import mobi.giza.compose.managers.MarmotEngine.Companion.inRoom
+import mobi.giza.compose.managers.WelcomeBundleMatch
+import mobi.giza.compose.managers.roomDescription
+import mobi.giza.compose.managers.roomName
+import mobi.giza.compose.managers.roomId
+import mobi.giza.compose.managers.routingId
+import mobi.giza.compose.database.model.MarmotRouting
 import co.touchlab.kermit.Logger
 import kotlinx.coroutines.CancellationException
 import com.vitorpamplona.quartz.marmot.GroupEventResult
@@ -59,7 +59,7 @@ import com.vitorpamplona.quartz.marmot.mip00KeyPackages.KeyPackageEvent
 import com.vitorpamplona.quartz.marmot.mip00KeyPackages.KeyPackageRelayListEvent
 import com.vitorpamplona.quartz.marmot.mip00KeyPackages.KeyPackageUtils
 import com.vitorpamplona.quartz.marmot.mip02Welcome.WelcomeEvent
-import com.machankura.bennu.compose.managers.CommitOrdering
+import mobi.giza.compose.managers.CommitOrdering
 import com.vitorpamplona.quartz.marmot.mip03GroupMessages.GroupEvent
 import com.vitorpamplona.quartz.marmot.mls.group.MlsGroup
 import com.vitorpamplona.quartz.marmot.mls.messages.KeyPackageBundle
@@ -82,7 +82,7 @@ import kotlin.time.Instant
 
 @Dao
 abstract class NostrDao(
-    private val database: com.machankura.bennu.compose.database.BennuDatabase,
+    private val database: mobi.giza.compose.database.GizaDatabase,
 ) {
     val logger = Logger.withTag("NostrDao")
 
@@ -100,7 +100,7 @@ abstract class NostrDao(
     )
 
     open suspend fun publishNostrEvent(
-        unsignedNostrEvent: com.machankura.bennu.compose.database.model.UnsignedNostrEvent,
+        unsignedNostrEvent: mobi.giza.compose.database.model.UnsignedNostrEvent,
         nostrEvent: NostrEvent,
         relayURLs: List<String>,
         activeKeyPair: KeyPair
@@ -135,7 +135,7 @@ abstract class NostrDao(
      */
     @Transaction
     protected open suspend fun commitPublishedNostrEvent(
-        unsignedNostrEvent: com.machankura.bennu.compose.database.model.UnsignedNostrEvent,
+        unsignedNostrEvent: mobi.giza.compose.database.model.UnsignedNostrEvent,
         nostrEvent: NostrEvent,
         relayURLs: List<String>
     ) {
@@ -1928,7 +1928,7 @@ abstract class NostrDao(
 
     /**
      * Persist the rescheduling using a transaction so that we are assured of the existence of the
-     * [ChatMessageBroadcastNostrEventRequestRelation] when we produce the [com.machankura.bennu.compose.database.model.BroadcastNostrEventReceipt]
+     * [ChatMessageBroadcastNostrEventRequestRelation] when we produce the [mobi.giza.compose.database.model.BroadcastNostrEventReceipt]
      */
     @Transaction
     open suspend fun rescheduleBroadcastNostrEventRequests(broadcastNostrEventRequests: List<BroadcastNostrEventRequest>) {

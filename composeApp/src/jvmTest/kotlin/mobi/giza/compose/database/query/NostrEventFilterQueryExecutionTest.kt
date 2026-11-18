@@ -1,11 +1,11 @@
-package com.machankura.bennu.compose.database.query
+package mobi.giza.compose.database.query
 
 import androidx.room3.Room
 import kotlinx.coroutines.runBlocking
-import com.machankura.bennu.compose.database.BennuDatabase
-import com.machankura.bennu.compose.database.builder.getRoomDatabase
-import com.machankura.bennu.compose.database.model.NostrEvent
-import com.machankura.bennu.compose.database.model.types.SynchronizationFilter
+import mobi.giza.compose.database.GizaDatabase
+import mobi.giza.compose.database.builder.getRoomDatabase
+import mobi.giza.compose.database.model.NostrEvent
+import mobi.giza.compose.database.model.types.SynchronizationFilter
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -22,7 +22,7 @@ import kotlin.time.Instant
  *
  * That last one is worth spelling out, because it spans two files that nothing forces to
  * agree. [NostrEventFilterQuery] binds `since`/`until` as `epochSeconds`;
- * `BennuConverters.instantToTimestamp` writes the `createdAt` column as `epochSeconds`. Change
+ * `GizaConverters.instantToTimestamp` writes the `createdAt` column as `epochSeconds`. Change
  * either one to milliseconds and the filter silently selects nothing, or everything.
  *
  * The stakes are the same as for the builder test: negentropy reconciles our set against the
@@ -31,8 +31,8 @@ import kotlin.time.Instant
  */
 class NostrEventFilterQueryExecutionTest {
 
-    private val db: BennuDatabase = getRoomDatabase(
-        Room.inMemoryDatabaseBuilder<BennuDatabase>()
+    private val db: GizaDatabase = getRoomDatabase(
+        Room.inMemoryDatabaseBuilder<GizaDatabase>()
     )
 
     @AfterTest

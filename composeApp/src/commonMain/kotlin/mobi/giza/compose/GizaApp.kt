@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose
+package mobi.giza.compose
 
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
@@ -9,10 +9,10 @@ import coil3.ImageLoader
 import coil3.compose.setSingletonImageLoaderFactory
 import coil3.network.ktor3.KtorNetworkFetcherFactory
 import io.ktor.client.HttpClient
-import com.machankura.bennu.compose.network.platformHttpClientEngineFactory
-import com.machankura.bennu.compose.ui.composable.navigation.BennuNavHost
-import com.machankura.bennu.compose.ui.composable.widgets.ProvideSnackbarHost
-import com.machankura.bennu.compose.ui.theme.BennuTheme
+import mobi.giza.compose.network.platformHttpClientEngineFactory
+import mobi.giza.compose.ui.composable.navigation.GizaNavHost
+import mobi.giza.compose.ui.composable.widgets.ProvideSnackbarHost
+import mobi.giza.compose.ui.theme.GizaTheme
 import fr.acinq.phoenix.PhoenixGlobal
 
 /**
@@ -24,9 +24,9 @@ import fr.acinq.phoenix.PhoenixGlobal
 private val imageHttpClient by lazy { HttpClient(platformHttpClientEngineFactory()) }
 
 @Composable
-fun BennuApp(
+fun GizaApp(
     navController: NavHostController,
-    bennuGlobal: BennuGlobal,
+    gizaGlobal: GizaGlobal,
     phoenixGlobal: PhoenixGlobal
 ) {
     setSingletonImageLoaderFactory { context ->
@@ -37,7 +37,7 @@ fun BennuApp(
             .build()
     }
 
-    BennuTheme {
+    GizaTheme {
         Surface(
             modifier = Modifier.fillMaxSize()
         ) {
@@ -47,8 +47,8 @@ fun BennuApp(
             // outcome does not have to be handed a state through the parameter list of
             // every composable between it and the Scaffold.
             ProvideSnackbarHost {
-                BennuNavHost(
-                    bennuGlobal = bennuGlobal,
+                GizaNavHost(
+                    gizaGlobal = gizaGlobal,
                     phoenixGlobal = phoenixGlobal,
                     navController = navController
                 )

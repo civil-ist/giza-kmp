@@ -1,10 +1,10 @@
-package com.machankura.bennu.compose.managers
+package mobi.giza.compose.managers
 
 import com.vitorpamplona.quartz.nip59Giftwrap.wraps.GiftWrapEvent
 import com.vitorpamplona.quartz.nip17Dm.messages.ChatMessageEvent
 import com.vitorpamplona.quartz.nip59Giftwrap.seals.SealedRumorEvent
 import com.vitorpamplona.quartz.nipC7Chats.ChatEvent
-import com.machankura.bennu.compose.nostr.MarmotDirectMessage
+import mobi.giza.compose.nostr.MarmotDirectMessage
 import kotlin.test.Test
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull

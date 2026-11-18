@@ -1,12 +1,12 @@
-package com.machankura.bennu.compose.text
+package mobi.giza.compose.text
 
-import com.machankura.bennu.compose.managers.GuardianDerivation
-import com.machankura.bennu.compose.text.BlockDuration.Approximate
-import com.machankura.bennu.compose.text.BlockDuration.Unit.DAYS
-import com.machankura.bennu.compose.text.BlockDuration.Unit.HOURS
-import com.machankura.bennu.compose.text.BlockDuration.Unit.MINUTES
-import com.machankura.bennu.compose.text.BlockDuration.Unit.MONTHS
-import com.machankura.bennu.compose.text.BlockDuration.Unit.YEARS
+import mobi.giza.compose.managers.GuardianDerivation
+import mobi.giza.compose.text.BlockDuration.Approximate
+import mobi.giza.compose.text.BlockDuration.Unit.DAYS
+import mobi.giza.compose.text.BlockDuration.Unit.HOURS
+import mobi.giza.compose.text.BlockDuration.Unit.MINUTES
+import mobi.giza.compose.text.BlockDuration.Unit.MONTHS
+import mobi.giza.compose.text.BlockDuration.Unit.YEARS
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue

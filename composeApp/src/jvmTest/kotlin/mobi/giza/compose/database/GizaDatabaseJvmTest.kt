@@ -1,16 +1,16 @@
-package com.machankura.bennu.compose.database
+package mobi.giza.compose.database
 
 import androidx.room3.Room
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.runBlocking
-import com.machankura.bennu.compose.PlatformContext
-import com.machankura.bennu.compose.database.builder.PlatformDatabaseBuilder
-import com.machankura.bennu.compose.database.builder.getRoomDatabase
-import com.machankura.bennu.compose.database.model.ChatRoom
-import com.machankura.bennu.compose.database.model.NostrEvent
-import com.machankura.bennu.compose.database.model.Profile
+import mobi.giza.compose.PlatformContext
+import mobi.giza.compose.database.builder.PlatformDatabaseBuilder
+import mobi.giza.compose.database.builder.getRoomDatabase
+import mobi.giza.compose.database.model.ChatRoom
+import mobi.giza.compose.database.model.NostrEvent
+import mobi.giza.compose.database.model.Profile
 import java.nio.file.Files
 import kotlin.test.AfterTest
 import kotlin.test.Test
@@ -30,13 +30,13 @@ import kotlin.test.assertTrue
  *
  * Room's own guidance recommends exactly this shape -- an in-memory database on the host
  * rather than an instrumented test on a device -- and the no-`Context` builder overload it
- * uses is available here because `BennuDatabaseConstructor` gives Room a way to instantiate
+ * uses is available here because `GizaDatabaseConstructor` gives Room a way to instantiate
  * without reflection.
  */
-class BennuDatabaseJvmTest {
+class GizaDatabaseJvmTest {
 
-    private val db: BennuDatabase = getRoomDatabase(
-        Room.inMemoryDatabaseBuilder<BennuDatabase>()
+    private val db: GizaDatabase = getRoomDatabase(
+        Room.inMemoryDatabaseBuilder<GizaDatabase>()
     )
 
     @AfterTest

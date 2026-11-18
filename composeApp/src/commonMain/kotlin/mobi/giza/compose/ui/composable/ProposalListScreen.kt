@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.ui.composable
+package mobi.giza.compose.ui.composable
 
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -46,70 +46,70 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlin.time.Clock
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
-import com.machankura.bennu.compose.database.model.ChatRoom
-import com.machankura.bennu.compose.database.model.FrostSigningSession
-import com.machankura.bennu.compose.database.model.intermdiate.LocalChatRoom
-import com.machankura.bennu.compose.database.model.types.FrostSigningStage
-import com.machankura.bennu.compose.extensions.toFormattedTimeAndDateString
-import com.machankura.bennu.compose.repository.ChatRepository
-import com.machankura.bennu.compose.repository.FrostSigningRepository
-import com.machankura.bennu.compose.text.ProposedEvent
-import com.machankura.bennu.compose.ui.composable.navigation.routes.FrostSigningRoute
-import com.machankura.bennu.compose.ui.composable.navigation.routes.Route
-import com.machankura.bennu.compose.ui.theme.BennuTheme
-import com.machankura.bennu.compose.ui.view.model.ProposalListViewModel
-import com.machankura.bennu.compose.ui.view.state.ProposalFilter
-import com.machankura.bennu.compose.ui.view.state.ProposalListUIState
-import com.machankura.bennu.compose.ui.view.state.ProposalState
-import com.machankura.bennu.compose.ui.theme.spacing
-import bennu.composeapp.generated.resources.Res
+import mobi.giza.compose.database.model.ChatRoom
+import mobi.giza.compose.database.model.FrostSigningSession
+import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
+import mobi.giza.compose.database.model.types.FrostSigningStage
+import mobi.giza.compose.extensions.toFormattedTimeAndDateString
+import mobi.giza.compose.repository.ChatRepository
+import mobi.giza.compose.repository.FrostSigningRepository
+import mobi.giza.compose.text.ProposedEvent
+import mobi.giza.compose.ui.composable.navigation.routes.FrostSigningRoute
+import mobi.giza.compose.ui.composable.navigation.routes.Route
+import mobi.giza.compose.ui.theme.GizaTheme
+import mobi.giza.compose.ui.view.model.ProposalListViewModel
+import mobi.giza.compose.ui.view.state.ProposalFilter
+import mobi.giza.compose.ui.view.state.ProposalListUIState
+import mobi.giza.compose.ui.view.state.ProposalState
+import mobi.giza.compose.ui.theme.spacing
+import mobi.giza.compose.resources.Res
 import org.jetbrains.compose.resources.stringResource
-import bennu.composeapp.generated.resources.abandoned
-import bennu.composeapp.generated.resources.some_proposals_had_already_settled
-import bennu.composeapp.generated.resources.asked_again_about_all
-import bennu.composeapp.generated.resources.ask_all_again
-import bennu.composeapp.generated.resources.everyone_has_signed_this_session
-import bennu.composeapp.generated.resources.asked_again_to_sign
-import bennu.composeapp.generated.resources.asked_again_recently
-import bennu.composeapp.generated.resources.asked_again
-import bennu.composeapp.generated.resources.ask_again
-import bennu.composeapp.generated.resources.you_declined
-import bennu.composeapp.generated.resources.you_are_signing
-import bennu.composeapp.generated.resources.you_agreed
-import bennu.composeapp.generated.resources.signed_by_the_group
-import bennu.composeapp.generated.resources.of_signatures_are_in
-import bennu.composeapp.generated.resources.of_members_have_offered_to_sign
-import bennu.composeapp.generated.resources.needs_your_review
-import bennu.composeapp.generated.resources.enough_members_took_part_without_you
-import bennu.composeapp.generated.resources.abandoned_nothing_was_signed
-import bennu.composeapp.generated.resources.everything_else
-import bennu.composeapp.generated.resources.filter_all
-import bennu.composeapp.generated.resources.filter_and_count
-import bennu.composeapp.generated.resources.being_signed
-import bennu.composeapp.generated.resources.needs_you
-import bennu.composeapp.generated.resources.no_proposal_has_been_abandoned
-import bennu.composeapp.generated.resources.no_proposal_is_being_signed
-import bennu.composeapp.generated.resources.no_proposal_is_waiting_on_members
-import bennu.composeapp.generated.resources.nothing_is_waiting_for_your_signature
-import bennu.composeapp.generated.resources.signed
-import bennu.composeapp.generated.resources.this_group_has_not_signed_anything_yet
-import bennu.composeapp.generated.resources.waiting_on_members
-import bennu.composeapp.generated.resources.proposals
-import bennu.composeapp.generated.resources.review
-import bennu.composeapp.generated.resources.this_group_has_not_been_asked_to_sign
-import bennu.composeapp.generated.resources.waiting_for_you
-import bennu.composeapp.generated.resources.of_them_could_not_be_read
+import mobi.giza.compose.resources.abandoned
+import mobi.giza.compose.resources.some_proposals_had_already_settled
+import mobi.giza.compose.resources.asked_again_about_all
+import mobi.giza.compose.resources.ask_all_again
+import mobi.giza.compose.resources.everyone_has_signed_this_session
+import mobi.giza.compose.resources.asked_again_to_sign
+import mobi.giza.compose.resources.asked_again_recently
+import mobi.giza.compose.resources.asked_again
+import mobi.giza.compose.resources.ask_again
+import mobi.giza.compose.resources.you_declined
+import mobi.giza.compose.resources.you_are_signing
+import mobi.giza.compose.resources.you_agreed
+import mobi.giza.compose.resources.signed_by_the_group
+import mobi.giza.compose.resources.of_signatures_are_in
+import mobi.giza.compose.resources.of_members_have_offered_to_sign
+import mobi.giza.compose.resources.needs_your_review
+import mobi.giza.compose.resources.enough_members_took_part_without_you
+import mobi.giza.compose.resources.abandoned_nothing_was_signed
+import mobi.giza.compose.resources.everything_else
+import mobi.giza.compose.resources.filter_all
+import mobi.giza.compose.resources.filter_and_count
+import mobi.giza.compose.resources.being_signed
+import mobi.giza.compose.resources.needs_you
+import mobi.giza.compose.resources.no_proposal_has_been_abandoned
+import mobi.giza.compose.resources.no_proposal_is_being_signed
+import mobi.giza.compose.resources.no_proposal_is_waiting_on_members
+import mobi.giza.compose.resources.nothing_is_waiting_for_your_signature
+import mobi.giza.compose.resources.signed
+import mobi.giza.compose.resources.this_group_has_not_signed_anything_yet
+import mobi.giza.compose.resources.waiting_on_members
+import mobi.giza.compose.resources.proposals
+import mobi.giza.compose.resources.review
+import mobi.giza.compose.resources.this_group_has_not_been_asked_to_sign
+import mobi.giza.compose.resources.waiting_for_you
+import mobi.giza.compose.resources.of_them_could_not_be_read
 import androidx.compose.material3.SnackbarHost
-import com.machankura.bennu.compose.ui.composable.widgets.EmptyState
-import com.machankura.bennu.compose.ui.composable.widgets.ErrorState
-import com.machankura.bennu.compose.ui.composable.widgets.LoadingDataIndicator
-import com.machankura.bennu.compose.ui.composable.widgets.LocalSnackbarHostState
-import com.machankura.bennu.compose.ui.composable.widgets.ScreenStateTransition
-import com.machankura.bennu.compose.ui.composable.widgets.Decorative
-import com.machankura.bennu.compose.ui.composable.widgets.NavigateBackButton
-import com.machankura.bennu.compose.ui.composable.widgets.rememberNotifier
-import com.machankura.bennu.compose.ui.theme.readableContent
-import com.machankura.bennu.compose.ui.theme.ConformancePreviews
+import mobi.giza.compose.ui.composable.widgets.EmptyState
+import mobi.giza.compose.ui.composable.widgets.ErrorState
+import mobi.giza.compose.ui.composable.widgets.LoadingDataIndicator
+import mobi.giza.compose.ui.composable.widgets.LocalSnackbarHostState
+import mobi.giza.compose.ui.composable.widgets.ScreenStateTransition
+import mobi.giza.compose.ui.composable.widgets.Decorative
+import mobi.giza.compose.ui.composable.widgets.NavigateBackButton
+import mobi.giza.compose.ui.composable.widgets.rememberNotifier
+import mobi.giza.compose.ui.theme.readableContent
+import mobi.giza.compose.ui.theme.ConformancePreviews
 
 /**
  * Everything the group has asked its shared key to sign.
@@ -819,7 +819,7 @@ private fun ProposalListScreenPreview() {
         signerId = 1
     )
 
-    BennuTheme {
+    GizaTheme {
         Surface(modifier = Modifier.fillMaxSize()) {
             ProposalListScreen(
                 activeUserPublicKey = "u".repeat(64),

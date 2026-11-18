@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.ui.view.model
+package mobi.giza.compose.ui.view.model
 
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -8,14 +8,14 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
-import com.machankura.bennu.compose.database.model.MarmotKeyPackageBundle
-import com.machankura.bennu.compose.repository.MarmotRepository
-import com.machankura.bennu.compose.ui.view.state.KeyPackageManagementUIState
+import mobi.giza.compose.database.model.MarmotKeyPackageBundle
+import mobi.giza.compose.repository.MarmotRepository
+import mobi.giza.compose.ui.view.state.KeyPackageManagementUIState
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import co.touchlab.kermit.Logger
 import kotlinx.coroutines.flow.StateFlow
-import com.machankura.bennu.compose.identity.Identity
-import com.machankura.bennu.compose.identity.toKeyPair
+import mobi.giza.compose.identity.Identity
+import mobi.giza.compose.identity.toKeyPair
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.flow.distinctUntilChanged

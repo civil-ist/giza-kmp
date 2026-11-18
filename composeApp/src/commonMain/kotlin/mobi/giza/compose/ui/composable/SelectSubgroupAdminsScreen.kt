@@ -1,19 +1,19 @@
-package com.machankura.bennu.compose.ui.composable
+package mobi.giza.compose.ui.composable
 
-import bennu.composeapp.generated.resources.a_coin_the_subgroup_moves_starts_waiting_again
-import bennu.composeapp.generated.resources.how_long_before_this_group_can_spend_a_coin
-import com.machankura.bennu.compose.ui.composable.widgets.GuardianDelayChooser
-import com.machankura.bennu.compose.ui.view.state.onlyGuarded
-import com.machankura.bennu.compose.ui.view.state.canGuard
-import com.machankura.bennu.compose.nostr.subgroup.SubgroupWalletPolicy
-import bennu.composeapp.generated.resources.this_group_s_guardian_keys_can_t_be_read
-import bennu.composeapp.generated.resources.this_group_is_guarded_so_its_subgroups_are_too
-import bennu.composeapp.generated.resources.only_the_subgroup_can_spend_from_its_wallet
-import bennu.composeapp.generated.resources.this_group_and_the_d_above_it_can_spend
-import bennu.composeapp.generated.resources.this_group_can_spend_its_coins_once
-import bennu.composeapp.generated.resources.unguarded_wallet
-import bennu.composeapp.generated.resources.guarded_wallet
-import bennu.composeapp.generated.resources.the_subgroup_s_wallet
+import mobi.giza.compose.resources.a_coin_the_subgroup_moves_starts_waiting_again
+import mobi.giza.compose.resources.how_long_before_this_group_can_spend_a_coin
+import mobi.giza.compose.ui.composable.widgets.GuardianDelayChooser
+import mobi.giza.compose.ui.view.state.onlyGuarded
+import mobi.giza.compose.ui.view.state.canGuard
+import mobi.giza.compose.nostr.subgroup.SubgroupWalletPolicy
+import mobi.giza.compose.resources.this_group_s_guardian_keys_can_t_be_read
+import mobi.giza.compose.resources.this_group_is_guarded_so_its_subgroups_are_too
+import mobi.giza.compose.resources.only_the_subgroup_can_spend_from_its_wallet
+import mobi.giza.compose.resources.this_group_and_the_d_above_it_can_spend
+import mobi.giza.compose.resources.this_group_can_spend_its_coins_once
+import mobi.giza.compose.resources.unguarded_wallet
+import mobi.giza.compose.resources.guarded_wallet
+import mobi.giza.compose.resources.the_subgroup_s_wallet
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.role
@@ -54,40 +54,40 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
-import com.machankura.bennu.compose.identity.Identity
+import mobi.giza.compose.identity.Identity
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
-import bennu.composeapp.generated.resources.Res
-import bennu.composeapp.generated.resources.a_subgroup_needs_at_least_three_admins
-import bennu.composeapp.generated.resources.admin_of_this_group
-import bennu.composeapp.generated.resources.anyone_in_this_group_can_run_a_subgroup
-import bennu.composeapp.generated.resources.has_no_key_package_yet
-import bennu.composeapp.generated.resources.how_many_admins_have_to_approve_a_change
-import bennu.composeapp.generated.resources.new_subgroup
-import bennu.composeapp.generated.resources.of
-import bennu.composeapp.generated.resources.start_the_key_ceremony
-import bennu.composeapp.generated.resources.what_is_the_subgroup_called
-import bennu.composeapp.generated.resources.who_runs_the_subgroup
-import bennu.composeapp.generated.resources.you_coordinate_this_subgroup
+import mobi.giza.compose.resources.Res
+import mobi.giza.compose.resources.a_subgroup_needs_at_least_three_admins
+import mobi.giza.compose.resources.admin_of_this_group
+import mobi.giza.compose.resources.anyone_in_this_group_can_run_a_subgroup
+import mobi.giza.compose.resources.has_no_key_package_yet
+import mobi.giza.compose.resources.how_many_admins_have_to_approve_a_change
+import mobi.giza.compose.resources.new_subgroup
+import mobi.giza.compose.resources.of
+import mobi.giza.compose.resources.start_the_key_ceremony
+import mobi.giza.compose.resources.what_is_the_subgroup_called
+import mobi.giza.compose.resources.who_runs_the_subgroup
+import mobi.giza.compose.resources.you_coordinate_this_subgroup
 import org.jetbrains.compose.resources.stringResource
-import com.machankura.bennu.compose.managers.MarmotGroupName
-import com.machankura.bennu.compose.repository.ChatRepository
-import com.machankura.bennu.compose.repository.DkgRepository
-import com.machankura.bennu.compose.ui.composable.navigation.routes.Route
-import com.machankura.bennu.compose.ui.composable.widgets.Decorative
-import com.machankura.bennu.compose.ui.composable.widgets.ErrorState
-import com.machankura.bennu.compose.ui.composable.widgets.LoadingDataIndicator
-import com.machankura.bennu.compose.ui.composable.widgets.LocalSnackbarHostState
-import com.machankura.bennu.compose.ui.composable.widgets.NavigateBackButton
-import com.machankura.bennu.compose.ui.composable.widgets.ScreenStateTransition
-import com.machankura.bennu.compose.ui.composable.widgets.buttons.ExtendedFab
-import com.machankura.bennu.compose.ui.composable.widgets.profile.ProfileAvatar
-import com.machankura.bennu.compose.ui.theme.ConformancePreviews
-import com.machankura.bennu.compose.ui.theme.BennuTheme
-import com.machankura.bennu.compose.ui.theme.readableContent
-import com.machankura.bennu.compose.ui.theme.spacing
-import com.machankura.bennu.compose.ui.view.model.SelectSubgroupAdminsViewModel
-import com.machankura.bennu.compose.ui.view.state.SelectSubgroupAdminsUIState
+import mobi.giza.compose.managers.MarmotGroupName
+import mobi.giza.compose.repository.ChatRepository
+import mobi.giza.compose.repository.DkgRepository
+import mobi.giza.compose.ui.composable.navigation.routes.Route
+import mobi.giza.compose.ui.composable.widgets.Decorative
+import mobi.giza.compose.ui.composable.widgets.ErrorState
+import mobi.giza.compose.ui.composable.widgets.LoadingDataIndicator
+import mobi.giza.compose.ui.composable.widgets.LocalSnackbarHostState
+import mobi.giza.compose.ui.composable.widgets.NavigateBackButton
+import mobi.giza.compose.ui.composable.widgets.ScreenStateTransition
+import mobi.giza.compose.ui.composable.widgets.buttons.ExtendedFab
+import mobi.giza.compose.ui.composable.widgets.profile.ProfileAvatar
+import mobi.giza.compose.ui.theme.ConformancePreviews
+import mobi.giza.compose.ui.theme.GizaTheme
+import mobi.giza.compose.ui.theme.readableContent
+import mobi.giza.compose.ui.theme.spacing
+import mobi.giza.compose.ui.view.model.SelectSubgroupAdminsViewModel
+import mobi.giza.compose.ui.view.state.SelectSubgroupAdminsUIState
 
 /**
  * Picks who runs a subgroup, what it is called, on what quorum, and whether its
@@ -469,7 +469,7 @@ private fun WalletPolicyRow(
 @ConformancePreviews
 @Composable
 private fun SelectSubgroupAdminsScreenPreview() {
-    BennuTheme {
+    GizaTheme {
         Surface(modifier = Modifier.fillMaxSize()) {
             SelectSubgroupAdminsScreen(
                 activeUserPublicKey = "a".repeat(64),

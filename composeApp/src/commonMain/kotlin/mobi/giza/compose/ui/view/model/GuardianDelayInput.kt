@@ -1,9 +1,9 @@
-package com.machankura.bennu.compose.ui.view.model
+package mobi.giza.compose.ui.view.model
 
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableStateOf
-import com.machankura.bennu.compose.managers.GuardianDerivation
-import com.machankura.bennu.compose.text.groupedBlocks
+import mobi.giza.compose.managers.GuardianDerivation
+import mobi.giza.compose.text.groupedBlocks
 
 /**
  * A guardian delay as somebody is choosing it -- a preset, or blocks typed --

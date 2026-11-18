@@ -1,25 +1,25 @@
-package com.machankura.bennu.compose.ui.composable
+package mobi.giza.compose.ui.composable
 
-import com.machankura.bennu.compose.repository.MemberWalletRepository
-import com.machankura.bennu.compose.managers.MemberWalletManager
-import com.machankura.bennu.compose.ui.view.model.PersonGuardedWalletsViewModel
-import com.machankura.bennu.compose.ui.composable.navigation.routes.GroupSendRoute
-import bennu.composeapp.generated.resources.wallets_your_groups_guard
-import bennu.composeapp.generated.resources.guarded_by_s
-import bennu.composeapp.generated.resources.a_group
-import bennu.composeapp.generated.resources.a_group_below_s
-import bennu.composeapp.generated.resources.another_group
-import bennu.composeapp.generated.resources.guardian_after
-import bennu.composeapp.generated.resources.spend_from_s_as_s
-import bennu.composeapp.generated.resources.the_wallet_guarded_by_s
-import com.machankura.bennu.compose.ui.composable.widgets.delayText
+import mobi.giza.compose.repository.MemberWalletRepository
+import mobi.giza.compose.managers.MemberWalletManager
+import mobi.giza.compose.ui.view.model.PersonGuardedWalletsViewModel
+import mobi.giza.compose.ui.composable.navigation.routes.GroupSendRoute
+import mobi.giza.compose.resources.wallets_your_groups_guard
+import mobi.giza.compose.resources.guarded_by_s
+import mobi.giza.compose.resources.a_group
+import mobi.giza.compose.resources.a_group_below_s
+import mobi.giza.compose.resources.another_group
+import mobi.giza.compose.resources.guardian_after
+import mobi.giza.compose.resources.spend_from_s_as_s
+import mobi.giza.compose.resources.the_wallet_guarded_by_s
+import mobi.giza.compose.ui.composable.widgets.delayText
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import bennu.composeapp.generated.resources.spend
+import mobi.giza.compose.resources.spend
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.Icon
-import com.machankura.bennu.compose.ui.composable.widgets.Decorative
+import mobi.giza.compose.ui.composable.widgets.Decorative
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -48,39 +48,39 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
-import bennu.composeapp.generated.resources.Res
-import bennu.composeapp.generated.resources.checking_whether_s_can_receive_messages_here
-import bennu.composeapp.generated.resources.looking_for_this_profile_on_the_relays
-import bennu.composeapp.generated.resources.open_chat
-import bennu.composeapp.generated.resources.profile
-import bennu.composeapp.generated.resources.s_hasn_t_set_up_messaging_on_bennu_yet
-import bennu.composeapp.generated.resources.start_new_chat
-import bennu.composeapp.generated.resources.try_again
-import bennu.composeapp.generated.resources.we_could_not_find_a_profile_for_this_key
-import bennu.composeapp.generated.resources.you_already_have_a_chat_with_s
+import mobi.giza.compose.resources.Res
+import mobi.giza.compose.resources.checking_whether_s_can_receive_messages_here
+import mobi.giza.compose.resources.looking_for_this_profile_on_the_relays
+import mobi.giza.compose.resources.open_chat
+import mobi.giza.compose.resources.profile
+import mobi.giza.compose.resources.s_hasn_t_set_up_messaging_on_bennu_yet
+import mobi.giza.compose.resources.start_new_chat
+import mobi.giza.compose.resources.try_again
+import mobi.giza.compose.resources.we_could_not_find_a_profile_for_this_key
+import mobi.giza.compose.resources.you_already_have_a_chat_with_s
 import org.jetbrains.compose.resources.stringResource
-import com.machankura.bennu.compose.database.model.Profile
-import com.machankura.bennu.compose.extensions.hexToNpubHrp
-import com.machankura.bennu.compose.repository.ChatRepository
-import com.machankura.bennu.compose.repository.NostrRepository
-import com.machankura.bennu.compose.ui.composable.navigation.routes.ChatRoomMessagingRoute
-import com.machankura.bennu.compose.ui.composable.navigation.routes.Route
-import com.machankura.bennu.compose.ui.composable.widgets.EmptyState
-import com.machankura.bennu.compose.ui.composable.widgets.ErrorState
-import com.machankura.bennu.compose.ui.composable.widgets.LoadingDataIndicator
-import com.machankura.bennu.compose.ui.composable.widgets.LocalCanSign
-import com.machankura.bennu.compose.ui.composable.widgets.LocalSnackbarHostState
-import com.machankura.bennu.compose.ui.composable.widgets.NavigateBackButton
-import com.machankura.bennu.compose.ui.composable.widgets.ScreenStateTransition
-import com.machankura.bennu.compose.ui.composable.widgets.buttons.ExtendedFab
-import com.machankura.bennu.compose.ui.composable.widgets.profile.ProfileAvatar
-import com.machankura.bennu.compose.ui.theme.ConformancePreviews
-import com.machankura.bennu.compose.ui.theme.BennuTheme
-import com.machankura.bennu.compose.ui.theme.readableContent
-import com.machankura.bennu.compose.ui.theme.spacing
-import com.machankura.bennu.compose.ui.view.model.ProfilePreviewViewModel
-import com.machankura.bennu.compose.ui.view.state.ProfilePreviewUIState
-import com.machankura.bennu.compose.ui.view.state.ProfilePreviewUIState.Readiness
+import mobi.giza.compose.database.model.Profile
+import mobi.giza.compose.extensions.hexToNpubHrp
+import mobi.giza.compose.repository.ChatRepository
+import mobi.giza.compose.repository.NostrRepository
+import mobi.giza.compose.ui.composable.navigation.routes.ChatRoomMessagingRoute
+import mobi.giza.compose.ui.composable.navigation.routes.Route
+import mobi.giza.compose.ui.composable.widgets.EmptyState
+import mobi.giza.compose.ui.composable.widgets.ErrorState
+import mobi.giza.compose.ui.composable.widgets.LoadingDataIndicator
+import mobi.giza.compose.ui.composable.widgets.LocalCanSign
+import mobi.giza.compose.ui.composable.widgets.LocalSnackbarHostState
+import mobi.giza.compose.ui.composable.widgets.NavigateBackButton
+import mobi.giza.compose.ui.composable.widgets.ScreenStateTransition
+import mobi.giza.compose.ui.composable.widgets.buttons.ExtendedFab
+import mobi.giza.compose.ui.composable.widgets.profile.ProfileAvatar
+import mobi.giza.compose.ui.theme.ConformancePreviews
+import mobi.giza.compose.ui.theme.GizaTheme
+import mobi.giza.compose.ui.theme.readableContent
+import mobi.giza.compose.ui.theme.spacing
+import mobi.giza.compose.ui.view.model.ProfilePreviewViewModel
+import mobi.giza.compose.ui.view.state.ProfilePreviewUIState
+import mobi.giza.compose.ui.view.state.ProfilePreviewUIState.Readiness
 
 /**
  * The person behind a pasted npub, and the one thing to do about them.
@@ -433,7 +433,7 @@ private fun ReadinessLine(
         is Readiness.ExistingChat -> SupportingLine(stringResource(Res.string.you_already_have_a_chat_with_s, name))
         Readiness.CanStartChat -> Unit
         Readiness.Checking -> SupportingLine(stringResource(Res.string.checking_whether_s_can_receive_messages_here, name))
-        Readiness.NotYetOnBennu -> {
+        Readiness.NotYetOnGiza -> {
             Column(verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.relatedGap)) {
                 SupportingLine(stringResource(Res.string.s_hasn_t_set_up_messaging_on_bennu_yet, name))
                 TextButton(onClick = onRetry) {
@@ -456,7 +456,7 @@ private fun SupportingLine(text: String) {
 @ConformancePreviews
 @Composable
 private fun ProfilePreviewScreenPreview() {
-    BennuTheme {
+    GizaTheme {
         Surface(modifier = Modifier.fillMaxSize()) {
             ProfilePreviewScreen(
                 activeUserPublicKey = "a".repeat(64),

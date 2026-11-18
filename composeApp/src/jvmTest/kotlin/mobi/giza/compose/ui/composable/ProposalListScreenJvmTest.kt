@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.ui.composable
+package mobi.giza.compose.ui.composable
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -16,19 +16,19 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.runDesktopComposeUiTest
-import com.machankura.bennu.compose.database.model.FrostSigningSession
-import com.machankura.bennu.compose.database.model.types.FrostSigningStage
-import com.machankura.bennu.compose.repository.ChatRepository
-import com.machankura.bennu.compose.database.model.intermdiate.LocalChatRoom
-import com.machankura.bennu.compose.repository.FrostSigningRepository
-import com.machankura.bennu.compose.text.ProposedEvent
-import com.machankura.bennu.compose.ui.composable.GroupSignedWorkFixtures.activeUserPublicKey
-import com.machankura.bennu.compose.ui.composable.GroupSignedWorkFixtures.chatRoomId
-import com.machankura.bennu.compose.ui.composable.navigation.routes.Route
-import com.machankura.bennu.compose.ui.composable.widgets.ProvideSnackbarHost
-import com.machankura.bennu.compose.ui.theme.BennuTheme
-import com.machankura.bennu.compose.ui.view.state.ProposalFilter
-import com.machankura.bennu.compose.ui.view.state.ProposalListUIState
+import mobi.giza.compose.database.model.FrostSigningSession
+import mobi.giza.compose.database.model.types.FrostSigningStage
+import mobi.giza.compose.repository.ChatRepository
+import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
+import mobi.giza.compose.repository.FrostSigningRepository
+import mobi.giza.compose.text.ProposedEvent
+import mobi.giza.compose.ui.composable.GroupSignedWorkFixtures.activeUserPublicKey
+import mobi.giza.compose.ui.composable.GroupSignedWorkFixtures.chatRoomId
+import mobi.giza.compose.ui.composable.navigation.routes.Route
+import mobi.giza.compose.ui.composable.widgets.ProvideSnackbarHost
+import mobi.giza.compose.ui.theme.GizaTheme
+import mobi.giza.compose.ui.view.state.ProposalFilter
+import mobi.giza.compose.ui.view.state.ProposalListUIState
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
@@ -655,7 +655,7 @@ class ProposalListScreenJvmTest {
         assertions: ComposeUiTest.() -> Unit
     ) = runDesktopComposeUiTest(width = 500, height = 1600) {
         setContent {
-            BennuTheme {
+            GizaTheme {
                 ProvideSnackbarHost {
                     Box(modifier = Modifier.fillMaxSize()) {
                         ProposalListScreen(

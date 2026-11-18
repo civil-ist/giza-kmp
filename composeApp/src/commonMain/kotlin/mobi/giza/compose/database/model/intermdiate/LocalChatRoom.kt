@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.database.model.intermdiate
+package mobi.giza.compose.database.model.intermdiate
 
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -9,12 +9,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.room3.Embedded
 import androidx.room3.Relation
-import com.machankura.bennu.compose.database.model.ChatMessage
-import com.machankura.bennu.compose.database.model.ChatRoom
-import com.machankura.bennu.compose.database.model.MarmotRouting
-import com.machankura.bennu.compose.database.model.Participant
-import com.machankura.bennu.compose.extensions.memberName
-import com.machankura.bennu.compose.ui.composable.widgets.profile.ProfileColor
+import mobi.giza.compose.database.model.ChatMessage
+import mobi.giza.compose.database.model.ChatRoom
+import mobi.giza.compose.database.model.MarmotRouting
+import mobi.giza.compose.database.model.Participant
+import mobi.giza.compose.extensions.memberName
+import mobi.giza.compose.ui.composable.widgets.profile.ProfileColor
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 
 data class LocalChatRoom(

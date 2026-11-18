@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.ui.composable
+package mobi.giza.compose.ui.composable
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Spacer
@@ -18,25 +18,25 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
-import bennu.composeapp.generated.resources.Res
-import bennu.composeapp.generated.resources.a_group
-import bennu.composeapp.generated.resources.balance_not_known_yet
-import bennu.composeapp.generated.resources.guarded_wallets
-import bennu.composeapp.generated.resources.key_on_another_device
-import bennu.composeapp.generated.resources.new_guarded_wallet
-import bennu.composeapp.generated.resources.s_did_not_sign
-import bennu.composeapp.generated.resources.s_dot_s
-import bennu.composeapp.generated.resources.s_is_signing
-import bennu.composeapp.generated.resources.s_sats
-import bennu.composeapp.generated.resources.waiting_for_someone_in_s_to_put_it_to_the_group
-import bennu.composeapp.generated.resources.you_have_no_guarded_wallets
-import bennu.composeapp.generated.resources.you_re_no_longer_in_s
-import com.machankura.bennu.compose.managers.MemberWalletManager
-import com.machankura.bennu.compose.text.grouped
-import com.machankura.bennu.compose.ui.composable.widgets.Decorative
-import com.machankura.bennu.compose.ui.composable.widgets.EmptyState
-import com.machankura.bennu.compose.ui.theme.spacing
-import com.machankura.bennu.compose.ui.view.model.MemberWalletsViewModel
+import mobi.giza.compose.resources.Res
+import mobi.giza.compose.resources.a_group
+import mobi.giza.compose.resources.balance_not_known_yet
+import mobi.giza.compose.resources.guarded_wallets
+import mobi.giza.compose.resources.key_on_another_device
+import mobi.giza.compose.resources.new_guarded_wallet
+import mobi.giza.compose.resources.s_did_not_sign
+import mobi.giza.compose.resources.s_dot_s
+import mobi.giza.compose.resources.s_is_signing
+import mobi.giza.compose.resources.s_sats
+import mobi.giza.compose.resources.waiting_for_someone_in_s_to_put_it_to_the_group
+import mobi.giza.compose.resources.you_have_no_guarded_wallets
+import mobi.giza.compose.resources.you_re_no_longer_in_s
+import mobi.giza.compose.managers.MemberWalletManager
+import mobi.giza.compose.text.grouped
+import mobi.giza.compose.ui.composable.widgets.Decorative
+import mobi.giza.compose.ui.composable.widgets.EmptyState
+import mobi.giza.compose.ui.theme.spacing
+import mobi.giza.compose.ui.view.model.MemberWalletsViewModel
 import org.jetbrains.compose.resources.stringResource
 
 /**

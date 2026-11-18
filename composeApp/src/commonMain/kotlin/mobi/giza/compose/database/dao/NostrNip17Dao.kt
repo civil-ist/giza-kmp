@@ -1,19 +1,19 @@
-package com.machankura.bennu.compose.database.dao
+package mobi.giza.compose.database.dao
 
 import androidx.room3.Dao
 import androidx.room3.Transaction
-import com.machankura.bennu.compose.database.GENESIS_AT
-import com.machankura.bennu.compose.database.model.BroadcastNostrEventRequest
-import com.machankura.bennu.compose.database.model.ChatMessageBroadcastNostrEventRequestRelation
-import com.machankura.bennu.compose.database.model.ChatMessageNostrEventRelation
-import com.machankura.bennu.compose.database.model.ChatRoom
-import com.machankura.bennu.compose.database.model.GiftWrapMessage
-import com.machankura.bennu.compose.database.model.GiftWrapPayload
-import com.machankura.bennu.compose.database.model.GiftWrapSeal
-import com.machankura.bennu.compose.database.model.NostrEvent
-import com.machankura.bennu.compose.database.model.Participant
-import com.machankura.bennu.compose.database.model.intermdiate.LocalChatRoom
-import com.machankura.bennu.compose.nostr.Relays
+import mobi.giza.compose.database.GENESIS_AT
+import mobi.giza.compose.database.model.BroadcastNostrEventRequest
+import mobi.giza.compose.database.model.ChatMessageBroadcastNostrEventRequestRelation
+import mobi.giza.compose.database.model.ChatMessageNostrEventRelation
+import mobi.giza.compose.database.model.ChatRoom
+import mobi.giza.compose.database.model.GiftWrapMessage
+import mobi.giza.compose.database.model.GiftWrapPayload
+import mobi.giza.compose.database.model.GiftWrapSeal
+import mobi.giza.compose.database.model.NostrEvent
+import mobi.giza.compose.database.model.Participant
+import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
+import mobi.giza.compose.nostr.Relays
 import co.touchlab.kermit.Logger
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.tags.people.PTag
@@ -25,7 +25,7 @@ import kotlin.time.Instant
 
 @Dao
 abstract class NostrNip17Dao(
-    private val database: com.machankura.bennu.compose.database.BennuDatabase
+    private val database: mobi.giza.compose.database.GizaDatabase
 ) {
     val logger = Logger.withTag(TAG)
 

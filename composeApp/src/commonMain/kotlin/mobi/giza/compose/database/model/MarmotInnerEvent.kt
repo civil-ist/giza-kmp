@@ -1,16 +1,16 @@
-package com.machankura.bennu.compose.database.model
+package mobi.giza.compose.database.model
 
 import androidx.room3.Entity
 import androidx.room3.ForeignKey
 import androidx.room3.Ignore
 import androidx.room3.PrimaryKey
-import com.machankura.bennu.compose.database.model.traits.LocalStoreEntity
-import com.machankura.bennu.compose.database.model.traits.SoftDeletableEntity
-import com.machankura.bennu.compose.database.model.traits.TimestampedEntity
-import com.machankura.bennu.compose.database.model.traits.UserViewableEntity
+import mobi.giza.compose.database.model.traits.LocalStoreEntity
+import mobi.giza.compose.database.model.traits.SoftDeletableEntity
+import mobi.giza.compose.database.model.traits.TimestampedEntity
+import mobi.giza.compose.database.model.traits.UserViewableEntity
 import co.touchlab.kermit.Logger
 import com.vitorpamplona.quartz.marmot.mls.group.MlsGroup
-import com.machankura.bennu.compose.managers.retentionSeconds
+import mobi.giza.compose.managers.retentionSeconds
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.core.Kind
 import com.vitorpamplona.quartz.nipC7Chats.ChatEvent

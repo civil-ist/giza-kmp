@@ -1,6 +1,6 @@
-package com.machankura.bennu.compose.nostr.subgroup.tags
+package mobi.giza.compose.nostr.subgroup.tags
 
-import com.machankura.bennu.compose.managers.GuardianDerivation
+import mobi.giza.compose.managers.GuardianDerivation
 import com.vitorpamplona.quartz.nip01Core.core.has
 import com.vitorpamplona.quartz.utils.ensure
 import fr.acinq.bitcoin.ByteVector32

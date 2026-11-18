@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.ui.view.state
+package mobi.giza.compose.ui.view.state
 
 sealed interface SovereignWalletUIState {
     data object Uninitialized: SovereignWalletUIState

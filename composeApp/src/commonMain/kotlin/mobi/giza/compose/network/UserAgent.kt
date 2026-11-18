@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.network
+package mobi.giza.compose.network
 
 object UserAgent {
     const val APP_NAME = "Bennu"

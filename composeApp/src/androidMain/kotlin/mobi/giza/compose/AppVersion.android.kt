@@ -1,6 +1,6 @@
-package com.machankura.bennu.compose
+package mobi.giza.compose
 
-import com.machankura.bennu.android.BuildConfig
+import mobi.giza.android.BuildConfig
 
 actual object AppVersion {
     actual val versionName: String

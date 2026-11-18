@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.ui.view.model
+package mobi.giza.compose.ui.view.model
 
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.runtime.getValue
@@ -9,7 +9,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
-import com.machankura.bennu.compose.ui.view.state.HomeScreenUIState
+import mobi.giza.compose.ui.view.state.HomeScreenUIState
 import co.touchlab.kermit.Logger
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import kotlinx.coroutines.Dispatchers
@@ -23,7 +23,7 @@ enum class HomeScreenType {
 class HomeViewModel(
     val activeUserPublicKey: HexKey,
     val initialHomeScreenUIState: HomeScreenUIState,
-    val nostrRepository: com.machankura.bennu.compose.repository.NostrRepository,
+    val nostrRepository: mobi.giza.compose.repository.NostrRepository,
     val pagerState: PagerState
 ): ViewModel() {
 
@@ -60,7 +60,7 @@ class HomeViewModel(
         fun factory(
             activeUserPublicKey: HexKey,
             initialHomeScreenUIState: HomeScreenUIState,
-            nostrRepository: com.machankura.bennu.compose.repository.NostrRepository,
+            nostrRepository: mobi.giza.compose.repository.NostrRepository,
             pagerState: PagerState
         ): ViewModelProvider.Factory = viewModelFactory {
             initializer {

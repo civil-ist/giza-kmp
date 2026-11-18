@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.ui.view.model
+package mobi.giza.compose.ui.view.model
 
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
@@ -10,10 +10,10 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import co.touchlab.kermit.Logger
-import com.machankura.bennu.compose.managers.MemberWalletManager
-import com.machankura.bennu.compose.repository.MemberWalletRepository
-import com.machankura.bennu.compose.ui.view.state.GroupChoice
-import com.machankura.bennu.compose.ui.view.state.NewMemberWalletUIState
+import mobi.giza.compose.managers.MemberWalletManager
+import mobi.giza.compose.repository.MemberWalletRepository
+import mobi.giza.compose.ui.view.state.GroupChoice
+import mobi.giza.compose.ui.view.state.NewMemberWalletUIState
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import fr.acinq.bitcoin.Chain
 import kotlinx.coroutines.Dispatchers

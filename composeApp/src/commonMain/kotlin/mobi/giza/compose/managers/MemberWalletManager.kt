@@ -1,29 +1,29 @@
-package com.machankura.bennu.compose.managers
+package mobi.giza.compose.managers
 
-import com.machankura.bennu.compose.database.model.types.ChatRoomType
-import com.machankura.bennu.compose.nostr.wallet.MemberWalletPolicyEvent
+import mobi.giza.compose.database.model.types.ChatRoomType
+import mobi.giza.compose.nostr.wallet.MemberWalletPolicyEvent
 import co.touchlab.kermit.Logger
-import com.machankura.bennu.compose.database.BennuDatabase
-import com.machankura.bennu.compose.database.model.FrostSigningSession
-import com.machankura.bennu.compose.database.model.MemberWallet
-import com.machankura.bennu.compose.database.model.MemberWalletSpend
-import com.machankura.bennu.compose.wallet.GroupSpend
+import mobi.giza.compose.database.GizaDatabase
+import mobi.giza.compose.database.model.FrostSigningSession
+import mobi.giza.compose.database.model.MemberWallet
+import mobi.giza.compose.database.model.MemberWalletSpend
+import mobi.giza.compose.wallet.GroupSpend
 import fr.acinq.bitcoin.ScriptFlags
 import fr.acinq.bitcoin.Transaction
 import fr.acinq.bitcoin.psbt.Psbt
 import fr.acinq.secp256k1.Hex
-import com.machankura.bennu.compose.database.model.MarmotInnerEvent
-import com.machankura.bennu.compose.database.model.intermdiate.LocalChatRoom
-import com.machankura.bennu.compose.database.model.types.FrostSigningStage
-import com.machankura.bennu.compose.nostr.subgroup.SubgroupBirthCertificateEvent
-import com.machankura.bennu.compose.nostr.wallet.GroupKeyNoticeEvent
-import com.machankura.bennu.compose.nostr.wallet.GroupWalletStatementEvent
-import com.machankura.bennu.compose.nostr.wallet.MemberWalletCertificateEvent
-import com.machankura.bennu.compose.nostr.wallet.MemberWalletRequestEvent
+import mobi.giza.compose.database.model.MarmotInnerEvent
+import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
+import mobi.giza.compose.database.model.types.FrostSigningStage
+import mobi.giza.compose.nostr.subgroup.SubgroupBirthCertificateEvent
+import mobi.giza.compose.nostr.wallet.GroupKeyNoticeEvent
+import mobi.giza.compose.nostr.wallet.GroupWalletStatementEvent
+import mobi.giza.compose.nostr.wallet.MemberWalletCertificateEvent
+import mobi.giza.compose.nostr.wallet.MemberWalletRequestEvent
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.crypto.EventHasher
-import com.machankura.bennu.compose.wallet.GroupWalletRollout
+import mobi.giza.compose.wallet.GroupWalletRollout
 import fr.acinq.bitcoin.Chain
 import fr.acinq.bitcoin.PrivateKey
 import kotlin.time.Clock
@@ -53,7 +53,7 @@ object MemberWalletManager {
      * founding holds no key state, and asks (`askForGroupKey`). Never filed as
      * key state -- see [GroupKeyNoticeEvent].
      */
-    suspend fun groupKeyFor(database: BennuDatabase, chatRoomId: String): GroupKeyNoticeEvent.GroupKey? {
+    suspend fun groupKeyFor(database: GizaDatabase, chatRoomId: String): GroupKeyNoticeEvent.GroupKey? {
         GroupKeyStateManager.keyStateFor(database, chatRoomId)?.takeIf { it.verifies() }?.let { state ->
             return GroupKeyNoticeEvent.GroupKey(
                 chatRoomId = state.chatRoomId,
@@ -77,7 +77,7 @@ object MemberWalletManager {
      * The one reader, used by the member's device when it builds a request and
      * by every signer when it judges one.
      */
-    suspend fun policyFor(database: BennuDatabase, chatRoomId: String): MemberWalletPolicyEvent.Policy? =
+    suspend fun policyFor(database: GizaDatabase, chatRoomId: String): MemberWalletPolicyEvent.Policy? =
         MemberWalletPolicyEvent.newestAmong(
             database.groupSignedEventDao()
                 .getByChatRoomIdAndKind(chatRoomId, MemberWalletPolicyEvent.KIND)
@@ -93,7 +93,7 @@ object MemberWalletManager {
      * nothing, when this device already knows it or has asked and not been
      * answered: a second question would get the same answer.
      */
-    suspend fun askForGroupKey(database: BennuDatabase, chatRoomId: String, userPublicKey: HexKey): Boolean {
+    suspend fun askForGroupKey(database: GizaDatabase, chatRoomId: String, userPublicKey: HexKey): Boolean {
         if (groupKeyFor(database, chatRoomId) != null) return false
 
         val notices = noticesIn(database, chatRoomId)
@@ -115,7 +115,7 @@ object MemberWalletManager {
      * checked on its own and they all say the same thing. The chronicle's
      * request is answered the same way.
      */
-    suspend fun answerKeyRequest(database: BennuDatabase, chatRoomId: String, request: Event, userPublicKey: HexKey): Boolean {
+    suspend fun answerKeyRequest(database: GizaDatabase, chatRoomId: String, request: Event, userPublicKey: HexKey): Boolean {
         if (!GroupKeyNoticeEvent.isAsking(request) || request.pubKey == userPublicKey) return false
         val state = GroupKeyStateManager.keyStateFor(database, chatRoomId)?.takeIf { it.verifies() } ?: return false
         val path = state.pathIndices() ?: return false
@@ -175,18 +175,18 @@ object MemberWalletManager {
      * if the two make its quorum. The same "the two of us" the direct-message
      * lookup uses (`ChatRepository.findDirectMessageRoom`).
      */
-    suspend fun groupsOf(database: BennuDatabase, ownerPublicKey: HexKey): List<LocalChatRoom> =
+    suspend fun groupsOf(database: GizaDatabase, ownerPublicKey: HexKey): List<LocalChatRoom> =
         database.chatRoomDao().getChatRoomListByUserPublicKey(ownerPublicKey).filter { couldGuard(database, it) }
 
     /** Whether [room] is a group that could guard a member's wallet: [groupsOf]'s one rule, for a room on its own page too. */
-    suspend fun couldGuard(database: BennuDatabase, room: LocalChatRoom): Boolean {
+    suspend fun couldGuard(database: GizaDatabase, room: LocalChatRoom): Boolean {
         if (room.chatRoom.mlsGroupState == null) return false
         val members = room.localParticipants.map { it.participant.participantPublicKey.lowercase() }.toSet()
         return members.size >= ChatRoomType.MINIMUM_ROBUST_GROUP_SIZE || groupKeyFor(database, room.chatRoom.id) != null
     }
 
     /** Why [chatRoomId] cannot guard a wallet for this profile on [chain], or null when it can. */
-    suspend fun refusal(database: BennuDatabase, chatRoomId: String, canSign: Boolean, chain: Chain): Refusal? {
+    suspend fun refusal(database: GizaDatabase, chatRoomId: String, canSign: Boolean, chain: Chain): Refusal? {
         if (!canSign) return Refusal.CANNOT_SIGN
         if (!GroupWalletRollout.offersMemberWalletsOn(chain)) return Refusal.NOT_ON_THIS_NETWORK
         val room = database.chatRoomDao().findChatRoomById(chatRoomId)
@@ -210,7 +210,7 @@ object MemberWalletManager {
      * group, and every group above it whose key it passes down. Null when this
      * device does not know the group's key.
      */
-    suspend fun reachOf(database: BennuDatabase, chatRoomId: String): Int? =
+    suspend fun reachOf(database: GizaDatabase, chatRoomId: String): Int? =
         groupKeyFor(database, chatRoomId)?.let { it.guardians.size + 1 }
 
     /**
@@ -220,7 +220,7 @@ object MemberWalletManager {
      * grant in [request] carries. Null when this device does not know the
      * group's key, or the group is not open. `docs/member-wallet-delay.md`.
      */
-    suspend fun delaysOf(database: BennuDatabase, chatRoomId: String): List<Long>? {
+    suspend fun delaysOf(database: GizaDatabase, chatRoomId: String): List<Long>? {
         val key = groupKeyFor(database, chatRoomId) ?: return null
         val policy = policyFor(database, chatRoomId) as? MemberWalletPolicyEvent.Policy.Open ?: return null
         return listOf(policy.delay) + key.guardians.map { it.delay }
@@ -241,7 +241,7 @@ object MemberWalletManager {
      * @throws IllegalStateException with the [Refusal] when it cannot be asked
      */
     suspend fun request(
-        database: BennuDatabase,
+        database: GizaDatabase,
         chatRoomId: String,
         memberPrivateKey: PrivateKey,
         chain: Chain,
@@ -306,7 +306,7 @@ object MemberWalletManager {
      * @throws IllegalStateException when a new request is needed and this group
      * cannot be asked now, with the [Refusal]
      */
-    suspend fun askAgain(database: BennuDatabase, wallet: MemberWallet, memberPrivateKey: PrivateKey): MemberWallet {
+    suspend fun askAgain(database: GizaDatabase, wallet: MemberWallet, memberPrivateKey: PrivateKey): MemberWallet {
         val request = Event.fromJsonOrNull(wallet.requestJson) ?: throw IllegalStateException("The stored request does not read")
         if (judgePolicy(database, wallet.guardingChatRoomId, request) is PolicyJudgement.At) {
             send(database, wallet.guardingChatRoomId, request)
@@ -326,7 +326,7 @@ object MemberWalletManager {
      * from then on its addresses may have been paid. Before, none was ever
      * offered, so no coin can be behind the key.
      */
-    suspend fun discard(database: BennuDatabase, walletId: String) {
+    suspend fun discard(database: GizaDatabase, walletId: String) {
         val wallet = database.memberWalletDao().getById(walletId) ?: return
         check(certificatesOf(database, wallet.guardingChatRoomId).none { it.walletId == walletId }) {
             "A group guards this wallet: its key is not discarded"
@@ -335,7 +335,7 @@ object MemberWalletManager {
     }
 
     /** The request into [chatRoomId], whole, as an inner event's content: see `MemberWalletRequestEvent`. */
-    private suspend fun send(database: BennuDatabase, chatRoomId: String, request: Event) {
+    private suspend fun send(database: GizaDatabase, chatRoomId: String, request: Event) {
         queue(
             database = database,
             chatRoomId = chatRoomId,
@@ -346,7 +346,7 @@ object MemberWalletManager {
         )
     }
 
-    private suspend fun sponsorIfSigner(database: BennuDatabase, chatRoomId: String, memberPublicKey: HexKey, request: Event) {
+    private suspend fun sponsorIfSigner(database: GizaDatabase, chatRoomId: String, memberPublicKey: HexKey, request: Event) {
         if (!FrostSigningManager.canSign(database, chatRoomId)) return
         val room = database.chatRoomDao().findChatRoomById(chatRoomId) ?: return
         runCatching { putToGroup(database, room, memberPublicKey, request) }
@@ -402,7 +402,7 @@ object MemberWalletManager {
      * has certified for this profile -- which includes wallets made on another
      * of its devices.
      */
-    suspend fun walletsOf(database: BennuDatabase, ownerPublicKey: HexKey): List<MemberWalletRow> {
+    suspend fun walletsOf(database: GizaDatabase, ownerPublicKey: HexKey): List<MemberWalletRow> {
         val stored = database.memberWalletDao().getByOwner(ownerPublicKey)
         val certified = database.groupSignedEventDao().getByKind(MemberWalletCertificateEvent.KIND)
             .filter { MemberWalletCertificateEvent.memberOf(it.toEvent()).equals(ownerPublicKey, ignoreCase = true) }
@@ -433,7 +433,7 @@ object MemberWalletManager {
     }
 
     private suspend fun row(
-        database: BennuDatabase,
+        database: GizaDatabase,
         walletId: String,
         groupChatRoomId: String,
         label: String?,
@@ -449,14 +449,14 @@ object MemberWalletManager {
     }
 
     /** [ownerPublicKey]'s wallet [walletId], or null when this device knows of none. */
-    suspend fun walletOf(database: BennuDatabase, ownerPublicKey: HexKey, walletId: String): MemberWalletRow? =
+    suspend fun walletOf(database: GizaDatabase, ownerPublicKey: HexKey, walletId: String): MemberWalletRow? =
         walletsOf(database, ownerPublicKey).firstOrNull { it.walletId == walletId }
 
     /**
      * [walletId]'s descriptors with its private key in them, or null when the key
      * is not on this device. See `MemberWalletDerivation.privateDescriptors`.
      */
-    suspend fun exportKey(database: BennuDatabase, ownerPublicKey: HexKey, walletId: String): Pair<String, String>? {
+    suspend fun exportKey(database: GizaDatabase, ownerPublicKey: HexKey, walletId: String): Pair<String, String>? {
         val row = walletOf(database, ownerPublicKey, walletId) ?: return null
         val key = row.stored?.walletPrivateKey?.let { PrivateKey.fromHex(it) } ?: return null
         return MemberWalletDerivation.privateDescriptors(key, row.account)
@@ -474,7 +474,7 @@ object MemberWalletManager {
      * @throws IllegalStateException when the key is not here, the wallet is not
      * certified, the spend fails a check or is over the cap
      */
-    suspend fun signSpend(database: BennuDatabase, ownerPublicKey: HexKey, walletId: String, psbt: Psbt, at: Instant = Clock.System.now()): Transaction {
+    suspend fun signSpend(database: GizaDatabase, ownerPublicKey: HexKey, walletId: String, psbt: Psbt, at: Instant = Clock.System.now()): Transaction {
         val row = walletOf(database, ownerPublicKey, walletId) ?: throw IllegalStateException("No such wallet")
         check(row.state == WalletState.OPEN) { "Only a certified wallet whose key is here can spend" }
         val key = PrivateKey.fromHex(checkNotNull(row.stored).walletPrivateKey)
@@ -508,7 +508,7 @@ object MemberWalletManager {
      * and -- with [confirmations] non-null -- seen, and confirmed once it is at
      * least one deep.
      */
-    suspend fun recordChain(database: BennuDatabase, txid: String, confirmations: Int?, broadcastAt: Instant? = null, at: Instant = Clock.System.now()) {
+    suspend fun recordChain(database: GizaDatabase, txid: String, confirmations: Int?, broadcastAt: Instant? = null, at: Instant = Clock.System.now()) {
         val spend = database.memberWalletDao().getSpend(txid) ?: return
         val updated = spend.copy(
             broadcastAt = broadcastAt ?: spend.broadcastAt,
@@ -525,7 +525,7 @@ object MemberWalletManager {
      * wallets this group guards, newest first. One per wallet -- the `d` tag makes
      * two certificates for one wallet replacements, and they say the same thing.
      */
-    suspend fun certificatesOf(database: BennuDatabase, chatRoomId: String): List<MemberWalletCertificateEvent.Verified> =
+    suspend fun certificatesOf(database: GizaDatabase, chatRoomId: String): List<MemberWalletCertificateEvent.Verified> =
         database.groupSignedEventDao()
             .getByChatRoomIdAndKind(chatRoomId, MemberWalletCertificateEvent.KIND)
             .mapNotNull { MemberWalletCertificateEvent.verify(it.toEvent(), chatRoomId) }
@@ -536,7 +536,7 @@ object MemberWalletManager {
      * Every request a member has put into [chatRoomId] that checks out and asks
      * this room, newest first, one per wallet.
      */
-    suspend fun requestsIn(database: BennuDatabase, chatRoomId: String): List<MemberWalletRequestEvent.Verified> =
+    suspend fun requestsIn(database: GizaDatabase, chatRoomId: String): List<MemberWalletRequestEvent.Verified> =
         database.marmotInnerEventDao()
             .getByChatRoomAndKinds(chatRoomId, listOf(MemberWalletRequestEvent.KIND))
             .mapNotNull { MemberWalletRequestEvent.carried(it.asEvent()) }
@@ -556,7 +556,7 @@ object MemberWalletManager {
     }
 
     /** The session open in [chatRoomId] over [request]'s certificate, if one is still running. */
-    suspend fun openSessionFor(database: BennuDatabase, chatRoomId: String, request: Event): FrostSigningSession? {
+    suspend fun openSessionFor(database: GizaDatabase, chatRoomId: String, request: Event): FrostSigningSession? {
         val certificateId = certificateIdFor(chatRoomId, request)
         return database.frostSigningSessionDao().getSessionsForChatRoom(chatRoomId)
             .filter { it.stage != FrostSigningStage.FAILED && it.stage != FrostSigningStage.COMPLETE }
@@ -564,7 +564,7 @@ object MemberWalletManager {
     }
 
     /** Whether the latest session over [request]'s certificate in [chatRoomId] failed -- declined, or abandoned. */
-    suspend fun wasNotSigned(database: BennuDatabase, chatRoomId: String, request: Event): Boolean {
+    suspend fun wasNotSigned(database: GizaDatabase, chatRoomId: String, request: Event): Boolean {
         val certificateId = certificateIdFor(chatRoomId, request)
         val sessions = database.frostSigningSessionDao().getSessionsForChatRoom(chatRoomId)
             .filter { session -> database.frostSigningSessionDao().getItems(session.id).any { it.eventId == certificateId } }
@@ -575,7 +575,7 @@ object MemberWalletManager {
      * The requests in [chatRoomId] still waiting for somebody to put them to the
      * group: no certificate for the wallet, and no session running over one.
      */
-    suspend fun awaitingSponsor(database: BennuDatabase, chatRoomId: String): List<MemberWalletRequestEvent.Verified> {
+    suspend fun awaitingSponsor(database: GizaDatabase, chatRoomId: String): List<MemberWalletRequestEvent.Verified> {
         val certified = certificatesOf(database, chatRoomId).map { it.walletId }.toSet()
         return requestsIn(database, chatRoomId)
             .filter { it.reading.walletId !in certified }
@@ -605,7 +605,7 @@ object MemberWalletManager {
      * and the delay on its own leaf: [judgePolicy], `docs/member-wallet-delay.md`.
      */
     suspend fun refuseCertificate(
-        database: BennuDatabase,
+        database: GizaDatabase,
         chatRoomId: String,
         thresholdPublicKey: HexKey,
         certificate: Event,
@@ -667,7 +667,7 @@ object MemberWalletManager {
      * Read from the request, not the certificate, so the member's screen and a
      * sponsor's device can ask it before there is a certificate to check.
      */
-    suspend fun judgePolicy(database: BennuDatabase, chatRoomId: String, request: Event): PolicyJudgement {
+    suspend fun judgePolicy(database: GizaDatabase, chatRoomId: String, request: Event): PolicyJudgement {
         val reading = MemberWalletRequestEvent.read(request)
             ?: return PolicyJudgement.Refused("is not a request this group could have been asked", Why.NOT_THE_GROUPS)
         val carried = reading.policy
@@ -697,7 +697,7 @@ object MemberWalletManager {
      * device would refuse the certificate itself -- a quorum should never be asked
      * for what the proposer's own device knows is wrong.
      */
-    suspend fun putToGroup(database: BennuDatabase, groupRoom: LocalChatRoom, userPublicKey: HexKey, request: Event): FrostSigningSession {
+    suspend fun putToGroup(database: GizaDatabase, groupRoom: LocalChatRoom, userPublicKey: HexKey, request: Event): FrostSigningSession {
         val chatRoomId = groupRoom.chatRoom.id
         val reading = MemberWalletRequestEvent.verified(request)?.reading
             ?: throw IllegalStateException("This request does not check out")
@@ -743,7 +743,7 @@ object MemberWalletManager {
      * wallets*, which is never mixed into its subgroups: a row there is a
      * person, not a room.
      */
-    suspend fun memberWalletsOf(database: BennuDatabase, chatRoomId: String): List<GroupMemberWallet> {
+    suspend fun memberWalletsOf(database: GizaDatabase, chatRoomId: String): List<GroupMemberWallet> {
         suspend fun nameOf(publicKey: HexKey) = database.profileDao().getProfileByPublicKey(publicKey)?.humanReadableNameOrPubkey()
         val certified = certificatesOf(database, chatRoomId).map {
             GroupMemberWallet(it.walletId, it.memberPublicKey, nameOf(it.memberPublicKey), it.label, it.request, isCertified = true)
@@ -761,7 +761,7 @@ object MemberWalletManager {
      * and its parent, both here, is two ways in, each spending through its own
      * leaf.
      */
-    suspend fun guardedByGroupsHere(database: BennuDatabase, viewerPublicKey: HexKey, ownerPublicKey: HexKey): List<GuardedHere> =
+    suspend fun guardedByGroupsHere(database: GizaDatabase, viewerPublicKey: HexKey, ownerPublicKey: HexKey): List<GuardedHere> =
         database.chatRoomDao().getChatRoomListByUserPublicKey(viewerPublicKey)
             .filter { it.chatRoom.mlsGroupState != null }
             .flatMap { room ->
@@ -820,7 +820,7 @@ object MemberWalletManager {
             )
         }
 
-    private suspend fun noticesIn(database: BennuDatabase, chatRoomId: String): List<Event> =
+    private suspend fun noticesIn(database: GizaDatabase, chatRoomId: String): List<Event> =
         database.marmotInnerEventDao()
             .getByChatRoomAndKinds(chatRoomId, listOf(GroupKeyNoticeEvent.KIND))
             .map { it.asEvent() }
@@ -838,7 +838,7 @@ object MemberWalletManager {
      * every inner event is: a row, which `encryptAndSendMarmotInnerEvent` sends.
      */
     internal suspend fun queue(
-        database: BennuDatabase,
+        database: GizaDatabase,
         chatRoomId: String,
         userPublicKey: HexKey,
         tags: Array<Array<String>>,

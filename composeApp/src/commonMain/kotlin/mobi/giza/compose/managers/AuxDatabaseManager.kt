@@ -1,12 +1,12 @@
-package com.machankura.bennu.compose.managers
+package mobi.giza.compose.managers
 
 class AuxDatabaseManager(
-    bennuGlobal: com.machankura.bennu.compose.BennuGlobal
+    gizaGlobal: mobi.giza.compose.GizaGlobal
 ) {
     val auxDatabase by lazy {
-        com.machankura.bennu.compose.database.builder.getRoomDatabase(
-            com.machankura.bennu.compose.database.builder.PlatformDatabaseBuilder.getDatabaseBuilder(
-                bennuGlobal.platformContext
+        mobi.giza.compose.database.builder.getRoomDatabase(
+            mobi.giza.compose.database.builder.PlatformDatabaseBuilder.getDatabaseBuilder(
+                gizaGlobal.platformContext
             )
         )
     }
@@ -17,9 +17,9 @@ class AuxDatabaseManager(
      * We may also decide to just use the normal DB and manage what's saved better...
      */
     val inMemoryAuxDatabase by lazy {
-        com.machankura.bennu.compose.database.builder.getRoomDatabase(
-            com.machankura.bennu.compose.database.builder.PlatformDatabaseBuilder.getInMemoryDatabaseBuilder(
-                bennuGlobal.platformContext
+        mobi.giza.compose.database.builder.getRoomDatabase(
+            mobi.giza.compose.database.builder.PlatformDatabaseBuilder.getInMemoryDatabaseBuilder(
+                gizaGlobal.platformContext
             )
         )
     }

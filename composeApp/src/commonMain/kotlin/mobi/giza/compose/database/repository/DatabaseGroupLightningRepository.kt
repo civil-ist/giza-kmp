@@ -1,33 +1,33 @@
-package com.machankura.bennu.compose.database.repository
+package mobi.giza.compose.database.repository
 
-import com.machankura.bennu.compose.database.BennuDatabase
-import com.machankura.bennu.compose.database.model.IcebergKeySession
-import com.machankura.bennu.compose.database.model.IcebergParticipantMessage
-import com.machankura.bennu.compose.database.model.intermdiate.LocalChatRoom
-import com.machankura.bennu.compose.database.model.types.IcebergApprovalStep
-import com.machankura.bennu.compose.managers.FrostSigningManager
-import com.machankura.bennu.compose.database.model.FrostSigningSession
-import com.machankura.bennu.compose.database.model.GroupLightningInvoiceRow
-import com.machankura.bennu.compose.database.model.GroupLightningPaymentRow
-import com.machankura.bennu.compose.managers.GroupLightningAuthorisations
-import com.machankura.bennu.compose.managers.GroupLightningCoSigner
-import com.machankura.bennu.compose.managers.GroupLightningOperatorManager
-import com.machankura.bennu.compose.managers.GroupLightningReports
-import com.machankura.bennu.compose.managers.GroupLightningWalletManager
-import com.machankura.bennu.compose.managers.GroupWalletManager
+import mobi.giza.compose.database.GizaDatabase
+import mobi.giza.compose.database.model.IcebergKeySession
+import mobi.giza.compose.database.model.IcebergParticipantMessage
+import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
+import mobi.giza.compose.database.model.types.IcebergApprovalStep
+import mobi.giza.compose.managers.FrostSigningManager
+import mobi.giza.compose.database.model.FrostSigningSession
+import mobi.giza.compose.database.model.GroupLightningInvoiceRow
+import mobi.giza.compose.database.model.GroupLightningPaymentRow
+import mobi.giza.compose.managers.GroupLightningAuthorisations
+import mobi.giza.compose.managers.GroupLightningCoSigner
+import mobi.giza.compose.managers.GroupLightningOperatorManager
+import mobi.giza.compose.managers.GroupLightningReports
+import mobi.giza.compose.managers.GroupLightningWalletManager
+import mobi.giza.compose.managers.GroupWalletManager
 import fr.acinq.phoenixd.conf.LSP
-import com.machankura.bennu.compose.managers.IcebergRitualManager
-import com.machankura.bennu.compose.nostr.lightning.GroupLightningAuthorisationEvent
-import com.machankura.bennu.compose.nostr.lightning.GroupLightningEvents
-import com.machankura.bennu.compose.repository.GroupLightningRepository
+import mobi.giza.compose.managers.IcebergRitualManager
+import mobi.giza.compose.nostr.lightning.GroupLightningAuthorisationEvent
+import mobi.giza.compose.nostr.lightning.GroupLightningEvents
+import mobi.giza.compose.repository.GroupLightningRepository
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import fr.acinq.bitcoin.Chain
-import com.machankura.bennu.compose.managers.GroupLightningSweeps
-import com.machankura.bennu.compose.wallet.lightning.GroupSweep
+import mobi.giza.compose.managers.GroupLightningSweeps
+import mobi.giza.compose.wallet.lightning.GroupSweep
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
-class DatabaseGroupLightningRepository(private val database: BennuDatabase) : GroupLightningRepository {
+class DatabaseGroupLightningRepository(private val database: GizaDatabase) : GroupLightningRepository {
     override suspend fun completedCeremony(chatRoomId: String): IcebergKeySession? = IcebergRitualManager.completedKey(database, chatRoomId)
 
     override suspend fun lightningWallet(chatRoomId: String, chain: Chain): GroupLightningWalletManager.Wallet? =

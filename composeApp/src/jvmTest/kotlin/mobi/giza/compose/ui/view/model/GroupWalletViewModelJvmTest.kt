@@ -1,26 +1,26 @@
-package com.machankura.bennu.compose.ui.view.model
+package mobi.giza.compose.ui.view.model
 
-import com.machankura.bennu.compose.wallet.GroupOnchainWallets
-import com.machankura.bennu.compose.wallet.FakeElectrum
+import mobi.giza.compose.wallet.GroupOnchainWallets
+import mobi.giza.compose.wallet.FakeElectrum
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.CoroutineScope
 import kotlin.test.assertTrue
-import com.machankura.bennu.compose.nostr.subgroup.WalletPolicyReading
-import com.machankura.bennu.compose.nostr.subgroup.SubgroupWalletPolicy
-import com.machankura.bennu.compose.database.model.ChatRoom
-import com.machankura.bennu.compose.database.model.FrostSigningSession
-import com.machankura.bennu.compose.database.model.GroupSignedEvent
-import com.machankura.bennu.compose.database.model.intermdiate.LocalChatRoom
-import com.machankura.bennu.compose.managers.GroupWalletDerivation
-import com.machankura.bennu.compose.nostr.wallet.GroupWallet
-import com.machankura.bennu.compose.nostr.wallet.GroupWalletStatementEvent
-import com.machankura.bennu.compose.repository.ChatRepository
-import com.machankura.bennu.compose.repository.FrostSigningRepository
-import com.machankura.bennu.compose.ui.view.state.GroupWalletUIState
-import com.machankura.bennu.compose.ui.view.state.SpendStatus
-import com.machankura.bennu.compose.wallet.GroupWalletRollout
-import com.machankura.bennu.compose.database.model.types.FrostSigningStage
+import mobi.giza.compose.nostr.subgroup.WalletPolicyReading
+import mobi.giza.compose.nostr.subgroup.SubgroupWalletPolicy
+import mobi.giza.compose.database.model.ChatRoom
+import mobi.giza.compose.database.model.FrostSigningSession
+import mobi.giza.compose.database.model.GroupSignedEvent
+import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
+import mobi.giza.compose.managers.GroupWalletDerivation
+import mobi.giza.compose.nostr.wallet.GroupWallet
+import mobi.giza.compose.nostr.wallet.GroupWalletStatementEvent
+import mobi.giza.compose.repository.ChatRepository
+import mobi.giza.compose.repository.FrostSigningRepository
+import mobi.giza.compose.ui.view.state.GroupWalletUIState
+import mobi.giza.compose.ui.view.state.SpendStatus
+import mobi.giza.compose.wallet.GroupWalletRollout
+import mobi.giza.compose.database.model.types.FrostSigningStage
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.core.Kind
 import fr.acinq.bitcoin.ByteVector32
@@ -188,7 +188,7 @@ class GroupWalletViewModelJvmTest {
     private val certificate = com.vitorpamplona.quartz.nip01Core.core.Event(
         "c".repeat(64), "b".repeat(64), 1_700_000_000, 30329, emptyArray(), chatRoomId, "f".repeat(128)
     )
-    private val guardians = com.machankura.bennu.compose.managers.GuardianDerivation.grant(
+    private val guardians = mobi.giza.compose.managers.GuardianDerivation.grant(
         PrivateKey(ByteVector32(Hex.decode("9a4e47".padStart(64, '0')))).publicKey().toString(),
         "b".repeat(64), emptyList(), chatRoomId,
     )
@@ -200,7 +200,7 @@ class GroupWalletViewModelJvmTest {
         override suspend fun walletPolicyOf(chatRoomId: String): WalletPolicyReading? = policy
 
         override suspend fun groupWalletGuardedOpening(chatRoomId: String, chain: Chain) =
-            com.machankura.bennu.compose.managers.GroupWalletManager.GuardedOpening(
+            mobi.giza.compose.managers.GroupWalletManager.GuardedOpening(
                 GroupWalletDerivation.account(
                     PrivateKey(ByteVector32(Hex.decode("1c0ffee".padStart(64, '0')))).publicKey().toString(),
                     chain, guardians = guardians,
@@ -309,7 +309,7 @@ class GroupWalletViewModelJvmTest {
         listOf(fr.acinq.bitcoin.TxOut(fr.acinq.bitcoin.Satoshi(60_000), GroupWalletDerivation.derive(account, 0, 0).pubkeyScript)), 0,
     )
 
-    private val spend: com.machankura.bennu.compose.wallet.GroupSpend.Checked = run {
+    private val spend: mobi.giza.compose.wallet.GroupSpend.Checked = run {
         val first = GroupWalletDerivation.derive(account, 0, 0)
         val change = GroupWalletDerivation.derive(account, 1, 0)
         val tx = fr.acinq.bitcoin.Transaction(
@@ -319,13 +319,13 @@ class GroupWalletViewModelJvmTest {
                 fr.acinq.bitcoin.TxOut(fr.acinq.bitcoin.Satoshi(29_000), change.pubkeyScript),
             ), 0,
         )
-        val psbt = com.machankura.bennu.compose.wallet.GroupSpend.psbtOf(tx, listOf(coinTx.txOut[0] to first), mapOf(1 to change), account)
-        (com.machankura.bennu.compose.wallet.GroupSpend.check(psbt, account) as com.machankura.bennu.compose.wallet.GroupSpend.Result.Ok).checked
+        val psbt = mobi.giza.compose.wallet.GroupSpend.psbtOf(tx, listOf(coinTx.txOut[0] to first), mapOf(1 to change), account)
+        (mobi.giza.compose.wallet.GroupSpend.check(psbt, account) as mobi.giza.compose.wallet.GroupSpend.Result.Ok).checked
     }
 
-    private val signedRow = com.machankura.bennu.compose.database.model.GroupTransaction(
+    private val signedRow = mobi.giza.compose.database.model.GroupTransaction(
         frostSigningSessionId = "spend-1", chatRoomId = chatRoomId, chain = "mainnet", account = 0,
-        psbt = com.machankura.bennu.compose.wallet.GroupSpend.encode(spend.psbt), txid = spend.tx.txid.toString(), signedTransaction = "00",
+        psbt = mobi.giza.compose.wallet.GroupSpend.encode(spend.psbt), txid = spend.tx.txid.toString(), signedTransaction = "00",
     )
 
     private inner class SpendingRepository : FrostSigningRepository by FrostSigningRepository.NO_OP_FROST_SIGNING_REPOSITORY {
@@ -351,13 +351,13 @@ class GroupWalletViewModelJvmTest {
             }
         }
         val row = loaded.spends.single()
-        assertEquals(com.machankura.bennu.compose.ui.view.state.SpendStatus.SIGNED, row.status)
+        assertEquals(mobi.giza.compose.ui.view.state.SpendStatus.SIGNED, row.status)
         assertEquals(true, row.canBump)
 
         model.bumpFee("spend-1", onSuccess = {}, onFailure = {})
         runBlocking { withTimeout(5_000) { while (signing.proposed == null) delay(10) } }
 
-        val bumped = (com.machankura.bennu.compose.wallet.GroupSpend.check(signing.proposed!!, account) as com.machankura.bennu.compose.wallet.GroupSpend.Result.Ok).checked
+        val bumped = (mobi.giza.compose.wallet.GroupSpend.check(signing.proposed!!, account) as mobi.giza.compose.wallet.GroupSpend.Result.Ok).checked
         assertEquals(spend.tx.txIn.map { it.outPoint }, bumped.tx.txIn.map { it.outPoint })
         assertEquals(spend.feeratePerVbyte * 2, bumped.feeratePerVbyte)
     }

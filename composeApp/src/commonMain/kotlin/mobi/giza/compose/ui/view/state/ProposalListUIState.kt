@@ -1,12 +1,12 @@
-package com.machankura.bennu.compose.ui.view.state
+package mobi.giza.compose.ui.view.state
 
 import kotlin.time.Clock
 import kotlin.time.Instant
-import com.machankura.bennu.compose.database.model.FrostSigningSession
-import com.machankura.bennu.compose.database.model.intermdiate.LocalChatRoom
-import com.machankura.bennu.compose.database.model.types.FrostSigningStage
-import com.machankura.bennu.compose.managers.FrostSigningManager
-import com.machankura.bennu.compose.text.ProposedEvent
+import mobi.giza.compose.database.model.FrostSigningSession
+import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
+import mobi.giza.compose.database.model.types.FrostSigningStage
+import mobi.giza.compose.managers.FrostSigningManager
+import mobi.giza.compose.text.ProposedEvent
 
 sealed interface ProposalListUIState {
     data class Loaded(

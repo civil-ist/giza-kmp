@@ -1,8 +1,8 @@
-package com.machankura.bennu.compose.managers
+package mobi.giza.compose.managers
 
 import com.vitorpamplona.quartz.marmot.mls.group.MlsGroup
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
-import com.machankura.bennu.compose.extensions.toHex
+import mobi.giza.compose.extensions.toHex
 
 /**
  * The fields of a group's Marmot state, read from whichever profile the group is on.

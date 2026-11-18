@@ -1,11 +1,11 @@
-package com.machankura.bennu.compose.ui.composable.navigation
+package mobi.giza.compose.ui.composable.navigation
 
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteType
-import com.machankura.bennu.compose.ui.composable.navigation.routes.ActiveProfileRoute
-import com.machankura.bennu.compose.ui.composable.navigation.routes.HomeRoute
-import com.machankura.bennu.compose.ui.composable.navigation.routes.SearchRoute
-import com.machankura.bennu.compose.ui.theme.Breakpoint
+import mobi.giza.compose.ui.composable.navigation.routes.ActiveProfileRoute
+import mobi.giza.compose.ui.composable.navigation.routes.HomeRoute
+import mobi.giza.compose.ui.composable.navigation.routes.SearchRoute
+import mobi.giza.compose.ui.theme.Breakpoint
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull

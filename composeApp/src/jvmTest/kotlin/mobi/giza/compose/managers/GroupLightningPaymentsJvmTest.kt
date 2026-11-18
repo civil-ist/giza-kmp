@@ -1,9 +1,9 @@
-package com.machankura.bennu.compose.managers
+package mobi.giza.compose.managers
 
-import com.machankura.bennu.compose.database.model.MarmotGroupEvent
-import com.machankura.bennu.compose.database.model.NostrEvent
-import com.machankura.bennu.compose.nostr.lightning.GroupLightningAuthorisationEvent
-import com.machankura.bennu.compose.text.ProposedEvent
+import mobi.giza.compose.database.model.MarmotGroupEvent
+import mobi.giza.compose.database.model.NostrEvent
+import mobi.giza.compose.nostr.lightning.GroupLightningAuthorisationEvent
+import mobi.giza.compose.text.ProposedEvent
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.toHexKey
 import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
@@ -185,7 +185,7 @@ class GroupLightningPaymentsJvmTest {
         assertIs<GroupLightningNode.State.Running>(node.start())
         val one = "c1".repeat(32)
         val two = "c2".repeat(32)
-        nodes.single().channels = listOf(one, two).map { com.machankura.bennu.compose.wallet.lightning.WalletWire.ChannelView(it, "Normal", 1_000_000, 1, 1, "dd".repeat(32), 0, 0) }
+        nodes.single().channels = listOf(one, two).map { mobi.giza.compose.wallet.lightning.WalletWire.ChannelView(it, "Normal", 1_000_000, 1, 1, "dd".repeat(32), 0, 0) }
 
         fixture.signSession(all, all[3], GroupLightningAuthorisations.proposeChannelAction(all[3].db, all[3].room, all[3].publicKey, wallet, one, force = false).id)
         fixture.signSession(all, all[2], GroupLightningAuthorisations.proposeChannelAction(all[2].db, all[2].room, all[2].publicKey, wallet, two, force = true).id)

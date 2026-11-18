@@ -1,8 +1,8 @@
-package com.machankura.bennu.compose.ui.view.state
+package mobi.giza.compose.ui.view.state
 
 import fr.acinq.phoenix.data.WalletId
-import com.machankura.bennu.compose.identity.CredentialProblem
-import com.machankura.bennu.compose.identity.SignInCredential
+import mobi.giza.compose.identity.CredentialProblem
+import mobi.giza.compose.identity.SignInCredential
 
 /**
  * The sign-in screen's four states. Problems with the *input* are not one of them: those

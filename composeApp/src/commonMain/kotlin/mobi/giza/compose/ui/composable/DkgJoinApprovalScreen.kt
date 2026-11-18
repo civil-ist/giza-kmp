@@ -1,13 +1,13 @@
-package com.machankura.bennu.compose.ui.composable
+package mobi.giza.compose.ui.composable
 
-import com.machankura.bennu.compose.ui.composable.widgets.delayText
-import com.machankura.bennu.compose.nostr.subgroup.SubgroupWalletPolicy
-import com.machankura.bennu.compose.managers.GuardianDerivation
-import com.machankura.bennu.compose.database.model.subgroupWalletPolicy
+import mobi.giza.compose.ui.composable.widgets.delayText
+import mobi.giza.compose.nostr.subgroup.SubgroupWalletPolicy
+import mobi.giza.compose.managers.GuardianDerivation
+import mobi.giza.compose.database.model.subgroupWalletPolicy
 import org.jetbrains.compose.resources.stringResource
-import bennu.composeapp.generated.resources.the_subgroup_s_wallet_will_not_be_guarded
-import bennu.composeapp.generated.resources.the_subgroup_s_wallet_will_be_guarded
-import bennu.composeapp.generated.resources.Res
+import mobi.giza.compose.resources.the_subgroup_s_wallet_will_not_be_guarded
+import mobi.giza.compose.resources.the_subgroup_s_wallet_will_be_guarded
+import mobi.giza.compose.resources.Res
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -16,13 +16,13 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import com.machankura.bennu.compose.database.model.types.DkgApprovalStep
-import com.machankura.bennu.compose.repository.ChatRepository
-import com.machankura.bennu.compose.repository.DkgRepository
+import mobi.giza.compose.database.model.types.DkgApprovalStep
+import mobi.giza.compose.repository.ChatRepository
+import mobi.giza.compose.repository.DkgRepository
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
-import com.machankura.bennu.compose.identity.Identity
+import mobi.giza.compose.identity.Identity
 import kotlinx.coroutines.flow.StateFlow
-import com.machankura.bennu.compose.ui.theme.spacing
+import mobi.giza.compose.ui.theme.spacing
 
 /**
  * Asks whether to join a shared key ceremony somebody else opened.

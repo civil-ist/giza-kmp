@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.wallet
+package mobi.giza.compose.wallet
 
 import co.touchlab.kermit.Logger
 import fr.acinq.bitcoin.Chain

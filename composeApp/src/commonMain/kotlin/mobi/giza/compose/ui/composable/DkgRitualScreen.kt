@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.ui.composable
+package mobi.giza.compose.ui.composable
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -42,11 +42,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import bennu.composeapp.generated.resources.abandon
-import bennu.composeapp.generated.resources.abandon_ceremony
-import bennu.composeapp.generated.resources.abandon_this_key_ceremony_question
-import bennu.composeapp.generated.resources.cancel
-import bennu.composeapp.generated.resources.it_ends_for_everyone_in_it_no_key_is_created
+import mobi.giza.compose.resources.abandon
+import mobi.giza.compose.resources.abandon_ceremony
+import mobi.giza.compose.resources.abandon_this_key_ceremony_question
+import mobi.giza.compose.resources.cancel
+import mobi.giza.compose.resources.it_ends_for_everyone_in_it_no_key_is_created
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -60,70 +60,70 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.machankura.bennu.compose.database.model.ChatRoom
-import com.machankura.bennu.compose.database.model.DkgSession
-import com.machankura.bennu.compose.database.model.intermdiate.LocalChatRoom
-import com.machankura.bennu.compose.database.model.intermdiate.LocalParticipant
-import com.machankura.bennu.compose.database.model.types.DkgRitualStage
-import com.machankura.bennu.compose.database.model.types.FrostSigningStage
-import com.machankura.bennu.compose.extensions.memberName
-import com.machankura.bennu.compose.repository.ChatRepository
-import com.machankura.bennu.compose.repository.DkgRepository
-import com.machankura.bennu.compose.ui.composable.widgets.LoadingDataIndicator
-import com.machankura.bennu.compose.ui.composable.widgets.profile.ProfileColor
-import com.machankura.bennu.compose.ui.theme.BennuTheme
-import com.machankura.bennu.compose.database.model.types.DkgApprovalStep
-import com.machankura.bennu.compose.ui.composable.navigation.routes.DkgJoinApprovalRoute
-import com.machankura.bennu.compose.ui.composable.navigation.routes.SelectSubgroupAdminsRoute
-import com.machankura.bennu.compose.ui.composable.navigation.routes.CreateSharedKeyRoute
-import com.machankura.bennu.compose.ui.composable.navigation.routes.DkgRound1ApprovalRoute
-import com.machankura.bennu.compose.ui.composable.navigation.routes.DkgRound2ApprovalRoute
-import com.machankura.bennu.compose.ui.composable.navigation.routes.Route
-import com.machankura.bennu.compose.ui.view.model.DkgRitualViewModel
-import com.machankura.bennu.compose.ui.view.state.DkgRitualUIState
+import mobi.giza.compose.database.model.ChatRoom
+import mobi.giza.compose.database.model.DkgSession
+import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
+import mobi.giza.compose.database.model.intermdiate.LocalParticipant
+import mobi.giza.compose.database.model.types.DkgRitualStage
+import mobi.giza.compose.database.model.types.FrostSigningStage
+import mobi.giza.compose.extensions.memberName
+import mobi.giza.compose.repository.ChatRepository
+import mobi.giza.compose.repository.DkgRepository
+import mobi.giza.compose.ui.composable.widgets.LoadingDataIndicator
+import mobi.giza.compose.ui.composable.widgets.profile.ProfileColor
+import mobi.giza.compose.ui.theme.GizaTheme
+import mobi.giza.compose.database.model.types.DkgApprovalStep
+import mobi.giza.compose.ui.composable.navigation.routes.DkgJoinApprovalRoute
+import mobi.giza.compose.ui.composable.navigation.routes.SelectSubgroupAdminsRoute
+import mobi.giza.compose.ui.composable.navigation.routes.CreateSharedKeyRoute
+import mobi.giza.compose.ui.composable.navigation.routes.DkgRound1ApprovalRoute
+import mobi.giza.compose.ui.composable.navigation.routes.DkgRound2ApprovalRoute
+import mobi.giza.compose.ui.composable.navigation.routes.Route
+import mobi.giza.compose.ui.view.model.DkgRitualViewModel
+import mobi.giza.compose.ui.view.state.DkgRitualUIState
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
-import com.machankura.bennu.compose.database.model.FrostSigningSession
-import com.machankura.bennu.compose.identity.Identity
+import mobi.giza.compose.database.model.FrostSigningSession
+import mobi.giza.compose.identity.Identity
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import com.machankura.bennu.compose.ui.theme.spacing
-import com.machankura.bennu.compose.ui.composable.widgets.Decorative
-import bennu.composeapp.generated.resources.Res
+import mobi.giza.compose.ui.theme.spacing
+import mobi.giza.compose.ui.composable.widgets.Decorative
+import mobi.giza.compose.resources.Res
 import org.jetbrains.compose.resources.stringResource
-import bennu.composeapp.generated.resources.create_the_admin_room
+import mobi.giza.compose.resources.create_the_admin_room
 import androidx.compose.material.icons.filled.AccountTree
-import bennu.composeapp.generated.resources.create_the_subgroup
-import bennu.composeapp.generated.resources.ask_the_parent_group_to_certify
-import bennu.composeapp.generated.resources.before_the_subgroup_exists_its_parent_signs
-import bennu.composeapp.generated.resources.the_parent_group_is_certifying_this_subgroup
-import bennu.composeapp.generated.resources.the_parent_group_could_not_certify_this_subgroup
-import bennu.composeapp.generated.resources.the_parent_group_has_certified_this_subgroup
-import bennu.composeapp.generated.resources.key
-import bennu.composeapp.generated.resources.members
-import bennu.composeapp.generated.resources.nothing_was_created_and_no_key_exists_it_is
-import bennu.composeapp.generated.resources.review_and_confirm
-import bennu.composeapp.generated.resources.review_and_contribute
-import bennu.composeapp.generated.resources.review_and_join
-import bennu.composeapp.generated.resources.shared_key
-import bennu.composeapp.generated.resources.the_ceremony_was_abandoned
-import bennu.composeapp.generated.resources.the_group_has_a_shared_key
-import bennu.composeapp.generated.resources.the_group_has_agreed_what_the_admin_room
-import bennu.composeapp.generated.resources.the_group_could_not_agree_what_the_admin
-import bennu.composeapp.generated.resources.the_group_is_agreeing_what_the_admin_room
-import bennu.composeapp.generated.resources.agree_the_groups_signing_key
-import bennu.composeapp.generated.resources.before_the_room_exists_the_group_signs
-import bennu.composeapp.generated.resources.try_again
-import bennu.composeapp.generated.resources.your_share_of_it_is_on_this_device_only_your
-import bennu.composeapp.generated.resources.of
-import bennu.composeapp.generated.resources.of_members_will_be_needed_to_sign_with_this
-import bennu.composeapp.generated.resources.shared_key_for
+import mobi.giza.compose.resources.create_the_subgroup
+import mobi.giza.compose.resources.ask_the_parent_group_to_certify
+import mobi.giza.compose.resources.before_the_subgroup_exists_its_parent_signs
+import mobi.giza.compose.resources.the_parent_group_is_certifying_this_subgroup
+import mobi.giza.compose.resources.the_parent_group_could_not_certify_this_subgroup
+import mobi.giza.compose.resources.the_parent_group_has_certified_this_subgroup
+import mobi.giza.compose.resources.key
+import mobi.giza.compose.resources.members
+import mobi.giza.compose.resources.nothing_was_created_and_no_key_exists_it_is
+import mobi.giza.compose.resources.review_and_confirm
+import mobi.giza.compose.resources.review_and_contribute
+import mobi.giza.compose.resources.review_and_join
+import mobi.giza.compose.resources.shared_key
+import mobi.giza.compose.resources.the_ceremony_was_abandoned
+import mobi.giza.compose.resources.the_group_has_a_shared_key
+import mobi.giza.compose.resources.the_group_has_agreed_what_the_admin_room
+import mobi.giza.compose.resources.the_group_could_not_agree_what_the_admin
+import mobi.giza.compose.resources.the_group_is_agreeing_what_the_admin_room
+import mobi.giza.compose.resources.agree_the_groups_signing_key
+import mobi.giza.compose.resources.before_the_room_exists_the_group_signs
+import mobi.giza.compose.resources.try_again
+import mobi.giza.compose.resources.your_share_of_it_is_on_this_device_only_your
+import mobi.giza.compose.resources.of
+import mobi.giza.compose.resources.of_members_will_be_needed_to_sign_with_this
+import mobi.giza.compose.resources.shared_key_for
 import androidx.compose.material3.SnackbarHost
-import com.machankura.bennu.compose.ui.composable.widgets.LocalSnackbarHostState
-import com.machankura.bennu.compose.ui.composable.widgets.NavigateBackButton
-import com.machankura.bennu.compose.ui.theme.readableContent
-import com.machankura.bennu.compose.ui.composable.widgets.ScreenStateTransition
-import com.machankura.bennu.compose.ui.composable.widgets.buttons.ExtendedFab
-import com.machankura.bennu.compose.ui.theme.ConformancePreviews
+import mobi.giza.compose.ui.composable.widgets.LocalSnackbarHostState
+import mobi.giza.compose.ui.composable.widgets.NavigateBackButton
+import mobi.giza.compose.ui.theme.readableContent
+import mobi.giza.compose.ui.composable.widgets.ScreenStateTransition
+import mobi.giza.compose.ui.composable.widgets.buttons.ExtendedFab
+import mobi.giza.compose.ui.theme.ConformancePreviews
 
 /**
  * One shared-key ceremony: a ChillDKG ritual, shown as a ladder of rounds so
@@ -860,7 +860,7 @@ private fun RitualStep(
 @ConformancePreviews
 @Composable
 private fun DkgRitualScreenPreview() {
-    BennuTheme {
+    GizaTheme {
         Surface(modifier = Modifier.fillMaxSize()) {
             DkgRitualScreen(
                 activeUserPublicKey = "",

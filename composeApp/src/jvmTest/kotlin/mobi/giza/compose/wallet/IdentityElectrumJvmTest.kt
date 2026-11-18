@@ -1,9 +1,9 @@
-package com.machankura.bennu.compose.wallet
+package mobi.giza.compose.wallet
 
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
-import com.machankura.bennu.compose.identity.Identity
-import com.machankura.bennu.compose.identity.IdentityKind
-import com.machankura.bennu.compose.identity.toWalletId
+import mobi.giza.compose.identity.Identity
+import mobi.giza.compose.identity.IdentityKind
+import mobi.giza.compose.identity.toWalletId
 import fr.acinq.bitcoin.Chain
 import fr.acinq.bitcoin.PrivateKey
 import fr.acinq.bitcoin.byteVector32

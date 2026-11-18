@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.network.sockets
+package mobi.giza.compose.network.sockets
 
 import kotlin.test.Test
 import kotlin.test.assertEquals

@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.extensions
+package mobi.giza.compose.extensions
 
 import fr.acinq.phoenix.PhoenixGlobal
 import fr.acinq.phoenix.data.StartBusinessResult

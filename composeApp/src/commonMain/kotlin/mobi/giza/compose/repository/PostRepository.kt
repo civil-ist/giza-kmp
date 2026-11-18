@@ -1,3 +1,3 @@
-package com.machankura.bennu.compose.repository
+package mobi.giza.compose.repository
 
 interface PostRepository

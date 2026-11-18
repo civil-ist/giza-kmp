@@ -1,6 +1,6 @@
-package com.machankura.bennu.compose.nostr.subgroup.tags
+package mobi.giza.compose.nostr.subgroup.tags
 
-import com.machankura.bennu.compose.nostr.subgroup.SubgroupWalletPolicy
+import mobi.giza.compose.nostr.subgroup.SubgroupWalletPolicy
 
 /**
  * A subgroup's wallet policy, as its parent decided it:

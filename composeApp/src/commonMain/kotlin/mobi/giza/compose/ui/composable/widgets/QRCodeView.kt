@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.ui.composable.widgets
+package mobi.giza.compose.ui.composable.widgets
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -14,15 +14,15 @@ import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import com.machankura.bennu.compose.ui.theme.LocalExtendedColors
+import mobi.giza.compose.ui.theme.LocalExtendedColors
 import io.github.alexzhirkevich.qrose.options.QrBrush
 import io.github.alexzhirkevich.qrose.options.QrLogoPadding
 import io.github.alexzhirkevich.qrose.options.QrLogoShape
 import io.github.alexzhirkevich.qrose.options.solid
 import io.github.alexzhirkevich.qrose.rememberQrCodePainter
 import org.jetbrains.compose.resources.painterResource
-import bennu.composeapp.generated.resources.Res
-import bennu.composeapp.generated.resources.compose_multiplatform
+import mobi.giza.compose.resources.Res
+import mobi.giza.compose.resources.compose_multiplatform
 
 class QRCodeBackgroundPainter(
     private val painter: Painter,

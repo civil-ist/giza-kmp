@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.network.sockets
+package mobi.giza.compose.network.sockets
 
 typealias SocketConnectionOpenedCallback = (url: String) -> Unit
 typealias SocketConnectionClosedCallback = (url: String, error: Throwable?) -> Unit

@@ -1,18 +1,18 @@
-package com.machankura.bennu.compose.managers
+package mobi.giza.compose.managers
 
 import co.touchlab.kermit.Logger
-import com.machankura.bennu.compose.database.BennuDatabase
-import com.machankura.bennu.compose.database.model.ChatMessage
-import com.machankura.bennu.compose.database.model.DkgSession
-import com.machankura.bennu.compose.database.model.IcebergKeySession
-import com.machankura.bennu.compose.database.model.IcebergParticipantMessage
-import com.machankura.bennu.compose.database.model.MarmotInnerEvent
-import com.machankura.bennu.compose.database.model.intermdiate.LocalChatRoom
-import com.machankura.bennu.compose.database.model.types.IcebergApprovalStep
-import com.machankura.bennu.compose.database.model.types.IcebergRitualStage
-import com.machankura.bennu.compose.extensions.toHex
-import com.machankura.bennu.compose.network.serialization.CommonJson
-import com.machankura.bennu.compose.nostr.lightning.GroupLightningEvents
+import mobi.giza.compose.database.GizaDatabase
+import mobi.giza.compose.database.model.ChatMessage
+import mobi.giza.compose.database.model.DkgSession
+import mobi.giza.compose.database.model.IcebergKeySession
+import mobi.giza.compose.database.model.IcebergParticipantMessage
+import mobi.giza.compose.database.model.MarmotInnerEvent
+import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
+import mobi.giza.compose.database.model.types.IcebergApprovalStep
+import mobi.giza.compose.database.model.types.IcebergRitualStage
+import mobi.giza.compose.extensions.toHex
+import mobi.giza.compose.network.serialization.CommonJson
+import mobi.giza.compose.nostr.lightning.GroupLightningEvents
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.core.Kind
@@ -112,7 +112,7 @@ object IcebergRitualManager {
         onchainKey.participantPublicKeySet()?.let { IcebergDkg.deployableThresholds(it.size) }.orEmpty()
 
     /** The thresholds a ceremony in [chatRoomId] could use now, over [holdersInRoom]; empty if none. */
-    suspend fun thresholds(database: BennuDatabase, chatRoomId: String): List<Int> {
+    suspend fun thresholds(database: GizaDatabase, chatRoomId: String): List<Int> {
         val onchainKey = FrostSigningManager.completedKey(database, chatRoomId) ?: return emptyList()
         return IcebergDkg.deployableThresholds(holdersInRoom(database, chatRoomId, onchainKey).size)
     }
@@ -125,7 +125,7 @@ object IcebergRitualManager {
      * The removal commit is an earlier epoch than any proposal sent after it, so a device reading a
      * proposal has already applied it, and every device computes the same set.
      */
-    suspend fun holdersInRoom(database: BennuDatabase, chatRoomId: String, onchainKey: DkgSession): Set<HexKey> {
+    suspend fun holdersInRoom(database: GizaDatabase, chatRoomId: String, onchainKey: DkgSession): Set<HexKey> {
         val holders = onchainKey.participantPublicKeySet()?.map { it.lowercase() }?.toSet().orEmpty()
         val inRoom = database.participantDao().findParticipantsByChatRoomId(chatRoomId).filter { it.deletedAt == null }.map { it.participantPublicKey.lowercase() }.toSet()
         return holders intersect inRoom
@@ -148,7 +148,7 @@ object IcebergRitualManager {
      *   wallet there first (decision D2), because that wallet is where the Lightning wallet closes to.
      */
     suspend fun proposeCeremony(
-        database: BennuDatabase,
+        database: GizaDatabase,
         localChatRoom: LocalChatRoom,
         userPublicKey: HexKey,
         nostrPrivateKey: ByteArray,
@@ -199,7 +199,7 @@ object IcebergRitualManager {
 
     /** Feeds one inbound ceremony message in and advances as far as it will go. Safe to call twice. */
     suspend fun processCeremonyPayload(
-        database: BennuDatabase,
+        database: GizaDatabase,
         localChatRoom: LocalChatRoom,
         innerEvent: Event,
         userPublicKey: HexKey,
@@ -221,7 +221,7 @@ object IcebergRitualManager {
     }
 
     private suspend fun acceptProposal(
-        database: BennuDatabase,
+        database: GizaDatabase,
         localChatRoom: LocalChatRoom,
         innerEvent: Event,
         sessionId: String,
@@ -286,7 +286,7 @@ object IcebergRitualManager {
         return session
     }
 
-    private suspend fun replayStoredMessages(database: BennuDatabase, session: IcebergKeySession) {
+    private suspend fun replayStoredMessages(database: GizaDatabase, session: IcebergKeySession) {
         database.marmotInnerEventDao()
             .getByChatRoomAndKinds(chatRoomId = session.chatRoomId, kinds = GroupLightningEvents.CEREMONY.toList())
             .filter { it.kind != GroupLightningEvents.CEREMONY_PROPOSAL && it.tags.any { t -> t.size >= 2 && t[0] == SESSION_TAG && t[1] == session.id } }
@@ -297,7 +297,7 @@ object IcebergRitualManager {
     }
 
     /** Files one message, first copy wins. False when the message ends the ceremony. */
-    private suspend fun record(database: BennuDatabase, session: IcebergKeySession, innerEvent: Event): Boolean {
+    private suspend fun record(database: GizaDatabase, session: IcebergKeySession, innerEvent: Event): Boolean {
         val sender = innerEvent.pubKey.lowercase()
         when (innerEvent.kind) {
             GroupLightningEvents.CEREMONY_PROPOSAL -> Unit
@@ -327,7 +327,7 @@ object IcebergRitualManager {
      * Takes every step the stored messages allow, stopping at the first that waits on somebody. Each step
      * asks whether its output exists rather than what the stage says, as [ChillDkgRitualManager.advance] does.
      */
-    private suspend fun advance(database: BennuDatabase, localChatRoom: LocalChatRoom, sessionId: String, nostrPrivateKey: ByteArray) {
+    private suspend fun advance(database: GizaDatabase, localChatRoom: LocalChatRoom, sessionId: String, nostrPrivateKey: ByteArray) {
         var session = database.icebergKeySessionDao().getSessionById(sessionId) ?: return
         if (session.stage == IcebergRitualStage.COMPLETE || session.stage == IcebergRitualStage.FAILED) return
         val dao = database.icebergKeySessionDao()
@@ -414,7 +414,7 @@ object IcebergRitualManager {
      * ChillDKG's blame -- the member at fault is the actionable part -- but with their name rather
      * than their index, since the index is an order of keys nobody sees.
      */
-    internal suspend fun describe(database: BennuDatabase, session: IcebergKeySession, failure: Throwable): String {
+    internal suspend fun describe(database: GizaDatabase, session: IcebergKeySession, failure: Throwable): String {
         suspend fun named(index: Int?): String = index
             ?.let { session.participants().getOrNull(it - 1) }
             ?.let { "@" + ChatMessage.memberName(database, it) }
@@ -435,7 +435,7 @@ object IcebergRitualManager {
     }
 
     /** Every participant's commitments, or null while any are missing. */
-    private suspend fun commitmentsOf(database: BennuDatabase, session: IcebergKeySession, params: IcebergDkg.Params): Map<Int, IcebergDkg.Commitments>? {
+    private suspend fun commitmentsOf(database: GizaDatabase, session: IcebergKeySession, params: IcebergDkg.Params): Map<Int, IcebergDkg.Commitments>? {
         val messages = database.icebergKeySessionDao().getMessagesByKind(session.id, GroupLightningEvents.DKG_ROUND_1)
         if (messages.size < params.n) return null
         return messages.associate { m ->
@@ -446,7 +446,7 @@ object IcebergRitualManager {
     }
 
     /** What every other participant revealed to this device, decrypted, or null while any are missing. */
-    private suspend fun revealsTo(database: BennuDatabase, session: IcebergKeySession, me: Int, nostrPrivateKey: ByteArray): Map<Int, Map<Int, ByteVector32>>? {
+    private suspend fun revealsTo(database: GizaDatabase, session: IcebergKeySession, me: Int, nostrPrivateKey: ByteArray): Map<Int, Map<Int, ByteVector32>>? {
         val messages = database.icebergKeySessionDao().getMessagesByKind(session.id, GroupLightningEvents.DKG_ROUND_2)
             .filter { it.participantPublicKey != session.userPublicKey.lowercase() }
         if (messages.size < session.participantCount - 1) return null
@@ -468,13 +468,13 @@ object IcebergRitualManager {
      * What this ceremony is waiting on its owner for, or null. Only ever [IcebergApprovalStep.JOIN]: it
      * is the one gate in [advance].
      */
-    suspend fun pendingApproval(database: BennuDatabase, session: IcebergKeySession): IcebergApprovalStep? {
+    suspend fun pendingApproval(database: GizaDatabase, session: IcebergKeySession): IcebergApprovalStep? {
         if (session.stage == IcebergRitualStage.COMPLETE || session.stage == IcebergRitualStage.FAILED) return null
         return if (session.joinApprovedAt == null) IcebergApprovalStep.JOIN else null
     }
 
     /** Records that this device's owner agreed to [step] and runs on. A step it is not waiting on is a no-op. */
-    suspend fun approve(database: BennuDatabase, localChatRoom: LocalChatRoom, sessionId: String, step: IcebergApprovalStep, nostrPrivateKey: ByteArray) {
+    suspend fun approve(database: GizaDatabase, localChatRoom: LocalChatRoom, sessionId: String, step: IcebergApprovalStep, nostrPrivateKey: ByteArray) {
         val session = database.icebergKeySessionDao().getSessionById(sessionId) ?: return
         if (pendingApproval(database, session) != step) {
             logger.i("Ceremony $sessionId is not waiting on $step; ignoring the approval")
@@ -496,7 +496,7 @@ object IcebergRitualManager {
      * this is for a ceremony that stopped at a gate a build before this one had, and that nothing will
      * arrive to move, since the others are waiting on this device.
      */
-    suspend fun resume(database: BennuDatabase, localChatRoom: LocalChatRoom, sessionId: String, nostrPrivateKey: ByteArray) =
+    suspend fun resume(database: GizaDatabase, localChatRoom: LocalChatRoom, sessionId: String, nostrPrivateKey: ByteArray) =
         advance(database, localChatRoom, sessionId, nostrPrivateKey)
 
     /**
@@ -504,7 +504,7 @@ object IcebergRitualManager {
      * key's is (`docs/ceremony-creation.md`, decision 3): any of them could already end it by going
      * quiet, and saying so lets the others stop waiting. False when it is already over.
      */
-    suspend fun abandon(database: BennuDatabase, localChatRoom: LocalChatRoom, sessionId: String): Boolean {
+    suspend fun abandon(database: GizaDatabase, localChatRoom: LocalChatRoom, sessionId: String): Boolean {
         val session = database.icebergKeySessionDao().getSessionById(sessionId) ?: return false
         if (session.stage == IcebergRitualStage.COMPLETE || session.stage == IcebergRitualStage.FAILED) return false
         val reason = "@${ChatMessage.memberName(database, session.userPublicKey)} abandoned it."
@@ -518,7 +518,7 @@ object IcebergRitualManager {
      * telling the group who had not taken their part. Every participant's device does this, so several
      * may say it; the first failure each device files is the one it keeps.
      */
-    suspend fun abandonOverdue(database: BennuDatabase, userPublicKey: HexKey, now: Instant = Clock.System.now()) {
+    suspend fun abandonOverdue(database: GizaDatabase, userPublicKey: HexKey, now: Instant = Clock.System.now()) {
         for (session in database.icebergKeySessionDao().getRunningSessions()) {
             if (session.userPublicKey != userPublicKey || now < deadlineOf(session)) continue
             val localChatRoom = database.chatRoomDao().findChatRoomById(session.chatRoomId) ?: continue
@@ -533,7 +533,7 @@ object IcebergRitualManager {
      * Why an overdue ceremony stopped: the members missing from the first round this device does not
      * have from everyone, which is who the ceremony was waiting on.
      */
-    internal suspend fun overdueReason(database: BennuDatabase, session: IcebergKeySession): String {
+    internal suspend fun overdueReason(database: GizaDatabase, session: IcebergKeySession): String {
         val dao = database.icebergKeySessionDao()
         val missing = listOf(GroupLightningEvents.DKG_ROUND_1, GroupLightningEvents.DKG_ROUND_2, GroupLightningEvents.DKG_ROUND_3)
             .firstNotNullOfOrNull { kind ->
@@ -548,15 +548,15 @@ object IcebergRitualManager {
     }
 
     /** The share this device holds for the room's newest completed ceremony, with what it is a share of. */
-    suspend fun completedKey(database: BennuDatabase, chatRoomId: String): IcebergKeySession? =
+    suspend fun completedKey(database: GizaDatabase, chatRoomId: String): IcebergKeySession? =
         database.icebergKeySessionDao().getSessionsForChatRoom(chatRoomId).firstOrNull { it.stage == IcebergRitualStage.COMPLETE && it.share != null }
 
     fun shareOf(session: IcebergKeySession): Share? = session.share?.let { Share(it.hexToByteArray()) }
 
-    private suspend fun own(database: BennuDatabase, session: IcebergKeySession, kind: Kind): IcebergParticipantMessage? =
+    private suspend fun own(database: GizaDatabase, session: IcebergKeySession, kind: Kind): IcebergParticipantMessage? =
         database.icebergKeySessionDao().getMessage(session.id, kind, session.userPublicKey.lowercase())
 
-    private suspend fun update(database: BennuDatabase, session: IcebergKeySession, transform: (IcebergKeySession) -> IcebergKeySession): IcebergKeySession {
+    private suspend fun update(database: GizaDatabase, session: IcebergKeySession, transform: (IcebergKeySession) -> IcebergKeySession): IcebergKeySession {
         val current = database.icebergKeySessionDao().getSessionById(session.id) ?: session
         val updated = transform(current)
         if (updated == current) return current
@@ -565,19 +565,19 @@ object IcebergRitualManager {
         return stamped
     }
 
-    private suspend fun moveTo(database: BennuDatabase, session: IcebergKeySession, stage: IcebergRitualStage): IcebergKeySession = update(database, session) { current ->
+    private suspend fun moveTo(database: GizaDatabase, session: IcebergKeySession, stage: IcebergRitualStage): IcebergKeySession = update(database, session) { current ->
         val settled = current.stage == IcebergRitualStage.COMPLETE || current.stage == IcebergRitualStage.FAILED
         if (settled || current.stage.ordinal >= stage.ordinal) current else current.copy(stage = stage)
     }
 
-    private suspend fun fail(database: BennuDatabase, session: IcebergKeySession, reason: String, culprit: HexKey = session.userPublicKey) {
+    private suspend fun fail(database: GizaDatabase, session: IcebergKeySession, reason: String, culprit: HexKey = session.userPublicKey) {
         val current = database.icebergKeySessionDao().getSessionById(session.id) ?: session
         if (current.stage == IcebergRitualStage.FAILED) return
         update(database, current) { it.copy(stage = IcebergRitualStage.FAILED, failureReason = reason, root = null) }
         announce(database, current, ChatMessage.TYPE_ICEBERG_FAILED, "abandoned the Lightning wallet's key ceremony. No key was created, and it is safe to run it again.", culprit)
     }
 
-    private suspend fun announceApprovalNeeded(database: BennuDatabase, session: IcebergKeySession, step: IcebergApprovalStep) {
+    private suspend fun announceApprovalNeeded(database: GizaDatabase, session: IcebergKeySession, step: IcebergApprovalStep) {
         val asked = (database.icebergKeySessionDao().getSessionById(session.id) ?: session).approvalRequestedThrough
         if (asked != null && asked.ordinal >= step.ordinal) return
         update(database, session) { it.copy(approvalRequestedThrough = step) }
@@ -592,7 +592,7 @@ object IcebergRitualManager {
         announce(database, session, type, content, session.userPublicKey)
     }
 
-    private suspend fun announceStep(database: BennuDatabase, session: IcebergKeySession, kind: Kind, actor: HexKey) {
+    private suspend fun announceStep(database: GizaDatabase, session: IcebergKeySession, kind: Kind, actor: HexKey) {
         val (type, content) = when (kind) {
             GroupLightningEvents.DKG_ROUND_1 -> ChatMessage.TYPE_ICEBERG_COMMITTED to
                 "joined the Lightning wallet's key ceremony, committing to their contributions before anyone reveals one."
@@ -605,7 +605,7 @@ object IcebergRitualManager {
         announce(database, session, type, content, actor)
     }
 
-    private suspend fun announce(database: BennuDatabase, session: IcebergKeySession, messageType: String, content: String, actor: HexKey) {
+    private suspend fun announce(database: GizaDatabase, session: IcebergKeySession, messageType: String, content: String, actor: HexKey) {
         database.chatMessageDao().upsert(
             ChatMessage(
                 senderPublicKey = actor,
@@ -621,7 +621,7 @@ object IcebergRitualManager {
         )
     }
 
-    private suspend fun publishOwn(database: BennuDatabase, localChatRoom: LocalChatRoom, session: IcebergKeySession, kind: Kind, content: String) {
+    private suspend fun publishOwn(database: GizaDatabase, localChatRoom: LocalChatRoom, session: IcebergKeySession, kind: Kind, content: String) {
         broadcast(database, localChatRoom, session, kind, content)
         val dao = database.icebergKeySessionDao()
         val me = session.userPublicKey.lowercase()
@@ -636,7 +636,7 @@ object IcebergRitualManager {
      * checked against, and inside MLS naming them leaks nothing.
      */
     private suspend fun broadcast(
-        database: BennuDatabase,
+        database: GizaDatabase,
         localChatRoom: LocalChatRoom,
         session: IcebergKeySession,
         kind: Kind,

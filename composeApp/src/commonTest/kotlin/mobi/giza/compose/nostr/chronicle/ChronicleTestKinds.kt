@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.nostr.chronicle
+package mobi.giza.compose.nostr.chronicle
 
 import com.vitorpamplona.quartz.nip01Core.metadata.MetadataEvent
 import com.vitorpamplona.quartz.nip10Notes.TextNoteEvent

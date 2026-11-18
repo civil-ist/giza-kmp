@@ -1,6 +1,6 @@
-package com.machankura.bennu.compose.ui.view.state
+package mobi.giza.compose.ui.view.state
 
-import com.machankura.bennu.compose.database.model.Profile
+import mobi.giza.compose.database.model.Profile
 
 /**
  * The person behind a pasted npub, before a chat with them is started.
@@ -47,6 +47,6 @@ sealed interface ProfilePreviewUIState {
         data object Checking : Readiness
 
         /** The relays have had their time and no key package came. */
-        data object NotYetOnBennu : Readiness
+        data object NotYetOnGiza : Readiness
     }
 }

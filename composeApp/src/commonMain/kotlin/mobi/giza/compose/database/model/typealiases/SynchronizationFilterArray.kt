@@ -1,3 +1,3 @@
-package com.machankura.bennu.compose.database.model.typealiases
+package mobi.giza.compose.database.model.typealiases
 
-typealias SynchronizationFilterArray = Array<com.machankura.bennu.compose.database.model.types.SynchronizationFilter>
+typealias SynchronizationFilterArray = Array<mobi.giza.compose.database.model.types.SynchronizationFilter>

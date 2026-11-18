@@ -1,12 +1,12 @@
-package com.machankura.bennu.compose.wallet.lightning
+package mobi.giza.compose.wallet.lightning
 
 import co.touchlab.kermit.Logger
-import com.machankura.bennu.compose.database.BennuDatabase
-import com.machankura.bennu.compose.managers.GroupLightningNode
-import com.machankura.bennu.compose.managers.GroupLightningOperatorManager
-import com.machankura.bennu.compose.managers.GroupLightningWalletManager
-import com.machankura.bennu.compose.managers.IcebergRitualManager
-import com.machankura.bennu.compose.wallet.GroupLightningRollout
+import mobi.giza.compose.database.GizaDatabase
+import mobi.giza.compose.managers.GroupLightningNode
+import mobi.giza.compose.managers.GroupLightningOperatorManager
+import mobi.giza.compose.managers.GroupLightningWalletManager
+import mobi.giza.compose.managers.IcebergRitualManager
+import mobi.giza.compose.wallet.GroupLightningRollout
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import fr.acinq.bitcoin.Chain
 import kotlinx.coroutines.CoroutineScope
@@ -35,7 +35,7 @@ import kotlin.time.Duration.Companion.minutes
  * in the background is the next piece of work, and the nomination screen says so meanwhile.
  */
 class GroupLightningNodes(
-    private val database: BennuDatabase,
+    private val database: GizaDatabase,
     private val userPublicKey: HexKey,
     private val scope: CoroutineScope,
     private val peerFactory: suspend (GroupLightningNode.NodeConfiguration) -> GroupLightningNode.PeerHandle,

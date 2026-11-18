@@ -1,4 +1,4 @@
-package com.machankura.bennu.compose.database.model.intermdiate
+package mobi.giza.compose.database.model.intermdiate
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -14,33 +14,33 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.room3.Embedded
 import androidx.room3.Relation
-import com.machankura.bennu.compose.extensions.toFormattedTimeAndDateString
+import mobi.giza.compose.extensions.toFormattedTimeAndDateString
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
-import com.machankura.bennu.compose.database.model.NostrEvent
-import com.machankura.bennu.compose.database.model.Profile
-import com.machankura.bennu.compose.database.model.QuotedRelation
-import com.machankura.bennu.compose.ui.composable.widgets.content.RichContent
-import com.machankura.bennu.compose.ui.composable.widgets.profile.ProfileAvatar
-import com.machankura.bennu.compose.ui.theme.BennuTheme
-import com.machankura.bennu.compose.ui.theme.ConformancePreviews
+import mobi.giza.compose.database.model.NostrEvent
+import mobi.giza.compose.database.model.Profile
+import mobi.giza.compose.database.model.QuotedRelation
+import mobi.giza.compose.ui.composable.widgets.content.RichContent
+import mobi.giza.compose.ui.composable.widgets.profile.ProfileAvatar
+import mobi.giza.compose.ui.theme.GizaTheme
+import mobi.giza.compose.ui.theme.ConformancePreviews
 
 data class LocalQuotedNostrEvent(
-    @Embedded val quotedRelation: com.machankura.bennu.compose.database.model.QuotedRelation,
+    @Embedded val quotedRelation: mobi.giza.compose.database.model.QuotedRelation,
 
     @Relation(
         parentColumns = ["quotedNostrEventId"],
         entityColumns = ["id"]
     )
-    val nostrEvent: com.machankura.bennu.compose.database.model.NostrEvent,
+    val nostrEvent: mobi.giza.compose.database.model.NostrEvent,
 
     @Relation(
         parentColumns = ["quotedProfilePublicKey"],
         entityColumns = ["publicKey"]
     )
-    val profile: com.machankura.bennu.compose.database.model.Profile?,
+    val profile: mobi.giza.compose.database.model.Profile?,
 
     @Relation(
-        entity = com.machankura.bennu.compose.database.model.Mention::class,
+        entity = mobi.giza.compose.database.model.Mention::class,
         parentColumns = ["quotedNostrEventId"],
         entityColumns = ["mentioningNostrEventId"],
     )
@@ -79,7 +79,7 @@ data class LocalQuotedNostrEvent(
                         Text(
                             text = staticIdentifier,
                             style = MaterialTheme.typography.bodySmall,
-                            color = com.machankura.bennu.compose.ui.composable.widgets.profile.ProfileColor.fromProfile(profile)
+                            color = mobi.giza.compose.ui.composable.widgets.profile.ProfileColor.fromProfile(profile)
                         )
                     }
                 }
@@ -113,7 +113,7 @@ data class LocalQuotedNostrEvent(
 @ConformancePreviews
 @Composable
 private fun LocalQuotedNostrEventPreview() {
-    BennuTheme {
+    GizaTheme {
         Surface(
             modifier = Modifier.padding(20.dp)
         ) {

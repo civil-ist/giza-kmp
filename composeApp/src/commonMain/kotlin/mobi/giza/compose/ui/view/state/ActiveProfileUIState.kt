@@ -1,8 +1,8 @@
-package com.machankura.bennu.compose.ui.view.state
+package mobi.giza.compose.ui.view.state
 
 sealed interface ActiveProfileUIState {
     data class Loaded(
-        val localNostrEvent: com.machankura.bennu.compose.database.model.intermdiate.LocalNostrEvent
+        val localNostrEvent: mobi.giza.compose.database.model.intermdiate.LocalNostrEvent
     ): ActiveProfileUIState
 
     data object Error: ActiveProfileUIState
