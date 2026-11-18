@@ -7,7 +7,6 @@ import fr.acinq.phoenix.PhoenixGlobal
 import fr.acinq.phoenix.data.ElectrumConfig
 import fr.acinq.phoenix.data.WalletId
 import fr.acinq.phoenix.managers.DataStoreManager
-import fr.acinq.phoenix.managers.NodeParamsManager
 import fr.acinq.phoenix.managers.NostrCredentialManager
 import fr.acinq.phoenix.managers.SeedManager
 import fr.acinq.phoenix.managers.nostrPrivateKey
@@ -74,7 +73,7 @@ object IdentityWriter {
         globalPrefs.saveLastUsedAppCode(AppVersion.versionCode)
         val dataStoreManager = DataStoreManager(
             phoenixGlobal.ctx,
-            chain = NodeParamsManager.chain,
+            chain = PROFILE_CHAIN,
         )
         val userPrefs = dataStoreManager.loadUserPrefsForWallet(walletId = id)
         userPrefs.saveIsTorEnabled(isTorEnabled)
@@ -182,7 +181,7 @@ object IdentityWriter {
                         // wallet's -- fresh, as a new wallet's are, which is right: there is
                         // a new secret to back up. The files under the bare key's id would
                         // otherwise sit on the disk with nothing reading them.
-                        DataStoreManager(phoenixGlobal.ctx, chain = NodeParamsManager.chain).deleteNodeUserPrefs(bareKeyId)
+                        DataStoreManager(phoenixGlobal.ctx, chain = PROFILE_CHAIN).deleteNodeUserPrefs(bareKeyId)
                     }
                 }
             }
@@ -351,7 +350,7 @@ object IdentityWriter {
         NostrCredentialManager.writeToDisk(phoenixGlobal, EncryptedNostrCredentials.encrypt(existing - nostrPublicKey))
         log.i("forgot nostr credential for identity=$id")
 
-        DataStoreManager(phoenixGlobal.ctx, chain = NodeParamsManager.chain).deleteNodeUserPrefs(id)
+        DataStoreManager(phoenixGlobal.ctx, chain = PROFILE_CHAIN).deleteNodeUserPrefs(id)
 
         return ForgetNostrCredentialResult.Forgotten
     }

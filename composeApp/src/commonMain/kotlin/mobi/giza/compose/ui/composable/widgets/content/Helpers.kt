@@ -3,7 +3,6 @@ package mobi.giza.compose.ui.composable.widgets.content
 import com.vitorpamplona.quartz.nip68Picture.PictureEvent
 import com.vitorpamplona.quartz.nip71Video.VideoNormalEvent
 import com.vitorpamplona.quartz.nip71Video.VideoShortEvent
-import fr.acinq.lightning.payment.Bolt11Invoice
 import io.ktor.http.Url
 import io.ktor.http.fullPath
 import kotlinx.coroutines.Dispatchers
@@ -71,18 +70,15 @@ internal object Helpers {
         var lastEnd = 0
         var anyFound = false
         for (match in matches) {
-            val raw = match.value
-            val invoice = raw.removePrefix("lightning:").removePrefix("LIGHTNING:").lowercase()
-            val bolt11Invoice = Bolt11Invoice.read(invoice)
-            if (bolt11Invoice.isFailure) {
-                continue
-            }
-            val decoded = bolt11Invoice.get()
+            // Not decoded: Giza keeps no wallet and no longer carries lightning-kmp's
+            // decoder. An invoice is shown as one and opened in the device's wallet app,
+            // which is where it is checked (docs/giza-wallet-removal.md, W3).
+            val invoice = match.value.removePrefix("lightning:").removePrefix("LIGHTNING:").lowercase()
             anyFound = true
             if (match.range.first > lastEnd) {
                 result.add(ContentSegment.TextSegment(text.substring(lastEnd, match.range.first)))
             }
-            result.add(ContentSegment.LightningInvoiceSegment(invoice, decoded))
+            result.add(ContentSegment.LightningInvoiceSegment(invoice))
             lastEnd = match.range.last + 1
         }
         if (!anyFound) return listOf(ContentSegment.TextSegment(text))

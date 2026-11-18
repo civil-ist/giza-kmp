@@ -1,15 +1,15 @@
 package mobi.giza.compose.identity
 
+import com.vitorpamplona.quartz.utils.RandomInstance
+
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.room3.Room
 import co.touchlab.kermit.Logger
 import com.vitorpamplona.quartz.nip01Core.metadata.MetadataEvent
 import fr.acinq.bitcoin.PrivateKey
-import fr.acinq.lightning.Lightning
 import fr.acinq.phoenix.PhoenixGlobal
 import fr.acinq.phoenix.jvm.BusinessManager
 import fr.acinq.phoenix.managers.DataStoreManager
-import fr.acinq.phoenix.managers.NodeParamsManager
 import fr.acinq.phoenix.managers.NostrCredentialManager
 import fr.acinq.phoenix.managers.SeedManager
 import fr.acinq.phoenix.managers.computePreferencePath
@@ -85,7 +85,7 @@ class NpubPreviewRoundTripJvmTest {
     private val marmotRepository = DatabaseMarmotRepository(db, scope)
 
     private val log = Logger.withTag("NpubPreviewRoundTripJvmTest")
-    private val privateKey = PrivateKey(Lightning.randomBytes(32))
+    private val privateKey = PrivateKey(RandomInstance.bytes(32))
     private val publicKey = privateKey.nostrPublicKeyHex()
     private val at = Instant.fromEpochSeconds(1_700_000_000)
 
@@ -146,7 +146,7 @@ class NpubPreviewRoundTripJvmTest {
         assertEquals(publicKey, stored.nostrPublicKey)
 
         // 3. What the startup screen's NostrPublic branch does: an identity with nothing behind it.
-        val dataStoreManager = DataStoreManager(phoenixGlobal.ctx, chain = NodeParamsManager.chain)
+        val dataStoreManager = DataStoreManager(phoenixGlobal.ctx, chain = PROFILE_CHAIN)
         val identity = Identity.readOnly(
             id = stored.id,
             nostrPublicKey = stored.nostrPublicKey,
@@ -216,7 +216,7 @@ class NpubPreviewRoundTripJvmTest {
             signInViewModel().commit(SignInCredential.NostrSecret(privateKey, publicKey))
         )
         val stored = assertIs<StoredIdentity.NostrSecret>(listed()[signedIn.id])
-        val dataStoreManager = DataStoreManager(phoenixGlobal.ctx, chain = NodeParamsManager.chain)
+        val dataStoreManager = DataStoreManager(phoenixGlobal.ctx, chain = PROFILE_CHAIN)
         val identity = Identity.signing(
             id = stored.id,
             kind = IdentityKind.NostrSecret,

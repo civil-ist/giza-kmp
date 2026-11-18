@@ -1,8 +1,9 @@
 package mobi.giza.compose.ui.view.model
 
+import com.vitorpamplona.quartz.utils.RandomInstance
+
 import fr.acinq.bitcoin.MnemonicCode
 import fr.acinq.bitcoin.PrivateKey
-import fr.acinq.lightning.Lightning
 import fr.acinq.phoenix.managers.nostrPublicKeyHex
 import fr.acinq.phoenix.utils.MnemonicLanguage
 import kotlinx.coroutines.CompletableDeferred
@@ -18,7 +19,7 @@ import mobi.giza.compose.identity.StoredIdentity
  * fires.
  */
 fun SovereignWalletViewModel.seedProfileWriter(): NewProfileWriter = NewProfileWriter {
-    val words = MnemonicCode.toMnemonics(Lightning.randomBytes(16), MnemonicLanguage.English.wordlist())
+    val words = MnemonicCode.toMnemonics(RandomInstance.bytes(16), MnemonicLanguage.English.wordlist())
     val outcome = CompletableDeferred<Result<NewProfile>>()
     writeSeed(
         mnemonics = words,
@@ -31,7 +32,7 @@ fun SovereignWalletViewModel.seedProfileWriter(): NewProfileWriter = NewProfileW
 
 /** A profile that is a key: thirty-two random bytes, written the way a pasted nsec is. */
 fun SovereignWalletViewModel.bareKeyProfileWriter(): NewProfileWriter = NewProfileWriter {
-    val key = PrivateKey(Lightning.randomBytes(32))
+    val key = PrivateKey(RandomInstance.bytes(32))
     when (val result = writeNostrKey(key)) {
         is IdentityWriter.WriteNostrCredentialResult.Written -> Result.success(NewProfile(key.nostrPublicKeyHex(), result.id))
         is IdentityWriter.WriteNostrCredentialResult.AlreadyExists -> Result.failure(IllegalStateException("a fresh key collided with one already here"))

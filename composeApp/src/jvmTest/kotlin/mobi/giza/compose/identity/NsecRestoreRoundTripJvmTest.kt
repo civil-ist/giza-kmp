@@ -1,14 +1,14 @@
 package mobi.giza.compose.identity
 
+import com.vitorpamplona.quartz.utils.RandomInstance
+
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import co.touchlab.kermit.Logger
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import fr.acinq.bitcoin.PrivateKey
-import fr.acinq.lightning.Lightning
 import fr.acinq.phoenix.PhoenixGlobal
 import fr.acinq.phoenix.jvm.BusinessManager
 import fr.acinq.phoenix.managers.DataStoreManager
-import fr.acinq.phoenix.managers.NodeParamsManager
 import fr.acinq.phoenix.managers.NostrCredentialManager
 import fr.acinq.phoenix.managers.SeedManager
 import fr.acinq.phoenix.managers.computePreferencePath
@@ -62,7 +62,7 @@ class NsecRestoreRoundTripJvmTest {
     private lateinit var globalPrefs: GlobalPrefs
 
     private val log = Logger.withTag("NsecRestoreRoundTripJvmTest")
-    private val privateKey = PrivateKey(Lightning.randomBytes(32))
+    private val privateKey = PrivateKey(RandomInstance.bytes(32))
     private val at = Instant.fromEpochSeconds(1_700_000_000)
 
     @BeforeTest
@@ -124,7 +124,7 @@ class NsecRestoreRoundTripJvmTest {
         val stored = assertIs<StoredIdentity.NostrSecret>(identities[written.id], "the imported key is listed under the id the writer returned")
 
         // 3. What the startup screen's NostrSecret branch does: an identity, no node.
-        val dataStoreManager = DataStoreManager(phoenixGlobal.ctx, chain = NodeParamsManager.chain)
+        val dataStoreManager = DataStoreManager(phoenixGlobal.ctx, chain = PROFILE_CHAIN)
         val identity = Identity.signing(
             id = stored.id,
             kind = IdentityKind.NostrSecret,

@@ -1,13 +1,10 @@
 package mobi.giza.compose.identity
 
+import com.vitorpamplona.quartz.utils.RandomInstance
+
 import co.touchlab.kermit.Logger
 import fr.acinq.bitcoin.MnemonicCode
-import fr.acinq.bitcoin.byteVector
-import fr.acinq.lightning.Lightning
-import fr.acinq.lightning.crypto.LocalKeyManager
 import fr.acinq.phoenix.PhoenixGlobal
-import fr.acinq.phoenix.data.WalletId
-import fr.acinq.phoenix.managers.NodeParamsManager
 import fr.acinq.phoenix.managers.NostrCredentialManager
 import fr.acinq.phoenix.managers.SeedManager
 import fr.acinq.phoenix.managers.nostrPublicKeyHex
@@ -47,17 +44,12 @@ class SeedCredentialsJvmTest {
     private val log = Logger.withTag("SeedCredentialsJvmTest")
 
     private class Seed(val words: List<String>) {
-        val keyManager = LocalKeyManager(
-            seed = MnemonicCode.toSeed(words, "").byteVector(),
-            chain = NodeParamsManager.chain,
-            remoteSwapInExtendedPublicKey = NodeParamsManager.remoteSwapInXpub,
-        )
-        val walletId = WalletId(keyManager.nodeKeys.nodeKey.publicKey)
+        val walletId = PhraseKeys.profileId(words)
         val nostrKey = StoredIdentity.nostrPrivateKeyOf(words)
         val nostrPublicKey = nostrKey.nostrPublicKeyHex()
     }
 
-    private fun freshSeed() = Seed(MnemonicCode.toMnemonics(Lightning.randomBytes(16), MnemonicLanguage.English.wordlist()))
+    private fun freshSeed() = Seed(MnemonicCode.toMnemonics(RandomInstance.bytes(16), MnemonicLanguage.English.wordlist()))
 
     private val first = freshSeed()
     private val second = freshSeed()
@@ -150,7 +142,7 @@ class SeedCredentialsJvmTest {
     @Test
     fun `bare keys already in the file are untouched`() {
         writeSeedsOnly(first)
-        val bare = StoredIdentity.nostrSecret(fr.acinq.bitcoin.PrivateKey(Lightning.randomBytes(32)))
+        val bare = StoredIdentity.nostrSecret(fr.acinq.bitcoin.PrivateKey(RandomInstance.bytes(32)))
         NostrCredentialManager.writeToDisk(
             phoenixGlobal,
             EncryptedNostrCredentials.encrypt(mapOf(bare.nostrPublicKey to NostrCredential.Secret(bare.privateKey))),

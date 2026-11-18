@@ -1,15 +1,13 @@
 package mobi.giza.compose.identity
 
+import com.vitorpamplona.quartz.utils.RandomInstance
+
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import co.touchlab.kermit.Logger
 import fr.acinq.bitcoin.MnemonicCode
 import fr.acinq.bitcoin.PrivateKey
-import fr.acinq.bitcoin.byteVector
-import fr.acinq.lightning.Lightning
-import fr.acinq.lightning.crypto.LocalKeyManager
 import fr.acinq.phoenix.PhoenixGlobal
 import fr.acinq.phoenix.data.WalletId
-import fr.acinq.phoenix.managers.NodeParamsManager
 import fr.acinq.phoenix.managers.NostrCredentialManager
 import fr.acinq.phoenix.managers.SeedManager
 import fr.acinq.phoenix.managers.computePreferencePath
@@ -67,8 +65,8 @@ class IdentityWriterJvmTest {
     // Fresh keys per test, not fixed ones: DataStoreManager caches each id's preferences
     // in a companion object for the life of the process, so a fixed key would be served
     // the UserPrefs an earlier test created in an earlier temp directory.
-    private val first = PrivateKey(Lightning.randomBytes(32))
-    private val second = PrivateKey(Lightning.randomBytes(32))
+    private val first = PrivateKey(RandomInstance.bytes(32))
+    private val second = PrivateKey(RandomInstance.bytes(32))
 
     private val scope = CoroutineScope(Job())
 
@@ -101,13 +99,8 @@ class IdentityWriterJvmTest {
 
     /** Twelve fresh words, and what they derive. */
     private class Phrase {
-        val words: List<String> = MnemonicCode.toMnemonics(Lightning.randomBytes(16), MnemonicLanguage.English.wordlist())
-        private val keyManager = LocalKeyManager(
-            seed = MnemonicCode.toSeed(words, "").byteVector(),
-            chain = NodeParamsManager.chain,
-            remoteSwapInExtendedPublicKey = NodeParamsManager.remoteSwapInXpub,
-        )
-        val walletId = WalletId(keyManager.nodeKeys.nodeKey.publicKey)
+        val words: List<String> = MnemonicCode.toMnemonics(RandomInstance.bytes(16), MnemonicLanguage.English.wordlist())
+        val walletId = PhraseKeys.profileId(words)
         val nostrKey = StoredIdentity.nostrPrivateKeyOf(words)
         val nostrPublicKey = nostrKey.nostrPublicKeyHex()
     }

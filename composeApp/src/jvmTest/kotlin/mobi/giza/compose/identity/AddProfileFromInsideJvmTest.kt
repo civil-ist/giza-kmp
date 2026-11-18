@@ -1,14 +1,14 @@
 package mobi.giza.compose.identity
 
+import com.vitorpamplona.quartz.utils.RandomInstance
+
 import androidx.room3.Room
 import co.touchlab.kermit.Logger
 import fr.acinq.bitcoin.PrivateKey
-import fr.acinq.lightning.Lightning
 import fr.acinq.phoenix.PhoenixGlobal
 import fr.acinq.phoenix.data.WalletId
 import fr.acinq.phoenix.jvm.BusinessManager
 import fr.acinq.phoenix.managers.DataStoreManager
-import fr.acinq.phoenix.managers.NodeParamsManager
 import fr.acinq.phoenix.managers.nostrPublicKeyHex
 import fr.acinq.phoenix.security.JvmKeyStore
 import fr.acinq.phoenix.utils.PlatformContext
@@ -63,8 +63,8 @@ class AddProfileFromInsideJvmTest {
     private val marmotRepository = DatabaseMarmotRepository(db, scope)
 
     private val log = Logger.withTag("AddProfileFromInsideJvmTest")
-    private val keyA = PrivateKey(Lightning.randomBytes(32))
-    private val keyB = PrivateKey(Lightning.randomBytes(32))
+    private val keyA = PrivateKey(RandomInstance.bytes(32))
+    private val keyB = PrivateKey(RandomInstance.bytes(32))
 
     @BeforeTest
     fun setUp() {
@@ -98,7 +98,7 @@ class AddProfileFromInsideJvmTest {
     )
 
     private fun activated(stored: StoredIdentity.NostrSecret): Identity {
-        val dataStoreManager = DataStoreManager(phoenixGlobal.ctx, chain = NodeParamsManager.chain)
+        val dataStoreManager = DataStoreManager(phoenixGlobal.ctx, chain = PROFILE_CHAIN)
         return Identity.signing(
             id = stored.id,
             kind = IdentityKind.NostrSecret,

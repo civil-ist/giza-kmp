@@ -26,7 +26,6 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
-import androidx.compose.ui.unit.dp
 import co.touchlab.kermit.Logger
 import coil3.compose.AsyncImage
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
@@ -368,11 +367,7 @@ fun RichContent(
                             }
                         }
                         is ContentSegment.LightningInvoiceSegment -> {
-                            LightningInvoiceCard(
-                                invoice = segment.invoice,
-                                decoded = segment.decoded,
-                                onPayInvoice = noteActions?.onPayInvoice
-                            )
+                            LightningInvoiceCard(invoice = segment.invoice)
                         }
 //                        is ContentSegment.GroupInviteSegment -> {
 //                            GroupInviteCard(

@@ -4,7 +4,6 @@ import com.vitorpamplona.quartz.nip01Core.relay.normalizer.normalizeRelayUrl
 import com.vitorpamplona.quartz.nip19Bech32.entities.NAddress
 import com.vitorpamplona.quartz.nip19Bech32.entities.NEvent
 import com.vitorpamplona.quartz.nip19Bech32.entities.NProfile
-import fr.acinq.lightning.payment.Bolt11Invoice
 
 internal sealed interface ContentSegment {
 
@@ -82,6 +81,6 @@ internal sealed interface ContentSegment {
     }
     data class CustomEmojiSegment(val shortcode: String, val url: String) : ContentSegment
     data class HashtagSegment(val tag: String) : ContentSegment
-    data class LightningInvoiceSegment(val invoice: String, val decoded: Bolt11Invoice) : ContentSegment
+    data class LightningInvoiceSegment(val invoice: String) : ContentSegment
     data class GroupInviteSegment(val relayUrl: String, val groupId: String) : ContentSegment
 }

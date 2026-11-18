@@ -9,7 +9,6 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import co.touchlab.kermit.Logger
-import fr.acinq.lightning.logging.error
 import fr.acinq.phoenix.PhoenixGlobal
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import fr.acinq.bitcoin.PrivateKey
@@ -177,7 +176,7 @@ class SovereignWalletViewModel(
 
             val wallets: Map<WalletId, UserWallet> = when (val result = loadAndDecryptSeed(phoenixGlobal)) {
                 is DecryptSeedResult.Failure.SerializationError -> {
-                    log.error {"cannot deserialize seed file: "}
+                    log.e {"cannot deserialize seed file: "}
                     _listWalletState.value = ListWalletState.Error.Serialization
                     return@launch
                 }

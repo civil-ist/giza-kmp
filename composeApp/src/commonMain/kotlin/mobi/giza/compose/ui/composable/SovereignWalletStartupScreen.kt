@@ -1,5 +1,7 @@
 package mobi.giza.compose.ui.composable
 
+import mobi.giza.compose.identity.PROFILE_CHAIN
+
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -19,7 +21,6 @@ import mobi.giza.compose.ui.composable.widgets.LoadingDataIndicator
 import fr.acinq.phoenix.data.ListWalletState
 import fr.acinq.phoenix.data.WalletId
 import fr.acinq.phoenix.managers.DataStoreManager
-import fr.acinq.phoenix.managers.NodeParamsManager
 import fr.acinq.phoenix.utils.preferences.UserPrefs
 import fr.acinq.phoenix.utils.preferences.UserWalletMetadata
 import fr.acinq.phoenix.utils.preferences.getByWalletIdOrDefault
@@ -186,7 +187,7 @@ fun SovereignWalletStartupScreen(
                                     val metadata = remember { availableWalletMetadata.getByWalletIdOrDefault(stored.id) }
                                     val dataStoreManager = DataStoreManager(
                                         ctx = sovereignWalletViewModel.phoenixGlobal.ctx,
-                                        chain = NodeParamsManager.chain
+                                        chain = PROFILE_CHAIN
                                     )
                                     // The screen-lock gate wraps both kinds. It only ever needed the
                                     // id, to read the lock preferences, so it sits outside the branch

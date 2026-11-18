@@ -1,14 +1,14 @@
 package mobi.giza.compose.identity
 
+import com.vitorpamplona.quartz.utils.RandomInstance
+
 import androidx.room3.Room
 import fr.acinq.bitcoin.PrivateKey
-import fr.acinq.lightning.Lightning
 import fr.acinq.phoenix.PhoenixGlobal
 import fr.acinq.phoenix.data.EmptyWalletId
 import fr.acinq.phoenix.data.WalletId
 import fr.acinq.phoenix.jvm.BusinessManager
 import fr.acinq.phoenix.managers.DataStoreManager
-import fr.acinq.phoenix.managers.NodeParamsManager
 import fr.acinq.phoenix.managers.NostrCredentialManager
 import fr.acinq.phoenix.managers.nostrPublicKeyHex
 import fr.acinq.phoenix.security.JvmKeyStore
@@ -78,7 +78,7 @@ class MultipleProfilesRoundTripJvmTest {
     private val chatRepository = DatabaseChatRepository(db, scope)
     private val marmotRepository = DatabaseMarmotRepository(db, scope)
 
-    private val keyB = PrivateKey(Lightning.randomBytes(32))
+    private val keyB = PrivateKey(RandomInstance.bytes(32))
 
     @BeforeTest
     fun setUp() {
@@ -99,7 +99,7 @@ class MultipleProfilesRoundTripJvmTest {
         appDir.deleteRecursively()
     }
 
-    private val dataStoreManager by lazy { DataStoreManager(phoenixGlobal.ctx, chain = NodeParamsManager.chain) }
+    private val dataStoreManager by lazy { DataStoreManager(phoenixGlobal.ctx, chain = PROFILE_CHAIN) }
 
     private suspend fun listed(sovereign: SovereignWalletViewModel, size: Int): Map<WalletId, StoredIdentity> {
         val done = CompletableDeferred<Unit>()

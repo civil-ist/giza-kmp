@@ -32,7 +32,6 @@
     <string name="add_to_group">Add to group</string>
     <string name="after_this_there_is_no_turning_back">After this there is no turning back.</string>
     <string name="all_broadcasts_are_queued_so_that_we_can">All broadcasts are queued so that we can manage data usage on metered connections.</string>
-    <string name="any_amount">Any amount</string>
     <string name="article">ARTICLE</string>
     <string name="as_long_as_you_control_your_keys_there_can">As long as you control your keys there can be no dispute about who YOU actually is.</string>
     <string name="back">Back</string>
@@ -83,8 +82,6 @@
     <string name="everything_is_cryptographical_sound_just">Everything is cryptographical sound. Just announcing your profile to the world.</string>
     <string name="everything_is_cryptographical_sound_just_2">Everything is cryptographical sound. Just indexing your profile on the device.</string>
     <string name="everything_is_cryptographical_sound_just_3">Everything is cryptographical sound. Just need to queue your profile and announce it to the world.</string>
-    <string name="expired">Expired</string>
-    <string name="failed">✗ Failed</string>
     <string name="follow">follow</string>
     <string name="follow_back">follow back</string>
     <string name="functionality_coming_soon">functionality coming soon.</string>
@@ -116,6 +113,7 @@
     <string name="member_removal_requested">Removal sent; it takes effect once a relay accepts it</string>
     <string name="library">Library</string>
     <string name="lightning_invoice">Lightning invoice</string>
+    <string name="open_in_a_wallet_app">Open in a wallet app</string>
     <string name="live">LIVE</string>
     <string name="live_stream">Live stream</string>
     <string name="loading">Loading</string>
@@ -154,9 +152,6 @@
     <string name="nothing_is_waiting_for_your_signature">Nothing is waiting for your signature.</string>
     <string name="nothing_was_created_and_no_key_exists_it_is">Nothing was created and no key exists. It is safe to run it again.</string>
     <string name="open_chat">Open chat</string>
-    <string name="paid">✓ Paid</string>
-    <string name="pay">Pay</string>
-    <string name="pay_now">Pay now</string>
     <string name="post">Post</string>
     <string name="post_functionality_coming_soon">post functionality coming soon.</string>
     <string name="private_to_you">Private to you</string>
