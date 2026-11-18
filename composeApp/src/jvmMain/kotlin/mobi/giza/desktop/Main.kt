@@ -40,6 +40,10 @@ import mobi.giza.compose.GizaApp
 import mobi.giza.compose.GizaGlobal
 import mobi.giza.compose.PlatformContext
 import mobi.giza.compose.defaultGizaDir
+import mobi.giza.compose.resources.Res
+import mobi.giza.compose.resources.app_name
+import mobi.giza.compose.resources.unlock_s
+import org.jetbrains.compose.resources.stringResource
 import mobi.giza.compose.ui.theme.GizaTheme
 import java.awt.Dimension
 import java.io.File
@@ -52,7 +56,7 @@ import java.io.File
  *
  *  - the wallet seed is protected by a passphrase, so nothing can start until one has been
  *    entered (see [PassphraseGate]);
- *  - one directory is handed to both the bennu and the phoenix context, so a single install
+ *  - one directory is handed to both the giza and the phoenix context, so a single install
  *    keeps a single place on disk rather than two named after different projects.
  */
 fun main() = application {
@@ -60,7 +64,7 @@ fun main() = application {
 
     Window(
         onCloseRequest = ::exitApplication,
-        title = "Bennu",
+        title = stringResource(Res.string.app_name),
         // 1100dp is the expanded breakpoint -- 840 to 1199 -- which is the narrowest window
         // M3 recommends two panes in, and so the smallest opening size at which a desktop
         // user sees a desktop layout rather than a phone one stretched. It used to open at
@@ -165,7 +169,10 @@ private fun PassphraseGate(appDir: File, onUnlocked: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Text("Unlock Bennu", style = MaterialTheme.typography.headlineSmall)
+            Text(
+                stringResource(Res.string.unlock_s, stringResource(Res.string.app_name)),
+                style = MaterialTheme.typography.headlineSmall,
+            )
             Text(
                 "This desktop build protects your seed with a passphrase rather than a " +
                     "hardware-backed keystore. Do not use it for real funds.",

@@ -65,7 +65,7 @@ import kotlinx.coroutines.launch
 import mobi.giza.compose.ui.theme.spacing
 import mobi.giza.compose.resources.Res
 import org.jetbrains.compose.resources.stringResource
-import mobi.giza.compose.resources.bennu
+import mobi.giza.compose.resources.giza
 import mobi.giza.compose.resources.new_chat
 import mobi.giza.compose.ui.composable.widgets.ErrorState
 import androidx.compose.material3.SnackbarHost
@@ -167,14 +167,16 @@ fun HomeScreen(
                         // default is `surface`/`onSurface` and needs no help.
                         TopAppBar(
                             title = {
-                                // "Bennu". The launcher label, the desktop window title, the
+                                // "Giza". The launcher label, the desktop window title, the
                                 // landing screen and the package name all say so, and since the
-                                // rebrand so does `UserAgent.CLIENT_NAME` -- the one that goes on
-                                // the wire, as the `client` tag on a published relay list. The three
+                                // fork so does `UserAgent.CLIENT_NAME` -- the one that goes on
+                                // the wire, as the `client` tag on a published relay list. The
                                 // brands before it are gone from live code too -- what was
-                                // `TorchTheme`, then `CuratedTheme`, then `CurareTheme`, is
-                                // `GizaTheme`, and no error string names any of them.
-                                Text(stringResource(Res.string.bennu))
+                                // `TorchTheme`, then `CuratedTheme`, `CurareTheme` and
+                                // `BennuTheme`, is `GizaTheme`, and no error string names any of
+                                // them. Bennu survives only where it is protocol: the `bennu/`
+                                // derivation tags, which a Bennu peer has to share.
+                                Text(stringResource(Res.string.giza))
                             },
                             // No navigation icon and no actions. The avatar in the leading
                             // slot and the search icon in the trailing one were the app's only

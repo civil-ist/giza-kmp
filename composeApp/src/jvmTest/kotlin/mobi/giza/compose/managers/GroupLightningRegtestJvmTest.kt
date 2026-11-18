@@ -241,7 +241,7 @@ class GroupLightningRegtestJvmTest {
         val electrum = ElectrumClient(scope, loggerFactory)
         assertTrue(electrum.connect(ServerAddress("127.0.0.1", 28001, TcpSocket.TLS.DISABLED), TcpSocket.Builder()), "electrs is reachable")
         val clients = GroupChainClients.single(electrum)
-        val ctx = PlatformContext(Files.createTempDirectory("bennu-regtest").toFile())
+        val ctx = PlatformContext(Files.createTempDirectory("giza-regtest").toFile())
         val walletParams = LSP.from(Chain.Testnet3).walletParams.copy(trampolineNode = NodeUri(PublicKey.fromHex(lspId), "127.0.0.1", 29735))
         val handles = mutableListOf<GroupLightningNode.PeerHandle>()
         val real = GroupLightningNode.lightningKmpPeers(

@@ -66,6 +66,9 @@ object IcebergDkg {
     /** `SECP256K1_ICEBERG_MAX_PARTICIPANTS`, which sizes the library's ABI. */
     const val MAX_PARTICIPANTS = 10
 
+    // Inputs to every hash of the ceremony. `bennu/` is not a brand string: a Bennu
+    // member and a Giza member run one ceremony together, so the tags stayed when the app
+    // was forked (docs/giza-rebrand.md).
     private const val TAG_SESSION = "bennu/iceberg-dkg/session/v1"
     private const val TAG_CONTRIBUTION = "bennu/iceberg-dkg/contribution/v1"
     private const val TAG_COMMIT = "bennu/iceberg-dkg/commit/v1"

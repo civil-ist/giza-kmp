@@ -44,6 +44,7 @@ import mobi.giza.compose.resources.next
 import mobi.giza.compose.resources.paste
 import mobi.giza.compose.resources.recognised_as_a_nostr_secret_key_no_wallet
 import mobi.giza.compose.resources.recognised_as_a_public_key_you_will_see
+import mobi.giza.compose.resources.once_restored_here_stop_using_this_phrase
 import mobi.giza.compose.resources.recognised_as_a_recovery_phrase_it_also
 import mobi.giza.compose.resources.recovery_phrase_nsec_or_npub
 import mobi.giza.compose.resources.sign_in
@@ -271,6 +272,14 @@ private fun Confirm(
                     Icon(Icons.Default.Spellcheck, contentDescription = Decorative)
                     Text(
                         text = stringResource(Res.string.recognised_as_a_recovery_phrase_it_also),
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    // A phrase restored here may still be running somewhere else -- in Bennu,
+                    // which shares the derivation, or on another device. Two copies of one
+                    // Lightning wallet sign two versions of one channel, and the older one
+                    // broadcast is a revoked state (docs/giza-rebrand.md, constraint 2).
+                    Text(
+                        text = stringResource(Res.string.once_restored_here_stop_using_this_phrase),
                         style = MaterialTheme.typography.bodyMedium,
                     )
                 }

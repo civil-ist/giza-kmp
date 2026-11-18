@@ -84,6 +84,7 @@ object GuardianDerivation {
     /**
      * The key of the guardian root's HMAC. An input to every guardian key, so it
      * is frozen the moment a certificate carries one: a rename moves every leaf.
+     * The `bennu/` prefix included -- see [GroupWalletDerivation]'s account tag.
      */
     private const val ROOT_TAG = "bennu/group-wallet/guardian/v1"
 

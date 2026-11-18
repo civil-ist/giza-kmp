@@ -189,7 +189,7 @@ class LiquidityPurchaseRegtestJvmTest {
         )
         val electrum = ElectrumClient(scope, loggerFactory)
         check(electrum.connect(ServerAddress("127.0.0.1", 28001, TcpSocket.TLS.DISABLED), TcpSocket.Builder())) { "electrs is not reachable: testing/regtest/regtest.sh up" }
-        val ctx = PlatformContext(Files.createTempDirectory("bennu-liquidity").toFile())
+        val ctx = PlatformContext(Files.createTempDirectory("giza-liquidity").toFile())
         val databases = PhoenixDatabases(
             channels = createSqliteChannelsDb(createChannelsDbDriver(ctx, "channels.sqlite")),
             payments = createSqlitePaymentsDb(createPaymentsDbDriver(ctx, "payments.sqlite") {}, null, loggerFactory),

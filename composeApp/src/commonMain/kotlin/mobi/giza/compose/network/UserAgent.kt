@@ -1,8 +1,8 @@
 package mobi.giza.compose.network
 
 object UserAgent {
-    const val APP_NAME = "Bennu"
-    const val CLIENT_NAME = "Bennu"
+    const val APP_NAME = "Giza"
+    const val CLIENT_NAME = "Giza"
 }
 
 fun String.asClientTag(): Array<String> = arrayOf(

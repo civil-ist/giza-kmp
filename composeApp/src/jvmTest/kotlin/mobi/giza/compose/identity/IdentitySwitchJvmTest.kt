@@ -85,8 +85,8 @@ class IdentitySwitchJvmTest {
 
     @BeforeTest
     fun setUp() {
-        storeDir = Files.createTempDirectory("bennu-switch-store").toFile()
-        appDir = Files.createTempDirectory("bennu-switch-app").toFile()
+        storeDir = Files.createTempDirectory("giza-switch-store").toFile()
+        appDir = Files.createTempDirectory("giza-switch-app").toFile()
         JvmKeyStore.lock()
         JvmKeyStore.unlock("correct horse battery staple".toCharArray(), storeDir)
         // No GlobalPrefs of the test's own -- see AddProfileFromInsideJvmTest.setUp: the

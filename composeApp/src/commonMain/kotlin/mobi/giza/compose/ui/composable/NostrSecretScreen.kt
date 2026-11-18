@@ -52,7 +52,7 @@ import mobi.giza.compose.resources.copied_the_nsec
 import mobi.giza.compose.resources.copy_nsec
 import mobi.giza.compose.resources.could_not_forget_the_key_please_try_again
 import mobi.giza.compose.resources.could_not_unlock_your_key_please_try
-import mobi.giza.compose.resources.bennu_will_delete_the_nsec_for_s_from_this
+import mobi.giza.compose.resources.giza_will_delete_the_nsec_for_s_from_this
 import mobi.giza.compose.resources.display_nostr_secret_key
 import mobi.giza.compose.resources.forget
 import mobi.giza.compose.resources.forget_this_key
@@ -184,7 +184,7 @@ private fun NostrSecretContent(
             onDismissRequest = onCancelForget,
             icon = { Icon(Icons.Default.DeleteForever, contentDescription = Decorative) },
             title = { Text(stringResource(Res.string.forget_this_key_question)) },
-            text = { Text(stringResource(Res.string.bennu_will_delete_the_nsec_for_s_from_this, npub ?: "")) },
+            text = { Text(stringResource(Res.string.giza_will_delete_the_nsec_for_s_from_this, npub ?: "")) },
             confirmButton = {
                 TextButton(onClick = onForget) { Text(stringResource(Res.string.forget)) }
             },

@@ -51,7 +51,10 @@ import fr.acinq.bitcoin.PublicKey
  * never the nostr key, never a key from the profile's seed.
  */
 object MemberWalletDerivation {
-    /** The tag of a wallet id's hash. Frozen the moment a certificate carries one: a rename moves every leaf. */
+    /**
+     * The tag of a wallet id's hash. Frozen the moment a certificate carries one: a rename moves every leaf.
+     * The `bennu/` prefix included -- see [GroupWalletDerivation]'s account tag.
+     */
     private const val ID_TAG = "bennu/member-wallet/id/v1"
 
     /**

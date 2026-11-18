@@ -6,11 +6,12 @@ import com.vitorpamplona.quartz.nip65RelayList.tags.AdvertisedRelayInfo
 import com.vitorpamplona.quartz.nip65RelayList.tags.AdvertisedRelayType
 
 object Relays {
-    // Still on the mantra.press host three rebrands later -- Mantra to Curated, Curated
-    // to Curare, Curare to Bennu -- because this is a running relay, not a brand string. It is in the
-    // bootstrap, publish, finder and DM sets, so pointing it at a name nobody has stood
-    // up yet would take the app off the network. Swap it when a Bennu relay exists to
-    // swap it for.
+    // Still on the mantra.press host four renames later -- Mantra to Curated, Curated
+    // to Curare, Curare to Bennu, Bennu to Giza -- because this is a running relay, not a
+    // brand string. It is in the bootstrap, publish, finder and DM sets, so pointing it at
+    // a name nobody has stood up yet would take the app off the network. When a Giza relay
+    // exists, add it beside this one rather than in its place: Bennu users are still here,
+    // and a group with members on both apps needs a relay they share.
     val ephemeral = RelayUrlNormalizer.normalize("wss://ephemeral.mantra.press")
 
     val nos = RelayUrlNormalizer.normalize("wss://nos.lol")

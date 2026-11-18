@@ -78,7 +78,10 @@ object GroupLightningCoSigner {
 
     fun walletKey(chatRoomId: String, chain: Chain, wallet: Long): String = "$chatRoomId:${GroupWalletStatementEvent.chainName(chain)}:$wallet"
 
-    /** The label of pool counter [counter] for the group key [icebergKey]: every member computes the same. */
+    /**
+     * The label of pool counter [counter] for the group key [icebergKey]: every member computes the same,
+     * on Bennu or on Giza, which is why the tag keeps its `bennu/` prefix.
+     */
     fun poolLabel(icebergKey: HexKey, counter: Long): ByteVector32 =
         Crypto.taggedHash(ByteVector(icebergKey).toByteArray() + Pack.writeInt64BE(counter), "bennu/iceberg/pool/v1")
 

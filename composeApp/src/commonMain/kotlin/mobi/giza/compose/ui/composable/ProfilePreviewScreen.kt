@@ -53,7 +53,7 @@ import mobi.giza.compose.resources.checking_whether_s_can_receive_messages_here
 import mobi.giza.compose.resources.looking_for_this_profile_on_the_relays
 import mobi.giza.compose.resources.open_chat
 import mobi.giza.compose.resources.profile
-import mobi.giza.compose.resources.s_hasn_t_set_up_messaging_on_bennu_yet
+import mobi.giza.compose.resources.s_hasn_t_set_up_encrypted_messaging_yet
 import mobi.giza.compose.resources.start_new_chat
 import mobi.giza.compose.resources.try_again
 import mobi.giza.compose.resources.we_could_not_find_a_profile_for_this_key
@@ -435,7 +435,7 @@ private fun ReadinessLine(
         Readiness.Checking -> SupportingLine(stringResource(Res.string.checking_whether_s_can_receive_messages_here, name))
         Readiness.NotYetOnGiza -> {
             Column(verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.relatedGap)) {
-                SupportingLine(stringResource(Res.string.s_hasn_t_set_up_messaging_on_bennu_yet, name))
+                SupportingLine(stringResource(Res.string.s_hasn_t_set_up_encrypted_messaging_yet, name))
                 TextButton(onClick = onRetry) {
                     Text(stringResource(Res.string.try_again))
                 }

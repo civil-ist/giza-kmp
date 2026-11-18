@@ -339,8 +339,19 @@ compose.desktop {
 
         nativeDistributions {
             targetFormats(TargetFormat.Dmg, TargetFormat.Msi, TargetFormat.Deb)
-            packageName = "mobi.giza.desktop"
+            // The installers' product name, which is what the OS shows. It was the package
+            // name, `com.machankura.bennu.desktop`, until the Giza fork.
+            packageName = "Giza"
             packageVersion = "1.0.0"
+            linux {
+                packageName = "giza"
+            }
+            windows {
+                // Fixed, so one Giza MSI upgrades another, and its own, so it never upgrades
+                // a Bennu MSI (docs/giza-rebrand.md, Phase 4). Never change it: a new value
+                // makes the next release install beside the old one instead of over it.
+                upgradeUuid = "43e5b023-66d9-4c8c-ad31-efe28a96286b"
+            }
         }
     }
 }

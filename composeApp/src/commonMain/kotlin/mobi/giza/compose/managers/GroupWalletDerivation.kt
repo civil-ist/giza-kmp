@@ -76,7 +76,11 @@ object GroupWalletDerivation {
      * The key of the account step's HMAC. An input to every wallet key, so it is
      * frozen the moment a group holds coins under it: changing it moves every
      * address, and the coins at the old ones are found by nobody. A rename is a
-     * protocol fork and belongs in a `v2`, never in an edit to this one.
+     * protocol fork and belongs in a `v2`, never in an edit to this one. That includes
+     * the `bennu/` prefix, which is not a brand string: it stayed when the app was forked
+     * as Giza, as `mantra/` stayed through the rebrands before it, and it is why a Bennu
+     * member and a Giza member derive the same wallet (docs/giza-rebrand.md). Every other
+     * `bennu/` tag in this package stays for the same reason.
      */
     private const val ACCOUNT_TAG = "bennu/group-wallet/account/v1"
 

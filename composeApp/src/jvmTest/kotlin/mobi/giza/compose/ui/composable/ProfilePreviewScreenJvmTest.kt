@@ -130,11 +130,11 @@ class ProfilePreviewScreenJvmTest {
     }
 
     @Test
-    fun `a person not yet on Bennu cannot be written to, and the reason is under the button`() = render(
+    fun `a person not yet on Giza cannot be written to, and the reason is under the button`() = render(
         ProfilePreviewUIState.Loaded(profile = alice, readiness = Readiness.NotYetOnGiza)
     ) {
         onNodeWithText("Start new chat").assertIsNotEnabled()
-        onNodeWithText("Alice hasn't set up messaging on Bennu yet. Try again later, or ask them to open Bennu.").assertIsDisplayed()
+        onNodeWithText("Alice hasn't set up encrypted messaging yet. Try again later, or ask them to open Giza.").assertIsDisplayed()
         onNodeWithText("Try again").assertIsDisplayed()
     }
 
