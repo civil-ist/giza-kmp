@@ -18,6 +18,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.launch
+import mobi.giza.compose.managers.FoundingAdmins
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
 import mobi.giza.compose.database.model.types.MarmotReindexReport
 import mobi.giza.compose.managers.WalletRefusal
@@ -108,6 +109,9 @@ class ChatRoomDetailViewModel(
                     canGovern = canGovern,
                     isDisbanded = isDisbanded,
                     shares = chatRepository.sharesSummary(localChatRoom),
+                    missingFoundingAdmins = (chatRepository.foundingAdmins(chatRoomId) as? FoundingAdmins.Check.Missing)
+                        ?.publicKeys
+                        .orEmpty(),
                 )
             }
         }
@@ -133,6 +137,19 @@ class ChatRoomDetailViewModel(
                 // remaining holder (docs/frost-share-refresh.md, Phase 9).
                 if (failure == null && heldShare) rotationOffer = RotationOffer(localChatRoom, memberPublicKey)
             }
+        }
+    }
+
+    /**
+     * Adds the founding members the room's admin policy is missing, as an admin,
+     * and reloads the screen. One commit, applied when a relay accepts it, so the
+     * warning stays until then. docs/robust-group-admins.md, Phase 3.
+     */
+    fun addMissingFoundingAdmins(localChatRoom: LocalChatRoom, missing: Set<HexKey>, onDone: (String?) -> Unit = {}) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val failure = runCatching { chatRepository.addAdmins(localChatRoom, missing) }.exceptionOrNull()
+            initiateChatRoomDetail()
+            viewModelScope.launch(Dispatchers.Main) { onDone(failure?.message) }
         }
     }
 
