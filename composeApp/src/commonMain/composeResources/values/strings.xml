@@ -180,8 +180,6 @@
     <string name="reindex_events">Reindex events</string>
     <string name="reposted">reposted</string>
     <string name="review">Review</string>
-    <string name="review_and_confirm">Review and confirm</string>
-    <string name="review_and_contribute">Review and contribute</string>
     <string name="review_and_join">Review and join</string>
     <string name="say_what_now">Say what now?</string>
     <string name="search">Search</string>
@@ -241,7 +239,6 @@
     <string name="this_group_has_not_been_asked_to_sign">This group has not been asked to sign anything yet.</string>
     <string name="this_group_has_not_signed_anything_yet">This group has not signed anything yet.</string>
     <string name="this_is_fixed_once_the_ceremony_runs">This is fixed once the ceremony runs. Changing it later means generating a new key.</string>
-    <string name="this_is_the_last_thing_the_ceremony_needs">This is the last thing the ceremony needs from you.</string>
     <string name="this_will_be_shown_when_people_open_the_chat">This will be shown when people open the chat for more details.</string>
     <string name="this_will_be_shown_when_people_open_your">This will be shown when people open your profile.</string>
     <string name="this_will_be_the_display_name_for_this_chat">This will be the display name for this chat room.</string>
@@ -370,8 +367,6 @@
     <string name="the_subgroups_key_ceremony_needs_you">The subgroup's key ceremony needs you</string>
     <string name="ceremonies_need_you">%1$s key ceremonies need you</string>
     <string name="join_the_ceremony_by_publishing_your_key">Join it by publishing your device's key</string>
-    <string name="send_your_contribution_to_the_key">Send your contribution to the key</string>
-    <string name="check_the_combined_result">Check the combined result and confirm it</string>
     <string name="the_group_has_its_key_finish_setting_it_up">The group has its key — finish setting it up</string>
     <string name="open_the_shared_key_ceremony">Open the shared key ceremony</string>
     <string name="open_the_proposal">Open the proposal</string>
@@ -452,4 +447,19 @@
     <string name="you_already_have_a_chat_with_s">You already have a chat with %1$s.</string>
     <string name="checking_whether_s_can_receive_messages_here">Checking whether %1$s can receive messages here.</string>
     <string name="s_hasn_t_set_up_encrypted_messaging_yet">%1$s hasn't set up encrypted messaging yet. Try again later, or ask them to open Giza.</string>
+    <string name="join_the_key_ceremony_question">Join the key ceremony?</string>
+    <string name="join_the_ceremony">Join the ceremony</string>
+    <string name="this_group">this group</string>
+    <string name="s_is_creating_a_shared_key_that_takes">%1$s is creating a shared key that takes %2$d of %3$d members to sign with.</string>
+    <string name="your_device_publishes_the_key_it_will_be">Your device publishes the key it will be identified by for the rest of the ceremony.</string>
+    <string name="once_everyone_has_joined_your_device_contributes_to">Once everyone has joined, your device contributes to the key, checks the combined result and confirms it. You will not be asked again.</string>
+    <string name="your_share_of_the_key_never_leaves_this">Your share of the key never leaves this device.</string>
+    <string name="the_ceremony_cannot_finish_until_every_member_has">The ceremony cannot finish until every member has taken part. If it stalls on someone, any member can abandon it from the ceremony screen.</string>
+    <string name="nothing_has_been_published_from_this_device_yet_declining">Nothing has been published from this device yet. Declining leaves the ceremony for the others to abandon or wait on, and you can join later from the shared key screen.</string>
+    <string name="once_everyone_has_joined_each_member_s_device_commits">Once everyone has joined, each member's device commits to its part of the key. Nobody is asked.</string>
+    <string name="each_member_s_device_checks_the_combined_result_against">Each member's device checks the combined result against what it sent, and confirms it if they match.</string>
+    <string name="the_ceremony_has_stalled">The ceremony has stalled</string>
+    <string name="waiting_on_s_since_s">Waiting on %1$s since %2$s.</string>
+    <string name="if_they_have_stopped_answering_any_member_can_abandon">If they have stopped answering, any member can abandon the ceremony. No key is made, and the group can start again.</string>
+    <string name="open_the_room">Open the room</string>
 </resources>

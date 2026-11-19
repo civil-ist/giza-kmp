@@ -237,11 +237,33 @@ class SynchronizationViewModel(
                             runCatching { nostrRepository.reopenInbox(keyPair) }
                                 .onSuccess { if (it > 0) logger.i { "Reopened $it gift wrap(s) that arrived while this profile was not open" } }
                                 .onFailure { logger.e("Could not reopen the inbox", it) }
+                            // A key ceremony moves when a message arrives, and nothing
+                            // else moves it now that its members are not asked to.
+                            // One that already holds what it needs -- an older build
+                            // left it waiting on a tap, or the app died between storing
+                            // a message and acting on it -- would sit still for good.
+                            // After the reopen, since what that opened may be what it
+                            // was waiting for. docs/automatic-key-ceremony.md, Phase 3.
+                            runCatching { nostrRepository.resumeRunningCeremonies(keyPair) }
+                                .onFailure { logger.e("Could not resume running key ceremonies", it) }
                             launch(Dispatchers.IO) { observePendingBroadcastNostrEventRequests(keyPair) }
                             // Runs until cancelled rather than draining a queue, but it
                             // belongs here for the same reason the pumps do: it needs the
                             // active wallet's key pair, and a wallet switch must tear it down.
                             launch(Dispatchers.IO) { liveSubscriptionManager.observe(keyPair) }
+                            // A key ceremony this profile opened, taken from a key to a
+                            // working room without anybody pressing a button: the key
+                            // state proposed, a subgroup's certificate asked for, the
+                            // room created. Here for the reason the live subscription
+                            // is -- it needs the active key pair and must stop with it.
+                            // docs/automatic-key-ceremony.md, Phase 6.
+                            launch(Dispatchers.IO) {
+                                runCatching { chatRepository.followThroughCeremonies(keyPair) }
+                                    .onFailure {
+                                        if (it is CancellationException) throw it
+                                        logger.e("Following key ceremonies through stopped", it)
+                                    }
+                            }
                         }
                     }
                 }

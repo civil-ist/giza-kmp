@@ -303,9 +303,8 @@ object ChillDkgRitualManager {
             round1Random = RandomInstance.bytes(32).toHex(),
             round2AuxRandom = RandomInstance.bytes(32).toHex(),
             // Opening a ceremony is already the act of agreeing to be in it, so this
-            // member is not asked again to publish the host key they just committed
-            // the group to. Rounds 1 and 2 are still asked for: those publish key
-            // material, and by then the ceremony has other people in it.
+            // member is never asked about it: joining is the only approval a
+            // ceremony asks for, and this is it.
             hostKeyApprovedAt = Clock.System.now(),
             // What this ceremony is for, if it is for anything in particular. The
             // coordinator's own copy of the claim they are about to put on the
@@ -407,6 +406,48 @@ object ChillDkgRitualManager {
             sessionId = session.id,
             nostrPrivateKey = nostrPrivateKey
         )
+    }
+
+    /**
+     * Moves every ceremony [userPublicKey] has joined as far as its stored messages
+     * allow. Returns how many it looked at.
+     *
+     * What a tap on "Contribute" used to do. [advance] runs when a message arrives,
+     * and until rounds 1 and 2 stopped being asked about, a member's approval was
+     * the other thing that ran it. Without one, a ceremony that already holds
+     * every message it needs and will be sent no more never moves -- which is
+     * exactly where an older build leaves a ceremony it was waiting to be told to
+     * contribute to, and where a crash between storing a message and acting on it
+     * leaves any ceremony.
+     *
+     * Safe to run as often as the caller likes: [advance] repeats no work, and a
+     * ceremony with nothing to do returns at its first missing input.
+     */
+    suspend fun resumeRunning(
+        database: GizaDatabase,
+        userPublicKey: HexKey,
+        nostrPrivateKey: ByteArray
+    ): Int {
+        val running = database.dkgSessionDao().getRunningSessionsFor(userPublicKey)
+
+        running.forEach { session ->
+            val localChatRoom = database.chatRoomDao().findChatRoomById(session.chatRoomId)
+            if (localChatRoom == null) {
+                logger.w("Ritual ${session.id} is in ${session.chatRoomId}, which is gone; not resuming it")
+                return@forEach
+            }
+
+            advance(
+                database = database,
+                localChatRoom = localChatRoom,
+                sessionId = session.id,
+                nostrPrivateKey = nostrPrivateKey
+            )
+        }
+
+        if (running.isNotEmpty()) logger.i("Resumed ${running.size} running ritual(s)")
+
+        return running.size
     }
 
     /**
@@ -623,16 +664,22 @@ object ChillDkgRitualManager {
                 val known = database.dkgSessionDao()
                     .getMessage(session.id, innerEvent.kind, innerEvent.pubKey) != null
 
-                database.dkgSessionDao().upsert(
-                    DkgParticipantMessage(
-                        sessionId = session.id,
-                        participantPublicKey = innerEvent.pubKey,
-                        kind = innerEvent.kind,
-                        payload = innerEvent.content
-                    )
-                )
-
+                // Written once, on first arrival. Its `createdAt` is when this
+                // device first heard from that member at that step, and the ritual
+                // screen dates a stall from the newest of them -- rewriting the row
+                // on every redelivery would restart that clock each time a relay
+                // repeated itself. A member's message for a step is the same bytes
+                // every time it is sent, so keeping the first loses nothing.
                 if (!known) {
+                    database.dkgSessionDao().upsert(
+                        DkgParticipantMessage(
+                            sessionId = session.id,
+                            participantPublicKey = innerEvent.pubKey,
+                            kind = innerEvent.kind,
+                            payload = innerEvent.content
+                        )
+                    )
+
                     announceStep(database, session, innerEvent.kind, innerEvent.pubKey)
                 }
             }
@@ -732,10 +779,16 @@ object ChillDkgRitualManager {
         val hostSeckey = deriveHostSecretKey(nostrPrivateKey)
 
         try {
-            // Nothing of this device's own goes out before its owner has said so.
-            // Each gate returns rather than throwing: the ritual is not failing, it
-            // is waiting on a person, and everything already received stays stored
-            // so it resumes the moment they approve.
+            // Nothing of this device's own goes out before its owner has said so,
+            // and joining is the one thing they are asked. It returns rather than
+            // throwing: the ritual is not failing, it is waiting on a person, and
+            // everything already received stays stored so it resumes the moment
+            // they approve.
+            //
+            // Rounds 1 and 2 used to be gates of their own. They were never
+            // decisions: contributing follows from having joined, and confirming
+            // is the check ChillDKG makes below, which refuses a mismatch whether
+            // or not anybody is looking. See docs/automatic-key-ceremony.md.
             if (session.hostKeyApprovedAt == null) return
 
             if (ownMessage(database, session, DkgRitualEvents.HOST_KEY) == null) {
@@ -745,13 +798,6 @@ object ChillDkgRitualManager {
             // Waiting on host keys: the participant set isn't settled, so there is
             // nothing this device can compute yet.
             val hostPublicKeys = hostPublicKeys(database, session) ?: return
-
-            // A second decision, and a different one: the host key only joined the
-            // ceremony, this contributes to the key itself.
-            if (session.round1ApprovedAt == null) {
-                announceApprovalNeeded(database, session, DkgApprovalStep.ROUND_1)
-                return
-            }
 
             val step1 = ChillDKG.participantStep1(
                 hostSecretKey = hostSeckey,
@@ -781,15 +827,12 @@ object ChillDkgRitualManager {
 
             val coordinatorRound1 = session.coordinatorRound1 ?: return
 
-            // The last decision, and a real check rather than a formality: signing
-            // here asserts the combined result matches what this device sent, which
-            // is what stops a coordinator swapping in a key the members never
-            // contributed to.
-            if (session.round2ApprovedAt == null) {
-                announceApprovalNeeded(database, session, DkgApprovalStep.ROUND_2)
-                return
-            }
-
+            // A real check rather than a formality: signing here asserts the
+            // combined result matches what this device sent, which is what stops a
+            // coordinator swapping in a key the members never contributed to. The
+            // device makes it -- `participantStep2` faults on a mismatch, and the
+            // catch below fails the ceremony for everyone -- so a person approving
+            // it would add nothing to it.
             val step2 = ChillDKG.participantStep2(
                 hostSecretKey = hostSeckey,
                 state = step1.state,
@@ -1115,32 +1158,21 @@ object ChillDkgRitualManager {
      * What this ritual is waiting on its owner for, or null if it is waiting on
      * somebody else — or on nothing, being finished.
      *
-     * Mirrors the gates in [advance] rather than duplicating their reasoning: a step
-     * is pending exactly when [advance] would stop at it. The two must agree, or the
-     * screen offers an approval that does nothing, or none while the ritual sits
-     * still.
+     * Mirrors the gate in [advance]: a step is pending exactly when [advance] would
+     * stop at it. The two must agree, or the screen offers an approval that does
+     * nothing, or none while the ritual sits still. There is one gate now, joining;
+     * rounds 1 and 2 were gates until docs/automatic-key-ceremony.md, and are never
+     * returned here.
+     *
+     * Still suspending and still handed the database, though this reading needs
+     * neither, so a gate that does need them can come back without every caller
+     * changing shape.
      */
+    @Suppress("UNUSED_PARAMETER", "RedundantSuspendModifier")
     suspend fun pendingApproval(database: GizaDatabase, session: DkgSession): DkgApprovalStep? {
         if (session.stage == DkgRitualStage.COMPLETE || session.stage == DkgRitualStage.FAILED) return null
 
-        if (session.hostKeyApprovedAt == null) return DkgApprovalStep.HOST_KEY
-
-        if (session.round1ApprovedAt == null) {
-            // Nothing to contribute to until the participant set is settled: round 1
-            // is computed over every member's host key, so asking earlier would be
-            // asking about a ceremony whose shape is not yet known.
-            val hostKeys = database.dkgSessionDao()
-                .countMessagesByKind(session.id, DkgRitualEvents.HOST_KEY)
-
-            return if (hostKeys >= session.participantCount) DkgApprovalStep.ROUND_1 else null
-        }
-
-        if (session.round2ApprovedAt == null) {
-            // Nothing to check until the coordinator has combined the contributions.
-            return if (session.coordinatorRound1 != null) DkgApprovalStep.ROUND_2 else null
-        }
-
-        return null
+        return if (session.hostKeyApprovedAt == null) DkgApprovalStep.HOST_KEY else null
     }
 
     /**
@@ -1188,11 +1220,15 @@ object ChillDkgRitualManager {
 
     /**
      * Records that this device's owner agreed to [step], then lets the ritual run as
-     * far as the next thing it is waiting on.
+     * far as the next thing it is waiting on -- which, once they have joined, is
+     * the end of the ceremony or another member.
      *
      * Approving a step it is not actually waiting on is a no-op rather than an error:
      * a stale screen left open across a redelivery should not publish anything, and
-     * the caller has no way to know the ritual has moved on since it was drawn.
+     * the caller has no way to know the ritual has moved on since it was drawn. That
+     * covers [DkgApprovalStep.ROUND_1] and [DkgApprovalStep.ROUND_2] too, which
+     * [pendingApproval] no longer returns: a screen for either left open across the
+     * upgrade does nothing.
      */
     suspend fun approve(
         database: GizaDatabase,
@@ -1263,6 +1299,9 @@ object ChillDkgRitualManager {
                 "Your approval is needed to join the shared key ceremony. Nothing has been " +
                     "published from this device yet."
 
+            // Never reached: rounds 1 and 2 are no longer asked for. Kept because the
+            // enum keeps the values for rows that recorded asking, and this is the
+            // wording those rows were written with -- MIGRATION_3_4 matches on it.
             DkgApprovalStep.ROUND_1 -> ChatMessage.TYPE_DKG_APPROVAL_NEEDED_ROUND_1 to
                 "Everyone has joined the shared key ceremony. Your approval is needed to " +
                     "contribute to the key."
@@ -1415,16 +1454,20 @@ object ChillDkgRitualManager {
         // fall back on, so the check that matters lives next to the write.
         val known = ownMessage(database, session, kind) != null
 
-        database.dkgSessionDao().upsert(
-            DkgParticipantMessage(
-                sessionId = session.id,
-                participantPublicKey = session.userPublicKey,
-                kind = kind,
-                payload = content
+        // Once, as [record] does and for the same reason: the row's time is when
+        // this step first went out.
+        if (!known) {
+            database.dkgSessionDao().upsert(
+                DkgParticipantMessage(
+                    sessionId = session.id,
+                    participantPublicKey = session.userPublicKey,
+                    kind = kind,
+                    payload = content
+                )
             )
-        )
 
-        if (!known) announceStep(database, session, kind, session.userPublicKey)
+            announceStep(database, session, kind, session.userPublicKey)
+        }
     }
 
     /**

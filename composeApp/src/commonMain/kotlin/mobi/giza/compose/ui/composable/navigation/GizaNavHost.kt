@@ -39,8 +39,6 @@ import mobi.giza.compose.ui.composable.CreateProfileScreen
 import mobi.giza.compose.ui.composable.DkgJoinApprovalScreen
 import mobi.giza.compose.ui.composable.CreateSharedKeyScreen
 import mobi.giza.compose.ui.composable.DkgRitualScreen
-import mobi.giza.compose.ui.composable.DkgRound1ApprovalScreen
-import mobi.giza.compose.ui.composable.DkgRound2ApprovalScreen
 import mobi.giza.compose.ui.composable.HomeScreen
 import mobi.giza.compose.ui.composable.ImplementationPendingScreen
 import mobi.giza.compose.ui.composable.KeyPackageManagementScreen
@@ -76,8 +74,6 @@ import mobi.giza.compose.ui.composable.navigation.routes.CreateProfileRoute
 import mobi.giza.compose.ui.composable.navigation.routes.DkgJoinApprovalRoute
 import mobi.giza.compose.ui.composable.navigation.routes.CreateSharedKeyRoute
 import mobi.giza.compose.ui.composable.navigation.routes.DkgRitualRoute
-import mobi.giza.compose.ui.composable.navigation.routes.DkgRound1ApprovalRoute
-import mobi.giza.compose.ui.composable.navigation.routes.DkgRound2ApprovalRoute
 import mobi.giza.compose.ui.composable.navigation.routes.HomeRoute
 import mobi.giza.compose.ui.composable.navigation.routes.ImplementationPendingRoute
 import mobi.giza.compose.ui.composable.navigation.routes.KeyPackageManagementRoute
@@ -622,32 +618,6 @@ fun GizaNavHost(
                 val route = backStackEntry.toRoute<DkgJoinApprovalRoute>()
 
                 DkgJoinApprovalScreen(
-                    activeUserPublicKey = route.activeUserPublicKey,
-                    chatRoomId = route.chatRoomId,
-                    dkgSessionId = route.dkgSessionId,
-                    activeIdentityStateFlow = sovereignWalletViewModel.activeIdentity,
-                    chatRepository = databaseChatRepository,
-                    dkgRepository = databaseDkgRepository,
-                    onDone = { navController.popBackStack() }
-                )
-            }
-            composable<DkgRound1ApprovalRoute> { backStackEntry ->
-                val route = backStackEntry.toRoute<DkgRound1ApprovalRoute>()
-
-                DkgRound1ApprovalScreen(
-                    activeUserPublicKey = route.activeUserPublicKey,
-                    chatRoomId = route.chatRoomId,
-                    dkgSessionId = route.dkgSessionId,
-                    activeIdentityStateFlow = sovereignWalletViewModel.activeIdentity,
-                    chatRepository = databaseChatRepository,
-                    dkgRepository = databaseDkgRepository,
-                    onDone = { navController.popBackStack() }
-                )
-            }
-            composable<DkgRound2ApprovalRoute> { backStackEntry ->
-                val route = backStackEntry.toRoute<DkgRound2ApprovalRoute>()
-
-                DkgRound2ApprovalScreen(
                     activeUserPublicKey = route.activeUserPublicKey,
                     chatRoomId = route.chatRoomId,
                     dkgSessionId = route.dkgSessionId,

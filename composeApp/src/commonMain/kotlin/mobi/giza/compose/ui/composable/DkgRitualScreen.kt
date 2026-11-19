@@ -19,6 +19,16 @@ import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
+import androidx.compose.material.icons.filled.HourglassEmpty
+import androidx.compose.runtime.produceState
+import kotlinx.coroutines.delay
+import kotlin.time.Clock
+import kotlin.time.Instant
+import mobi.giza.compose.extensions.toFormattedTimeAndDateString
+import mobi.giza.compose.resources.the_ceremony_has_stalled
+import mobi.giza.compose.resources.open_the_room
+import mobi.giza.compose.resources.waiting_on_s_since_s
+import mobi.giza.compose.resources.if_they_have_stopped_answering_any_member_can_abandon
 import androidx.compose.material3.BottomAppBar
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -76,8 +86,6 @@ import mobi.giza.compose.database.model.types.DkgApprovalStep
 import mobi.giza.compose.ui.composable.navigation.routes.DkgJoinApprovalRoute
 import mobi.giza.compose.ui.composable.navigation.routes.SelectSubgroupAdminsRoute
 import mobi.giza.compose.ui.composable.navigation.routes.CreateSharedKeyRoute
-import mobi.giza.compose.ui.composable.navigation.routes.DkgRound1ApprovalRoute
-import mobi.giza.compose.ui.composable.navigation.routes.DkgRound2ApprovalRoute
 import mobi.giza.compose.ui.composable.navigation.routes.Route
 import mobi.giza.compose.ui.view.model.DkgRitualViewModel
 import mobi.giza.compose.ui.view.state.DkgRitualUIState
@@ -101,9 +109,9 @@ import mobi.giza.compose.resources.the_parent_group_has_certified_this_subgroup
 import mobi.giza.compose.resources.key
 import mobi.giza.compose.resources.members
 import mobi.giza.compose.resources.nothing_was_created_and_no_key_exists_it_is
-import mobi.giza.compose.resources.review_and_confirm
-import mobi.giza.compose.resources.review_and_contribute
 import mobi.giza.compose.resources.review_and_join
+import mobi.giza.compose.resources.once_everyone_has_joined_each_member_s_device_commits
+import mobi.giza.compose.resources.each_member_s_device_checks_the_combined_result_against
 import mobi.giza.compose.resources.shared_key
 import mobi.giza.compose.resources.the_ceremony_was_abandoned
 import mobi.giza.compose.resources.the_group_has_a_shared_key
@@ -206,40 +214,23 @@ fun DkgRitualScreen(
                         )
                     },
                     bottomBar = {
-                        val pending = dkgRitualUIState.pendingApproval
-
                         // The ceremony is stopped, waiting on this member, and will stay
                         // stopped until they act -- so this outranks everything else the
-                        // bar could offer.
-                        if (pending != null) {
+                        // bar could offer. Joining is the only thing a ceremony asks, so
+                        // it is the only thing this can be (docs/automatic-key-ceremony.md).
+                        if (dkgRitualUIState.pendingApproval == DkgApprovalStep.HOST_KEY) {
                             BottomAppBar(
                                 floatingActionButton = {
                                     ExtendedFab(
-                                        label = when (pending) {
-                                            DkgApprovalStep.HOST_KEY -> stringResource(Res.string.review_and_join)
-                                            DkgApprovalStep.ROUND_1 -> stringResource(Res.string.review_and_contribute)
-                                            DkgApprovalStep.ROUND_2 -> stringResource(Res.string.review_and_confirm)
-                                        },
+                                        label = stringResource(Res.string.review_and_join),
                                         icon = { Icon(Icons.Default.Key, contentDescription = Decorative) },
                                         onClick = {
                                             onNavigateToRoute(
-                                                when (pending) {
-                                                    DkgApprovalStep.HOST_KEY -> DkgJoinApprovalRoute(
-                                                        activeUserPublicKey = activeUserPublicKey,
-                                                        chatRoomId = chatRoomId,
-                                                        dkgSessionId = session.id
-                                                    )
-                                                    DkgApprovalStep.ROUND_1 -> DkgRound1ApprovalRoute(
-                                                        activeUserPublicKey = activeUserPublicKey,
-                                                        chatRoomId = chatRoomId,
-                                                        dkgSessionId = session.id
-                                                    )
-                                                    DkgApprovalStep.ROUND_2 -> DkgRound2ApprovalRoute(
-                                                        activeUserPublicKey = activeUserPublicKey,
-                                                        chatRoomId = chatRoomId,
-                                                        dkgSessionId = session.id
-                                                    )
-                                                }
+                                                DkgJoinApprovalRoute(
+                                                    activeUserPublicKey = activeUserPublicKey,
+                                                    chatRoomId = chatRoomId,
+                                                    dkgSessionId = session.id
+                                                )
                                             )
                                         }
                                     )
@@ -283,6 +274,27 @@ fun DkgRitualScreen(
                             .padding(MaterialTheme.spacing.space125),
                         verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.space125)
                     ) {
+                            // Re-read once a minute, so a screen left open notices the
+                            // day go by rather than waiting for a message that, being
+                            // stalled, is not coming.
+                            val now by produceState(Clock.System.now()) {
+                                while (true) {
+                                    delay(60_000)
+                                    value = Clock.System.now()
+                                }
+                            }
+
+                            dkgRitualUIState.stalledSince(now)?.let { since ->
+                                StalledCeremonyCard(
+                                    waitingOn = dkgRitualUIState.waitingOn
+                                        .sorted()
+                                        .map { it.memberName(dkgRitualUIState.ritualMembers, activeUserPublicKey) },
+                                    since = since,
+                                    isActionPending = isActionPending,
+                                    onAbandon = { isConfirmingAbandon = true },
+                                )
+                            }
+
                             RitualProgress(
                                 session = session,
                                 participantCount = participantCount,
@@ -295,6 +307,7 @@ fun DkgRitualScreen(
                                 adminGroupBlockedOn = dkgRitualUIState.adminGroupBlockedOn,
                                 keyStateSession = dkgRitualUIState.keyStateSession,
                                 isKeyStateSigned = dkgRitualUIState.isKeyStateSigned,
+                                isRoomCreated = dkgRitualUIState.isRoomCreated,
                                 parentChatRoomId = dkgRitualUIState.parentChatRoomId,
                                 isCertified = dkgRitualUIState.isCertified,
                                 certificateSession = dkgRitualUIState.certificateSession,
@@ -391,6 +404,72 @@ internal fun retryRoute(activeUserPublicKey: HexKey, chatRoomId: String, session
         ?: CreateSharedKeyRoute(activeUserPublicKey = activeUserPublicKey, chatRoomId = chatRoomId)
 
 /** The ladder, and the members it is climbing. */
+/**
+ * Says a ceremony has stopped moving, on whom, and that abandoning it is how it
+ * ends.
+ *
+ * Once everyone has joined the rounds run themselves, so a ceremony that sits
+ * still is waiting on a device that is not answering -- a member who never
+ * joined, or one whose phone has not been opened since. Nothing on this device
+ * can make that member answer. What it can do is put the way out beside the
+ * name, rather than leave it at the foot of the screen for a member to wonder
+ * whether it is too soon to use. The button opens the same confirmation the
+ * other one does.
+ */
+@Composable
+private fun StalledCeremonyCard(
+    waitingOn: List<String>,
+    since: Instant,
+    isActionPending: Boolean,
+    onAbandon: () -> Unit,
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+            contentColor = MaterialTheme.colorScheme.onTertiaryContainer
+        )
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(MaterialTheme.spacing.space200),
+            verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.itemGap)
+        ) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.space125),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(Icons.Default.HourglassEmpty, contentDescription = Decorative)
+                Text(
+                    text = stringResource(Res.string.the_ceremony_has_stalled),
+                    style = MaterialTheme.typography.titleSmall
+                )
+            }
+
+            Text(
+                text = stringResource(
+                    Res.string.waiting_on_s_since_s,
+                    waitingOn.joinToString(", "),
+                    since.toFormattedTimeAndDateString()
+                ),
+                style = MaterialTheme.typography.bodyMedium
+            )
+
+            Text(
+                text = stringResource(Res.string.if_they_have_stopped_answering_any_member_can_abandon),
+                style = MaterialTheme.typography.bodyMedium
+            )
+
+            TextButton(
+                onClick = onAbandon,
+                enabled = !isActionPending,
+                modifier = Modifier.align(Alignment.End),
+            ) {
+                Text(stringResource(Res.string.abandon_ceremony))
+            }
+        }
+    }
+}
+
 @Composable
 private fun RitualProgress(
     session: DkgSession,
@@ -404,6 +483,7 @@ private fun RitualProgress(
     adminGroupBlockedOn: List<String>,
     keyStateSession: FrostSigningSession?,
     isKeyStateSigned: Boolean,
+    isRoomCreated: Boolean,
     parentChatRoomId: String?,
     isCertified: Boolean,
     certificateSession: FrostSigningSession?,
@@ -471,9 +551,12 @@ private fun RitualProgress(
         isDone = stage != DkgRitualStage.COLLECTING_HOST_KEYS
     )
 
+    // Said as something each device does rather than something each member is
+    // waiting to be asked: nobody is asked after joining, and a rung that read as a
+    // task would send the reader looking for a button that is not there.
     RitualStep(
         title = "Round one",
-        detail = "Each member commits to their part of the key.",
+        detail = stringResource(Res.string.once_everyone_has_joined_each_member_s_device_commits),
         count = round1Count,
         total = participantCount,
         isDone = stage == DkgRitualStage.COLLECTING_ROUND_2 || stage == DkgRitualStage.COMPLETE
@@ -481,7 +564,7 @@ private fun RitualProgress(
 
     RitualStep(
         title = "Round two",
-        detail = "Each member confirms everyone else's part.",
+        detail = stringResource(Res.string.each_member_s_device_checks_the_combined_result_against),
         count = round2Count,
         total = participantCount,
         isDone = stage == DkgRitualStage.COMPLETE
@@ -665,11 +748,28 @@ private fun RitualProgress(
                     )
                 }
 
-                // Offered to whoever ran the ceremony. Any member's device could
-                // derive the same room id and create it, but one of them has to go
-                // first, and the coordinator is the member the group already watched
-                // do the work.
-                if (session.isCoordinator()) {
+                // The coordinator's device makes the room on its own once the group
+                // has signed (docs/automatic-key-ceremony.md, Phase 6), so the rung
+                // usually ends here: a way in, for anyone the room has reached. The
+                // same action as creating it -- an existing room is opened.
+                if (isRoomCreated) {
+                    Button(
+                        onClick = { onCreateAdminGroup() },
+                        enabled = !isActionPending,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Default.Groups, contentDescription = Decorative)
+                        Spacer(modifier = Modifier.width(MaterialTheme.spacing.space100))
+                        Text(text = stringResource(Res.string.open_the_room))
+                    }
+                }
+
+                // Offered to whoever ran the ceremony, as the way to retry what the
+                // device did not manage on its own. Any member's device could derive
+                // the same room id and create it, but one of them has to go first,
+                // and the coordinator is the member the group already watched do
+                // the work.
+                if (session.isCoordinator() && !isRoomCreated) {
                     // Nothing is created until every member's key package is in
                     // hand, so this is the whole reason there is no room yet.
                     if (adminGroupBlockedOn.isNotEmpty()) {
