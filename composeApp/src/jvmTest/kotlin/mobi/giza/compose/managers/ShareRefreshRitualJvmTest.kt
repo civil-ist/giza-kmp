@@ -657,6 +657,123 @@ class ShareRefreshRitualJvmTest {
         assertEquals(0, FrostSigningManager.resumeVouched(member.db, member.publicKey), "once")
     }
 
+    // ---- Phase 6 of rotate-shares-single-approval: the Shares section ------------------------------------------------
+
+    private suspend fun summaryOn(device: Device): mobi.giza.compose.ui.view.state.SharesSummary {
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined + kotlinx.coroutines.Job())
+        return try {
+            assertNotNull(mobi.giza.compose.database.repository.DatabaseChatRepository(device.db, scope).sharesSummary(device.room), "device ${device.index}")
+        } finally {
+            scope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
+        }
+    }
+
+    private fun nameOf(device: Device) = device.publicKey.take(8)
+
+    @Test
+    fun `a rotation asks one thing, to take part`() {
+        assertEquals(
+            listOf(mobi.giza.compose.ui.view.state.SharesSummary.PendingApproval.Kind.REFRESH_DEAL, mobi.giza.compose.ui.view.state.SharesSummary.PendingApproval.Kind.REPAIR_HELP),
+            mobi.giza.compose.ui.view.state.SharesSummary.PendingApproval.Kind.entries.toList(),
+        )
+    }
+
+    /** Taking part is agreeing to who is left out, so the row that asks it names them. */
+    @Test
+    fun `the taking-part row names who is left out, and the withheld member sees the rotation run`() = runBlocking<Unit> {
+        val group = Group(3, 2)
+        val all = devicesFor(group)
+        propose(all[0], mapOf(group.idOf[2] to ShareStanding.STALE))
+        pump(all)
+
+        val asked = summaryOn(all[1])
+        val row = asked.pending.single()
+        assertEquals(mobi.giza.compose.ui.view.state.SharesSummary.PendingApproval.Kind.REFRESH_DEAL, row.kind)
+        assertEquals(listOf(mobi.giza.compose.ui.view.state.SharesSummary.Withheld(nameOf(all[2]), ShareStanding.STALE)), row.withheld)
+        assertNull(asked.running, "the row covers a member not yet asked")
+
+        val withheld = summaryOn(all[2])
+        assertTrue(withheld.pending.isEmpty())
+        val running = assertNotNull(withheld.running)
+        assertEquals(listOf(nameOf(all[1])), running.waitingOn)
+        assertTrue(!running.canAbandon, "only a member taking part may end it")
+    }
+
+    /**
+     * Once a member has taken part there is nothing left to approve, so the
+     * running rotation is what they see: the step, who it waits on, and abandon.
+     */
+    @Test
+    fun `a running rotation names who it waits on at each step`() = runBlocking<Unit> {
+        val group = Group(3, 2)
+        val all = devicesFor(group)
+        val (alice, bob, carol) = all
+        val refresh = propose(alice)
+        pump(all)
+        ShareRefreshManager.approve(bob.db, bob.room, refresh.id, bob.privateKey)
+        pump(all)
+
+        val dealing = assertNotNull(summaryOn(bob).running)
+        assertEquals(mobi.giza.compose.ui.view.state.SharesSummary.Running.Step.DEALING, dealing.step)
+        assertEquals(listOf(nameOf(carol)), dealing.waitingOn)
+        assertTrue(dealing.canAbandon, "a member who took part can still end it")
+        assertTrue(summaryOn(bob).pending.isEmpty())
+        assertTrue(!summaryOn(bob).canRotate)
+
+        // Carol takes part; her confirmation is slow to arrive.
+        ShareRefreshManager.approve(carol.db, carol.room, refresh.id, carol.privateKey)
+        pump(all, hold = { it.kind == ShareRefreshEvents.ROUND_2 && it.publicKey == carol.publicKey })
+        val storing = assertNotNull(summaryOn(bob).running)
+        assertEquals(mobi.giza.compose.ui.view.state.SharesSummary.Running.Step.STORING, storing.step)
+        assertEquals(listOf(nameOf(carol)), storing.waitingOn)
+
+        // A relay repeating itself is not progress. Dated a day back first, so a
+        // redelivery that rewrote a row would show, whatever the clock's precision.
+        val dao = bob.db.shareRefreshDao()
+        val dayAgo = kotlin.time.Clock.System.now() - kotlin.time.Duration.parse("1d")
+        dao.getMessagesForSession(refresh.id).forEach { dao.upsert(it.copy(createdAt = dayAgo, updatedAt = dayAgo, savedAt = dayAgo)) }
+        val since = assertNotNull(summaryOn(bob).running).since
+        assertTrue(kotlin.time.Clock.System.now() - since > kotlin.time.Duration.parse("23h"))
+        bob.received.clear()
+        pump(all, hold = { it.kind == ShareRefreshEvents.ROUND_2 && it.publicKey == carol.publicKey })
+        assertEquals(since, summaryOn(bob).running?.since, "a redelivered message moved the stall clock")
+    }
+
+    @Test
+    fun `the last step is the group signing the new key state, which nobody abandons`() = runBlocking<Unit> {
+        val group = Group(3, 2)
+        val all = devicesFor(group)
+        val refresh = propose(all[0])
+        pump(all)
+        all.forEach { ShareRefreshManager.approve(it.db, it.room, refresh.id, it.privateKey) }
+        pump(all, hold = { FrostSigningEvents.isProposal(it.kind) })
+
+        val signing = assertNotNull(summaryOn(all[0]).running, "the coordinator's own key state is open")
+        assertEquals(mobi.giza.compose.ui.view.state.SharesSummary.Running.Step.SIGNING, signing.step)
+        assertTrue(!signing.canAbandon)
+
+        pump(all)
+        all.forEach { assertNull(summaryOn(it).running, "device ${it.index}: nothing is running once it is signed") }
+    }
+
+    @Test
+    fun `an abandoned rotation says why until the next one`() = runBlocking<Unit> {
+        val group = Group(3, 2)
+        val all = devicesFor(group)
+        val refresh = propose(all[0])
+        pump(all)
+        ShareRefreshManager.approve(all[1].db, all[1].room, refresh.id, all[1].privateKey)
+        ShareRefreshManager.abandon(all[1].db, all[1].room, refresh.id)
+        pump(all)
+
+        all.forEach { device ->
+            val summary = summaryOn(device)
+            assertNull(summary.running)
+            assertTrue(summary.lastFailure!!.contains("Abandoned"), summary.lastFailure)
+            assertTrue(summary.canRotate)
+        }
+    }
+
     @Test
     fun `a withheld member ends with the new table and no share, and declines to sign`() = runBlocking<Unit> {
         val group = Group(3, 2)
