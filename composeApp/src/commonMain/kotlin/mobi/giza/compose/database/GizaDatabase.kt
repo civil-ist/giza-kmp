@@ -25,6 +25,7 @@ import mobi.giza.compose.database.dao.GroupKeyStateDao
 import mobi.giza.compose.database.dao.GroupSignedEventDao
 import mobi.giza.compose.database.dao.InReplyToRelationDao
 import mobi.giza.compose.database.dao.KeyShareDao
+import mobi.giza.compose.database.dao.ShareRefreshDao
 import mobi.giza.compose.database.dao.MarmotCommitResultDao
 import mobi.giza.compose.database.dao.MarmotOutboundDao
 import mobi.giza.compose.database.dao.MarmotGroupEventDao
@@ -68,6 +69,9 @@ import mobi.giza.compose.database.model.GiftWrapSeal
 import mobi.giza.compose.database.model.GroupKeyState
 import mobi.giza.compose.database.model.KeyShareGeneration
 import mobi.giza.compose.database.model.KeyShareMember
+import mobi.giza.compose.database.model.ShareRefreshConfirmation
+import mobi.giza.compose.database.model.ShareRefreshMessage
+import mobi.giza.compose.database.model.ShareRefreshSession
 import mobi.giza.compose.database.model.GroupSignedEvent
 import mobi.giza.compose.database.model.InReplyToRelation
 import mobi.giza.compose.database.model.MarmotCommitResult
@@ -129,6 +133,9 @@ val GENESIS_AT = Instant.fromEpochMilliseconds(1231006505000L)
         GroupSignedEvent::class,
         KeyShareGeneration::class,
         KeyShareMember::class,
+        ShareRefreshConfirmation::class,
+        ShareRefreshMessage::class,
+        ShareRefreshSession::class,
         InReplyToRelation::class,
         MarmotCommitResult::class,
         MarmotGroupEvent::class,
@@ -158,7 +165,7 @@ val GENESIS_AT = Instant.fromEpochMilliseconds(1231006505000L)
         UnsignedNostrEvent::class,
         Zap::class
     ],
-    version = 38,
+    version = 39,
     autoMigrations = [
         // v2 only adds the DkgSession/DkgParticipantMessage tables, so Room can
         // generate the migration itself — nothing existing changes shape.
@@ -407,6 +414,10 @@ val GENESIS_AT = Instant.fromEpochMilliseconds(1231006505000L)
         // nullable columns, so Room generates it. Nothing is backfilled: generation 0
         // stays where the ceremony put it, and a null generation reads as 0.
         AutoMigration(from = 37, to = 38),
+        // v39 adds share refresh (docs/frost-share-refresh.md, Phase 7): the
+        // ShareRefreshSession, ShareRefreshMessage and ShareRefreshConfirmation
+        // tables. Three new tables, so Room generates it.
+        AutoMigration(from = 38, to = 39),
     ]
 )
 @ConstructedBy(GizaDatabaseConstructor::class)
@@ -440,6 +451,8 @@ abstract class GizaDatabase: RoomDatabase() {
     abstract fun groupKeyStateDao(): GroupKeyStateDao
 
     abstract fun keyShareDao(): KeyShareDao
+
+    abstract fun shareRefreshDao(): ShareRefreshDao
 
     abstract fun groupSignedEventDao(): GroupSignedEventDao
 
