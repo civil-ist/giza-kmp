@@ -81,6 +81,7 @@ import mobi.giza.compose.ui.view.model.ChatRoomDetailViewModel
 import mobi.giza.compose.ui.view.state.ChatRoomDetailUIState
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import mobi.giza.compose.ui.theme.spacing
+import mobi.giza.compose.resources.couldn_t_leave_the_group
 import mobi.giza.compose.resources.run_by_members
 import mobi.giza.compose.resources.parent_group
 import mobi.giza.compose.resources.a_subgroup
@@ -183,6 +184,7 @@ fun ChatRoomDetailScreen(
     // composable, and a lambda passed to onClick is not.
     val notify = rememberNotifier(rememberCoroutineScope())
     val removalRequested = stringResource(Res.string.member_removal_requested)
+    val couldNotLeave = stringResource(Res.string.couldn_t_leave_the_group)
     val rotationRequested = stringResource(Res.string.share_rotation_requested)
     val sharesActionSent = stringResource(Res.string.shares_action_sent)
 
@@ -810,7 +812,8 @@ fun ChatRoomDetailScreen(
                                     onClick = {
                                         chatRoomDetailViewModel.leaveGroup(
                                             localChatRoom = chatRoomDetailUIState.localChatRoom,
-                                            onPopBackToRoute = onPopBackToRoute
+                                            onPopBackToRoute = onPopBackToRoute,
+                                            onFailed = { failure -> notify(failure ?: couldNotLeave) },
                                         )
                                     }
                                 ) {
