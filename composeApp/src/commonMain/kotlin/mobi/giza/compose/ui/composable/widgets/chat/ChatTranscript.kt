@@ -884,6 +884,7 @@ private fun RitualNotice(
         ChatMessage.TYPE_CHANGE_REJECTED -> Icons.Default.ErrorOutline
         ChatMessage.TYPE_ADMIN_ADDED -> Icons.Default.AdminPanelSettings
         ChatMessage.TYPE_ADMIN_REMOVED -> Icons.Default.RemoveModerator
+        ChatMessage.TYPE_CHANGE_NOT_APPLIED -> Icons.Default.Block
 
 
         else -> Icons.Default.PanTool
@@ -905,7 +906,8 @@ private fun RitualNotice(
         chatMessage.messageType == ChatMessage.TYPE_DKG_FAILED ||
             chatMessage.messageType == ChatMessage.TYPE_FROST_FAILED ||
             chatMessage.messageType == ChatMessage.TYPE_MEMBER_INVITE_FAILED ||
-            chatMessage.messageType == ChatMessage.TYPE_CHANGE_REJECTED ->
+            chatMessage.messageType == ChatMessage.TYPE_CHANGE_REJECTED ||
+            chatMessage.messageType == ChatMessage.TYPE_CHANGE_NOT_APPLIED ->
             MaterialTheme.colorScheme.error
         isRequest -> MaterialTheme.colorScheme.primary
         else -> MaterialTheme.colorScheme.onSurfaceVariant
