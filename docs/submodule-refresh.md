@@ -9,8 +9,10 @@ Measured on 2026-11-19 after `git fetch` at every level.
 
 ## Where it stands
 
-Phases 1–5 are built and committed, each level on a local `claude/reduced-frost-enrollment`
-branch, and **nothing is pushed**:
+Phases 1–5 are built, committed and pushed. Each submodule level's work is on
+`claude/reduced-frost-enrollment`, and bitcoin-kmp `threshold`, lightning-kmp `threshold` and
+lightning-kmp-app `master` were fast-forwarded to it on 2026-11-19, so the hashes below are on
+the tracked branches:
 
 | level | commit | what | checked |
 |---|---|---|---|
@@ -25,15 +27,16 @@ The one lightning-kmp failure is `ElectrumClientTest` "get headers", a 15 s time
 2016 headers from a live Electrum server. It fails the same way with bitcoin-kmp, secp256k1-kmp
 and zkp put back to `9e3c4f8` / `8adf691` / `7a35fde1`, so it predates this work.
 
-Still to do, in this order:
+lightning-kmp's GitHub default branch is `master` (`44c8d945`, 2026-08-29), but
+lightning-kmp-app's `.gitmodules` tracks `threshold`, which is where this went.
 
-1. Push the branches bottom up — bitcoin-kmp, lightning-kmp, lightning-kmp-app — since Giza's
-   commit pins `e4779ff`, which exists only locally until then.
-2. Fast-forward bitcoin-kmp and lightning-kmp `threshold`, and lightning-kmp-app `master`, to
-   those branches; tag lightning-kmp-app.
-3. The checks Linux and this session could not make: an Android install over the current build
-   and a desktop run, both signing in a group; secp256k1-kmp's `connectedAndroidTest`; an iOS
-   build on a Mac.
+Still to do:
+
+- Tag lightning-kmp-app at `e4779ff` for JitPack consumers. It has no tags yet, so the scheme
+  is yours to choose.
+- The checks Linux and this session could not make: an Android install over the current build
+  and a desktop run, both signing in a group; secp256k1-kmp's `connectedAndroidTest`; an iOS
+  build on a Mac.
 
 ## The chain
 
