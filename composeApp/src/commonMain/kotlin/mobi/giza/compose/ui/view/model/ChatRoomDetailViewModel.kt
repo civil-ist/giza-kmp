@@ -28,6 +28,7 @@ import mobi.giza.compose.ui.composable.navigation.routes.HomeRoute
 import mobi.giza.compose.ui.composable.navigation.routes.Route
 import mobi.giza.compose.ui.view.state.ChatRoomDetailUIState
 import mobi.giza.compose.ui.view.state.SharesSummary
+import mobi.giza.compose.ui.view.state.RotationPreview
 
 class ChatRoomDetailViewModel(
     val chatRoomId: String,
@@ -124,6 +125,8 @@ class ChatRoomDetailViewModel(
             val heldShare = chatRepository.holdsShare(localChatRoom, memberPublicKey)
             val failure = runCatching { chatRepository.removeMember(localChatRoom, memberPublicKey) }
                 .exceptionOrNull()
+            // Who else the rotation would leave out, for the offer to name.
+            val preview = if (failure == null && heldShare) chatRepository.rotationPreview(localChatRoom, memberPublicKey) else null
             initiateChatRoomDetail()
             viewModelScope.launch(Dispatchers.Main) {
                 onDone(failure?.message)
@@ -131,7 +134,7 @@ class ChatRoomDetailViewModel(
                 // can still help sign until the shares are rotated without them.
                 // A second act, offered rather than folded in -- it needs every
                 // remaining holder (docs/frost-share-refresh.md, Phase 9).
-                if (failure == null && heldShare) rotationOffer = RotationOffer(localChatRoom, memberPublicKey)
+                if (failure == null && heldShare) rotationOffer = RotationOffer(localChatRoom, memberPublicKey, preview)
             }
         }
     }
@@ -149,8 +152,35 @@ class ChatRoomDetailViewModel(
         }
     }
 
-    fun rotateShares(localChatRoom: LocalChatRoom, onDone: (String?) -> Unit) =
-        sharesAction(onDone) { chatRepository.rotateShares(localChatRoom) }
+    /** A rotation this device could propose, shown before it is: pressing it is the proposer's agreement to take part. */
+    data class RotationProposal(val localChatRoom: LocalChatRoom, val preview: RotationPreview)
+
+    var rotationProposal: RotationProposal? by mutableStateOf(null)
+        private set
+
+    /**
+     * Asks who a rotation would take part and leave out, and shows it. Nothing is
+     * sent until [rotateShares]. [onUnavailable] is told when there is nothing to
+     * show -- the room has no key this device can rotate.
+     */
+    fun previewRotation(localChatRoom: LocalChatRoom, onUnavailable: () -> Unit) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val preview = chatRepository.rotationPreview(localChatRoom)
+            viewModelScope.launch(Dispatchers.Main) {
+                if (preview == null) onUnavailable() else rotationProposal = RotationProposal(localChatRoom, preview)
+            }
+        }
+    }
+
+    fun dismissRotationProposal() {
+        rotationProposal = null
+    }
+
+    /** Proposes the rotation [rotationProposal] showed. */
+    fun rotateShares(proposal: RotationProposal, onDone: (String?) -> Unit) {
+        rotationProposal = null
+        sharesAction(onDone) { chatRepository.rotateShares(proposal.localChatRoom) }
+    }
 
     fun approveShares(localChatRoom: LocalChatRoom, approval: SharesSummary.PendingApproval, onDone: (String?) -> Unit) =
         sharesAction(onDone) { chatRepository.approveShares(localChatRoom, approval) }
@@ -161,8 +191,11 @@ class ChatRoomDetailViewModel(
     fun askToBeRepaired(localChatRoom: LocalChatRoom, onDone: (String?) -> Unit) =
         sharesAction(onDone) { chatRepository.askToBeRepaired(localChatRoom) }
 
-    /** A removed member who still holds a share of the room's key, for the offer to rotate without them. */
-    data class RotationOffer(val localChatRoom: LocalChatRoom, val memberPublicKey: HexKey)
+    /**
+     * A removed member who still holds a share of the room's key, for the offer to
+     * rotate without them, with who else it would leave out.
+     */
+    data class RotationOffer(val localChatRoom: LocalChatRoom, val memberPublicKey: HexKey, val preview: RotationPreview? = null)
 
     var rotationOffer: RotationOffer? by mutableStateOf(null)
         private set
