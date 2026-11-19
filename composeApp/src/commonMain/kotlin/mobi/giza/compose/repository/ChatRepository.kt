@@ -7,8 +7,10 @@ import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerSync
 import com.vitorpamplona.quartz.nip17Dm.messages.ChatMessageEvent
 import com.vitorpamplona.quartz.nip17Dm.settings.DmRelayListEvent
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flow
 import mobi.giza.compose.database.model.ChatRoom
+import mobi.giza.compose.database.model.DkgSession
 import mobi.giza.compose.database.model.GiftWrapPayload
 import mobi.giza.compose.database.model.GroupKeyState
 import mobi.giza.compose.database.model.GroupSignedEvent
@@ -17,8 +19,8 @@ import mobi.giza.compose.database.model.Participant
 import mobi.giza.compose.database.model.intermdiate.LocalChatMessage
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
 import mobi.giza.compose.database.model.types.MarmotReindexReport
+import mobi.giza.compose.managers.FoundingAdmins
 import mobi.giza.compose.managers.MarmotGroupCreation
-import mobi.giza.compose.managers.SharedKeyDerivation
 import mobi.giza.compose.managers.SubgroupManager
 import mobi.giza.compose.nostr.MarmotProfile
 import mobi.giza.compose.ui.view.state.SharesSummary
@@ -197,28 +199,60 @@ interface ChatRepository {
     ): List<HexKey>
 
     /**
-     * Creates a Marmot room at an id the group's key derives, with
-     * [adminPublicKeys] as its admins, and welcomes them into it.
+     * Creates the Marmot room [ceremony]'s key derives, with everyone the ceremony
+     * was run with as its admins, and welcomes them into it.
      *
      * Two flows want exactly this: the admin room a group opens after its
      * ceremony, and a subgroup. See `MarmotGroupCreation`, which holds the rules
      * -- every key package before anything exists, the admins baked into epoch 0,
      * and the key state filed before the members are added.
      *
+     * Takes the ceremony rather than a list of admins on purpose. The room's id
+     * is derived, so its epoch-0 admin list is fixed at that address for good, and
+     * the founding members of a robust group are exactly the ceremony's
+     * participants -- so the one place that set is read is the one place a room is
+     * made. [ceremonyRoom] is the room the ceremony ran in, read only for a
+     * ceremony that predates its own participant list. See
+     * docs/robust-group-admins.md, Phase 1.
+     *
      * Refuses rather than half-creates: the id is derived, so a partly created
      * room occupies that address permanently and there is no second id to retry
      * with.
      */
     suspend fun createMarmotGroup(
-        groupId: String,
-        name: String,
-        purpose: String,
-        adminPublicKeys: Set<HexKey>,
-        userPublicKey: HexKey,
+        ceremony: DkgSession,
+        ceremonyRoom: LocalChatRoom,
         keyPair: KeyPair,
-        path: List<Long> = SharedKeyDerivation.MARMOT_ADMIN_GROUP_PATH,
         parentChatRoomId: HexKey? = null,
     ): MarmotGroupCreation.Outcome
+
+    /**
+     * Invites the founding members [ceremony]'s room never reached, when its
+     * founding invite never went out. See `MarmotGroupCreation.finishFoundingInvite`
+     * and docs/robust-group-admins.md, Phase 4.
+     */
+    suspend fun finishFoundingInvite(ceremony: DkgSession, ceremonyRoom: LocalChatRoom): MarmotGroupCreation.FoundingInvite
+
+    /** [finishFoundingInvite] for the room [chatRoomId], through the ceremony its key state names. */
+    suspend fun finishFoundingInvite(chatRoomId: String): MarmotGroupCreation.FoundingInvite
+
+    /** The founders [localChatRoom]'s founding invite never reached; empty when there are none to reach. */
+    suspend fun uninvitedFounders(localChatRoom: LocalChatRoom): Set<HexKey>
+
+    /**
+     * The admin room [chatRoomId]'s own key ceremony made, if this device holds
+     * it: where the members of a robust group's NIP-17 room are admins. Null for
+     * a room with no finished ceremony of its own, and for one whose admin room
+     * this device does not hold.
+     */
+    suspend fun adminRoomOf(chatRoomId: String): String?
+
+    /**
+     * Brings every Marmot room's admin flags in line with its group's policy, for
+     * the rooms joined before the Welcome wrote any. Once per start. See
+     * `AdminFlags.reconcileAll` and docs/robust-group-admins.md, Phase 6.
+     */
+    suspend fun reconcileAdminFlags(): Int
 
     /**
      * Takes every key ceremony [keyPair] coordinated from a key to a working room,
@@ -270,6 +304,21 @@ interface ChatRepository {
     suspend fun removeMember(localChatRoom: LocalChatRoom, memberPublicKey: HexKey)
 
     /**
+     * Adds [publicKeys] to a current-profile room's admin policy, as an admin of
+     * it: one commit through the publish gate, additions only. The repair for a
+     * room missing founding members from its admins -- see [foundingAdmins] and
+     * docs/robust-group-admins.md, Phase 3.
+     */
+    suspend fun addAdmins(localChatRoom: LocalChatRoom, publicKeys: Set<HexKey>)
+
+    /**
+     * Whether [chatRoomId]'s admin policy names every member of the ceremony that
+     * made its key, as this device's own record of that ceremony has them. See
+     * `FoundingAdmins`.
+     */
+    suspend fun foundingAdmins(chatRoomId: String): FoundingAdmins.Check
+
+    /**
      * Whether [memberPublicKey] holds a live share of the room's key, and so
      * whether a removal leaves them able to help sign until the shares are
      * rotated without them (docs/frost-share-refresh.md, Phase 9).
@@ -285,6 +334,14 @@ interface ChatRepository {
     /** The room's key as the Shares section shows it, or null when the room has none. */
     suspend fun sharesSummary(localChatRoom: LocalChatRoom): SharesSummary?
 
+    /**
+     * Emits whenever something [sharesSummary] reads for [chatRoomId] may have
+     * changed -- the key state the group signed, a signing session, a refresh --
+     * so the section follows the group without being reopened
+     * (docs/rotation-waits-for-key-state.md, Phase 3).
+     */
+    fun observeSharesInputs(chatRoomId: String): Flow<Unit>
+
     /** Proposes rotating every share of the room's key. Null on success, or why not. */
     suspend fun rotateShares(localChatRoom: LocalChatRoom): String?
 
@@ -297,6 +354,13 @@ interface ChatRepository {
 
     /** Answers what [approval] asks. Null on success, or why not. */
     suspend fun approveShares(localChatRoom: LocalChatRoom, approval: SharesSummary.PendingApproval): String?
+
+    /**
+     * Asks the group to sign the key state at the generation the last rotation
+     * produced, when nobody here is asking (docs/rotation-waits-for-key-state.md, R4).
+     * Null when the request went out, or why it did not.
+     */
+    suspend fun proposeKeyState(localChatRoom: LocalChatRoom): String?
 
     /** Ends the rotation [sessionId] for everyone. Null on success, or why not. */
     suspend fun abandonRotation(localChatRoom: LocalChatRoom, sessionId: String): String?
@@ -447,18 +511,26 @@ interface ChatRepository {
             ): List<HexKey> = peers.map { it.first }
 
             override suspend fun createMarmotGroup(
-                groupId: String,
-                name: String,
-                purpose: String,
-                adminPublicKeys: Set<HexKey>,
-                userPublicKey: HexKey,
+                ceremony: DkgSession,
+                ceremonyRoom: LocalChatRoom,
                 keyPair: KeyPair,
-                path: List<Long>,
                 parentChatRoomId: HexKey?,
             ): MarmotGroupCreation.Outcome =
                 MarmotGroupCreation.Outcome.Failed("No database")
 
             override suspend fun followThroughCeremonies(keyPair: KeyPair) = Unit
+
+            override suspend fun finishFoundingInvite(ceremony: DkgSession, ceremonyRoom: LocalChatRoom) =
+                MarmotGroupCreation.FoundingInvite.NothingToDo
+
+            override suspend fun finishFoundingInvite(chatRoomId: String) =
+                MarmotGroupCreation.FoundingInvite.NothingToDo
+
+            override suspend fun uninvitedFounders(localChatRoom: LocalChatRoom): Set<HexKey> = emptySet()
+
+            override suspend fun adminRoomOf(chatRoomId: String): String? = null
+
+            override suspend fun reconcileAdminFlags(): Int = 0
 
 
             override suspend fun sendChatMessage(
@@ -494,17 +566,26 @@ interface ChatRepository {
 
             override suspend fun removeMember(localChatRoom: LocalChatRoom, memberPublicKey: HexKey) = Unit
 
+            override suspend fun addAdmins(localChatRoom: LocalChatRoom, publicKeys: Set<HexKey>) = Unit
+
+            override suspend fun foundingAdmins(chatRoomId: String): FoundingAdmins.Check =
+                FoundingAdmins.Check.NotKeyBacked
+
             override suspend fun holdsShare(localChatRoom: LocalChatRoom, memberPublicKey: HexKey): Boolean = false
 
             override suspend fun rotateSharesWithout(localChatRoom: LocalChatRoom, memberPublicKey: HexKey): String? = null
 
             override suspend fun sharesSummary(localChatRoom: LocalChatRoom): SharesSummary? = null
 
+            override fun observeSharesInputs(chatRoomId: String): Flow<Unit> = emptyFlow()
+
             override suspend fun rotateShares(localChatRoom: LocalChatRoom): String? = null
 
             override suspend fun rotationPreview(localChatRoom: LocalChatRoom, without: HexKey?): RotationPreview? = null
 
             override suspend fun approveShares(localChatRoom: LocalChatRoom, approval: SharesSummary.PendingApproval): String? = null
+
+            override suspend fun proposeKeyState(localChatRoom: LocalChatRoom): String? = null
 
             override suspend fun abandonRotation(localChatRoom: LocalChatRoom, sessionId: String): String? = null
 

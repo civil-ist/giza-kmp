@@ -114,7 +114,6 @@
     <string name="rotate_shares_without_title">Rotate shares without them?</string>
     <string name="rotate_shares_without_body">They are out of the room, but their share of the group key still helps sign until the shares are rotated without them. Rotating asks every remaining member to take part. Shares held before the rotation stop working once every device has deleted them.</string>
     <string name="rotate_shares">Rotate shares</string>
-    <string name="rotate_shares_title">Rotate the shares?</string>
     <string name="rotation_taking_part">Taking part: %1$s</string>
     <string name="rotation_left_out_until_brought_back">Left out until they are brought back: %1$s</string>
     <string name="rotation_left_out_for_good">Left out for good: %1$s</string>
@@ -147,7 +146,15 @@
     <string name="rotation_ended">The last rotation ended: %1$s</string>
     <string name="pending_repair_help">Help bring a member back</string>
     <string name="shares_action_sent">Sent to the group</string>
-    <string name="share_rotation_requested">Share rotation proposed; every remaining member is asked to take part</string>
+    <string name="rotation_held_running">A rotation is in progress</string>
+    <string name="rotation_held_awaiting_signatures">Waiting for the group to sign the new shares before another rotation</string>
+    <string name="rotation_held_behind">This device is catching up with the group's latest rotation</string>
+    <string name="rotation_held_after_removal">Removal sent. They still hold a share; rotate without them once the group has signed the current shares.</string>
+    <string name="ask_the_group_to_sign_the_new_shares">Ask the group to sign the new shares</string>
+    <string name="key_state_requested">Asked the group to sign the new shares</string>
+    <string name="see_the_proposal">See the proposal</string>
+    <string name="share_rotation_requested">Share rotation proposed; every other member is asked to take part</string>
+    <string name="rotate_shares_confirm_title">Rotate the group's shares?</string>
     <string name="library">Library</string>
     <string name="lightning_invoice">Lightning invoice</string>
     <string name="open_in_a_wallet_app">Open in a wallet app</string>
@@ -499,4 +506,16 @@
     <string name="waiting_on_s_since_s">Waiting on %1$s since %2$s.</string>
     <string name="if_they_have_stopped_answering_any_member_can_abandon">If they have stopped answering, any member can abandon the ceremony. No key is made, and the group can start again.</string>
     <string name="open_the_room">Open the room</string>
+    <string name="admin">Admin</string>
+    <string name="founding_members_are_not_admins">Founding members aren't admins</string>
+    <string name="s_took_part_in_the_key_ceremony_but_are_not_admins">%1$s took part in the key ceremony that made this group, but this room doesn't list them as admins.</string>
+    <string name="make_them_admins">Make them admins</string>
+    <string name="founding_members_made_admins_requested">Asked the group to make them admins</string>
+    <string name="not_every_founding_member_was_invited">Not every founding member was invited</string>
+    <string name="s_took_part_in_the_key_ceremony_but_were_not_invited">%1$s took part in the key ceremony that made this group, but the invitation to this room never went out.</string>
+    <string name="invite_them">Invite them</string>
+    <string name="founding_members_invited">Invited them to the room</string>
+    <string name="founding_members_have_no_key_package">Some of them haven't published a key package yet</string>
+    <string name="admin_room">Admin room</string>
+    <string name="every_member_of_this_group_administers_it_there">Every member of this group is an admin there.</string>
 </resources>

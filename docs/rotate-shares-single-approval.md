@@ -34,6 +34,24 @@ the reasoning. Where the build chose differently:
 | Phase 6: fix `record` the way the ceremony's was | `record` and `publishOwn` both. The first version of the test passed without the fix: timestamps are kept to the second, and a redelivery in the same second looks identical. The test now backdates the messages a day first, and fails with the old behaviour put back |
 | (not in the plan) | one full `jvmTest` run died on a SIGSEGV in SQLite's native code (`sqlite3DbMallocRawNN`), inside a background `MarmotKeyPackageDao.upsert`. That looks like an existing test leaving a write running against an in-memory database it has closed. The rerun was clean. Not investigated |
 
+**Merged into `giza`** alongside [rotation-waits-for-key-state.md](./rotation-waits-for-key-state.md),
+built in parallel from the same base. The two agreed on not asking the proposer; where
+they met:
+
+- **The proposer's dialog** is this note's (`previewRotation`, read from `plan`, with
+  the refusal), under that note's title and caveat. Its own dialog, which listed stale
+  members from the summary, went; `ChatRoomDetailSharesJvmTest` asks the same question
+  of this one. The preview's refusal now carries `rotationHold`'s reason.
+- **The proposer** is approved to take part only. That note also set
+  `confirmApprovedAt`, which nothing reads any more.
+- **The Shares section** has both: that note's held button, its reason and "Ask the group
+  to sign", and this note's running card and abandon.
+- **That note's hold tests** waited on a key state nobody had signed by simply not
+  signing it. That state signs itself now, so they hold the signing messages after the
+  proposal (`signingHeldOpen`) to look at it.
+- This note's test of two rotations opened at once gave way to that note's, which
+  asserts the same and more.
+
 **Not done:** the emulator session in Phase 7. Nothing here has run on a device:
 not the dialog, not the card, not the upgrade in place.
 

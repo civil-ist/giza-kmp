@@ -16,8 +16,13 @@ import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.IO
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.launch
+import mobi.giza.compose.managers.FoundingAdmins
+import mobi.giza.compose.managers.MarmotGroupCreation
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
 import mobi.giza.compose.database.model.types.MarmotReindexReport
 import mobi.giza.compose.managers.WalletRefusal
@@ -98,6 +103,14 @@ class ChatRoomDetailViewModel(
                     ?.let { Event.fromJsonOrNull(it) }
                     ?.let(WalletRefusal::isGuarded) == true
 
+                // The founding members, against what the ceremony that made the
+                // room's key said: who the policy leaves out, and who the founding
+                // invite never reached. docs/robust-group-admins.md, Phases 3 and 4.
+                val missingFoundingAdmins = (chatRepository.foundingAdmins(chatRoomId) as? FoundingAdmins.Check.Missing)
+                    ?.publicKeys
+                    .orEmpty()
+                val uninvitedFounders = chatRepository.uninvitedFounders(localChatRoom)
+
                 ChatRoomDetailUIState.Loaded(
                     localChatRoom = localChatRoom,
                     groupKeyState = groupKeyState,
@@ -109,8 +122,39 @@ class ChatRoomDetailViewModel(
                     canGovern = canGovern,
                     isDisbanded = isDisbanded,
                     shares = chatRepository.sharesSummary(localChatRoom),
+                    missingFoundingAdmins = missingFoundingAdmins,
+                    uninvitedFounders = uninvitedFounders,
+                    founderNames = (missingFoundingAdmins + uninvitedFounders).associateWith { publicKey ->
+                        nostrRepository.getProfileWithPublicKey(publicKey)?.humanReadableNameOrPubkey()
+                            ?: publicKey.take(SHORTENED_PUBLIC_KEY_LENGTH)
+                    },
+                    adminRoomId = if (localChatRoom.chatRoom.mlsGroupState == null) chatRepository.adminRoomOf(chatRoomId) else null,
                 )
             }
+            localChatRoom?.let { observeShares(it.chatRoom.id) }
+        }
+    }
+
+    private var sharesObserver: Job? = null
+
+    /**
+     * Keeps the Shares section following the group: a key state signed, a
+     * proposal declined, a refresh moved on by another device, all while this
+     * screen is open (docs/rotation-waits-for-key-state.md, Phase 3). Only the
+     * section is read again -- the rest of the screen has its own paths.
+     */
+    @OptIn(FlowPreview::class)
+    private fun observeShares(roomId: String) {
+        if (sharesObserver != null) return
+        sharesObserver = viewModelScope.launch(Dispatchers.IO) {
+            chatRepository.observeSharesInputs(roomId)
+                // A signing session writes a row per message; read once it settles.
+                .debounce(SHARES_SETTLE_MILLIS)
+                .collect {
+                    val loaded = chatRoomDetailUIState as? ChatRoomDetailUIState.Loaded ?: return@collect
+                    val shares = chatRepository.sharesSummary(loaded.localChatRoom)
+                    (chatRoomDetailUIState as? ChatRoomDetailUIState.Loaded)?.let { chatRoomDetailUIState = it.copy(shares = shares) }
+                }
         }
     }
 
@@ -119,22 +163,65 @@ class ChatRoomDetailViewModel(
      * applied when a relay accepts it, so the member's row stays until then; the
      * line saying they were removed is there at once.
      */
-    fun removeMember(localChatRoom: LocalChatRoom, memberPublicKey: HexKey, onDone: (String?) -> Unit = {}) {
+    fun removeMember(localChatRoom: LocalChatRoom, memberPublicKey: HexKey, onDone: (failure: String?, rotationHeld: Boolean) -> Unit = { _, _ -> }) {
         viewModelScope.launch(Dispatchers.IO) {
             // Asked before the removal, while they are still in the room's roster.
             val heldShare = chatRepository.holdsShare(localChatRoom, memberPublicKey)
             val failure = runCatching { chatRepository.removeMember(localChatRoom, memberPublicKey) }
                 .exceptionOrNull()
-            // Who else the rotation would leave out, for the offer to name.
-            val preview = if (failure == null && heldShare) chatRepository.rotationPreview(localChatRoom, memberPublicKey) else null
+            // Offered only when a rotation could start now; while the last one is
+            // unfinished the offer would only be refused
+            // (docs/rotation-waits-for-key-state.md, Phase 2). Who else it would
+            // leave out, for the offer to name.
+            val rotation = if (failure == null && heldShare) chatRepository.sharesSummary(localChatRoom)?.rotation else null
+            val preview = if (rotation == SharesSummary.Rotation.Available) chatRepository.rotationPreview(localChatRoom, memberPublicKey) else null
             initiateChatRoomDetail()
             viewModelScope.launch(Dispatchers.Main) {
-                onDone(failure?.message)
+                onDone(failure?.message, rotation is SharesSummary.Rotation.Held)
                 // The removal takes them out of the room, not out of the key: they
                 // can still help sign until the shares are rotated without them.
                 // A second act, offered rather than folded in -- it needs every
                 // remaining holder (docs/frost-share-refresh.md, Phase 9).
-                if (failure == null && heldShare) rotationOffer = RotationOffer(localChatRoom, memberPublicKey, preview)
+                if (rotation == SharesSummary.Rotation.Available) rotationOffer = RotationOffer(localChatRoom, memberPublicKey, preview)
+            }
+        }
+    }
+
+    /**
+     * Adds the founding members the room's admin policy is missing, as an admin,
+     * and reloads the screen. One commit, applied when a relay accepts it, so the
+     * warning stays until then. docs/robust-group-admins.md, Phase 3.
+     */
+    fun addMissingFoundingAdmins(localChatRoom: LocalChatRoom, missing: Set<HexKey>, onDone: (String?) -> Unit = {}) {
+        if (isActionPending.value) return
+        isActionPending.value = true
+        viewModelScope.launch(Dispatchers.IO) {
+            val failure = runCatching { chatRepository.addAdmins(localChatRoom, missing) }.exceptionOrNull()
+            initiateChatRoomDetail()
+            viewModelScope.launch(Dispatchers.Main) {
+                isActionPending.value = false
+                onDone(failure?.message)
+            }
+        }
+    }
+
+    /**
+     * Finishes the room's founding invite, and reloads the screen. Reports null
+     * when it went out, or why not -- naming the founders still without a key
+     * package, since only they can publish one. docs/robust-group-admins.md,
+     * Phase 4.
+     */
+    fun inviteFounders(chatRoomId: String, onDone: (MarmotGroupCreation.FoundingInvite) -> Unit = {}) {
+        // Waits on relays for key packages, so a second tap would ask twice.
+        if (isActionPending.value) return
+        isActionPending.value = true
+        viewModelScope.launch(Dispatchers.IO) {
+            val invite = runCatching { chatRepository.finishFoundingInvite(chatRoomId) }
+                .getOrElse { MarmotGroupCreation.FoundingInvite.Failed(it.message ?: "Couldn't invite them. Please try again.") }
+            initiateChatRoomDetail()
+            viewModelScope.launch(Dispatchers.Main) {
+                isActionPending.value = false
+                onDone(invite)
             }
         }
     }
@@ -145,9 +232,17 @@ class ChatRoomDetailViewModel(
      * goes on with in the background, so done means sent, not finished.
      */
     private fun sharesAction(onDone: (String?) -> Unit, action: suspend () -> String?) {
+        // One at a time: the section's buttons read this, so a second tap while the
+        // first is on its way does nothing rather than reporting twice.
+        if (isActionPending.value) return
+        isActionPending.value = true
         viewModelScope.launch(Dispatchers.IO) {
-            val failure = action()
-            initiateChatRoomDetail()
+            val failure = try {
+                action()
+            } finally {
+                initiateChatRoomDetail()
+                viewModelScope.launch(Dispatchers.Main) { isActionPending.value = false }
+            }
             viewModelScope.launch(Dispatchers.Main) { onDone(failure) }
         }
     }
@@ -184,6 +279,9 @@ class ChatRoomDetailViewModel(
 
     fun approveShares(localChatRoom: LocalChatRoom, approval: SharesSummary.PendingApproval, onDone: (String?) -> Unit) =
         sharesAction(onDone) { chatRepository.approveShares(localChatRoom, approval) }
+
+    fun proposeKeyState(localChatRoom: LocalChatRoom, onDone: (String?) -> Unit) =
+        sharesAction(onDone) { chatRepository.proposeKeyState(localChatRoom) }
 
     fun abandonRotation(localChatRoom: LocalChatRoom, sessionId: String, onDone: (String?) -> Unit) =
         sharesAction(onDone) { chatRepository.abandonRotation(localChatRoom, sessionId) }
@@ -303,6 +401,12 @@ class ChatRoomDetailViewModel(
 
     companion object {
         private const val TAG = "ChatRoomDetailViewModel"
+
+        /** How long the Shares section's inputs have to be still before it is read again. */
+        internal const val SHARES_SETTLE_MILLIS = 250L
+
+        /** Enough of a key to tell two founders apart when no profile is stored. */
+        private const val SHORTENED_PUBLIC_KEY_LENGTH = 12
 
         fun factory(
             activeUserPublicKey: HexKey,

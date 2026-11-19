@@ -10,6 +10,9 @@ import com.vitorpamplona.quartz.nip01Core.core.Kind
 import com.vitorpamplona.quartz.nip01Core.core.hexToByteArray
 import com.vitorpamplona.quartz.nip01Core.crypto.EventHasher
 import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
+import mobi.giza.compose.managers.AdminFlags
+import mobi.giza.compose.managers.FoundingAdmins
+import mobi.giza.compose.managers.SharedKeyDerivation
 import mobi.giza.compose.managers.CeremonyFollowThrough
 import com.vitorpamplona.quartz.nip01Core.relay.normalizer.NormalizedRelayUrl
 import com.vitorpamplona.quartz.nip01Core.signers.EventTemplate
@@ -28,10 +31,12 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
 import mobi.giza.compose.database.GENESIS_AT
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.model.ChatMessage
 import mobi.giza.compose.database.model.ChatRoom
+import mobi.giza.compose.database.model.DkgSession
 import mobi.giza.compose.database.model.GiftWrapPayload
 import mobi.giza.compose.database.model.GroupKeyState
 import mobi.giza.compose.database.model.GroupSignedEvent
@@ -45,6 +50,7 @@ import mobi.giza.compose.database.model.types.MarmotReindexReport
 import mobi.giza.compose.identity.Identity
 import mobi.giza.compose.identity.toKeyPair
 import mobi.giza.compose.managers.ShareRefreshManager
+import mobi.giza.compose.managers.RotationHold
 import mobi.giza.compose.ui.view.state.SharesSummary
 import mobi.giza.compose.ui.view.state.RotationPreview
 import mobi.giza.compose.database.model.types.ShareStanding
@@ -52,7 +58,6 @@ import mobi.giza.compose.database.model.types.ShareRepairStage
 import mobi.giza.compose.database.model.types.ShareRefreshStage
 import mobi.giza.compose.database.model.types.ShareRefreshApprovalStep
 import mobi.giza.compose.database.model.types.DkgRitualStage
-import mobi.giza.compose.database.model.DkgSession
 import mobi.giza.compose.managers.ShareGenerations
 import mobi.giza.compose.managers.ShareRepairManager
 import mobi.giza.compose.ExperimentalFeatures
@@ -77,26 +82,60 @@ class DatabaseChatRepository(
     val logger = Logger.withTag(TAG)
 
     override suspend fun createMarmotGroup(
-        groupId: String,
-        name: String,
-        purpose: String,
-        adminPublicKeys: Set<HexKey>,
-        userPublicKey: HexKey,
+        ceremony: DkgSession,
+        ceremonyRoom: LocalChatRoom,
         keyPair: KeyPair,
-        path: List<Long>,
         parentChatRoomId: HexKey?,
-    ): MarmotGroupCreation.Outcome = MarmotGroupCreation.create(
+    ): MarmotGroupCreation.Outcome = MarmotGroupCreation.createFor(
         database = database,
         chatRepository = this,
-        groupId = groupId,
-        name = name,
-        purpose = purpose,
-        adminPublicKeys = adminPublicKeys,
-        userPublicKey = userPublicKey,
+        ceremony = ceremony,
+        ceremonyRoom = ceremonyRoom,
         keyPair = keyPair,
-        path = path,
         parentChatRoomId = parentChatRoomId,
     )
+
+    override suspend fun finishFoundingInvite(
+        ceremony: DkgSession,
+        ceremonyRoom: LocalChatRoom,
+    ): MarmotGroupCreation.FoundingInvite = MarmotGroupCreation.finishFoundingInvite(
+        database = database,
+        chatRepository = this,
+        ceremony = ceremony,
+        ceremonyRoom = ceremonyRoom,
+    )
+
+    override suspend fun finishFoundingInvite(chatRoomId: String): MarmotGroupCreation.FoundingInvite {
+        val (ceremony, ceremonyRoom) = FoundingAdmins.ceremonyOf(database, chatRoomId)
+            ?: return MarmotGroupCreation.FoundingInvite.NothingToDo
+        return finishFoundingInvite(ceremony, ceremonyRoom)
+    }
+
+    override suspend fun uninvitedFounders(localChatRoom: LocalChatRoom): Set<HexKey> = try {
+        FoundingAdmins.ceremonyOf(database, localChatRoom.chatRoom.id)
+            ?.let { (ceremony, ceremonyRoom) ->
+                MarmotGroupCreation.uninvitedFounders(database, localChatRoom, ceremony, ceremonyRoom)
+            }
+            .orEmpty()
+    } catch (e: Throwable) {
+        logger.e("Error reading who ${localChatRoom.chatRoom.id}'s founding invite missed", e)
+        emptySet()
+    }
+
+    override suspend fun adminRoomOf(chatRoomId: String): String? = try {
+        // The room's own ceremony, not a subgroup's it hosted: a subgroup's key
+        // makes the subgroup's room, which is not this group's admin room.
+        database.dkgSessionDao().getLatestSessionFor(chatRoomId, parentChatRoomId = null)
+            ?.takeIf { it.stage == DkgRitualStage.COMPLETE }
+            ?.thresholdPublicKey
+            ?.let { SharedKeyDerivation.marmotGroupId(it) }
+            ?.takeIf { it != chatRoomId && database.chatRoomDao().findChatRoomById(it) != null }
+    } catch (e: Throwable) {
+        logger.e("Error finding the admin room of $chatRoomId", e)
+        null
+    }
+
+    override suspend fun reconcileAdminFlags(): Int = AdminFlags.reconcileAll(database)
 
     override suspend fun followThroughCeremonies(keyPair: KeyPair) =
         CeremonyFollowThrough.observe(database = database, chatRepository = this, keyPair = keyPair)
@@ -651,6 +690,19 @@ class DatabaseChatRepository(
         database.marmotOutboundDao().removeMember(localChatRoom, memberPublicKey)
     }
 
+    override suspend fun addAdmins(localChatRoom: LocalChatRoom, publicKeys: Set<HexKey>) {
+        database.marmotOutboundDao().addAdmins(localChatRoom, publicKeys)
+    }
+
+    override suspend fun foundingAdmins(chatRoomId: String): FoundingAdmins.Check = try {
+        FoundingAdmins.check(database, chatRoomId)
+    } catch (e: Throwable) {
+        // A room whose check threw is shown without the warning rather than not
+        // at all; the check is a label on the room, not a gate in front of it.
+        logger.e("Error checking the founding admins of $chatRoomId", e)
+        FoundingAdmins.Check.CannotCheck
+    }
+
     override suspend fun holdsShare(localChatRoom: LocalChatRoom, memberPublicKey: HexKey): Boolean =
         ExperimentalFeatures.shareRefresh &&
             runCatching { ShareRefreshManager.liveIdOf(database, localChatRoom, memberPublicKey) != null }.getOrDefault(false)
@@ -716,7 +768,19 @@ class DatabaseChatRepository(
                 SharesSummary.Member(entry.memberPublicKey, nameOf(entry.memberPublicKey), entry.standing, entry.memberPublicKey == me)
             },
             pending = if (ExperimentalFeatures.shareRefresh) pending else emptyList(),
-            canRotate = ExperimentalFeatures.shareRefresh && shares.secretShare != null && runningRefresh == null,
+            rotation = if (!ExperimentalFeatures.shareRefresh || shares.secretShare == null) {
+                SharesSummary.Rotation.Unavailable
+            } else {
+                when (val hold = ShareRefreshManager.rotationHold(database, localChatRoom, key)) {
+                    null -> SharesSummary.Rotation.Available
+                    is RotationHold.Running -> SharesSummary.Rotation.Held(SharesSummary.Rotation.Reason.ROTATION_RUNNING)
+                    is RotationHold.AwaitingKeyState -> SharesSummary.Rotation.Held(
+                        SharesSummary.Rotation.Reason.AWAITING_SIGNATURES,
+                        canAskForSignature = hold.signingSessionId == null,
+                    )
+                    is RotationHold.Behind -> SharesSummary.Rotation.Held(SharesSummary.Rotation.Reason.BEHIND)
+                }
+            },
             canAskToBeRepaired = ExperimentalFeatures.shareRefresh && mine?.standing == ShareStanding.STALE && !repairing,
             running = running.takeIf { ExperimentalFeatures.shareRefresh },
             lastFailure = refreshes.firstOrNull()?.takeIf { it.stage == ShareRefreshStage.FAILED }?.failureReason
@@ -752,6 +816,12 @@ class DatabaseChatRepository(
             canAbandon = false,
         )
     }
+
+    override fun observeSharesInputs(chatRoomId: String): Flow<Unit> = combine(
+        database.groupKeyStateDao().observeByChatRoomId(chatRoomId),
+        database.frostSigningSessionDao().observeSessionsForChatRoom(chatRoomId),
+        database.shareRefreshDao().observeSessionsForRoom(chatRoomId),
+    ) { _, _, _ -> }
 
     private fun failureOf(t: Throwable?): String? = t?.let { it.message ?: it::class.simpleName ?: "Unknown error" }
 
@@ -791,6 +861,12 @@ class DatabaseChatRepository(
                     ShareRepairManager.approve(database, localChatRoom, approval.sessionId, privateKey)
             }
         }.exceptionOrNull())
+    }
+
+    override suspend fun proposeKeyState(localChatRoom: LocalChatRoom): String? {
+        val (me, _) = privateKeyOrNull() ?: return "This identity cannot sign"
+        val key = shareKeyOf(localChatRoom) ?: return "This group has no shared key"
+        return failureOf(runCatching { ShareRefreshManager.proposeOwedKeyState(database, localChatRoom, me, key) }.exceptionOrNull())
     }
 
     override suspend fun abandonRotation(localChatRoom: LocalChatRoom, sessionId: String): String? =

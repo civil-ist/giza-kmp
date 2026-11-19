@@ -22,6 +22,7 @@ import kotlinx.coroutines.CancellationException
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.model.ChatMessage
 import mobi.giza.compose.database.model.DkgSession
+import mobi.giza.compose.database.model.FrostSigningSession
 import mobi.giza.compose.database.model.KeyShareGeneration
 import mobi.giza.compose.database.model.KeyShareMember
 import mobi.giza.compose.database.model.MarmotInnerEvent
@@ -36,6 +37,7 @@ import mobi.giza.compose.database.model.types.ShareRefreshStage
 import mobi.giza.compose.database.model.types.ShareStanding
 import mobi.giza.compose.ExperimentalFeatures
 import mobi.giza.compose.extensions.toHex
+import mobi.giza.compose.nostr.frost.GroupKeyStateEvent
 import mobi.giza.compose.nostr.frost.ShareRefreshEvents
 
 /**
@@ -166,7 +168,7 @@ object ShareRefreshManager {
         return Preview(
             takingPart = plan.recipients.mapNotNull { memberOf[it] },
             withheld = plan.withheld.mapNotNull { (id, standing) -> memberOf[id]?.let { it to standing } }.toMap(),
-            refusal = plan.refusal ?: running(database, key)?.let { "a rotation of this key is already running" },
+            refusal = plan.refusal ?: rotationHold(database, localChatRoom, key)?.reason,
         )
     }
 
@@ -179,7 +181,13 @@ object ShareRefreshManager {
      * device deals at once, and its owner is not asked again. That is safe only
      * because the proposal is made from a dialog that named everyone it leaves
      * out ([preview]) -- proposing is agreeing to withhold whoever the form
-     * showed, never whoever it defaulted to unseen.
+     * showed, never whoever it defaulted to unseen. Every other recipient is
+     * asked the one thing, to take part (docs/rotate-shares-single-approval.md,
+     * which also made storing the new share automatic for everyone, and
+     * docs/rotation-waits-for-key-state.md, Phase 4).
+     *
+     * Refused while [rotationHold] holds: a rotation stacked on a generation the
+     * group has not yet signed is what D6 exists to prevent.
      */
     suspend fun proposeRefresh(
         database: GizaDatabase,
@@ -194,6 +202,7 @@ object ShareRefreshManager {
         require(isKeysRoom(database, localChatRoom, key)) { "${localChatRoom.chatRoom.id} is not the room key ${key.id} signs as" }
 
         running(database, key)?.let { return it }
+        rotationHold(database, localChatRoom, key)?.let { throw IllegalStateException("Cannot rotate yet: ${it.reason}") }
 
         val shares = ShareGenerations.active(database, key)
         val (recipients, allWithheld, refused) = plan(key, shares, userPublicKey, withheld)
@@ -257,6 +266,73 @@ object ShareRefreshManager {
         val id = ShareGenerations.active(database, key).signerIds[memberPublicKey]
             ?: throw IllegalStateException("They hold no share of the group's key")
         return proposeRefresh(database, localChatRoom, userPublicKey, nostrPrivateKey, key, mapOf(id to ShareStanding.RETIRED))
+    }
+
+    /**
+     * Why this device must not propose a rotation of [key] now, or null when it may
+     * (docs/rotation-waits-for-key-state.md). The Shares section and [proposeRefresh]
+     * both read this, so the button and the protocol cannot disagree.
+     *
+     * A rotation is not over when its refresh is: it is over when the group has
+     * signed the key state at the new generation, the first signature the new
+     * shares make and what every device waits on before deleting the old ones
+     * (D6). Rotating again before then stacks a second unproven generation on the
+     * first, and leaves the first one's key-state proposal to fail under its
+     * signers.
+     *
+     * Checked on the proposer's device only. A recipient a few seconds behind on
+     * the signature would refuse out loud and end a rotation that was fine.
+     */
+    suspend fun rotationHold(database: GizaDatabase, localChatRoom: LocalChatRoom, key: DkgSession): RotationHold? {
+        running(database, key)?.let { return RotationHold.Running(it.id) }
+
+        val active = ShareGenerations.active(database, key).generation
+        val signed = GroupKeyStateManager.keyStateFor(database, localChatRoom.chatRoom.id)
+            ?.takeIf { it.dkgSessionId == key.id }
+            ?.generation ?: 0
+        if (signed > active) return RotationHold.Behind(groupGeneration = signed, localGeneration = active)
+
+        val open = openKeyStateSession(database, key)
+        if (signed < active || open != null) return RotationHold.AwaitingKeyState(active, open?.id)
+        return null
+    }
+
+    /**
+     * Asks the group to sign the key state it owes for the generation the last
+     * rotation produced, when nobody here is asking -- the coordinator's proposal
+     * failed, or its device is gone. Anyone may (docs/frost-share-refresh.md,
+     * Phase 8); without it a lost coordinator holds every later rotation for good
+     * (docs/rotation-waits-for-key-state.md, R4).
+     */
+    suspend fun proposeOwedKeyState(database: GizaDatabase, localChatRoom: LocalChatRoom, userPublicKey: HexKey, key: DkgSession): FrostSigningSession {
+        val hold = rotationHold(database, localChatRoom, key)
+        check(hold is RotationHold.AwaitingKeyState && hold.signingSessionId == null) {
+            "The group is not waiting on anyone to ask for its key state"
+        }
+        // The refresh that produced the generation, named on the state as the
+        // coordinator would have named it.
+        val refreshId = database.shareRefreshDao().getSessionsForKey(key.id)
+            .firstOrNull { it.stage == ShareRefreshStage.COMPLETE && it.baseGeneration + 1 == hold.generation }
+            ?.id
+        return GroupKeyStateManager.proposeGeneration(database, localChatRoom, userPublicKey, key, refreshId)
+    }
+
+    /**
+     * A key-state signing session of [key] still open on this device -- a
+     * rotation's, a rebind's, or the ceremony's first -- unless this device has
+     * declined it. A session fails only once enough members decline, so one this
+     * device has refused can sit open for as long as the others stay quiet; it
+     * does not hold this device's hand for that long.
+     */
+    private suspend fun openKeyStateSession(database: GizaDatabase, key: DkgSession): FrostSigningSession? {
+        val dao = database.frostSigningSessionDao()
+        return dao.getOpenSessionsForKey(key.id)
+            .filter { it.signDeclinedAt == null }
+            .firstOrNull { session ->
+                dao.getItems(session.id).singleOrNull()
+                    ?.let { Event.fromJsonOrNull(it.unsignedEventJson) }
+                    ?.kind == GroupKeyStateEvent.KIND
+            }
     }
 
     /** A refresh of [key] still running on this device, if there is one. One at a time per key. */
