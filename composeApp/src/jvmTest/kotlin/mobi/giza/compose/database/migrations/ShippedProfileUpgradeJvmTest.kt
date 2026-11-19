@@ -61,8 +61,13 @@ class ShippedProfileUpgradeJvmTest {
     /** The schema version on `giza`, which is the one every existing install is at. */
     private val shipped = 36
 
-    /** The schema version this branch builds. */
-    private val current = 37
+    /**
+     * The schema version this branch builds: 38 for share generations, 39 for share
+     * refresh and 40 for share repair (docs/frost-share-refresh.md, Phases 6, 7 and
+     * 10), so the upgrade crosses four generated migrations and the file has to come
+     * out at the last.
+     */
+    private val current = 40
 
     private val directory: File = Files.createTempDirectory("giza-shipped-profile").toFile()
     private val file: File = File(directory, "aux.db")
@@ -225,13 +230,13 @@ class ShippedProfileUpgradeJvmTest {
     // -- what it has to prove --------------------------------------------------------
 
     /**
-     * Room finds the way from 36 to 37, runs it, and stamps the file with the hash the
+     * Room finds the way from 36 to the current version, runs it, and stamps the file with the hash the
      * generated code expects. The hash is the assertion that matters: Room writes it
      * only after `validateMigration` has compared every table it was handed against the
      * schema the entities declare.
      */
     @Test
-    fun `a v36 profile opens at v37, with the table this branch adds`(): Unit = runBlocking {
+    fun `a v36 profile opens at the current version, with the tables added since`(): Unit = runBlocking {
         writeShippedProfile()
         onDisk { connection ->
             assertEquals(shipped.toLong(), connection.userVersion(), "the fixture is not at the shipped version")
@@ -247,7 +252,7 @@ class ShippedProfileUpgradeJvmTest {
             assertEquals(
                 schema(current)["identityHash"]!!.jsonPrimitive.content,
                 connection.identityHash(),
-                "Room did not stamp the v37 identity hash, so it did not validate the migrated schema",
+                "Room did not stamp the current identity hash, so it did not validate the migrated schema",
             )
             val expected = entities(current).associateBy { it.tableName() }
             assertEquals(expected.keys, connection.tables(), "the migrated file has a different set of tables")

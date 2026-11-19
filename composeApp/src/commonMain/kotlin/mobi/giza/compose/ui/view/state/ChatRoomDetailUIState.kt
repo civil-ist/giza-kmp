@@ -78,6 +78,12 @@ sealed interface ChatRoomDetailUIState {
          * and nobody rejoins, so every write entrance is hidden and the room says so.
          */
         val isDisbanded: Boolean = false,
+        /**
+         * The room's key as the Shares section shows it: the generation, who
+         * holds what, and what this device is asked or may start. Null when the
+         * room has no key (docs/frost-share-refresh.md, Phase 11).
+         */
+        val shares: SharesSummary? = null,
     ): ChatRoomDetailUIState
 
     data class Error(

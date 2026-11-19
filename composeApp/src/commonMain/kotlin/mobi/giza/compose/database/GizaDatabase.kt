@@ -24,6 +24,9 @@ import mobi.giza.compose.database.dao.GiftWrapSealDao
 import mobi.giza.compose.database.dao.GroupKeyStateDao
 import mobi.giza.compose.database.dao.GroupSignedEventDao
 import mobi.giza.compose.database.dao.InReplyToRelationDao
+import mobi.giza.compose.database.dao.KeyShareDao
+import mobi.giza.compose.database.dao.ShareRefreshDao
+import mobi.giza.compose.database.dao.ShareRepairDao
 import mobi.giza.compose.database.dao.MarmotCommitResultDao
 import mobi.giza.compose.database.dao.MarmotOutboundDao
 import mobi.giza.compose.database.dao.MarmotGroupEventDao
@@ -65,6 +68,13 @@ import mobi.giza.compose.database.model.GiftWrapMessage
 import mobi.giza.compose.database.model.GiftWrapPayload
 import mobi.giza.compose.database.model.GiftWrapSeal
 import mobi.giza.compose.database.model.GroupKeyState
+import mobi.giza.compose.database.model.KeyShareGeneration
+import mobi.giza.compose.database.model.KeyShareMember
+import mobi.giza.compose.database.model.ShareRefreshConfirmation
+import mobi.giza.compose.database.model.ShareRefreshMessage
+import mobi.giza.compose.database.model.ShareRefreshSession
+import mobi.giza.compose.database.model.ShareRepairMessage
+import mobi.giza.compose.database.model.ShareRepairSession
 import mobi.giza.compose.database.model.GroupSignedEvent
 import mobi.giza.compose.database.model.InReplyToRelation
 import mobi.giza.compose.database.model.MarmotCommitResult
@@ -124,6 +134,13 @@ val GENESIS_AT = Instant.fromEpochMilliseconds(1231006505000L)
         GiftWrapPayload::class,
         GroupKeyState::class,
         GroupSignedEvent::class,
+        KeyShareGeneration::class,
+        KeyShareMember::class,
+        ShareRefreshConfirmation::class,
+        ShareRefreshMessage::class,
+        ShareRefreshSession::class,
+        ShareRepairMessage::class,
+        ShareRepairSession::class,
         InReplyToRelation::class,
         MarmotCommitResult::class,
         MarmotGroupEvent::class,
@@ -153,7 +170,7 @@ val GENESIS_AT = Instant.fromEpochMilliseconds(1231006505000L)
         UnsignedNostrEvent::class,
         Zap::class
     ],
-    version = 37,
+    version = 40,
     autoMigrations = [
         // v2 only adds the DkgSession/DkgParticipantMessage tables, so Room can
         // generate the migration itself — nothing existing changes shape.
@@ -396,6 +413,20 @@ val GENESIS_AT = Instant.fromEpochMilliseconds(1231006505000L)
         // not sent since its last full save" -- true of every one of them at the moment of the
         // upgrade, because the build before this one saved the whole state on every send.
         AutoMigration(from = 36, to = 37),
+        // v38 adds share generations (docs/frost-share-refresh.md, Phase 6): the
+        // KeyShareGeneration and KeyShareMember tables, FrostSigningSession.generation,
+        // and GroupKeyState.generation and publicSharesHash. Two new tables and four
+        // nullable columns, so Room generates it. Nothing is backfilled: generation 0
+        // stays where the ceremony put it, and a null generation reads as 0.
+        AutoMigration(from = 37, to = 38),
+        // v39 adds share refresh (docs/frost-share-refresh.md, Phase 7): the
+        // ShareRefreshSession, ShareRefreshMessage and ShareRefreshConfirmation
+        // tables. Three new tables, so Room generates it.
+        AutoMigration(from = 38, to = 39),
+        // v40 adds share repair (docs/frost-share-refresh.md, Phase 10): the
+        // ShareRepairSession and ShareRepairMessage tables, and the nullable
+        // GroupKeyState.memberBindings. Room generates it.
+        AutoMigration(from = 39, to = 40),
     ]
 )
 @ConstructedBy(GizaDatabaseConstructor::class)
@@ -427,6 +458,12 @@ abstract class GizaDatabase: RoomDatabase() {
     abstract fun frostSigningSessionDao(): FrostSigningSessionDao
 
     abstract fun groupKeyStateDao(): GroupKeyStateDao
+
+    abstract fun keyShareDao(): KeyShareDao
+
+    abstract fun shareRefreshDao(): ShareRefreshDao
+
+    abstract fun shareRepairDao(): ShareRepairDao
 
     abstract fun groupSignedEventDao(): GroupSignedEventDao
 
@@ -501,6 +538,27 @@ abstract class GizaDatabase: RoomDatabase() {
 
     abstract fun unsignedNostrEventDao(): UnsignedNostrEventDao
     abstract fun zapDao(): ZapDao
+
+    /**
+     * Folds the write-ahead log into the database file and truncates it to nothing.
+     *
+     * `secure_delete` (see [mobi.giza.compose.database.builder.SecureDeleteDriver]) zeroes freed
+     * content in the database's own pages, but in WAL mode every change first goes to `-wal` as a
+     * whole page image, and those images stay in the file after a checkpoint until a later write
+     * happens to reuse the space. A share written last week can still be sitting in a frame there
+     * after its row has been overwritten. A truncating checkpoint is what removes them.
+     *
+     * Call it after deleting a secret, never inside a transaction: SQLite refuses to checkpoint
+     * from one. It is cheap but not free, so it is for the moment a secret is deleted rather than
+     * for every write.
+     */
+    suspend fun scrubFreedPages() {
+        useWriterConnection { transactor ->
+            transactor.usePrepared("PRAGMA wal_checkpoint(TRUNCATE)") { statement ->
+                while (statement.step()) Unit
+            }
+        }
+    }
 
     suspend fun wipeData() {
         useWriterConnection { transactor ->

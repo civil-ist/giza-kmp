@@ -27,6 +27,7 @@ import mobi.giza.compose.repository.NostrRepository
 import mobi.giza.compose.ui.composable.navigation.routes.HomeRoute
 import mobi.giza.compose.ui.composable.navigation.routes.Route
 import mobi.giza.compose.ui.view.state.ChatRoomDetailUIState
+import mobi.giza.compose.ui.view.state.SharesSummary
 
 class ChatRoomDetailViewModel(
     val chatRoomId: String,
@@ -106,6 +107,7 @@ class ChatRoomDetailViewModel(
                     subgroupsNeedAWallet = canSign && subgroupsNeedAWallet,
                     canGovern = canGovern,
                     isDisbanded = isDisbanded,
+                    shares = chatRepository.sharesSummary(localChatRoom),
                 )
             }
         }
@@ -118,10 +120,63 @@ class ChatRoomDetailViewModel(
      */
     fun removeMember(localChatRoom: LocalChatRoom, memberPublicKey: HexKey, onDone: (String?) -> Unit = {}) {
         viewModelScope.launch(Dispatchers.IO) {
+            // Asked before the removal, while they are still in the room's roster.
+            val heldShare = chatRepository.holdsShare(localChatRoom, memberPublicKey)
             val failure = runCatching { chatRepository.removeMember(localChatRoom, memberPublicKey) }
                 .exceptionOrNull()
             initiateChatRoomDetail()
-            viewModelScope.launch(Dispatchers.Main) { onDone(failure?.message) }
+            viewModelScope.launch(Dispatchers.Main) {
+                onDone(failure?.message)
+                // The removal takes them out of the room, not out of the key: they
+                // can still help sign until the shares are rotated without them.
+                // A second act, offered rather than folded in -- it needs every
+                // remaining holder (docs/frost-share-refresh.md, Phase 9).
+                if (failure == null && heldShare) rotationOffer = RotationOffer(localChatRoom, memberPublicKey)
+            }
+        }
+    }
+
+    /**
+     * Runs one Shares section action, reloads the screen, and reports: null for
+     * done, or why not. Every one of them is a proposal or an answer the group
+     * goes on with in the background, so done means sent, not finished.
+     */
+    private fun sharesAction(onDone: (String?) -> Unit, action: suspend () -> String?) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val failure = action()
+            initiateChatRoomDetail()
+            viewModelScope.launch(Dispatchers.Main) { onDone(failure) }
+        }
+    }
+
+    fun rotateShares(localChatRoom: LocalChatRoom, onDone: (String?) -> Unit) =
+        sharesAction(onDone) { chatRepository.rotateShares(localChatRoom) }
+
+    fun approveShares(localChatRoom: LocalChatRoom, approval: SharesSummary.PendingApproval, onDone: (String?) -> Unit) =
+        sharesAction(onDone) { chatRepository.approveShares(localChatRoom, approval) }
+
+    fun abandonRotation(localChatRoom: LocalChatRoom, sessionId: String, onDone: (String?) -> Unit) =
+        sharesAction(onDone) { chatRepository.abandonRotation(localChatRoom, sessionId) }
+
+    fun askToBeRepaired(localChatRoom: LocalChatRoom, onDone: (String?) -> Unit) =
+        sharesAction(onDone) { chatRepository.askToBeRepaired(localChatRoom) }
+
+    /** A removed member who still holds a share of the room's key, for the offer to rotate without them. */
+    data class RotationOffer(val localChatRoom: LocalChatRoom, val memberPublicKey: HexKey)
+
+    var rotationOffer: RotationOffer? by mutableStateOf(null)
+        private set
+
+    fun dismissRotationOffer() {
+        rotationOffer = null
+    }
+
+    /** Proposes the rotation [rotationOffer] offered. [onDone] gets null on success, or why it could not. */
+    fun rotateSharesWithout(offer: RotationOffer, onDone: (String?) -> Unit) {
+        rotationOffer = null
+        viewModelScope.launch(Dispatchers.IO) {
+            val failure = chatRepository.rotateSharesWithout(offer.localChatRoom, offer.memberPublicKey)
+            viewModelScope.launch(Dispatchers.Main) { onDone(failure) }
         }
     }
 

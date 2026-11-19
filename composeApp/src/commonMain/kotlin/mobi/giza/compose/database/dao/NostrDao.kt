@@ -61,6 +61,8 @@ import mobi.giza.compose.exceptions.MarmotMissingNostrGroupDataExtension
 import mobi.giza.compose.exceptions.MarmotNotMemberOfChatGroupException
 import mobi.giza.compose.extensions.toHex
 import mobi.giza.compose.managers.ChillDkgRitualManager
+import mobi.giza.compose.managers.ShareRefreshManager
+import mobi.giza.compose.managers.ShareRepairManager
 import mobi.giza.compose.managers.CommitOrdering
 import mobi.giza.compose.managers.FrostSigningManager
 import mobi.giza.compose.managers.GroupKeyStateManager
@@ -76,6 +78,8 @@ import mobi.giza.compose.managers.routingId
 import mobi.giza.compose.nostr.MarmotProfile
 import mobi.giza.compose.nostr.Relays
 import mobi.giza.compose.nostr.dkg.DkgRitualEvents
+import mobi.giza.compose.nostr.frost.ShareRefreshEvents
+import mobi.giza.compose.nostr.frost.ShareRepairEvents
 import mobi.giza.compose.nostr.frost.FrostSigningEvents
 
 @Dao
@@ -1598,6 +1602,27 @@ abstract class NostrDao(
 
                         DkgRitualEvents.isDkgRitualKind(innerEvent.kind) ->
                             ChillDkgRitualManager.processRitualPayload(
+                                database = database,
+                                localChatRoom = localChatRoom,
+                                innerEvent = innerEvent,
+                                userPublicKey = activeKeyPair.pubKey.toHex(),
+                                nostrPrivateKey = activeKeyPair.privKey!!
+                            )
+
+                        // A share refresh runs in the room its key derives, and
+                        // nowhere else (docs/frost-share-refresh.md, D7).
+                        ShareRefreshEvents.isShareRefreshKind(innerEvent.kind) ->
+                            ShareRefreshManager.processRefreshPayload(
+                                database = database,
+                                localChatRoom = localChatRoom,
+                                innerEvent = innerEvent,
+                                userPublicKey = activeKeyPair.pubKey.toHex(),
+                                nostrPrivateKey = activeKeyPair.privKey!!
+                            )
+
+                        // And a repair, in the same room (Phase 10).
+                        ShareRepairEvents.isShareRepairKind(innerEvent.kind) ->
+                            ShareRepairManager.processRepairPayload(
                                 database = database,
                                 localChatRoom = localChatRoom,
                                 innerEvent = innerEvent,
