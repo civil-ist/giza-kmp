@@ -59,6 +59,7 @@ import mobi.giza.compose.extensions.shortened
 import mobi.giza.compose.extensions.toHex
 import mobi.giza.compose.managers.ChronicleManager
 import mobi.giza.compose.managers.MarmotGroupFactory
+import mobi.giza.compose.managers.MarmotInboundManager
 import mobi.giza.compose.managers.MarmotInboundManager.EPOCH_RETENTION_WINDOW
 import mobi.giza.compose.nostr.MarmotDelivery
 import mobi.giza.compose.nostr.MarmotDirectMessage
@@ -137,6 +138,9 @@ abstract class MarmotOutboundDao(
                 )
             )
         )
+        // The creator administers the room from epoch 0, and this device learns that
+        // nowhere else. docs/member-admin-promotion.md, Phase 1.
+        MarmotInboundManager.reconcileAdmins(database, chatRoom.id, mlsGroup)
 
         // Invite peer. On the current profile the manager owns the group from the row
         // just written, and the invite moves that instance rather than the one the
