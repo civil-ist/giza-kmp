@@ -102,6 +102,12 @@ import mobi.giza.compose.resources.direct_message_functionality_will_be_here
 import mobi.giza.compose.resources.invite_new_member
 import mobi.giza.compose.resources.leave_group
 import mobi.giza.compose.resources.remove_from_group
+import mobi.giza.compose.resources.share_rotation_requested
+import mobi.giza.compose.resources.not_now
+import mobi.giza.compose.resources.rotate_shares
+import mobi.giza.compose.resources.rotate_shares_without_body
+import mobi.giza.compose.resources.rotate_shares_without_title
+import androidx.compose.material3.AlertDialog
 import mobi.giza.compose.resources.disband_group
 import mobi.giza.compose.resources.disband_group_explainer
 import mobi.giza.compose.resources.group_disbanded
@@ -160,6 +166,28 @@ fun ChatRoomDetailScreen(
     // composable, and a lambda passed to onClick is not.
     val notify = rememberNotifier(rememberCoroutineScope())
     val removalRequested = stringResource(Res.string.member_removal_requested)
+    val rotationRequested = stringResource(Res.string.share_rotation_requested)
+
+    // Offered after removing a member who still holds a share of the room's key:
+    // the removal took them out of the room, not out of the key
+    // (docs/frost-share-refresh.md, Phase 9).
+    chatRoomDetailViewModel.rotationOffer?.let { offer ->
+        AlertDialog(
+            onDismissRequest = { chatRoomDetailViewModel.dismissRotationOffer() },
+            title = { Text(stringResource(Res.string.rotate_shares_without_title)) },
+            text = { Text(stringResource(Res.string.rotate_shares_without_body)) },
+            confirmButton = {
+                TextButton(onClick = { chatRoomDetailViewModel.rotateSharesWithout(offer) { failure -> notify(failure ?: rotationRequested) } }) {
+                    Text(stringResource(Res.string.rotate_shares))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { chatRoomDetailViewModel.dismissRotationOffer() }) {
+                    Text(stringResource(Res.string.not_now))
+                }
+            },
+        )
+    }
 
     ScreenStateTransition(chatRoomDetailViewModel.chatRoomDetailUIState) { uiState ->
     when (val chatRoomDetailUIState = uiState) {

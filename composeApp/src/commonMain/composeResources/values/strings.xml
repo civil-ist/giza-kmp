@@ -111,6 +111,10 @@
     <string name="group_disbanded">This group was disbanded. Nothing more can be sent into it, and nobody can rejoin.</string>
     <string name="disband_group_explainer">Ends the group for everyone. Nobody can rejoin; a new conversation is a new group.</string>
     <string name="member_removal_requested">Removal sent; it takes effect once a relay accepts it</string>
+    <string name="rotate_shares_without_title">Rotate shares without them?</string>
+    <string name="rotate_shares_without_body">They are out of the room, but their share of the group key still helps sign until the shares are rotated without them. Rotating asks every remaining member to take part. Shares held before the rotation stop working once every device has deleted them.</string>
+    <string name="rotate_shares">Rotate shares</string>
+    <string name="share_rotation_requested">Share rotation proposed; every remaining member is asked to take part</string>
     <string name="library">Library</string>
     <string name="lightning_invoice">Lightning invoice</string>
     <string name="open_in_a_wallet_app">Open in a wallet app</string>

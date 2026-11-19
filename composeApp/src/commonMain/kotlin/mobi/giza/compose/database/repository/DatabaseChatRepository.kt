@@ -40,6 +40,7 @@ import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
 import mobi.giza.compose.database.model.types.MarmotReindexReport
 import mobi.giza.compose.identity.Identity
 import mobi.giza.compose.identity.toKeyPair
+import mobi.giza.compose.managers.ShareRefreshManager
 import mobi.giza.compose.managers.ChronicleManager
 import mobi.giza.compose.managers.FrostSigningManager
 import mobi.giza.compose.managers.GroupKeyStateManager
@@ -629,6 +630,17 @@ class DatabaseChatRepository(
 
     override suspend fun removeMember(localChatRoom: LocalChatRoom, memberPublicKey: HexKey) {
         database.marmotOutboundDao().removeMember(localChatRoom, memberPublicKey)
+    }
+
+    override suspend fun holdsShare(localChatRoom: LocalChatRoom, memberPublicKey: HexKey): Boolean =
+        runCatching { ShareRefreshManager.liveIdOf(database, localChatRoom, memberPublicKey) != null }.getOrDefault(false)
+
+    override suspend fun rotateSharesWithout(localChatRoom: LocalChatRoom, memberPublicKey: HexKey): String? {
+        val identity = activeIdentity.value ?: return "No identity is signed in"
+        val nostrPrivateKey = identity.toKeyPair().privKey ?: return "This identity cannot sign"
+        return runCatching {
+            ShareRefreshManager.proposeWithout(database, localChatRoom, identity.nostrPublicKey, nostrPrivateKey, memberPublicKey)
+        }.exceptionOrNull()?.let { it.message ?: it::class.simpleName ?: "Unknown error" }
     }
 
     override suspend fun disbandChatRoom(localChatRoom: LocalChatRoom) {
