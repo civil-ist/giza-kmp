@@ -25,6 +25,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
 import mobi.giza.compose.database.GENESIS_AT
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.model.ChatMessage
@@ -701,6 +702,12 @@ class DatabaseChatRepository(
             canAskToBeRepaired = ExperimentalFeatures.shareRefresh && mine?.standing == ShareStanding.STALE && !repairing,
         )
     }.getOrNull()
+
+    override fun observeSharesInputs(chatRoomId: String): Flow<Unit> = combine(
+        database.groupKeyStateDao().observeByChatRoomId(chatRoomId),
+        database.frostSigningSessionDao().observeSessionsForChatRoom(chatRoomId),
+        database.shareRefreshDao().observeSessionsForRoom(chatRoomId),
+    ) { _, _, _ -> }
 
     private fun failureOf(t: Throwable?): String? = t?.let { it.message ?: it::class.simpleName ?: "Unknown error" }
 
