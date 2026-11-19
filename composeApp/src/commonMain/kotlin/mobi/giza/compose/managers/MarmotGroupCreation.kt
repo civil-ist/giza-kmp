@@ -9,7 +9,6 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
-import kotlin.time.Clock
 import kotlinx.coroutines.withTimeoutOrNull
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.model.DkgSession
@@ -188,7 +187,7 @@ object MarmotGroupCreation {
             logger.w("$groupId created without ${notAdded.size} member(s): $notAdded")
         }
 
-        stampAdmins(database, groupId, adminPublicKeys)
+        flagAdmins(database, groupId)
 
         return Outcome.Created(
             room = chatRepository.getChatRoomByIdentifier(groupId) ?: localChatRoom,
@@ -262,45 +261,25 @@ object MarmotGroupCreation {
      * Writes `adminAt` on the rows of the members this room was created with as
      * admins.
      *
-     * The creating device never learns this any other way, which is a bug older
-     * than subgroups and easy to miss. `Participant.adminAt` is written in exactly
-     * one place -- `MarmotInboundManager.processGroupMembershipChanges`, on an
-     * arriving commit -- while the rows a creator makes come from
-     * `getOrCreateChatRoom` and `addMembers`, neither of which sets it. So on the
-     * device that made the room, every participant reads as a non-admin until some
-     * *other* member sends a commit it processes: a room whose epoch-0 context
-     * names three admins had none of them flagged, on the one device certain to be
-     * one.
+     * The creating device never learns this any other way: its rows come from
+     * `getOrCreateChatRoom` and `addMembers`, neither of which sets the flag, and
+     * no commit arrives to reconcile them -- a room whose epoch-0 context named
+     * three admins had none of them flagged on the one device certain to be one.
      *
-     * This is the same list already baked into `MarmotGroupData` a few lines
-     * above, so nothing new is being asserted -- the row is being caught up with
-     * the group context it was created from. `processGroupMembershipChanges`
-     * reconciles it against the MLS tree from then on and will agree.
-     *
-     * Only flags are written. That function also *removes* participants missing
-     * from the tree, and running the whole reconciliation here would soft-delete
+     * Through [AdminFlags.reconcile], off the group this device just made, rather
+     * than off [create]'s own list: the policy is what every other device reads,
+     * and one writer is how the two cannot disagree (docs/robust-group-admins.md,
+     * D2). Only flags are written. A membership reconciliation here would remove
      * the rows of anyone `addMembers` could not reach -- turning a partial invite
-     * into a partial membership. Widening a flag is safe; narrowing membership on
-     * a best-effort step is not.
+     * into a partial membership.
      *
      * Swallowed on failure, like `adopt` above it: the room is made and usable,
-     * and what a missing flag costs is a button not being offered rather than
-     * anything being wrong.
+     * and what a missing flag costs is a label rather than anything being wrong.
      */
-    private suspend fun stampAdmins(
-        database: GizaDatabase,
-        groupId: String,
-        adminPublicKeys: Set<HexKey>
-    ) {
+    private suspend fun flagAdmins(database: GizaDatabase, groupId: String) {
         runCatching {
-            val room = database.chatRoomDao().findChatRoomById(groupId) ?: return
-
-            val stamped = room.localParticipants
-                .map { it.participant }
-                .filter { it.participantPublicKey in adminPublicKeys && it.adminAt == null }
-                .map { it.copy(adminAt = Clock.System.now()) }
-
-            if (stamped.isNotEmpty()) database.participantDao().upsert(stamped)
+            val group = database.chatRoomDao().findChatRoomById(groupId)?.chatRoom?.toMlsGroup() ?: return
+            AdminFlags.reconcile(database, groupId, group)
         }.onFailure {
             logger.e("Created $groupId but could not flag its admins", it)
         }
