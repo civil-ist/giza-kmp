@@ -4,14 +4,16 @@ import co.touchlab.kermit.Logger
 import mobi.giza.compose.nostr.MarmotProfile
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
+import com.vitorpamplona.mls.group.MlsGroup
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
-import kotlin.time.Clock
 import kotlinx.coroutines.withTimeoutOrNull
 import mobi.giza.compose.database.GizaDatabase
+import mobi.giza.compose.database.model.Participant
+import mobi.giza.compose.database.model.DkgSession
 import mobi.giza.compose.database.model.MarmotKeyPackage
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
 import mobi.giza.compose.extensions.toHex
@@ -177,8 +179,16 @@ object MarmotGroupCreation {
         // there is a row to file it against.
         GroupKeyStateManager.adopt(database, groupId)
 
+        // Read again now the routing is on file. The row above predates it, and a
+        // room with no routing row is addressed by its own id -- so on the current
+        // profile the invite went to a second copy of the group the engine adopted
+        // under the room id, and the copy at the real address still held only its
+        // creator. Every later invite then took the founding path: no commit, and
+        // nobody already in the room told. docs/robust-group-admins.md, Phase 4.
+        val routedRoom = chatRepository.getChatRoomByIdentifier(groupId) ?: localChatRoom
+
         val notAdded = runCatching {
-            chatRepository.addMembers(localChatRoom = localChatRoom, peers = addable)
+            chatRepository.addMembers(localChatRoom = routedRoom, peers = addable)
         }.onFailure {
             logger.e("Failed to add members to $groupId", it)
         }.getOrElse { addable.map { (publicKey, _) -> publicKey } }
@@ -187,7 +197,7 @@ object MarmotGroupCreation {
             logger.w("$groupId created without ${notAdded.size} member(s): $notAdded")
         }
 
-        stampAdmins(database, groupId, adminPublicKeys)
+        flagAdmins(database, groupId)
 
         return Outcome.Created(
             room = chatRepository.getChatRoomByIdentifier(groupId) ?: localChatRoom,
@@ -196,48 +206,180 @@ object MarmotGroupCreation {
     }
 
     /**
+     * Creates the room [ceremony]'s key derives, with the ceremony's participants
+     * as its admins.
+     *
+     * The only way the app makes such a room, and the reason [create] takes a list
+     * of admins nobody outside this file supplies. The founding members of a
+     * robust group are the participants of the ceremony that made its key --
+     * every one of their devices built that set from the proposal it agreed to --
+     * and a room's epoch-0 admin list is fixed for good at an address derived from
+     * the key. Two callers computing it was two chances to compute it differently.
+     * See docs/robust-group-admins.md, D1 and Phase 1.
+     *
+     * The room's id, name and description come off the ceremony too, so the
+     * coordinator's device creating it on its own and a member pressing the
+     * button make the same room.
+     *
+     * [ceremonyRoom] is the room the ceremony ran in: the participant set falls
+     * back to its members for a ceremony that predates its own participant list,
+     * as [ChillDkgRitualManager.participantsOf] does everywhere.
+     *
+     * A device that was not in the ceremony is refused. It holds no key state for
+     * the room and no share of the key, and listing itself as the room's
+     * creator would put an admin into the room the group never chose.
+     */
+    suspend fun createFor(
+        database: GizaDatabase,
+        chatRepository: ChatRepository,
+        ceremony: DkgSession,
+        ceremonyRoom: LocalChatRoom,
+        keyPair: KeyPair,
+        parentChatRoomId: HexKey? = null,
+        keyPackageLookupTimeout: Long = KEY_PACKAGE_LOOKUP_TIMEOUT,
+        profile: MarmotProfile = MarmotProfile.DEFAULT_FOR_NEW_ROOMS,
+    ): Outcome {
+        val thresholdPublicKey = ceremony.thresholdPublicKey
+            ?: return Outcome.Failed("This ceremony has no key yet.")
+
+        val founders = ChillDkgRitualManager.participantsOf(ceremony, ceremonyRoom)
+        if (ceremony.participantPublicKeySet() == null) {
+            logger.w("Ceremony ${ceremony.id} predates its participant list; its room's members are its founders")
+        }
+
+        if (ceremony.userPublicKey !in founders) {
+            logger.e("Not creating the room for ${ceremony.id}: ${ceremony.userPublicKey} was not in it")
+            return Outcome.Failed("Only someone who took part in the key ceremony can create its room.")
+        }
+
+        return create(
+            database = database,
+            chatRepository = chatRepository,
+            groupId = SharedKeyDerivation.marmotGroupId(thresholdPublicKey),
+            name = CeremonyFollowThrough.roomName(ceremony),
+            purpose = CeremonyFollowThrough.roomPurpose(ceremony),
+            adminPublicKeys = founders,
+            userPublicKey = ceremony.userPublicKey,
+            keyPair = keyPair,
+            parentChatRoomId = parentChatRoomId,
+            keyPackageLookupTimeout = keyPackageLookupTimeout,
+            profile = profile,
+        )
+    }
+
+    /** What [finishFoundingInvite] did. */
+    sealed interface FoundingInvite {
+        /** Every founding member holds a leaf, or the room is past its founding. */
+        data object NothingToDo : FoundingInvite
+
+        /** The founders who were missing were invited; [notAdded] could not be. */
+        data class Sent(val chatRoomId: String, val invited: List<HexKey>, val notAdded: List<HexKey>) : FoundingInvite
+
+        /** Some founders have no published key package, so nobody was invited. */
+        data class BlockedOn(val missing: List<HexKey>) : FoundingInvite
+
+        data class Failed(val reason: String) : FoundingInvite
+    }
+
+    /**
+     * The founding members of [room] its founding invite never reached: listed as
+     * admins, holding no leaf, in a room nothing has been committed to since it was
+     * made.
+     *
+     * Only at epoch 0. A room is created at epoch 0 and its founding invite is the
+     * commit that leaves it -- so a room still there is one whose invite failed
+     * outright, and nobody in it has left or been removed, because either would
+     * have been a commit. Past epoch 0 a founder without a leaf might be one who
+     * left, and inviting them back is not this function's to decide
+     * (docs/robust-group-admins.md, Out of scope).
+     *
+     * A device holds a room at epoch 0 only if it made it: everybody else's copy
+     * comes from a Welcome, which is already past the founding commit.
+     */
+    suspend fun uninvitedFounders(
+        database: GizaDatabase,
+        room: LocalChatRoom,
+        ceremony: DkgSession,
+        ceremonyRoom: LocalChatRoom,
+    ): Set<HexKey> {
+        val group = liveGroupOf(database, room) ?: return emptySet()
+        if (group.epoch != 0L) return emptySet()
+
+        val holdingLeaves = Participant.fromMlsGroup(group, room.chatRoom.id, null).map { it.participantPublicKey }.toSet()
+        return ChillDkgRitualManager.participantsOf(ceremony, ceremonyRoom) - holdingLeaves
+    }
+
+    /**
+     * Invites the founding members [room]'s founding invite never reached -- see
+     * [uninvitedFounders] -- in one commit, as [create] would have.
+     *
+     * Every key package first, as at creation: a founder who cannot be invited yet
+     * holds the rest back rather than leaving the room to a second, partial
+     * founding. docs/robust-group-admins.md, Phase 4.
+     */
+    suspend fun finishFoundingInvite(
+        database: GizaDatabase,
+        chatRepository: ChatRepository,
+        ceremony: DkgSession,
+        ceremonyRoom: LocalChatRoom,
+        keyPackageLookupTimeout: Long = KEY_PACKAGE_LOOKUP_TIMEOUT,
+    ): FoundingInvite {
+        val thresholdPublicKey = ceremony.thresholdPublicKey ?: return FoundingInvite.NothingToDo
+        val groupId = SharedKeyDerivation.marmotGroupId(thresholdPublicKey)
+        val room = chatRepository.getChatRoomByIdentifier(groupId) ?: return FoundingInvite.NothingToDo
+
+        val uninvited = uninvitedFounders(database, room, ceremony, ceremonyRoom)
+        if (uninvited.isEmpty()) return FoundingInvite.NothingToDo
+
+        val keyPackages = keyPackagesFor(chatRepository, uninvited.toList(), keyPackageLookupTimeout, room.chatRoom.marmotProfile())
+        val missing = keyPackages.filter { it.second == null }.map { it.first }
+        if (missing.isNotEmpty()) {
+            logger.w("Not finishing $groupId's founding invite: no key package for $missing")
+            return FoundingInvite.BlockedOn(missing)
+        }
+        val addable = keyPackages.mapNotNull { (publicKey, keyPackage) -> keyPackage?.let { publicKey to it } }
+
+        val notAdded = runCatching {
+            chatRepository.addMembers(localChatRoom = room, peers = addable)
+        }.onFailure {
+            logger.e("Failed to finish $groupId's founding invite", it)
+        }.getOrElse { return FoundingInvite.Failed(it.message ?: "Couldn't invite them. Please try again.") }
+
+        flagAdmins(database, groupId)
+        logger.i("Finished $groupId's founding invite: ${addable.size - notAdded.size} invited, ${notAdded.size} not")
+        return FoundingInvite.Sent(groupId, addable.map { it.first }, notAdded)
+    }
+
+    /** The room's live group: the row's on the legacy profile, the engine's on the current one. */
+    private suspend fun liveGroupOf(database: GizaDatabase, room: LocalChatRoom): MlsGroup? =
+        when (room.chatRoom.marmotProfile()) {
+            MarmotProfile.LEGACY -> room.chatRoom.toMlsGroup()
+            MarmotProfile.CURRENT -> database.marmotEngine.groupFor(room.routingId)
+        }
+
+    /**
      * Writes `adminAt` on the rows of the members this room was created with as
      * admins.
      *
-     * The creating device never learns this any other way, which is a bug older
-     * than subgroups and easy to miss. `Participant.adminAt` is written in exactly
-     * one place -- `MarmotInboundManager.processGroupMembershipChanges`, on an
-     * arriving commit -- while the rows a creator makes come from
-     * `getOrCreateChatRoom` and `addMembers`, neither of which sets it. So on the
-     * device that made the room, every participant reads as a non-admin until some
-     * *other* member sends a commit it processes: a room whose epoch-0 context
-     * names three admins had none of them flagged, on the one device certain to be
-     * one.
+     * The creating device never learns this any other way: its rows come from
+     * `getOrCreateChatRoom` and `addMembers`, neither of which sets the flag, and
+     * no commit arrives to reconcile them -- a room whose epoch-0 context named
+     * three admins had none of them flagged on the one device certain to be one.
      *
-     * This is the same list already baked into `MarmotGroupData` a few lines
-     * above, so nothing new is being asserted -- the row is being caught up with
-     * the group context it was created from. `processGroupMembershipChanges`
-     * reconciles it against the MLS tree from then on and will agree.
-     *
-     * Only flags are written. That function also *removes* participants missing
-     * from the tree, and running the whole reconciliation here would soft-delete
+     * Through [AdminFlags.reconcile], off the group this device just made, rather
+     * than off [create]'s own list: the policy is what every other device reads,
+     * and one writer is how the two cannot disagree (docs/robust-group-admins.md,
+     * D2). Only flags are written. A membership reconciliation here would remove
      * the rows of anyone `addMembers` could not reach -- turning a partial invite
-     * into a partial membership. Widening a flag is safe; narrowing membership on
-     * a best-effort step is not.
+     * into a partial membership.
      *
      * Swallowed on failure, like `adopt` above it: the room is made and usable,
-     * and what a missing flag costs is a button not being offered rather than
-     * anything being wrong.
+     * and what a missing flag costs is a label rather than anything being wrong.
      */
-    private suspend fun stampAdmins(
-        database: GizaDatabase,
-        groupId: String,
-        adminPublicKeys: Set<HexKey>
-    ) {
+    private suspend fun flagAdmins(database: GizaDatabase, groupId: String) {
         runCatching {
-            val room = database.chatRoomDao().findChatRoomById(groupId) ?: return
-
-            val stamped = room.localParticipants
-                .map { it.participant }
-                .filter { it.participantPublicKey in adminPublicKeys && it.adminAt == null }
-                .map { it.copy(adminAt = Clock.System.now()) }
-
-            if (stamped.isNotEmpty()) database.participantDao().upsert(stamped)
+            val group = database.chatRoomDao().findChatRoomById(groupId)?.chatRoom?.toMlsGroup() ?: return
+            AdminFlags.reconcile(database, groupId, group)
         }.onFailure {
             logger.e("Created $groupId but could not flag its admins", it)
         }
