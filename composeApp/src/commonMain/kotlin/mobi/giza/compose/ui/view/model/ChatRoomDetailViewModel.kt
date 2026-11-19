@@ -19,6 +19,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.launch
 import mobi.giza.compose.managers.FoundingAdmins
+import mobi.giza.compose.managers.MarmotGroupCreation
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
 import mobi.giza.compose.database.model.types.MarmotReindexReport
 import mobi.giza.compose.managers.WalletRefusal
@@ -98,6 +99,14 @@ class ChatRoomDetailViewModel(
                     ?.let { Event.fromJsonOrNull(it) }
                     ?.let(WalletRefusal::isGuarded) == true
 
+                // The founding members, against what the ceremony that made the
+                // room's key said: who the policy leaves out, and who the founding
+                // invite never reached. docs/robust-group-admins.md, Phases 3 and 4.
+                val missingFoundingAdmins = (chatRepository.foundingAdmins(chatRoomId) as? FoundingAdmins.Check.Missing)
+                    ?.publicKeys
+                    .orEmpty()
+                val uninvitedFounders = chatRepository.uninvitedFounders(localChatRoom)
+
                 ChatRoomDetailUIState.Loaded(
                     localChatRoom = localChatRoom,
                     groupKeyState = groupKeyState,
@@ -109,9 +118,13 @@ class ChatRoomDetailViewModel(
                     canGovern = canGovern,
                     isDisbanded = isDisbanded,
                     shares = chatRepository.sharesSummary(localChatRoom),
-                    missingFoundingAdmins = (chatRepository.foundingAdmins(chatRoomId) as? FoundingAdmins.Check.Missing)
-                        ?.publicKeys
-                        .orEmpty(),
+                    missingFoundingAdmins = missingFoundingAdmins,
+                    uninvitedFounders = uninvitedFounders,
+                    founderNames = (missingFoundingAdmins + uninvitedFounders).associateWith { publicKey ->
+                        nostrRepository.getProfileWithPublicKey(publicKey)?.humanReadableNameOrPubkey()
+                            ?: publicKey.take(SHORTENED_PUBLIC_KEY_LENGTH)
+                    },
+                    adminRoomId = if (localChatRoom.chatRoom.mlsGroupState == null) chatRepository.adminRoomOf(chatRoomId) else null,
                 )
             }
         }
@@ -146,10 +159,36 @@ class ChatRoomDetailViewModel(
      * warning stays until then. docs/robust-group-admins.md, Phase 3.
      */
     fun addMissingFoundingAdmins(localChatRoom: LocalChatRoom, missing: Set<HexKey>, onDone: (String?) -> Unit = {}) {
+        if (isActionPending.value) return
+        isActionPending.value = true
         viewModelScope.launch(Dispatchers.IO) {
             val failure = runCatching { chatRepository.addAdmins(localChatRoom, missing) }.exceptionOrNull()
             initiateChatRoomDetail()
-            viewModelScope.launch(Dispatchers.Main) { onDone(failure?.message) }
+            viewModelScope.launch(Dispatchers.Main) {
+                isActionPending.value = false
+                onDone(failure?.message)
+            }
+        }
+    }
+
+    /**
+     * Finishes the room's founding invite, and reloads the screen. Reports null
+     * when it went out, or why not -- naming the founders still without a key
+     * package, since only they can publish one. docs/robust-group-admins.md,
+     * Phase 4.
+     */
+    fun inviteFounders(chatRoomId: String, onDone: (MarmotGroupCreation.FoundingInvite) -> Unit = {}) {
+        // Waits on relays for key packages, so a second tap would ask twice.
+        if (isActionPending.value) return
+        isActionPending.value = true
+        viewModelScope.launch(Dispatchers.IO) {
+            val invite = runCatching { chatRepository.finishFoundingInvite(chatRoomId) }
+                .getOrElse { MarmotGroupCreation.FoundingInvite.Failed(it.message ?: "Couldn't invite them. Please try again.") }
+            initiateChatRoomDetail()
+            viewModelScope.launch(Dispatchers.Main) {
+                isActionPending.value = false
+                onDone(invite)
+            }
         }
     }
 
@@ -287,6 +326,9 @@ class ChatRoomDetailViewModel(
 
     companion object {
         private const val TAG = "ChatRoomDetailViewModel"
+
+        /** Enough of a key to tell two founders apart when no profile is stored. */
+        private const val SHORTENED_PUBLIC_KEY_LENGTH = 12
 
         fun factory(
             activeUserPublicKey: HexKey,

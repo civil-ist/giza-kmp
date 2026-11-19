@@ -479,4 +479,16 @@
     <string name="waiting_on_s_since_s">Waiting on %1$s since %2$s.</string>
     <string name="if_they_have_stopped_answering_any_member_can_abandon">If they have stopped answering, any member can abandon the ceremony. No key is made, and the group can start again.</string>
     <string name="open_the_room">Open the room</string>
+    <string name="admin">Admin</string>
+    <string name="founding_members_are_not_admins">Founding members aren't admins</string>
+    <string name="s_took_part_in_the_key_ceremony_but_are_not_admins">%1$s took part in the key ceremony that made this group, but this room doesn't list them as admins.</string>
+    <string name="make_them_admins">Make them admins</string>
+    <string name="founding_members_made_admins_requested">Asked the group to make them admins</string>
+    <string name="not_every_founding_member_was_invited">Not every founding member was invited</string>
+    <string name="s_took_part_in_the_key_ceremony_but_were_not_invited">%1$s took part in the key ceremony that made this group, but the invitation to this room never went out.</string>
+    <string name="invite_them">Invite them</string>
+    <string name="founding_members_invited">Invited them to the room</string>
+    <string name="founding_members_have_no_key_package">Some of them haven't published a key package yet</string>
+    <string name="admin_room">Admin room</string>
+    <string name="every_member_of_this_group_administers_it_there">Every member of this group is an admin there.</string>
 </resources>
