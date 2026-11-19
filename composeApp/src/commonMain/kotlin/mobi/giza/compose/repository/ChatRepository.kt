@@ -290,6 +290,13 @@ interface ChatRepository {
     suspend fun demoteMember(localChatRoom: LocalChatRoom, adminPublicKey: HexKey)
 
     /**
+     * Leaves a convenient room this device administers: steps down -- making
+     * [heir] an admin first, when this device is the only one -- and leaves once
+     * that is accepted. docs/member-admin-promotion.md, Phase 10.
+     */
+    suspend fun stepDownAndLeave(localChatRoom: LocalChatRoom, heir: HexKey?)
+
+    /**
      * Whether [memberPublicKey] holds a live share of the room's key, and so
      * whether a removal leaves them able to help sign until the shares are
      * rotated without them (docs/frost-share-refresh.md, Phase 9).
@@ -510,6 +517,8 @@ interface ChatRepository {
             override suspend fun promoteMember(localChatRoom: LocalChatRoom, memberPublicKey: HexKey) = Unit
 
             override suspend fun demoteMember(localChatRoom: LocalChatRoom, adminPublicKey: HexKey) = Unit
+
+            override suspend fun stepDownAndLeave(localChatRoom: LocalChatRoom, heir: HexKey?) = Unit
 
             override suspend fun removeMember(localChatRoom: LocalChatRoom, memberPublicKey: HexKey) = Unit
 

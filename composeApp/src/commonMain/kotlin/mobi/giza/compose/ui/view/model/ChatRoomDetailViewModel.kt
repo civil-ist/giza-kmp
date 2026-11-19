@@ -10,6 +10,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import co.touchlab.kermit.Logger
+import com.vitorpamplona.marmot.groups.currentAdminIdentities
 import com.vitorpamplona.marmot.groups.currentGroupState
 import com.vitorpamplona.marmot.groups.isLocalAdmin
 import com.vitorpamplona.quartz.nip01Core.core.Event
@@ -20,6 +21,9 @@ import kotlinx.coroutines.IO
 import kotlinx.coroutines.launch
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
 import mobi.giza.compose.database.model.types.MarmotReindexReport
+import mobi.giza.compose.ExperimentalFeatures
+import mobi.giza.compose.database.model.types.ShareStanding
+import mobi.giza.compose.managers.AdminGovernance
 import mobi.giza.compose.managers.WalletRefusal
 import mobi.giza.compose.nostr.MarmotProfile
 import mobi.giza.compose.repository.ChatRepository
@@ -102,6 +106,13 @@ class ChatRoomDetailViewModel(
                     ?.let { Event.fromJsonOrNull(it) }
                     ?.let(WalletRefusal::isGuarded) == true
 
+                val shares = chatRepository.sharesSummary(localChatRoom)
+                // Who governs, and what this device may do about it, from the group's
+                // state through the same rules the commits are made by.
+                // docs/member-admin-promotion.md, Phase 11.
+                val me = localChatRoom.chatRoom.userPublicKey
+                val roomIsOpen = !isDisbanded && localChatRoom.chatRoom.leftGroupAt == null
+
                 ChatRoomDetailUIState.Loaded(
                     localChatRoom = localChatRoom,
                     groupKeyState = groupKeyState,
@@ -112,7 +123,15 @@ class ChatRoomDetailViewModel(
                     subgroupsNeedAWallet = canSign && subgroupsNeedAWallet,
                     canGovern = canGovern,
                     isDisbanded = isDisbanded,
-                    shares = chatRepository.sharesSummary(localChatRoom),
+                    shares = shares,
+                    adminPublicKeys = group?.currentAdminIdentities().orEmpty(),
+                    shareHolders = if (ExperimentalFeatures.shareRefresh) {
+                        shares?.members.orEmpty().filter { it.standing == ShareStanding.LIVE }.map { it.publicKey }.toSet()
+                    } else {
+                        emptySet()
+                    },
+                    memberActions = group?.takeIf { canGovern }?.let { AdminGovernance.memberActions(it, me) }.orEmpty(),
+                    adminLeave = group?.takeIf { roomIsOpen }?.let { AdminGovernance.adminLeave(it, me) },
                 )
             }
         }
@@ -137,6 +156,49 @@ class ChatRoomDetailViewModel(
                 // A second act, offered rather than folded in -- it needs every
                 // remaining holder (docs/frost-share-refresh.md, Phase 9).
                 if (failure == null && heldShare) rotationOffer = RotationOffer(localChatRoom, memberPublicKey)
+            }
+        }
+    }
+
+    /**
+     * Runs one change to who administers the room, reloads the screen, and
+     * reports: null when the commit went out, or why it could not. The change
+     * itself lands when a relay accepts it, and the room says so then.
+     * docs/member-admin-promotion.md, Phase 11.
+     */
+    private fun adminAction(onDone: (String?) -> Unit, action: suspend () -> Unit) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val failure = runCatching { action() }.exceptionOrNull()
+            if (failure is CancellationException) throw failure
+            initiateChatRoomDetail()
+            viewModelScope.launch(Dispatchers.Main) { onDone(failure?.let { it.message ?: "Couldn't make that change" }) }
+        }
+    }
+
+    fun makeAdmin(localChatRoom: LocalChatRoom, memberPublicKey: HexKey, onDone: (String?) -> Unit) =
+        adminAction(onDone) { chatRepository.promoteMember(localChatRoom, memberPublicKey) }
+
+    /** Removes [adminPublicKey] as an admin; this device's own account is stepping down. */
+    fun removeAsAdmin(localChatRoom: LocalChatRoom, adminPublicKey: HexKey, onDone: (String?) -> Unit) =
+        adminAction(onDone) { chatRepository.demoteMember(localChatRoom, adminPublicKey) }
+
+    /**
+     * Leaves as an admin: steps down, after making [heir] an admin when this device
+     * is the only one, and leaves once that is accepted. Leaves the screen as soon
+     * as the first step is sent; a refusal stays on it and goes to [onFailed].
+     */
+    fun stepDownAndLeave(
+        localChatRoom: LocalChatRoom,
+        heir: HexKey?,
+        onPopBackToRoute: (Route) -> Unit,
+        onFailed: (String?) -> Unit,
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val failure = runCatching { chatRepository.stepDownAndLeave(localChatRoom, heir) }.exceptionOrNull()
+            if (failure is CancellationException) throw failure
+            viewModelScope.launch(Dispatchers.Main) {
+                if (failure == null) onPopBackToRoute(HomeRoute(activeUserPublicKey = activeUserPublicKey))
+                else onFailed(failure.message)
             }
         }
     }
