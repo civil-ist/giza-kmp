@@ -7,6 +7,7 @@ import com.vitorpamplona.quartz.nip01Core.core.Kind
 import com.vitorpamplona.quartz.nip01Core.core.hexToByteArray
 import com.vitorpamplona.quartz.nip01Core.crypto.EventHasher
 import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
+import mobi.giza.compose.managers.AdminFlags
 import mobi.giza.compose.managers.FoundingAdmins
 import mobi.giza.compose.managers.SharedKeyDerivation
 import mobi.giza.compose.managers.CeremonyFollowThrough
@@ -127,6 +128,8 @@ class DatabaseChatRepository(
         logger.e("Error finding the admin room of $chatRoomId", e)
         null
     }
+
+    override suspend fun reconcileAdminFlags(): Int = AdminFlags.reconcileAll(database)
 
     override suspend fun followThroughCeremonies(keyPair: KeyPair) =
         CeremonyFollowThrough.observe(database = database, chatRepository = this, keyPair = keyPair)
