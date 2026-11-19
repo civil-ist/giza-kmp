@@ -1,24 +1,24 @@
 package mobi.giza.compose.managers
 
 import co.touchlab.kermit.Logger
+import com.vitorpamplona.crypto.random.RandomInstance
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.core.TagArray
 import com.vitorpamplona.quartz.nip01Core.crypto.EventHasher
 import com.vitorpamplona.quartz.nip01Core.signers.EventTemplate
-import com.vitorpamplona.quartz.utils.RandomInstance
 import com.vitorpamplona.quartz.utils.TimeUtils
+import kotlin.time.Clock
+import kotlin.time.Instant
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.model.ChatMessage
 import mobi.giza.compose.database.model.GroupSignedEvent
 import mobi.giza.compose.database.model.MarmotInnerEvent
 import mobi.giza.compose.extensions.toHex
-import kotlin.time.Clock
-import kotlin.time.Instant
 import mobi.giza.compose.nostr.chronicle.ChronicleEvent
+import mobi.giza.compose.nostr.chronicle.ChronicleKinds
 import mobi.giza.compose.nostr.chronicle.ChronicleRequestEvent
 import mobi.giza.compose.nostr.frost.GroupKeyStateEvent
-import mobi.giza.compose.nostr.chronicle.ChronicleKinds
 
 /**
  * Building the group's signed record into pages a member who lacks it can apply.

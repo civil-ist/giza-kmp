@@ -6,41 +6,41 @@ import androidx.room3.Entity
 import androidx.room3.ForeignKey
 import androidx.room3.Index
 import androidx.room3.PrimaryKey
+import co.touchlab.kermit.Logger
+import com.vitorpamplona.marmot.GroupEventResult
+import com.vitorpamplona.marmot.foundation.appEvents.MarmotAppEvent
 import com.vitorpamplona.quartz.experimental.nip82SoftwareApps.application.name
+import com.vitorpamplona.quartz.marmot.mip03GroupMessages.GroupEvent
+import com.vitorpamplona.quartz.nip01Core.core.Event
+import com.vitorpamplona.quartz.nip01Core.core.HexKey
+import com.vitorpamplona.quartz.nip01Core.core.firstTagValue
+import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
+import com.vitorpamplona.quartz.nip01Core.metadata.MetadataEvent
+import com.vitorpamplona.quartz.nip17Dm.settings.DmRelayListEvent
+import com.vitorpamplona.quartz.nip50Search.SearchRelayListEvent
+import com.vitorpamplona.quartz.nip51Lists.relayLists.BlockedRelayListEvent
+import com.vitorpamplona.quartz.nip59Giftwrap.wraps.GiftWrapEvent
+import com.vitorpamplona.quartz.nip65RelayList.AdvertisedRelayListEvent
+import com.vitorpamplona.quartz.nipC7Chats.ChatEvent
+import kotlin.time.Clock
+import kotlin.time.Instant
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.model.traits.LocalStoreEntity
 import mobi.giza.compose.database.model.traits.SoftDeletableEntity
 import mobi.giza.compose.database.model.traits.TimestampedEntity
 import mobi.giza.compose.database.model.traits.UserViewableEntity
 import mobi.giza.compose.exceptions.MarmotUnprocessableInnerEventException
+import mobi.giza.compose.extensions.toHex
 import mobi.giza.compose.managers.ChronicleManager
 import mobi.giza.compose.managers.GroupKeyStateManager
 import mobi.giza.compose.managers.SubgroupManager
-import mobi.giza.compose.extensions.toHex
-import com.vitorpamplona.quartz.marmot.GroupEventResult
-import com.vitorpamplona.quartz.marmot.foundation.appEvents.MarmotAppEvent
-import com.vitorpamplona.quartz.marmot.mip03GroupMessages.GroupEvent
-import com.vitorpamplona.quartz.nip01Core.core.Event
-import com.vitorpamplona.quartz.nip01Core.core.HexKey
-import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
-import com.vitorpamplona.quartz.nip01Core.metadata.MetadataEvent
-import com.vitorpamplona.quartz.nip17Dm.settings.ChatMessageRelayListEvent
-import com.vitorpamplona.quartz.nip50Search.SearchRelayListEvent
-import com.vitorpamplona.quartz.nip51Lists.relayLists.BlockedRelayListEvent
-import com.vitorpamplona.quartz.nip65RelayList.AdvertisedRelayListEvent
-import com.vitorpamplona.quartz.nipC7Chats.ChatEvent
+import mobi.giza.compose.nostr.MarmotDirectMessage
+import mobi.giza.compose.nostr.chronicle.ChronicleEvent
+import mobi.giza.compose.nostr.chronicle.ChronicleRequestEvent
 import mobi.giza.compose.nostr.dkg.DkgRitualEvents
 import mobi.giza.compose.nostr.frost.FrostSigningEvents
 import mobi.giza.compose.nostr.frost.GroupKeyStateEvent
 import mobi.giza.compose.nostr.subgroup.SubgroupBirthCertificateEvent
-import mobi.giza.compose.nostr.chronicle.ChronicleEvent
-import mobi.giza.compose.nostr.chronicle.ChronicleRequestEvent
-import co.touchlab.kermit.Logger
-import com.vitorpamplona.quartz.nip01Core.core.firstTagValue
-import com.vitorpamplona.quartz.nip59Giftwrap.wraps.GiftWrapEvent
-import mobi.giza.compose.nostr.MarmotDirectMessage
-import kotlin.time.Clock
-import kotlin.time.Instant
 
 @Entity(
     foreignKeys = [
@@ -1200,7 +1200,7 @@ data class ChatMessage(
                 // A kind:1 is content, and keeps the bubble it always had.
                 MetadataEvent.KIND,
                 AdvertisedRelayListEvent.KIND,
-                ChatMessageRelayListEvent.KIND,
+                DmRelayListEvent.KIND,
                 SearchRelayListEvent.KIND,
                 BlockedRelayListEvent.KIND -> null
 

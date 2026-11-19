@@ -124,6 +124,24 @@ kotlin {
             implementation(libs.sqldelight.coroutines.extensions)
 
             implementation(libs.vitorpamplona.quartz)
+
+            // The Marmot engine, which quartz 2.3.0 dropped: the three processors, the
+            // MLS group manager and its store, convergence, the publish gate, the app
+            // components and the KeyPackage managers. quartz keeps the event classes --
+            // KeyPackageEvent, WelcomeEvent, GroupEvent, the MIP-05 push events -- and
+            // marmot-kmp imports those from it, so the two halves are declared together.
+            // docs/marmot-kmp.md.
+            implementation(libs.vitorpamplona.marmot)
+
+            // The RFC 9420 engine under it, which reads and writes the group state blob
+            // in ChatRoom.mlsGroupState. Transitive through marmot's `api`, and named
+            // here because MlsGroup, MlsGroupState and the TLS codec are the app's own
+            // imports in 80 places.
+            implementation(libs.vitorpamplona.mls)
+
+            // The primitives under both. Transitive as well; named for the 27 places the
+            // app reaches for Ed25519, X25519, RandomInstance and sha256 directly.
+            implementation(libs.vitorpamplona.crypto)
         }
         commonTest.dependencies {
             implementation(libs.kotlin.test)
@@ -418,6 +436,45 @@ val walletAudit = tasks.register("walletAudit") {
 }
 
 tasks.named("check") { dependsOn(walletAudit) }
+
+/**
+ * That the Marmot engine stays marmot-kmp's (docs/marmot-kmp.md, Phase 7): no import of a
+ * class quartz 2.3.0 dropped. quartz keeps the event classes -- `KeyPackageEvent`,
+ * `WelcomeEvent`, `GroupEvent`, the MIP-05 push events -- and those are not reported; the
+ * engine around them is not quartz's at any version the app can resolve, so an import of
+ * it does not compile here anyway.
+ *
+ * It is in `check` for the same reason [brandAudit] is: the fork cherry-picks from a
+ * Bennu that is still on quartz 1.15.2 with the engine inside it, and every line this
+ * guards is a line such a pick will conflict in. The audit is what turns "resolve it by
+ * re-running the rule" from advice into a build failure if somebody doesn't.
+ */
+val marmotAudit = tasks.register("marmotAudit") {
+    group = "verification"
+    description = "Checks that the Marmot engine still comes from marmot-kmp."
+
+    val script = rootProject.layout.projectDirectory.file("docs/scripts/marmot-kmp-imports.sh").asFile
+    val projectDirectory = rootProject.layout.projectDirectory.asFile
+
+    doLast {
+        val bash = listOf("/bin/bash", "/usr/bin/bash").firstOrNull { File(it).canExecute() }
+        if (bash == null) {
+            logger.warn("marmotAudit: no bash found, skipping. Run docs/scripts/marmot-kmp-imports.sh --check by hand.")
+            return@doLast
+        }
+        val result = providers.exec {
+            commandLine(bash, script.absolutePath, "--check")
+            workingDir = projectDirectory
+            isIgnoreExitValue = true
+        }
+        logger.lifecycle(result.standardOutput.asText.get())
+        if (result.result.get().exitValue != 0) {
+            throw GradleException("quartz's Marmot engine is back. See the report above, and docs/marmot-kmp.md.")
+        }
+    }
+}
+
+tasks.named("check") { dependsOn(marmotAudit) }
 
 compose.desktop {
     application {

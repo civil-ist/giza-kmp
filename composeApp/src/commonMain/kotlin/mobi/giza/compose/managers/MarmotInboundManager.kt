@@ -1,47 +1,49 @@
 package mobi.giza.compose.managers
 
-import mobi.giza.compose.database.GizaDatabase
-import mobi.giza.compose.database.model.ChatMessage
-import mobi.giza.compose.database.model.Participant
-import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
-import mobi.giza.compose.exceptions.MarmotMissingChatGroupException
-import mobi.giza.compose.exceptions.MarmotUnsupportedWireFormatException
-import mobi.giza.compose.extensions.exporterSecret
-import mobi.giza.compose.extensions.toHex
 import co.touchlab.kermit.Logger
-import com.vitorpamplona.quartz.marmot.GroupEventResult
-import com.vitorpamplona.quartz.marmot.foundation.appEvents.MarmotAppEvent
+import com.vitorpamplona.marmot.GroupEventResult
+import com.vitorpamplona.marmot.foundation.appEvents.MarmotAppEvent
+import com.vitorpamplona.marmot.groups.currentAdminIdentities
+import com.vitorpamplona.marmot.groups.currentGroupState
+import com.vitorpamplona.marmot.mip03GroupMessages.GroupEventEncryption
+import com.vitorpamplona.mls.codec.TlsReader
+import com.vitorpamplona.mls.codec.TlsWriter
+import com.vitorpamplona.mls.crypto.MlsCryptoProvider
+import com.vitorpamplona.mls.framing.ContentType
+import com.vitorpamplona.mls.framing.MlsMessage
+import com.vitorpamplona.mls.framing.PrivateMessage
+import com.vitorpamplona.mls.framing.PublicMessage
+import com.vitorpamplona.mls.framing.WireFormat
+import com.vitorpamplona.mls.group.DecryptedMessage
+import com.vitorpamplona.mls.group.MlsGroup
+import com.vitorpamplona.mls.group.RetainedEpochSecrets
+import com.vitorpamplona.mls.schedule.KeySchedule
+import com.vitorpamplona.mls.schedule.SecretTree
 import com.vitorpamplona.quartz.marmot.mip00KeyPackages.KeyPackageEvent
 import com.vitorpamplona.quartz.marmot.mip00KeyPackages.KeyPackageRelayListEvent
 import com.vitorpamplona.quartz.marmot.mip03GroupMessages.GroupEvent
-import com.vitorpamplona.quartz.marmot.mip03GroupMessages.GroupEventEncryption
-import com.vitorpamplona.quartz.marmot.mls.codec.TlsReader
-import com.vitorpamplona.quartz.marmot.mls.codec.TlsWriter
-import com.vitorpamplona.quartz.marmot.mls.crypto.MlsCryptoProvider
-import com.vitorpamplona.quartz.marmot.mls.framing.ContentType
-import com.vitorpamplona.quartz.marmot.mls.framing.MlsMessage
-import com.vitorpamplona.quartz.marmot.mls.framing.PrivateMessage
-import com.vitorpamplona.quartz.marmot.mls.framing.PublicMessage
-import com.vitorpamplona.quartz.marmot.mls.framing.WireFormat
-import com.vitorpamplona.quartz.marmot.mls.group.DecryptedMessage
-import com.vitorpamplona.quartz.marmot.mls.group.MlsGroup
-import com.vitorpamplona.quartz.marmot.mls.group.RetainedEpochSecrets
-import com.vitorpamplona.quartz.marmot.mls.schedule.KeySchedule
-import com.vitorpamplona.quartz.marmot.mls.schedule.SecretTree
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
 import com.vitorpamplona.quartz.nip01Core.metadata.MetadataEvent
-import com.vitorpamplona.quartz.nip17Dm.settings.ChatMessageRelayListEvent
-import com.vitorpamplona.quartz.nip65RelayList.AdvertisedRelayListEvent
+import com.vitorpamplona.quartz.nip17Dm.settings.DmRelayListEvent
 import com.vitorpamplona.quartz.nip59Giftwrap.wraps.GiftWrapEvent
+import com.vitorpamplona.quartz.nip65RelayList.AdvertisedRelayListEvent
+import kotlin.time.Clock
 import mobi.giza.compose.database.GENESIS_AT
+import mobi.giza.compose.database.GizaDatabase
+import mobi.giza.compose.database.model.ChatMessage
 import mobi.giza.compose.database.model.NegentropySynchronizeRequest
+import mobi.giza.compose.database.model.Participant
 import mobi.giza.compose.database.model.Profile
+import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
 import mobi.giza.compose.database.model.types.SynchronizationFilter
+import mobi.giza.compose.exceptions.MarmotMissingChatGroupException
+import mobi.giza.compose.exceptions.MarmotUnsupportedWireFormatException
+import mobi.giza.compose.extensions.exporterSecret
+import mobi.giza.compose.extensions.toHex
 import mobi.giza.compose.nostr.MarmotDirectMessage
 import mobi.giza.compose.nostr.Relays
-import kotlin.time.Clock
 
 object MarmotInboundManager {
     private const val TAG = "MarmotInboundManager"
@@ -218,7 +220,7 @@ object MarmotInboundManager {
                 ),
                 kinds = arrayOf(
                     MetadataEvent.KIND,
-                    ChatMessageRelayListEvent.KIND,
+                    DmRelayListEvent.KIND,
                     KeyPackageEvent.KIND,
                     // Where a current-profile peer publishes their KeyPackages: the
                     // NIP-65 write set, per transports/nostr.md. Kind 10051 stays as

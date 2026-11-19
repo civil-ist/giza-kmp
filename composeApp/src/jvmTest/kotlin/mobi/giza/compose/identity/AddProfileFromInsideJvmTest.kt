@@ -1,6 +1,6 @@
 package mobi.giza.compose.identity
 
-import com.vitorpamplona.quartz.utils.RandomInstance
+import com.vitorpamplona.crypto.random.RandomInstance
 
 import androidx.room3.Room
 import co.touchlab.kermit.Logger
@@ -12,6 +12,15 @@ import fr.acinq.phoenix.managers.DataStoreManager
 import fr.acinq.phoenix.managers.nostrPublicKeyHex
 import fr.acinq.phoenix.security.JvmKeyStore
 import fr.acinq.phoenix.utils.PlatformContext
+import java.io.File
+import java.nio.file.Files
+import kotlin.test.AfterTest
+import kotlin.test.BeforeTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertIs
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -29,15 +38,6 @@ import mobi.giza.compose.ui.view.model.SignInToProfileViewModel
 import mobi.giza.compose.ui.view.model.SovereignWalletViewModel
 import mobi.giza.compose.ui.view.model.bareKeyProfileWriter
 import mobi.giza.compose.ui.view.state.CreateProfileUIState
-import java.io.File
-import java.nio.file.Files
-import kotlin.test.AfterTest
-import kotlin.test.BeforeTest
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertIs
-import kotlin.test.assertNull
-import kotlin.test.assertTrue
 
 /**
  * A profile added from inside -- Phase 5 of docs/multiple-profiles.md -- through the

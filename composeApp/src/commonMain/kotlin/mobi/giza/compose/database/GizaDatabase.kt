@@ -33,6 +33,7 @@ import mobi.giza.compose.database.dao.MarmotRoutingDao
 import mobi.giza.compose.database.dao.MarmotPublishObligationDao
 import mobi.giza.compose.database.dao.MarmotKeyPackageDao
 import mobi.giza.compose.database.dao.MarmotRetainedEpochSecretDao
+import mobi.giza.compose.database.dao.MarmotSenderRatchetDao
 import mobi.giza.compose.database.dao.MentionDao
 import mobi.giza.compose.database.dao.NegentropySynchronizeRequestDao
 import mobi.giza.compose.database.dao.NegentropySynchronizeResultDao
@@ -76,6 +77,7 @@ import mobi.giza.compose.database.model.MarmotPublishObligation
 import mobi.giza.compose.database.model.MarmotOutboundGate
 import mobi.giza.compose.managers.MarmotEngine
 import mobi.giza.compose.database.model.MarmotRetainedEpochSecret
+import mobi.giza.compose.database.model.MarmotSenderRatchet
 import mobi.giza.compose.database.model.Mention
 import mobi.giza.compose.database.model.NegentropySynchronizeRequest
 import mobi.giza.compose.database.model.NegentropySynchronizeResult
@@ -132,6 +134,7 @@ val GENESIS_AT = Instant.fromEpochMilliseconds(1231006505000L)
         MarmotPublishObligation::class,
         MarmotOutboundGate::class,
         MarmotRetainedEpochSecret::class,
+        MarmotSenderRatchet::class,
         Mention::class,
         NegentropySynchronizeRequest::class,
         NegentropySynchronizeResult::class,
@@ -150,7 +153,7 @@ val GENESIS_AT = Instant.fromEpochMilliseconds(1231006505000L)
         UnsignedNostrEvent::class,
         Zap::class
     ],
-    version = 36,
+    version = 37,
     autoMigrations = [
         // v2 only adds the DkgSession/DkgParticipantMessage tables, so Room can
         // generate the migration itself — nothing existing changes shape.
@@ -385,6 +388,14 @@ val GENESIS_AT = Instant.fromEpochMilliseconds(1231006505000L)
         // v36 removes the wallets (docs/giza-wallet-removal.md, Phase 5): sixteen tables, three
         // columns and the chat lines and signing sessions they left. Manual, in
         // PlatformDatabaseBuilder -- see RemoveWalletsMigration.
+        //
+        // v37 adds the MarmotSenderRatchet table: where this device's own sender ratchet has
+        // got to in a current-profile room, as its own row instead of a whole group state
+        // rewritten per sent message (docs/marmot-kmp.md, Phase 8). A new table, so Room
+        // migrates it itself. A room that existed before this has no row, which reads as "has
+        // not sent since its last full save" -- true of every one of them at the moment of the
+        // upgrade, because the build before this one saved the whole state on every send.
+        AutoMigration(from = 36, to = 37),
     ]
 )
 @ConstructedBy(GizaDatabaseConstructor::class)
@@ -451,6 +462,8 @@ abstract class GizaDatabase: RoomDatabase() {
     abstract fun marmotOutboundDao(): MarmotOutboundDao
 
     abstract fun marmotRetainedEpochSecretDao(): MarmotRetainedEpochSecretDao
+
+    abstract fun marmotSenderRatchetDao(): MarmotSenderRatchetDao
 
     abstract fun mentionDao(): MentionDao
 

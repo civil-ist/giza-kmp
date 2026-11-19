@@ -1,18 +1,28 @@
 package mobi.giza.compose.identity
 
-import com.vitorpamplona.quartz.utils.RandomInstance
+import com.vitorpamplona.crypto.random.RandomInstance
 
 import androidx.room3.Room
 import co.touchlab.kermit.Logger
 import fr.acinq.bitcoin.PrivateKey
 import fr.acinq.phoenix.PhoenixGlobal
+import fr.acinq.phoenix.data.EmptyWalletId
 import fr.acinq.phoenix.data.WalletId
 import fr.acinq.phoenix.jvm.BusinessManager
 import fr.acinq.phoenix.managers.DataStoreManager
 import fr.acinq.phoenix.managers.nostrPublicKeyHex
 import fr.acinq.phoenix.security.JvmKeyStore
 import fr.acinq.phoenix.utils.PlatformContext
-import mobi.giza.compose.extensions.getGlobalPrefs
+import java.io.File
+import java.nio.file.Files
+import kotlin.test.AfterTest
+import kotlin.test.BeforeTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertIs
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import kotlin.time.Clock
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -27,22 +37,12 @@ import mobi.giza.compose.database.model.UnsignedNostrEvent
 import mobi.giza.compose.database.repository.DatabaseChatRepository
 import mobi.giza.compose.database.repository.DatabaseMarmotRepository
 import mobi.giza.compose.database.repository.DatabaseNostrRepository
+import mobi.giza.compose.extensions.getGlobalPrefs
 import mobi.giza.compose.ui.view.model.NavigationViewModel
 import mobi.giza.compose.ui.view.model.NotaryViewModel
 import mobi.giza.compose.ui.view.model.SovereignWalletViewModel
 import mobi.giza.compose.ui.view.state.NavigationUIState
 import mobi.giza.compose.ui.view.state.StartupChoice
-import fr.acinq.phoenix.data.EmptyWalletId
-import java.io.File
-import java.nio.file.Files
-import kotlin.test.AfterTest
-import kotlin.test.BeforeTest
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertIs
-import kotlin.test.assertNull
-import kotlin.test.assertTrue
-import kotlin.time.Clock
 
 /**
  * A switch, end to end -- Phase 2 of docs/multiple-profiles.md -- through the real

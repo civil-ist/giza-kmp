@@ -1,6 +1,6 @@
 package mobi.giza.compose.identity
 
-import com.vitorpamplona.quartz.utils.RandomInstance
+import com.vitorpamplona.crypto.random.RandomInstance
 
 import co.touchlab.kermit.Logger
 import fr.acinq.bitcoin.MnemonicCode

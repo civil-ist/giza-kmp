@@ -1,8 +1,18 @@
 package mobi.giza.compose.database.dao
 
 import androidx.room3.Room
+import com.vitorpamplona.marmot.groups.MarmotGroupPolicy
+import com.vitorpamplona.marmot.mip01Groups.MarmotGroupData
+import com.vitorpamplona.mls.group.MlsGroup
+import com.vitorpamplona.quartz.nip01Core.core.hexToByteArray
 import com.vitorpamplona.quartz.nip01Core.core.toHexKey
 import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
+import kotlin.test.AfterTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
 import kotlinx.coroutines.runBlocking
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.builder.getRoomDatabase
@@ -12,18 +22,9 @@ import mobi.giza.compose.database.model.MarmotKeyPackage
 import mobi.giza.compose.database.model.NostrEvent
 import mobi.giza.compose.database.model.Profile
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
+import mobi.giza.compose.exceptions.MarmotMissingChatGroupException
 import mobi.giza.compose.extensions.toHex
 import mobi.giza.compose.nostr.Relays
-import com.vitorpamplona.quartz.marmot.mip01Groups.MarmotGroupData
-import com.vitorpamplona.quartz.marmot.mls.group.MlsGroup
-import com.vitorpamplona.quartz.nip01Core.core.hexToByteArray
-import mobi.giza.compose.exceptions.MarmotMissingChatGroupException
-import kotlin.test.AfterTest
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertFailsWith
-import kotlin.test.assertNotNull
-import kotlin.test.assertTrue
 
 /**
  * The membership guards on [MarmotOutboundDao].
@@ -122,6 +123,7 @@ class MarmotOutboundDaoJvmTest {
                     outboxRelays = Relays.DefaultDMRelayList.map { it.url },
                 ).toExtension()
             ),
+            policy = MarmotGroupPolicy,
         )
         val chatRoom = stateless.chatRoom.copy(
             mlsGroupState = mlsGroup.saveState().encodeTls().toHex()

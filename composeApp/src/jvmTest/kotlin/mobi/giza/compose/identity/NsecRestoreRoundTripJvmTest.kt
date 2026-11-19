@@ -1,6 +1,6 @@
 package mobi.giza.compose.identity
 
-import com.vitorpamplona.quartz.utils.RandomInstance
+import com.vitorpamplona.crypto.random.RandomInstance
 
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import co.touchlab.kermit.Logger
@@ -15,6 +15,15 @@ import fr.acinq.phoenix.managers.computePreferencePath
 import fr.acinq.phoenix.security.JvmKeyStore
 import fr.acinq.phoenix.utils.PlatformContext
 import fr.acinq.phoenix.utils.preferences.GlobalPrefs
+import java.io.File
+import java.nio.file.Files
+import kotlin.test.AfterTest
+import kotlin.test.BeforeTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertIs
+import kotlin.test.assertTrue
+import kotlin.time.Instant
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
@@ -30,15 +39,6 @@ import mobi.giza.compose.database.model.intermdiate.LocalAccount
 import mobi.giza.compose.repository.NostrRepository
 import mobi.giza.compose.ui.view.model.NavigationViewModel
 import mobi.giza.compose.ui.view.state.NavigationUIState
-import java.io.File
-import java.nio.file.Files
-import kotlin.test.AfterTest
-import kotlin.test.BeforeTest
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertIs
-import kotlin.test.assertTrue
-import kotlin.time.Instant
 
 /**
  * The path a user takes, end to end, with the network faked at the repository.

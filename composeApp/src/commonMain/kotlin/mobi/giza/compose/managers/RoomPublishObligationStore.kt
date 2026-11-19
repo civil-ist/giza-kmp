@@ -1,6 +1,6 @@
 package mobi.giza.compose.managers
 
-import com.vitorpamplona.quartz.marmot.protocolCore.MarmotPublishObligationStore
+import com.vitorpamplona.marmot.protocolCore.MarmotPublishObligationStore
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.model.MarmotOutboundGate
