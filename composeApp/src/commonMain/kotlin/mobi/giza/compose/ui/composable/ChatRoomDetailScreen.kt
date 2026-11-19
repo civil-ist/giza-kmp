@@ -102,6 +102,23 @@ import mobi.giza.compose.resources.direct_message_functionality_will_be_here
 import mobi.giza.compose.resources.invite_new_member
 import mobi.giza.compose.resources.leave_group
 import mobi.giza.compose.resources.remove_from_group
+import mobi.giza.compose.resources.shares_action_sent
+import mobi.giza.compose.resources.pending_repair_help
+import mobi.giza.compose.resources.pending_rotation_confirm
+import mobi.giza.compose.resources.pending_rotation_deal
+import mobi.giza.compose.resources.abandon
+import mobi.giza.compose.resources.approve
+import mobi.giza.compose.resources.ask_to_be_brought_back
+import mobi.giza.compose.resources.shares_rotation_caveat
+import mobi.giza.compose.resources.share_standing_you
+import mobi.giza.compose.resources.share_standing_retired
+import mobi.giza.compose.resources.share_standing_stale
+import mobi.giza.compose.resources.share_standing_live
+import mobi.giza.compose.resources.share_generation
+import mobi.giza.compose.resources.shares
+import mobi.giza.compose.ui.view.state.SharesSummary
+import mobi.giza.compose.database.model.types.ShareStanding
+import androidx.compose.foundation.layout.Row
 import mobi.giza.compose.resources.share_rotation_requested
 import mobi.giza.compose.resources.not_now
 import mobi.giza.compose.resources.rotate_shares
@@ -167,6 +184,7 @@ fun ChatRoomDetailScreen(
     val notify = rememberNotifier(rememberCoroutineScope())
     val removalRequested = stringResource(Res.string.member_removal_requested)
     val rotationRequested = stringResource(Res.string.share_rotation_requested)
+    val sharesActionSent = stringResource(Res.string.shares_action_sent)
 
     // Offered after removing a member who still holds a share of the room's key:
     // the removal took them out of the room, not out of the key
@@ -341,6 +359,118 @@ fun ChatRoomDetailScreen(
 
                             item {
                                 HorizontalDivider()
+                            }
+
+                            // The room's key, share by share (docs/frost-share-refresh.md,
+                            // Phase 11): which generation the group signs with, who
+                            // holds what, what this device is being asked, and the two
+                            // things it may start. Absent where the room has no key.
+                            chatRoomDetailUIState.shares?.let { shares ->
+                                item {
+                                    Text(
+                                        text = stringResource(Res.string.shares),
+                                        style = MaterialTheme.typography.labelMedium
+                                    )
+                                }
+                                item {
+                                    Text(
+                                        text = stringResource(Res.string.share_generation, shares.generation),
+                                        style = MaterialTheme.typography.bodyMedium
+                                    )
+                                }
+                                items(items = shares.members, key = { member -> "share-${member.publicKey}" }) { member ->
+                                    ListItem(
+                                        headlineContent = {
+                                            Text(if (member.isSelf) stringResource(Res.string.share_standing_you, member.name) else member.name)
+                                        },
+                                        supportingContent = {
+                                            Text(
+                                                stringResource(
+                                                    when (member.standing) {
+                                                        ShareStanding.LIVE -> Res.string.share_standing_live
+                                                        ShareStanding.STALE -> Res.string.share_standing_stale
+                                                        ShareStanding.RETIRED -> Res.string.share_standing_retired
+                                                    }
+                                                )
+                                            )
+                                        }
+                                    )
+                                }
+                                items(items = shares.pending, key = { approval -> "pending-${approval.sessionId}-${approval.kind}" }) { approval ->
+                                    ListItem(
+                                        headlineContent = {
+                                            Text(
+                                                stringResource(
+                                                    when (approval.kind) {
+                                                        SharesSummary.PendingApproval.Kind.REFRESH_DEAL -> Res.string.pending_rotation_deal
+                                                        SharesSummary.PendingApproval.Kind.REFRESH_CONFIRM -> Res.string.pending_rotation_confirm
+                                                        SharesSummary.PendingApproval.Kind.REPAIR_HELP -> Res.string.pending_repair_help
+                                                    }
+                                                )
+                                            )
+                                        },
+                                        trailingContent = {
+                                            Row(horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.relatedGap)) {
+                                                if (approval.kind != SharesSummary.PendingApproval.Kind.REPAIR_HELP) {
+                                                    TextButton(
+                                                        onClick = {
+                                                            chatRoomDetailViewModel.abandonRotation(chatRoomDetailUIState.localChatRoom, approval.sessionId) { failure ->
+                                                                notify(failure ?: sharesActionSent)
+                                                            }
+                                                        }
+                                                    ) {
+                                                        Text(stringResource(Res.string.abandon))
+                                                    }
+                                                }
+                                                FilledTonalButton(
+                                                    onClick = {
+                                                        chatRoomDetailViewModel.approveShares(chatRoomDetailUIState.localChatRoom, approval) { failure ->
+                                                            notify(failure ?: sharesActionSent)
+                                                        }
+                                                    }
+                                                ) {
+                                                    Text(stringResource(Res.string.approve))
+                                                }
+                                            }
+                                        }
+                                    )
+                                }
+                                if (shares.canRotate || shares.canAskToBeRepaired) {
+                                    item {
+                                        Column(verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.relatedGap)) {
+                                            Text(
+                                                text = stringResource(Res.string.shares_rotation_caveat),
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                            if (shares.canRotate) {
+                                                FilledTonalButton(
+                                                    onClick = {
+                                                        chatRoomDetailViewModel.rotateShares(chatRoomDetailUIState.localChatRoom) { failure ->
+                                                            notify(failure ?: rotationRequested)
+                                                        }
+                                                    }
+                                                ) {
+                                                    Text(stringResource(Res.string.rotate_shares))
+                                                }
+                                            }
+                                            if (shares.canAskToBeRepaired) {
+                                                TextButton(
+                                                    onClick = {
+                                                        chatRoomDetailViewModel.askToBeRepaired(chatRoomDetailUIState.localChatRoom) { failure ->
+                                                            notify(failure ?: sharesActionSent)
+                                                        }
+                                                    }
+                                                ) {
+                                                    Text(stringResource(Res.string.ask_to_be_brought_back))
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                item {
+                                    HorizontalDivider()
+                                }
                             }
 
                             item {
