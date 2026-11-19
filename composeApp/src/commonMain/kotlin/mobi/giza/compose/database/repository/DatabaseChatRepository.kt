@@ -8,6 +8,8 @@ import com.vitorpamplona.quartz.nip01Core.core.hexToByteArray
 import com.vitorpamplona.quartz.nip01Core.crypto.EventHasher
 import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
 import mobi.giza.compose.managers.AdminGovernance
+import mobi.giza.compose.managers.GovernanceGate
+import mobi.giza.compose.managers.GovernanceSupport
 import mobi.giza.compose.managers.MarmotInboundManager
 import mobi.giza.compose.managers.CeremonyFollowThrough
 import com.vitorpamplona.quartz.nip01Core.relay.normalizer.NormalizedRelayUrl
@@ -44,6 +46,7 @@ import mobi.giza.compose.database.model.types.MarmotReindexReport
 import mobi.giza.compose.identity.Identity
 import mobi.giza.compose.identity.toKeyPair
 import mobi.giza.compose.managers.ShareRefreshManager
+import mobi.giza.compose.ui.view.state.GovernanceStatus
 import mobi.giza.compose.ui.view.state.SharesSummary
 import mobi.giza.compose.database.model.types.ShareStanding
 import mobi.giza.compose.database.model.types.ShareRepairStage
@@ -656,6 +659,22 @@ class DatabaseChatRepository(
         val room = database.chatRoomDao().findChatRoomById(chatRoomId) ?: return 1
         val group = runCatching { room.chatRoom.toMlsGroup() }.getOrNull() ?: return 1
         return AdminGovernance.adminFloor(database, chatRoomId, group)
+    }
+
+    override suspend fun governanceStatus(chatRoomId: String): GovernanceStatus? {
+        val room = database.chatRoomDao().findChatRoomById(chatRoomId) ?: return null
+        if (room.chatRoom.marmotProfile() != MarmotProfile.CURRENT) return null
+        val group = database.marmotEngine.groupFor(room.routingId) ?: return null
+        if (!AdminGovernance.isKeyedRoom(group)) return null
+        GovernanceGate.minimumAdmins(group)?.let { return GovernanceStatus.Governed(it) }
+        if (room.chatRoom.leftGroupAt == null) GovernanceSupport.announce(database, chatRoomId, group, room.chatRoom.userPublicKey)
+        val missing = GovernanceSupport.missing(database, chatRoomId, group)
+        return if (missing.isEmpty()) GovernanceStatus.Ready(AdminGovernance.adminFloor(database, chatRoomId, group))
+        else GovernanceStatus.Waiting(missing)
+    }
+
+    override suspend fun requireSignatures(localChatRoom: LocalChatRoom) {
+        database.marmotOutboundDao().requireSignatures(localChatRoom)
     }
 
     override suspend fun promoteMember(localChatRoom: LocalChatRoom, memberPublicKey: HexKey) {

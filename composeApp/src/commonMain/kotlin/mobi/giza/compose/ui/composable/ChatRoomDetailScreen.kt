@@ -85,6 +85,7 @@ import mobi.giza.compose.ui.theme.spacing
 import mobi.giza.compose.resources.couldn_t_leave_the_group
 import mobi.giza.compose.resources.admin_change_requested
 import mobi.giza.compose.resources.stepping_down_to_leave
+import mobi.giza.compose.resources.require_signatures_sent
 import mobi.giza.compose.resources.admin_badge
 import mobi.giza.compose.resources.holds_a_share
 import mobi.giza.compose.ui.view.state.AdminLeave
@@ -194,6 +195,7 @@ fun ChatRoomDetailScreen(
     val couldNotLeave = stringResource(Res.string.couldn_t_leave_the_group)
     val adminChangeRequested = stringResource(Res.string.admin_change_requested)
     val steppingDownToLeave = stringResource(Res.string.stepping_down_to_leave)
+    val requireSignaturesSent = stringResource(Res.string.require_signatures_sent)
     val adminLabel = stringResource(Res.string.admin_badge)
     val shareLabel = stringResource(Res.string.holds_a_share)
     val rotationRequested = stringResource(Res.string.share_rotation_requested)
@@ -834,6 +836,23 @@ fun ChatRoomDetailScreen(
 
                             item {
                                 HorizontalDivider()
+                            }
+
+                            // Whether the room's changes need the group's signature, and the
+                            // switch that makes them. docs/member-admin-promotion.md, Phase 4b.
+                            chatRoomDetailUIState.governance?.let { governance ->
+                                item {
+                                    GovernanceSection(
+                                        governance = governance,
+                                        canGovern = chatRoomDetailUIState.canGovern,
+                                        nameOf = nameOf,
+                                        onRequireSignatures = {
+                                            chatRoomDetailViewModel.requireSignatures(chatRoomDetailUIState.localChatRoom) { failure ->
+                                                notify(failure ?: requireSignaturesSent)
+                                            }
+                                        },
+                                    )
+                                }
                             }
 
                             if (chatRoomDetailUIState.isDisbanded) {
