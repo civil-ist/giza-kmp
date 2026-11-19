@@ -39,6 +39,7 @@ import mobi.giza.compose.nostr.chronicle.ChronicleEvent
 import mobi.giza.compose.nostr.chronicle.ChronicleRequestEvent
 import mobi.giza.compose.nostr.dkg.DkgRitualEvents
 import mobi.giza.compose.nostr.frost.ShareRefreshEvents
+import mobi.giza.compose.nostr.frost.ShareRepairEvents
 import mobi.giza.compose.nostr.frost.FrostSigningEvents
 import mobi.giza.compose.nostr.frost.GroupKeyStateEvent
 import mobi.giza.compose.nostr.subgroup.SubgroupBirthCertificateEvent
@@ -243,6 +244,12 @@ data class ChatMessage(
         const val TYPE_SHARE_REFRESH_COMPLETE = "shareRefreshComplete"
         const val TYPE_SHARE_REFRESH_FAILED = "shareRefreshFailed"
 
+        /** A share repair -- re-enrollment -- as lines in the chat (docs/frost-share-refresh.md, Phase 10). */
+        const val TYPE_SHARE_REPAIR_REQUESTED = "shareRepairRequested"
+        const val TYPE_SHARE_REPAIR_APPROVAL_NEEDED = "shareRepairApprovalNeeded"
+        const val TYPE_SHARE_REPAIRED = "shareRepaired"
+        const val TYPE_SHARE_REPAIR_FAILED = "shareRepairFailed"
+
         val SHARE_REFRESH_TYPES = setOf(
             TYPE_SHARE_REFRESH_STARTED,
             TYPE_SHARE_REFRESH_DEALT,
@@ -250,6 +257,10 @@ data class ChatMessage(
             TYPE_SHARE_REFRESH_APPROVAL_NEEDED,
             TYPE_SHARE_REFRESH_COMPLETE,
             TYPE_SHARE_REFRESH_FAILED,
+            TYPE_SHARE_REPAIR_REQUESTED,
+            TYPE_SHARE_REPAIR_APPROVAL_NEEDED,
+            TYPE_SHARE_REPAIRED,
+            TYPE_SHARE_REPAIR_FAILED,
         )
 
         /** The share refresh lines a named member's device did. */
@@ -257,6 +268,8 @@ data class ChatMessage(
             TYPE_SHARE_REFRESH_STARTED,
             TYPE_SHARE_REFRESH_DEALT,
             TYPE_SHARE_REFRESH_CONFIRMED,
+            TYPE_SHARE_REPAIR_REQUESTED,
+            TYPE_SHARE_REPAIRED,
         )
 
         val DKG_TYPES = setOf(
@@ -871,7 +884,8 @@ data class ChatMessage(
                     val isProtocolMessage = !isDirectMessageEnvelope && (
                         event.kind in DkgRitualEvents.ALL ||
                             event.kind in FrostSigningEvents.ALL ||
-                            event.kind in ShareRefreshEvents.ALL
+                            event.kind in ShareRefreshEvents.ALL ||
+                            event.kind in ShareRepairEvents.ALL
                     )
 
                     database.marmotInnerEventDao().upsert(
@@ -1144,6 +1158,7 @@ data class ChatMessage(
                 // A share refresh's protocol messages. `ShareRefreshManager`
                 // applies them and writes the lines that report them.
                 in ShareRefreshEvents.ALL -> null
+                in ShareRepairEvents.ALL -> null
 
                 ChatEvent.KIND -> {
                     ChatMessage(
