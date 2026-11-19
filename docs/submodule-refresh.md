@@ -7,6 +7,34 @@ builds against the one beneath it as it now is.
 
 Measured on 2026-11-19 after `git fetch` at every level.
 
+## Where it stands
+
+Phases 1–5 are built and committed, each level on a local `claude/reduced-frost-enrollment`
+branch, and **nothing is pushed**:
+
+| level | commit | what | checked |
+|---|---|---|---|
+| secp256k1-kmp | — (at `ce05021`) | Phase 1 | `:tests:jvmTest` 107/107, natives built from `a04dc1ed` |
+| bitcoin-kmp | `36e2ed5` | bump secp256k1-kmp | `jvmTest` 258/258 |
+| bitcoin-kmp | `1982eba` | `FrostReducedEnrollment` + 9 tests | `jvmTest` all pass |
+| lightning-kmp | `df778bc4` | bump bitcoin-kmp | `:lightning-kmp-core:jvmTest` 1001/1002 — see below |
+| lightning-kmp-app | `e4779ff` | bump lightning-kmp | `:library:compileKotlinJvm`, `:library:compileAndroidMain` |
+| Giza | `051b339a` | bump lightning-kmp-app | `compileDebugKotlinAndroid`, `jvmTest` 1171/1171, `check` |
+
+The one lightning-kmp failure is `ElectrumClientTest` "get headers", a 15 s timeout fetching
+2016 headers from a live Electrum server. It fails the same way with bitcoin-kmp, secp256k1-kmp
+and zkp put back to `9e3c4f8` / `8adf691` / `7a35fde1`, so it predates this work.
+
+Still to do, in this order:
+
+1. Push the branches bottom up — bitcoin-kmp, lightning-kmp, lightning-kmp-app — since Giza's
+   commit pins `e4779ff`, which exists only locally until then.
+2. Fast-forward bitcoin-kmp and lightning-kmp `threshold`, and lightning-kmp-app `master`, to
+   those branches; tag lightning-kmp-app.
+3. The checks Linux and this session could not make: an Android install over the current build
+   and a desktop run, both signing in a group; secp256k1-kmp's `connectedAndroidTest`; an iOS
+   build on a Mac.
+
 ## The chain
 
 | level | repository | tracks | pinned by its parent | tip of tracked branch | behind |
@@ -155,35 +183,44 @@ The wrapper is what Giza would call, in Giza's types (`PublicKey`, `ByteVector32
 without blocking them; doing it now means the bump that reaches Giza carries a usable API rather
 than only a reachable one.
 
-Second commit on the same branch, in `crypto/frost/FrostEnrollment.kt`:
+Second commit on the same branch: a new object, `FrostReducedEnrollment`, in
+`crypto/frost/FrostReducedEnrollment.kt`, beside `FrostEnrollment` rather than inside it:
 
-- `reducedParamsHash(thresholdPublicKey, helperIds, newId, nParticipants, threshold, sessionId: ByteVector32)`
-- `generateReducedShares(…)` returning `EnrollmentShares` — the existing type fits: u shares
-  aligned with `helperIds` plus the parameters hash. The KDoc says which entries are sent, which
-  kept and which are structurally zero, by identifier and never by index.
-- `aggregateReducedShares(…)` returning the existing `ShareAggregation`
-  (`Aggregated` / `HelperAtFault`), mapping `FrostEnrollmentShareAggResult` the way the v1
-  function does.
+- `paramsHash(…, sessionId: ByteVector32)`.
+- `generateShares(…)` returning `ReducedEnrollmentShares(kept, outgoing: Map<UInt, ByteVector32>, paramsHash)`.
+- `aggregateShares(kept, received: Map<UInt, ReducedEnrollmentMessage>, …)` returning
+  `ReducedShareAggregation` (`Aggregated(message)` / `HelperAtFault(helperId)`).
 - `derivePublicShareFromCommitments(thresholdPublicKey, commitments: List<PublicKey?>, newId, nParticipants)`
   — `null` for the point at infinity, encoded as 33 zero bytes on the way down.
-- `generateReducedSecretShare(…, expectedPublicShare: PublicKey)` — non-nullable, because
-  upstream made it mandatory.
+- `generateSecretShare(received: Map<UInt, ReducedEnrollmentMessage>, …, expectedPublicShare: PublicKey)`
+  — non-nullable, because upstream made it mandatory.
 
-Keep v1 and v2 as separate, separately named functions, not a `version` parameter. Upstream's
-whole point is that the two must not be mixed in a run, and separate names make a mix a visible
-mistake in review.
+An earlier draft of this plan reused v1's `EnrollmentShares` and `ShareAggregation`. It did
+not survive contact with the routing: v1's lists are aligned with the helper ids and every
+non-own entry is sent, while v2 sends only to larger identifiers and smaller ones get nothing.
+A position-aligned list would have made the mistake upstream warns about — routing by array
+position — the natural way to call it. So v2 takes and returns messages *keyed by identifier*,
+and checks that exactly the expected senders are present: a missing or extra message is the
+caller's error (`Either.Left`), never a helper at fault, since blaming a helper for a message
+the caller failed to route is indistinguishable, to the group, from that helper misbehaving.
+
+v1 and v2 are separate objects with separate message types, not a `version` parameter, so a
+mix within a run is a type error.
 
 Copy upstream's warnings into the KDoc: experimental, not for production, and the
 more-helpers-than-threshold case unreviewed.
 
-Tests in `FrostEnrollmentTestsCommon`, mirroring `FrostReducedEnrollmentTest`:
+Tests in `FrostReducedEnrollmentTestsCommon`, mirroring `FrostReducedEnrollmentTest`:
 
-- a (2,3)→(2,4) enrollment and a repair at an existing identifier, end to end through the
-  wrapper;
-- `HelperAtFault` carrying the right identifier when one helper's parameters hash is for another
-  `sessionId`;
-- round 2 failing when `expectedPublicShare` is wrong;
-- `derivePublicShareFromCommitments` agreeing with `derivePublicShare` for the same group.
+- enrollment for every n in 3..5, t in 2..n, u in t..n, with helpers listed out of order, and a
+  repair at an existing identifier, end to end through the wrapper;
+- shares routed only to larger identifiers, u(u−1)/2 in all;
+- `HelperAtFault` carrying the right identifier when one helper's message is replayed from
+  another `sessionId`;
+- a missing or extra sender being an error rather than a fault;
+- round 2 failing on a wrong `expectedPublicShare`, a wrong `sessionId`, or a tampered hash;
+- `derivePublicShareFromCommitments` agreeing with `derivePublicShare` for the same group, and
+  `null` encoding the point at infinity.
 
 **Done when** those pass and the v1 tests are unchanged.
 
