@@ -5,6 +5,7 @@ import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import mobi.giza.compose.managers.SharedKeyDerivation
 import mobi.giza.compose.managers.WalletRefusal
 import mobi.giza.compose.nostr.RetiredKinds
+import mobi.giza.compose.nostr.frost.GovernanceStatementEvent
 import mobi.giza.compose.nostr.frost.GroupKeyStateEvent
 import mobi.giza.compose.nostr.subgroup.SubgroupBirthCertificateEvent
 
@@ -68,6 +69,24 @@ object ProposedEvent {
                     ?.let { "run by $it members" },
             ).joinToString(" · ")
         )
+
+        // A change to the room itself, which no single admin may make: who is in
+        // it and who governs it, said in names, because a member approving it is
+        // approving those lines and not a hash. docs/member-admin-promotion.md,
+        // Phase 3.
+        GovernanceStatementEvent.KIND -> GovernanceStatementEvent.parse(event)?.let { statement ->
+            val name = { key: HexKey -> nameOf(key) ?: key.take(8) }
+            val change = statement.change
+            Summary(
+                label = "A change to who is in this group",
+                detail = listOfNotNull(
+                    change.adds.takeIf { it.isNotEmpty() }?.joinToString(prefix = "Adds ") { name(it.account) },
+                    change.removes.takeIf { it.isNotEmpty() }?.joinToString(prefix = "Removes ") { name(it) },
+                    change.admins?.joinToString(prefix = "Admins afterwards: ") { name(it) },
+                    "Changes its settings".takeIf { change.components.isNotEmpty() },
+                ).joinToString(" · ")
+            )
+        } ?: Summary(label = "A change to this group that cannot be read", detail = "")
 
         // A Bennu wallet's: declined on arrival, and said as what it is rather than
         // as a number. docs/giza-wallet-removal.md.
