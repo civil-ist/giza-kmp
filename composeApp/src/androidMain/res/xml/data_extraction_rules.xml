@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Nothing of this app's data leaves the device in a backup or a device-to-device transfer.
+
+  aux.db holds each group's FROST share as plaintext, and a share that has been copied
+  somewhere this app cannot reach cannot be rotated away from (docs/frost-share-refresh.md,
+  Phase 5). allowBackup="false" in the manifest stops cloud backup, but from Android 12 it
+  does not stop a device-to-device transfer, which is what these rules are for.
+
+  A profile is restored from its recovery phrase or its nsec, not from a backup, so nothing
+  is lost here but a copy of secrets.
+-->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="root" path="." />
+        <exclude domain="file" path="." />
+        <exclude domain="database" path="." />
+        <exclude domain="sharedpref" path="." />
+        <exclude domain="external" path="." />
+        <exclude domain="device_root" path="." />
+        <exclude domain="device_file" path="." />
+        <exclude domain="device_database" path="." />
+        <exclude domain="device_sharedpref" path="." />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="root" path="." />
+        <exclude domain="file" path="." />
+        <exclude domain="database" path="." />
+        <exclude domain="sharedpref" path="." />
+        <exclude domain="external" path="." />
+        <exclude domain="device_root" path="." />
+        <exclude domain="device_file" path="." />
+        <exclude domain="device_database" path="." />
+        <exclude domain="device_sharedpref" path="." />
+    </device-transfer>
+</data-extraction-rules>

@@ -4,9 +4,13 @@
     <!-- To connect with relays -->
     <uses-permission android:name="android.permission.INTERNET"/>
 
+    <!-- No backups and no device-to-device transfer: aux.db holds FROST shares in
+         plaintext, and a copied share cannot be rotated away from. See
+         res/xml/data_extraction_rules.xml and docs/frost-share-refresh.md, Phase 5. -->
     <application
         android:name=".GizaApplication"
-        android:allowBackup="true"
+        android:allowBackup="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:roundIcon="@mipmap/ic_launcher_round"

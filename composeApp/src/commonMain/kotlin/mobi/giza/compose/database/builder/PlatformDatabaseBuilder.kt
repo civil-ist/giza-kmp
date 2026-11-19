@@ -33,7 +33,9 @@ fun getRoomDatabase(
         // wallet's own messages left, and 35->36 drops the wallets' tables,
         // columns, chat lines and signing sessions.
         .addMigrations(MIGRATION_3_4, MIGRATION_9_10, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_26_27, MIGRATION_32_33, MIGRATION_35_36)
-        .setDriver(BundledSQLiteDriver())
+        // secure_delete on every connection: a share this device deletes has to be gone
+        // from the file, not only from the query results. See SecureDeleteDriver.
+        .setDriver(SecureDeleteDriver(BundledSQLiteDriver()))
         .setQueryCoroutineContext(Dispatchers.IO)
         .build()
 }

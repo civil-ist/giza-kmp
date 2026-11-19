@@ -11,6 +11,19 @@ up to Giza. Read [shared-key-ceremony.md](./shared-key-ceremony.md) and
 [shared-key-derivation.md](./shared-key-derivation.md) first. Everything below assumes the
 ceremony they describe and the rule that a room's id *is* the key it signs with.
 
+## Where it stands
+
+| phase | commit | checked |
+|---|---|---|
+| 5 | Phase 5 | `SecureDeleteJvmTest` (5, two of them controls that fail without the fix); `jvmTest` 1176/1176; `compileDebugKotlinAndroid`, `processDebugResources` |
+
+Where the build chose differently from the plan:
+
+| what the plan said | what it turned out to be |
+|---|---|
+| Phase 5: a test overwrites a share and finds no copy | three. An overwrite in this schema happens to write the new cell over the old share, so it passed with `secure_delete` off too and proved nothing; a deleted row is the control that fails without it. And `secure_delete` alone leaves the share in `-wal` until a truncating checkpoint, so `GizaDatabase.scrubFreedPages` is part of the fix, with its own control |
+| Phase 5: `dataExtractionRules` or `allowBackup="false"` | both. From Android 12 `allowBackup="false"` stops cloud backup but not a device-to-device transfer |
+
 ## The headline: enrollment cannot rotate a share
 
 The word in the request is *re-enrollment*, and the enrollment module that just arrived looks
