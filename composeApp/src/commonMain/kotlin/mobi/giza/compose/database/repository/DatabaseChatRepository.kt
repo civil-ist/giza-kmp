@@ -29,6 +29,7 @@ import mobi.giza.compose.database.GENESIS_AT
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.model.ChatMessage
 import mobi.giza.compose.database.model.ChatRoom
+import mobi.giza.compose.database.model.DkgSession
 import mobi.giza.compose.database.model.GiftWrapPayload
 import mobi.giza.compose.database.model.GroupKeyState
 import mobi.giza.compose.database.model.GroupSignedEvent
@@ -48,7 +49,6 @@ import mobi.giza.compose.database.model.types.ShareRepairStage
 import mobi.giza.compose.database.model.types.ShareRefreshStage
 import mobi.giza.compose.database.model.types.ShareRefreshApprovalStep
 import mobi.giza.compose.database.model.types.DkgRitualStage
-import mobi.giza.compose.database.model.DkgSession
 import mobi.giza.compose.managers.ShareGenerations
 import mobi.giza.compose.managers.ShareRepairManager
 import mobi.giza.compose.ExperimentalFeatures
@@ -73,24 +73,16 @@ class DatabaseChatRepository(
     val logger = Logger.withTag(TAG)
 
     override suspend fun createMarmotGroup(
-        groupId: String,
-        name: String,
-        purpose: String,
-        adminPublicKeys: Set<HexKey>,
-        userPublicKey: HexKey,
+        ceremony: DkgSession,
+        ceremonyRoom: LocalChatRoom,
         keyPair: KeyPair,
-        path: List<Long>,
         parentChatRoomId: HexKey?,
-    ): MarmotGroupCreation.Outcome = MarmotGroupCreation.create(
+    ): MarmotGroupCreation.Outcome = MarmotGroupCreation.createFor(
         database = database,
         chatRepository = this,
-        groupId = groupId,
-        name = name,
-        purpose = purpose,
-        adminPublicKeys = adminPublicKeys,
-        userPublicKey = userPublicKey,
+        ceremony = ceremony,
+        ceremonyRoom = ceremonyRoom,
         keyPair = keyPair,
-        path = path,
         parentChatRoomId = parentChatRoomId,
     )
 

@@ -15,6 +15,7 @@ import kotlinx.coroutines.runBlocking
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.builder.getRoomDatabase
 import mobi.giza.compose.database.model.DkgSession
+import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
 import mobi.giza.compose.database.model.GroupSignedEvent
 import mobi.giza.compose.database.model.types.DkgApprovalStep
 import mobi.giza.compose.database.model.types.DkgRitualStage
@@ -52,15 +53,13 @@ class CeremonyFollowThroughJvmTest {
 
     private val chatRepository = object : ChatRepository by ChatRepository.NO_OP_CHAT_REPOSITORY {
         override suspend fun createMarmotGroup(
-            groupId: String,
-            name: String,
-            purpose: String,
-            adminPublicKeys: Set<HexKey>,
-            userPublicKey: HexKey,
+            ceremony: DkgSession,
+            ceremonyRoom: LocalChatRoom,
             keyPair: KeyPair,
-            path: List<Long>,
             parentChatRoomId: HexKey?,
         ): MarmotGroupCreation.Outcome {
+            val groupId = SharedKeyDerivation.marmotGroupId(ceremony.thresholdPublicKey!!)
+            val adminPublicKeys = ChillDkgRitualManager.participantsOf(ceremony, ceremonyRoom)
             created += groupId to adminPublicKeys
             return outcome(groupId)
         }
