@@ -31,7 +31,7 @@ import mobi.giza.compose.nostr.MarmotProfile
 import mobi.giza.compose.repository.ChatRepository
 import mobi.giza.compose.repository.DkgRepository
 import mobi.giza.compose.repository.NostrRepository
-import mobi.giza.compose.ui.view.state.SelectChatRoomTypeUIState
+import mobi.giza.compose.ui.view.state.SelectQuorumUIState
 import okio.Path.Companion.toPath
 import org.junit.Rule
 import org.junit.rules.TemporaryFolder
@@ -151,19 +151,19 @@ class GroupCreationJvmTest {
         }
     }
 
-    private fun viewModel(recorder: Recorder, members: List<HexKey>) = SelectChatRoomTypeViewModel(
+    private fun viewModel(recorder: Recorder, members: List<HexKey>) = SelectQuorumViewModel(
         activeUserPublicKey = creator,
         name = "Checkers",
         description = null,
         memberPublicKeys = members,
-        initialSelectChatRoomTypeUIState = SelectChatRoomTypeUIState.Loading,
+        initialSelectQuorumUIState = SelectQuorumUIState.Loading,
         activeIdentityStateFlow = MutableStateFlow(identity()),
         nostrRepository = recorder.nostrRepository,
         chatRepository = recorder.chatRepository,
         dkgRepository = recorder.dkgRepository,
     )
 
-    private suspend fun SelectChatRoomTypeViewModel.awaitSettled() = withTimeout(5_000) {
+    private suspend fun SelectQuorumViewModel.awaitSettled() = withTimeout(5_000) {
         while (isActionPending.value) delay(10)
         delay(50)
     }
@@ -202,12 +202,12 @@ class GroupCreationJvmTest {
 
         viewModel.initiate()
         withTimeout(5_000) {
-            while (viewModel.selectChatRoomTypeUIState is SelectChatRoomTypeUIState.Loading) delay(10)
+            while (viewModel.selectQuorumUIState is SelectQuorumUIState.Loading) delay(10)
         }
         viewModel.createGroup(onNavigateToRoute = {})
         viewModel.awaitSettled()
 
-        assertEquals(SelectChatRoomTypeUIState.TooFewPeople, viewModel.selectChatRoomTypeUIState)
+        assertEquals(SelectQuorumUIState.TooFewPeople, viewModel.selectQuorumUIState)
         assertEquals(emptyList(), recorder.nip17Rooms)
         assertEquals(emptyList(), recorder.thresholds)
     }

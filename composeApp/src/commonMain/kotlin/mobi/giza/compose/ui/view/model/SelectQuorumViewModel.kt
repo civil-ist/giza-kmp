@@ -24,7 +24,7 @@ import mobi.giza.compose.repository.NostrRepository
 import mobi.giza.compose.ui.composable.navigation.routes.ChatRoomMessagingRoute
 import mobi.giza.compose.ui.composable.navigation.routes.ImplementationPendingRoute
 import mobi.giza.compose.ui.composable.navigation.routes.Route
-import mobi.giza.compose.ui.view.state.SelectChatRoomTypeUIState
+import mobi.giza.compose.ui.view.state.SelectQuorumUIState
 
 /**
  * Last step of group creation: how many of the group have to agree, and then
@@ -35,19 +35,19 @@ import mobi.giza.compose.ui.view.state.SelectChatRoomTypeUIState
  * to be a second kind, run by its creator alone; see
  * docs/remove-convenient-groups.md.
  */
-class SelectChatRoomTypeViewModel(
+class SelectQuorumViewModel(
     val activeUserPublicKey: HexKey,
     val name: String,
     val description: String?,
     val memberPublicKeys: List<HexKey>,
-    initialSelectChatRoomTypeUIState: SelectChatRoomTypeUIState,
+    initialSelectQuorumUIState: SelectQuorumUIState,
     val activeIdentityStateFlow: StateFlow<Identity?>,
     val nostrRepository: NostrRepository,
     val chatRepository: ChatRepository,
     val dkgRepository: DkgRepository,
 ): ViewModel() {
 
-    var selectChatRoomTypeUIState: SelectChatRoomTypeUIState by mutableStateOf(initialSelectChatRoomTypeUIState)
+    var selectQuorumUIState: SelectQuorumUIState by mutableStateOf(initialSelectQuorumUIState)
         private set
 
     private val logger = Logger.withTag(TAG)
@@ -100,7 +100,7 @@ class SelectChatRoomTypeViewModel(
     fun initiate() {
         if (!isPossible) {
             logger.w("Asked to make a group of $adminCount; the floor is ${Quorum.MINIMUM_GROUP_SIZE}")
-            selectChatRoomTypeUIState = SelectChatRoomTypeUIState.TooFewPeople
+            selectQuorumUIState = SelectQuorumUIState.TooFewPeople
             return
         }
 
@@ -109,7 +109,7 @@ class SelectChatRoomTypeViewModel(
                 nostrRepository.getProfileWithPublicKey(publicKey)
             }
 
-            selectChatRoomTypeUIState = SelectChatRoomTypeUIState.Loaded(
+            selectQuorumUIState = SelectQuorumUIState.Loaded(
                 members = members
             )
         }
@@ -165,7 +165,7 @@ class SelectChatRoomTypeViewModel(
 
         // A group this small is refused before anything is made; see [isPossible].
         if (!isPossible) {
-            selectChatRoomTypeUIState = SelectChatRoomTypeUIState.TooFewPeople
+            selectQuorumUIState = SelectQuorumUIState.TooFewPeople
             return
         }
 
@@ -186,7 +186,7 @@ class SelectChatRoomTypeViewModel(
         // is derived from it rather than being it.
         val nostrPrivateKey = activeIdentityStateFlow.value?.nostrPrivateKey?.value?.toByteArray()
         if (nostrPrivateKey == null) {
-            selectChatRoomTypeUIState = SelectChatRoomTypeUIState.Error(
+            selectQuorumUIState = SelectQuorumUIState.Error(
                 "Couldn't read your keys. Please try again."
             )
             return
@@ -251,26 +251,26 @@ class SelectChatRoomTypeViewModel(
     }
 
     companion object {
-        private const val TAG = "SelectChatRoomTypeViewModel"
+        private const val TAG = "SelectQuorumViewModel"
 
         fun factory(
             activeUserPublicKey: HexKey,
             name: String,
             description: String?,
             memberPublicKeys: List<HexKey>,
-            initialSelectChatRoomTypeUIState: SelectChatRoomTypeUIState = SelectChatRoomTypeUIState.Loading,
+            initialSelectQuorumUIState: SelectQuorumUIState = SelectQuorumUIState.Loading,
             activeIdentityStateFlow: StateFlow<Identity?>,
             nostrRepository: NostrRepository,
             chatRepository: ChatRepository,
             dkgRepository: DkgRepository
         ): ViewModelProvider.Factory = viewModelFactory {
             initializer {
-                SelectChatRoomTypeViewModel(
+                SelectQuorumViewModel(
                     activeUserPublicKey = activeUserPublicKey,
                     name = name,
                     description = description,
                     memberPublicKeys = memberPublicKeys,
-                    initialSelectChatRoomTypeUIState = initialSelectChatRoomTypeUIState,
+                    initialSelectQuorumUIState = initialSelectQuorumUIState,
                     activeIdentityStateFlow = activeIdentityStateFlow,
                     nostrRepository = nostrRepository,
                     chatRepository = chatRepository,

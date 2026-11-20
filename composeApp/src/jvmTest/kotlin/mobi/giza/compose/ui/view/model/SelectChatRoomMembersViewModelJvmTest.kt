@@ -13,7 +13,7 @@ import mobi.giza.compose.database.model.NegentropySynchronizeRequest
 import mobi.giza.compose.database.model.Profile
 import mobi.giza.compose.repository.NostrRepository
 import mobi.giza.compose.ui.composable.navigation.routes.Route
-import mobi.giza.compose.ui.composable.navigation.routes.SelectChatRoomTypeRoute
+import mobi.giza.compose.ui.composable.navigation.routes.SelectQuorumRoute
 import mobi.giza.compose.ui.view.state.SelectChatRoomMembersUIState
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
@@ -93,7 +93,7 @@ class SelectChatRoomMembersViewModelJvmTest {
         assertTrue(viewModel.canContinue())
         viewModel.selectQuorum(routes::add)
 
-        val route = assertIs<SelectChatRoomTypeRoute>(routes.single())
+        val route = assertIs<SelectQuorumRoute>(routes.single())
         assertEquals(listOf(bob, cleo), route.memberPublicKeys)
     }
 

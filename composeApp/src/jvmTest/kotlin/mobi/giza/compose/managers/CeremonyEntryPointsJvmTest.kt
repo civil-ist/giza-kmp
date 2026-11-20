@@ -8,7 +8,7 @@ import kotlin.test.assertEquals
  * A key ceremony is started in exactly three places, each of which knows what
  * the ceremony is for.
  *
- * - group creation (`SelectChatRoomTypeViewModel`), a new group's own key;
+ * - group creation (`SelectQuorumViewModel`), a new group's own key;
  * - the subgroup picker (`SelectSubgroupAdminsViewModel`), a subgroup's key,
  *   held in its parent's room;
  * - `CreateSharedKeyViewModel`, an existing NIP-17 group that has no key yet.
@@ -37,7 +37,7 @@ class CeremonyEntryPointsJvmTest {
 
         assertEquals(
             setOf(
-                "SelectChatRoomTypeViewModel",
+                "SelectQuorumViewModel",
                 "SelectSubgroupAdminsViewModel",
                 "CreateSharedKeyViewModel",
             ),

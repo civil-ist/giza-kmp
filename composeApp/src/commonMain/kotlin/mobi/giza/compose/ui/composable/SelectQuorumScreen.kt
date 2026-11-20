@@ -72,8 +72,8 @@ import mobi.giza.compose.ui.theme.ConformancePreviews
 import mobi.giza.compose.ui.theme.GizaTheme
 import mobi.giza.compose.ui.theme.readableContent
 import mobi.giza.compose.ui.theme.spacing
-import mobi.giza.compose.ui.view.model.SelectChatRoomTypeViewModel
-import mobi.giza.compose.ui.view.state.SelectChatRoomTypeUIState
+import mobi.giza.compose.ui.view.model.SelectQuorumViewModel
+import mobi.giza.compose.ui.view.state.SelectQuorumUIState
 import org.jetbrains.compose.resources.stringResource
 
 /**
@@ -82,12 +82,12 @@ import org.jetbrains.compose.resources.stringResource
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalMaterial3Api::class)
 @Composable
-fun SelectChatRoomTypeScreen(
+fun SelectQuorumScreen(
     activeUserPublicKey: HexKey,
     name: String,
     description: String?,
     memberPublicKeys: List<HexKey>,
-    initialSelectChatRoomTypeUIState: SelectChatRoomTypeUIState = SelectChatRoomTypeUIState.Loading,
+    initialSelectQuorumUIState: SelectQuorumUIState = SelectQuorumUIState.Loading,
     activeIdentityStateFlow: StateFlow<Identity?>,
     nostrRepository: NostrRepository,
     chatRepository: ChatRepository,
@@ -95,13 +95,13 @@ fun SelectChatRoomTypeScreen(
     onNavigateToRoute: (Route) -> Unit,
     onNavigateBack: () -> Unit,
 ) {
-    val selectChatRoomTypeViewModel: SelectChatRoomTypeViewModel = viewModel(
-        factory = SelectChatRoomTypeViewModel.factory(
+    val selectQuorumViewModel: SelectQuorumViewModel = viewModel(
+        factory = SelectQuorumViewModel.factory(
             activeUserPublicKey = activeUserPublicKey,
             name = name,
             description = description,
             memberPublicKeys = memberPublicKeys,
-            initialSelectChatRoomTypeUIState = initialSelectChatRoomTypeUIState,
+            initialSelectQuorumUIState = initialSelectQuorumUIState,
             activeIdentityStateFlow = activeIdentityStateFlow,
             nostrRepository = nostrRepository,
             chatRepository = chatRepository,
@@ -109,27 +109,27 @@ fun SelectChatRoomTypeScreen(
         )
     )
 
-    ScreenStateTransition(selectChatRoomTypeViewModel.selectChatRoomTypeUIState) { uiState ->
-    when (val selectChatRoomTypeUIState = uiState) {
-            is SelectChatRoomTypeUIState.Error -> {
+    ScreenStateTransition(selectQuorumViewModel.selectQuorumUIState) { uiState ->
+    when (val selectQuorumUIState = uiState) {
+            is SelectQuorumUIState.Error -> {
                 ErrorState(
-                    message = selectChatRoomTypeUIState.message,
+                    message = selectQuorumUIState.message,
                     // Nothing to retry here: the keys could not be read, and going
                     // back is the way to try again.
                     onRetry = null,
                 )
             }
-            SelectChatRoomTypeUIState.TooFewPeople -> {
+            SelectQuorumUIState.TooFewPeople -> {
                 ErrorState(
                     message = stringResource(Res.string.a_group_needs_at_least_people, Quorum.MINIMUM_GROUP_SIZE),
                     // The fix is picking more people, which is the screen behind this one.
                     onRetry = null,
                 )
             }
-            is SelectChatRoomTypeUIState.Loaded -> {
-                val isActionPending = selectChatRoomTypeViewModel.isActionPending.value
-                val keyCeremonyNotStarted = selectChatRoomTypeViewModel.keyCeremonyNotStarted.value
-                val adminCount = selectChatRoomTypeViewModel.adminCount
+            is SelectQuorumUIState.Loaded -> {
+                val isActionPending = selectQuorumViewModel.isActionPending.value
+                val keyCeremonyNotStarted = selectQuorumViewModel.keyCeremonyNotStarted.value
+                val adminCount = selectQuorumViewModel.adminCount
 
                 Scaffold(
                     snackbarHost = { SnackbarHost(LocalSnackbarHostState.current) },
@@ -148,7 +148,7 @@ fun SelectChatRoomTypeScreen(
                     bottomBar = {
                         BottomAppBar(
                             floatingActionButton = {
-                                val label = if (selectChatRoomTypeViewModel.createdChatRoomId.value != null) {
+                                val label = if (selectQuorumViewModel.createdChatRoomId.value != null) {
                                     stringResource(Res.string.open_chat)
                                 } else {
                                     stringResource(Res.string.create_group)
@@ -164,7 +164,7 @@ fun SelectChatRoomTypeScreen(
                                         }
                                     },
                                     onClick = {
-                                        selectChatRoomTypeViewModel.createGroup(
+                                        selectQuorumViewModel.createGroup(
                                             onNavigateToRoute = onNavigateToRoute
                                         )
                                     }
@@ -173,7 +173,7 @@ fun SelectChatRoomTypeScreen(
                             actions = {
                                 Text(
                                     modifier = Modifier.padding(start = MaterialTheme.spacing.space200),
-                                    text = stringResource(Res.string.you_and_others, selectChatRoomTypeViewModel.memberPublicKeys.size),
+                                    text = stringResource(Res.string.you_and_others, selectQuorumViewModel.memberPublicKeys.size),
                                     style = MaterialTheme.typography.labelLarge
                                 )
                             }
@@ -206,7 +206,7 @@ fun SelectChatRoomTypeScreen(
                                 // Straight to the one screen that starts a group's own
                                 // ceremony, rather than leaving the member to find it
                                 // through the group's details.
-                                selectChatRoomTypeViewModel.createdChatRoomId.value?.let { createdChatRoomId ->
+                                selectQuorumViewModel.createdChatRoomId.value?.let { createdChatRoomId ->
                                     TextButton(
                                         modifier = Modifier.padding(horizontal = MaterialTheme.spacing.space100),
                                         onClick = {
@@ -230,11 +230,11 @@ fun SelectChatRoomTypeScreen(
                         )
 
                         QuorumPicker(
-                            quorum = selectChatRoomTypeViewModel.quorum.value,
+                            quorum = selectQuorumViewModel.quorum.value,
                             adminCount = adminCount,
-                            quorumRange = selectChatRoomTypeViewModel.quorumRange,
-                            explanation = selectChatRoomTypeViewModel.quorumExplanation(),
-                            onQuorumChange = selectChatRoomTypeViewModel::setQuorum
+                            quorumRange = selectQuorumViewModel.quorumRange,
+                            explanation = selectQuorumViewModel.quorumExplanation(),
+                            onQuorumChange = selectQuorumViewModel::setQuorum
                         )
 
                         // Says what tapping create actually does, because it is the one
@@ -249,7 +249,7 @@ fun SelectChatRoomTypeScreen(
                     }
                 }
             }
-            SelectChatRoomTypeUIState.Loading -> {
+            SelectQuorumUIState.Loading -> {
                 Column(
                     modifier = Modifier.fillMaxWidth().padding(
                         MaterialTheme.spacing.space250
@@ -281,8 +281,8 @@ fun SelectChatRoomTypeScreen(
     }
 
     LaunchedEffect(true) {
-        if (initialSelectChatRoomTypeUIState == SelectChatRoomTypeUIState.Loading) {
-            selectChatRoomTypeViewModel.initiate()
+        if (initialSelectQuorumUIState == SelectQuorumUIState.Loading) {
+            selectQuorumViewModel.initiate()
         }
     }
 }
@@ -348,17 +348,17 @@ private fun QuorumPicker(
 
 @ConformancePreviews
 @Composable
-private fun SelectChatRoomTypeScreenPreview() {
+private fun SelectQuorumScreenPreview() {
     GizaTheme {
         Surface(
             modifier = Modifier.fillMaxSize()
         ) {
-            SelectChatRoomTypeScreen(
+            SelectQuorumScreen(
                 activeUserPublicKey = "",
                 name = "#group-discussions",
                 description = "See something... say something.",
                 memberPublicKeys = listOf("hex", "otherHex", "thirdHex"),
-                initialSelectChatRoomTypeUIState = SelectChatRoomTypeUIState.Loaded(
+                initialSelectQuorumUIState = SelectQuorumUIState.Loaded(
                     members = listOf(
                         Profile(
                             publicKey = "hex",

@@ -16,7 +16,7 @@ import mobi.giza.compose.managers.Quorum
 import mobi.giza.compose.nostr.Relays
 import mobi.giza.compose.repository.NostrRepository
 import mobi.giza.compose.ui.composable.navigation.routes.Route
-import mobi.giza.compose.ui.composable.navigation.routes.SelectChatRoomTypeRoute
+import mobi.giza.compose.ui.composable.navigation.routes.SelectQuorumRoute
 import mobi.giza.compose.ui.view.state.SelectChatRoomMembersUIState
 import co.touchlab.kermit.Logger
 import com.vitorpamplona.quartz.marmot.mip00KeyPackages.KeyPackageEvent
@@ -30,7 +30,7 @@ import kotlinx.coroutines.launch
  *
  * Only profiles already in the local store are offered — this screen is a
  * picker, not a directory search. Nothing is persisted here; the picked keys
- * ride on to [SelectChatRoomTypeViewModel], which mints the group.
+ * ride on to [SelectQuorumViewModel], which mints the group.
  *
  * It holds the floor every group is made on, [Quorum.MINIMUM_GROUP_SIZE]: the
  * creator plus [minimumOthers]. A smaller group cannot carry a quorum, and two
@@ -110,7 +110,7 @@ class SelectChatRoomMembersViewModel(
         logger.d("selectQuorum with ${selectedPublicKeys.size} member(s)")
 
         onNavigateToRoute.invoke(
-            SelectChatRoomTypeRoute(
+            SelectQuorumRoute(
                 activeUserPublicKey = activeUserPublicKey,
                 name = name,
                 description = description,
