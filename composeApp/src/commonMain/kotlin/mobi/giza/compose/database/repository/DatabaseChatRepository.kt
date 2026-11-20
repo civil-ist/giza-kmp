@@ -62,6 +62,7 @@ import mobi.giza.compose.managers.ShareRefreshManager
 import mobi.giza.compose.ui.view.state.GovernanceStatus
 import mobi.giza.compose.ui.view.state.MemberActionOption
 import mobi.giza.compose.managers.RotationHold
+import mobi.giza.compose.ui.view.state.MemberActionBlocker
 import mobi.giza.compose.ui.view.state.SharesSummary
 import mobi.giza.compose.ui.view.state.RotationPreview
 import mobi.giza.compose.database.model.types.ShareStanding
@@ -753,10 +754,31 @@ class DatabaseChatRepository(
                     changePending = engine.groupFor(localChatRoom.routingId) != null &&
                         !engine.gate.canPrepareLocalCommit(localChatRoom.routingId),
                     offeredAdmin = if (context.isKeyed) PromotionManager.unansweredOfferTargets(database, chatRoom.id) else emptySet(),
-                )
+                ).let { if (it.isKeyed) withShares(localChatRoom, it) else it }
             }
         }
         return MemberActionPolicy.options(context, rows)
+    }
+
+    /**
+     * [context] with what the room's shares say about its member rows: a rotation
+     * still under way, and whom it waits on, and who holds a live share.
+     * docs/admin-change-rotation.md, Phase 3.
+     */
+    private suspend fun withShares(localChatRoom: LocalChatRoom, context: MemberActionContext): MemberActionContext {
+        val key = AdminGovernance.keyOf(database, localChatRoom.chatRoom.id) ?: return context
+        val holders = ShareGenerations.active(database, key).roster
+            .filter { it.standing == ShareStanding.LIVE }
+            .map { it.memberPublicKey }
+            .toSet()
+        val pending = AdminGovernance.adminChangeHold(database, localChatRoom)?.let { hold ->
+            val waitingOn = (hold as? RotationHold.Running)
+                ?.let { database.shareRefreshDao().getSessionById(it.refreshId) }
+                ?.let { ShareRefreshManager.progress(database, it)?.waitingOn }
+                .orEmpty()
+            MemberActionBlocker.RotationPending(waitingOn.toSet())
+        }
+        return context.copy(rotationPending = pending, shareHolders = holders)
     }
 
     override suspend fun promoteMember(localChatRoom: LocalChatRoom, memberPublicKey: HexKey) {
