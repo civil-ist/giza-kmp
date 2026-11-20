@@ -1,24 +1,12 @@
 package mobi.giza.compose.database.repository
 
 import co.touchlab.kermit.Logger
-import com.vitorpamplona.crypto.curve25519.Ed25519
-import com.vitorpamplona.crypto.curve25519.X25519
 import com.vitorpamplona.marmot.appComponents.CurrentProfileGroupFactory
-import com.vitorpamplona.marmot.mip00KeyPackages.KeyPackageRotationManager.Companion.KEY_PACKAGE_LIFETIME_SECONDS
 import com.vitorpamplona.marmot.mip00KeyPackages.KeyPackageUtils
 import com.vitorpamplona.marmot.mip00KeyPackages.buildCurrentProfileFrom
-import com.vitorpamplona.mls.crypto.MlsCryptoProvider
 import com.vitorpamplona.mls.messages.KeyPackageBundle
-import com.vitorpamplona.mls.messages.MlsKeyPackage
-import com.vitorpamplona.mls.tree.Capabilities
-import com.vitorpamplona.mls.tree.Credential
-import com.vitorpamplona.mls.tree.Extension
-import com.vitorpamplona.mls.tree.LeafNode
-import com.vitorpamplona.mls.tree.LeafNodeSource
-import com.vitorpamplona.mls.tree.Lifetime
 import com.vitorpamplona.quartz.marmot.mip00KeyPackages.KeyPackageEvent
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
-import com.vitorpamplona.quartz.nip01Core.core.hexToByteArray
 import com.vitorpamplona.quartz.nip01Core.core.toHexKey
 import com.vitorpamplona.quartz.nip01Core.crypto.EventHasher
 import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
@@ -26,7 +14,6 @@ import com.vitorpamplona.quartz.nip01Core.signers.EventTemplate
 import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerInternal
 import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerSync
 import com.vitorpamplona.quartz.utils.TimeUtils
-import kotlin.io.encoding.Base64
 import kotlin.time.Instant
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
@@ -37,7 +24,6 @@ import mobi.giza.compose.database.model.UnsignedNostrEvent
 import mobi.giza.compose.exceptions.MarmotMissingChatGroupException
 import mobi.giza.compose.extensions.toHex
 import mobi.giza.compose.nostr.MarmotProfile
-import mobi.giza.compose.nostr.Relays
 import mobi.giza.compose.repository.MarmotRepository
 
 /**
@@ -58,14 +44,13 @@ class DatabaseMarmotRepository(
      * key signing a kind-450 template, never published, that names the leaf's own
      * signature key -- and the KeyPackage framed in an MLSMessage. Only the account
      * signer can make that proof, and it has to be made before the leaf is built, so
-     * this takes the [keyPair] and not the public key it used to. The legacy package
-     * stays for as long as builds that decode kind:30443 content as a bare KeyPackage
-     * are inviting people; docs/marmot-v2.md Phase 9 retires it.
+     * this takes the [keyPair] and not the public key it used to.
      *
-     * **The legacy package is stamped one second after the current-profile one.** An
-     * inviter picks a peer's newest package by `created_at`, and an old build then
-     * fails to decode a framed one, so the legacy package has to be the newest for as
-     * long as it is published at all.
+     * **It is the only profile published.** The legacy package -- a bare KeyPackage,
+     * for builds that decode kind:30443 content that way -- was retired with the
+     * rollout, docs/marmot-v2.md Phase 9. The current-profile leaf advertises `0xF2EE`,
+     * so a legacy room this app is still in invites with it, and a [profiles] naming
+     * the legacy one is refused rather than quietly ignored.
      *
      * Each profile has a slot whose d-tag is minted once and reused on every rotation,
      * so a replacement supersedes the previous event on relays instead of accumulating
@@ -77,10 +62,10 @@ class DatabaseMarmotRepository(
         profiles: Set<MarmotProfile>,
     ) {
         requireNotNull(keyPair.privKey) { "Publishing a key package needs an identity that can sign" }
+        require(profiles.all { it in MarmotProfile.PUBLISHED }) { "This app no longer publishes ${profiles - MarmotProfile.PUBLISHED} key packages" }
         val publicKey = keyPair.pubKey.toHexKey()
         logger.d("publishMarmotKeyPackageBundle: $publicKey $profiles")
 
-        val identity = publicKey.hexToByteArray()
         val now = TimeUtils.now()
 
         if (MarmotProfile.CURRENT in profiles) {
@@ -93,20 +78,6 @@ class DatabaseMarmotRepository(
                 createdAt = now,
             )
             queueKeyPackage(publicKey, template, bundle, MarmotProfile.CURRENT, dTag)
-        }
-
-        if (MarmotProfile.LEGACY in profiles) {
-            val bundle = generateKeyPackage(identity)
-            val dTag = slotDTagFor(publicKey, MarmotProfile.LEGACY)
-            val template = KeyPackageEvent.build(
-                keyPackageBase64 = Base64.encode(bundle.keyPackage.toTlsBytes()),
-                dTagSlot = dTag,
-                keyPackageRef = bundle.keyPackage.reference().toHexKey(),
-                relays = Relays.DefaultDMRelayList,
-                clientName = CLIENT_NAME,
-                createdAt = now + 1,
-            )
-            queueKeyPackage(publicKey, template, bundle, MarmotProfile.LEGACY, dTag)
         }
     }
 
@@ -233,95 +204,6 @@ class DatabaseMarmotRepository(
             marmotInnerEvent = marmotInnerEvent,
             nostrSignerSync = nostrSignerSync
         )
-    }
-
-    private fun generateKeyPackage(
-        identity: ByteArray,
-        dTagSlot: String = KeyPackageUtils.PRIMARY_SLOT,
-    ): KeyPackageBundle {
-        val initKp = X25519.generateKeyPair()
-        val encKp = X25519.generateKeyPair()
-        val sigKp = Ed25519.generateKeyPair()
-
-        val leafNode =
-            buildKeyPackageLeafNode(
-                encryptionKey = encKp.publicKey,
-                signatureKey = sigKp.publicKey,
-                identity = identity,
-                signingKey = sigKp.privateKey,
-            )
-
-        val unsigned =
-            MlsKeyPackage(
-                initKey = initKp.publicKey,
-                leafNode = leafNode,
-                // LastResort (0x000A) marks this as a last-resort KeyPackage per MLS Extensions draft.
-                // MDK always marks KeyPackages as last-resort via .mark_as_last_resort().
-                extensions = listOf(
-                    Extension(
-                        extensionType = 0x000A,
-                        extensionData = ByteArray(0)
-                    )
-                ),
-                signature = ByteArray(0),
-            )
-        val keyPackage =
-            unsigned.copy(
-                signature =
-                    MlsCryptoProvider.signWithLabel(
-                        sigKp.privateKey,
-                        "KeyPackageTBS",
-                        unsigned.encodeTbs(),
-                    ),
-            )
-
-        val bundle = KeyPackageBundle(
-            keyPackage,
-            initPrivateKey = initKp.privateKey,
-            encryptionPrivateKey = encKp.privateKey,
-            signaturePrivateKey = sigKp.privateKey
-        )
-
-        return bundle
-    }
-
-
-    private fun buildKeyPackageLeafNode(
-        encryptionKey: ByteArray,
-        signatureKey: ByteArray,
-        identity: ByteArray,
-        signingKey: ByteArray,
-    ): LeafNode {
-        val now = TimeUtils.now()
-        val unsigned =
-            LeafNode(
-                encryptionKey = encryptionKey,
-                signatureKey = signatureKey,
-                credential = Credential.Basic(identity),
-                capabilities =
-                    Capabilities(
-                        extensions =
-                            listOf(
-                                0x000A, // LastResort (required by OpenMLS validation)
-                                0xF2EE, // NostrGroupData (required by group's RequiredCapabilities)
-                            ),
-                        proposals =
-                            listOf(
-                                0x000A, // SelfRemove (required by group's RequiredCapabilities)
-                            ),
-                    ),
-                leafNodeSource = LeafNodeSource.KEY_PACKAGE,
-                lifetime = Lifetime(
-                    notBefore = now,
-                    notAfter = now + KEY_PACKAGE_LIFETIME_SECONDS
-                ),
-                extensions = emptyList(),
-                signature = ByteArray(0),
-            )
-
-        val tbs = unsigned.encodeTbs(groupId = null, leafIndex = null)
-        val signature = MlsCryptoProvider.signWithLabel(signingKey, "LeafNodeTBS", tbs)
-        return unsigned.copy(signature = signature)
     }
 
     companion object {
