@@ -157,6 +157,8 @@ import mobi.giza.compose.resources.rotation_held_running
 import mobi.giza.compose.resources.rotate_shares_confirm_title
 import mobi.giza.compose.resources.rotation_held_awaiting_signatures
 import mobi.giza.compose.resources.rotation_held_behind
+import mobi.giza.compose.resources.rotation_held_admin_change
+import mobi.giza.compose.resources.rotation_held_enrolling
 import mobi.giza.compose.resources.rotation_held_after_removal
 import mobi.giza.compose.resources.ask_the_group_to_sign_the_new_shares
 import mobi.giza.compose.resources.key_state_requested
@@ -801,13 +803,13 @@ fun ChatRoomDetailScreen(
                                             }
                                             if (rotation is SharesSummary.Rotation.Held) {
                                                 Text(
-                                                    text = stringResource(
-                                                        when (rotation.reason) {
-                                                            SharesSummary.Rotation.Reason.ROTATION_RUNNING -> Res.string.rotation_held_running
-                                                            SharesSummary.Rotation.Reason.AWAITING_SIGNATURES -> Res.string.rotation_held_awaiting_signatures
-                                                            SharesSummary.Rotation.Reason.BEHIND -> Res.string.rotation_held_behind
-                                                        }
-                                                    ),
+                                                    text = when (rotation.reason) {
+                                                        SharesSummary.Rotation.Reason.ROTATION_RUNNING -> stringResource(Res.string.rotation_held_running)
+                                                        SharesSummary.Rotation.Reason.AWAITING_SIGNATURES -> stringResource(Res.string.rotation_held_awaiting_signatures)
+                                                        SharesSummary.Rotation.Reason.BEHIND -> stringResource(Res.string.rotation_held_behind)
+                                                        SharesSummary.Rotation.Reason.ADMIN_CHANGE -> stringResource(Res.string.rotation_held_admin_change)
+                                                        SharesSummary.Rotation.Reason.ENROLLING -> stringResource(Res.string.rotation_held_enrolling, rotation.who.orEmpty())
+                                                    },
                                                     style = MaterialTheme.typography.bodyMedium,
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                                 )
