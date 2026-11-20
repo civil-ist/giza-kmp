@@ -50,11 +50,9 @@ import mobi.giza.compose.resources.leave_as_admin_title
 import mobi.giza.compose.resources.remove_as_admin
 import mobi.giza.compose.resources.remove_as_admin_body
 import mobi.giza.compose.resources.remove_as_admin_title
-import mobi.giza.compose.resources.remove_from_group
 import mobi.giza.compose.resources.step_down
 import mobi.giza.compose.resources.step_down_and_leave
 import mobi.giza.compose.resources.step_down_and_leave_body
-import mobi.giza.compose.resources.step_down_as_admin
 import mobi.giza.compose.resources.step_down_body
 import mobi.giza.compose.resources.step_down_title
 import mobi.giza.compose.ui.theme.spacing
@@ -92,13 +90,6 @@ internal fun MemberActionsMenu(
             }
         }
     }
-}
-
-private fun MemberAction.label() = when (this) {
-    MemberAction.MAKE_ADMIN -> Res.string.make_admin
-    MemberAction.REMOVE_AS_ADMIN -> Res.string.remove_as_admin
-    MemberAction.STEP_DOWN -> Res.string.step_down_as_admin
-    MemberAction.REMOVE_FROM_GROUP -> Res.string.remove_from_group
 }
 
 /**
