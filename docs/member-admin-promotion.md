@@ -51,7 +51,7 @@ Where the build chose differently:
 | Phase 8: enrollment as `ShareRepairManager` generalised | the repair protocol unchanged but for its `n`: a request names the `n` it runs with (the new id, the table's size before it), helpers check that against their own table, and an enrollment asks no helper for approval -- the signed binding was everyone's chance to say no |
 | Phase 8: `n` grows in "the stored key" | a signing session's and a repair's `n` is the generation's table size, which the enrollment grew; the ceremony's `participantCount` is left as the ceremony made it |
 | Phase 9: every remaining holder's deal and confirm made automatic | the rotation is started by the proposer's device once the change lands (`GovernanceFollowThrough`), and each holder is asked once to take part, as every rotation now asks (rotate-shares-single-approval). A rotation that cannot start is said in the room and offered from the Shares section |
-| Phase 9: an admin can step down in a keyed room | not offered. The rotation that has to follow is the remaining holders', so another admin proposes the demotion |
+| Phase 9: an admin can step down in a keyed room | not offered at first: the rotation that has to follow is the remaining holders', so another admin proposes the demotion. Since offered as a request -- **Step down as admin** sends `PromotionEvents.STEP_DOWN` (30377), and the remaining admin in the lowest leaf (`AdminGovernance.stepDownProposer`) proposes the demotion for them, then rotates their share away as after any demotion it proposed. Leaving as an admin of a keyed room is still not offered |
 | Phase 11's dialogs for every action | removal keeps the immediate action it had; promotion, demotion and stepping down ask first |
 
 Read [marmot-v2.md](./marmot-v2.md) Phase 7 first. Removing a member, disbanding and
@@ -195,6 +195,9 @@ A convenient room has no share, so its promotion needs no acceptance, the same a
 being invited.
 
 ### D4. The commit rides inside the signature, and the rule lives in the group's state (R2)
+
+*Since built further: the rule is no longer switched on. A keyed room is born with it
+([remove-convenient-groups.md](./remove-convenient-groups.md), "After the build").*
 
 Two choices here decide whether R2 holds at all.
 
@@ -460,7 +463,11 @@ does not; nothing changes in a room without the marker.
   records who has said it.
 - **Require signatures for changes**, on a keyed room's detail screen, for an admin, once
   every current member has said it. It is one bare commit adding the marker line to the
-  profile description. Until every member has, the screen names who has not.
+  profile description. Until every member has, the screen names who has not. (Since
+  removed, with the support event: a keyed room is born governed, its floor in its
+  epoch-0 description, because Giza no longer keeps compatibility with Bennu or older
+  builds, which were all the switch protected; [remove-convenient-groups.md](./remove-convenient-groups.md),
+  "After the build".)
 - An invite into a governed room is refused for an account that has not said it, with
   words that say why, once it is in the room (it says so from its own device on joining).
 

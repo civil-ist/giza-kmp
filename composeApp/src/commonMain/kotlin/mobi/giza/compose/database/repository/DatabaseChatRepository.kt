@@ -14,7 +14,6 @@ import mobi.giza.compose.managers.AdminGovernance
 import mobi.giza.compose.managers.GovernanceGate
 import mobi.giza.compose.managers.PromotionManager
 import mobi.giza.compose.managers.GovernanceFollowThrough
-import mobi.giza.compose.managers.GovernanceSupport
 import mobi.giza.compose.managers.MemberActionContext
 import mobi.giza.compose.managers.MemberActionPolicy
 import mobi.giza.compose.managers.MemberActionRoom
@@ -722,11 +721,7 @@ class DatabaseChatRepository(
         if (room.chatRoom.marmotProfile() != MarmotProfile.CURRENT) return null
         val group = database.marmotEngine.groupFor(room.routingId) ?: return null
         if (!AdminGovernance.isKeyedRoom(group)) return null
-        GovernanceGate.minimumAdmins(group)?.let { return GovernanceStatus.Governed(it) }
-        if (room.chatRoom.leftGroupAt == null) GovernanceSupport.announce(database, chatRoomId, group, room.chatRoom.userPublicKey)
-        val missing = GovernanceSupport.missing(database, chatRoomId, group)
-        return if (missing.isEmpty()) GovernanceStatus.Ready(AdminGovernance.adminFloor(database, chatRoomId, group))
-        else GovernanceStatus.Waiting(missing)
+        return GovernanceGate.minimumAdmins(group)?.let { GovernanceStatus.Governed(it) }
     }
 
     override suspend fun memberActionOptions(localChatRoom: LocalChatRoom): Map<HexKey, List<MemberActionOption>> {
@@ -752,8 +747,6 @@ class DatabaseChatRepository(
                 val engine = database.marmotEngine
                 context.copy(
                     hasLeft = hasLeft,
-                    // Only asked when it is the answer: a keyed room not yet governed.
-                    waitingOn = if (context.isKeyed && !context.governed) GovernanceSupport.missing(database, chatRoom.id, group) else emptySet(),
                     // Work in flight, which clears by itself: the gate holding an earlier
                     // commit until a relay accepts it, and offers nobody has answered.
                     // docs/member-row-actions.md, Phase 5.
@@ -764,10 +757,6 @@ class DatabaseChatRepository(
             }
         }
         return MemberActionPolicy.options(context, rows)
-    }
-
-    override suspend fun requireSignatures(localChatRoom: LocalChatRoom) {
-        database.marmotOutboundDao().requireSignatures(localChatRoom)
     }
 
     override suspend fun promoteMember(localChatRoom: LocalChatRoom, memberPublicKey: HexKey) {

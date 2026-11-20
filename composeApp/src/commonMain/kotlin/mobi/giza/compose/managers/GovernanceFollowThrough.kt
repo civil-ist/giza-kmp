@@ -37,7 +37,7 @@ object GovernanceFollowThrough {
     suspend fun observe(database: GizaDatabase, keyPair: KeyPair) {
         combine(
             database.governanceProposalDao().observeAll(),
-            database.marmotInnerEventDao().observeCountByKinds(listOf(PromotionEvents.OFFER, PromotionEvents.ACCEPT, PromotionEvents.HANDOVER)),
+            database.marmotInnerEventDao().observeCountByKinds(listOf(PromotionEvents.OFFER, PromotionEvents.ACCEPT, PromotionEvents.HANDOVER, PromotionEvents.STEP_DOWN)),
             database.groupSignedEventDao().observeByKind(GroupKeyStateEvent.KIND),
         ) { _, _, _ -> Unit }
             .conflate()
@@ -71,6 +71,9 @@ object GovernanceFollowThrough {
                 announce(database, offer.chatRoomId, me, "Couldn't ask the group to make them an admin: ${it.message}")
             }
         }
+        // An admin who asked to step down, when this device is the one to propose it.
+        PromotionManager.followStepDowns(database, me)
+
         PromotionManager.handoversOwed(database).forEach { proposal ->
             runCatching { PromotionManager.handover(database, proposal, me) }.onFailure {
                 if (it is CancellationException) throw it

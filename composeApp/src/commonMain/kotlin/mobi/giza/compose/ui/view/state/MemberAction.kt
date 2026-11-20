@@ -50,11 +50,12 @@ sealed interface MemberActionBlocker {
     data class NotAnAdmin(val admins: Set<HexKey>) : MemberActionBlocker
 
     /**
-     * A keyed room whose changes do not need the group's signature yet, which
-     * every change to its admins has to (R2). [waitingOn] are the members whose
-     * devices have not said they can follow; empty when it only needs switching on.
+     * A keyed room whose changes do not need the group's signature, which every
+     * change to its admins has to (R2). Every keyed room is born needing it now, so
+     * this is one made before that, and nothing switches it on later: its admins
+     * stay as they are. docs/remove-convenient-groups.md, "After the build".
      */
-    data class SignaturesNotRequired(val waitingOn: Set<HexKey>) : MemberActionBlocker
+    data object SignaturesNotRequired : MemberActionBlocker
 
     /** A keyed room in a build without share rotation, which every admin change moves (R1). */
     data object ShareRotationUnavailable : MemberActionBlocker

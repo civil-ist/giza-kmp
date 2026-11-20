@@ -330,8 +330,6 @@ interface ChatRepository {
      */
     suspend fun memberActionOptions(localChatRoom: LocalChatRoom): Map<HexKey, List<MemberActionOption>>
 
-    /** Makes a keyed room's changes need the group's signature. Throws with words a person can act on. */
-    suspend fun requireSignatures(localChatRoom: LocalChatRoom)
 
     /**
      * Removes [memberPublicKey] from a current-profile room this device administers:
@@ -639,8 +637,6 @@ interface ChatRepository {
             override suspend fun governanceStatus(chatRoomId: String): GovernanceStatus? = null
 
             override suspend fun memberActionOptions(localChatRoom: LocalChatRoom): Map<HexKey, List<MemberActionOption>> = emptyMap()
-
-            override suspend fun requireSignatures(localChatRoom: LocalChatRoom) = Unit
 
             override suspend fun promoteMember(localChatRoom: LocalChatRoom, memberPublicKey: HexKey) = Unit
 

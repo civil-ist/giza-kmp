@@ -14,7 +14,6 @@ import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerSync
 import kotlin.test.AfterTest
 import mobi.giza.compose.extensions.toHex
 import mobi.giza.compose.ui.view.state.GovernanceStatus
-import mobi.giza.compose.nostr.frost.GovernanceSupportEvent
 import mobi.giza.compose.database.repository.DatabaseNostrRepository
 import mobi.giza.compose.database.repository.DatabaseChatRepository
 import kotlin.test.assertIs
@@ -31,6 +30,7 @@ import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.builder.getRoomDatabase
 import mobi.giza.compose.database.model.ChatMessage
 import mobi.giza.compose.database.repository.DatabaseMarmotRepository
+import mobi.giza.compose.nostr.frost.PromotionEvents
 import mobi.giza.compose.nostr.frost.GovernanceCarrierEvent
 import mobi.giza.compose.nostr.frost.GovernanceChange
 import mobi.giza.compose.nostr.frost.GovernanceStatementEvent
@@ -217,40 +217,7 @@ class GovernanceGateJvmTest {
         assertEquals(setOf(dana.hex, userHex), appGroup().currentAdminIdentities())
     }
 
-    // --- Phase 4b: who can follow, and the switch ---------------------------------
-
     private val erin = MarmotStandIn()
-
-    /** Erin joins Dana's room, by Dana's bare commit; the app applies it. */
-    private suspend fun erinJoins() {
-        MarmotStandIn.seedProfile(db, erin.hex, "Erin")
-        erin.makeBundle()
-        val add = dana.commitLocally(routingId) { dana.manager.addMember(routingId, erin.bundle.keyPackage.toTlsBytes()) }
-        erin.manager.processWelcome(assertNotNull(add.welcomeBytes), erin.bundle)
-        erin.inbound.trackGroup(routingId)
-        MarmotStandIn.storeInApp(db, user, commitEvent(add))
-    }
-
-    /** Dana makes [admins] the admin list by a bare commit, which Erin and the app apply. */
-    private suspend fun danaSetsAdminsBare(admins: List<String>) {
-        val commit = dana.commitLocally(routingId) {
-            val staged = dana.manager.stageAppDataUpdate(routingId, AdminPolicyV1.COMPONENT_ID, AdminPolicyV1.ofHex(admins).encode())
-            dana.manager.installState(routingId, staged.pendingState)
-            staged.result
-        }
-        val event = commitEvent(commit)
-        erin.inbound.processGroupEvent(event)
-        MarmotStandIn.storeInApp(db, user, event)
-    }
-
-    /** [member] says, in the room, that their device follows signed commits. */
-    private suspend fun says(member: MarmotStandIn) {
-        val payload = MarmotAppEvent.build(
-            pubKey = member.hex, kind = GovernanceSupportEvent.KIND, content = "", createdAt = 1_700_000_002,
-            tags = GovernanceSupportEvent.assembleTags(roomId),
-        ).encodeToPayload()
-        MarmotStandIn.storeInApp(db, user, member.outbound.buildGroupEventFromBytes(routingId, payload).signedEvent)
-    }
 
     private suspend fun room() = db.chatRoomDao().findChatRoomById(roomId)!!
 
@@ -262,51 +229,6 @@ class GovernanceGateJvmTest {
             .first { db.broadcastNostrEventRequestDao().getFirstBroadcastNostrEventRequestByNostrEventId(it.id)?.status == "pending" }
         nostrRepository.broadcastProcessed(db.broadcastNostrEventRequestDao().getFirstBroadcastNostrEventRequestByNostrEventId(event.id)!!, "published")
         return event.toGroupEvent(userHex)!!
-    }
-
-    @Test
-    fun `hearing another member say it, this device says it back`() = runBlocking {
-        governedRoom(governed = false)
-        assertFalse(userHex in GovernanceSupport.supporters(db, roomId))
-
-        says(dana)
-
-        assertTrue(userHex in GovernanceSupport.supporters(db, roomId), "the app did not answer")
-        assertTrue(dana.hex in GovernanceSupport.supporters(db, roomId))
-    }
-
-    @Test
-    fun `the switch waits for every member, then turns the rule on for everyone`() = runBlocking {
-        governedRoom(governed = false)
-        erinJoins()
-        danaSetsAdminsBare(listOf(dana.hex, userHex, erin.hex))
-        says(dana)
-
-        val waiting = assertIs<GovernanceStatus.Waiting>(chatRepository.governanceStatus(roomId))
-        assertEquals(setOf(erin.hex), waiting.missing)
-        val refusal = assertFailsWith<IllegalStateException> { chatRepository.requireSignatures(room()) }
-        assertTrue("Erin" in refusal.message.orEmpty(), refusal.message)
-
-        says(erin)
-        assertEquals(GovernanceStatus.Ready(minimumAdmins = 3), chatRepository.governanceStatus(roomId))
-
-        chatRepository.requireSignatures(room())
-        val switch = okTheLatestCommit()
-
-        assertEquals(3, GovernanceGate.minimumAdmins(appGroup()), "the rule is not on here")
-        dana.inbound.processGroupEvent(switch)
-        assertEquals(3, GovernanceMarker.minimumAdmins(dana.manager.getGroup(routingId)!!.roomDescription()), "the rule did not reach Dana")
-        assertEquals(GovernanceStatus.Governed(3), chatRepository.governanceStatus(roomId))
-
-        // And from here, Dana's bare commit is refused.
-        val epoch = appGroup().epoch
-        val bare = dana.commitLocally(routingId) {
-            val staged = dana.manager.stageAppDataUpdate(routingId, AdminPolicyV1.COMPONENT_ID, AdminPolicyV1.ofHex(listOf(dana.hex, userHex)).encode())
-            dana.manager.installState(routingId, staged.pendingState)
-            staged.result
-        }
-        MarmotStandIn.storeInApp(db, user, commitEvent(bare))
-        assertEquals(epoch, appGroup().epoch, "a bare commit landed after the switch")
     }
 
     // --- Phase 5: this device proposes, the group signs, this device publishes ------
@@ -513,18 +435,82 @@ class GovernanceGateJvmTest {
     // --- Phase 9: demotion and removal in a keyed room, then a rotation ------------
 
     @Test
-    fun `in a governed keyed room an admin is offered demoting another, never stepping down`() = runBlocking {
+    fun `in a governed keyed room an admin is offered demoting another, and stepping down`() = runBlocking {
         governedRoom()
         appIsAdmin()
         mobi.giza.compose.ExperimentalFeatures.shareRefreshOverride = true
         try {
             val actions = AdminGovernance.memberActions(appGroup(), userHex, floor = 1)
             assertTrue(mobi.giza.compose.ui.view.state.MemberAction.REMOVE_AS_ADMIN in actions[dana.hex].orEmpty())
-            assertFalse(mobi.giza.compose.ui.view.state.MemberAction.STEP_DOWN in actions[userHex].orEmpty(), "an admin was offered stepping down from a keyed room")
-            assertFalse(mobi.giza.compose.ui.view.state.MemberAction.REMOVE_AS_ADMIN in AdminGovernance.memberActions(appGroup(), userHex, floor = 2)[dana.hex].orEmpty(), "the floor was ignored")
+            assertTrue(mobi.giza.compose.ui.view.state.MemberAction.STEP_DOWN in actions[userHex].orEmpty(), "an admin's own row offered no step-down")
+            val atTheFloor = AdminGovernance.memberActions(appGroup(), userHex, floor = 2)
+            assertFalse(mobi.giza.compose.ui.view.state.MemberAction.REMOVE_AS_ADMIN in atTheFloor[dana.hex].orEmpty(), "the floor was ignored")
+            assertFalse(mobi.giza.compose.ui.view.state.MemberAction.STEP_DOWN in atTheFloor[userHex].orEmpty(), "the floor was ignored for a step-down")
         } finally {
             mobi.giza.compose.ExperimentalFeatures.shareRefreshOverride = null
         }
+    }
+
+    @Test
+    fun `a step-down is proposed by the admin in the lowest leaf, never the one stepping down`() = runBlocking {
+        governedRoom()
+        appIsAdmin()
+        // Dana made the room and holds leaf 0; the app holds leaf 1.
+        assertEquals(dana.hex, AdminGovernance.stepDownProposer(appGroup(), userHex))
+        assertEquals(userHex, AdminGovernance.stepDownProposer(appGroup(), dana.hex))
+    }
+
+    @Test
+    fun `stepping down from a keyed room asks the other admins, and commits nothing`() = runBlocking {
+        governedRoom()
+        appIsAdmin()
+
+        PromotionManager.requestStepDown(db, room(), userHex)
+
+        val requests = db.marmotInnerEventDao().getByChatRoomAndKinds(roomId, listOf(PromotionEvents.STEP_DOWN))
+        assertEquals(listOf(userHex), requests.map { it.publicKey })
+        assertTrue(db.marmotPublishObligationDao().getAll().isEmpty(), "a commit went out")
+        assertTrue(db.governanceProposalDao().getAll().isEmpty(), "the one stepping down proposed it")
+        assertTrue(userHex in appGroup().currentAdminIdentities())
+        // Not this device's to take up: Dana's is the one that proposes it.
+        assertEquals(0, PromotionManager.followStepDowns(db, userHex))
+        assertEquals(1, db.marmotInnerEventDao().getByChatRoomAndKinds(roomId, listOf(PromotionEvents.STEP_DOWN)).size)
+    }
+
+    @Test
+    fun `the admin whose it is to propose a step-down takes the request up`() = runBlocking {
+        governedRoom()
+        appIsAdmin()
+        mobi.giza.compose.ExperimentalFeatures.shareRefreshOverride = true
+        try {
+            danaSays(PromotionEvents.STEP_DOWN, "", PromotionEvents.stepDownTags(roomId))
+
+            // Dana's request reaches `demote` on this device, which is the one to
+            // propose it. This room has two admins under a floor of three, so the
+            // demotion is refused there and the room says why; the request is used.
+            assertEquals(0, PromotionManager.followStepDowns(db, userHex))
+            assertTrue(lines(ChatMessage.TYPE_CHANGE_NOT_APPLIED).any { "as they asked" in it.content && "at least 3 admins" in it.content })
+            assertTrue(db.marmotInnerEventDao().getByChatRoomAndKinds(roomId, listOf(PromotionEvents.STEP_DOWN)).isEmpty(), "the request was kept")
+        } finally {
+            mobi.giza.compose.ExperimentalFeatures.shareRefreshOverride = null
+        }
+    }
+
+    @Test
+    fun `a request from someone who is no longer an admin is dropped`() = runBlocking {
+        governedRoom()
+        // A request the app sent while it was an admin, filed after it stopped being one.
+        db.marmotInnerEventDao().upsert(
+            mobi.giza.compose.database.model.MarmotInnerEvent(
+                id = "ab".repeat(32), publicKey = userHex, kind = PromotionEvents.STEP_DOWN,
+                createdAt = kotlin.time.Instant.fromEpochSeconds(1_700_000_000),
+                tags = PromotionEvents.stepDownTags(roomId), content = "", chatRoomId = roomId,
+            )
+        )
+
+        PromotionManager.followStepDowns(db, dana.hex)
+
+        assertTrue(db.marmotInnerEventDao().getByChatRoomAndKinds(roomId, listOf(PromotionEvents.STEP_DOWN)).isEmpty())
     }
 
     @Test

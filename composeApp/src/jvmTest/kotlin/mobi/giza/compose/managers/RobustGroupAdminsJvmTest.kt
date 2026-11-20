@@ -1,5 +1,6 @@
 package mobi.giza.compose.managers
 
+import mobi.giza.compose.ui.view.state.GovernanceStatus
 import androidx.room3.Room
 import com.vitorpamplona.marmot.groups.currentAdminIdentities
 import com.vitorpamplona.marmot.groups.isLocalAdmin
@@ -14,6 +15,7 @@ import com.vitorpamplona.quartz.nip59Giftwrap.rumors.RumorAssembler
 import com.vitorpamplona.quartz.nip59Giftwrap.seals.SealEvent
 import com.vitorpamplona.quartz.nip59Giftwrap.wraps.GiftWrapEvent
 import kotlin.test.Test
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
@@ -115,6 +117,7 @@ class RobustGroupAdminsJvmTest {
             name = "Ekklesia",
             purpose = "Admins of Ekklesia.",
             adminPublicKeys = phones.map { it.publicKey }.toSet(),
+            minimumAdmins = Quorum.MINIMUM_GROUP_SIZE,
             userPublicKey = creator.publicKey,
             keyPair = creator.keyPair,
             keyPackageLookupTimeout = 2_000L,
@@ -217,6 +220,18 @@ class RobustGroupAdminsJvmTest {
             later.ready()
             (phones + later).forEach { phone -> (phones + later).forEach { MarmotStandIn.seedProfile(phone.db, it.publicKey) } }
 
+            if (profile == MarmotProfile.CURRENT) {
+                // Born needing the group's signature: a later invite is a proposal the
+                // group signs, never a commit of the creator's own -- which is also what
+                // proves it did not take the founding path. These phones hold no share
+                // of a real key, so it stops there. docs/remove-convenient-groups.md.
+                val refusal = assertFailsWith<IllegalStateException> {
+                    creator.chatRepository.inviteMember(creator.room(), later.publicKey, later.keyPackage)
+                }
+                assertEquals("This group has no shared key to sign with", refusal.message)
+                assertTrue(creator.db.marmotPublishObligationDao().getAll().isEmpty(), "a bare commit went out")
+                return@use
+            }
             creator.chatRepository.inviteMember(creator.room(), later.publicKey, later.keyPackage)
             creator.okTheLatestCommit()
             welcome(from = creator, to = later)
@@ -401,6 +416,23 @@ class RobustGroupAdminsJvmTest {
     // ---- A group run by one person ------------------------------------------------
 
     /**
+     * The rule is in the state the founders are welcomed into, so a joiner's phone
+     * enforces it from its first epoch -- there is no switch for anybody to wait on,
+     * press, or miss. docs/remove-convenient-groups.md, "After the build".
+     */
+    @Test
+    fun `a group is born needing its signature, on every founder's phone`() =
+        onEveryProfile(listOf(MarmotProfile.CURRENT)) { _, phones ->
+            phones.forEach { phone ->
+                assertEquals(
+                    GovernanceStatus.Governed(minimumAdmins = Quorum.MINIMUM_GROUP_SIZE),
+                    phone.chatRepository.governanceStatus(roomId),
+                    "$phone's room",
+                )
+            }
+        }
+
+    /**
      * Giza stops making groups its creator runs alone, and does not stop joining
      * them. docs/remove-convenient-groups.md, D4: a Bennu member still makes them,
      * and a Giza member invited to one takes part like anybody else.
@@ -426,6 +458,7 @@ class RobustGroupAdminsJvmTest {
                     name = "Checkers",
                     purpose = "Run by its creator.",
                     adminPublicKeys = setOf(creator.publicKey),
+                    minimumAdmins = 1,
                     userPublicKey = creator.publicKey,
                     keyPair = creator.keyPair,
                     keyPackageLookupTimeout = 2_000L,

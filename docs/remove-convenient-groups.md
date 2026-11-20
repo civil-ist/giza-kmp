@@ -389,6 +389,75 @@ detail screen, and a Bennu peer's convenient group still reaches them.
   they were written. Add a parenthetical saying it was removed here.
 - [README.md](./README.md): the table row, which this commit adds, says "built".
 
+### After the build: a group is born needing its signature
+
+Found on a device, with this plan merged alongside member-admin-promotion. A robust
+group's founders were admins holding shares; a member invited afterwards (D7 lets a
+keyed room take one) was a plain member, as designed -- but nobody could make them an
+admin. The ⋮ on their row offered only **Remove from group**.
+
+Making a member of a keyed room an admin needs the room to require the group's
+signature for its changes (`AdminGovernance.keyedChangesAllowed`). That rule was
+switched on after founding by an admin pressing **Require the group's signature for
+changes**, and only once every member's device had said, in the room, that it could
+follow signed commits (member-admin-promotion, D4 and Phase 4b). The founders said it
+before the invite, at an epoch the new member could not read, so the new member's
+device never heard anybody to answer and the room waited on it for good.
+
+That was fixed twice over -- a device said it on joining and at each start, then the
+switch was made by one device on its own -- before the question underneath was asked:
+what was the switch for? Only to keep a Bennu member, or one on an older Giza, from
+being left in a different group by the first signed change. Giza is in development and
+keeps compatibility with neither, so the switch protected nobody. It is gone, and so is
+everything that fed it:
+
+- **A keyed room is born governed.** `MarmotGroupCreation.createFor` writes
+  `GovernanceMarker`'s line into the room's epoch-0 description, with the floor its
+  ceremony's quorum sets (`Quorum.minimumAdmins`). Every founder is welcomed into a
+  state that already enforces the rule; a member added later is added by the group's
+  signature, like every other change.
+- **Founding still needs no signature.** The founding invite, and finishing one that
+  failed (robust-group-admins, Phase 4), are the creator's commits while it is the
+  room's only member. No other device ever processes them -- joiners start from the
+  Welcome -- so there is nobody to refuse them. member-admin-promotion's D7 holds as
+  written.
+- **Removed:** `GovernanceSupport` and its event (kind 30372), the announcement on
+  joining, at start and in answer to another member, the switch and
+  `requireSignatures`, the button, and the screen's *waiting* and *ready* states. The
+  room's details say only that changes need the group's signature, and the floor.
+
+Pinned by `MarmotGroupCreationJvmTest` (the room `createFor` makes carries the floor its
+2-of-3 ceremony sets) and `RobustGroupAdminsJvmTest` (every founder's phone, after a
+real Welcome, reads the room as governed with three admins at least; a later invite is
+a proposal for the group to sign, never the creator's own commit).
+
+A keyed room made before this has no marker, and nothing will ever add one: its
+admins cannot be changed. Make the group again.
+
+Promoting a member still needs the room's share rotation on -- a development build,
+for now -- and the member accepts on their own device.
+
+#### Stepping down, asked of another admin
+
+With every keyed room governed, an admin's own row had no menu: an admin of a keyed
+room could not step down (member-admin-promotion, Phase 9). A demotion's proposer starts
+the rotation that takes the demoted admin's share away, and a rotation's proposer has to
+keep a share -- so the admin stepping down cannot propose it.
+
+They ask instead. **Step down as admin** on their own row sends a request into the room
+(`PromotionEvents.STEP_DOWN`, 30377) and commits nothing. The remaining admin in the
+lowest leaf (`AdminGovernance.stepDownProposer`) -- one device, named the same on every
+device, so that two admins never both propose it -- two commits at one epoch the library cannot settle for their authors -- takes it up in
+`GovernanceFollowThrough` and runs the same `demote` its own **Remove as admin** would:
+proposed, signed by the group, then the share rotated away. The request is used once:
+dropped after it is proposed or refused out loud, and by every device once its requester
+is no longer an admin. It is offered only above the floor and while another admin is
+there to ask.
+
+Pinned in `GovernanceGateJvmTest`: the menu offers it, and not at the floor; asking
+commits nothing and is not the asker's to take up; the lowest-leaf admin's device takes
+it to `demote`; a request from someone no longer an admin is dropped.
+
 ## Out of scope
 
 - **One-to-one chats** (D1). If they are to become robust, that needs its own plan.

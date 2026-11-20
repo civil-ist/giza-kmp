@@ -21,7 +21,8 @@ build did differently from the plan is listed in the next section.
 | D3: `onClickLabel = "See why"` on an unavailable item | The item gets `stateDescription = "Unavailable"`, plus the trailing info icon's description, "Why this is unavailable" | The merged node reads as the action, why it is unavailable, and the state. Giving a second click label to a node whose click `DropdownMenuItem` already owns depends on which semantics modifier wins, and nothing here tests that order |
 | D6: **Only admin** and **Below the floor** as separate reasons | The only admin is the floor of one, so one reason, `OnlyAdmin`. `BelowFloor` names a higher floor | The first test run listed both for the same member |
 | D6: `OfferPending` for an offer *from this account* | For an unanswered offer **by anyone** (`PromotionManager.unansweredOfferTargets`) | A second admin asking again is the same duplicate |
-| D6: the explainer's "Back to the group" for `SignaturesNotRequired` | That, as an outlined button | — |
+| D6: `SignaturesNotRequired(waitingOn)`, "an admin turns that on", with **Back to the group** | `SignaturesNotRequired` carries no data. It says the group was made before signed changes and keeps its admins, and it has no button | Merged from `giza`: a keyed room is now born needing the group's signature, and the switch, the automatic switch and the waiting on devices are gone (`1ccd8c7f`). A keyed room without the rule is one made before that, and nothing turns it on |
+| D1: your own row shows **Step down as admin** when `canDemote(me, me)`, never in a keyed room | In a keyed room it is also shown when `AdminGovernance.canAskToStepDown` holds: the room needs the group's signature, rotation is on, you are above the floor, and another admin with a leaf is there to ask | Merged from `giza` (`bb35d73c`): an admin of a keyed room steps down by asking another admin's device to propose it. D1 itself stands: your own row still lists only an open step-down |
 | Phase 2: a view model test | A repository test in `AdminChangesJvmTest`, through the real database and group | That is the loader both screens read, so testing it covers both |
 
 ---
@@ -198,7 +199,7 @@ a way back").
 | `Disbanded` | This group was disbanded | Nothing can change a disbanded group. | — |
 | `YouLeft` | You've left this group | Only members can make changes. | — |
 | `NotAnAdmin(admins)` | Only admins can do this | Ask one of the group's admins: {names}. | — |
-| `SignaturesNotRequired(waitingOn)` | The group has to sign changes first | In a group with a shared key, a change to who runs it needs the group's signature. An admin turns that on under "Require signatures" (if {names} haven't updated Giza yet, it waits for them). | **Back to the group** (to the governance section) |
+| `SignaturesNotRequired` | This group was made before signed changes | Who runs a group with a shared key changes only with the group's signature. This one was made before Giza asked for one, so its admins stay as they are. A new group can. | — |
 | `ShareRotationUnavailable` | Not in this version of Giza yet | Changing the admins of a group with a shared key moves a share of the key, and this version can't do that yet. | — |
 | `NotInGroupYet` | {name} isn't fully in the group | They're still being added, or they're already being removed. Try again once that has landed. | — |
 | `OnlyAdmin` | {name} is the only admin | A group always needs an admin. Make someone else an admin first. | — |
@@ -232,8 +233,7 @@ This also replaces one of the hardcoded `contentDescription` literals.
 
 1. `ui/view/state/MemberAction.kt`: add `MemberActionOption` and a
    `sealed interface MemberActionBlocker` with the cases in D6. The ones that carry
-   data are `NotAnAdmin(admins: Set<HexKey>)`,
-   `SignaturesNotRequired(waitingOn: Set<HexKey>)` and `BelowFloor(floor: Int)`;
+   data are `NotAnAdmin(admins: Set<HexKey>)` and `BelowFloor(floor: Int)`;
    the rest are `data object`s.
 2. `managers/MemberActionPolicy.kt`, new: a pure function over a plain context, so
    every case can be tested without building an MLS group:
@@ -442,8 +442,10 @@ By hand, on the desktop target, which has no system back:
 2. As an **admin** of a robust group at its floor of three: **Remove as admin** on
    another admin explains the floor. Make a fourth member an admin. Once the change
    lands, the open explanation screen switches to "You can do this now".
-3. As an admin of a keyed room before **Require signatures**: **Make admin** explains
-   the signature rule and names anyone who hasn't updated Giza.
+3. As an admin of a keyed room made before signed changes: **Make admin** explains
+   that the group keeps its admins. In one born needing the signature, with four
+   admins, your own row offers **Step down as admin**, and the request goes to
+   another admin.
 4. In the group's **NIP-17 room**: every row explains that the room has no admins, and
    **Open the admin room** goes there.
 5. With **TalkBack**/VoiceOver: an unavailable item reads as "Make admin, unavailable,

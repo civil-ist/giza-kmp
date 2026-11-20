@@ -109,6 +109,7 @@ object MarmotGroupCreation {
         name: String,
         purpose: String,
         adminPublicKeys: Set<HexKey>,
+        minimumAdmins: Int?,
         userPublicKey: HexKey,
         keyPair: KeyPair,
         path: List<Long> = SharedKeyDerivation.MARMOT_ADMIN_GROUP_PATH,
@@ -133,7 +134,18 @@ object MarmotGroupCreation {
             keyPackage?.let { publicKey to it }
         }
 
+        // Born needing the group's signature for every change, with the floor of
+        // admins it may never go under: there is no later moment to switch the rule
+        // on, and nobody it waits for. Founding comes before it in effect -- the
+        // founding invite is the creator's commit while it is the room's only member,
+        // which no other device ever processes. docs/remove-convenient-groups.md,
+        // "After the build", and docs/member-admin-promotion.md, D7 and D8.
+        //
+        // [minimumAdmins] null is a room without the rule: one made before every keyed
+        // room was born with it, which tests of a group's mechanics still model.
+        // [createFor], the app's one caller, always passes the ceremony's.
         val description = SharedKeyDerivation.describe(purpose = purpose, path = path)
+            .let { if (minimumAdmins == null) it else GovernanceMarker.describe(it, minimumAdmins) }
 
         // On whichever profile new rooms are on. The room id is the derived key
         // either way; on the current profile the group's routing address is minted
@@ -259,6 +271,7 @@ object MarmotGroupCreation {
             name = CeremonyFollowThrough.roomName(ceremony),
             purpose = CeremonyFollowThrough.roomPurpose(ceremony),
             adminPublicKeys = founders,
+            minimumAdmins = Quorum.minimumAdmins(ceremony.threshold),
             userPublicKey = ceremony.userPublicKey,
             keyPair = keyPair,
             parentChatRoomId = parentChatRoomId,

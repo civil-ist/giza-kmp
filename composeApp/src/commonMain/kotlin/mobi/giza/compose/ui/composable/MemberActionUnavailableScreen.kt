@@ -21,7 +21,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.Text
@@ -60,7 +59,6 @@ import mobi.giza.compose.resources.member_action_share_rotation_body
 import mobi.giza.compose.resources.member_action_share_rotation_title
 import mobi.giza.compose.resources.member_action_signatures_body
 import mobi.giza.compose.resources.member_action_signatures_title
-import mobi.giza.compose.resources.member_action_signatures_waiting
 import mobi.giza.compose.resources.member_action_you_left_body
 import mobi.giza.compose.resources.member_action_you_left_title
 import mobi.giza.compose.resources.open_the_admin_room
@@ -172,8 +170,9 @@ fun MemberActionUnavailableScreen(
                         titleStyle = MaterialTheme.typography.headlineSmall,
                     )
 
-                    when {
-                        lead == MemberActionBlocker.NoAdminsInThisRoom && state.adminRoomId != null -> Button(
+                    // The one reason with something to do about it from here.
+                    if (lead == MemberActionBlocker.NoAdminsInThisRoom && state.adminRoomId != null) {
+                        Button(
                             onClick = {
                                 onNavigateToRoute(
                                     ChatRoomDetailRoute(
@@ -185,11 +184,6 @@ fun MemberActionUnavailableScreen(
                             },
                         ) {
                             Text(stringResource(Res.string.open_the_admin_room))
-                        }
-
-                        // The switch is on the group's page, under its members.
-                        lead is MemberActionBlocker.SignaturesNotRequired -> OutlinedButton(onClick = onNavigateBack) {
-                            Text(stringResource(Res.string.back_to_the_group))
                         }
                     }
 
@@ -257,13 +251,6 @@ private fun Blocker(
             Text(text = blocker.title(memberName), style = titleStyle)
         }
         Text(text = blocker.body(names), style = MaterialTheme.typography.bodyLarge)
-        if (blocker is MemberActionBlocker.SignaturesNotRequired && blocker.waitingOn.isNotEmpty()) {
-            Text(
-                text = stringResource(Res.string.member_action_signatures_waiting, blocker.waitingOn.namedBy(names)),
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
     }
 }
 
@@ -276,7 +263,7 @@ private fun MemberActionBlocker.icon(): ImageVector = when (this) {
     MemberActionBlocker.Disbanded,
     MemberActionBlocker.YouLeft -> Icons.Default.Groups
     is MemberActionBlocker.NotAnAdmin -> Icons.Default.Lock
-    is MemberActionBlocker.SignaturesNotRequired,
+    MemberActionBlocker.SignaturesNotRequired,
     MemberActionBlocker.ShareRotationUnavailable -> Icons.Default.Key
     MemberActionBlocker.NotInGroupYet -> Icons.Default.Person
     MemberActionBlocker.OnlyAdmin,
@@ -292,7 +279,7 @@ private fun MemberActionBlocker.title(memberName: String): String = when (this) 
     MemberActionBlocker.Disbanded -> stringResource(Res.string.member_action_disbanded_title)
     MemberActionBlocker.YouLeft -> stringResource(Res.string.member_action_you_left_title)
     is MemberActionBlocker.NotAnAdmin -> stringResource(Res.string.member_action_not_an_admin_title)
-    is MemberActionBlocker.SignaturesNotRequired -> stringResource(Res.string.member_action_signatures_title)
+    MemberActionBlocker.SignaturesNotRequired -> stringResource(Res.string.member_action_signatures_title)
     MemberActionBlocker.ShareRotationUnavailable -> stringResource(Res.string.member_action_share_rotation_title)
     MemberActionBlocker.NotInGroupYet -> stringResource(Res.string.member_action_not_in_group_title, memberName)
     MemberActionBlocker.OnlyAdmin -> stringResource(Res.string.member_action_only_admin_title, memberName)
@@ -308,7 +295,7 @@ private fun MemberActionBlocker.body(names: Map<HexKey, String>): String = when 
     MemberActionBlocker.Disbanded -> stringResource(Res.string.member_action_disbanded_body)
     MemberActionBlocker.YouLeft -> stringResource(Res.string.member_action_you_left_body)
     is MemberActionBlocker.NotAnAdmin -> stringResource(Res.string.member_action_not_an_admin_body, admins.namedBy(names))
-    is MemberActionBlocker.SignaturesNotRequired -> stringResource(Res.string.member_action_signatures_body)
+    MemberActionBlocker.SignaturesNotRequired -> stringResource(Res.string.member_action_signatures_body)
     MemberActionBlocker.ShareRotationUnavailable -> stringResource(Res.string.member_action_share_rotation_body)
     MemberActionBlocker.NotInGroupYet -> stringResource(Res.string.member_action_not_in_group_body)
     MemberActionBlocker.OnlyAdmin -> stringResource(Res.string.member_action_only_admin_body)

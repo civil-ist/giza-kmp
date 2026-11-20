@@ -358,14 +358,17 @@ class AdminChangesJvmTest {
         assertIs<MarmotGroupCreation.Outcome.Created>(
             MarmotGroupCreation.create(
                 database = db, chatRepository = chatRepository, groupId = keyedRoomId, name = "#keyed",
-                purpose = "Admins.", adminPublicKeys = setOf(user), userPublicKey = user, keyPair = keyPair,
-                profile = MarmotProfile.CURRENT,
+                purpose = "Admins.", adminPublicKeys = setOf(user), minimumAdmins = Quorum.MINIMUM_GROUP_SIZE,
+                userPublicKey = user, keyPair = keyPair, profile = MarmotProfile.CURRENT,
             )
         )
         val keyedRoom = db.chatRoomDao().findChatRoomById(keyedRoomId)!!
 
+        // Born needing the group's signature. Its only admin stepping down would take
+        // it under its floor, so it is refused before anything is asked or committed.
         val refusal = assertFailsWith<IllegalStateException> { chatRepository.demoteMember(keyedRoom, user) }
-        assertEquals(mobi.giza.compose.database.dao.MarmotOutboundDao.KEYED_ROOM_REFUSAL, refusal.message)
+        assertTrue("at least 3 admins" in refusal.message.orEmpty(), refusal.message)
+        assertTrue(db.marmotInnerEventDao().getByKinds(listOf(mobi.giza.compose.nostr.frost.PromotionEvents.STEP_DOWN)).isEmpty())
         assertTrue(db.marmotPublishObligationDao().getAll().isEmpty())
         val keyedGroup = db.marmotEngine.groupFor(keyedRoom.routingId)!!
         assertEquals(AdminLeave.CANNOT, AdminGovernance.adminLeave(keyedGroup, user))

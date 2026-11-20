@@ -62,7 +62,7 @@ class MemberActionUnavailableScreenJvmTest {
             MemberActionBlocker.Disbanded to "This group was disbanded",
             MemberActionBlocker.YouLeft to "You've left this group",
             MemberActionBlocker.NotAnAdmin(setOf(thabo)) to "Only admins can do this",
-            MemberActionBlocker.SignaturesNotRequired(emptySet()) to "The group has to sign changes first",
+            MemberActionBlocker.SignaturesNotRequired to "This group was made before signed changes",
             MemberActionBlocker.ShareRotationUnavailable to "Not in this version of Giza yet",
             MemberActionBlocker.NotInGroupYet to "Nomvula isn't fully in the group",
             MemberActionBlocker.OnlyAdmin to "Nomvula is the only admin",
@@ -81,13 +81,6 @@ class MemberActionUnavailableScreenJvmTest {
     fun `a member who is not an admin is told who to ask, by name`() {
         render(blocked(MemberActionBlocker.NotAnAdmin(setOf(thabo)))) {
             onNodeWithText("Ask one of the group's admins: Thabo.").assertExists()
-        }
-    }
-
-    @Test
-    fun `a keyed room waiting on devices names them`() {
-        render(blocked(MemberActionBlocker.SignaturesNotRequired(setOf(thabo)))) {
-            onNodeWithText("That waits until Thabo update Giza.").assertExists()
         }
     }
 
