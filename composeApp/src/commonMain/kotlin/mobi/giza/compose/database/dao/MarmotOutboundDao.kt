@@ -947,7 +947,7 @@ abstract class MarmotOutboundDao(
      * docs/member-admin-promotion.md, Phase 6.
      */
     @Transaction
-    open suspend fun promote(localChatRoom: LocalChatRoom, memberPublicKey: HexKey) {
+    open suspend fun promote(localChatRoom: LocalChatRoom, memberPublicKey: HexKey, nostrPrivateKey: ByteArray? = null) {
         val group = governedGroup(localChatRoom)
         if (memberPublicKey in group.currentAdminIdentities()) return
         // A keyed room: an offer the member accepts, then the group signs the change
@@ -955,7 +955,7 @@ abstract class MarmotOutboundDao(
         // Phase 8).
         if (AdminGovernance.isKeyedRoom(group)) {
             check(AdminGovernance.keyedChangesAllowed(group)) { KEYED_ROOM_REFUSAL }
-            PromotionManager.offer(database, localChatRoom, localChatRoom.chatRoom.userPublicKey, memberPublicKey)
+            PromotionManager.offer(database, localChatRoom, localChatRoom.chatRoom.userPublicKey, memberPublicKey, nostrPrivateKey)
             return
         }
         if (memberPublicKey !in AdminGovernance.members(group)) {
@@ -1085,42 +1085,6 @@ abstract class MarmotOutboundDao(
         publishGatedCommit(localChatRoom) { manager, id ->
             val live = manager.getGroup(id) ?: throw MarmotMissingChatGroupException("No live group for $id")
             manager.stageAppDataUpdate(id, AdminPolicyV1.COMPONENT_ID, AdminPolicyV1.ofHex(change(live.currentAdminIdentities())).encode())
-        }
-    }
-
-    /**
-     * Adds [publicKeys] to a current-profile room's admin policy, as an admin.
-     *
-     * Additions only. The policy committed is the one the group holds now plus
-     * these -- never a list built somewhere else -- so an admin already there is
-     * never dropped by it. One commit for all of them, through the publish gate
-     * like every other governance change. Nothing to do when every one is already
-     * listed. docs/robust-group-admins.md, Phase 3.
-     */
-    @Transaction
-    open suspend fun addAdmins(localChatRoom: LocalChatRoom, publicKeys: Set<HexKey>) {
-        require(localChatRoom.chatRoom.marmotProfile() == MarmotProfile.CURRENT) { "Only a current-profile room can change its admins" }
-        val group = database.marmotEngine.groupFor(localChatRoom.routingId)
-            ?: throw MarmotMissingChatGroupException("No live group for ${localChatRoom.chatRoom.id}")
-
-        val current = group.currentAdminIdentities()
-        val added = publicKeys - current
-        if (added.isEmpty()) return
-
-        // A governed room's admins change only with the group's signature, so the
-        // repair is proposed rather than committed. The founders it adds took part
-        // in the ceremony and hold shares of the key, as R1 asks of every admin.
-        // docs/member-admin-promotion.md, Phase 5.
-        if (GovernanceGate.isGoverned(group)) {
-            GovernanceManager.propose(database, localChatRoom, localChatRoom.chatRoom.userPublicKey) { copy ->
-                copy.proposeAppDataUpdate(AdminPolicyV1.COMPONENT_ID, AdminPolicyV1.ofHex(current + added).encode())
-            }
-            return
-        }
-
-        val policy = AdminPolicyV1.ofHex(current + added).encode()
-        publishGatedCommit(localChatRoom) { manager, id ->
-            manager.stageAppDataUpdate(id, AdminPolicyV1.COMPONENT_ID, policy)
         }
     }
 

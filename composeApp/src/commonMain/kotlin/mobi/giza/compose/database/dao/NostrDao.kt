@@ -67,7 +67,6 @@ import mobi.giza.compose.exceptions.MarmotMissingNostrGroupDataExtension
 import mobi.giza.compose.exceptions.MarmotNotMemberOfChatGroupException
 import mobi.giza.compose.extensions.toHex
 import mobi.giza.compose.managers.AdminFlags
-import mobi.giza.compose.managers.FoundingAdmins
 import mobi.giza.compose.managers.ChillDkgRitualManager
 import mobi.giza.compose.managers.ShareRefreshManager
 import mobi.giza.compose.managers.ShareRepairManager
@@ -978,17 +977,6 @@ abstract class NostrDao(
                                     GroupKeyStateManager.adopt(
                                         database = database,
                                         chatRoomId = nostrGroupId
-                                    )
-
-                                    // And with the state on file, whether the room
-                                    // names every member of that ceremony as an
-                                    // admin -- this device's own record against the
-                                    // creator's list. docs/robust-group-admins.md,
-                                    // Phase 3.
-                                    FoundingAdmins.announceIfMissing(
-                                        database = database,
-                                        chatRoomId = nostrGroupId,
-                                        userPublicKey = userPublicKey,
                                     )
 
                                     // Where is the decoded welcome message...

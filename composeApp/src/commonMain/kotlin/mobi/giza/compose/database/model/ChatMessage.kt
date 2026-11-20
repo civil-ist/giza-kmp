@@ -242,6 +242,9 @@ data class ChatMessage(
         const val TYPE_SHARE_REFRESH_DEALT = "shareRefreshDealt"
         const val TYPE_SHARE_REFRESH_CONFIRMED = "shareRefreshConfirmed"
         const val TYPE_SHARE_REFRESH_APPROVAL_NEEDED = "shareRefreshApprovalNeeded"
+
+        /** Took part in a rotation with nothing to decide (docs/admin-change-rotation.md, Phase 5). */
+        const val TYPE_SHARE_REFRESH_TOOK_PART = "shareRefreshTookPart"
         const val TYPE_SHARE_REFRESH_COMPLETE = "shareRefreshComplete"
         const val TYPE_SHARE_REFRESH_FAILED = "shareRefreshFailed"
 
@@ -256,6 +259,7 @@ data class ChatMessage(
             TYPE_SHARE_REFRESH_DEALT,
             TYPE_SHARE_REFRESH_CONFIRMED,
             TYPE_SHARE_REFRESH_APPROVAL_NEEDED,
+            TYPE_SHARE_REFRESH_TOOK_PART,
             TYPE_SHARE_REFRESH_COMPLETE,
             TYPE_SHARE_REFRESH_FAILED,
             TYPE_SHARE_REPAIR_REQUESTED,
@@ -269,6 +273,7 @@ data class ChatMessage(
             TYPE_SHARE_REFRESH_STARTED,
             TYPE_SHARE_REFRESH_DEALT,
             TYPE_SHARE_REFRESH_CONFIRMED,
+            TYPE_SHARE_REFRESH_TOOK_PART,
             TYPE_SHARE_REPAIR_REQUESTED,
             TYPE_SHARE_REPAIRED,
         )
@@ -601,10 +606,15 @@ data class ChatMessage(
         const val TYPE_CHANGE_REJECTED = "changeRejected"
 
         /**
-         * The admin room this device was welcomed into does not name every member
+         * The admin room this device was welcomed into did not name every member
          * of the ceremony that made its key as an admin. Derived at the Welcome
-         * from this device's own record of the ceremony, never received, and
-         * written once. docs/robust-group-admins.md, Phase 3.
+         * from this device's own record of the ceremony, never received.
+         * docs/robust-group-admins.md, Phase 3.
+         *
+         * Retired: no longer written (docs/remove-founding-admins-card.md, D3).
+         * Kept, and kept in [MEMBERSHIP_TYPES], because rows written before are
+         * still on devices, as the user's own, and out of the set each would
+         * render as a bubble from the user.
          */
         const val TYPE_FOUNDING_ADMINS_MISSING = "foundingAdminsMissing"
 

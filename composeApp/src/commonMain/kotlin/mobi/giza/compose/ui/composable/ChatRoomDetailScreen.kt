@@ -107,10 +107,6 @@ import mobi.giza.compose.resources.founding_members_invited
 import mobi.giza.compose.resources.invite_them
 import mobi.giza.compose.resources.s_took_part_in_the_key_ceremony_but_were_not_invited
 import mobi.giza.compose.resources.not_every_founding_member_was_invited
-import mobi.giza.compose.resources.founding_members_made_admins_requested
-import mobi.giza.compose.resources.make_them_admins
-import mobi.giza.compose.resources.s_took_part_in_the_key_ceremony_but_are_not_admins
-import mobi.giza.compose.resources.founding_members_are_not_admins
 import mobi.giza.compose.resources.admin
 import mobi.giza.compose.resources.view_profile
 import mobi.giza.compose.resources.run_by_members
@@ -157,6 +153,8 @@ import mobi.giza.compose.resources.rotation_held_running
 import mobi.giza.compose.resources.rotate_shares_confirm_title
 import mobi.giza.compose.resources.rotation_held_awaiting_signatures
 import mobi.giza.compose.resources.rotation_held_behind
+import mobi.giza.compose.resources.rotation_held_admin_change
+import mobi.giza.compose.resources.rotation_held_enrolling
 import mobi.giza.compose.resources.rotation_held_after_removal
 import mobi.giza.compose.resources.ask_the_group_to_sign_the_new_shares
 import mobi.giza.compose.resources.key_state_requested
@@ -209,6 +207,8 @@ import mobi.giza.compose.resources.this_device_does_not_hold_the_event
 import mobi.giza.compose.resources.event_s_still_unreadable
 import mobi.giza.compose.resources.recovered_of_event_s
 import mobi.giza.compose.resources.recovered_of_still_unreadable
+import mobi.giza.compose.resources.rotation_taking_away
+import mobi.giza.compose.resources.share_being_rotated_away
 import androidx.compose.material3.SnackbarHost
 import mobi.giza.compose.ui.composable.widgets.LocalSnackbarHostState
 import mobi.giza.compose.ui.composable.widgets.NavigateBackButton
@@ -255,12 +255,12 @@ fun ChatRoomDetailScreen(
     val adminLabel = stringResource(Res.string.admin)
     val viewProfile = stringResource(Res.string.view_profile)
     val shareLabel = stringResource(Res.string.holds_a_share)
+    val shareBeingRotatedAwayLabel = stringResource(Res.string.share_being_rotated_away)
     val rotationRequested = stringResource(Res.string.share_rotation_requested)
     val sharesActionSent = stringResource(Res.string.shares_action_sent)
     val noKeyToRotate = stringResource(Res.string.rotation_no_key)
     val keyStateRequested = stringResource(Res.string.key_state_requested)
     val rotationHeldAfterRemoval = stringResource(Res.string.rotation_held_after_removal)
-    val madeAdminsRequested = stringResource(Res.string.founding_members_made_admins_requested)
     val foundersInvited = stringResource(Res.string.founding_members_invited)
     val foundersHaveNoKeyPackage = stringResource(Res.string.founding_members_have_no_key_package)
 
@@ -388,6 +388,7 @@ fun ChatRoomDetailScreen(
                         action = action,
                         memberName = nameOf(memberPublicKey),
                         keyed = chatRoomDetailUIState.governance is GovernanceStatus.Governed,
+                        rotatesFirst = chatRoomDetailUIState.shares?.generation == 0,
                         onDismiss = { confirmingAdminChange = null },
                         onConfirm = {
                             confirmingAdminChange = null
@@ -568,36 +569,10 @@ fun ChatRoomDetailScreen(
                                 }
                             }
 
-                            // The founding members, where the room is not as the
-                            // ceremony that made its key left it: founders its
-                            // policy does not list as admins, or founders its
-                            // founding invite never reached. Under the key and the
-                            // parent, because it is about the same thing -- who the
-                            // group that made this room is. docs/robust-group-admins.md,
-                            // Phase 5.
-                            if (chatRoomDetailUIState.missingFoundingAdmins.isNotEmpty()) {
-                                item {
-                                    FoundingMembersCard(
-                                        title = stringResource(Res.string.founding_members_are_not_admins),
-                                        body = stringResource(
-                                            Res.string.s_took_part_in_the_key_ceremony_but_are_not_admins,
-                                            chatRoomDetailUIState.founderNamesFor(chatRoomDetailUIState.missingFoundingAdmins),
-                                        ),
-                                        // An admin of a room the app governs: the
-                                        // repair is a commit only they can make.
-                                        actionLabel = stringResource(Res.string.make_them_admins)
-                                            .takeIf { chatRoomDetailUIState.canGovern },
-                                        isActionPending = chatRoomDetailViewModel.isActionPending.value,
-                                        onAction = {
-                                            chatRoomDetailViewModel.addMissingFoundingAdmins(
-                                                localChatRoom = chatRoomDetailUIState.localChatRoom,
-                                                missing = chatRoomDetailUIState.missingFoundingAdmins,
-                                            ) { failure -> notify(failure ?: madeAdminsRequested) }
-                                        },
-                                    )
-                                }
-                            }
-
+                            // The founding members the founding invite never
+                            // reached. Under the key and the parent, because it is
+                            // about the same thing -- who the group that made this
+                            // room is. docs/robust-group-admins.md, Phase 5.
                             if (chatRoomDetailUIState.uninvitedFounders.isNotEmpty()) {
                                 item {
                                     FoundingMembersCard(
@@ -801,13 +776,13 @@ fun ChatRoomDetailScreen(
                                             }
                                             if (rotation is SharesSummary.Rotation.Held) {
                                                 Text(
-                                                    text = stringResource(
-                                                        when (rotation.reason) {
-                                                            SharesSummary.Rotation.Reason.ROTATION_RUNNING -> Res.string.rotation_held_running
-                                                            SharesSummary.Rotation.Reason.AWAITING_SIGNATURES -> Res.string.rotation_held_awaiting_signatures
-                                                            SharesSummary.Rotation.Reason.BEHIND -> Res.string.rotation_held_behind
-                                                        }
-                                                    ),
+                                                    text = when (rotation.reason) {
+                                                        SharesSummary.Rotation.Reason.ROTATION_RUNNING -> stringResource(Res.string.rotation_held_running)
+                                                        SharesSummary.Rotation.Reason.AWAITING_SIGNATURES -> stringResource(Res.string.rotation_held_awaiting_signatures)
+                                                        SharesSummary.Rotation.Reason.BEHIND -> stringResource(Res.string.rotation_held_behind)
+                                                        SharesSummary.Rotation.Reason.ADMIN_CHANGE -> stringResource(Res.string.rotation_held_admin_change)
+                                                        SharesSummary.Rotation.Reason.ENROLLING -> stringResource(Res.string.rotation_held_enrolling, rotation.who.orEmpty())
+                                                    },
                                                     style = MaterialTheme.typography.bodyMedium,
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                                 )
@@ -1167,9 +1142,14 @@ fun ChatRoomDetailScreen(
                                             // group's policy, through `AdminFlags` --
                                             // docs/robust-group-admins.md.
                                             val memberPublicKey = localParticipant.participant.participantPublicKey
+                                            // A share a running rotation is taking away says so, so the
+                                            // window D10 names reads as closing, not only open
+                                            // (docs/admin-change-rotation.md, Phase 7).
+                                            val beingRotatedAway = chatRoomDetailUIState.shares?.running?.takingAway?.containsKey(memberPublicKey) == true
                                             val roles = listOfNotNull(
                                                 adminLabel.takeIf { localParticipant.participant.adminAt != null },
-                                                shareLabel.takeIf { memberPublicKey in chatRoomDetailUIState.shareHolders },
+                                                (if (beingRotatedAway) shareBeingRotatedAwayLabel else shareLabel)
+                                                    .takeIf { memberPublicKey in chatRoomDetailUIState.shareHolders },
                                             )
                                             Column {
                                                 if (roles.isNotEmpty()) {
@@ -1867,6 +1847,12 @@ private fun RotationRunningCard(running: SharesSummary.Running, onAbandon: () ->
                 ),
                 style = MaterialTheme.typography.bodyMedium
             )
+            if (running.takingAway.isNotEmpty()) {
+                Text(
+                    stringResource(Res.string.rotation_taking_away, running.takingAway.values.sorted().joinToString(", ")),
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            }
             if (running.waitingOn.isNotEmpty()) {
                 Text(
                     stringResource(Res.string.waiting_on_s_since_s, running.waitingOn.joinToString(", "), running.since.toFormattedTimeAndDateString()),
@@ -1889,8 +1875,8 @@ private fun RotationRunningCard(running: SharesSummary.Running, onAbandon: () ->
 
 /**
  * Something about this room's founding members that is not as the ceremony
- * left it -- founders it does not list as admins, or founders its invite never
- * reached -- and, where this device can, the one action that repairs it.
+ * left it -- founders its invite never reached -- and, where this device can,
+ * the one action that repairs it.
  *
  * On the error container: the room works, but not as the group that made it
  * agreed, and that is worth more than a supporting line. docs/robust-group-admins.md,

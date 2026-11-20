@@ -19,7 +19,6 @@ import mobi.giza.compose.managers.MemberActionPolicy
 import mobi.giza.compose.managers.MemberActionRoom
 import mobi.giza.compose.managers.MarmotInboundManager
 import mobi.giza.compose.managers.AdminFlags
-import mobi.giza.compose.managers.FoundingAdmins
 import mobi.giza.compose.managers.SharedKeyDerivation
 import mobi.giza.compose.managers.CeremonyFollowThrough
 import com.vitorpamplona.quartz.nip01Core.relay.normalizer.NormalizedRelayUrl
@@ -62,6 +61,8 @@ import mobi.giza.compose.managers.ShareRefreshManager
 import mobi.giza.compose.ui.view.state.GovernanceStatus
 import mobi.giza.compose.ui.view.state.MemberActionOption
 import mobi.giza.compose.managers.RotationHold
+import mobi.giza.compose.managers.RoomAdmins
+import mobi.giza.compose.ui.view.state.MemberActionBlocker
 import mobi.giza.compose.ui.view.state.SharesSummary
 import mobi.giza.compose.ui.view.state.RotationPreview
 import mobi.giza.compose.database.model.types.ShareStanding
@@ -117,13 +118,13 @@ class DatabaseChatRepository(
     )
 
     override suspend fun finishFoundingInvite(chatRoomId: String): MarmotGroupCreation.FoundingInvite {
-        val (ceremony, ceremonyRoom) = FoundingAdmins.ceremonyOf(database, chatRoomId)
+        val (ceremony, ceremonyRoom) = MarmotGroupCreation.ceremonyOf(database, chatRoomId)
             ?: return MarmotGroupCreation.FoundingInvite.NothingToDo
         return finishFoundingInvite(ceremony, ceremonyRoom)
     }
 
     override suspend fun uninvitedFounders(localChatRoom: LocalChatRoom): Set<HexKey> = try {
-        FoundingAdmins.ceremonyOf(database, localChatRoom.chatRoom.id)
+        MarmotGroupCreation.ceremonyOf(database, localChatRoom.chatRoom.id)
             ?.let { (ceremony, ceremonyRoom) ->
                 MarmotGroupCreation.uninvitedFounders(database, localChatRoom, ceremony, ceremonyRoom)
             }
@@ -753,14 +754,36 @@ class DatabaseChatRepository(
                     changePending = engine.groupFor(localChatRoom.routingId) != null &&
                         !engine.gate.canPrepareLocalCommit(localChatRoom.routingId),
                     offeredAdmin = if (context.isKeyed) PromotionManager.unansweredOfferTargets(database, chatRoom.id) else emptySet(),
-                )
+                ).let { if (it.isKeyed) withShares(localChatRoom, it) else it }
             }
         }
         return MemberActionPolicy.options(context, rows)
     }
 
+    /**
+     * [context] with what the room's shares say about its member rows: a rotation
+     * still under way, and whom it waits on, and who holds a live share.
+     * docs/admin-change-rotation.md, Phase 3.
+     */
+    private suspend fun withShares(localChatRoom: LocalChatRoom, context: MemberActionContext): MemberActionContext {
+        val key = AdminGovernance.keyOf(database, localChatRoom.chatRoom.id) ?: return context
+        val holders = ShareGenerations.active(database, key).roster
+            .filter { it.standing == ShareStanding.LIVE }
+            .map { it.memberPublicKey }
+            .toSet()
+        val pending = AdminGovernance.adminChangeHold(database, localChatRoom)?.let { hold ->
+            val waitingOn = (hold as? RotationHold.Running)
+                ?.let { database.shareRefreshDao().getSessionById(it.refreshId) }
+                ?.let { ShareRefreshManager.progress(database, it)?.waitingOn }
+                .orEmpty()
+            MemberActionBlocker.RotationPending(waitingOn.toSet())
+        }
+        return context.copy(rotationPending = pending, shareHolders = holders)
+    }
+
     override suspend fun promoteMember(localChatRoom: LocalChatRoom, memberPublicKey: HexKey) {
-        database.marmotOutboundDao().promote(localChatRoom, memberPublicKey)
+        // The key, for the rotation a first promotion starts (docs/admin-change-rotation.md, Phase 6).
+        database.marmotOutboundDao().promote(localChatRoom, memberPublicKey, privateKeyOrNull()?.second)
     }
 
     override suspend fun demoteMember(localChatRoom: LocalChatRoom, adminPublicKey: HexKey) {
@@ -786,19 +809,6 @@ class DatabaseChatRepository(
 
     override suspend fun removeMember(localChatRoom: LocalChatRoom, memberPublicKey: HexKey) {
         database.marmotOutboundDao().removeMember(localChatRoom, memberPublicKey)
-    }
-
-    override suspend fun addAdmins(localChatRoom: LocalChatRoom, publicKeys: Set<HexKey>) {
-        database.marmotOutboundDao().addAdmins(localChatRoom, publicKeys)
-    }
-
-    override suspend fun foundingAdmins(chatRoomId: String): FoundingAdmins.Check = try {
-        FoundingAdmins.check(database, chatRoomId)
-    } catch (e: Throwable) {
-        // A room whose check threw is shown without the warning rather than not
-        // at all; the check is a label on the room, not a gate in front of it.
-        logger.e("Error checking the founding admins of $chatRoomId", e)
-        FoundingAdmins.Check.CannotCheck
     }
 
     override suspend fun holdsShare(localChatRoom: LocalChatRoom, memberPublicKey: HexKey): Boolean =
@@ -855,6 +865,7 @@ class DatabaseChatRepository(
                     waitingOn = progress.waitingOn.map(::nameOf),
                     since = progress.since,
                     canAbandon = progress.canAbandon,
+                    takingAway = takingAway(localChatRoom, key, session).associateWith(::nameOf),
                 )
             }
         } ?: signingNewGeneration(localChatRoom, key, shares.generation, refreshes)
@@ -877,6 +888,8 @@ class DatabaseChatRepository(
                         canAskForSignature = hold.signingSessionId == null,
                     )
                     is RotationHold.Behind -> SharesSummary.Rotation.Held(SharesSummary.Rotation.Reason.BEHIND)
+                    is RotationHold.AdminChangeInFlight -> SharesSummary.Rotation.Held(SharesSummary.Rotation.Reason.ADMIN_CHANGE)
+                    is RotationHold.Enrolling -> SharesSummary.Rotation.Held(SharesSummary.Rotation.Reason.ENROLLING, who = nameOf(hold.memberPublicKey))
                 }
             },
             canAskToBeRepaired = ExperimentalFeatures.shareRefresh && mine?.standing == ShareStanding.STALE && !repairing,
@@ -885,6 +898,21 @@ class DatabaseChatRepository(
                 ?.takeIf { ExperimentalFeatures.shareRefresh },
         )
     }.getOrNull()
+
+    /**
+     * Whom [session] withholds for good because the group's signature took them out
+     * of the admins: the cause the running card names (docs/admin-change-rotation.md,
+     * Phase 7).
+     */
+    private suspend fun takingAway(localChatRoom: LocalChatRoom, key: DkgSession, session: ShareRefreshSession): List<HexKey> {
+        val admins = RoomAdmins.of(database, localChatRoom.chatRoom.id) ?: return emptyList()
+        val roster = ShareGenerations.at(database, key, session.baseGeneration)?.roster.orEmpty()
+            .associate { it.participantId to it.memberPublicKey }
+        return session.withheldStandings()
+            .filterValues { it == ShareStanding.RETIRED }
+            .keys.mapNotNull { roster[it] }
+            .filter { admins.removedBySignature(it) }
+    }
 
     /**
      * The last step of a rotation: complete, and the group signing the new
