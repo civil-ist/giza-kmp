@@ -76,6 +76,8 @@ import mobi.giza.compose.ui.composable.navigation.routes.CreateSharedKeyRoute
 import mobi.giza.compose.ui.composable.navigation.routes.DkgRitualRoute
 import mobi.giza.compose.ui.composable.navigation.routes.HomeRoute
 import mobi.giza.compose.ui.composable.navigation.routes.ImplementationPendingRoute
+import mobi.giza.compose.ui.composable.navigation.routes.MemberActionUnavailableRoute
+import mobi.giza.compose.ui.composable.MemberActionUnavailableScreen
 import mobi.giza.compose.ui.composable.navigation.routes.KeyPackageManagementRoute
 import mobi.giza.compose.ui.composable.navigation.routes.KeyRecoveryRoute
 import mobi.giza.compose.ui.composable.navigation.routes.LandingRoute
@@ -1201,6 +1203,22 @@ fun GizaNavHost(
                             }
                         }
                     },
+                    onNavigateBack = {
+                        navController.popBackStack()
+                    },
+                )
+            }
+            composable<MemberActionUnavailableRoute> { backStackEntry ->
+                val route = backStackEntry.toRoute<MemberActionUnavailableRoute>()
+
+                MemberActionUnavailableScreen(
+                    activeUserPublicKey = route.activeUserPublicKey,
+                    chatRoomId = route.chatRoomId,
+                    memberPublicKey = route.memberPublicKey,
+                    action = route.memberAction,
+                    nostrRepository = databaseNostrRepository,
+                    chatRepository = databaseChatRepository,
+                    onNavigateToRoute = { actionRoute -> navController.navigate(route = actionRoute) },
                     onNavigateBack = {
                         navController.popBackStack()
                     },

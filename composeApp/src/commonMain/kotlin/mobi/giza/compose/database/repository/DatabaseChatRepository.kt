@@ -14,6 +14,9 @@ import mobi.giza.compose.managers.AdminGovernance
 import mobi.giza.compose.managers.GovernanceGate
 import mobi.giza.compose.managers.PromotionManager
 import mobi.giza.compose.managers.GovernanceFollowThrough
+import mobi.giza.compose.managers.MemberActionContext
+import mobi.giza.compose.managers.MemberActionPolicy
+import mobi.giza.compose.managers.MemberActionRoom
 import mobi.giza.compose.managers.MarmotInboundManager
 import mobi.giza.compose.managers.AdminFlags
 import mobi.giza.compose.managers.FoundingAdmins
@@ -57,6 +60,7 @@ import mobi.giza.compose.identity.Identity
 import mobi.giza.compose.identity.toKeyPair
 import mobi.giza.compose.managers.ShareRefreshManager
 import mobi.giza.compose.ui.view.state.GovernanceStatus
+import mobi.giza.compose.ui.view.state.MemberActionOption
 import mobi.giza.compose.managers.RotationHold
 import mobi.giza.compose.ui.view.state.SharesSummary
 import mobi.giza.compose.ui.view.state.RotationPreview
@@ -718,6 +722,41 @@ class DatabaseChatRepository(
         val group = database.marmotEngine.groupFor(room.routingId) ?: return null
         if (!AdminGovernance.isKeyedRoom(group)) return null
         return GovernanceGate.minimumAdmins(group)?.let { GovernanceStatus.Governed(it) }
+    }
+
+    override suspend fun memberActionOptions(localChatRoom: LocalChatRoom): Map<HexKey, List<MemberActionOption>> {
+        val chatRoom = localChatRoom.chatRoom
+        val me = chatRoom.userPublicKey
+        val rows = localChatRoom.localParticipants.map { it.participant.participantPublicKey }
+        val hasLeft = chatRoom.leftGroupAt != null
+        // Off the current profile there is no admin policy to read: the room's kind
+        // is the whole answer, and the participants' flags say which role to name.
+        val flaggedAdmins = localChatRoom.localParticipants
+            .filter { it.participant.adminAt != null }
+            .map { it.participant.participantPublicKey }
+            .toSet()
+        val context = when {
+            chatRoom.mlsGroupState == null ->
+                MemberActionContext(MemberActionRoom.NIP17, me, admins = flaggedAdmins, members = emptySet(), hasLeft = hasLeft)
+            chatRoom.marmotProfile() != MarmotProfile.CURRENT ->
+                MemberActionContext(MemberActionRoom.LEGACY, me, admins = flaggedAdmins, members = emptySet(), hasLeft = hasLeft)
+            else -> {
+                // A row whose state this build cannot read has no rules to read either.
+                val group = runCatching { chatRoom.toMlsGroup() }.getOrNull() ?: return emptyMap()
+                val context = AdminGovernance.context(group, me, AdminGovernance.adminFloor(database, chatRoom.id, group))
+                val engine = database.marmotEngine
+                context.copy(
+                    hasLeft = hasLeft,
+                    // Work in flight, which clears by itself: the gate holding an earlier
+                    // commit until a relay accepts it, and offers nobody has answered.
+                    // docs/member-row-actions.md, Phase 5.
+                    changePending = engine.groupFor(localChatRoom.routingId) != null &&
+                        !engine.gate.canPrepareLocalCommit(localChatRoom.routingId),
+                    offeredAdmin = if (context.isKeyed) PromotionManager.unansweredOfferTargets(database, chatRoom.id) else emptySet(),
+                )
+            }
+        }
+        return MemberActionPolicy.options(context, rows)
     }
 
     override suspend fun promoteMember(localChatRoom: LocalChatRoom, memberPublicKey: HexKey) {
