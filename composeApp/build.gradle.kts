@@ -519,10 +519,17 @@ compose.desktop {
             // name, `com.machankura.bennu.desktop`, until the Giza fork.
             packageName = "Giza"
             packageVersion = "1.0.0"
+            // Generated from docs/brand/giza-sphinx.svg by docs/scripts/app-icons.py
+            // (docs/giza-app-icon.md, Phase 4). Edit the master and rerun, not these.
+            macOS {
+                iconFile.set(project.file("desktop-icons/giza.icns"))
+            }
             linux {
                 packageName = "giza"
+                iconFile.set(project.file("desktop-icons/giza.png"))
             }
             windows {
+                iconFile.set(project.file("desktop-icons/giza.ico"))
                 // Fixed, so one Giza MSI upgrades another, and its own, so it never upgrades
                 // a Bennu MSI (docs/giza-rebrand.md, Phase 4). Never change it: a new value
                 // makes the next release install beside the old one instead of over it.
