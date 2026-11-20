@@ -314,10 +314,11 @@ class AdminChangesJvmTest {
         )
         val keyedRoom = db.chatRoomDao().findChatRoomById(keyedRoomId)!!
 
-        // Born needing the group's signature, so an admin's own step-down is refused
-        // outright: another admin proposes it, and the group signs.
+        // Born needing the group's signature. Its only admin stepping down would take
+        // it under its floor, so it is refused before anything is asked or committed.
         val refusal = assertFailsWith<IllegalStateException> { chatRepository.demoteMember(keyedRoom, user) }
-        assertTrue("another admin removes you as admin" in refusal.message.orEmpty(), refusal.message)
+        assertTrue("at least 3 admins" in refusal.message.orEmpty(), refusal.message)
+        assertTrue(db.marmotInnerEventDao().getByKinds(listOf(mobi.giza.compose.nostr.frost.PromotionEvents.STEP_DOWN)).isEmpty())
         assertTrue(db.marmotPublishObligationDao().getAll().isEmpty())
         val keyedGroup = db.marmotEngine.groupFor(keyedRoom.routingId)!!
         assertEquals(AdminLeave.CANNOT, AdminGovernance.adminLeave(keyedGroup, user))

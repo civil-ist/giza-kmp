@@ -28,7 +28,7 @@ import com.vitorpamplona.quartz.nip01Core.tags.dTag.DTag
 object GovernanceEvents {
     val ALL: Set<Kind> = setOf(
         GovernanceStatementEvent.KIND, OwnCommitEvent.KIND, GovernanceCarrierEvent.KIND,
-        PromotionEvents.OFFER, PromotionEvents.ACCEPT, PromotionEvents.HANDOVER,
+        PromotionEvents.OFFER, PromotionEvents.ACCEPT, PromotionEvents.HANDOVER, PromotionEvents.STEP_DOWN,
     )
 
     /** The epoch tag every envelope names: the epoch its commit is built at. */
@@ -104,6 +104,15 @@ object PromotionEvents {
     val ACCEPT: Kind = 30375
     val HANDOVER: Kind = 30376
 
+    /**
+     * An admin of a keyed room asking to be removed as one. They cannot propose it
+     * themselves: the rotation that follows a demotion is started by its proposer,
+     * and has to be started by somebody who keeps a share. So one remaining admin's
+     * device proposes it for them (`PromotionManager.followStepDowns`). Signed by the
+     * admin stepping down, whom MLS authenticates as its sender.
+     */
+    val STEP_DOWN: Kind = 30377
+
     const val TARGET_TAG = "target"
     const val OFFER_TAG = "offer"
     const val HOST_KEY_TAG = "host"
@@ -116,6 +125,8 @@ object PromotionEvents {
 
     fun handoverTags(chatRoomId: HexKey, target: HexKey): Array<Array<String>> =
         arrayOf(DTag.assemble(chatRoomId), arrayOf(TARGET_TAG, target))
+
+    fun stepDownTags(chatRoomId: HexKey): Array<Array<String>> = arrayOf(DTag.assemble(chatRoomId))
 
     fun value(tags: Array<Array<String>>, name: String): String? = tags.firstOrNull { it.size >= 2 && it[0] == name }?.get(1)
 }
