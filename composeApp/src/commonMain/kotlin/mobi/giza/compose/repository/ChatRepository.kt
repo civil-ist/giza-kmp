@@ -19,7 +19,6 @@ import mobi.giza.compose.database.model.Participant
 import mobi.giza.compose.database.model.intermdiate.LocalChatMessage
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
 import mobi.giza.compose.database.model.types.MarmotReindexReport
-import mobi.giza.compose.managers.FoundingAdmins
 import mobi.giza.compose.managers.MarmotGroupCreation
 import mobi.giza.compose.managers.SubgroupManager
 import mobi.giza.compose.nostr.MarmotProfile
@@ -370,21 +369,6 @@ interface ChatRepository {
     suspend fun acceptPromotion(localChatRoom: LocalChatRoom, offerId: HexKey): String?
 
     /**
-     * Adds [publicKeys] to a current-profile room's admin policy, as an admin of
-     * it: one commit through the publish gate, additions only. The repair for a
-     * room missing founding members from its admins -- see [foundingAdmins] and
-     * docs/robust-group-admins.md, Phase 3.
-     */
-    suspend fun addAdmins(localChatRoom: LocalChatRoom, publicKeys: Set<HexKey>)
-
-    /**
-     * Whether [chatRoomId]'s admin policy names every member of the ceremony that
-     * made its key, as this device's own record of that ceremony has them. See
-     * `FoundingAdmins`.
-     */
-    suspend fun foundingAdmins(chatRoomId: String): FoundingAdmins.Check
-
-    /**
      * Whether [memberPublicKey] holds a live share of the room's key, and so
      * whether a removal leaves them able to help sign until the shares are
      * rotated without them (docs/frost-share-refresh.md, Phase 9).
@@ -649,11 +633,6 @@ interface ChatRepository {
             override suspend fun acceptPromotion(localChatRoom: LocalChatRoom, offerId: HexKey): String? = null
 
             override suspend fun removeMember(localChatRoom: LocalChatRoom, memberPublicKey: HexKey) = Unit
-
-            override suspend fun addAdmins(localChatRoom: LocalChatRoom, publicKeys: Set<HexKey>) = Unit
-
-            override suspend fun foundingAdmins(chatRoomId: String): FoundingAdmins.Check =
-                FoundingAdmins.Check.NotKeyBacked
 
             override suspend fun holdsShare(localChatRoom: LocalChatRoom, memberPublicKey: HexKey): Boolean = false
 

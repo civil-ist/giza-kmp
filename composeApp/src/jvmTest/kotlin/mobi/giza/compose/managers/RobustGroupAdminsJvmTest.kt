@@ -20,6 +20,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -480,9 +481,8 @@ class RobustGroupAdminsJvmTest {
                     val group = assertNotNull(room.chatRoom.toMlsGroup(), "$joiner holds no group ($profile)")
                     assertEquals(setOf(creator.publicKey), group.currentAdminIdentities(), "$joiner's admin policy ($profile)")
                     assertFalse(group.isLocalAdmin(), "$joiner is not an admin of a room its creator runs ($profile)")
-                    assertEquals(
-                        FoundingAdmins.Check.NotKeyBacked,
-                        FoundingAdmins.check(joiner.db, soloRoomId),
+                    assertNull(
+                        joiner.db.groupKeyStateDao().getByChatRoomId(soloRoomId),
                         "no key behind it, so no founders to check ($profile)",
                     )
                 }

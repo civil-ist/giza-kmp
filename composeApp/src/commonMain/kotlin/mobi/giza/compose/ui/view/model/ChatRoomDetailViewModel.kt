@@ -22,7 +22,6 @@ import kotlinx.coroutines.IO
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.launch
-import mobi.giza.compose.managers.FoundingAdmins
 import mobi.giza.compose.managers.MarmotGroupCreation
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
 import mobi.giza.compose.database.model.types.MarmotReindexReport
@@ -120,11 +119,8 @@ class ChatRoomDetailViewModel(
                 val me = localChatRoom.chatRoom.userPublicKey
                 val roomIsOpen = !isDisbanded && localChatRoom.chatRoom.leftGroupAt == null
                 // The founding members, against what the ceremony that made the
-                // room's key said: who the policy leaves out, and who the founding
-                // invite never reached. docs/robust-group-admins.md, Phases 3 and 4.
-                val missingFoundingAdmins = (chatRepository.foundingAdmins(chatRoomId) as? FoundingAdmins.Check.Missing)
-                    ?.publicKeys
-                    .orEmpty()
+                // room's key said: who the founding invite never reached.
+                // docs/robust-group-admins.md, Phase 4.
                 val uninvitedFounders = chatRepository.uninvitedFounders(localChatRoom)
 
                 ChatRoomDetailUIState.Loaded(
@@ -163,9 +159,8 @@ class ChatRoomDetailViewModel(
                         .onFailure { if (it is CancellationException) throw it }
                         .getOrNull()
                         ?.let { it.id to it.from },
-                    missingFoundingAdmins = missingFoundingAdmins,
                     uninvitedFounders = uninvitedFounders,
-                    founderNames = (missingFoundingAdmins + uninvitedFounders).associateWith { publicKey ->
+                    founderNames = uninvitedFounders.associateWith { publicKey ->
                         nostrRepository.getProfileWithPublicKey(publicKey)?.humanReadableNameOrPubkey()
                             ?: publicKey.take(SHORTENED_PUBLIC_KEY_LENGTH)
                     },
@@ -298,24 +293,6 @@ class ChatRoomDetailViewModel(
             viewModelScope.launch(Dispatchers.Main) {
                 if (failure == null) onPopBackToRoute(HomeRoute(activeUserPublicKey = activeUserPublicKey))
                 else onFailed(failure.message)
-            }
-        }
-    }
-
-    /**
-     * Adds the founding members the room's admin policy is missing, as an admin,
-     * and reloads the screen. One commit, applied when a relay accepts it, so the
-     * warning stays until then. docs/robust-group-admins.md, Phase 3.
-     */
-    fun addMissingFoundingAdmins(localChatRoom: LocalChatRoom, missing: Set<HexKey>, onDone: (String?) -> Unit = {}) {
-        if (isActionPending.value) return
-        isActionPending.value = true
-        viewModelScope.launch(Dispatchers.IO) {
-            val failure = runCatching { chatRepository.addAdmins(localChatRoom, missing) }.exceptionOrNull()
-            initiateChatRoomDetail()
-            viewModelScope.launch(Dispatchers.Main) {
-                isActionPending.value = false
-                onDone(failure?.message)
             }
         }
     }
