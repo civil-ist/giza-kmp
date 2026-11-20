@@ -27,7 +27,7 @@ import com.vitorpamplona.quartz.nip01Core.tags.dTag.DTag
  */
 object GovernanceEvents {
     val ALL: Set<Kind> = setOf(
-        GovernanceStatementEvent.KIND, OwnCommitEvent.KIND, GovernanceSupportEvent.KIND, GovernanceCarrierEvent.KIND,
+        GovernanceStatementEvent.KIND, OwnCommitEvent.KIND, GovernanceCarrierEvent.KIND,
         PromotionEvents.OFFER, PromotionEvents.ACCEPT, PromotionEvents.HANDOVER,
     )
 
@@ -64,24 +64,6 @@ object OwnCommitEvent {
 
     fun assembleTags(chatRoomId: HexKey, epoch: Long): Array<Array<String>> =
         arrayOf(DTag.assemble(chatRoomId), arrayOf(GovernanceEvents.EPOCH_TAG, epoch.toString()))
-}
-
-/**
- * A member's word that their device applies signed commits, said once per room so
- * the room can tell when the rule can be switched on without leaving anybody behind.
- * Signed by the member's account. docs/member-admin-promotion.md, Phase 4b.
- */
-object GovernanceSupportEvent {
-    val KIND: Kind = 30372
-
-    const val VERSION_TAG = "governance"
-    const val VERSION = "signed-commits/v1"
-
-    fun assembleTags(chatRoomId: HexKey): Array<Array<String>> =
-        arrayOf(DTag.assemble(chatRoomId), arrayOf(VERSION_TAG, VERSION))
-
-    fun supports(event: Event): Boolean =
-        event.kind == KIND && event.tags.any { it.size >= 2 && it[0] == VERSION_TAG && it[1] == VERSION }
 }
 
 /**

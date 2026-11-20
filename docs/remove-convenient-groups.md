@@ -389,40 +389,53 @@ detail screen, and a Bennu peer's convenient group still reaches them.
   they were written. Add a parenthetical saying it was removed here.
 - [README.md](./README.md): the table row, which this commit adds, says "built".
 
-### After the build: an invited member holds the group back
+### After the build: a group is born needing its signature
 
 Found on a device, with this plan merged alongside member-admin-promotion. A robust
 group's founders were admins holding shares; a member invited afterwards (D7 lets a
-keyed room take one) was a plain member, as designed. But nobody could make them an
-admin: the ⋮ on their row offered only **Remove from group**, and the room said it was
-waiting for them to update Giza when they already had.
+keyed room take one) was a plain member, as designed -- but nobody could make them an
+admin. The ⋮ on their row offered only **Remove from group**.
 
 Making a member of a keyed room an admin needs the room to require the group's
-signature (`AdminGovernance.keyedChangesAllowed`), and that can be switched on only
-once every member's device has said it follows signed commits
-(`GovernanceSupport.missing`). A device said it when its room's screen was opened, and
-back when it heard another member say it. The founders had all said it before the
-invite, and an invited member cannot read anything sent at an epoch before its own --
-so it never heard one to answer, nobody said it again, and the room waited on a
-screen the member had no reason to open.
+signature for its changes (`AdminGovernance.keyedChangesAllowed`). That rule was
+switched on after founding by an admin pressing **Require the group's signature for
+changes**, and only once every member's device had said, in the room, that it could
+follow signed commits (member-admin-promotion, D4 and Phase 4b). The founders said it
+before the invite, at an epoch the new member could not read, so the new member's
+device never heard anybody to answer and the room waited on it for good.
 
-- **A device says it on joining.** The Welcome path in `NostrDao`, beside
-  `AdminFlags.reconcile`, for a current-profile room.
-- **And once each start** (`GovernanceSupport.announceAll`, from
-  `SynchronizationViewModel` beside `reconcileAdminFlags`), for the members who joined
-  before joining said it. A room that has it already is a read and no write.
-- **The notice** (`governance_waiting`) names who the room is waiting on and what for --
-  "Waiting for Alice to open an up-to-date Giza. Until then, this group can't require
-  its signature on changes, and nobody else can be made an admin." -- instead of
-  telling them to update, which they often had, with a verb that did not agree with
-  one name.
+That was fixed twice over -- a device said it on joining and at each start, then the
+switch was made by one device on its own -- before the question underneath was asked:
+what was the switch for? Only to keep a Bennu member, or one on an older Giza, from
+being left in a different group by the first signed change. Giza is in development and
+keeps compatibility with neither, so the switch protected nobody. It is gone, and so is
+everything that fed it:
 
-Pinned in `GovernanceGateJvmTest`: a welcomed member has said it before anybody else
-speaks, and a device whose saying is taken back says it again at start, once.
+- **A keyed room is born governed.** `MarmotGroupCreation.createFor` writes
+  `GovernanceMarker`'s line into the room's epoch-0 description, with the floor its
+  ceremony's quorum sets (`Quorum.minimumAdmins`). Every founder is welcomed into a
+  state that already enforces the rule; a member added later is added by the group's
+  signature, like every other change.
+- **Founding still needs no signature.** The founding invite, and finishing one that
+  failed (robust-group-admins, Phase 4), are the creator's commits while it is the
+  room's only member. No other device ever processes them -- joiners start from the
+  Welcome -- so there is nobody to refuse them. member-admin-promotion's D7 holds as
+  written.
+- **Removed:** `GovernanceSupport` and its event (kind 30372), the announcement on
+  joining, at start and in answer to another member, the switch and
+  `requireSignatures`, the button, and the screen's *waiting* and *ready* states. The
+  room's details say only that changes need the group's signature, and the floor.
 
-Once nobody is outstanding an admin still taps **Require the group's signature for
-changes**, and the room's share rotation has to be on (a development build). Then the
-member's row offers **Make admin**, and the member accepts on their own device.
+Pinned by `MarmotGroupCreationJvmTest` (the room `createFor` makes carries the floor its
+2-of-3 ceremony sets) and `RobustGroupAdminsJvmTest` (every founder's phone, after a
+real Welcome, reads the room as governed with three admins at least; a later invite is
+a proposal for the group to sign, never the creator's own commit).
+
+A keyed room made before this has no marker, and nothing will ever add one: its
+admins cannot be changed. Make the group again.
+
+Promoting a member still needs the room's share rotation on -- a development build,
+for now -- and the member accepts on their own device.
 
 ## Out of scope
 

@@ -7,8 +7,6 @@ import com.vitorpamplona.marmot.GroupEventResult
 import com.vitorpamplona.marmot.groups.MarmotGroupPolicy
 import com.vitorpamplona.marmot.groups.currentAdminIdentities
 import mobi.giza.compose.managers.GovernanceGate
-import mobi.giza.compose.managers.GovernanceSupport
-import mobi.giza.compose.nostr.frost.GovernanceSupportEvent
 import mobi.giza.compose.nostr.frost.GovernanceEvents
 import mobi.giza.compose.nostr.frost.GovernanceCarrierEvent
 import mobi.giza.compose.nostr.frost.OwnCommitEvent
@@ -921,15 +919,6 @@ abstract class NostrDao(
                                         mlsGroup = group,
                                     )
 
-                                    // That this device follows signed commits, said on
-                                    // joining. It cannot read the others saying it -- that
-                                    // was before its epoch -- so it would never answer, and
-                                    // the room would wait on it until its screen was opened.
-                                    // docs/remove-convenient-groups.md, "After the build".
-                                    if (group.currentGroupState().isCurrentProfile) {
-                                        GovernanceSupport.announce(database, nostrGroupId, group, userPublicKey)
-                                    }
-
                                     // Save ChatRoom Relays...
                                     participants.filter { it.participantPublicKey != userPublicKey }.forEach { participant ->
                                         val publicKey = participant.participantPublicKey
@@ -1705,16 +1694,6 @@ abstract class NostrDao(
                         // A change to a governed room, inside the group's signature or,
                         // for a member's own leave, its committer's. Checked, and its
                         // commit applied, only here (docs/member-admin-promotion.md).
-                        // Another member says their device follows signed commits:
-                        // this one says so back, once, so that a member who never
-                        // opens the room's screen is still counted (Phase 4b).
-                        innerEvent.kind == GovernanceSupportEvent.KIND ->
-                            if (localChatRoom.chatRoom.marmotProfile() == MarmotProfile.CURRENT) {
-                                database.marmotEngine.groupFor(localChatRoom.routingId)?.let { group ->
-                                    GovernanceSupport.announce(database, localChatRoom.chatRoom.id, group, activeKeyPair.pubKey.toHex())
-                                }
-                            }
-
                         innerEvent.kind == OwnCommitEvent.KIND ->
                             admitEnvelopedCommit(localChatRoom, innerEvent, activeKeyPair)
                         innerEvent.kind == GovernanceCarrierEvent.KIND ->

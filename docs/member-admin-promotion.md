@@ -196,6 +196,9 @@ being invited.
 
 ### D4. The commit rides inside the signature, and the rule lives in the group's state (R2)
 
+*Since built further: the rule is no longer switched on. A keyed room is born with it
+([remove-convenient-groups.md](./remove-convenient-groups.md), "After the build").*
+
 Two choices here decide whether R2 holds at all.
 
 **The commit inside the signature, not beside it.** The group signs an event whose
@@ -460,7 +463,11 @@ does not; nothing changes in a room without the marker.
   records who has said it.
 - **Require signatures for changes**, on a keyed room's detail screen, for an admin, once
   every current member has said it. It is one bare commit adding the marker line to the
-  profile description. Until every member has, the screen names who has not.
+  profile description. Until every member has, the screen names who has not. (Since
+  removed, with the support event: a keyed room is born governed, its floor in its
+  epoch-0 description, because Giza no longer keeps compatibility with Bennu or older
+  builds, which were all the switch protected; [remove-convenient-groups.md](./remove-convenient-groups.md),
+  "After the build".)
 - An invite into a governed room is refused for an account that has not said it, with
   words that say why, once it is in the room (it says so from its own device on joining).
 

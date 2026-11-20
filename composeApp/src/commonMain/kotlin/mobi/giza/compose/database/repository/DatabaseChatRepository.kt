@@ -14,7 +14,6 @@ import mobi.giza.compose.managers.AdminGovernance
 import mobi.giza.compose.managers.GovernanceGate
 import mobi.giza.compose.managers.PromotionManager
 import mobi.giza.compose.managers.GovernanceFollowThrough
-import mobi.giza.compose.managers.GovernanceSupport
 import mobi.giza.compose.managers.MarmotInboundManager
 import mobi.giza.compose.managers.AdminFlags
 import mobi.giza.compose.managers.FoundingAdmins
@@ -144,8 +143,6 @@ class DatabaseChatRepository(
     }
 
     override suspend fun reconcileAdminFlags(): Int = AdminFlags.reconcileAll(database)
-
-    override suspend fun announceGovernanceSupport(): Int = GovernanceSupport.announceAll(database)
 
     override suspend fun followThroughCeremonies(keyPair: KeyPair) = kotlinx.coroutines.coroutineScope {
         launch { CeremonyFollowThrough.observe(database = database, chatRepository = this@DatabaseChatRepository, keyPair = keyPair) }
@@ -720,15 +717,7 @@ class DatabaseChatRepository(
         if (room.chatRoom.marmotProfile() != MarmotProfile.CURRENT) return null
         val group = database.marmotEngine.groupFor(room.routingId) ?: return null
         if (!AdminGovernance.isKeyedRoom(group)) return null
-        GovernanceGate.minimumAdmins(group)?.let { return GovernanceStatus.Governed(it) }
-        if (room.chatRoom.leftGroupAt == null) GovernanceSupport.announce(database, chatRoomId, group, room.chatRoom.userPublicKey)
-        val missing = GovernanceSupport.missing(database, chatRoomId, group)
-        return if (missing.isEmpty()) GovernanceStatus.Ready(AdminGovernance.adminFloor(database, chatRoomId, group))
-        else GovernanceStatus.Waiting(missing)
-    }
-
-    override suspend fun requireSignatures(localChatRoom: LocalChatRoom) {
-        database.marmotOutboundDao().requireSignatures(localChatRoom)
+        return GovernanceGate.minimumAdmins(group)?.let { GovernanceStatus.Governed(it) }
     }
 
     override suspend fun promoteMember(localChatRoom: LocalChatRoom, memberPublicKey: HexKey) {
