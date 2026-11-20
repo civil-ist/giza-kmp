@@ -186,7 +186,6 @@
     <string name="next">Next</string>
     <string name="no_chat_message_relays_were_found_for_this">No chat message relays were found for this user.</string>
     <string name="no_messages_go_to_a_profile_and_send_them_a">No messages. Go to a profile and send them a message.</string>
-    <string name="no_one_selected_yet">No one selected yet</string>
     <string name="no_one_to_add_yet">No one to add yet.</string>
     <string name="no_projects_exists_in_this_group">No projects exists in this group.</string>
     <string name="no_proposal_has_been_abandoned">No proposal has been abandoned.</string>
@@ -321,7 +320,6 @@
     <string name="you_agreed">You agreed.</string>
     <string name="you_are_about_to_create_a_nostr_profile">You are about to create a NOSTR profile.</string>
     <string name="you_are_signing">You are signing.</string>
-    <string name="you_can_still_carry_on_and_invite_people">You can still carry on and invite people later.</string>
     <string name="you_declined">You declined.</string>
     <string name="you_have_not_backed_up_your_recovery_phrase">You have not backed up your recovery phrase</string>
     <string name="you_only_live_once_lose_this_phone_and_the">You only live once. Lose this phone and the profile goes with it, along with anything it holds.</string>
@@ -519,4 +517,8 @@
     <string name="more_approvals">More approvals</string>
     <string name="creating_the_group_starts_a_key_ceremony">Nothing is signed for the group without a quorum of you, and the group outlives any one of you. Creating it starts a key ceremony every member takes part in.</string>
     <string name="a_group_needs_at_least_people">A group needs at least %1$s people, you included. Go back and pick more.</string>
+    <string name="pick_at_least_more">Pick at least %1$s people</string>
+    <string name="pick_more">Pick %1$s more</string>
+    <string name="not_enough_people_for_a_group_yet">Not enough people for a group yet.</string>
+    <string name="a_group_needs_at_least_two_other_people">A group needs at least two other people, and everyone in it is added when it's made. To talk with one person, start a chat with them instead.</string>
 </resources>
