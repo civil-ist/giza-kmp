@@ -41,4 +41,14 @@ object Quorum {
 
     /** Whether a group of [memberCount] people, its creator included, can be made. */
     fun isPossible(memberCount: Int): Boolean = memberCount >= MINIMUM_GROUP_SIZE
+
+    /**
+     * The fewest admins a group may ever have: [MINIMUM_GROUP_SIZE], or its quorum
+     * [threshold] when that is higher. In a group around a key the admins are its
+     * share holders, so fewer than [threshold] of them is a key that can never sign
+     * again -- and nothing about the group could change after that. Null [threshold]
+     * means this device does not know it, and the size floor alone applies.
+     * docs/member-admin-promotion.md, R3 and D8.
+     */
+    fun minimumAdmins(threshold: Int?): Int = maxOf(MINIMUM_GROUP_SIZE, threshold ?: 0)
 }

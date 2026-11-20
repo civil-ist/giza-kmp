@@ -47,6 +47,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -84,6 +85,17 @@ import mobi.giza.compose.ui.view.model.ChatRoomDetailViewModel
 import mobi.giza.compose.ui.view.state.ChatRoomDetailUIState
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import mobi.giza.compose.ui.theme.spacing
+import mobi.giza.compose.resources.couldn_t_leave_the_group
+import mobi.giza.compose.resources.admin_change_requested
+import mobi.giza.compose.resources.stepping_down_to_leave
+import mobi.giza.compose.resources.require_signatures_sent
+import mobi.giza.compose.resources.change_proposed
+import mobi.giza.compose.resources.admin_offer_sent
+import mobi.giza.compose.resources.promotion_accepted
+import mobi.giza.compose.ui.view.state.GovernanceStatus
+import mobi.giza.compose.resources.holds_a_share
+import mobi.giza.compose.ui.view.state.AdminLeave
+import mobi.giza.compose.ui.view.state.MemberAction
 import mobi.giza.compose.resources.every_member_of_this_group_administers_it_there
 import mobi.giza.compose.resources.admin_room
 import mobi.giza.compose.resources.run_by_alone
@@ -229,6 +241,15 @@ fun ChatRoomDetailScreen(
     // composable, and a lambda passed to onClick is not.
     val notify = rememberNotifier(rememberCoroutineScope())
     val removalRequested = stringResource(Res.string.member_removal_requested)
+    val couldNotLeave = stringResource(Res.string.couldn_t_leave_the_group)
+    val adminChangeRequested = stringResource(Res.string.admin_change_requested)
+    val steppingDownToLeave = stringResource(Res.string.stepping_down_to_leave)
+    val requireSignaturesSent = stringResource(Res.string.require_signatures_sent)
+    val changeProposed = stringResource(Res.string.change_proposed)
+    val adminOfferSent = stringResource(Res.string.admin_offer_sent)
+    val promotionAccepted = stringResource(Res.string.promotion_accepted)
+    val adminLabel = stringResource(Res.string.admin)
+    val shareLabel = stringResource(Res.string.holds_a_share)
     val rotationRequested = stringResource(Res.string.share_rotation_requested)
     val sharesActionSent = stringResource(Res.string.shares_action_sent)
     val noKeyToRotate = stringResource(Res.string.rotation_no_key)
@@ -347,6 +368,76 @@ fun ChatRoomDetailScreen(
                 }
             }
             is ChatRoomDetailUIState.Loaded -> {
+                // The change a member row's menu asked for, while its dialog asks first.
+                var confirmingAdminChange by remember { mutableStateOf<Pair<MemberAction, HexKey>?>(null) }
+                var isLeavingAsAdmin by remember { mutableStateOf(false) }
+                val nameOf = { publicKey: HexKey ->
+                    chatRoomDetailUIState.localChatRoom.localParticipants
+                        .firstOrNull { it.participant.participantPublicKey == publicKey }
+                        ?.profile?.humanReadableNameOrPubkey()
+                        ?: publicKey.take(8)
+                }
+
+                confirmingAdminChange?.let { (action, memberPublicKey) ->
+                    ConfirmAdminChangeDialog(
+                        action = action,
+                        memberName = nameOf(memberPublicKey),
+                        keyed = chatRoomDetailUIState.governance is GovernanceStatus.Governed,
+                        onDismiss = { confirmingAdminChange = null },
+                        onConfirm = {
+                            confirmingAdminChange = null
+                            val room = chatRoomDetailUIState.localChatRoom
+                            val governed = chatRoomDetailUIState.governance is GovernanceStatus.Governed
+                            val onDone = { failure: String? ->
+                                notify(
+                                    failure ?: when {
+                                        governed && action == MemberAction.MAKE_ADMIN -> adminOfferSent
+                                        governed -> changeProposed
+                                        else -> adminChangeRequested
+                                    }
+                                )
+                            }
+                            when (action) {
+                                MemberAction.MAKE_ADMIN -> chatRoomDetailViewModel.makeAdmin(room, memberPublicKey, onDone)
+                                MemberAction.REMOVE_AS_ADMIN, MemberAction.STEP_DOWN ->
+                                    chatRoomDetailViewModel.removeAsAdmin(room, memberPublicKey, onDone)
+                                MemberAction.REMOVE_FROM_GROUP -> Unit
+                            }
+                        },
+                    )
+                }
+
+                chatRoomDetailUIState.adminLeave?.takeIf { isLeavingAsAdmin }?.let { adminLeave ->
+                    LeaveAsAdminDialog(
+                        adminLeave = adminLeave,
+                        candidates = chatRoomDetailUIState.localChatRoom.localParticipants
+                            .map { it.participant.participantPublicKey }
+                            .filter { it != chatRoomDetailUIState.localChatRoom.chatRoom.userPublicKey }
+                            .map { it to nameOf(it) },
+                        onDismiss = { isLeavingAsAdmin = false },
+                        onDisband = {
+                            isLeavingAsAdmin = false
+                            chatRoomDetailViewModel.disbandGroup(
+                                localChatRoom = chatRoomDetailUIState.localChatRoom,
+                                onPopBackToRoute = onPopBackToRoute,
+                                onFailed = { failure -> notify(failure ?: couldNotLeave) },
+                            )
+                        },
+                        onStepDownAndLeave = { heir ->
+                            isLeavingAsAdmin = false
+                            chatRoomDetailViewModel.stepDownAndLeave(
+                                localChatRoom = chatRoomDetailUIState.localChatRoom,
+                                heir = heir,
+                                onPopBackToRoute = { route ->
+                                    notify(steppingDownToLeave)
+                                    onPopBackToRoute(route)
+                                },
+                                onFailed = { failure -> notify(failure ?: couldNotLeave) },
+                            )
+                        },
+                    )
+                }
+
                 Scaffold(
                     snackbarHost = { SnackbarHost(LocalSnackbarHostState.current) },
                     topBar = {
@@ -1000,24 +1091,33 @@ fun ChatRoomDetailScreen(
                                         },
                                         trailingContent = {
                                             val memberPublicKey = localParticipant.participant.participantPublicKey
-                                            if (chatRoomDetailUIState.canGovern && memberPublicKey != activeUserPublicKey) {
-                                                // An admin's removal of a member: a commit through the
-                                                // publish gate, applied when a relay accepts it, which is
-                                                // why the row stays until then. See docs/marmot-v2.md, Phase 7.
-                                                IconButton(
-                                                    onClick = {
+                                            val actions = chatRoomDetailUIState.memberActions[memberPublicKey].orEmpty()
+                                            if (actions.isNotEmpty()) {
+                                                // What this device may do to this member, decided by the
+                                                // view model from the group's state. Every one is a commit
+                                                // through the publish gate, applied when a relay accepts
+                                                // it, which is why the row stays as it is until then. See
+                                                // docs/member-admin-promotion.md, Phase 11.
+                                                MemberActionsMenu(actions = actions) { action ->
+                                                    if (action == MemberAction.REMOVE_FROM_GROUP) {
                                                         chatRoomDetailViewModel.removeMember(
                                                             localChatRoom = chatRoomDetailUIState.localChatRoom,
                                                             memberPublicKey = memberPublicKey,
                                                         ) { failure, rotationHeld ->
-                                                            notify(failure ?: if (rotationHeld) rotationHeldAfterRemoval else removalRequested)
+                                                            // In a governed room the removal is a proposal
+                                                            // the group still has to sign.
+                                                            val governed = chatRoomDetailUIState.governance is GovernanceStatus.Governed
+                                                            notify(
+                                                                failure ?: when {
+                                                                    governed -> changeProposed
+                                                                    rotationHeld -> rotationHeldAfterRemoval
+                                                                    else -> removalRequested
+                                                                }
+                                                            )
                                                         }
+                                                    } else {
+                                                        confirmingAdminChange = action to memberPublicKey
                                                     }
-                                                ) {
-                                                    Icon(
-                                                        Icons.Default.PersonRemove,
-                                                        contentDescription = stringResource(Res.string.remove_from_group)
-                                                    )
                                                 }
                                             } else {
                                                 Icon(
@@ -1032,12 +1132,20 @@ fun ChatRoomDetailScreen(
                                             )
                                         },
                                         supportingContent = {
+                                            // Two facts, shown apart: when they disagree, a share is
+                                            // still owed or still to be rotated away
+                                            // (docs/member-admin-promotion.md, D2). Admin from the
+                                            // group's policy, through `AdminFlags` --
+                                            // docs/robust-group-admins.md.
+                                            val memberPublicKey = localParticipant.participant.participantPublicKey
+                                            val roles = listOfNotNull(
+                                                adminLabel.takeIf { localParticipant.participant.adminAt != null },
+                                                shareLabel.takeIf { memberPublicKey in chatRoomDetailUIState.shareHolders },
+                                            )
                                             Column {
-                                                // From the group's admin policy, through
-                                                // `AdminFlags` -- docs/robust-group-admins.md.
-                                                if (localParticipant.participant.adminAt != null) {
+                                                if (roles.isNotEmpty()) {
                                                     Text(
-                                                        text = stringResource(Res.string.admin),
+                                                        text = roles.joinToString(" · "),
                                                         style = MaterialTheme.typography.labelMedium,
                                                         color = MaterialTheme.colorScheme.primary,
                                                     )
@@ -1058,6 +1166,35 @@ fun ChatRoomDetailScreen(
 
                             item {
                                 HorizontalDivider()
+                            }
+
+                            // Whether the room's changes need the group's signature, and the
+                            // switch that makes them. docs/member-admin-promotion.md, Phase 4b.
+                            // An offer to this account to become an admin, with its one
+                            // decision. docs/member-admin-promotion.md, Phase 8.
+                            chatRoomDetailUIState.promotionOffer?.let { (offerId, from) ->
+                                item {
+                                    PromotionOfferCard(fromName = nameOf(from)) {
+                                        chatRoomDetailViewModel.acceptPromotion(chatRoomDetailUIState.localChatRoom, offerId) { failure ->
+                                            notify(failure ?: promotionAccepted)
+                                        }
+                                    }
+                                }
+                            }
+
+                            chatRoomDetailUIState.governance?.let { governance ->
+                                item {
+                                    GovernanceSection(
+                                        governance = governance,
+                                        canGovern = chatRoomDetailUIState.canGovern,
+                                        nameOf = nameOf,
+                                        onRequireSignatures = {
+                                            chatRoomDetailViewModel.requireSignatures(chatRoomDetailUIState.localChatRoom) { failure ->
+                                                notify(failure ?: requireSignaturesSent)
+                                            }
+                                        },
+                                    )
+                                }
                             }
 
                             if (chatRoomDetailUIState.isDisbanded) {
@@ -1122,10 +1259,17 @@ fun ChatRoomDetailScreen(
                                     // Disabled after we leave, and after the group ends.
                                     enabled = chatRoomDetailUIState.localChatRoom.chatRoom.leftGroupAt == null && !chatRoomDetailUIState.isDisbanded,
                                     onClick = {
-                                        chatRoomDetailViewModel.leaveGroup(
-                                            localChatRoom = chatRoomDetailUIState.localChatRoom,
-                                            onPopBackToRoute = onPopBackToRoute
-                                        )
+                                        // An admin cannot simply leave; they step down first, and
+                                        // the only admin hands over. A keyed room's admin has no way
+                                        // to yet, and is told so by the refusal leaveGroup reports.
+                                        when (chatRoomDetailUIState.adminLeave) {
+                                            AdminLeave.STEP_DOWN_FIRST, AdminLeave.PICK_HEIR -> isLeavingAsAdmin = true
+                                            else -> chatRoomDetailViewModel.leaveGroup(
+                                                localChatRoom = chatRoomDetailUIState.localChatRoom,
+                                                onPopBackToRoute = onPopBackToRoute,
+                                                onFailed = { failure -> notify(failure ?: couldNotLeave) },
+                                            )
+                                        }
                                     }
                                 ) {
                                     Icon(

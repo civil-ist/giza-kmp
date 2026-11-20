@@ -10,6 +10,12 @@ import com.vitorpamplona.quartz.nip01Core.core.Kind
 import com.vitorpamplona.quartz.nip01Core.core.hexToByteArray
 import com.vitorpamplona.quartz.nip01Core.crypto.EventHasher
 import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
+import mobi.giza.compose.managers.AdminGovernance
+import mobi.giza.compose.managers.GovernanceGate
+import mobi.giza.compose.managers.PromotionManager
+import mobi.giza.compose.managers.GovernanceFollowThrough
+import mobi.giza.compose.managers.GovernanceSupport
+import mobi.giza.compose.managers.MarmotInboundManager
 import mobi.giza.compose.managers.AdminFlags
 import mobi.giza.compose.managers.FoundingAdmins
 import mobi.giza.compose.managers.SharedKeyDerivation
@@ -28,6 +34,7 @@ import com.vitorpamplona.quartz.utils.TimeUtils
 import kotlin.time.Clock
 import kotlin.time.Instant
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -50,6 +57,7 @@ import mobi.giza.compose.database.model.types.MarmotReindexReport
 import mobi.giza.compose.identity.Identity
 import mobi.giza.compose.identity.toKeyPair
 import mobi.giza.compose.managers.ShareRefreshManager
+import mobi.giza.compose.ui.view.state.GovernanceStatus
 import mobi.giza.compose.managers.RotationHold
 import mobi.giza.compose.ui.view.state.SharesSummary
 import mobi.giza.compose.ui.view.state.RotationPreview
@@ -137,8 +145,14 @@ class DatabaseChatRepository(
 
     override suspend fun reconcileAdminFlags(): Int = AdminFlags.reconcileAll(database)
 
-    override suspend fun followThroughCeremonies(keyPair: KeyPair) =
-        CeremonyFollowThrough.observe(database = database, chatRepository = this, keyPair = keyPair)
+    override suspend fun followThroughCeremonies(keyPair: KeyPair) = kotlinx.coroutines.coroutineScope {
+        launch { CeremonyFollowThrough.observe(database = database, chatRepository = this@DatabaseChatRepository, keyPair = keyPair) }
+        // What a governed room's signed changes need after they land: a rotation
+        // without a demoted member, a promotion's next steps.
+        // docs/member-admin-promotion.md, Phases 8 and 9.
+        launch { GovernanceFollowThrough.observe(database = database, keyPair = keyPair) }
+        Unit
+    }
 
     override suspend fun observeChatRoomListByPublicKey(publicKey: String): Flow<List<LocalChatRoom>> {
         return database.chatRoomDao().observeChatRoomListByUserPublicKey(publicKey)
@@ -684,6 +698,60 @@ class DatabaseChatRepository(
         )
 
         onCompletion.invoke()
+    }
+
+    override suspend fun reconcileAdmins(chatRoomId: String): Boolean {
+        val room = database.chatRoomDao().findChatRoomById(chatRoomId) ?: return false
+        // A row whose state this build cannot read has no admin set to agree with.
+        val group = runCatching { room.chatRoom.toMlsGroup() }.getOrNull() ?: return false
+        return AdminFlags.reconcile(database, chatRoomId, group) > 0
+    }
+
+    override suspend fun adminFloor(chatRoomId: String): Int {
+        val room = database.chatRoomDao().findChatRoomById(chatRoomId) ?: return 1
+        val group = runCatching { room.chatRoom.toMlsGroup() }.getOrNull() ?: return 1
+        return AdminGovernance.adminFloor(database, chatRoomId, group)
+    }
+
+    override suspend fun governanceStatus(chatRoomId: String): GovernanceStatus? {
+        val room = database.chatRoomDao().findChatRoomById(chatRoomId) ?: return null
+        if (room.chatRoom.marmotProfile() != MarmotProfile.CURRENT) return null
+        val group = database.marmotEngine.groupFor(room.routingId) ?: return null
+        if (!AdminGovernance.isKeyedRoom(group)) return null
+        GovernanceGate.minimumAdmins(group)?.let { return GovernanceStatus.Governed(it) }
+        if (room.chatRoom.leftGroupAt == null) GovernanceSupport.announce(database, chatRoomId, group, room.chatRoom.userPublicKey)
+        val missing = GovernanceSupport.missing(database, chatRoomId, group)
+        return if (missing.isEmpty()) GovernanceStatus.Ready(AdminGovernance.adminFloor(database, chatRoomId, group))
+        else GovernanceStatus.Waiting(missing)
+    }
+
+    override suspend fun requireSignatures(localChatRoom: LocalChatRoom) {
+        database.marmotOutboundDao().requireSignatures(localChatRoom)
+    }
+
+    override suspend fun promoteMember(localChatRoom: LocalChatRoom, memberPublicKey: HexKey) {
+        database.marmotOutboundDao().promote(localChatRoom, memberPublicKey)
+    }
+
+    override suspend fun demoteMember(localChatRoom: LocalChatRoom, adminPublicKey: HexKey) {
+        database.marmotOutboundDao().demote(localChatRoom, adminPublicKey)
+    }
+
+    override suspend fun pendingPromotion(chatRoomId: String): PromotionManager.Offer? {
+        val room = database.chatRoomDao().findChatRoomById(chatRoomId) ?: return null
+        return PromotionManager.pendingOffer(database, chatRoomId, room.chatRoom.userPublicKey)
+    }
+
+    override suspend fun acceptPromotion(localChatRoom: LocalChatRoom, offerId: HexKey): String? {
+        val identity = activeIdentity.value ?: return "No identity is signed in"
+        val nostrPrivateKey = identity.toKeyPair().privKey ?: return "This identity cannot sign"
+        return runCatching {
+            PromotionManager.accept(database, localChatRoom, identity.nostrPublicKey, nostrPrivateKey, offerId)
+        }.exceptionOrNull()?.let { it.message ?: it::class.simpleName ?: "Unknown error" }
+    }
+
+    override suspend fun stepDownAndLeave(localChatRoom: LocalChatRoom, heir: HexKey?) {
+        database.marmotOutboundDao().stepDownAndLeave(localChatRoom, heir)
     }
 
     override suspend fun removeMember(localChatRoom: LocalChatRoom, memberPublicKey: HexKey) {

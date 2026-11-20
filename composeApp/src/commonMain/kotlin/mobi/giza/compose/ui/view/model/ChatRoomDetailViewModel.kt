@@ -26,6 +26,9 @@ import mobi.giza.compose.managers.FoundingAdmins
 import mobi.giza.compose.managers.MarmotGroupCreation
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
 import mobi.giza.compose.database.model.types.MarmotReindexReport
+import mobi.giza.compose.ExperimentalFeatures
+import mobi.giza.compose.database.model.types.ShareStanding
+import mobi.giza.compose.managers.AdminGovernance
 import mobi.giza.compose.managers.WalletRefusal
 import mobi.giza.compose.nostr.MarmotProfile
 import mobi.giza.compose.repository.ChatRepository
@@ -33,6 +36,7 @@ import mobi.giza.compose.repository.NostrRepository
 import mobi.giza.compose.ui.composable.navigation.routes.HomeRoute
 import mobi.giza.compose.ui.composable.navigation.routes.Route
 import mobi.giza.compose.ui.view.state.ChatRoomDetailUIState
+import mobi.giza.compose.ui.view.state.GovernanceStatus
 import mobi.giza.compose.ui.view.state.SharesSummary
 import mobi.giza.compose.ui.view.state.RotationPreview
 
@@ -78,6 +82,11 @@ class ChatRoomDetailViewModel(
         logger.d("compressed (most likely chat room): $chatRoomId")
         // Get ChatRoomById
         viewModelScope.launch(Dispatchers.IO) {
+            // A room made before its creator's flag was written at creation reads as
+            // having no admins until a commit arrives; caught up here, silently, before
+            // anything reads it. docs/member-admin-promotion.md, Phase 1.
+            runCatching { chatRepository.reconcileAdmins(chatRoomId) }
+                .onFailure { if (it is CancellationException) throw it else logger.w(throwable = it) { "Couldn't reconcile $chatRoomId's admins" } }
             val localChatRoom = chatRepository.getChatRoomByIdentifier(chatRoomId)
 
             logger.d("localChatRoom: $localChatRoom")
@@ -104,6 +113,12 @@ class ChatRoomDetailViewModel(
                     ?.let { Event.fromJsonOrNull(it) }
                     ?.let(WalletRefusal::isGuarded) == true
 
+                val shares = chatRepository.sharesSummary(localChatRoom)
+                // Who governs, and what this device may do about it, from the group's
+                // state through the same rules the commits are made by.
+                // docs/member-admin-promotion.md, Phase 11.
+                val me = localChatRoom.chatRoom.userPublicKey
+                val roomIsOpen = !isDisbanded && localChatRoom.chatRoom.leftGroupAt == null
                 // The founding members, against what the ceremony that made the
                 // room's key said: who the policy leaves out, and who the founding
                 // invite never reached. docs/robust-group-admins.md, Phases 3 and 4.
@@ -128,7 +143,22 @@ class ChatRoomDetailViewModel(
                         !isDisbanded &&
                         localChatRoom.chatRoom.leftGroupAt == null,
                     isDisbanded = isDisbanded,
-                    shares = chatRepository.sharesSummary(localChatRoom),
+                    shares = shares,
+                    adminPublicKeys = group?.currentAdminIdentities().orEmpty(),
+                    shareHolders = if (ExperimentalFeatures.shareRefresh) {
+                        shares?.members.orEmpty().filter { it.standing == ShareStanding.LIVE }.map { it.publicKey }.toSet()
+                    } else {
+                        emptySet()
+                    },
+                    memberActions = group?.takeIf { canGovern }?.let { AdminGovernance.memberActions(it, me, chatRepository.adminFloor(chatRoomId)) }.orEmpty(),
+                    adminLeave = group?.takeIf { roomIsOpen }?.let { AdminGovernance.adminLeave(it, me) },
+                    governance = runCatching { chatRepository.governanceStatus(chatRoomId) }
+                        .onFailure { if (it is CancellationException) throw it }
+                        .getOrNull(),
+                    promotionOffer = runCatching { chatRepository.pendingPromotion(chatRoomId) }
+                        .onFailure { if (it is CancellationException) throw it }
+                        .getOrNull()
+                        ?.let { it.id to it.from },
                     missingFoundingAdmins = missingFoundingAdmins,
                     uninvitedFounders = uninvitedFounders,
                     founderNames = (missingFoundingAdmins + uninvitedFounders).associateWith { publicKey ->
@@ -213,7 +243,61 @@ class ChatRoomDetailViewModel(
                 // can still help sign until the shares are rotated without them.
                 // A second act, offered rather than folded in -- it needs every
                 // remaining holder (docs/frost-share-refresh.md, Phase 9).
-                if (rotation == SharesSummary.Rotation.Available) rotationOffer = RotationOffer(localChatRoom, memberPublicKey, preview)
+                // Not for a removal the group has yet to sign: they are still in the
+                // room, and the offer would come before the fact it is about.
+                val proposed = (chatRoomDetailUIState as? ChatRoomDetailUIState.Loaded)?.governance is GovernanceStatus.Governed
+                if (rotation == SharesSummary.Rotation.Available && !proposed) rotationOffer = RotationOffer(localChatRoom, memberPublicKey, preview)
+            }
+        }
+    }
+
+    /**
+     * Runs one change to who administers the room, reloads the screen, and
+     * reports: null when the commit went out, or why it could not. The change
+     * itself lands when a relay accepts it, and the room says so then.
+     * docs/member-admin-promotion.md, Phase 11.
+     */
+    private fun adminAction(onDone: (String?) -> Unit, action: suspend () -> Unit) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val failure = runCatching { action() }.exceptionOrNull()
+            if (failure is CancellationException) throw failure
+            initiateChatRoomDetail()
+            viewModelScope.launch(Dispatchers.Main) { onDone(failure?.let { it.message ?: "Couldn't make that change" }) }
+        }
+    }
+
+    /** Makes the room's changes need the group's signature. docs/member-admin-promotion.md, Phase 4b. */
+    fun requireSignatures(localChatRoom: LocalChatRoom, onDone: (String?) -> Unit) =
+        adminAction(onDone) { chatRepository.requireSignatures(localChatRoom) }
+
+    /** Accepts becoming an admin of a keyed room. docs/member-admin-promotion.md, Phase 8. */
+    fun acceptPromotion(localChatRoom: LocalChatRoom, offerId: HexKey, onDone: (String?) -> Unit) =
+        adminAction(onDone) { chatRepository.acceptPromotion(localChatRoom, offerId)?.let { throw IllegalStateException(it) } }
+
+    fun makeAdmin(localChatRoom: LocalChatRoom, memberPublicKey: HexKey, onDone: (String?) -> Unit) =
+        adminAction(onDone) { chatRepository.promoteMember(localChatRoom, memberPublicKey) }
+
+    /** Removes [adminPublicKey] as an admin; this device's own account is stepping down. */
+    fun removeAsAdmin(localChatRoom: LocalChatRoom, adminPublicKey: HexKey, onDone: (String?) -> Unit) =
+        adminAction(onDone) { chatRepository.demoteMember(localChatRoom, adminPublicKey) }
+
+    /**
+     * Leaves as an admin: steps down, after making [heir] an admin when this device
+     * is the only one, and leaves once that is accepted. Leaves the screen as soon
+     * as the first step is sent; a refusal stays on it and goes to [onFailed].
+     */
+    fun stepDownAndLeave(
+        localChatRoom: LocalChatRoom,
+        heir: HexKey?,
+        onPopBackToRoute: (Route) -> Unit,
+        onFailed: (String?) -> Unit,
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val failure = runCatching { chatRepository.stepDownAndLeave(localChatRoom, heir) }.exceptionOrNull()
+            if (failure is CancellationException) throw failure
+            viewModelScope.launch(Dispatchers.Main) {
+                if (failure == null) onPopBackToRoute(HomeRoute(activeUserPublicKey = activeUserPublicKey))
+                else onFailed(failure.message)
             }
         }
     }
@@ -356,23 +440,37 @@ class ChatRoomDetailViewModel(
         }
     }
 
+    /**
+     * Leaves the group, then leaves the screen. A refusal -- an admin, who has to
+     * hand over admin first -- goes to [onFailed] in the words the refusal used, and
+     * the screen stays. It used to escape the coroutine, which nobody saw and which
+     * on Android is a crash. See docs/member-admin-promotion.md, Phase 10.
+     */
     fun leaveGroup(
         localChatRoom: LocalChatRoom,
-        onPopBackToRoute: (Route) -> Unit
+        onPopBackToRoute: (Route) -> Unit,
+        onFailed: (String?) -> Unit = {},
     ) {
         viewModelScope.launch(Dispatchers.IO) {
-            chatRepository.leaveChatRoom(
-                localChatRoom,
-                onCompletion = {
-                    viewModelScope.launch(Dispatchers.Main) {
-                        onPopBackToRoute.invoke(
-                            HomeRoute(
-                                activeUserPublicKey = activeUserPublicKey,
+            val failure = runCatching {
+                chatRepository.leaveChatRoom(
+                    localChatRoom,
+                    onCompletion = {
+                        viewModelScope.launch(Dispatchers.Main) {
+                            onPopBackToRoute.invoke(
+                                HomeRoute(
+                                    activeUserPublicKey = activeUserPublicKey,
+                                )
                             )
-                        )
+                        }
                     }
-                }
-            )
+                )
+            }.exceptionOrNull()
+            if (failure is CancellationException) throw failure
+            if (failure != null) {
+                logger.w(throwable = failure) { "Couldn't leave $chatRoomId" }
+                viewModelScope.launch(Dispatchers.Main) { onFailed(failure.message) }
+            }
         }
     }
 

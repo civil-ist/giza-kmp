@@ -118,6 +118,8 @@ so deleting it touches no stored row, no route argument and no event.
 new `Quorum` object in `managers/`, next to `ChillDkgRitualManager`, which enforces them.
 They move in a phase of their own (Phase 1), so the deletion in Phase 4 changes no
 behaviour.
+`ChatRoomType.minimumAdmins`, which member-admin-promotion added while this was being
+built, followed them there as `Quorum.minimumAdmins`.
 
 **D7. Only a room with a key behind it takes members after its founding.** Added
 during the build, when D1's second reason turned out to be false. A Marmot room with
