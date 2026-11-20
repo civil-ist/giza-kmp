@@ -11,8 +11,12 @@ puts the same artwork on the three places that still show something else:
 - **`compose-multiplatform.xml`**, the in-app logo, which is still the previous brand's black
   mark on `#FF3A1A` and is drawn in the middle of every QR code the app shows (`QRCodeView`).
 
-It is a plan, written against `390d4bc3`, and none of it is built yet. It finishes Phase 5 of
-[giza-rebrand.md](./giza-rebrand.md) for the platforms that phase left on the old assets.
+It was written as a plan against `390d4bc3` and is **built**, one commit per phase, on
+`claude/giza-icon-ios-update-b2e5b4`. What is left is what this Linux machine cannot show: an
+Xcode build and the three iOS appearances on a phone, a `.dmg` and an `.msi`, and a camera reading
+a QR code with the new logo in it — the [status](#status) table says which phase each belongs to.
+It finishes Phase 5 of [giza-rebrand.md](./giza-rebrand.md) for the platforms that phase left on
+the old assets.
 
 ## What there is to work from
 
@@ -250,4 +254,4 @@ dock and ⌘-Tab. `packageDeb` can be checked on this machine; the `.dmg` and `.
 | 2 | built. `compose-multiplatform.xml` is generated (`--only xml`): a black square and the sand mark, with a comment naming the script and the master. `AppLogoDrawableJvmTest` passes, and fails at line 54 when the previous drawable is put back. **Not yet checked:** a phone camera reading a QR code with the new logo, in light and dark theme — the logo covers the same share of the code as before |
 | 3 | built. The two old PNGs are gone; `AppIcon-light.png` (RGB, no alpha), `AppIcon-dark.png` (RGBA) and `AppIcon-tinted.png` (grayscale), each 1024², are generated (`--only ios`) and named in `Contents.json`. Nothing in `project.pbxproj` named the old files. **Not yet checked, for want of a mac:** an Xcode build, the home screen in light, dark and tinted, and Organizer's validation of an archive |
 | 4 | built. `composeApp/desktop-icons/giza.{icns,ico,png}` are generated (`--only desktop`) and named by `macOS`, `windows` and `linux` under `nativeDistributions`; `Main.kt`'s `Window` takes the in-app logo as its icon. `packageDeb` succeeds on Linux, and the `.deb` carries `opt/giza/lib/Giza.png` byte-identical to `giza.png`, with `giza-Giza.desktop` pointing `Icon=` at it. **Not yet checked:** the package installed and seen in a launcher (it needs root), the window icon on Windows or X11, and a `.dmg` or `.msi`, which need their own machines |
-| 5 | not started |
+| 5 | done on Linux. `./gradlew check` passes — `m3Audit` all budgets met with adaptive APIs 12 and navigation components 2 (the Phase 0 numbers), `brandAudit` 0, `walletAudit` 0, the Magpie lock 0 problems. `jvmTest` 1,408 run, 0 failed, 0 skipped: Phase 0's 1,407 and `AppLogoDrawableJvmTest`. `compileDebugKotlinAndroid` succeeds. Still to be seen on devices: Phase 2's QR scan, Phase 3 on a mac and a phone, Phase 4's installed `.deb`, `.dmg` and `.msi` |
