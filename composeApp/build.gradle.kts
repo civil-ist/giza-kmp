@@ -3,7 +3,6 @@ import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
     alias(libs.plugins.androidApplication)
-//    alias(libs.plugins.androidx.room)
     alias(libs.plugins.androidx.room3)
     alias(libs.plugins.kotlinMultiplatform)
     alias(libs.plugins.composeMultiplatform)
@@ -64,7 +63,6 @@ kotlin {
             implementation("fr.acinq.secp256k1:secp256k1-kmp-jni-android:0.24.0")
 
             implementation(libs.androidx.activity.compose)
-//            implementation(libs.androidx.room.sqlite.wrapper)
             implementation(libs.compose.uiToolingPreview)
 
             implementation(libs.sqldelight.android.driver)
@@ -76,7 +74,6 @@ kotlin {
             implementation(libs.androidx.lifecycle.viewmodelCompose)
             implementation(libs.androidx.lifecycle.runtimeCompose)
 
-//            implementation(libs.androidx.room.runtime)
             implementation(libs.androidx.room3.runtime)
             implementation(libs.androidx.sqlite.bundled)
 
@@ -109,7 +106,6 @@ kotlin {
 
 
 
-//            implementation(libs.lightning.kmp.core)
 
             // resolved via the lightning-kmp-app composite build (see settings.gradle.kts)
             implementation("fr.acinq.phoenix:lightning-kmp-app:1.0.0")
@@ -194,6 +190,9 @@ kotlin {
  * graph has at least one statement in its body, and something in this module's graph arrives
  * with an empty one. The pass is an optimization only; disabling it costs the redundant
  * initializer calls it would have removed and nothing else.
+ *
+ * Seen on 2.4.10. The app is on 2.4.21 now, which has not yet been linked on a mac without
+ * this flag; remove it only once a release link passes there (docs/dependency-update.md, C5).
  */
 tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinNativeLink>().configureEach {
     if (name.startsWith("linkRelease")) {
@@ -269,19 +268,23 @@ android {
             // covering such a path fails on the log line rather than on what it
             // came to check. Default values let the code under test carry on.
             isReturnDefaultValues = true
+            // AGP 9.5 registers `generate<Variant>ComposePreviewRunfiles` on every variant with
+            // Compose on, wires it under the unit tests, and refuses to configure it while they
+            // exclude Android resources ("Compose Preview requires compiled Android resources").
+            // Including them only adds the merged resources to the unit-test classpath; the
+            // tests here read none (docs/dependency-update.md, Phase 5).
+            isIncludeAndroidResources = true
         }
     }
 }
 
 dependencies {
     debugImplementation(libs.compose.uiTooling)
-//    ksp(libs.androidx.room3.compiler)
     add("kspAndroid", libs.androidx.room3.compiler)
     // These configurations only exist when the ios targets are declared, which the kotlin block
     // above does only on a mac.
     if (org.gradle.internal.os.OperatingSystem.current().isMacOsX) {
         add("kspIosSimulatorArm64", libs.androidx.room3.compiler)
-//        add("kspIosX64", libs.androidx.room.compiler)
         add("kspIosArm64", libs.androidx.room3.compiler)
     }
     add("kspJvm", libs.androidx.room3.compiler)
