@@ -31,7 +31,7 @@ Read [shared-key-ceremony.md](./shared-key-ceremony.md) and
 A robust group is two rooms and a key.
 
 ```
-SelectChatRoomTypeViewModel.createNip17ChatRoom
+SelectQuorumViewModel.createGroup        (SelectChatRoomTypeViewModel.createNip17ChatRoom when written)
   │
   ├─ the NIP-17 room            members = picked + creator; no admins, no MLS
   │     └─ proposeRitual         ceremony participants = room members + creator
@@ -273,7 +273,8 @@ joiner rows and possibly uninvited founding admins.
 - **Removing or demoting an admin**, founding or not. This plan makes the founding members
   admins; what happens to them afterwards is left as it is.
 - **Making a later member an admin.** A separate feature, being planned separately.
-- **Convenient groups.** Their only admin is the creator, by design.
+- **Convenient groups.** Their only admin is the creator, by design. Giza no longer
+  makes them: [remove-convenient-groups.md](./remove-convenient-groups.md).
 - **The NIP-17 room.** It has no state to govern; see *What a robust group is*.
 
 ## Risks

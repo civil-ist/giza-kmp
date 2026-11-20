@@ -6,7 +6,24 @@ key. This note is the plan that takes the choice away. Every group a Giza member
 will be robust, on a threshold they pick, and convenient will survive only as
 something Giza can still join, read and leave.
 
-**Not built.** Written against `e78dfe50`.
+**Built.** Phases 0-6 and a Phase 2b that was not in the plan as written, one commit
+each. The phases below are kept as written, because they are the reasoning. The table
+lists where the build differed:
+
+| what the plan said | what it turned out to be |
+|---|---|
+| D1: no path adds a member to a room after its founding, so a one-to-one chat cannot grow into a group | false. "Invite new member" on the detail screen reached `chatRepository.inviteMember` for any room. D7 and Phase 2b close it: only a room with a key behind it takes new members |
+| D3: convenient rooms keep working, unchanged | unchanged except that, by D7, they take no new members. Their creator can still remove members and disband |
+| Phase 2's test "members are added to a room only at its founding" | two tests. `addMembers` (the founding invite) is called only from `MarmotGroupCreation`. `inviteMember` (a later invite) is called only from `AddMemberToChatRoomConfirmationViewModel`, which checks for a key |
+| the rule against inviting into a keyless room in the invite DAO | in `AddMemberToChatRoomConfirmationViewModel`, the one entrance. Twenty-odd MLS tests drive the DAO's invite on keyless fixture rooms |
+| Phase 2: an `Error` state for a group below the floor | a state of its own, `TooFewPeople`, so its message comes from the string catalogue rather than the view model |
+| Phase 2: the screen's title becomes "How many of you have to agree?" | the title is the group's name. The question heads the stepper, where it would otherwise be said twice |
+| Phase 2: the stepper's descriptions become strings | `SelectSubgroupAdminsScreen`'s identical literals use the same two strings now |
+| Phase 3 renames `selectChatRoomType` in Phase 4 | renamed to `selectQuorum` in Phase 3, which was already rewriting it |
+| Phase 3: one empty-state message for an empty store and a store of one | the same body, but a heading that fits each: "No one to add yet" or "Not enough people for a group yet" |
+| Phase 5's join test in `WelcomeBundleMatchJvmTest` or `MarmotGroupFactoryJvmTest` | in `RobustGroupAdminsJvmTest`, which already delivers real gift-wrapped Welcomes between phones |
+
+Written against `e78dfe50`.
 
 Read [robust-group-admins.md](./robust-group-admins.md) first; it describes what a robust
 group is in the code, and this plan leaves that unchanged. [subgroups.md](./subgroups.md)

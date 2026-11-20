@@ -106,7 +106,9 @@ with that peer's key package.
 
 Both callers that know their membership up front now use it —
 `SelectChatRoomTypeViewModel.inviteMembers` at room creation, and
-`DkgRitualViewModel.inviteAdmins` for the admin room.
+`DkgRitualViewModel.inviteAdmins` for the admin room. (The first went with the
+convenient group, [remove-convenient-groups.md](./remove-convenient-groups.md);
+`MarmotGroupCreation` is the founding invite now.)
 
 ### Why this needed no schema change
 

@@ -96,7 +96,7 @@ ten times, in eight files:
 | [RelaysSocketManager.kt:68](../composeApp/src/commonMain/kotlin/mobi/giza/compose/network/relays/RelaysSocketManager.kt) | the pubkey whose relay list to follow |
 | [NavigationViewModel.kt:193](../composeApp/src/commonMain/kotlin/mobi/giza/compose/ui/view/model/NavigationViewModel.kt) | the pubkey whose account to observe |
 | [DkgRitualViewModel.kt:476](../composeApp/src/commonMain/kotlin/mobi/giza/compose/ui/view/model/DkgRitualViewModel.kt), 516, 570 | the ChillDKG host key, derived from the nostr key |
-| [SelectChatRoomTypeViewModel.kt:193](../composeApp/src/commonMain/kotlin/mobi/giza/compose/ui/view/model/SelectChatRoomTypeViewModel.kt) | same |
+| `SelectChatRoomTypeViewModel.kt:193` (now [SelectQuorumViewModel.kt](../composeApp/src/commonMain/kotlin/mobi/giza/compose/ui/view/model/SelectQuorumViewModel.kt)) | same |
 | [SelectSubgroupAdminsViewModel.kt:208](../composeApp/src/commonMain/kotlin/mobi/giza/compose/ui/view/model/SelectSubgroupAdminsViewModel.kt) | same |
 | [NostrNotaryRepository.kt:70](../composeApp/src/commonMain/kotlin/mobi/giza/compose/repository/NostrNotaryRepository.kt) | signs — but nothing constructs this class; it only has to compile |
 
