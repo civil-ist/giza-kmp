@@ -130,6 +130,12 @@
     <string name="require_signatures">Require the group's signature for changes</string>
     <string name="require_signatures_explainer">From then on, adding or removing a member, or changing who the admins are, is proposed and has to be signed by the group before it happens.</string>
     <string name="governance_waiting">Before changes can need the group's signature, %1$s need to update Giza.</string>
+    <string name="make_admin_body_keyed">They'll be asked to accept, then the group signs it, and they'll hold a share of the group's key and be asked to approve its changes.</string>
+    <string name="remove_as_admin_body_keyed">Once the group signs it, they stay in the group as a member and their share of the group's key is rotated away.</string>
+    <string name="admin_offer_sent">Asked; they become an admin once they accept and the group signs it</string>
+    <string name="promotion_offer_body">%1$s asked you to become an admin. You'll hold a share of the group's key, and be asked to approve its changes.</string>
+    <string name="accept">Accept</string>
+    <string name="promotion_accepted">Accepted; the group signs it next</string>
     <string name="change_proposed">Proposed; it happens once the group signs it</string>
     <string name="require_signatures_sent">Sent; changes will need the group's signature once a relay accepts it</string>
     <string name="stepping_down_to_leave">Stepping down; you'll leave once a relay accepts it</string>

@@ -90,6 +90,8 @@ import mobi.giza.compose.resources.admin_change_requested
 import mobi.giza.compose.resources.stepping_down_to_leave
 import mobi.giza.compose.resources.require_signatures_sent
 import mobi.giza.compose.resources.change_proposed
+import mobi.giza.compose.resources.admin_offer_sent
+import mobi.giza.compose.resources.promotion_accepted
 import mobi.giza.compose.ui.view.state.GovernanceStatus
 import mobi.giza.compose.resources.holds_a_share
 import mobi.giza.compose.ui.view.state.AdminLeave
@@ -243,6 +245,8 @@ fun ChatRoomDetailScreen(
     val steppingDownToLeave = stringResource(Res.string.stepping_down_to_leave)
     val requireSignaturesSent = stringResource(Res.string.require_signatures_sent)
     val changeProposed = stringResource(Res.string.change_proposed)
+    val adminOfferSent = stringResource(Res.string.admin_offer_sent)
+    val promotionAccepted = stringResource(Res.string.promotion_accepted)
     val adminLabel = stringResource(Res.string.admin)
     val shareLabel = stringResource(Res.string.holds_a_share)
     val rotationRequested = stringResource(Res.string.share_rotation_requested)
@@ -377,11 +381,21 @@ fun ChatRoomDetailScreen(
                     ConfirmAdminChangeDialog(
                         action = action,
                         memberName = nameOf(memberPublicKey),
+                        keyed = chatRoomDetailUIState.governance is GovernanceStatus.Governed,
                         onDismiss = { confirmingAdminChange = null },
                         onConfirm = {
                             confirmingAdminChange = null
                             val room = chatRoomDetailUIState.localChatRoom
-                            val onDone = { failure: String? -> notify(failure ?: adminChangeRequested) }
+                            val governed = chatRoomDetailUIState.governance is GovernanceStatus.Governed
+                            val onDone = { failure: String? ->
+                                notify(
+                                    failure ?: when {
+                                        governed && action == MemberAction.MAKE_ADMIN -> adminOfferSent
+                                        governed -> changeProposed
+                                        else -> adminChangeRequested
+                                    }
+                                )
+                            }
                             when (action) {
                                 MemberAction.MAKE_ADMIN -> chatRoomDetailViewModel.makeAdmin(room, memberPublicKey, onDone)
                                 MemberAction.REMOVE_AS_ADMIN, MemberAction.STEP_DOWN ->
@@ -1142,6 +1156,18 @@ fun ChatRoomDetailScreen(
 
                             // Whether the room's changes need the group's signature, and the
                             // switch that makes them. docs/member-admin-promotion.md, Phase 4b.
+                            // An offer to this account to become an admin, with its one
+                            // decision. docs/member-admin-promotion.md, Phase 8.
+                            chatRoomDetailUIState.promotionOffer?.let { (offerId, from) ->
+                                item {
+                                    PromotionOfferCard(fromName = nameOf(from)) {
+                                        chatRoomDetailViewModel.acceptPromotion(chatRoomDetailUIState.localChatRoom, offerId) { failure ->
+                                            notify(failure ?: promotionAccepted)
+                                        }
+                                    }
+                                }
+                            }
+
                             chatRoomDetailUIState.governance?.let { governance ->
                                 item {
                                     GovernanceSection(

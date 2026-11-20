@@ -12,6 +12,8 @@ import com.vitorpamplona.quartz.nip01Core.crypto.EventHasher
 import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
 import mobi.giza.compose.managers.AdminGovernance
 import mobi.giza.compose.managers.GovernanceGate
+import mobi.giza.compose.managers.PromotionManager
+import mobi.giza.compose.managers.GovernanceFollowThrough
 import mobi.giza.compose.managers.GovernanceSupport
 import mobi.giza.compose.managers.MarmotInboundManager
 import mobi.giza.compose.managers.AdminFlags
@@ -32,6 +34,7 @@ import com.vitorpamplona.quartz.utils.TimeUtils
 import kotlin.time.Clock
 import kotlin.time.Instant
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -142,8 +145,14 @@ class DatabaseChatRepository(
 
     override suspend fun reconcileAdminFlags(): Int = AdminFlags.reconcileAll(database)
 
-    override suspend fun followThroughCeremonies(keyPair: KeyPair) =
-        CeremonyFollowThrough.observe(database = database, chatRepository = this, keyPair = keyPair)
+    override suspend fun followThroughCeremonies(keyPair: KeyPair) = kotlinx.coroutines.coroutineScope {
+        launch { CeremonyFollowThrough.observe(database = database, chatRepository = this@DatabaseChatRepository, keyPair = keyPair) }
+        // What a governed room's signed changes need after they land: a rotation
+        // without a demoted member, a promotion's next steps.
+        // docs/member-admin-promotion.md, Phases 8 and 9.
+        launch { GovernanceFollowThrough.observe(database = database, keyPair = keyPair) }
+        Unit
+    }
 
     override suspend fun observeChatRoomListByPublicKey(publicKey: String): Flow<List<LocalChatRoom>> {
         return database.chatRoomDao().observeChatRoomListByUserPublicKey(publicKey)
@@ -726,6 +735,19 @@ class DatabaseChatRepository(
 
     override suspend fun demoteMember(localChatRoom: LocalChatRoom, adminPublicKey: HexKey) {
         database.marmotOutboundDao().demote(localChatRoom, adminPublicKey)
+    }
+
+    override suspend fun pendingPromotion(chatRoomId: String): PromotionManager.Offer? {
+        val room = database.chatRoomDao().findChatRoomById(chatRoomId) ?: return null
+        return PromotionManager.pendingOffer(database, chatRoomId, room.chatRoom.userPublicKey)
+    }
+
+    override suspend fun acceptPromotion(localChatRoom: LocalChatRoom, offerId: HexKey): String? {
+        val identity = activeIdentity.value ?: return "No identity is signed in"
+        val nostrPrivateKey = identity.toKeyPair().privKey ?: return "This identity cannot sign"
+        return runCatching {
+            PromotionManager.accept(database, localChatRoom, identity.nostrPublicKey, nostrPrivateKey, offerId)
+        }.exceptionOrNull()?.let { it.message ?: it::class.simpleName ?: "Unknown error" }
     }
 
     override suspend fun stepDownAndLeave(localChatRoom: LocalChatRoom, heir: HexKey?) {

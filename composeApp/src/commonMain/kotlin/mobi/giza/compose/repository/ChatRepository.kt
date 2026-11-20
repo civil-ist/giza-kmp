@@ -23,6 +23,7 @@ import mobi.giza.compose.managers.FoundingAdmins
 import mobi.giza.compose.managers.MarmotGroupCreation
 import mobi.giza.compose.managers.SubgroupManager
 import mobi.giza.compose.nostr.MarmotProfile
+import mobi.giza.compose.managers.PromotionManager
 import mobi.giza.compose.ui.view.state.GovernanceStatus
 import mobi.giza.compose.ui.view.state.SharesSummary
 import mobi.giza.compose.ui.view.state.RotationPreview
@@ -350,6 +351,15 @@ interface ChatRepository {
     suspend fun stepDownAndLeave(localChatRoom: LocalChatRoom, heir: HexKey?)
 
     /**
+     * An offer to this device's account to become an admin of a keyed room that it
+     * has not answered, or null. docs/member-admin-promotion.md, Phase 8.
+     */
+    suspend fun pendingPromotion(chatRoomId: String): PromotionManager.Offer?
+
+    /** Accepts [offerId]. Returns null when the acceptance went out, or why it could not. */
+    suspend fun acceptPromotion(localChatRoom: LocalChatRoom, offerId: HexKey): String?
+
+    /**
      * Adds [publicKeys] to a current-profile room's admin policy, as an admin of
      * it: one commit through the publish gate, additions only. The repair for a
      * room missing founding members from its admins -- see [foundingAdmins] and
@@ -623,6 +633,10 @@ interface ChatRepository {
             override suspend fun demoteMember(localChatRoom: LocalChatRoom, adminPublicKey: HexKey) = Unit
 
             override suspend fun stepDownAndLeave(localChatRoom: LocalChatRoom, heir: HexKey?) = Unit
+
+            override suspend fun pendingPromotion(chatRoomId: String): PromotionManager.Offer? = null
+
+            override suspend fun acceptPromotion(localChatRoom: LocalChatRoom, offerId: HexKey): String? = null
 
             override suspend fun removeMember(localChatRoom: LocalChatRoom, memberPublicKey: HexKey) = Unit
 
