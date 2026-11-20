@@ -173,7 +173,7 @@ val GENESIS_AT = Instant.fromEpochMilliseconds(1231006505000L)
         UnsignedNostrEvent::class,
         Zap::class
     ],
-    version = 41,
+    version = 42,
     autoMigrations = [
         // v2 only adds the DkgSession/DkgParticipantMessage tables, so Room can
         // generate the migration itself — nothing existing changes shape.
@@ -434,6 +434,10 @@ val GENESIS_AT = Instant.fromEpochMilliseconds(1231006505000L)
         // change this device proposed to a governed room, held while the group signs
         // it. One new table, so Room generates it.
         AutoMigration(from = 40, to = 41),
+        // v42 adds GovernanceProposal.thenRotateWithout and ShareRepairSession.nParticipants
+        // (docs/member-admin-promotion.md, Phases 8 and 9): two nullable columns, so
+        // Room generates it.
+        AutoMigration(from = 41, to = 42),
     ]
 )
 @ConstructedBy(GizaDatabaseConstructor::class)
