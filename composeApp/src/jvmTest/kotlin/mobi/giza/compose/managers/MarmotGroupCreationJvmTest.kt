@@ -118,18 +118,19 @@ class MarmotGroupCreationJvmTest {
         )
 
         val room = assertNotNull(db.chatRoomDao().findChatRoomById(groupId))
-        val data = assertNotNull(
-            room.chatRoom.toMlsGroup()?.currentMarmotData(),
-            "a room created here has to be able to read its own group data back",
+        val group = assertNotNull(
+            room.chatRoom.toMlsGroup(),
+            "a room created here has to be able to read its own group back",
         )
 
         // The source the guard reads, and the one that is right from epoch 0 on
-        // every device. `nostrGroupId` has to be the 32-byte derived id: a
-        // 33-byte value there produces an extension that reads back as null,
-        // silently, taking the admin list with it.
-        assertEquals(groupId, data.nostrGroupId)
+        // every device, on whichever profile new rooms are on. The room id has to
+        // be the 32-byte derived id: on the legacy profile a 33-byte value in
+        // `nostr_group_id` produced an extension that read back as null, silently,
+        // taking the admin list with it.
+        assertEquals(groupId, group.roomId())
         assertEquals(64, groupId.length)
-        assertTrue(data.adminPubkeys.contains(user))
+        assertTrue(user in group.currentAdminIdentities())
     }
 
     @Test
@@ -153,12 +154,12 @@ class MarmotGroupCreationJvmTest {
         )
 
         val room = assertNotNull(db.chatRoomDao().findChatRoomById(groupId))
-        val data = assertNotNull(room.chatRoom.toMlsGroup()?.currentMarmotData())
+        val group = assertNotNull(room.chatRoom.toMlsGroup())
 
         // Both, and the same string in each: the row is what this device draws in
-        // its room list, and the group data is what every other member reads.
+        // its room list, and the group's own name is what every other member reads.
         assertEquals("#Ekklesia", room.chatRoom.subject)
-        assertEquals("#Ekklesia", data.name)
+        assertEquals("#Ekklesia", group.roomName())
     }
 
     /**

@@ -34,14 +34,13 @@ enum class MarmotProfile(
         fun fromWireName(name: String?): MarmotProfile = entries.firstOrNull { it.wireName == name } ?: LEGACY
 
         /**
-         * The profile new rooms are created on.
-         *
-         * Legacy until the rollout flips it -- docs/marmot-v2.md, Phase 9. A
-         * current-profile room admits only leaves carrying an identity proof, which
-         * only a build past Phase 3 can make, so flipping this is the moment this
-         * app's users stop being able to make rooms for members who have not
-         * upgraded. One constant, read only by the two creation sites.
+         * The profile new rooms are created on: the current one, since the rollout
+         * flipped it -- docs/marmot-v2.md, Phase 9. A current-profile room admits only
+         * leaves carrying an identity proof, which only a build past Phase 3 can make,
+         * and refuses an older build's KeyPackage at the add step with words it can
+         * act on. Rooms made before the flip stay legacy for good. One constant,
+         * read only by the creation sites.
          */
-        val DEFAULT_FOR_NEW_ROOMS: MarmotProfile = LEGACY
+        val DEFAULT_FOR_NEW_ROOMS: MarmotProfile = CURRENT
     }
 }
