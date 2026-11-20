@@ -19,7 +19,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import mobi.giza.compose.database.model.types.ChatRoomType
+import mobi.giza.compose.managers.Quorum
 import mobi.giza.compose.managers.MarmotGroupCreation
 import mobi.giza.compose.repository.ChatRepository
 import mobi.giza.compose.repository.DkgRepository
@@ -82,7 +82,7 @@ class SelectSubgroupAdminsViewModel(
      */
     val name: MutableState<String> = mutableStateOf("")
 
-    val threshold: MutableState<Int> = mutableStateOf(ChatRoomType.MINIMUM_QUORUM)
+    val threshold: MutableState<Int> = mutableStateOf(Quorum.MINIMUM)
 
     /** Whether [retrying] has been read into the form, which happens once. */
     private var prefilled = false
@@ -196,7 +196,7 @@ class SelectSubgroupAdminsViewModel(
     fun adminCount(): Int = selectedPublicKeys.size + 1
 
     fun quorumRange(): IntRange =
-        ChatRoomType.quorumRange(maxOf(adminCount(), ChatRoomType.MINIMUM_QUORUM))
+        Quorum.range(maxOf(adminCount(), Quorum.MINIMUM))
 
     fun setThreshold(value: Int) {
         if (isActionPending.value) return

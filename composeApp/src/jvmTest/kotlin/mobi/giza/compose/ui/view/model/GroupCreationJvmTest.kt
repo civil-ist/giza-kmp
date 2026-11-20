@@ -27,6 +27,7 @@ import mobi.giza.compose.database.model.types.ChatRoomType
 import mobi.giza.compose.identity.Identity
 import mobi.giza.compose.identity.IdentityKind
 import mobi.giza.compose.identity.toWalletId
+import mobi.giza.compose.managers.Quorum
 import mobi.giza.compose.nostr.MarmotProfile
 import mobi.giza.compose.repository.ChatRepository
 import mobi.giza.compose.repository.DkgRepository
@@ -180,7 +181,7 @@ class GroupCreationJvmTest {
         viewModel.awaitSettled()
 
         assertEquals(listOf(listOf(bob, cleo, dora)), recorder.nip17Rooms)
-        assertEquals(listOf(ChatRoomType.defaultQuorum(4)), recorder.thresholds)
+        assertEquals(listOf(Quorum.default(4)), recorder.thresholds)
         assertEquals(0, recorder.addMembersCalls, "nobody is invited into a Marmot room at creation")
         assertEquals(0, recorder.keyPackageLookups, "a NIP-17 room waits on no key package")
     }
