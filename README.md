@@ -40,6 +40,10 @@ The reasoning behind each of these, including the protocol details and the failu
 
 You need JDK 21 and the Android SDK. iOS builds also need Xcode on macOS.
 
+Gradle's daemon has to run on Java 21. [gradle/gradle-daemon-jvm.properties](gradle/gradle-daemon-jvm.properties)
+makes Gradle pick it whatever `java` is on the path. In Android Studio, set Settings → Build,
+Execution, Deployment → Build Tools → Gradle → Gradle JDK to 21 as well.
+
 Clone with submodules. The app builds against `lightning-kmp-app` as a composite build, and that
 repository nests its own builds down to `secp256k1-kmp`:
 
