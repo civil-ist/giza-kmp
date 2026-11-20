@@ -86,6 +86,8 @@ import mobi.giza.compose.resources.couldn_t_leave_the_group
 import mobi.giza.compose.resources.admin_change_requested
 import mobi.giza.compose.resources.stepping_down_to_leave
 import mobi.giza.compose.resources.require_signatures_sent
+import mobi.giza.compose.resources.change_proposed
+import mobi.giza.compose.ui.view.state.GovernanceStatus
 import mobi.giza.compose.resources.admin_badge
 import mobi.giza.compose.resources.holds_a_share
 import mobi.giza.compose.ui.view.state.AdminLeave
@@ -196,6 +198,7 @@ fun ChatRoomDetailScreen(
     val adminChangeRequested = stringResource(Res.string.admin_change_requested)
     val steppingDownToLeave = stringResource(Res.string.stepping_down_to_leave)
     val requireSignaturesSent = stringResource(Res.string.require_signatures_sent)
+    val changeProposed = stringResource(Res.string.change_proposed)
     val adminLabel = stringResource(Res.string.admin_badge)
     val shareLabel = stringResource(Res.string.holds_a_share)
     val rotationRequested = stringResource(Res.string.share_rotation_requested)
@@ -785,7 +788,10 @@ fun ChatRoomDetailScreen(
                                                             localChatRoom = chatRoomDetailUIState.localChatRoom,
                                                             memberPublicKey = memberPublicKey,
                                                         ) { failure ->
-                                                            notify(failure ?: removalRequested)
+                                                            // In a governed room the removal is a proposal
+                                                            // the group still has to sign.
+                                                            val governed = chatRoomDetailUIState.governance is GovernanceStatus.Governed
+                                                            notify(failure ?: if (governed) changeProposed else removalRequested)
                                                         }
                                                     } else {
                                                         confirmingAdminChange = action to memberPublicKey

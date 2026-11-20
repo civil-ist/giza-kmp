@@ -31,6 +31,7 @@ import mobi.giza.compose.repository.NostrRepository
 import mobi.giza.compose.ui.composable.navigation.routes.HomeRoute
 import mobi.giza.compose.ui.composable.navigation.routes.Route
 import mobi.giza.compose.ui.view.state.ChatRoomDetailUIState
+import mobi.giza.compose.ui.view.state.GovernanceStatus
 import mobi.giza.compose.ui.view.state.SharesSummary
 
 class ChatRoomDetailViewModel(
@@ -158,7 +159,10 @@ class ChatRoomDetailViewModel(
                 // can still help sign until the shares are rotated without them.
                 // A second act, offered rather than folded in -- it needs every
                 // remaining holder (docs/frost-share-refresh.md, Phase 9).
-                if (failure == null && heldShare) rotationOffer = RotationOffer(localChatRoom, memberPublicKey)
+                // Not for a removal the group has yet to sign: they are still in the
+                // room, and the offer would come before the fact it is about.
+                val proposed = (chatRoomDetailUIState as? ChatRoomDetailUIState.Loaded)?.governance is GovernanceStatus.Governed
+                if (failure == null && heldShare && !proposed) rotationOffer = RotationOffer(localChatRoom, memberPublicKey)
             }
         }
     }
