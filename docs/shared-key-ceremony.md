@@ -155,7 +155,7 @@ protocol checks this, so `ChillDkgRitualOrderingTest` does.
 ## Where a ceremony starts, and how one ends early
 
 A ceremony is started in exactly three places, each of which knows what it is
-for: group creation (`SelectChatRoomTypeViewModel`) for a new group's own key,
+for: group creation (`SelectQuorumViewModel`) for a new group's own key,
 the subgroup picker (`SelectSubgroupAdminsViewModel`) for a subgroup's, and
 `CreateSharedKeyScreen` for an existing NIP-17 group that has no key yet.
 `CeremonyEntryPointsJvmTest` counts them. `DkgRitualScreen` shows one ceremony,

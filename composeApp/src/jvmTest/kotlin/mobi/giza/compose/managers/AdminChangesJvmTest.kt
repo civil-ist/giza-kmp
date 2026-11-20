@@ -73,7 +73,10 @@ class AdminChangesJvmTest {
         .filter { it.messageType == ChatMessage.TYPE_ADMIN_ADDED || it.messageType == ChatMessage.TYPE_ADMIN_REMOVED }
     private suspend fun appGroup() = db.marmotEngine.groupManager.getGroup(routingId)!!
 
-    /** A convenient room, made as `SelectChatRoomTypeViewModel` makes one, with the stand-in in it. */
+    /**
+     * A convenient room, as Giza made one before every group was robust and a Bennu
+     * peer still does (docs/remove-convenient-groups.md), with the stand-in in it.
+     */
     private suspend fun convenientRoomWithMember() {
         seedProfile(user, "us")
         seedProfile(member.hex, "Dana")
@@ -270,9 +273,9 @@ class AdminChangesJvmTest {
 
     @Test
     fun `a robust group keeps at least three admins, and never fewer than its quorum`() {
-        assertEquals(3, mobi.giza.compose.database.model.types.ChatRoomType.minimumAdmins(threshold = null))
-        assertEquals(3, mobi.giza.compose.database.model.types.ChatRoomType.minimumAdmins(threshold = 2))
-        assertEquals(4, mobi.giza.compose.database.model.types.ChatRoomType.minimumAdmins(threshold = 4))
+        assertEquals(3, Quorum.minimumAdmins(threshold = null))
+        assertEquals(3, Quorum.minimumAdmins(threshold = 2))
+        assertEquals(4, Quorum.minimumAdmins(threshold = 4))
     }
 
     @Test

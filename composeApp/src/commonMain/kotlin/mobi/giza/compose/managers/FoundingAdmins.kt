@@ -31,7 +31,10 @@ object FoundingAdmins {
     private const val SHORTENED_PUBLIC_KEY_LENGTH = 12
 
     sealed interface Check {
-        /** No key behind the room -- a convenient group, run by its creator. */
+        /**
+         * No key behind the room: a one-to-one chat, a group made before every
+         * group was robust, or one a Bennu peer made. Run by its creator.
+         */
         data object NotKeyBacked : Check
 
         /**

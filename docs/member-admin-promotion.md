@@ -69,7 +69,7 @@ governance change is signed as a batch.
 |---|---|---|
 | **R1** | **Every admin holds a share of the group's key** | Promotion includes enrolling the new admin into the key. Demotion includes rotating the shares without them. A member row still shows **Admin** and **Holds a share** as two separate labels, because between the commit and the share work they disagree, and that disagreement is how a person sees that an enrollment or a rotation is still owed. |
 | **R2** | **Every commit is first a proposal, and becomes a commit only once the group's threshold signature is on it**, except a member's own leave and a member's own key update (D6) | No single admin can change a keyed room. An admin builds the commit and proposes it, `t` share holders sign an event that carries it, and only that signed event is published. Every device refuses a bare commit. |
-| **R3** | **A robust group always has at least three admins** | The floor `ChatRoomType.MINIMUM_ROBUST_GROUP_SIZE` already sets at creation becomes an invariant. Demotion, removal and leaving are refused when they would break it, and so is anything that would leave fewer admins than the quorum `t`. |
+| **R3** | **A robust group always has at least three admins** | The floor `ChatRoomType.MINIMUM_ROBUST_GROUP_SIZE` (now `Quorum.MINIMUM_GROUP_SIZE`) already sets at creation becomes an invariant. Demotion, removal and leaving are refused when they would break it, and so is anything that would leave fewer admins than the quorum `t`. |
 
 ### Which rooms they apply to
 
@@ -340,7 +340,8 @@ stands on it.
 
 1. One function, `MarmotInboundManager.reconcileAdmins(database, localChatRoom,
    mlsGroup)`, writes `adminAt` from `currentAdminIdentities()` and captions nothing.
-2. Call it wherever a room is made: `SelectChatRoomTypeViewModel.createMarmotChatRoom`,
+2. Call it wherever a room is made: `SelectChatRoomTypeViewModel.createMarmotChatRoom`
+   (since removed with the convenient group, [remove-convenient-groups.md](./remove-convenient-groups.md)),
    `MarmotOutboundDao.createMlsDirectMessageChatRoom`, and `MarmotGroupCreation`, in
    place of `stampAdmins`.
 3. Call it once, silently, for rooms already on devices, from
@@ -353,7 +354,7 @@ stands on it.
    [NostrDao.kt:1413](../composeApp/src/commonMain/kotlin/mobi/giza/compose/database/dao/NostrDao.kt:1413).
    It is passed in as `priorAdmins`. With no `priorAdmins`, there is no admin
    caption.
-5. Fix the KDoc on [ChatRoomType.kt:8](../composeApp/src/commonMain/kotlin/mobi/giza/compose/database/model/types/ChatRoomType.kt:8).
+5. Fix the KDoc on `ChatRoomType.kt:8` (the enum has since gone, [remove-convenient-groups.md](./remove-convenient-groups.md)).
    It says the admin list is "stamped into epoch 0", and it says a robust room's
    every member administers it. After this plan neither is true.
 
@@ -533,7 +534,8 @@ today's code.
 **One day.** Needs Phase 4 for the policy half. The UI and DAO halves can land
 earlier.
 
-- `ChatRoomType.minimumAdmins(t) = max(MINIMUM_ROBUST_GROUP_SIZE, t)`, one function
+- `ChatRoomType.minimumAdmins(t) = max(MINIMUM_ROBUST_GROUP_SIZE, t)` (now
+  `Quorum.minimumAdmins`), one function
   for all three checks (D8).
 - `GovernanceManager` refuses a demotion, an admin's removal or an admin's leave that
   would cross it, *before* proposing. The words name the fix: "A group needs at least

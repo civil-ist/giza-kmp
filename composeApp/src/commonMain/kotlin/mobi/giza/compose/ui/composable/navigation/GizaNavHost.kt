@@ -52,7 +52,7 @@ import mobi.giza.compose.ui.composable.SearchMemberToAddToChatRoomScreen
 import mobi.giza.compose.ui.composable.SearchResultScreen
 import mobi.giza.compose.ui.composable.SearchScreen
 import mobi.giza.compose.ui.composable.SelectChatRoomMembersScreen
-import mobi.giza.compose.ui.composable.SelectChatRoomTypeScreen
+import mobi.giza.compose.ui.composable.SelectQuorumScreen
 import mobi.giza.compose.ui.composable.ShareProfileScreen
 import mobi.giza.compose.ui.composable.SignInToProfileScreen
 import mobi.giza.compose.ui.composable.SocialPreconditionScreen
@@ -97,7 +97,7 @@ import mobi.giza.compose.ui.composable.navigation.routes.SearchRoute
 import mobi.giza.compose.ui.composable.navigation.routes.SelectChatRoomMembersRoute
 import mobi.giza.compose.ui.composable.navigation.routes.SelectSubgroupAdminsRoute
 import mobi.giza.compose.ui.composable.SelectSubgroupAdminsScreen
-import mobi.giza.compose.ui.composable.navigation.routes.SelectChatRoomTypeRoute
+import mobi.giza.compose.ui.composable.navigation.routes.SelectQuorumRoute
 import mobi.giza.compose.ui.composable.navigation.routes.ShareProfileRoute
 import mobi.giza.compose.ui.composable.navigation.routes.SignInRoute
 import mobi.giza.compose.ui.composable.navigation.routes.SocialPreconditionRoute
@@ -542,9 +542,9 @@ fun GizaNavHost(
                     name = route.name,
                     description = route.description,
                     nostrRepository = databaseNostrRepository,
-                    onNavigateToRoute = { selectChatRoomTypeRoute ->
+                    onNavigateToRoute = { selectQuorumRoute ->
                         navController.navigate(
-                            selectChatRoomTypeRoute
+                            selectQuorumRoute
                         )
                     },
                     onNavigateBack = {
@@ -627,10 +627,10 @@ fun GizaNavHost(
                     onDone = { navController.popBackStack() }
                 )
             }
-            composable<SelectChatRoomTypeRoute> { backStackEntry ->
-                val route = backStackEntry.toRoute<SelectChatRoomTypeRoute>()
+            composable<SelectQuorumRoute> { backStackEntry ->
+                val route = backStackEntry.toRoute<SelectQuorumRoute>()
 
-                SelectChatRoomTypeScreen(
+                SelectQuorumScreen(
                     activeUserPublicKey = route.activeUserPublicKey,
                     name = route.name,
                     description = route.description,

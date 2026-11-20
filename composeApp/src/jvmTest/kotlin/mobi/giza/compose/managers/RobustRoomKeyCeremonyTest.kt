@@ -28,7 +28,7 @@ import kotlin.test.assertTrue
  * there is no group state to change, and a different member set is simply a
  * different room -- so the only thing that can carry it is a t-of-n key the
  * members generate together. Everything that ceremony needs is settled the
- * moment the room exists, so `SelectChatRoomTypeViewModel.createNip17ChatRoom`
+ * moment the room exists, so `SelectQuorumViewModel.createGroup`
  * opens one there and then rather than leaving it for somebody to find a button
  * for. These are the properties that has to hold to.
  *

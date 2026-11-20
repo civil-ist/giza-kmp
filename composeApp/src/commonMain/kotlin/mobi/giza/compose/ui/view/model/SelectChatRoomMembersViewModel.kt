@@ -12,10 +12,11 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import mobi.giza.compose.database.model.NegentropySynchronizeRequest
 import mobi.giza.compose.database.model.Profile
 import mobi.giza.compose.database.model.types.SynchronizationFilter
+import mobi.giza.compose.managers.Quorum
 import mobi.giza.compose.nostr.Relays
 import mobi.giza.compose.repository.NostrRepository
 import mobi.giza.compose.ui.composable.navigation.routes.Route
-import mobi.giza.compose.ui.composable.navigation.routes.SelectChatRoomTypeRoute
+import mobi.giza.compose.ui.composable.navigation.routes.SelectQuorumRoute
 import mobi.giza.compose.ui.view.state.SelectChatRoomMembersUIState
 import co.touchlab.kermit.Logger
 import com.vitorpamplona.quartz.marmot.mip00KeyPackages.KeyPackageEvent
@@ -29,7 +30,12 @@ import kotlinx.coroutines.launch
  *
  * Only profiles already in the local store are offered — this screen is a
  * picker, not a directory search. Nothing is persisted here; the picked keys
- * ride on to [SelectChatRoomTypeViewModel], which mints the group.
+ * ride on to [SelectQuorumViewModel], which mints the group.
+ *
+ * It holds the floor every group is made on, [Quorum.MINIMUM_GROUP_SIZE]: the
+ * creator plus [minimumOthers]. A smaller group cannot carry a quorum, and two
+ * people who want to talk have a direct message. See
+ * docs/remove-convenient-groups.md, D2.
  */
 class SelectChatRoomMembersViewModel(
     val activeUserPublicKey: HexKey,
@@ -47,6 +53,27 @@ class SelectChatRoomMembersViewModel(
     /** Public keys the user has ticked, in the order they were ticked. */
     val selectedPublicKeys = mutableStateListOf<HexKey>()
 
+    /**
+     * Fewest people to pick. The creator counts toward the floor, as a subgroup's
+     * coordinator does: asking for three *others* would quietly build a group of four.
+     */
+    val minimumOthers: Int = Quorum.MINIMUM_GROUP_SIZE - 1
+
+    /** Whether enough people are picked for a group to be made. */
+    fun canContinue(): Boolean = selectedPublicKeys.size >= minimumOthers
+
+    /** How many more people have to be picked before the group can be made. */
+    fun stillToPick(): Int = (minimumOthers - selectedPublicKeys.size).coerceAtLeast(0)
+
+    /**
+     * Whether the store holds enough people for a group at all. When it does not,
+     * the screen says so up front rather than offering a list that can never get
+     * past a disabled button.
+     */
+    fun canMakeAGroup(): Boolean =
+        (selectChatRoomMembersUIState as? SelectChatRoomMembersUIState.Loaded)
+            ?.profiles?.size?.let { it >= minimumOthers } == true
+
     fun initiate() {
         viewModelScope.launch(Dispatchers.IO) {
             val profiles = nostrRepository.searchableProfiles(
@@ -57,9 +84,10 @@ class SelectChatRoomMembersViewModel(
                 profiles = profiles
             )
 
-            // Ask for everybody's key package up front: by the time the user has finished
-            // ticking names and chosen how the group is run, the relay round trip is
-            // usually done, so creating the group doesn't have to sit and wait for it.
+            // Ask for everybody's key package up front. The NIP-17 room the group starts
+            // in needs none, but the admin room `MarmotGroupCreation` makes once the key
+            // ceremony completes does -- and by then the relay round trip is usually
+            // long done, so that step doesn't have to sit and wait for it.
             scheduleKeyPackageEventSynchronization(profiles)
         }
     }
@@ -72,13 +100,17 @@ class SelectChatRoomMembersViewModel(
 
     fun isSelected(publicKey: HexKey): Boolean = selectedPublicKeys.contains(publicKey)
 
-    fun selectChatRoomType(
+    fun selectQuorum(
         onNavigateToRoute: (Route) -> Unit
     ) {
-        logger.d("selectChatRoomType with ${selectedPublicKeys.size} member(s)")
+        // Belt and braces alongside the disabled button: the next screen refuses a
+        // group this small too, but it should never be asked.
+        if (!canContinue()) return
+
+        logger.d("selectQuorum with ${selectedPublicKeys.size} member(s)")
 
         onNavigateToRoute.invoke(
-            SelectChatRoomTypeRoute(
+            SelectQuorumRoute(
                 activeUserPublicKey = activeUserPublicKey,
                 name = name,
                 description = description,

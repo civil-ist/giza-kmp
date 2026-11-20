@@ -74,6 +74,13 @@ sealed interface ChatRoomDetailUIState {
          */
         val canGovern: Boolean = false,
         /**
+         * Whether the room takes new members: a Marmot room with a threshold key
+         * behind it, still open. A one-to-one chat and a group its creator runs
+         * alone take none -- inviting a third person is how one would become a
+         * group run by one person. docs/remove-convenient-groups.md, D7.
+         */
+        val canInvite: Boolean = false,
+        /**
          * The group's lifecycle says it is over. Absorbing: nothing is sent into it
          * and nobody rejoins, so every write entrance is hidden and the room says so.
          */
@@ -136,6 +143,14 @@ sealed interface ChatRoomDetailUIState {
          * Phase 5.
          */
         val adminRoomId: String? = null,
+        /**
+         * Who runs this group alone, when it is one: a Marmot room with no key
+         * behind it, more than two members and one admin -- a group made before
+         * every group was robust, or one a Bennu peer made. Null for every other
+         * room, a one-to-one chat included, since one person running a chat for
+         * two is not news. docs/remove-convenient-groups.md, Phase 5.
+         */
+        val soleAdminName: String? = null,
     ): ChatRoomDetailUIState
 
     data class Error(
