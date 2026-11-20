@@ -42,5 +42,14 @@ enum class MarmotProfile(
          * read only by the creation sites.
          */
         val DEFAULT_FOR_NEW_ROOMS: MarmotProfile = CURRENT
+
+        /**
+         * The profiles this app publishes a KeyPackage for. The current one alone,
+         * since the rollout retired the legacy slot -- docs/marmot-v2.md, Phase 9: it
+         * existed only for builds that decode kind:30443 content as a bare KeyPackage
+         * to invite people with, and the current-profile leaf advertises `0xF2EE`, so
+         * a legacy room this app is still in can invite with it.
+         */
+        val PUBLISHED: Set<MarmotProfile> = setOf(CURRENT)
     }
 }

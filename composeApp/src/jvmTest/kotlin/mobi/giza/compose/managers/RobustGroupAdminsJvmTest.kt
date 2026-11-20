@@ -52,7 +52,7 @@ import mobi.giza.compose.nostr.MarmotProfile
 class RobustGroupAdminsJvmTest {
 
     /** One phone: its own database, as in the app, and nothing shared with the others. */
-    private class Phone(profile: MarmotProfile) : AutoCloseable {
+    private class Phone : AutoCloseable {
         val keyPair = KeyPair()
         val publicKey: HexKey = keyPair.pubKey.toHexKey()
         val db: GizaDatabase = getRoomDatabase(Room.inMemoryDatabaseBuilder<GizaDatabase>())
@@ -64,13 +64,16 @@ class RobustGroupAdminsJvmTest {
         lateinit var keyPackage: MarmotKeyPackage
 
         val ready: suspend () -> Unit = {
-            marmotRepository.publishMarmotKeyPackageBundle(keyPair, setOf(profile))
+            // The one package the app publishes, whichever profile the room is on: a
+            // legacy room invites with the current-profile package since the legacy
+            // slot was retired (docs/marmot-v2.md, Phase 9).
+            marmotRepository.publishMarmotKeyPackageBundle(keyPair)
             val bundle = db.marmotKeyPackageBundleDao().getAllMarmotKeyPackageBundles(publicKey).single()
             keyPackage = MarmotKeyPackage(
                 id = bundle.id,
                 publicKey = publicKey,
                 tlsEncodedMarmotKeyPackage = bundle.tlsEncodedMarmotKeyPackage,
-                profile = profile.wireName,
+                profile = MarmotProfile.CURRENT.wireName,
             )
         }
 
@@ -98,7 +101,7 @@ class RobustGroupAdminsJvmTest {
      * as `CeremonyFollowThrough` does after a ceremony, and the other two join it.
      */
     private suspend fun foundedRoom(profile: MarmotProfile, size: Int = 3): List<Phone> {
-        val phones = List(size) { Phone(profile) }
+        val phones = List(size) { Phone() }
         phones.forEach { it.ready() }
         phones.forEach { phone -> phones.forEach { MarmotStandIn.seedProfile(phone.db, it.publicKey) } }
 
@@ -210,7 +213,7 @@ class RobustGroupAdminsJvmTest {
         val founders = phones.map { it.publicKey }.toSet()
         val creator = phones.first()
 
-        Phone(profile).use { later ->
+        Phone().use { later ->
             later.ready()
             (phones + later).forEach { phone -> (phones + later).forEach { MarmotStandIn.seedProfile(phone.db, it.publicKey) } }
 
@@ -304,7 +307,7 @@ class RobustGroupAdminsJvmTest {
     @Test
     fun `a founding invite that never went out is finished, and every founder is an admin`(): Unit = runBlocking {
         listOf(MarmotProfile.LEGACY, MarmotProfile.CURRENT).forEach { profile ->
-            val phones = List(3) { Phone(profile) }
+            val phones = List(3) { Phone() }
             try {
                 phones.forEach { it.ready() }
                 phones.forEach { phone -> phones.forEach { MarmotStandIn.seedProfile(phone.db, it.publicKey) } }

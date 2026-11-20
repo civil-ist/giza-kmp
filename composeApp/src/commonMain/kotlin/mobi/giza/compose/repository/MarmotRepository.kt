@@ -11,13 +11,13 @@ import kotlinx.coroutines.flow.Flow
 interface MarmotRepository {
 
     /**
-     * Publish this identity's KeyPackages -- one per profile in [profiles], both by
-     * default -- and keep the bundles that back them. Needs a [keyPair] that can sign:
+     * Publish this identity's KeyPackages -- one per profile in [profiles], each
+     * profile this app publishes by default -- and keep the bundles that back them. Needs a [keyPair] that can sign:
      * the current profile's leaf carries a proof only the account key can make.
      */
     suspend fun publishMarmotKeyPackageBundle(
         keyPair: KeyPair,
-        profiles: Set<MarmotProfile> = MarmotProfile.entries.toSet(),
+        profiles: Set<MarmotProfile> = MarmotProfile.PUBLISHED,
     )
 
     suspend fun rotateMarmotKeyPackageBundle(marmotKeyPackageBundle: MarmotKeyPackageBundle)
