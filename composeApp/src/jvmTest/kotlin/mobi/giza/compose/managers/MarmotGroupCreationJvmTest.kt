@@ -83,7 +83,7 @@ class MarmotGroupCreationJvmTest {
             purpose = "Admins of Ekklesia.",
             // A group of one, so nothing has to be invited and no key package has
             // to be found. The flag is the whole of what is being tested.
-            adminPublicKeys = setOf(user),
+            adminPublicKeys = setOf(user), minimumAdmins = Quorum.MINIMUM_GROUP_SIZE,
             userPublicKey = user,
             keyPair = keyPair,
         )
@@ -112,7 +112,7 @@ class MarmotGroupCreationJvmTest {
             groupId = groupId,
             name = "#Ekklesia",
             purpose = "Admins of Ekklesia.",
-            adminPublicKeys = setOf(user),
+            adminPublicKeys = setOf(user), minimumAdmins = Quorum.MINIMUM_GROUP_SIZE,
             userPublicKey = user,
             keyPair = keyPair,
         )
@@ -148,7 +148,7 @@ class MarmotGroupCreationJvmTest {
             // so a caller that forgot would mark the room on no device at all.
             name = "Ekklesia",
             purpose = "Admins of Ekklesia.",
-            adminPublicKeys = setOf(user),
+            adminPublicKeys = setOf(user), minimumAdmins = Quorum.MINIMUM_GROUP_SIZE,
             userPublicKey = user,
             keyPair = keyPair,
         )
@@ -176,7 +176,7 @@ class MarmotGroupCreationJvmTest {
             groupId = groupId,
             name = "#Ekklesia",
             purpose = "Admins of Ekklesia.",
-            adminPublicKeys = setOf(user),
+            adminPublicKeys = setOf(user), minimumAdmins = Quorum.MINIMUM_GROUP_SIZE,
             userPublicKey = user,
             keyPair = keyPair,
         )
@@ -274,6 +274,9 @@ class MarmotGroupCreationJvmTest {
 
                 val group = assertNotNull(created.room.chatRoom.toMlsGroup())
                 assertEquals(founders, group.currentAdminIdentities(), "${owner.pubKey.toHexKey().take(8)}'s room")
+                // Born needing the group's signature, with the floor its 2-of-3 quorum
+                // sets: nothing to switch on later. docs/remove-convenient-groups.md.
+                assertEquals(Quorum.minimumAdmins(threshold = 2), GovernanceGate.minimumAdmins(group), "the room was born without the rule")
             }
         } finally {
             alicesDb.close()
@@ -332,7 +335,7 @@ class MarmotGroupCreationJvmTest {
             groupId = groupId,
             name = "#Ekklesia",
             purpose = "Admins of Ekklesia.",
-            adminPublicKeys = setOf(user),
+            adminPublicKeys = setOf(user), minimumAdmins = Quorum.MINIMUM_GROUP_SIZE,
             userPublicKey = user,
             keyPair = keyPair,
             profile = MarmotProfile.CURRENT,
@@ -368,7 +371,7 @@ class MarmotGroupCreationJvmTest {
             groupId = groupId,
             name = "#Ekklesia",
             purpose = "Admins of Ekklesia.",
-            adminPublicKeys = setOf(user),
+            adminPublicKeys = setOf(user), minimumAdmins = Quorum.MINIMUM_GROUP_SIZE,
             userPublicKey = user,
             keyPair = keyPair,
             profile = MarmotProfile.LEGACY,
@@ -396,7 +399,7 @@ class MarmotGroupCreationJvmTest {
             groupId = groupId,
             name = "#Ekklesia",
             purpose = "Admins of Ekklesia.",
-            adminPublicKeys = setOf(user),
+            adminPublicKeys = setOf(user), minimumAdmins = Quorum.MINIMUM_GROUP_SIZE,
             userPublicKey = user,
             keyPair = keyPair,
             profile = MarmotProfile.CURRENT,

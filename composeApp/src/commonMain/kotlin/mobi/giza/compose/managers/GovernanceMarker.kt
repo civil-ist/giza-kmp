@@ -5,8 +5,12 @@ package mobi.giza.compose.managers
  * group's signature, and how few admins it may ever have. docs/member-admin-promotion.md,
  * D4 and D8.
  *
- * In the group's state, so every device that applies the commit adding it enforces
- * the rule from the same epoch, and reads the same floor: a floor each device worked
+ * Written into a keyed room's epoch-0 description when it is made
+ * (`MarmotGroupCreation.createFor`), so there is no later moment it is switched on
+ * and nobody it waits for; docs/remove-convenient-groups.md, "After the build".
+ *
+ * In the group's state, so every device enforces the rule from the same epoch, and
+ * reads the same floor: a floor each device worked
  * out for itself from the ceremony it happens to hold would differ between a founder
  * and a member welcomed later, and the two would disagree about a commit. The
  * description is the one free text the current profile offers, which is why

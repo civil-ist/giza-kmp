@@ -1182,12 +1182,7 @@ fun ChatRoomDetailScreen(
 
                             chatRoomDetailUIState.governance?.let { governance ->
                                 item {
-                                    GovernanceSection(
-                                        governance = governance,
-                                        canGovern = chatRoomDetailUIState.canGovern,
-                                        nameOf = nameOf,
-                                        me = chatRoomDetailUIState.localChatRoom.chatRoom.userPublicKey,
-                                    )
+                                    GovernanceSection(governance = governance)
                                 }
                             }
 

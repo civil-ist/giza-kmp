@@ -73,7 +73,7 @@ class PublishBeforeApplyJvmTest {
         seedProfile(user)
         val outcome = MarmotGroupCreation.create(
             database = db, chatRepository = chatRepository, groupId = roomId, name = "#room",
-            purpose = "Admins.", adminPublicKeys = setOf(user), userPublicKey = user, keyPair = keyPair,
+            purpose = "Admins.", adminPublicKeys = setOf(user), minimumAdmins = null, userPublicKey = user, keyPair = keyPair,
             profile = MarmotProfile.CURRENT,
         )
         assertIs<MarmotGroupCreation.Outcome.Created>(outcome)

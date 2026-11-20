@@ -14,7 +14,6 @@ import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerSync
 import kotlin.test.AfterTest
 import mobi.giza.compose.extensions.toHex
 import mobi.giza.compose.ui.view.state.GovernanceStatus
-import mobi.giza.compose.nostr.frost.GovernanceSupportEvent
 import mobi.giza.compose.database.repository.DatabaseNostrRepository
 import mobi.giza.compose.database.repository.DatabaseChatRepository
 import kotlin.test.assertIs
@@ -217,40 +216,7 @@ class GovernanceGateJvmTest {
         assertEquals(setOf(dana.hex, userHex), appGroup().currentAdminIdentities())
     }
 
-    // --- Phase 4b: who can follow, and the switch ---------------------------------
-
     private val erin = MarmotStandIn()
-
-    /** Erin joins Dana's room, by Dana's bare commit; the app applies it. */
-    private suspend fun erinJoins() {
-        MarmotStandIn.seedProfile(db, erin.hex, "Erin")
-        erin.makeBundle()
-        val add = dana.commitLocally(routingId) { dana.manager.addMember(routingId, erin.bundle.keyPackage.toTlsBytes()) }
-        erin.manager.processWelcome(assertNotNull(add.welcomeBytes), erin.bundle)
-        erin.inbound.trackGroup(routingId)
-        MarmotStandIn.storeInApp(db, user, commitEvent(add))
-    }
-
-    /** Dana makes [admins] the admin list by a bare commit, which Erin and the app apply. */
-    private suspend fun danaSetsAdminsBare(admins: List<String>) {
-        val commit = dana.commitLocally(routingId) {
-            val staged = dana.manager.stageAppDataUpdate(routingId, AdminPolicyV1.COMPONENT_ID, AdminPolicyV1.ofHex(admins).encode())
-            dana.manager.installState(routingId, staged.pendingState)
-            staged.result
-        }
-        val event = commitEvent(commit)
-        erin.inbound.processGroupEvent(event)
-        MarmotStandIn.storeInApp(db, user, event)
-    }
-
-    /** [member] says, in the room, that their device follows signed commits. */
-    private suspend fun says(member: MarmotStandIn) {
-        val payload = MarmotAppEvent.build(
-            pubKey = member.hex, kind = GovernanceSupportEvent.KIND, content = "", createdAt = 1_700_000_002,
-            tags = GovernanceSupportEvent.assembleTags(roomId),
-        ).encodeToPayload()
-        MarmotStandIn.storeInApp(db, user, member.outbound.buildGroupEventFromBytes(routingId, payload).signedEvent)
-    }
 
     private suspend fun room() = db.chatRoomDao().findChatRoomById(roomId)!!
 
@@ -262,146 +228,6 @@ class GovernanceGateJvmTest {
             .first { db.broadcastNostrEventRequestDao().getFirstBroadcastNostrEventRequestByNostrEventId(it.id)?.status == "pending" }
         nostrRepository.broadcastProcessed(db.broadcastNostrEventRequestDao().getFirstBroadcastNostrEventRequestByNostrEventId(event.id)!!, "published")
         return event.toGroupEvent(userHex)!!
-    }
-
-    /** Takes back what this device said, as a device that joined before joining said it. */
-    private suspend fun forgetOurSupport() {
-        db.marmotInnerEventDao().getByChatRoomAndKinds(roomId, listOf(GovernanceSupportEvent.KIND))
-            .filter { it.publicKey == userHex }
-            .forEach { db.marmotInnerEventDao().deleteById(it.id) }
-        assertFalse(userHex in GovernanceSupport.supporters(db, roomId))
-    }
-
-    @Test
-    fun `a member welcomed into a keyed room says it on joining`() = runBlocking {
-        // Nobody else says anything after the Welcome: what the others said before it
-        // is at an epoch this device cannot read. docs/remove-convenient-groups.md.
-        governedRoom(governed = false)
-
-        assertTrue(userHex in GovernanceSupport.supporters(db, roomId), "joining did not say it")
-        assertEquals(setOf(dana.hex), GovernanceSupport.missing(db, roomId, appGroup()))
-    }
-
-    @Test
-    fun `a device that joined before joining said it says it when it starts`() = runBlocking {
-        governedRoom(governed = false)
-        forgetOurSupport()
-
-        assertEquals(1, chatRepository.announceGovernanceSupport())
-        assertTrue(userHex in GovernanceSupport.supporters(db, roomId))
-        assertEquals(0, chatRepository.announceGovernanceSupport(), "said twice")
-    }
-
-    private val frank = MarmotStandIn()
-
-    /** Frank joins Dana's room after Erin, by Dana's bare commit; Erin and the app apply it. */
-    private suspend fun frankJoins() {
-        MarmotStandIn.seedProfile(db, frank.hex, "Frank")
-        frank.makeBundle()
-        val add = dana.commitLocally(routingId) { dana.manager.addMember(routingId, frank.bundle.keyPackage.toTlsBytes()) }
-        frank.manager.processWelcome(assertNotNull(add.welcomeBytes), frank.bundle)
-        frank.inbound.trackGroup(routingId)
-        val event = commitEvent(add)
-        erin.inbound.processGroupEvent(event)
-        MarmotStandIn.storeInApp(db, user, event)
-    }
-
-    @Test
-    fun `the first admin's device switches the rule on by itself once everyone has said it`() = runBlocking {
-        // Dana made the room and holds its first leaf; once she is no admin, the app's
-        // leaf is the lowest an admin holds, and the switch is the app's to make.
-        governedRoom(governed = false)
-        erinJoins()
-        frankJoins()
-        val admins = listOf(userHex, erin.hex, frank.hex)
-        val commit = dana.commitLocally(routingId) {
-            val staged = dana.manager.stageAppDataUpdate(routingId, AdminPolicyV1.COMPONENT_ID, AdminPolicyV1.ofHex(admins).encode())
-            dana.manager.installState(routingId, staged.pendingState)
-            staged.result
-        }
-        val event = commitEvent(commit)
-        erin.inbound.processGroupEvent(event)
-        frank.inbound.processGroupEvent(event)
-        MarmotStandIn.storeInApp(db, user, event)
-        assertEquals(userHex, GovernanceSupport.switcherOf(appGroup()))
-
-        says(dana)
-        says(erin)
-        GovernanceFollowThrough.pass(db, user)
-        assertFalse(GovernanceGate.isGoverned(appGroup()), "switched on before Frank said it")
-
-        says(frank)
-        GovernanceFollowThrough.pass(db, user)
-        okTheLatestCommit()
-
-        assertTrue(GovernanceGate.isGoverned(appGroup()), "nobody pressed anything, and nothing happened")
-        assertEquals(0, GovernanceSupport.switchWhereOwed(db, userHex), "switched twice")
-    }
-
-    @Test
-    fun `a device that is not the first admin leaves the switch to it`() = runBlocking {
-        // Every admin's device switching the moment the last member said it would be two
-        // commits at one epoch, which the library cannot settle for their authors.
-        governedRoom(governed = false)
-        erinJoins()
-        danaSetsAdminsBare(listOf(dana.hex, userHex, erin.hex))
-        says(dana)
-        says(erin)
-        assertEquals(GovernanceStatus.Ready(minimumAdmins = 3, switcher = dana.hex), chatRepository.governanceStatus(roomId))
-
-        GovernanceFollowThrough.pass(db, user)
-
-        assertEquals(0, GovernanceSupport.switchWhereOwed(db, userHex))
-        assertFalse(GovernanceGate.isGoverned(appGroup()))
-        assertTrue(db.marmotCommitResultDao().let { dao ->
-            db.nostrEventDao().getMLSGroupEvents(since = kotlin.time.Instant.fromEpochSeconds(0), limit = 50)
-                .none { it.kind == GroupEvent.KIND && dao.getMarmotCommitRequestById(it.id) != null }
-        }, "the app sent a commit of its own")
-    }
-
-    @Test
-    fun `hearing another member say it, this device says it back`() = runBlocking {
-        governedRoom(governed = false)
-        forgetOurSupport()
-
-        says(dana)
-
-        assertTrue(userHex in GovernanceSupport.supporters(db, roomId), "the app did not answer")
-        assertTrue(dana.hex in GovernanceSupport.supporters(db, roomId))
-    }
-
-    @Test
-    fun `the switch waits for every member, then turns the rule on for everyone`() = runBlocking {
-        governedRoom(governed = false)
-        erinJoins()
-        danaSetsAdminsBare(listOf(dana.hex, userHex, erin.hex))
-        says(dana)
-
-        val waiting = assertIs<GovernanceStatus.Waiting>(chatRepository.governanceStatus(roomId))
-        assertEquals(setOf(erin.hex), waiting.missing)
-        val refusal = assertFailsWith<IllegalStateException> { chatRepository.requireSignatures(room()) }
-        assertTrue("Erin" in refusal.message.orEmpty(), refusal.message)
-
-        says(erin)
-        assertEquals(GovernanceStatus.Ready(minimumAdmins = 3, switcher = dana.hex), chatRepository.governanceStatus(roomId))
-
-        chatRepository.requireSignatures(room())
-        val switch = okTheLatestCommit()
-
-        assertEquals(3, GovernanceGate.minimumAdmins(appGroup()), "the rule is not on here")
-        dana.inbound.processGroupEvent(switch)
-        assertEquals(3, GovernanceMarker.minimumAdmins(dana.manager.getGroup(routingId)!!.roomDescription()), "the rule did not reach Dana")
-        assertEquals(GovernanceStatus.Governed(3), chatRepository.governanceStatus(roomId))
-
-        // And from here, Dana's bare commit is refused.
-        val epoch = appGroup().epoch
-        val bare = dana.commitLocally(routingId) {
-            val staged = dana.manager.stageAppDataUpdate(routingId, AdminPolicyV1.COMPONENT_ID, AdminPolicyV1.ofHex(listOf(dana.hex, userHex)).encode())
-            dana.manager.installState(routingId, staged.pendingState)
-            staged.result
-        }
-        MarmotStandIn.storeInApp(db, user, commitEvent(bare))
-        assertEquals(epoch, appGroup().epoch, "a bare commit landed after the switch")
     }
 
     // --- Phase 5: this device proposes, the group signs, this device publishes ------

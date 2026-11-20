@@ -257,13 +257,6 @@ interface ChatRepository {
     suspend fun reconcileAdminFlags(): Int
 
     /**
-     * Says, in every keyed room this device is in, that it follows signed commits,
-     * for the rooms joined before joining said it. Once per start. See
-     * `GovernanceSupport.announceAll`.
-     */
-    suspend fun announceGovernanceSupport(): Int
-
-    /**
      * Takes every key ceremony [keyPair] coordinated from a key to a working room,
      * until cancelled: asks the group to sign its key state (a subgroup's parent to
      * certify it first) and creates the room. See `CeremonyFollowThrough` and
@@ -325,8 +318,6 @@ interface ChatRepository {
      */
     suspend fun governanceStatus(chatRoomId: String): GovernanceStatus?
 
-    /** Makes a keyed room's changes need the group's signature. Throws with words a person can act on. */
-    suspend fun requireSignatures(localChatRoom: LocalChatRoom)
 
     /**
      * Removes [memberPublicKey] from a current-profile room this device administers:
@@ -595,8 +586,6 @@ interface ChatRepository {
 
             override suspend fun reconcileAdminFlags(): Int = 0
 
-            override suspend fun announceGovernanceSupport(): Int = 0
-
 
             override suspend fun sendChatMessage(
                 text: String,
@@ -635,7 +624,6 @@ interface ChatRepository {
 
             override suspend fun governanceStatus(chatRoomId: String): GovernanceStatus? = null
 
-            override suspend fun requireSignatures(localChatRoom: LocalChatRoom) = Unit
 
             override suspend fun promoteMember(localChatRoom: LocalChatRoom, memberPublicKey: HexKey) = Unit
 
