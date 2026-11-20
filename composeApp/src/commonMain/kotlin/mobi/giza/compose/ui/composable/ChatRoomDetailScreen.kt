@@ -89,6 +89,7 @@ import mobi.giza.compose.resources.couldn_t_leave_the_group
 import mobi.giza.compose.resources.admin_change_requested
 import mobi.giza.compose.resources.stepping_down_to_leave
 import mobi.giza.compose.resources.change_proposed
+import mobi.giza.compose.resources.step_down_requested
 import mobi.giza.compose.resources.admin_offer_sent
 import mobi.giza.compose.resources.promotion_accepted
 import mobi.giza.compose.ui.view.state.GovernanceStatus
@@ -244,6 +245,7 @@ fun ChatRoomDetailScreen(
     val adminChangeRequested = stringResource(Res.string.admin_change_requested)
     val steppingDownToLeave = stringResource(Res.string.stepping_down_to_leave)
     val changeProposed = stringResource(Res.string.change_proposed)
+    val stepDownRequested = stringResource(Res.string.step_down_requested)
     val adminOfferSent = stringResource(Res.string.admin_offer_sent)
     val promotionAccepted = stringResource(Res.string.promotion_accepted)
     val adminLabel = stringResource(Res.string.admin)
@@ -390,6 +392,7 @@ fun ChatRoomDetailScreen(
                                 notify(
                                     failure ?: when {
                                         governed && action == MemberAction.MAKE_ADMIN -> adminOfferSent
+                                        governed && action == MemberAction.STEP_DOWN -> stepDownRequested
                                         governed -> changeProposed
                                         else -> adminChangeRequested
                                     }

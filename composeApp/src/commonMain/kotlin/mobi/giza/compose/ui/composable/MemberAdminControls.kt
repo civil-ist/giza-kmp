@@ -53,6 +53,7 @@ import mobi.giza.compose.resources.step_down_and_leave
 import mobi.giza.compose.resources.step_down_and_leave_body
 import mobi.giza.compose.resources.step_down_as_admin
 import mobi.giza.compose.resources.step_down_body
+import mobi.giza.compose.resources.step_down_body_keyed
 import mobi.giza.compose.resources.step_down_title
 import mobi.giza.compose.ui.theme.spacing
 import mobi.giza.compose.ui.composable.widgets.Decorative
@@ -125,7 +126,7 @@ internal fun ConfirmAdminChangeDialog(
         )
         MemberAction.STEP_DOWN -> Triple(
             stringResource(Res.string.step_down_title),
-            stringResource(Res.string.step_down_body),
+            stringResource(if (keyed) Res.string.step_down_body_keyed else Res.string.step_down_body),
             stringResource(Res.string.step_down),
         )
         // Removal keeps the immediate action it always had.
