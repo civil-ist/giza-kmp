@@ -128,6 +128,7 @@
     <string name="disband_group_instead">Disband group instead</string>
     <string name="governance_on">Changes to who is in this group need the group's signature. It always keeps at least %1$d admins.</string>
     <string name="make_admin_body_keyed">They'll be asked to accept, then the group signs it, and they'll hold a share of the group's key and be asked to approve its changes.</string>
+    <string name="make_admin_rotates_first">The group's shares are rotated first. Nobody needs to approve that, and they're asked once it's done.</string>
     <string name="remove_as_admin_body_keyed">Once the group signs it, they stay in the group as a member and their share of the group's key is rotated away.</string>
     <string name="admin_offer_sent">Asked; they become an admin once they accept and the group signs it</string>
     <string name="promotion_offer_body">%1$s asked you to become an admin. You'll hold a share of the group's key, and be asked to approve its changes.</string>
