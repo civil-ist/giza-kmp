@@ -1,14 +1,20 @@
 package mobi.giza.compose.managers
 
 import co.touchlab.kermit.Logger
+import com.vitorpamplona.marmot.groups.currentAdminIdentities
+import com.vitorpamplona.marmot.groups.currentGroupState
 import com.vitorpamplona.mls.group.MlsGroup
+import com.vitorpamplona.mls.tree.Credential
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
+import com.vitorpamplona.quartz.nip01Core.core.toHexKey
+import kotlinx.coroutines.CancellationException
 import com.vitorpamplona.quartz.nip01Core.crypto.EventHasher
 import kotlin.time.Clock
 import kotlin.time.Instant
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.nostr.MarmotProfile
 import mobi.giza.compose.database.model.MarmotInnerEvent
+import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
 import mobi.giza.compose.nostr.frost.GovernanceSupportEvent
 
 /**
@@ -18,6 +24,9 @@ import mobi.giza.compose.nostr.frost.GovernanceSupportEvent
  * The rule cannot be switched on while anybody in the room would be left behind
  * by it: a device that does not know it applies the bare commits Giza drops and
  * reads none of the envelopes, and is in a different group from the first change.
+ * Once everybody has, one device switches the rule on by itself ([switchWhereOwed]);
+ * nobody opens a screen or presses anything.
+ *
  * So each device says, once per room, that it can follow: when it is welcomed in,
  * when it starts, when the room's screen is opened, and back when it hears another
  * say it.
@@ -85,6 +94,75 @@ object GovernanceSupport {
                 announce(database, chatRoomId, group, room.chatRoom.userPublicKey)
             }.getOrElse {
                 logger.e("Could not say $chatRoomId follows signed commits", it)
+                false
+            }
+        }
+
+    /**
+     * The one device that switches [group]'s rule on: the admin in its lowest leaf --
+     * in a room as it was made, its creator. Null when no admin holds a leaf.
+     *
+     * One, because the library settles two commits made at the same epoch for every
+     * device that only watched them, but not for the two that made them: those swap
+     * branches and stay apart (docs/marmot-v2.md, Phase 8). Every admin switching the
+     * moment the last member said it would be exactly that race. The lowest leaf is
+     * read off the group's state, so every device names the same one without a word
+     * between them.
+     */
+    fun switcherOf(group: MlsGroup): HexKey? {
+        val admins = group.currentAdminIdentities()
+        return group.members()
+            .sortedBy { (leafIndex, _) -> leafIndex }
+            .firstNotNullOfOrNull { (_, leaf) ->
+                (leaf.credential as? Credential.Basic)?.identity?.toHexKey()?.takeIf { it in admins }
+            }
+    }
+
+    /**
+     * Whether this device owes [room] the switch now: a keyed room on the current
+     * profile, open, not yet requiring the group's signature, whose [switcherOf] is
+     * this device's account, where every member has said they follow signed commits
+     * and enough of them are admins. The checks `requireSignatures` makes, read first
+     * so a room that is not ready is passed over rather than refused.
+     */
+    suspend fun switchOwed(database: GizaDatabase, room: LocalChatRoom, group: MlsGroup): Boolean {
+        val me = room.chatRoom.userPublicKey
+        if (room.chatRoom.leftGroupAt != null || room.chatRoom.marmotProfile() != MarmotProfile.CURRENT) return false
+        if (!AdminGovernance.isKeyedRoom(group) || GovernanceGate.isGoverned(group)) return false
+        if (group.currentGroupState().isDisbanded) return false
+        if (switcherOf(group) != me) return false
+        if (missing(database, room.chatRoom.id, group).isNotEmpty()) return false
+        val admins = group.currentAdminIdentities() intersect AdminGovernance.members(group)
+        return admins.size >= AdminGovernance.adminFloor(database, room.chatRoom.id, group)
+    }
+
+    /**
+     * Switches the rule on in every room of [me]'s that is owed it -- [switchOwed] --
+     * saying first, where it has not, that this device follows signed commits, since
+     * it is a member too. Run by `GovernanceFollowThrough` whenever a member says it,
+     * and when it starts, so the switch needs nobody to open a screen or press
+     * anything. A switch still waiting for a relay is not sent twice; one that fails
+     * is logged and tried again on the next pass.
+     *
+     * @return how many rooms a switch was sent in.
+     */
+    suspend fun switchWhereOwed(database: GizaDatabase, me: HexKey): Int =
+        database.chatRoomDao().getChatRoomIdsWithMlsState().count { chatRoomId ->
+            runCatching {
+                val room = database.chatRoomDao().findChatRoomById(chatRoomId) ?: return@runCatching false
+                if (room.chatRoom.userPublicKey != me) return@runCatching false
+                val engine = database.marmotEngine
+                val group = engine.groupFor(room.routingId) ?: return@runCatching false
+                if (switcherOf(group) != me) return@runCatching false
+                announce(database, chatRoomId, group, me)
+                if (!switchOwed(database, room, group)) return@runCatching false
+                if (!engine.gate.canPrepareLocalCommit(room.routingId)) return@runCatching false
+                database.marmotOutboundDao().requireSignatures(room)
+                logger.i("Switched on the group's signature for changes in $chatRoomId")
+                true
+            }.getOrElse {
+                if (it is CancellationException) throw it
+                logger.w("Couldn't switch on the group's signature in $chatRoomId: ${it.message}")
                 false
             }
         }
