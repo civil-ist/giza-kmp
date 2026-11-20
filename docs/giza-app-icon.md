@@ -1,6 +1,6 @@
 # The sphinx icon on iOS, desktop and in the app
 
-Giza's icon is the desert sphinx: one evenodd path in sand, `#D2AB5E`, whose holes show
+Giza's icon is the desert sphinx: one path in sand, `#D2AB5E`, whose cutouts show
 whatever is behind it. Android has it already (`a4f54ad4`, *Update icon.*, on `giza`). This plan
 puts the same artwork on the three places that still show something else:
 
@@ -30,15 +30,19 @@ The path in the master is byte-for-byte the path in Android's `ic_launcher_foreg
 its spaces become commas. That is the property this plan keeps: **one path, one sand, one
 background, every platform.** A later redraw is then one file and one script run.
 
-Facts about the artwork that the compositions below depend on, measured from the path:
+Facts about the artwork that the compositions below depend on, measured from the path (the last
+one was found while building Phase 1, and corrects what the first draft of this plan said):
 
 - its bounding box in the 1024 viewport is x 122–901, y 89–939: 779 × 850, centred on (512, 514);
 - it is taller than it is wide, so height is the dimension that hits a mask first;
 - Android draws it at 0.5793 of the viewport (`translate 218.13, 215.38`), so it is 492 px tall
   in 1024 — inside the adaptive icon's 66 dp safe circle;
-- its holes are holes only under `evenOdd`. Under the default nonzero rule a hole is a hole only
-  if it happens to wind the other way from the ring around it, and nothing in the path promises
-  that. Every consumer below must say `evenOdd`, and Phase 2 adds a test that fails if one stops.
+- it has no holes in the geometric sense. Its thirteen sub-paths all wind the same way and none
+  lies inside another: the disc is one outline that runs in and out around the cutouts rather
+  than a circle with shapes subtracted. So the fill rule does not matter -- ImageMagick renders it
+  identically under `evenodd` and `nonzero` -- and the master's `fill-rule="evenodd"` is kept only
+  because it costs nothing and is what the designer wrote. A later redraw that *does* nest its
+  holes would depend on it, which is one reason Phase 2's test samples a cutout.
 
 ## Decisions
 
@@ -71,7 +75,7 @@ in this document's status table.
 
 `docs/scripts/app-icons.py`: Python 3 standard library plus ImageMagick's `convert` (present on
 this Linux machine as 6.9.12; `brew install imagemagick` on a mac). ImageMagick's own SVG
-renderer handles the master's evenodd correctly — a 256 px probe rendered the holes as holes.
+renderer draws the master correctly — a 256 px probe rendered every cutout.
 No cairosvg, Pillow or Inkscape, none of which is installed here.
 
 It reads `docs/brand/giza-sphinx.svg`, takes two constants — `SAND = "#D2AB5E"`,
@@ -132,12 +136,13 @@ The colours are literals in a resource, not in Kotlin, so the m3 colour budget d
 and they are the brand's own values rather than a role standing in for one — the same position
 as Android's launcher XML.
 
-**A test, because `evenOdd` fails silently.** `AppLogoDrawableJvmTest` in `jvmTest` composes
+**A test, because a wrong logo fails silently.** `AppLogoDrawableJvmTest` in `jvmTest` composes
 `Image(painterResource(Res.drawable.compose_multiplatform))` at 256 px with
-`runComposeUiTest`, captures it, and asserts three pixels: one in the sand ring, one in a hole
-inside the ring, one outside the ring. Take the coordinates from the generator's own 256 px
-render of the master, choosing a hole that the same render with `fill-rule="nonzero"` fills —
-so the test is known to fail on the regression it is for.
+`runDesktopComposeUiTest`, captures it, and asserts four pixels against ImageMagick's 256 px
+render of the master: sand in the face and in the disc, black in a cutout inside the disc (the
+band between the left lappet's stripes) and black in the corner. A drawable regenerated from a
+different master, a dropped background, or a future master whose nested holes lose their fill
+rule each moves one of them.
 
 **Done when** the QR codes in the app show the sphinx on black, a phone camera still reads one in
 light and in dark theme, and the test passes.
@@ -240,7 +245,7 @@ dock and ⌘-Tab. `packageDeb` can be checked on this machine; the `.dmg` and `.
 
 | phase | state |
 |---|---|
-| 0 | not started |
+| 0 | done. `giza` merged in (`a4f54ad4`, Android's icon). The master is `docs/brand/giza-sphinx.svg`, the designer's *Transparent Cutouts* file unchanged; its path equals the `pathData` of both `ic_launcher_foreground.xml` and `ic_launcher_monochrome.xml`, 1,567 characters each. Baseline at `e00d0f80`: `jvmTest` 1,407 run, 0 failed, 0 skipped; `m3Audit` all budgets met, adaptive APIs 12 (floor 12), navigation components 2 (floor 2). Measuring the path also showed its thirteen sub-paths are disjoint, so the fill rule is not load-bearing; the facts above say so |
 | 1 | not started |
 | 2 | not started |
 | 3 | not started |
