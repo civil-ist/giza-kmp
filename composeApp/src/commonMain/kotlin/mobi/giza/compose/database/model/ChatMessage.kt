@@ -38,6 +38,7 @@ import mobi.giza.compose.nostr.MarmotDirectMessage
 import mobi.giza.compose.nostr.chronicle.ChronicleEvent
 import mobi.giza.compose.nostr.chronicle.ChronicleRequestEvent
 import mobi.giza.compose.nostr.dkg.DkgRitualEvents
+import mobi.giza.compose.nostr.frost.GovernanceEvents
 import mobi.giza.compose.nostr.frost.ShareRefreshEvents
 import mobi.giza.compose.nostr.frost.ShareRepairEvents
 import mobi.giza.compose.nostr.frost.FrostSigningEvents
@@ -571,6 +572,21 @@ data class ChatMessage(
         const val TYPE_GROUP_DISBANDED = "groupDisbanded"
 
         /**
+         * A member became an admin, or stopped being one -- derived like the lines
+         * above, from the group's admin set before and after a commit, on every
+         * device that applies it. docs/member-admin-promotion.md, Phase 2.
+         */
+        const val TYPE_ADMIN_ADDED = "adminAdded"
+        const val TYPE_ADMIN_REMOVED = "adminRemoved"
+
+        /**
+         * A change to a governed room that this device refused: a commit sent bare,
+         * or an envelope whose check failed. Every device refuses the same ones,
+         * so every device says so. docs/member-admin-promotion.md, Phase 4a.
+         */
+        const val TYPE_CHANGE_NOT_APPLIED = "changeNotApplied"
+
+        /**
          * A change this device asked for that every relay refused, so the line
          * written when it was asked for -- a removal, a disband -- did not come
          * true. The invite's own version is [TYPE_MEMBER_INVITE_FAILED].
@@ -598,6 +614,9 @@ data class ChatMessage(
             TYPE_MEMBER_ADDED,
             TYPE_MEMBER_LEFT,
             TYPE_GROUP_DISBANDED,
+            TYPE_ADMIN_ADDED,
+            TYPE_ADMIN_REMOVED,
+            TYPE_CHANGE_NOT_APPLIED,
             TYPE_CHANGE_REJECTED,
             TYPE_FOUNDING_ADMINS_MISSING,
         )
@@ -894,7 +913,8 @@ data class ChatMessage(
                         event.kind in DkgRitualEvents.ALL ||
                             event.kind in FrostSigningEvents.ALL ||
                             event.kind in ShareRefreshEvents.ALL ||
-                            event.kind in ShareRepairEvents.ALL
+                            event.kind in ShareRepairEvents.ALL ||
+                            event.kind in GovernanceEvents.ALL
                     )
 
                     database.marmotInnerEventDao().upsert(

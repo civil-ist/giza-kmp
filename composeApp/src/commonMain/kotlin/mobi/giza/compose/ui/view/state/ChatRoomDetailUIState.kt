@@ -85,6 +85,25 @@ sealed interface ChatRoomDetailUIState {
          */
         val shares: SharesSummary? = null,
         /**
+         * Who administers the room, read off the group's state rather than the
+         * participants' `adminAt` flags. Labels each member row **Admin**.
+         * docs/member-admin-promotion.md, D1 and Phase 11.
+         */
+        val adminPublicKeys: Set<HexKey> = emptySet(),
+        /**
+         * Who holds a live share of the room's key, for the **Holds a share**
+         * label. Shown apart from [adminPublicKeys] on purpose: when the two
+         * disagree, an enrollment or a rotation is still owed. Empty while share
+         * rotation is behind its flag.
+         */
+        val shareHolders: Set<HexKey> = emptySet(),
+        /** What this device may do to each member, by public key; absent means nothing. */
+        val memberActions: Map<HexKey, Set<MemberAction>> = emptyMap(),
+        /** How **Leave group** goes when this device is an admin; null when it is not. */
+        val adminLeave: AdminLeave? = null,
+        /** Where a keyed room stands on needing the group's signature; null for any other room. */
+        val governance: GovernanceStatus? = null,
+        /**
          * Members of the ceremony that made this room's key whom its admin policy
          * does not name -- empty when it names them all, and when this device has
          * no record of the ceremony to check against. Read through

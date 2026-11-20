@@ -2,6 +2,8 @@ package mobi.giza.compose.text
 
 import fr.acinq.bitcoin.PrivateKey
 import fr.acinq.bitcoin.ByteVector32
+import mobi.giza.compose.nostr.frost.GovernanceChange
+import mobi.giza.compose.nostr.frost.GovernanceStatementEvent
 import mobi.giza.compose.nostr.subgroup.SubgroupBirthCertificateEvent
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.metadata.MetadataEvent
@@ -49,6 +51,25 @@ class ProposedEventTest {
             expected,
             ProposedEvent.summarize(event(SubgroupBirthCertificateEvent.KIND, tags = tags + arrayOf(arrayOf("wallet", "guarded")))).detail,
         )
+    }
+
+    /** docs/member-admin-promotion.md, Phase 3: a member approves names, not a hash. */
+    @Test
+    fun `a change to the group says who, in names`() {
+        val bob = "b".repeat(64)
+        val carol = "c".repeat(64)
+        val tags = GovernanceStatementEvent.assembleTags(
+            chatRoomId = "1".repeat(64),
+            epoch = 4,
+            change = GovernanceChange(removes = setOf(carol), admins = setOf(bob)),
+            proposer = bob,
+        )
+        val names = mapOf(bob to "Bob", carol to "Carol")
+
+        val summary = ProposedEvent.summarize(event(GovernanceStatementEvent.KIND, tags = tags), nameOf = names::get)
+
+        assertEquals("A change to who is in this group", summary.label)
+        assertEquals("Removes Carol · Admins afterwards: Bob", summary.detail)
     }
 
     @Test

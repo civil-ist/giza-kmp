@@ -5,6 +5,13 @@ import androidx.room3.Transaction
 import co.touchlab.kermit.Logger
 import com.vitorpamplona.marmot.GroupEventResult
 import com.vitorpamplona.marmot.groups.MarmotGroupPolicy
+import com.vitorpamplona.marmot.groups.currentAdminIdentities
+import mobi.giza.compose.managers.GovernanceGate
+import mobi.giza.compose.managers.GovernanceSupport
+import mobi.giza.compose.nostr.frost.GovernanceSupportEvent
+import mobi.giza.compose.nostr.frost.GovernanceEvents
+import mobi.giza.compose.nostr.frost.GovernanceCarrierEvent
+import mobi.giza.compose.nostr.frost.OwnCommitEvent
 import com.vitorpamplona.marmot.groups.currentGroupState
 import com.vitorpamplona.marmot.groups.currentMarmotData
 import com.vitorpamplona.marmot.groups.currentNostrGroupId
@@ -17,6 +24,7 @@ import com.vitorpamplona.quartz.marmot.mip00KeyPackages.KeyPackageRelayListEvent
 import com.vitorpamplona.quartz.marmot.mip02Welcome.WelcomeEvent
 import com.vitorpamplona.quartz.marmot.mip03GroupMessages.GroupEvent
 import com.vitorpamplona.quartz.nip01Core.core.Event
+import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.core.toHexKey
 import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
 import com.vitorpamplona.quartz.nip01Core.metadata.MetadataEvent
@@ -78,6 +86,7 @@ import mobi.giza.compose.managers.roomId
 import mobi.giza.compose.managers.roomName
 import mobi.giza.compose.managers.routingId
 import mobi.giza.compose.nostr.MarmotProfile
+import mobi.giza.compose.extensions.exporterSecret
 import mobi.giza.compose.nostr.Relays
 import mobi.giza.compose.nostr.dkg.DkgRitualEvents
 import mobi.giza.compose.nostr.frost.ShareRefreshEvents
@@ -1412,10 +1421,15 @@ abstract class NostrDao(
         }
     }
 
+    /**
+     * @param authorized true for a commit [GovernanceGate.admit] has let through out
+     *   of its envelope, which the bare-commit check below must not then drop.
+     */
     private suspend fun indexCurrentProfileGroupEvent(
         groupEvent: GroupEvent,
         localChatRoom: LocalChatRoom,
         activeKeyPair: KeyPair,
+        authorized: Boolean = false,
     ) {
         val chatRoomId = localChatRoom.chatRoom.id
         val routingId = groupEvent.groupId()
@@ -1428,7 +1442,26 @@ abstract class NostrDao(
             throw MarmotNotMemberOfChatGroupException("We are not a member of the chat room $chatRoomId")
         }
 
+        // In a room whose state says its changes need the group's signature, a
+        // commit sent bare is dropped before the engine sees it: only one that came
+        // out of a checked envelope is applied. docs/member-admin-promotion.md, R2.
+        if (!authorized && GovernanceGate.isGoverned(mlsGroup)) {
+            val outerKeys = listOf(mlsGroup.exporterSecret()) + engine.groupManager.retainedExporterSecrets(routingId)
+            if (GovernanceGate.isBareCommit(groupEvent, outerKeys)) {
+                logger.w("Dropped an unsigned commit ${groupEvent.id.take(8)}… into governed room ${chatRoomId.take(8)}…")
+                // Filed, so its line is replaced rather than repeated when a relay
+                // hands it over again.
+                upsertMarmotGroupEvent(groupEvent, chatRoomId, activeKeyPair)
+                announceChangeNotApplied(chatRoomId, activeKeyPair, groupEvent.id, "A change arrived without the group's signature, so it was not applied")
+                return
+            }
+        }
+
         upsertMarmotGroupEvent(groupEvent, chatRoomId, activeKeyPair)
+
+        // Who administered the room before this event, for the captions a commit's
+        // change to it earns. A copy, taken before the engine moves the group.
+        val priorAdmins = mlsGroup.currentAdminIdentities()
 
         // Through the engine, not the processor: an application message is the one
         // result that moves state the library writes nothing for, and the engine is
@@ -1444,6 +1477,7 @@ abstract class NostrDao(
             activeKeyPair = activeKeyPair,
             // The live group the manager holds, which the commit just moved.
             mlsGroup = engine.groupManager.getGroup(routingId) ?: mlsGroup,
+            priorAdmins = priorAdmins,
         )
 
         // A commit that forked the group opened a pass, and a quiet group has
@@ -1488,6 +1522,8 @@ abstract class NostrDao(
 
             if (memberPubkeys.contains(activeKeyPair.pubKey.toHex())) {
                 upsertMarmotGroupEvent(groupEvent, chatRoomId, activeKeyPair)
+                // Before processing moves this very instance.
+                val priorAdmins = mlsGroup.currentAdminIdentities()
                 MarmotInboundManager.processGroupEvent(
                     database = database,
                     activeKeyPair = activeKeyPair,
@@ -1503,6 +1539,7 @@ abstract class NostrDao(
                         groupEventResult = groupEventResult,
                         activeKeyPair = activeKeyPair,
                         mlsGroup = mlsGroup,
+                        priorAdmins = priorAdmins,
                     )
                 }
             } else {
@@ -1551,13 +1588,15 @@ abstract class NostrDao(
         groupEventResult: GroupEventResult,
         activeKeyPair: KeyPair,
         mlsGroup: MlsGroup,
+        priorAdmins: Set<HexKey>? = null,
     ) {
         when(groupEventResult) {
             is GroupEventResult.CommitProcessed -> {
                 MarmotInboundManager.processGroupMembershipChanges(
                     database = database,
                     mlsGroup = mlsGroup,
-                    localChatRoom = localChatRoom
+                    localChatRoom = localChatRoom,
+                    priorAdmins = priorAdmins,
                 )
             }
             // A member's standalone proposal -- their SelfRemove -- sits in the
@@ -1654,12 +1693,97 @@ abstract class NostrDao(
                                 nostrPrivateKey = activeKeyPair.privKey!!
                             )
 
+                        // A change to a governed room, inside the group's signature or,
+                        // for a member's own leave, its committer's. Checked, and its
+                        // commit applied, only here (docs/member-admin-promotion.md).
+                        // Another member says their device follows signed commits:
+                        // this one says so back, once, so that a member who never
+                        // opens the room's screen is still counted (Phase 4b).
+                        innerEvent.kind == GovernanceSupportEvent.KIND ->
+                            if (localChatRoom.chatRoom.marmotProfile() == MarmotProfile.CURRENT) {
+                                database.marmotEngine.groupFor(localChatRoom.routingId)?.let { group ->
+                                    GovernanceSupport.announce(database, localChatRoom.chatRoom.id, group, activeKeyPair.pubKey.toHex())
+                                }
+                            }
+
+                        innerEvent.kind == OwnCommitEvent.KIND ->
+                            admitEnvelopedCommit(localChatRoom, innerEvent, activeKeyPair)
+                        innerEvent.kind == GovernanceCarrierEvent.KIND ->
+                            GovernanceCarrierEvent.statementOf(innerEvent)
+                                ?.let { admitEnvelopedCommit(localChatRoom, it, activeKeyPair) }
+
                         // Nothing for the group Lightning wallet's kinds: Giza takes no
                         // part in it, so a Bennu member's ceremony, co-signing and node
                         // traffic are filed and ignored. docs/giza-wallet-removal.md.
                     }
                 }
         }
+    }
+
+    /**
+     * Applies the commit [envelope] carries, if [GovernanceGate.admit] says the room
+     * may; otherwise says in the room why not. The commit is handed to the engine as
+     * the event it is -- the proposer's own kind:445, byte for byte -- so every device
+     * applies the same event with the same id.
+     *
+     * Nothing for an envelope around this device's own commit: the proposer installs
+     * its staged state when a relay accepts the envelope, and cannot process its own
+     * commit in any case.
+     */
+    private suspend fun admitEnvelopedCommit(localChatRoom: LocalChatRoom, envelope: Event, activeKeyPair: KeyPair) {
+        if (localChatRoom.chatRoom.marmotProfile() != MarmotProfile.CURRENT) return
+        val engine = database.marmotEngine
+        val group = engine.groupFor(localChatRoom.routingId) ?: return
+        if (!GovernanceGate.isGoverned(group)) return
+        val inner = GovernanceEvents.innerCommitOf(envelope)
+        // This device's own commit, or one already applied: the same envelope can
+        // arrive twice -- carried by two members, or repeated by a relay -- and the
+        // second is not news, nor a refusal.
+        if (inner != null && database.marmotCommitResultDao().getMarmotCommitRequestById(inner.id) != null) return
+        if (inner != null && database.marmotGroupEventDao().getMarmotGroupEventById(inner.id) != null) return
+
+        GovernanceGate.admit(group, localChatRoom.chatRoom.id, envelope).fold(
+            onSuccess = { commit ->
+                val fresh = database.chatRoomDao().findChatRoomById(localChatRoom.chatRoom.id) ?: return
+                // Stored as the event it is, as if a relay had handed it over: the
+                // room's group events are kept against their nostr rows.
+                database.nostrEventDao().upsert(
+                    NostrEvent(
+                        id = commit.id,
+                        createdAt = Instant.fromEpochSeconds(commit.createdAt),
+                        content = commit.content,
+                        sig = commit.sig,
+                        tags = commit.tags,
+                        kind = commit.kind,
+                        pubKey = commit.pubKey,
+                    )
+                )
+                indexCurrentProfileGroupEvent(commit, fresh, activeKeyPair, authorized = true)
+            },
+            onFailure = { refusal ->
+                logger.w("Refused envelope ${envelope.id.take(8)}…: ${refusal.message}")
+                announceChangeNotApplied(localChatRoom.chatRoom.id, activeKeyPair, null, "A change was not applied: ${refusal.message}")
+            },
+        )
+    }
+
+    /**
+     * A line saying a change to the room was refused -- once per group event, when
+     * [eventId] names the one that carried it.
+     */
+    private suspend fun announceChangeNotApplied(chatRoomId: String, activeKeyPair: KeyPair, eventId: HexKey?, content: String) {
+        persistMarmotChatMessage(
+            ChatMessage(
+                content = content,
+                messageType = ChatMessage.TYPE_CHANGE_NOT_APPLIED,
+                chatRoomId = chatRoomId,
+                senderPublicKey = activeKeyPair.pubKey.toHex(),
+                isUserMessage = true,
+                giftWrapPayloadId = null,
+                marmotGroupEventId = eventId,
+                marmotInnerEventId = null,
+            )
+        )
     }
 
     /**

@@ -23,6 +23,7 @@ import mobi.giza.compose.managers.FoundingAdmins
 import mobi.giza.compose.managers.MarmotGroupCreation
 import mobi.giza.compose.managers.SubgroupManager
 import mobi.giza.compose.nostr.MarmotProfile
+import mobi.giza.compose.ui.view.state.GovernanceStatus
 import mobi.giza.compose.ui.view.state.SharesSummary
 import mobi.giza.compose.ui.view.state.RotationPreview
 
@@ -297,11 +298,56 @@ interface ChatRepository {
     )
 
     /**
+     * Brings the room's admin flags into line with its group's admin set, without a
+     * caption. Returns whether any changed. See docs/member-admin-promotion.md, Phase 1.
+     */
+    suspend fun reconcileAdmins(chatRoomId: String): Boolean
+
+    /**
+     * The fewest admins the room may be left with: one in a convenient room, at
+     * least three -- and never fewer than its quorum -- in a keyed one.
+     * docs/member-admin-promotion.md, R3.
+     */
+    suspend fun adminFloor(chatRoomId: String): Int
+
+    /**
+     * Where a keyed room stands on needing the group's signature, or null for any
+     * other room. Says, for this device, that it follows signed commits, if it has
+     * not yet. docs/member-admin-promotion.md, Phase 4b.
+     */
+    suspend fun governanceStatus(chatRoomId: String): GovernanceStatus?
+
+    /** Makes a keyed room's changes need the group's signature. Throws with words a person can act on. */
+    suspend fun requireSignatures(localChatRoom: LocalChatRoom)
+
+    /**
      * Removes [memberPublicKey] from a current-profile room this device administers:
      * a commit through the publish gate, applied when a relay accepts it. See
      * docs/marmot-v2.md, Phase 7.
      */
     suspend fun removeMember(localChatRoom: LocalChatRoom, memberPublicKey: HexKey)
+
+    /**
+     * Makes [memberPublicKey] an admin of a convenient room this device
+     * administers: one commit through the publish gate, captioned when it is
+     * applied. Throws with words a person can act on when it cannot be done. See
+     * docs/member-admin-promotion.md, Phase 6.
+     */
+    suspend fun promoteMember(localChatRoom: LocalChatRoom, memberPublicKey: HexKey)
+
+    /**
+     * Makes [adminPublicKey] stop being an admin of a convenient room this device
+     * administers -- this device's own account included, which is stepping down.
+     * Throws with words a person can act on when it cannot be done.
+     */
+    suspend fun demoteMember(localChatRoom: LocalChatRoom, adminPublicKey: HexKey)
+
+    /**
+     * Leaves a convenient room this device administers: steps down -- making
+     * [heir] an admin first, when this device is the only one -- and leaves once
+     * that is accepted. docs/member-admin-promotion.md, Phase 10.
+     */
+    suspend fun stepDownAndLeave(localChatRoom: LocalChatRoom, heir: HexKey?)
 
     /**
      * Adds [publicKeys] to a current-profile room's admin policy, as an admin of
@@ -563,6 +609,20 @@ interface ChatRepository {
             ) {
                 TODO("Not yet implemented")
             }
+
+            override suspend fun reconcileAdmins(chatRoomId: String): Boolean = false
+
+            override suspend fun adminFloor(chatRoomId: String): Int = 1
+
+            override suspend fun governanceStatus(chatRoomId: String): GovernanceStatus? = null
+
+            override suspend fun requireSignatures(localChatRoom: LocalChatRoom) = Unit
+
+            override suspend fun promoteMember(localChatRoom: LocalChatRoom, memberPublicKey: HexKey) = Unit
+
+            override suspend fun demoteMember(localChatRoom: LocalChatRoom, adminPublicKey: HexKey) = Unit
+
+            override suspend fun stepDownAndLeave(localChatRoom: LocalChatRoom, heir: HexKey?) = Unit
 
             override suspend fun removeMember(localChatRoom: LocalChatRoom, memberPublicKey: HexKey) = Unit
 

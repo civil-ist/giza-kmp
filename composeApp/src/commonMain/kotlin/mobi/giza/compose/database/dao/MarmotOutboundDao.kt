@@ -4,10 +4,13 @@ import androidx.room3.Dao
 import androidx.room3.Transaction
 import co.touchlab.kermit.Logger
 import com.vitorpamplona.crypto.random.RandomInstance
+import com.vitorpamplona.marmot.appComponents.AdminPolicyV1
 import com.vitorpamplona.marmot.appComponents.AppComponentIds
+import com.vitorpamplona.marmot.appComponents.GroupProfileV1
+import com.vitorpamplona.marmot.appComponents.GroupLifecycleV1
+import com.vitorpamplona.mls.components.ComponentsList
 import com.vitorpamplona.marmot.foundation.appEvents.MarmotAppEvent
 import com.vitorpamplona.marmot.groups.MlsGroupManager
-import com.vitorpamplona.marmot.appComponents.AdminPolicyV1
 import com.vitorpamplona.marmot.groups.currentAdminIdentities
 import com.vitorpamplona.marmot.groups.currentGroupState
 import com.vitorpamplona.marmot.groups.isLocalAdmin
@@ -58,8 +61,15 @@ import mobi.giza.compose.exceptions.MarmotMissingChatGroupException
 import mobi.giza.compose.extensions.exporterSecret
 import mobi.giza.compose.extensions.shortened
 import mobi.giza.compose.extensions.toHex
+import mobi.giza.compose.managers.AdminFlags
+import mobi.giza.compose.managers.AdminGovernance
+import mobi.giza.compose.managers.GovernanceGate
+import mobi.giza.compose.managers.GovernanceManager
+import mobi.giza.compose.managers.GovernanceMarker
+import mobi.giza.compose.managers.GovernanceSupport
 import mobi.giza.compose.managers.ChronicleManager
 import mobi.giza.compose.managers.MarmotGroupFactory
+import mobi.giza.compose.managers.MarmotInboundManager
 import mobi.giza.compose.managers.MarmotInboundManager.EPOCH_RETENTION_WINDOW
 import mobi.giza.compose.nostr.MarmotDelivery
 import mobi.giza.compose.nostr.MarmotDirectMessage
@@ -138,6 +148,9 @@ abstract class MarmotOutboundDao(
                 )
             )
         )
+        // The creator administers the room from epoch 0, and this device learns that
+        // nowhere else. docs/member-admin-promotion.md, Phase 1.
+        AdminFlags.reconcile(database, chatRoom.id, mlsGroup)
 
         // Invite peer. On the current profile the manager owns the group from the row
         // just written, and the invite moves that instance rather than the one the
@@ -630,6 +643,18 @@ abstract class MarmotOutboundDao(
                     "An earlier change to this room is still waiting for a relay to accept it; try again in a moment"
                 )
             }
+            // A governed room: proposed and signed by the group; the Welcome goes out
+            // once a relay accepts the carried commit, as it does for a bare one.
+            // docs/member-admin-promotion.md, Phase 5.
+            if (!isOneMemberInitialGroupCreation && GovernanceGate.isGoverned(mlsGroup)) {
+                val room = database.chatRoomDao().findChatRoomById(chatRoomId)
+                    ?: throw MarmotMissingChatGroupException("No room $chatRoomId")
+                GovernanceManager.propose(
+                    database, room, userPublicKey, peerKeyPackageEventId = peerKeyPackage.id,
+                    propose = GovernanceManager.addition(peerKeyPackage.tlsEncodedMarmotKeyPackage),
+                )
+                return
+            }
             engine.awaitSettled(routingId)
             val staged = engine.groupManager.stageAddMember(routingId, peerKeyPackage.tlsEncodedMarmotKeyPackage)
             if (isOneMemberInitialGroupCreation) {
@@ -838,6 +863,13 @@ abstract class MarmotOutboundDao(
         if (!group.isLocalAdmin() || !engine.groupManager.hasPendingProposals(routingId)) return
         if (!engine.gate.canPrepareLocalCommit(routingId)) return
 
+        // In a governed room a member's leave is committed inside this account's own
+        // envelope, not bare (docs/member-admin-promotion.md, D6).
+        if (GovernanceGate.isGoverned(group)) {
+            GovernanceManager.publishOwnCommit(database, localChatRoom)
+            return
+        }
+
         publishGatedCommit(localChatRoom) { manager, id -> manager.stageCommit(id) }
     }
 
@@ -849,18 +881,206 @@ abstract class MarmotOutboundDao(
      * every other from the commit -- so every device says the same thing at the
      * same point. The library's admin-depletion guard refuses a commit that would
      * leave no admin in the tree.
+     *
+     * An admin is taken off the admin list first, by a commit of its own, and
+     * removed once that one is confirmed. A bare `Remove` left their key on the
+     * list, so inviting them back made them an admin again with nobody having
+     * said so -- and `AdminPolicyV1` says a commit removing an account's last leaf
+     * must drop its key. Two commits until the library can stage both proposals
+     * in one (docs/member-admin-promotion.md, Phase 0, step 5); if the second is
+     * lost to a restart, the member is left demoted, and removing them again is
+     * one commit.
      */
     @Transaction
     open suspend fun removeMember(localChatRoom: LocalChatRoom, memberPublicKey: HexKey) {
         require(localChatRoom.chatRoom.marmotProfile() == MarmotProfile.CURRENT) { "Only a current-profile room can remove a member" }
-        val group = database.marmotEngine.groupFor(localChatRoom.routingId)
+        val engine = database.marmotEngine
+        val group = engine.groupFor(localChatRoom.routingId)
             ?: throw MarmotMissingChatGroupException("No live group for ${localChatRoom.chatRoom.id}")
         val leafIndex = group.members()
             .firstOrNull { (_, leaf) -> (leaf.credential as? Credential.Basic)?.identity?.toHexKey() == memberPublicKey }
             ?.first
             ?: throw IllegalArgumentException("$memberPublicKey is not in the group")
 
+        // A robust group keeps at least three admins, and never fewer than its
+        // quorum: they are its share holders. docs/member-admin-promotion.md, R3.
+        val floor = AdminGovernance.adminFloor(database, localChatRoom.chatRoom.id, group)
+        if (!AdminGovernance.keepsFloor(group, memberPublicKey, floor)) {
+            throw IllegalStateException("A group with a shared key needs at least $floor admins, so ${memberName(memberPublicKey)} can't be removed")
+        }
+
+        // A governed room: one change, proposed and signed by the group -- the
+        // removal and, for an admin, their admin entry in the same commit, which a
+        // copy of the group can build where the manager cannot.
+        // docs/member-admin-promotion.md, Phase 5.
+        if (GovernanceGate.isGoverned(group)) {
+            val admins = group.currentAdminIdentities()
+            GovernanceManager.propose(database, localChatRoom, localChatRoom.chatRoom.userPublicKey, propose = GovernanceManager.removal(leafIndex, memberPublicKey, admins))
+            return
+        }
+
+        if (memberPublicKey in group.currentAdminIdentities()) {
+            thenAfterConfirmed(localChatRoom, publish = { publishAdmins(localChatRoom) { admins -> admins - memberPublicKey } }) {
+                database.chatRoomDao().findChatRoomById(localChatRoom.chatRoom.id)
+                    ?.let { removeMember(it, memberPublicKey) }
+            }
+            return
+        }
+
         publishGatedCommit(localChatRoom) { manager, id -> manager.stageRemoveMember(id, leafIndex) }
+    }
+
+    /**
+     * Makes [memberPublicKey] an admin of a room this device administers, by one
+     * commit through the publish gate. Nothing happens for someone who already is.
+     *
+     * Refused in a keyed room, whose admins change only with the group's signature
+     * and a share of its key (docs/member-admin-promotion.md, R1 and R2), and for
+     * someone who is not in the tree: an admin with no leaf is not valid state.
+     * The line saying so is written when the commit is applied, on every device.
+     * docs/member-admin-promotion.md, Phase 6.
+     */
+    @Transaction
+    open suspend fun promote(localChatRoom: LocalChatRoom, memberPublicKey: HexKey) {
+        val group = governedGroup(localChatRoom)
+        if (memberPublicKey in group.currentAdminIdentities()) return
+        check(!AdminGovernance.isKeyedRoom(group)) { KEYED_ROOM_REFUSAL }
+        if (memberPublicKey !in AdminGovernance.members(group)) {
+            throw IllegalArgumentException("${memberName(memberPublicKey)} is not in the group any more")
+        }
+
+        publishAdmins(localChatRoom) { admins -> admins + memberPublicKey }
+    }
+
+    /**
+     * Makes [adminPublicKey] stop being an admin of a room this device administers,
+     * by one commit through the publish gate. Nothing happens for someone who is not
+     * one. [adminPublicKey] may be this device's own account, which is stepping down.
+     *
+     * Refused in a keyed room, as [promote] is, and where it would leave no admin
+     * among the members -- the commit every peer refuses as admin depletion, said
+     * here in words that name the fix. docs/member-admin-promotion.md, Phase 6.
+     */
+    @Transaction
+    open suspend fun demote(localChatRoom: LocalChatRoom, adminPublicKey: HexKey) {
+        val group = governedGroup(localChatRoom)
+        if (adminPublicKey !in group.currentAdminIdentities()) return
+        check(!AdminGovernance.isKeyedRoom(group)) { KEYED_ROOM_REFUSAL }
+        if (!AdminGovernance.canDemote(group, localChatRoom.chatRoom.userPublicKey, adminPublicKey)) {
+            throw IllegalStateException(
+                if (adminPublicKey == localChatRoom.chatRoom.userPublicKey) "You're the only admin. Make someone else an admin first"
+                else "${memberName(adminPublicKey)} is the only admin. Make someone else an admin first"
+            )
+        }
+
+        publishAdmins(localChatRoom) { admins -> admins - adminPublicKey }
+    }
+
+    /**
+     * Leaves a convenient room this device administers, which an admin cannot do
+     * directly: the library refuses an admin's SelfRemove. Steps down first and
+     * leaves once that commit is accepted -- and, for the only admin, makes [heir]
+     * an admin before that, so the room is never left with nobody to govern it.
+     *
+     * The chain is held in memory ([MarmotEngine.afterConfirmed]). A restart part
+     * way through leaves this device a member that has not left, possibly no
+     * longer an admin, and **Leave group** finishes it. See
+     * docs/member-admin-promotion.md, Phase 10.
+     */
+    @Transaction
+    open suspend fun stepDownAndLeave(localChatRoom: LocalChatRoom, heir: HexKey?) {
+        val me = localChatRoom.chatRoom.userPublicKey
+        val roomId = localChatRoom.chatRoom.id
+        val group = database.marmotEngine.groupFor(localChatRoom.routingId)
+            ?: throw MarmotMissingChatGroupException("No live group for $roomId")
+        suspend fun fresh() = database.chatRoomDao().findChatRoomById(roomId)
+        val leaveOnceAccepted: suspend () -> Unit = { fresh()?.let { leave(it) } }
+        val admins = group.currentAdminIdentities()
+
+        when {
+            // Nothing to step down from: leave as any member does.
+            me !in admins -> leave(localChatRoom)
+
+            heir == null || heir in admins ->
+                thenAfterConfirmed(localChatRoom, publish = { demote(localChatRoom, me) }, step = leaveOnceAccepted)
+
+            else -> thenAfterConfirmed(localChatRoom, publish = { promote(localChatRoom, heir) }) {
+                fresh()?.let { room -> thenAfterConfirmed(room, publish = { demote(room, me) }, step = leaveOnceAccepted) }
+            }
+        }
+    }
+
+    /**
+     * Publishes a commit with [publish] and runs [step] once a relay accepts it. The
+     * step is registered first, so the acceptance cannot overtake it, and taken back
+     * if [publish] throws, so a refused change leaves nothing waiting.
+     */
+    private suspend fun thenAfterConfirmed(localChatRoom: LocalChatRoom, publish: suspend () -> Unit, step: suspend () -> Unit) {
+        val engine = database.marmotEngine
+        engine.afterConfirmed(localChatRoom.routingId, step)
+        try {
+            publish()
+        } catch (e: Throwable) {
+            engine.cancelFollowUp(localChatRoom.routingId)
+            throw e
+        }
+    }
+
+    /**
+     * Makes a keyed room's changes need the group's signature from the next epoch:
+     * one ordinary commit adding [GovernanceMarker]'s line to the profile
+     * description, with the floor the room's quorum sets. It is the room's last bare
+     * commit, and every device that applies it enforces the rule from the state it
+     * just applied. docs/member-admin-promotion.md, D4 and Phase 4b.
+     *
+     * Refused while any member has not said their device can follow signed commits
+     * -- they would be left in a different group by the first change -- and while
+     * the room has fewer admins than the floor it would set.
+     */
+    @Transaction
+    open suspend fun requireSignatures(localChatRoom: LocalChatRoom) {
+        val group = governedGroup(localChatRoom)
+        val roomId = localChatRoom.chatRoom.id
+        check(AdminGovernance.isKeyedRoom(group)) { "Only a group with a shared key can require its signature" }
+        if (GovernanceGate.isGoverned(group)) return
+        val missing = GovernanceSupport.missing(database, roomId, group)
+        if (missing.isNotEmpty()) {
+            throw IllegalStateException("Waiting for ${missing.map { memberName(it) }.sorted().joinToString()} to update Giza")
+        }
+        val floor = AdminGovernance.adminFloor(database, roomId, group)
+        val admins = group.currentAdminIdentities() intersect AdminGovernance.members(group)
+        check(admins.size >= floor) { "A group with a shared key needs at least $floor admins first" }
+
+        publishGatedCommit(localChatRoom) { manager, id ->
+            val live = manager.getGroup(id) ?: throw MarmotMissingChatGroupException("No live group for $id")
+            val profile = live.currentGroupState().profile ?: throw IllegalStateException("The group has no profile to record the rule in")
+            manager.stageAppDataUpdate(
+                id,
+                GroupProfileV1.COMPONENT_ID,
+                GroupProfileV1(profile.name, GovernanceMarker.describe(profile.description, floor)).encode(),
+            )
+        }
+    }
+
+    /** The room's live group, when this device may change who administers it. */
+    private suspend fun governedGroup(localChatRoom: LocalChatRoom): MlsGroup {
+        require(localChatRoom.chatRoom.marmotProfile() == MarmotProfile.CURRENT) { "Only a current-profile room has admins to change" }
+        val group = database.marmotEngine.groupFor(localChatRoom.routingId)
+            ?: throw MarmotMissingChatGroupException("No live group for ${localChatRoom.chatRoom.id}")
+        check(group.isLocalAdmin()) { "Only an admin can change who the admins are" }
+        return group
+    }
+
+    /**
+     * Commits the room's admin list as [change] makes it from the list the group
+     * holds at the moment the commit is staged -- after any convergence pass has
+     * settled -- rather than from one read before the wait.
+     */
+    private suspend fun publishAdmins(localChatRoom: LocalChatRoom, change: (Set<HexKey>) -> Set<HexKey>) {
+        publishGatedCommit(localChatRoom) { manager, id ->
+            val live = manager.getGroup(id) ?: throw MarmotMissingChatGroupException("No live group for $id")
+            manager.stageAppDataUpdate(id, AdminPolicyV1.COMPONENT_ID, AdminPolicyV1.ofHex(change(live.currentAdminIdentities())).encode())
+        }
     }
 
     /**
@@ -881,6 +1101,17 @@ abstract class MarmotOutboundDao(
         val current = group.currentAdminIdentities()
         val added = publicKeys - current
         if (added.isEmpty()) return
+
+        // A governed room's admins change only with the group's signature, so the
+        // repair is proposed rather than committed. The founders it adds took part
+        // in the ceremony and hold shares of the key, as R1 asks of every admin.
+        // docs/member-admin-promotion.md, Phase 5.
+        if (GovernanceGate.isGoverned(group)) {
+            GovernanceManager.propose(database, localChatRoom, localChatRoom.chatRoom.userPublicKey) { copy ->
+                copy.proposeAppDataUpdate(AdminPolicyV1.COMPONENT_ID, AdminPolicyV1.ofHex(current + added).encode())
+            }
+            return
+        }
 
         val policy = AdminPolicyV1.ofHex(current + added).encode()
         publishGatedCommit(localChatRoom) { manager, id ->
@@ -905,6 +1136,19 @@ abstract class MarmotOutboundDao(
         val group = engine.groupFor(routingId)
             ?: throw MarmotMissingChatGroupException("No live group for ${localChatRoom.chatRoom.id}")
         require(group.isLocalAdmin()) { "Only an admin can disband the group" }
+
+        // A governed room ends only with the group's signature. One that has not yet
+        // agreed it can be disbanded agrees to that first, as its own signed change.
+        if (GovernanceGate.isGoverned(group)) {
+            val me = localChatRoom.chatRoom.userPublicKey
+            if (group.currentGroupState().requires(AppComponentIds.GROUP_LIFECYCLE_V1)) {
+                GovernanceManager.propose(database, localChatRoom, me, propose = GovernanceManager.disbanding)
+                return
+            }
+            GovernanceManager.propose(database, localChatRoom, me, propose = GovernanceManager.enablingDisbanding)
+            throw IllegalStateException("The group first has to agree it can be disbanded, and that has been proposed. Disband again once the group has signed it")
+        }
+
         if (!engine.gate.canPrepareLocalCommit(routingId)) {
             throw MarmotCommitPendingException(
                 "An earlier change to this room is still waiting for a relay to accept it; try again in a moment"
@@ -1361,5 +1605,9 @@ abstract class MarmotOutboundDao(
 
     companion object {
         const val TAG = "MarmotOutboundDao"
+
+        /** Why a keyed room's admins cannot be changed by one admin's commit yet. */
+        const val KEYED_ROOM_REFUSAL =
+            "This group's admins hold shares of its key, so changing them needs the group's signature. That isn't built yet"
     }
 }

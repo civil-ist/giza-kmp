@@ -5,9 +5,10 @@ import kotlinx.serialization.Serializable
 /**
  * How a chat room is governed.
  *
- * The choice is stamped into the epoch-0 `MarmotGroupData.admin_pubkeys` list,
- * which is what `MarmotInboundManager.processGroupMembershipChanges` reads to
- * flag participants as admins on every side of the group.
+ * The choice decides the room's founding admins, written into its epoch-0 admin
+ * list. That list is the group's state from then on, and a promotion or demotion
+ * changes it; `AdminFlags.reconcile` keeps each participant's `adminAt` in line
+ * with whatever it says now. See docs/member-admin-promotion.md.
  */
 @Serializable
 enum class ChatRoomType {
@@ -46,6 +47,16 @@ enum class ChatRoomType {
          * [MINIMUM_QUORUM], never more than the admins who exist to approve.
          */
         fun quorumRange(adminCount: Int): IntRange = MINIMUM_QUORUM..adminCount
+
+        /**
+         * The fewest admins a [ROBUST] group may ever have: [MINIMUM_ROBUST_GROUP_SIZE],
+         * or its quorum [threshold] when that is higher. In a group around a key the
+         * admins are its share holders, so fewer than [threshold] of them is a key
+         * that can never sign again -- and nothing about the group could change after
+         * that. Null [threshold] means this device does not know it, and the size
+         * floor alone applies. docs/member-admin-promotion.md, R3 and D8.
+         */
+        fun minimumAdmins(threshold: Int?): Int = maxOf(MINIMUM_ROBUST_GROUP_SIZE, threshold ?: 0)
 
         /** Whether a group of [memberCount] people can be run as [ROBUST]. */
         fun isRobustAvailable(memberCount: Int): Boolean = memberCount >= MINIMUM_ROBUST_GROUP_SIZE

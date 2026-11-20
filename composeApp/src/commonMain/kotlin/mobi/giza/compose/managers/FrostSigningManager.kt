@@ -45,6 +45,7 @@ import mobi.giza.compose.database.model.types.ShareGenerationState
 import mobi.giza.compose.extensions.toHex
 import mobi.giza.compose.nostr.dkg.DkgRitualEvents
 import mobi.giza.compose.nostr.frost.FrostSigningEvents
+import mobi.giza.compose.nostr.frost.GovernanceStatementEvent
 import mobi.giza.compose.nostr.frost.GroupKeyStateEvent
 
 /**
@@ -649,6 +650,22 @@ object FrostSigningManager {
             database.frostSigningSessionDao().upsertItems(itemsOver(sessionId, unsignedEvents))
             announceStarted(database, declined)
             return declined
+        }
+
+        // A change to a governed room whose commit does not say what its statement
+        // says -- or that the group's door would refuse anyway -- is declined before
+        // anybody is asked, for the wallet's reason: a device that signs what it
+        // cannot stand behind is a rubber stamp. docs/member-admin-promotion.md, Phase 5.
+        unsignedEvents.firstOrNull { it.kind == GovernanceStatementEvent.KIND }?.let { statement ->
+            GovernanceManager.refusalOf(database, localChatRoom, statement)?.let { why ->
+                logger.w("Signing proposal $sessionId carries a change that is refused: $why; declining")
+                val declined = newSession(sessionId, localChatRoom, innerEvent, userPublicKey, key, signerId, path, generation ?: 0)
+                    .copy(signDeclinedAt = Clock.System.now())
+                database.frostSigningSessionDao().upsert(declined)
+                database.frostSigningSessionDao().upsertItems(itemsOver(sessionId, unsignedEvents))
+                announceStarted(database, declined)
+                return declined
+            }
         }
 
         // A share of the generation the proposal names, or a refusal said out loud.
@@ -1308,6 +1325,14 @@ object FrostSigningManager {
         // re-authors rumors as their sender and would strip the group's
         // signature off.
         signedEvents.forEach { applySignedEvent(database, session, it, recorded) }
+
+        // A change to a governed room this device proposed: now it can be sent.
+        // Swallowed like the rest -- the signature is made either way.
+        try {
+            GovernanceManager.onSigned(database, signedEvents)
+        } catch (e: Throwable) {
+            logger.e("Signed session ${session.id} but could not publish its change", e)
+        }
 
         announce(
             database = database,
