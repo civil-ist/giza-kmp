@@ -62,6 +62,7 @@ import mobi.giza.compose.managers.ShareRefreshManager
 import mobi.giza.compose.ui.view.state.GovernanceStatus
 import mobi.giza.compose.ui.view.state.MemberActionOption
 import mobi.giza.compose.managers.RotationHold
+import mobi.giza.compose.managers.RoomAdmins
 import mobi.giza.compose.ui.view.state.MemberActionBlocker
 import mobi.giza.compose.ui.view.state.SharesSummary
 import mobi.giza.compose.ui.view.state.RotationPreview
@@ -878,6 +879,7 @@ class DatabaseChatRepository(
                     waitingOn = progress.waitingOn.map(::nameOf),
                     since = progress.since,
                     canAbandon = progress.canAbandon,
+                    takingAway = takingAway(localChatRoom, key, session).associateWith(::nameOf),
                 )
             }
         } ?: signingNewGeneration(localChatRoom, key, shares.generation, refreshes)
@@ -910,6 +912,21 @@ class DatabaseChatRepository(
                 ?.takeIf { ExperimentalFeatures.shareRefresh },
         )
     }.getOrNull()
+
+    /**
+     * Whom [session] withholds for good because the group's signature took them out
+     * of the admins: the cause the running card names (docs/admin-change-rotation.md,
+     * Phase 7).
+     */
+    private suspend fun takingAway(localChatRoom: LocalChatRoom, key: DkgSession, session: ShareRefreshSession): List<HexKey> {
+        val admins = RoomAdmins.of(database, localChatRoom.chatRoom.id) ?: return emptyList()
+        val roster = ShareGenerations.at(database, key, session.baseGeneration)?.roster.orEmpty()
+            .associate { it.participantId to it.memberPublicKey }
+        return session.withheldStandings()
+            .filterValues { it == ShareStanding.RETIRED }
+            .keys.mapNotNull { roster[it] }
+            .filter { admins.removedBySignature(it) }
+    }
 
     /**
      * The last step of a rotation: complete, and the group signing the new

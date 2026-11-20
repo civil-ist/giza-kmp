@@ -129,7 +129,7 @@
     <string name="governance_on">Changes to who is in this group need the group's signature. It always keeps at least %1$d admins.</string>
     <string name="make_admin_body_keyed">They'll be asked to accept, then the group signs it, and they'll hold a share of the group's key and be asked to approve its changes.</string>
     <string name="make_admin_rotates_first">The group's shares are rotated first. Nobody needs to approve that, and they're asked once it's done.</string>
-    <string name="remove_as_admin_body_keyed">Once the group signs it, they stay in the group as a member and their share of the group's key is rotated away.</string>
+    <string name="remove_as_admin_body_keyed">Once the group signs it, they stay in the group as a member and their share of the group's key is rotated away. Nobody is asked again.</string>
     <string name="admin_offer_sent">Asked; they become an admin once they accept and the group signs it</string>
     <string name="promotion_offer_body">%1$s asked you to become an admin. You'll hold a share of the group's key, and be asked to approve its changes.</string>
     <string name="accept">Accept</string>
@@ -166,6 +166,8 @@
     <string name="rotation_withheld_for_good">%1$s for good</string>
     <string name="pending_rotation_commits">Your device then sends its part, stores your new share and signs the group\'s new key state without asking again.</string>
     <string name="rotation_running">Rotating the shares</string>
+    <string name="rotation_taking_away">Taking away the share of %1$s, who is no longer an admin.</string>
+    <string name="share_being_rotated_away">Share being rotated away</string>
     <string name="rotation_step_dealing">Members are sending their parts of the new shares.</string>
     <string name="rotation_step_storing">Members are storing their new shares.</string>
     <string name="rotation_step_signing">The group is signing its new key state. The old shares are deleted once it has.</string>
