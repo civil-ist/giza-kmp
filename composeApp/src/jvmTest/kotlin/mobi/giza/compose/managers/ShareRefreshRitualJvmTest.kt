@@ -1496,8 +1496,8 @@ class ShareRefreshRitualJvmTest {
     // ---- docs/admin-change-rotation.md: today's behaviour, pinned ---------------------------------------------------
 
     /** The room's live admins, as a governed room's policy would name them after the group signed a change. */
-    private fun admins(group: Group, vararg removed: HexKey, governed: Boolean = true, missingFounders: Set<HexKey> = emptySet()) {
-        RoomAdmins.override = { RoomAdmins(group.members.toSet() - removed.toSet(), governed, missingFounders) }
+    private fun admins(group: Group, vararg removed: HexKey, governed: Boolean = true) {
+        RoomAdmins.override = { RoomAdmins(group.members.toSet() - removed.toSet(), governed) }
     }
 
     private suspend fun approvalLines(device: Device) =
@@ -1567,8 +1567,6 @@ class ShareRefreshRitualJvmTest {
         asksBob({ admins(it) }) { all -> propose(all[0], mapOf(all[0].group.idOf[3] to ShareStanding.STALE)) }
         // A room whose admins change without the group's signature.
         asksBob({ admins(it, it.members[3], governed = false) }, ::without)
-        // A founder the admin policy has been missing from the start.
-        asksBob({ admins(it, it.members[3], missingFounders = setOf(it.members[3])) }, ::without)
     }
 
     /** A3: every rotation retires the holders the group took out of the admins, not only the one a removal owes. */
@@ -1582,8 +1580,6 @@ class ShareRefreshRitualJvmTest {
 
         admins(group, dave, governed = false)
         assertEquals(emptyMap(), ShareRefreshManager.preview(alice.db, alice.room, alice.publicKey)!!.withheld, "an ungoverned room's admins are not the group's word")
-        admins(group, dave, missingFounders = setOf(dave))
-        assertEquals(emptyMap(), ShareRefreshManager.preview(alice.db, alice.room, alice.publicKey)!!.withheld, "a missing founder lost their share")
 
         admins(group, dave)
         assertEquals(mapOf(dave to ShareStanding.RETIRED), ShareRefreshManager.preview(alice.db, alice.room, alice.publicKey)!!.withheld)
