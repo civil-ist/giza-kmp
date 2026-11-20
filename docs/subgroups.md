@@ -399,7 +399,7 @@ device lands on the same room, and `ChillDkgRitualManager` needs no change at al
 — its `broadcast` p-tags come from that room's participants and `acceptProposal`
 derives `n` from those same p-tags.
 
-This is the same move `SelectChatRoomTypeViewModel.createNip17ChatRoom` already
+This is the same move `SelectQuorumViewModel.createGroup` (then `SelectChatRoomTypeViewModel.createNip17ChatRoom`) already
 makes for a robust group, and the reason step 1 costs almost no new code.
 
 **Two tags are added to the ceremony proposal**, on `DkgRitualEvents.PROPOSAL`
@@ -424,7 +424,7 @@ receiving room gets it for free through a reader that already exists, and the
 change is one tag on one broadcast.
 
 It is worth fixing for the existing robust-group flow in the same commit, since
-`SelectChatRoomTypeViewModel` passes a `subject` to `createNip17ChatRoom` that only
+`SelectChatRoomTypeViewModel` (now `SelectQuorumViewModel`) passes a `subject` to `createNip17ChatRoom` that only
 ever reaches the creator's own device.
 
 ### The collision this buys, and it is real
@@ -798,7 +798,7 @@ between the picker and the create step — and a backstop is worth having precis
 because the address it protects is permanent.
 
 **Three admins in total, the coordinator included**, so the picker asks for at
-least **two** others. Three is `ChatRoomType.MINIMUM_ROBUST_GROUP_SIZE`, and it
+least **two** others. Three is `Quorum.MINIMUM_GROUP_SIZE`, and it
 is the same floor for the same reason it states: below three a quorum is not a
 check, because two admins means every decision needs both of them and one means
 the coordinator is deciding alone. The coordinator counts because they are a
@@ -807,8 +807,8 @@ ticked their name — so the screen shows their own row selected and locked rath
 than leaving them out of the count the confirm button is testing.
 
 **The threshold is the coordinator's to set, on this screen, and only here.**
-A stepper over `ChatRoomType.quorumRange(adminCount)` — `2..3` for the smallest
-subgroup — starting at `ChatRoomType.defaultQuorum(adminCount)`, which is `2` of
+A stepper over `Quorum.range(adminCount)` — `2..3` for the smallest
+subgroup — starting at `Quorum.default(adminCount)`, which is `2` of
 `3`. It has to be settled before anything is published, and that is a protocol
 fact rather than a layout preference: ChillDKG hashes the threshold and the host
 keys into the session identity, so `t` is fixed the moment the proposal goes out
@@ -856,8 +856,8 @@ a room nobody can replace.
 
 | refused | because |
 |---|---|
-| fewer than three admins in total — the coordinator plus two | below three a quorum is not a check — the same floor `ChatRoomType.MINIMUM_ROBUST_GROUP_SIZE` states |
-| a threshold outside `ChatRoomType.quorumRange(adminCount)` | `t = 1` is a threshold key any one member signs with, and ChillDKG will happily generate one. `acceptProposal` already refuses such a proposal, so an unchecked one produces a ceremony every invitee silently drops |
+| fewer than three admins in total — the coordinator plus two | below three a quorum is not a check — the same floor `Quorum.MINIMUM_GROUP_SIZE` states |
+| a threshold outside `Quorum.range(adminCount)` | `t = 1` is a threshold key any one member signs with, and ChillDKG will happily generate one. `acceptProposal` already refuses such a proposal, so an unchecked one produces a ceremony every invitee silently drops |
 | an empty or blank name | Phase 6 has nothing to put in `MarmotGroupData.name`, and the parent's admins would be certifying an unnamed hash |
 | a selected member with no unconsumed key package | they cannot be welcomed into the room at step 4, and finding that out at step 4 wastes three ceremonies. Checked at the picker and again at confirm |
 | ~~the selection is not a proper subset of the parent's members~~ | **withdrawn.** A subgroup is a logical division, not a smaller membership, so "everybody" is a normal answer. What this was standing in for is the row below, checked precisely rather than by set size |

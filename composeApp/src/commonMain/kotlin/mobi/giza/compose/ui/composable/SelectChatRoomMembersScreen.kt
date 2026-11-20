@@ -44,10 +44,12 @@ import mobi.giza.compose.ui.theme.spacing
 import mobi.giza.compose.resources.Res
 import org.jetbrains.compose.resources.stringResource
 import mobi.giza.compose.resources.next
-import mobi.giza.compose.resources.no_one_selected_yet
 import mobi.giza.compose.resources.no_one_to_add_yet
+import mobi.giza.compose.resources.not_enough_people_for_a_group_yet
 import mobi.giza.compose.resources.search_for_people_and_chat_with_them_first
-import mobi.giza.compose.resources.you_can_still_carry_on_and_invite_people
+import mobi.giza.compose.resources.a_group_needs_at_least_two_other_people
+import mobi.giza.compose.resources.pick_at_least_more
+import mobi.giza.compose.resources.pick_more
 import mobi.giza.compose.resources.add_people_to
 import mobi.giza.compose.resources.next_with
 import mobi.giza.compose.resources.selected
@@ -64,7 +66,7 @@ import mobi.giza.compose.ui.theme.ConformancePreviews
  *
  * The list is whatever profiles are already in the local store — no directory
  * lookup happens here. Creating the group waits for the next step, where the
- * user says how it should be run.
+ * user says how many of them have to agree.
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalMaterial3Api::class)
 @Composable
@@ -124,6 +126,7 @@ fun SelectChatRoomMembersScreen(
                         BottomAppBar(
                             floatingActionButton = {
                                 ExtendedFab(
+                                    enabled = selectChatRoomMembersViewModel.canContinue(),
                                     label = if (selectedCount > 0) {
                                         stringResource(Res.string.next_with, selectedCount)
                                     } else {
@@ -133,7 +136,7 @@ fun SelectChatRoomMembersScreen(
                                         Icon(Icons.AutoMirrored.Filled.NavigateNext, contentDescription = "Next")
                                     },
                                     onClick = {
-                                        selectChatRoomMembersViewModel.selectChatRoomType(
+                                        selectChatRoomMembersViewModel.selectQuorum(
                                             onNavigateToRoute = onNavigateToRoute
                                         )
                                     }
@@ -142,10 +145,11 @@ fun SelectChatRoomMembersScreen(
                             actions = {
                                 Text(
                                     modifier = Modifier.padding(start = MaterialTheme.spacing.space200),
-                                    text = if (selectedCount > 0) {
-                                        stringResource(Res.string.selected, selectedCount)
-                                    } else {
-                                        stringResource(Res.string.no_one_selected_yet)
+                                    // What is still missing, until nothing is.
+                                    text = when {
+                                        selectedCount == 0 -> stringResource(Res.string.pick_at_least_more, selectChatRoomMembersViewModel.minimumOthers)
+                                        !selectChatRoomMembersViewModel.canContinue() -> stringResource(Res.string.pick_more, selectChatRoomMembersViewModel.stillToPick())
+                                        else -> stringResource(Res.string.selected, selectedCount)
                                     },
                                     style = MaterialTheme.typography.labelLarge
                                 )
@@ -156,7 +160,7 @@ fun SelectChatRoomMembersScreen(
                     Column(
                         modifier = Modifier.padding(innerPadding).readableContent().fillMaxSize()
                     ) {
-                        if (selectChatRoomMembersUIState.profiles.isEmpty()) {
+                        if (!selectChatRoomMembersViewModel.canMakeAGroup()) {
                             Column(
                                 modifier = Modifier.weight(1f).fillMaxWidth().padding(MaterialTheme.spacing.space250),
                                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -167,7 +171,11 @@ fun SelectChatRoomMembersScreen(
                                 )
 
                                 Text(
-                                    text = stringResource(Res.string.no_one_to_add_yet),
+                                    text = if (selectChatRoomMembersUIState.profiles.isEmpty()) {
+                                        stringResource(Res.string.no_one_to_add_yet)
+                                    } else {
+                                        stringResource(Res.string.not_enough_people_for_a_group_yet)
+                                    },
                                     style = MaterialTheme.typography.bodyLarge,
                                     textAlign = TextAlign.Center
                                 )
@@ -178,8 +186,11 @@ fun SelectChatRoomMembersScreen(
                                     textAlign = TextAlign.Center
                                 )
 
+                                // There is no later invite: a group's members are the
+                                // ones it is made with. So say what it takes, rather
+                                // than offer a list that can never get past the button.
                                 Text(
-                                    text = stringResource(Res.string.you_can_still_carry_on_and_invite_people),
+                                    text = stringResource(Res.string.a_group_needs_at_least_two_other_people),
                                     style = MaterialTheme.typography.bodySmall,
                                     textAlign = TextAlign.Center
                                 )

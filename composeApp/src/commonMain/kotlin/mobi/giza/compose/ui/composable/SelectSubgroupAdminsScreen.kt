@@ -40,6 +40,8 @@ import kotlinx.coroutines.launch
 import mobi.giza.compose.resources.Res
 import mobi.giza.compose.resources.a_subgroup_needs_at_least_three_admins
 import mobi.giza.compose.resources.admin_of_this_group
+import mobi.giza.compose.resources.fewer_approvals
+import mobi.giza.compose.resources.more_approvals
 import mobi.giza.compose.resources.anyone_in_this_group_can_run_a_subgroup
 import mobi.giza.compose.resources.has_no_key_package_yet
 import mobi.giza.compose.resources.how_many_admins_have_to_approve_a_change
@@ -314,7 +316,7 @@ private fun QuorumStepper(
                 onClick = { onQuorumChange(quorum - 1) },
                 enabled = quorum > quorumRange.first
             ) {
-                Icon(Icons.Default.Remove, contentDescription = "Fewer approvals")
+                Icon(Icons.Default.Remove, contentDescription = stringResource(Res.string.fewer_approvals))
             }
 
             Text(
@@ -326,7 +328,7 @@ private fun QuorumStepper(
                 onClick = { onQuorumChange(quorum + 1) },
                 enabled = quorum < quorumRange.last
             ) {
-                Icon(Icons.Default.Add, contentDescription = "More approvals")
+                Icon(Icons.Default.Add, contentDescription = stringResource(Res.string.more_approvals))
             }
         }
     }

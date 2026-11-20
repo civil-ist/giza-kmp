@@ -496,7 +496,8 @@ group's private traffic to its public work with one string comparison.
 
 [MarmotGroupCreation.create](../composeApp/src/commonMain/kotlin/mobi/giza/compose/managers/MarmotGroupCreation.kt:105)
 and
-[SelectChatRoomTypeViewModel.createMarmotChatRoom](../composeApp/src/commonMain/kotlin/mobi/giza/compose/ui/view/model/SelectChatRoomTypeViewModel.kt:219)
+`SelectChatRoomTypeViewModel.createMarmotChatRoom` (since removed with the
+convenient group, [remove-convenient-groups.md](./remove-convenient-groups.md))
 both build a `MarmotGroupData` and hand it to `MlsGroup.create`. Both become
 
 ```kotlin

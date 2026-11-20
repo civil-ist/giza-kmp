@@ -32,6 +32,18 @@ import mobi.giza.compose.repository.ChatRepository
 import mobi.giza.compose.repository.NostrRepository
 import mobi.giza.compose.ui.view.state.AddMemberToChatRoomConfirmationUIState
 
+/**
+ * Inviting one person into a room that already exists -- the app's one way of
+ * adding a member after a room's founding.
+ *
+ * Only a room with a threshold key behind it takes one. A room without is a
+ * one-to-one chat or a group its creator runs alone, and a third person invited
+ * into either is a group run by one person, which Giza no longer makes. The
+ * people in it can make a group together instead, robust from the start. The
+ * rule lives here, at the one entrance `MarmotRoomEntryPointsJvmTest` pins, and
+ * not in the DAO, whose invite the tests drive on keyless rooms to exercise MLS
+ * itself. See docs/remove-convenient-groups.md, D7.
+ */
 class AddMemberToChatRoomConfirmationViewModel(
     val chatRoomId: String,
     val activeUserPublicKey: HexKey,
@@ -58,6 +70,13 @@ class AddMemberToChatRoomConfirmationViewModel(
             if (localChatRoom == null) {
                 addMemberToChatRoomConfirmationUIState =
                     AddMemberToChatRoomConfirmationUIState.Error("Couldn't load chat")
+                return@launch
+            }
+
+            // Said before anything is looked up for the invitee: there is nothing to
+            // wait on the relays for if the room will not take them.
+            if (!takesNewMembers(chatRoomId)) {
+                addMemberToChatRoomConfirmationUIState = AddMemberToChatRoomConfirmationUIState.Error(KEYLESS_ROOM)
                 return@launch
             }
 
@@ -135,6 +154,13 @@ class AddMemberToChatRoomConfirmationViewModel(
         onInviteSent: () -> Unit
     ) {
         viewModelScope.launch(Dispatchers.IO) {
+            // Again at the act, because a screen not drawing a button is not a guard.
+            if (!takesNewMembers(localChatRoom.chatRoom.id)) {
+                isActionPending.value = false
+                addMemberToChatRoomConfirmationUIState = AddMemberToChatRoomConfirmationUIState.Error(KEYLESS_ROOM)
+                return@launch
+            }
+
             // Invite member. `inviteMember` can throw (no MLS state for the room, credential
             // identity mismatch); reporting success regardless popped the user back to the chat
             // as though an invite had been sent when nothing was ever queued.
@@ -167,8 +193,16 @@ class AddMemberToChatRoomConfirmationViewModel(
         }
     }
 
+    /** Whether [chatRoomId] has a threshold key behind it, which is what lets it grow. */
+    private suspend fun takesNewMembers(chatRoomId: String): Boolean =
+        chatRepository.groupKeyState(chatRoomId) != null
+
     companion object {
         private const val TAG = "AddMemberToChatRoomConfirmationViewModel"
+
+        /** Says what to do instead, because the person asking can do it. */
+        const val KEYLESS_ROOM =
+            "Only a group can take new members. Make a group with everyone instead — it's run by all of you together."
 
         /** How long to wait on the relays before telling the user we came up empty. */
         private val RELAY_LOOKUP_TIMEOUT = 20.seconds

@@ -124,7 +124,7 @@ place where **Review and join** had just been.
 **An hour, to settle five things the phases assume.**
 
 1. **Ceremonies start in exactly three places.** Group creation
-   (`SelectChatRoomTypeViewModel`) and the subgroup picker
+   (`SelectChatRoomTypeViewModel`, now `SelectQuorumViewModel`) and the subgroup picker
    (`SelectSubgroupAdminsViewModel`) already know what their ceremony is for and
    stay as they are. The third is new: `CreateSharedKeyScreen`, for a NIP-17
    group that has no key yet. `DkgRitualScreen` starts nothing.
@@ -276,7 +276,7 @@ that has no key and no ceremony running.
   `CreateSharedKeyRoute`. The detail view model reads this with
   `getLatestSessionFor(chatRoomId, parentChatRoomId = null)`, which is the
   right question here because a NIP-17 room hosts no subgroups.
-- The error card `SelectChatRoomTypeScreen` shows when a robust group was
+- The error card `SelectChatRoomTypeScreen` (now `SelectQuorumScreen`) shows when a robust group was
   created but its ceremony was not (`keyCeremonyNotStarted`,
   `was_created_but_its_shared_key_ceremony`) gets a button to
   `CreateSharedKeyRoute` for the room it just made. Today the only way back is

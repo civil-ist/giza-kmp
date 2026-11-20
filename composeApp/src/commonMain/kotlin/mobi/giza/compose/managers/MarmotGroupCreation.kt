@@ -60,7 +60,7 @@ object MarmotGroupCreation {
 
     private val logger = Logger.withTag(TAG)
 
-    /** Matches `SelectChatRoomTypeViewModel`: relays are not always prompt. */
+    /** How long to wait on the relays for one key package: they are not always prompt. */
     const val KEY_PACKAGE_LOOKUP_TIMEOUT: Long = 10_000L
 
     sealed interface Outcome {
