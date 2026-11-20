@@ -19,6 +19,8 @@ import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.runBlocking
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.builder.getRoomDatabase
@@ -32,15 +34,18 @@ import mobi.giza.compose.database.model.NostrEvent
 import mobi.giza.compose.database.model.Profile
 import mobi.giza.compose.database.model.ShareRefreshConfirmation
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
+import mobi.giza.compose.database.repository.DatabaseChatRepository
 import mobi.giza.compose.database.model.types.DkgRitualStage
 import mobi.giza.compose.database.model.types.FrostSigningStage
 import mobi.giza.compose.database.model.types.ShareGenerationState
+import mobi.giza.compose.database.model.types.ShareRefreshApprovalStep
 import mobi.giza.compose.database.model.types.ShareRefreshStage
 import mobi.giza.compose.database.model.types.ShareStanding
 import mobi.giza.compose.extensions.toHex
 import mobi.giza.compose.nostr.dkg.DkgRitualEvents
 import mobi.giza.compose.nostr.frost.FrostSigningEvents
 import mobi.giza.compose.nostr.frost.ShareRefreshEvents
+import mobi.giza.compose.ui.view.state.SharesSummary
 
 /**
  * A share refresh between devices (docs/frost-share-refresh.md, Phase 7).
@@ -134,17 +139,23 @@ class ShareRefreshRitualJvmTest {
             .filter { it.publicKey == device.publicKey }
             .sortedWith(compareBy({ it.createdAt }, { it.kind }))
 
-    private suspend fun pump(between: List<Device>) {
+    private suspend fun pump(
+        between: List<Device>,
+        hold: (MarmotInnerEvent) -> Boolean = { false },
+        tamper: (MarmotInnerEvent) -> MarmotInnerEvent = { it },
+    ) {
         var moved = true
         while (moved) {
             moved = false
             for (from in between) for (to in between) {
                 if (from === to) continue
                 outbox(from).forEach { queued ->
-                    if (!to.received.add(queued.id)) return@forEach
+                    if (queued.id in to.received || hold(queued)) return@forEach
+                    to.received += queued.id
                     moved = true
-                    to.db.marmotInnerEventDao().upsert(queued.copy(chatRoomId = to.group.roomId))
-                    val event = Event(queued.id, queued.publicKey, queued.createdAt.epochSeconds, queued.kind, queued.tags, queued.content, "")
+                    val delivered = tamper(queued)
+                    to.db.marmotInnerEventDao().upsert(delivered.copy(chatRoomId = to.group.roomId))
+                    val event = Event(queued.id, queued.publicKey, queued.createdAt.epochSeconds, queued.kind, queued.tags, delivered.content, "")
                     if (ShareRefreshEvents.isShareRefreshKind(event.kind)) {
                         ShareRefreshManager.processRefreshPayload(to.db, to.room, event, to.publicKey, to.privateKey)
                     } else if (mobi.giza.compose.nostr.frost.ShareRepairEvents.isShareRepairKind(event.kind)) {
@@ -175,6 +186,47 @@ class ShareRefreshRitualJvmTest {
 
     private suspend fun propose(by: Device, withheld: Map<Int, ShareStanding> = emptyMap()) =
         ShareRefreshManager.proposeRefresh(by.db, by.room, by.publicKey, by.privateKey, by.key(), withheld)
+
+    /** One thing a device's owner was asked during a rotation. */
+    private sealed interface Ask {
+        data class Rotation(val step: mobi.giza.compose.database.model.types.ShareRefreshApprovalStep) : Ask
+        data object KeyState : Ask
+        data class Signature(val kind: Int) : Ask
+    }
+
+    /**
+     * Every owner says yes to whatever they are asked, about the rotation or any
+     * signature, until nobody is asked anything -- and the list of what each was
+     * asked, in order. The count is what docs/rotate-shares-single-approval.md
+     * takes from three to one.
+     */
+    private suspend fun answerEverything(between: List<Device>, refreshId: String): Map<Int, List<Ask>> {
+        val asks = between.associate { it.index to mutableListOf<Ask>() }
+        var asked = true
+        while (asked) {
+            asked = false
+            for (device in between) {
+                device.refresh(refreshId)?.let { session ->
+                    ShareRefreshManager.pendingApproval(device.db, session)?.let { step ->
+                        asks.getValue(device.index) += Ask.Rotation(step)
+                        ShareRefreshManager.approve(device.db, device.room, refreshId, device.privateKey)
+                        asked = true
+                    }
+                }
+                val signing = device.db.frostSigningSessionDao()
+                signing.getSessionsForChatRoom(device.group.roomId)
+                    .filter { FrostSigningManager.isAwaitingApproval(it, signing.getItems(it.id)) }
+                    .forEach { session ->
+                        val kind = Event.fromJsonOrNull(signing.getItems(session.id).single().unsignedEventJson)!!.kind
+                        asks.getValue(device.index) += if (kind == mobi.giza.compose.nostr.frost.GroupKeyStateEvent.KIND) Ask.KeyState else Ask.Signature(kind)
+                        FrostSigningManager.approve(device.db, device.room, session.id)
+                        asked = true
+                    }
+            }
+            pump(between)
+        }
+        return asks
+    }
 
     // ---- the tests ---------------------------------------------------------------------------------------------
 
@@ -213,18 +265,522 @@ class ShareRefreshRitualJvmTest {
     }
 
     @Test
-    fun `nothing of a member's own goes out before they approve`() = runBlocking<Unit> {
+    fun `nothing of a member's own goes out before they approve, but the proposer is not asked`() = runBlocking<Unit> {
         val group = Group(3, 2)
         val all = devicesFor(group)
         val refresh = propose(all[0])
         pump(all)
 
-        all.forEach { device ->
-            assertEquals(listOf(ShareRefreshEvents.PROPOSAL).takeIf { device.index == 0 } ?: emptyList(), outbox(device).map { it.kind }, "device ${device.index}")
+        all.drop(1).forEach { device ->
+            assertEquals(emptyList(), outbox(device).map { it.kind }, "device ${device.index}")
             assertNotNull(ShareRefreshManager.pendingApproval(device.db, device.refresh(refresh.id)!!), "device ${device.index} must be asked")
         }
-        // The proposer is asked like anyone: proposing is not agreeing to withhold whoever the form defaulted to.
-        assertTrue(all[0].db.chatMessageDao().getChatMessagesByChatRoomId(group.roomId).any { it.chatMessage.messageType == ChatMessage.TYPE_SHARE_REFRESH_APPROVAL_NEEDED })
+        // Proposing is the proposer's agreement, made from a dialog that named
+        // everyone left out: its device deals at once, and its owner is not asked.
+        val proposer = all[0]
+        assertEquals(listOf(ShareRefreshEvents.PROPOSAL, ShareRefreshEvents.ROUND_1), outbox(proposer).map { it.kind })
+        assertNull(ShareRefreshManager.pendingApproval(proposer.db, proposer.refresh(refresh.id)!!))
+        assertTrue(proposer.db.chatMessageDao().getChatMessagesByChatRoomId(group.roomId).none { it.chatMessage.messageType == ChatMessage.TYPE_SHARE_REFRESH_APPROVAL_NEEDED })
+    }
+
+    // ---- Phase 4 of rotate-shares-single-approval: what the proposer is shown ----------------------------------------
+
+    /** The dialog shows what the proposal will say: the same recipients, the same members left out, as the same standing. */
+    @Test
+    fun `the preview is the proposal`() = runBlocking<Unit> {
+        suspend fun agrees(by: Device, without: HexKey? = null) {
+            val preview = assertNotNull(ShareRefreshManager.preview(by.db, by.room, by.publicKey, without))
+            assertNull(preview.refusal, preview.refusal)
+            val refresh = if (without == null) propose(by) else ShareRefreshManager.proposeWithout(by.db, by.room, by.publicKey, by.privateKey, without)
+            val roster = by.active().roster.associate { it.participantId to it.memberPublicKey }
+            assertEquals(preview.takingPart, refresh.recipientIdList().map { roster.getValue(it) })
+            assertEquals(preview.withheld, refresh.withheldStandings().mapKeys { roster.getValue(it.key) })
+        }
+
+        // Nobody stale, nobody removed.
+        val fresh = devicesFor(Group(3, 2))
+        agrees(fresh[0])
+
+        // One stale, withheld again without being asked for.
+        val (_, rotated) = rotatedWithout(2)
+        val stale = ShareRefreshManager.preview(rotated[0].db, rotated[0].room, rotated[0].publicKey)!!
+        assertEquals(mapOf(rotated[2].publicKey to ShareStanding.STALE), stale.withheld)
+        agrees(rotated[0])
+    }
+
+    @Test
+    fun `the preview of a removal names the removed for good and the stale until they are back`() = runBlocking<Unit> {
+        val group = Group(5, 2)
+        val all = devicesFor(group)
+        val first = propose(all[0], mapOf(group.idOf[4] to ShareStanding.STALE))
+        pump(all)
+        approveAll(all, first.id)
+        approveSigning(all)
+
+        val preview = assertNotNull(ShareRefreshManager.preview(all[0].db, all[0].room, all[0].publicKey, without = all[3].publicKey))
+        assertNull(preview.refusal, preview.refusal)
+        assertEquals(mapOf(all[3].publicKey to ShareStanding.RETIRED, all[4].publicKey to ShareStanding.STALE), preview.withheld)
+        assertEquals(setOf(all[0], all[1], all[2]).map { it.publicKey }.toSet(), preview.takingPart.toSet())
+    }
+
+    @Test
+    fun `the preview of a rotation that would be refused says why and sends nothing`() = runBlocking<Unit> {
+        val group = Group(2, 2)
+        val (alice, bob) = devicesFor(group)
+        val preview = assertNotNull(ShareRefreshManager.preview(alice.db, alice.room, alice.publicKey, without = bob.publicKey))
+        assertTrue(preview.refusal!!.contains("fewer than the 2 it takes to sign"), preview.refusal)
+        assertTrue(outbox(alice).isEmpty())
+        assertNull(alice.db.shareRefreshDao().getSessionsForKey(ceremonyId).firstOrNull())
+    }
+
+    // ---- the approvals, counted (docs/rotate-shares-single-approval.md) ---------------------------------------------
+
+    /**
+     * Taking part is the only approval. With every recipient's owner agreeing to
+     * take part and nothing more, every device stores its new share, confirms it,
+     * and arrives at the new generation; and nothing ever asks to store it.
+     */
+    @Test
+    fun `after taking part, every device stores its new share without being asked again`() = runBlocking<Unit> {
+        val group = Group(3, 2)
+        val all = devicesFor(group)
+        val refresh = propose(all[0])
+        pump(all)
+        all.forEach { ShareRefreshManager.approve(it.db, it.room, refresh.id, it.privateKey) }
+        pump(all)
+
+        all.forEach { device ->
+            val session = device.refresh(refresh.id)!!
+            assertEquals(ShareRefreshStage.COMPLETE, session.stage, "device ${device.index}")
+            assertNull(ShareRefreshManager.pendingApproval(device.db, session), "device ${device.index}")
+            assertNull(session.confirmApprovedAt, "nothing writes the old second approval")
+            assertEquals(ShareGenerationState.ACTIVE, device.db.keyShareDao().getGeneration(ceremonyId, 1)?.state, "device ${device.index}")
+            assertTrue(outbox(device).any { it.kind == ShareRefreshEvents.ROUND_2 }, "device ${device.index} did not confirm")
+            val lines = device.db.chatMessageDao().getChatMessagesByChatRoomId(group.roomId)
+                .filter { it.chatMessage.messageType == ChatMessage.TYPE_SHARE_REFRESH_APPROVAL_NEEDED }
+            assertEquals(if (device.index == 0) 0 else 1, lines.size, "device ${device.index} must be asked once, the proposer never")
+        }
+    }
+
+    /**
+     * The last recipient to take part deals at once, and confirms on the next
+     * pass that brings the coordinator's sum, with no call in between.
+     */
+    @Test
+    fun `the last to take part deals and then confirms with nothing more asked`() = runBlocking<Unit> {
+        val group = Group(3, 2)
+        val all = devicesFor(group)
+        val refresh = propose(all[0])
+        pump(all)
+        all.dropLast(1).forEach { ShareRefreshManager.approve(it.db, it.room, refresh.id, it.privateKey) }
+        pump(all)
+        val last = all.last()
+        assertTrue(outbox(last).none { it.kind == ShareRefreshEvents.ROUND_1 })
+
+        ShareRefreshManager.approve(last.db, last.room, refresh.id, last.privateKey)
+        assertTrue(outbox(last).any { it.kind == ShareRefreshEvents.ROUND_1 }, "it deals in the approve call")
+        pump(all)
+        assertTrue(outbox(last).any { it.kind == ShareRefreshEvents.ROUND_2 }, "and confirms when the sum arrives")
+        all.forEach { assertEquals(ShareRefreshStage.COMPLETE, it.refresh(refresh.id)?.stage) }
+    }
+
+    /**
+     * What the second approval was said to protect, protected without it: a
+     * coordinator's sum altered on its way fails the rotation on every device,
+     * and nobody arrives at a new generation.
+     */
+    @Test
+    fun `a tampered sum fails the rotation with nobody asked`() = runBlocking<Unit> {
+        val group = Group(3, 2)
+        val all = devicesFor(group)
+        val refresh = propose(all[0])
+        pump(all)
+        all.forEach { ShareRefreshManager.approve(it.db, it.room, refresh.id, it.privateKey) }
+        pump(all, tamper = { event ->
+            if (event.kind != ShareRefreshEvents.COORDINATOR_ROUND_1) event
+            else event.copy(content = event.content.dropLast(2) + if (event.content.endsWith("00")) "01" else "00")
+        })
+
+        all.forEach { device ->
+            val session = device.refresh(refresh.id)!!
+            assertEquals(ShareRefreshStage.FAILED, session.stage, "device ${device.index}")
+            assertEquals(0, device.active().generation, "device ${device.index} moved to a generation")
+        }
+        assertTrue(all.drop(1).any { it.refresh(refresh.id)!!.failureReason!!.contains("Share refresh") }, "an honest recipient has to say what it found")
+    }
+
+
+    /**
+     * The upgrade: an older build stored the coordinator's sum and stopped, asking
+     * its owner to store the new share. Nothing more will arrive, so only the
+     * sweep can move it -- and it does, once, and the rotation completes.
+     */
+    @Test
+    fun `a rotation left waiting on the old second approval resumes from the sweep`() = runBlocking<Unit> {
+        val group = Group(3, 2)
+        val all = devicesFor(group)
+        val (coordinator, others) = all.first() to all.drop(1)
+        val refresh = propose(coordinator)
+        pump(all)
+        all.forEach { ShareRefreshManager.approve(it.db, it.room, refresh.id, it.privateKey) }
+        // The sum goes out, but the others' build files it and stops.
+        pump(all, hold = { it.kind == ShareRefreshEvents.COORDINATOR_ROUND_1 })
+        val sum = outbox(coordinator).single { it.kind == ShareRefreshEvents.COORDINATOR_ROUND_1 }
+        others.forEach { device ->
+            device.received += sum.id
+            device.db.marmotInnerEventDao().upsert(sum.copy(chatRoomId = group.roomId))
+            device.db.shareRefreshDao().upsert(
+                device.refresh(refresh.id)!!.copy(
+                    coordinatorRound1 = sum.content,
+                    stage = ShareRefreshStage.COLLECTING_ROUND_2,
+                    approvalRequestedThrough = mobi.giza.compose.database.model.types.ShareRefreshApprovalStep.CONFIRM,
+                )
+            )
+            assertTrue(outbox(device).none { it.kind == ShareRefreshEvents.ROUND_2 }, "device ${device.index}")
+        }
+        pump(all)
+        others.forEach { assertTrue(outbox(it).none { e -> e.kind == ShareRefreshEvents.ROUND_2 }, "nothing arrives to move device ${it.index}") }
+
+        others.forEach { assertEquals(1, ShareRefreshManager.resumeRunning(it.db, it.publicKey, it.privateKey)) }
+        others.forEach { assertEquals(1, outbox(it).count { e -> e.kind == ShareRefreshEvents.ROUND_2 }, "device ${it.index} confirmed from the sweep") }
+        pump(all)
+        all.forEach { assertEquals(ShareRefreshStage.COMPLETE, it.refresh(refresh.id)?.stage, "device ${it.index}") }
+
+        // Twice more: nothing runs, nothing goes out.
+        val sent = all.map { outbox(it).size }
+        repeat(2) { all.forEach { device -> assertEquals(0, ShareRefreshManager.resumeRunning(device.db, device.publicKey, device.privateKey)) } }
+        assertEquals(sent, all.map { outbox(it).size })
+    }
+
+    /** A rotation nobody has taken part in yet is looked at by the sweep and sends nothing. */
+    @Test
+    fun `the sweep sends nothing for a member who has not taken part`() = runBlocking<Unit> {
+        val group = Group(3, 2)
+        val all = devicesFor(group)
+        val refresh = propose(all[0])
+        pump(all)
+        val member = all[1]
+        assertEquals(1, ShareRefreshManager.resumeRunning(member.db, member.publicKey, member.privateKey))
+        assertTrue(outbox(member).isEmpty())
+        assertEquals(mobi.giza.compose.database.model.types.ShareRefreshApprovalStep.DEAL, ShareRefreshManager.pendingApproval(member.db, member.refresh(refresh.id)!!))
+        val asked = member.db.chatMessageDao().getChatMessagesByChatRoomId(group.roomId).count { it.chatMessage.messageType == ChatMessage.TYPE_SHARE_REFRESH_APPROVAL_NEEDED }
+        assertEquals(1, asked, "asked once, however often the sweep looks")
+    }
+
+    @Test
+    fun `a build without rotation resumes nothing`() = runBlocking<Unit> {
+        val group = Group(3, 2)
+        val all = devicesFor(group)
+        propose(all[0])
+        pump(all)
+        mobi.giza.compose.ExperimentalFeatures.shareRefreshOverride = false
+        assertEquals(0, ShareRefreshManager.resumeRunning(all[1].db, all[1].publicKey, all[1].privateKey))
+    }
+
+    /**
+     * The whole of the change: a recipient is asked one thing before the old
+     * shares are deleted -- to take part. Storing the new share and signing the
+     * new generation's key state follow from it. The proposer is asked nothing:
+     * proposing was taking part.
+     */
+    @Test
+    fun `a recipient is asked only to take part`() = runBlocking<Unit> {
+        val group = Group(3, 2)
+        val all = devicesFor(group)
+        val refresh = propose(all[0])
+        pump(all)
+        val asks = answerEverything(all, refresh.id)
+
+        val rotation = listOf(Ask.Rotation(mobi.giza.compose.database.model.types.ShareRefreshApprovalStep.DEAL))
+        assertEquals(emptyList(), asks[0], "the proposer, whose proposal was its answer")
+        all.drop(1).forEach { device -> assertEquals(rotation, asks[device.index], "device ${device.index}") }
+        all.forEach { device ->
+            assertEquals(1, device.db.groupKeyStateDao().getByChatRoomId(group.roomId)?.generation, "device ${device.index}")
+            assertNull(device.key().secretShare, "device ${device.index} kept the old share")
+        }
+    }
+
+    /**
+     * A completed rotation's key state is the one statement its recipients'
+     * devices can vouch for, so they sign it with nobody asked, and every device
+     * deletes the share it was meant to delete.
+     */
+    @Test
+    fun `a completed rotation signs its new key state and the old shares go, with nobody asked`() = runBlocking<Unit> {
+        val group = Group(3, 2)
+        val all = devicesFor(group)
+        val refresh = propose(all[0])
+        pump(all)
+        all.forEach { ShareRefreshManager.approve(it.db, it.room, refresh.id, it.privateKey) }
+        pump(all)
+
+        all.forEach { device ->
+            assertEquals(ShareRefreshStage.COMPLETE, device.refresh(refresh.id)?.stage)
+            assertEquals(1, device.db.groupKeyStateDao().getByChatRoomId(group.roomId)?.generation, "device ${device.index}")
+            assertNull(device.key().secretShare, "device ${device.index} kept the old share")
+            val signing = device.db.frostSigningSessionDao()
+            assertTrue(signing.getSessionsForChatRoom(group.roomId).none { FrostSigningManager.isAwaitingApproval(it, signing.getItems(it.id)) }, "device ${device.index} was asked")
+        }
+    }
+
+    /**
+     * The coordinator proposes the key state the moment its own certificate
+     * verifies, so a recipient can hear the proposal first. It cannot vouch for a
+     * rotation not yet complete here; once the certificate arrives, it can, and
+     * does, without its owner.
+     */
+    @Test
+    fun `a key state heard before the certificate is vouched for once the certificate arrives`() = runBlocking<Unit> {
+        val group = Group(3, 2)
+        val all = devicesFor(group)
+        val refresh = propose(all[0])
+        pump(all)
+        all.forEach { ShareRefreshManager.approve(it.db, it.room, refresh.id, it.privateKey) }
+        pump(all, hold = { it.kind == ShareRefreshEvents.CERTIFICATE })
+
+        val member = all[1]
+        val signing = member.db.frostSigningSessionDao()
+        val keyState = signing.getSessionsForChatRoom(group.roomId).single()
+        assertEquals(1, keyState.generation)
+        assertNull(keyState.signApprovedAt, "not vouched for before the rotation completes here")
+        assertTrue(member.refresh(refresh.id)!!.stage != ShareRefreshStage.COMPLETE)
+
+        pump(all)
+        assertNotNull(signing.getSessionById(keyState.id)?.signApprovedAt, "vouched for once it completes")
+        all.forEach { device ->
+            assertEquals(1, device.db.groupKeyStateDao().getByChatRoomId(group.roomId)?.generation, "device ${device.index}")
+            assertNull(device.key().secretShare, "device ${device.index}")
+        }
+    }
+
+    /** Each rule, broken on its own, leaves a rotation's key state with the member. */
+    @Test
+    fun `a device vouches for its rotation's key state and nothing else`() = runBlocking<Unit> {
+        val group = Group(3, 2)
+        val all = devicesFor(group)
+        val refresh = propose(all[0])
+        pump(all)
+        // Every device completes the rotation; the key state is proposed, and held.
+        all.forEach { ShareRefreshManager.approve(it.db, it.room, refresh.id, it.privateKey) }
+        pump(all, hold = { FrostSigningEvents.isProposal(it.kind) })
+        val (coordinator, member) = all
+        assertEquals(ShareRefreshStage.COMPLETE, member.refresh(refresh.id)?.stage)
+
+        val proposed = coordinator.db.frostSigningSessionDao().getSessionsForChatRoom(group.roomId).single()
+        val session = proposed.copy(userPublicKey = member.publicKey, signApprovedAt = null)
+        val item = coordinator.db.frostSigningSessionDao().getItems(proposed.id).single()
+        val event = Event.fromJson(item.unsignedEventJson)
+        fun with(tags: Array<Array<String>>) = listOf(item.copy(unsignedEventJson = Event(event.id, event.pubKey, event.createdAt, event.kind, tags, event.content, event.sig).toJson()))
+        fun replacing(name: String, value: String) = with(event.tags.map { if (it.firstOrNull() == name) arrayOf(name, value) else it }.toTypedArray())
+        suspend fun vouches(on: Device = member, s: mobi.giza.compose.database.model.FrostSigningSession = session, items: List<mobi.giza.compose.database.model.FrostSigningItem> = listOf(item)) =
+            GroupKeyStateManager.vouchesFor(on.db, s.copy(userPublicKey = on.publicKey), items)
+
+        assertTrue(vouches(), "the one true statement")
+        assertTrue(!vouches(items = replacing("frost_pubshares", "ab".repeat(32))), "another table")
+        assertTrue(!vouches(items = replacing("frost_refresh", "cd".repeat(32))), "another rotation")
+        assertTrue(!vouches(items = with(event.tags + arrayOf("frost_retired", group.idOf[2].toString()))), "retiring someone this rotation did not")
+        val binding = mobi.giza.compose.nostr.frost.GroupKeyStateEvent.MemberBinding(group.idOf[2], KeyPair().pubKey.toHexKey(), group.hostKeys[0])
+        assertTrue(!vouches(items = with(event.tags + arrayOf("frost_member", binding.encode()))), "binding an id to a new identity")
+        assertTrue(!vouches(s = session.copy(generation = 0)), "a session at another generation")
+        assertTrue(!vouches(items = replacing("frost_generation", "2")), "a generation this device does not sign with")
+        assertTrue(!vouches(s = session.copy(derivationPath = SharedKeyDerivation.formatPath(listOf(9420L, 0L, 1L)))), "at another path")
+
+        // A rotation not complete here: the same statement, from a device that has not finished.
+        member.db.shareRefreshDao().upsert(member.refresh(refresh.id)!!.copy(stage = ShareRefreshStage.COLLECTING_ROUND_2))
+        assertTrue(!vouches(), "a rotation that is not complete here")
+        member.db.shareRefreshDao().upsert(member.refresh(refresh.id)!!.copy(stage = ShareRefreshStage.COMPLETE))
+
+        // Once the group has signed it, the next statement at the same generation is not the one true one.
+        all.forEach { it.received.clear() }
+        pump(all)
+        assertEquals(1, member.db.groupKeyStateDao().getByChatRoomId(group.roomId)?.generation)
+        assertTrue(!vouches(), "a room already holding a state at this generation")
+    }
+
+    /** A member withheld from the rotation holds no share of it, and vouches for nothing it did not help make. */
+    @Test
+    fun `a withheld member does not vouch for the new key state`() = runBlocking<Unit> {
+        val group = Group(3, 2)
+        val all = devicesFor(group)
+        val withheld = all[2]
+        val refresh = propose(all[0], mapOf(group.idOf[2] to ShareStanding.STALE))
+        pump(all)
+        all.forEach { ShareRefreshManager.approve(it.db, it.room, refresh.id, it.privateKey) }
+        pump(all, hold = { FrostSigningEvents.isProposal(it.kind) })
+        assertEquals(ShareRefreshStage.COMPLETE, withheld.refresh(refresh.id)?.stage)
+
+        val proposed = all[0].db.frostSigningSessionDao().getSessionsForChatRoom(group.roomId).single()
+        val items = all[0].db.frostSigningSessionDao().getItems(proposed.id)
+        assertTrue(GroupKeyStateManager.vouchesFor(all[1].db, proposed.copy(userPublicKey = all[1].publicKey), items), "a recipient does")
+        assertTrue(!GroupKeyStateManager.vouchesFor(withheld.db, proposed.copy(userPublicKey = withheld.publicKey), items), "the withheld member does not")
+    }
+
+    /** A key state an older build left asking is answered by the sweep, once. */
+    @Test
+    fun `a key state left asking by an older build is signed from the sweep`() = runBlocking<Unit> {
+        val group = Group(3, 2)
+        val all = devicesFor(group)
+        val refresh = propose(all[0])
+        pump(all)
+        all.forEach { ShareRefreshManager.approve(it.db, it.room, refresh.id, it.privateKey) }
+        pump(all, hold = { FrostSigningEvents.isProposal(it.kind) })
+
+        // The proposal arrives at a member as an older build filed it: stored, asked, not vouched for.
+        val member = all[1]
+        val proposal = outbox(all[0]).first { FrostSigningEvents.isProposal(it.kind) }
+        member.received += proposal.id
+        member.db.marmotInnerEventDao().upsert(proposal.copy(chatRoomId = group.roomId))
+        val shareRefresh = member.refresh(refresh.id)!!
+        member.db.shareRefreshDao().upsert(shareRefresh.copy(stage = ShareRefreshStage.COLLECTING_ROUND_2))
+        FrostSigningManager.processSigningPayload(member.db, member.room, Event(proposal.id, proposal.publicKey, proposal.createdAt.epochSeconds, proposal.kind, proposal.tags, proposal.content, ""), member.publicKey)
+        member.db.shareRefreshDao().upsert(shareRefresh)
+        val filed = member.db.frostSigningSessionDao().getSessionsForChatRoom(group.roomId).single()
+        assertNull(filed.signApprovedAt, "filed and asked, as the older build left it")
+
+        assertEquals(1, FrostSigningManager.resumeVouched(member.db, member.publicKey))
+        assertNotNull(member.db.frostSigningSessionDao().getSessionById(filed.id)?.signApprovedAt)
+        assertEquals(0, FrostSigningManager.resumeVouched(member.db, member.publicKey), "once")
+    }
+
+    // ---- Phase 6 of rotate-shares-single-approval: the Shares section ------------------------------------------------
+
+    private suspend fun summaryOn(device: Device): mobi.giza.compose.ui.view.state.SharesSummary {
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined + kotlinx.coroutines.Job())
+        return try {
+            assertNotNull(mobi.giza.compose.database.repository.DatabaseChatRepository(device.db, scope).sharesSummary(device.room), "device ${device.index}")
+        } finally {
+            scope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
+        }
+    }
+
+    private fun nameOf(device: Device) = device.publicKey.take(8)
+
+    @Test
+    fun `a rotation asks one thing, to take part`() {
+        assertEquals(
+            listOf(mobi.giza.compose.ui.view.state.SharesSummary.PendingApproval.Kind.REFRESH_DEAL, mobi.giza.compose.ui.view.state.SharesSummary.PendingApproval.Kind.REPAIR_HELP),
+            mobi.giza.compose.ui.view.state.SharesSummary.PendingApproval.Kind.entries.toList(),
+        )
+    }
+
+    /** Taking part is agreeing to who is left out, so the row that asks it names them. */
+    @Test
+    fun `the taking-part row names who is left out, and the withheld member sees the rotation run`() = runBlocking<Unit> {
+        val group = Group(3, 2)
+        val all = devicesFor(group)
+        propose(all[0], mapOf(group.idOf[2] to ShareStanding.STALE))
+        pump(all)
+
+        val asked = summaryOn(all[1])
+        val row = asked.pending.single()
+        assertEquals(mobi.giza.compose.ui.view.state.SharesSummary.PendingApproval.Kind.REFRESH_DEAL, row.kind)
+        assertEquals(listOf(mobi.giza.compose.ui.view.state.SharesSummary.Withheld(nameOf(all[2]), ShareStanding.STALE)), row.withheld)
+        assertNull(asked.running, "the row covers a member not yet asked")
+
+        val withheld = summaryOn(all[2])
+        assertTrue(withheld.pending.isEmpty())
+        val running = assertNotNull(withheld.running)
+        assertEquals(listOf(nameOf(all[1])), running.waitingOn)
+        assertTrue(!running.canAbandon, "only a member taking part may end it")
+    }
+
+    /**
+     * Once a member has taken part there is nothing left to approve, so the
+     * running rotation is what they see: the step, who it waits on, and abandon.
+     */
+    @Test
+    fun `a running rotation names who it waits on at each step`() = runBlocking<Unit> {
+        val group = Group(3, 2)
+        val all = devicesFor(group)
+        val (alice, bob, carol) = all
+        val refresh = propose(alice)
+        pump(all)
+        ShareRefreshManager.approve(bob.db, bob.room, refresh.id, bob.privateKey)
+        pump(all)
+
+        val dealing = assertNotNull(summaryOn(bob).running)
+        assertEquals(mobi.giza.compose.ui.view.state.SharesSummary.Running.Step.DEALING, dealing.step)
+        assertEquals(listOf(nameOf(carol)), dealing.waitingOn)
+        assertTrue(dealing.canAbandon, "a member who took part can still end it")
+        assertTrue(summaryOn(bob).pending.isEmpty())
+        assertTrue(summaryOn(bob).rotation is mobi.giza.compose.ui.view.state.SharesSummary.Rotation.Held)
+
+        // Carol takes part; her confirmation is slow to arrive.
+        ShareRefreshManager.approve(carol.db, carol.room, refresh.id, carol.privateKey)
+        pump(all, hold = { it.kind == ShareRefreshEvents.ROUND_2 && it.publicKey == carol.publicKey })
+        val storing = assertNotNull(summaryOn(bob).running)
+        assertEquals(mobi.giza.compose.ui.view.state.SharesSummary.Running.Step.STORING, storing.step)
+        assertEquals(listOf(nameOf(carol)), storing.waitingOn)
+
+        // A relay repeating itself is not progress. Dated a day back first, so a
+        // redelivery that rewrote a row would show, whatever the clock's precision.
+        val dao = bob.db.shareRefreshDao()
+        val dayAgo = kotlin.time.Clock.System.now() - kotlin.time.Duration.parse("1d")
+        dao.getMessagesForSession(refresh.id).forEach { dao.upsert(it.copy(createdAt = dayAgo, updatedAt = dayAgo, savedAt = dayAgo)) }
+        val since = assertNotNull(summaryOn(bob).running).since
+        assertTrue(kotlin.time.Clock.System.now() - since > kotlin.time.Duration.parse("23h"))
+        bob.received.clear()
+        pump(all, hold = { it.kind == ShareRefreshEvents.ROUND_2 && it.publicKey == carol.publicKey })
+        assertEquals(since, summaryOn(bob).running?.since, "a redelivered message moved the stall clock")
+    }
+
+    @Test
+    fun `the last step is the group signing the new key state, which nobody abandons`() = runBlocking<Unit> {
+        val group = Group(3, 2)
+        val all = devicesFor(group)
+        val refresh = propose(all[0])
+        pump(all)
+        all.forEach { ShareRefreshManager.approve(it.db, it.room, refresh.id, it.privateKey) }
+        pump(all, hold = { FrostSigningEvents.isProposal(it.kind) })
+
+        val signing = assertNotNull(summaryOn(all[0]).running, "the coordinator's own key state is open")
+        assertEquals(mobi.giza.compose.ui.view.state.SharesSummary.Running.Step.SIGNING, signing.step)
+        assertTrue(!signing.canAbandon)
+
+        pump(all)
+        all.forEach { assertNull(summaryOn(it).running, "device ${it.index}: nothing is running once it is signed") }
+    }
+
+    @Test
+    fun `an abandoned rotation says why until the next one`() = runBlocking<Unit> {
+        val group = Group(3, 2)
+        val all = devicesFor(group)
+        val refresh = propose(all[0])
+        pump(all)
+        ShareRefreshManager.approve(all[1].db, all[1].room, refresh.id, all[1].privateKey)
+        ShareRefreshManager.abandon(all[1].db, all[1].room, refresh.id)
+        pump(all)
+
+        all.forEach { device ->
+            val summary = summaryOn(device)
+            assertNull(summary.running)
+            assertTrue(summary.lastFailure!!.contains("Abandoned"), summary.lastFailure)
+            assertEquals(mobi.giza.compose.ui.view.state.SharesSummary.Rotation.Available, summary.rotation)
+        }
+    }
+
+    /**
+     * Two members propose from one base before either hears of the other. Each is
+     * approved for its own and refuses the other on arrival, as a recipient,
+     * out loud -- so neither stalls and nothing forks.
+     */
+    @Test
+    fun `two proposals crossing on the wire end with neither stuck and at most one generation`() = runBlocking<Unit> {
+        val group = Group(3, 2)
+        val all = devicesFor(group)
+        val first = propose(all[0])
+        val second = propose(all[1])
+        pump(all)
+        approveAll(all, first.id)
+        approveAll(all, second.id)
+
+        all.forEach { device ->
+            val stages = listOf(first.id, second.id).map { device.refresh(it)?.stage }
+            assertTrue(stages.none { it != null && it != ShareRefreshStage.COMPLETE && it != ShareRefreshStage.FAILED }, "device ${device.index} left one running: $stages")
+            assertTrue(stages.count { it == ShareRefreshStage.COMPLETE } <= 1, "device ${device.index}: $stages")
+            assertTrue(ShareRefreshManager.rotationHold(device.db, device.room, device.key()) !is RotationHold.Running, "device ${device.index}")
+        }
+        assertEquals(1, all.map { it.active().publicShares }.toSet().size, "every device on one table")
     }
 
     @Test
@@ -336,11 +892,15 @@ class ShareRefreshRitualJvmTest {
         val all = devicesFor(group)
         val refresh = propose(all[0])
         pump(all)
-        approveAll(all, refresh.id)
+        // The key state is held on its way, so the rotation completes with nothing signed yet.
+        all.forEach { ShareRefreshManager.approve(it.db, it.room, refresh.id, it.privateKey) }
+        pump(all, hold = { FrostSigningEvents.isProposal(it.kind) })
+        all.forEach { assertEquals(ShareRefreshStage.COMPLETE, it.refresh(refresh.id)?.stage) }
 
         // Not yet: the old share stays until the new ones have signed something.
         all.forEach { assertNotNull(it.key().secretShare, "device ${it.index} deleted before the group signed") }
 
+        pump(all)
         approveSigning(all)
 
         all.forEach { device ->
@@ -472,6 +1032,179 @@ class ShareRefreshRitualJvmTest {
             ShareRefreshManager.proposeWithout(alice.db, alice.room, alice.publicKey, alice.privateKey, bob.publicKey)
         }
         assertTrue(error.message!!.contains("fewer than the 2 it takes to sign"), error.message)
+    }
+
+    // ---- a rotation waits for the last one to be signed (docs/rotation-waits-for-key-state.md) -------------------
+
+    /**
+     * Signing proposals arrive, and nothing after them: a key state stays open,
+     * approved or not. Since docs/rotate-shares-single-approval.md the new
+     * generation's key state signs itself, so a test that looks at a rotation
+     * whose key state is not yet signed has to hold it there.
+     */
+    private val signingHeldOpen: (MarmotInnerEvent) -> Boolean = { it.kind in FrostSigningEvents.ALL && !FrostSigningEvents.isProposal(it.kind) }
+
+    /** Every recipient takes part and the rotation completes; its key state is proposed and left open. */
+    private suspend fun takePart(all: List<Device>, refreshId: String) {
+        all.forEach { ShareRefreshManager.approve(it.db, it.room, refreshId, it.privateKey) }
+        pump(all, hold = signingHeldOpen)
+    }
+
+    @Test
+    fun `the next rotation waits until the group has signed the last one`() = runBlocking<Unit> {
+        val group = Group(3, 2)
+        val all = devicesFor(group)
+        val (alice, bob) = all
+        assertNull(ShareRefreshManager.rotationHold(alice.db, alice.room, alice.key()), "generation 0 waits on nothing")
+
+        val first = propose(alice)
+        pump(all)
+        assertEquals(RotationHold.Running(first.id), ShareRefreshManager.rotationHold(bob.db, bob.room, bob.key()))
+        takePart(all, first.id)
+
+        // The refresh is complete and its key state is out for signatures: everyone waits.
+        all.forEach { device ->
+            val hold = ShareRefreshManager.rotationHold(device.db, device.room, device.key())
+            assertTrue(hold is RotationHold.AwaitingKeyState && hold.generation == 1 && hold.signingSessionId != null, "device ${device.index}: $hold")
+        }
+        val refused = assertFailsWith<IllegalStateException> { propose(bob) }
+        assertTrue(refused.message!!.contains("generation 1"), refused.message)
+        assertEquals(listOf(first.id), bob.db.shareRefreshDao().getSessionsForKey(ceremonyId).map { it.id }, "nothing new was opened")
+
+        approveSigning(all)
+        all.forEach { assertNull(ShareRefreshManager.rotationHold(it.db, it.room, it.key()), "device ${it.index}") }
+        assertNotEquals(first.id, propose(bob).id)
+    }
+
+    @Test
+    fun `rotating without a member waits as well`() = runBlocking<Unit> {
+        val group = Group(3, 2)
+        val all = devicesFor(group)
+        val (alice, _, carol) = all
+        val first = propose(alice)
+        pump(all)
+        takePart(all, first.id)
+
+        val refused = assertFailsWith<IllegalStateException> {
+            ShareRefreshManager.proposeWithout(alice.db, alice.room, alice.publicKey, alice.privateKey, carol.publicKey)
+        }
+        assertTrue(refused.message!!.contains("not yet signed"), refused.message)
+    }
+
+    @Test
+    fun `a key state with nobody asking for it still holds the next rotation`() = runBlocking<Unit> {
+        val group = Group(3, 2)
+        val all = devicesFor(group)
+        val first = propose(all[0])
+        pump(all)
+        takePart(all, first.id)
+        // The coordinator's key-state proposal failed, or its device went away.
+        all.forEach { device ->
+            device.db.frostSigningSessionDao().getSessionsForChatRoom(group.roomId).forEach {
+                device.db.frostSigningSessionDao().upsert(it.copy(stage = FrostSigningStage.FAILED))
+            }
+        }
+        val hold = ShareRefreshManager.rotationHold(all[1].db, all[1].room, all[1].key())
+        assertEquals(RotationHold.AwaitingKeyState(1, signingSessionId = null), hold)
+    }
+
+    @Test
+    fun `a rebind waiting on signatures holds a rotation, until this device declines it`() = runBlocking<Unit> {
+        // Four members, one left stale: three live signers of a 2-of-n key, so a
+        // single refusal leaves a session open rather than ending it.
+        val group = Group(4, 2)
+        val all = devicesFor(group)
+        val (alice, bob, carol) = all
+        val staleId = group.idOf[3]
+        val refresh = propose(alice, mapOf(staleId to ShareStanding.STALE))
+        pump(all)
+        approveAll(all, refresh.id)
+        approveSigning(all)
+        assertNull(ShareRefreshManager.rotationHold(alice.db, alice.room, alice.key()))
+
+        val daveKeys = KeyPair()
+        val daveHost = ChillDkgRitualManager.deriveHostPublicKey(daveKeys.privKey!!).value.toHex()
+        val rebind = GroupKeyStateManager.proposeRebind(alice.db, alice.room, alice.publicKey, alice.key(), staleId, daveKeys.pubKey.toHexKey(), daveHost)
+        pump(all)
+
+        listOf(alice, bob, carol).forEach { device ->
+            assertEquals(RotationHold.AwaitingKeyState(1, rebind.id), ShareRefreshManager.rotationHold(device.db, device.room, device.key()), "device ${device.index}")
+        }
+
+        // One refusal does not end it, so it sits open; it no longer holds Bob, who refused it.
+        FrostSigningManager.decline(bob.db, bob.room, rebind.id)
+        pump(all)
+        assertNotEquals(FrostSigningStage.FAILED, bob.db.frostSigningSessionDao().getSessionById(rebind.id)!!.stage)
+        assertNull(ShareRefreshManager.rotationHold(bob.db, bob.room, bob.key()))
+        assertEquals(RotationHold.AwaitingKeyState(1, rebind.id), ShareRefreshManager.rotationHold(carol.db, carol.room, carol.key()))
+    }
+
+    @Test
+    fun `a device that missed the certificate cannot propose from the old generation`() = runBlocking<Unit> {
+        val group = Group(3, 2)
+        val all = devicesFor(group)
+        val first = propose(all[0])
+        pump(all)
+        approveAll(all, first.id)
+        approveSigning(all)
+
+        // Alice on a second device that heard the group's signature but none of the refresh.
+        val late = device(group, 0)
+        val signed = assertNotNull(GroupKeyStateManager.signedEventFor(all[1].db, group.roomId)).toEvent()
+        assertNotNull(GroupKeyStateManager.record(late.db, group.roomId, signed))
+        assertEquals(0, late.active().generation)
+
+        assertEquals(RotationHold.Behind(groupGeneration = 1, localGeneration = 0), ShareRefreshManager.rotationHold(late.db, late.room, late.key()))
+        assertFailsWith<IllegalStateException> { propose(late) }
+    }
+
+    /** The rotate action as the room's Shares section reads it. */
+    private suspend fun rotation(device: Device): SharesSummary.Rotation? =
+        DatabaseChatRepository(device.db, CoroutineScope(Job())).sharesSummary(device.room)?.rotation
+
+    @Test
+    fun `the Shares section holds the button while a rotation is unfinished, and says why`() = runBlocking<Unit> {
+        mobi.giza.compose.ExperimentalFeatures.shareRefreshOverride = true
+        val group = Group(3, 2)
+        val all = devicesFor(group)
+        val (alice, bob) = all
+        assertEquals(SharesSummary.Rotation.Available, rotation(bob))
+
+        val refresh = propose(alice)
+        pump(all)
+        assertEquals(SharesSummary.Rotation.Held(SharesSummary.Rotation.Reason.ROTATION_RUNNING), rotation(bob))
+
+        takePart(all, refresh.id)
+        val awaiting = SharesSummary.Rotation.Held(SharesSummary.Rotation.Reason.AWAITING_SIGNATURES, canAskForSignature = false)
+        assertEquals(awaiting, rotation(bob), "the coordinator is already asking")
+
+        // The coordinator's proposal fails: nobody is asking, so Bob may.
+        all.forEach { device ->
+            device.db.frostSigningSessionDao().getSessionsForChatRoom(group.roomId).forEach {
+                device.db.frostSigningSessionDao().upsert(it.copy(stage = FrostSigningStage.FAILED))
+            }
+        }
+        assertEquals(awaiting.copy(canAskForSignature = true), rotation(bob))
+        val asked = ShareRefreshManager.proposeOwedKeyState(bob.db, bob.room, bob.publicKey, bob.key())
+        pump(all, hold = signingHeldOpen)
+        assertEquals(awaiting, rotation(bob))
+        assertFailsWith<IllegalStateException>("one ask at a time") {
+            ShareRefreshManager.proposeOwedKeyState(alice.db, alice.room, alice.publicKey, alice.key())
+        }
+
+        approveSigning(all)
+        assertEquals(FrostSigningStage.COMPLETE, bob.db.frostSigningSessionDao().getSessionById(asked.id)?.stage)
+        all.forEach { assertEquals(SharesSummary.Rotation.Available, rotation(it), "device ${it.index}") }
+        val stated = Event.fromJson(bob.db.frostSigningSessionDao().getItems(asked.id).single().unsignedEventJson)
+        assertTrue(stated.tags.any { it.contains(refresh.id) }, "the refresh is named as the coordinator would have named it")
+    }
+
+    @Test
+    fun `a member left out of a rotation is offered no rotate button`() = runBlocking<Unit> {
+        mobi.giza.compose.ExperimentalFeatures.shareRefreshOverride = true
+        val (_, all) = rotatedWithout(2)
+        assertEquals(SharesSummary.Rotation.Unavailable, rotation(all[2]))
+        assertEquals(SharesSummary.Rotation.Available, rotation(all[0]))
     }
 
     // ---- Phase 10: re-enrollment -----------------------------------------------------------------------------------
@@ -641,6 +1374,8 @@ class ShareRefreshRitualJvmTest {
             val refresh = propose(all[round % 3])
             pump(all)
             approveAll(all, refresh.id)
+            // The next rotation waits for this one's key state, and the old shares go.
+            approveSigning(all)
         }
         all.forEach { device ->
             assertEquals(3, device.active().generation)

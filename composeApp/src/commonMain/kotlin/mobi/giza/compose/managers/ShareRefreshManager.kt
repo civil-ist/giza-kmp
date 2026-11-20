@@ -22,6 +22,7 @@ import kotlinx.coroutines.CancellationException
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.model.ChatMessage
 import mobi.giza.compose.database.model.DkgSession
+import mobi.giza.compose.database.model.FrostSigningSession
 import mobi.giza.compose.database.model.KeyShareGeneration
 import mobi.giza.compose.database.model.KeyShareMember
 import mobi.giza.compose.database.model.MarmotInnerEvent
@@ -36,6 +37,7 @@ import mobi.giza.compose.database.model.types.ShareRefreshStage
 import mobi.giza.compose.database.model.types.ShareStanding
 import mobi.giza.compose.ExperimentalFeatures
 import mobi.giza.compose.extensions.toHex
+import mobi.giza.compose.nostr.frost.GroupKeyStateEvent
 import mobi.giza.compose.nostr.frost.ShareRefreshEvents
 
 /**
@@ -60,8 +62,12 @@ import mobi.giza.compose.nostr.frost.ShareRefreshEvents
  * - **Every recipient takes part** (D2). A certificate needs them all; anyone
  *   who cannot is withheld, and repaired later.
  *
- * Nothing of this device's own goes out without its owner's approval, at two
- * gates ([ShareRefreshApprovalStep]). [pendingApproval] mirrors them.
+ * Nothing of this device's own goes out until its owner agrees to take part,
+ * with the withheld list the proposal names ([ShareRefreshApprovalStep.DEAL]).
+ * That is the only gate, and [pendingApproval] mirrors it. Everything after it
+ * -- dealing, checking the combined result, storing the new share, confirming --
+ * the device does itself: the check is the device's, and a person tapping
+ * "store" added nothing to it (docs/rotate-shares-single-approval.md).
  */
 object ShareRefreshManager {
     private val logger = Logger.withTag("ShareRefreshManager")
@@ -108,12 +114,80 @@ object ShareRefreshManager {
     // ---- proposing ------------------------------------------------------------------------------------------------
 
     /**
+     * Who a refresh of [key] from [shares] would deal to and who it would leave
+     * out, with [withheld] asked for: every live participant not in it is a
+     * recipient, and every stale participant is withheld again, as what they
+     * were -- a refresh does not bring anybody back, a repair does. [refusal] is
+     * why it cannot run, or null. One function for [proposeRefresh] and
+     * [preview], so the dialog shows exactly what the proposal will say.
+     */
+    private fun plan(key: DkgSession, shares: ShareGenerations.Shares, userPublicKey: HexKey, withheld: Map<Int, ShareStanding>): Plan {
+        val recipients = shares.roster
+            .filter { it.standing == ShareStanding.LIVE && it.participantId !in withheld }
+            .map { it.participantId }
+        val allWithheld = withheld + shares.roster
+            .filter { it.standing == ShareStanding.STALE && it.participantId !in withheld }
+            .associate { it.participantId to ShareStanding.STALE }
+        val myId = shares.signerIds[userPublicKey]
+        val refusal = when {
+            shares.secretShare == null -> "this device holds no share of generation ${shares.generation}"
+            myId == null -> "this device is not a signer of generation ${shares.generation}"
+            else -> refusal(key, shares, recipients, allWithheld)
+                ?: "the proposer has to be a recipient".takeIf { myId !in recipients }
+        }
+        return Plan(recipients, allWithheld, refusal)
+    }
+
+    private data class Plan(val recipients: List<Int>, val withheld: Map<Int, ShareStanding>, val refusal: String?)
+
+    /** A refresh as it would be proposed, by member rather than by id. */
+    data class Preview(
+        val takingPart: List<HexKey>,
+        val withheld: Map<HexKey, ShareStanding>,
+        /** Why it cannot be proposed, or null. */
+        val refusal: String?,
+    )
+
+    /**
+     * What [proposeRefresh] would open from this device, without opening it: who
+     * takes part and who is left out, stale members included, and whether it
+     * would be refused. The proposer's dialog shows this, and pressing it is the
+     * proposer's agreement to take part (docs/rotate-shares-single-approval.md,
+     * Phase 4). [without] is a member to withhold for good, as after a removal.
+     */
+    suspend fun preview(database: GizaDatabase, localChatRoom: LocalChatRoom, userPublicKey: HexKey, without: HexKey? = null): Preview? {
+        val key = FrostSigningManager.completedKey(database, localChatRoom.chatRoom.id) ?: return null
+        if (!isKeysRoom(database, localChatRoom, key)) return null
+        val shares = ShareGenerations.active(database, key)
+        val withheld = without?.let { member ->
+            val id = shares.signerIds[member] ?: return Preview(emptyList(), emptyMap(), "they hold no share of the group's key")
+            mapOf(id to ShareStanding.RETIRED)
+        } ?: emptyMap()
+        val plan = plan(key, shares, userPublicKey, withheld)
+        val memberOf = shares.roster.associate { it.participantId to it.memberPublicKey }
+        return Preview(
+            takingPart = plan.recipients.mapNotNull { memberOf[it] },
+            withheld = plan.withheld.mapNotNull { (id, standing) -> memberOf[id]?.let { it to standing } }.toMap(),
+            refusal = plan.refusal ?: rotationHold(database, localChatRoom, key)?.reason,
+        )
+    }
+
+    /**
      * Opens a refresh of [key], making this device the coordinator. Every live
-     * participant not in [withheld] is a recipient.
+     * participant not in [withheld] is a recipient, and every stale one is
+     * withheld again ([plan]).
      *
-     * The proposer is auto-approved for nothing: proposing a refresh is not
-     * agreeing to withhold whomever the form defaulted to, so it is asked at both
-     * gates like everyone else.
+     * **Proposing is the proposer's agreement to take part**: the proposer's
+     * device deals at once, and its owner is not asked again. That is safe only
+     * because the proposal is made from a dialog that named everyone it leaves
+     * out ([preview]) -- proposing is agreeing to withhold whoever the form
+     * showed, never whoever it defaulted to unseen. Every other recipient is
+     * asked the one thing, to take part (docs/rotate-shares-single-approval.md,
+     * which also made storing the new share automatic for everyone, and
+     * docs/rotation-waits-for-key-state.md, Phase 4).
+     *
+     * Refused while [rotationHold] holds: a rotation stacked on a generation the
+     * group has not yet signed is what D6 exists to prevent.
      */
     suspend fun proposeRefresh(
         database: GizaDatabase,
@@ -128,21 +202,11 @@ object ShareRefreshManager {
         require(isKeysRoom(database, localChatRoom, key)) { "${localChatRoom.chatRoom.id} is not the room key ${key.id} signs as" }
 
         running(database, key)?.let { return it }
+        rotationHold(database, localChatRoom, key)?.let { throw IllegalStateException("Cannot rotate yet: ${it.reason}") }
 
         val shares = ShareGenerations.active(database, key)
-        requireNotNull(shares.secretShare) { "This device holds no share of generation ${shares.generation}" }
-        val myId = requireNotNull(shares.signerIds[userPublicKey]) { "This device is not a signer of generation ${shares.generation}" }
-
-        val recipients = shares.roster
-            .filter { it.standing == ShareStanding.LIVE && it.participantId !in withheld }
-            .map { it.participantId }
-        // Stale participants are withheld again, as what they were: a refresh does
-        // not bring anybody back. That is a repair.
-        val allWithheld = withheld + shares.roster
-            .filter { it.standing == ShareStanding.STALE && it.participantId !in withheld }
-            .associate { it.participantId to ShareStanding.STALE }
-        refusal(key, shares, recipients, allWithheld)?.let { throw IllegalStateException("Cannot refresh: $it") }
-        require(myId in recipients) { "The proposer has to be a recipient" }
+        val (recipients, allWithheld, refused) = plan(key, shares, userPublicKey, withheld)
+        refused?.let { throw IllegalStateException("Cannot refresh: $it") }
 
         val session = ShareRefreshSession(
             id = RandomInstance.bytes(32).toHex(),
@@ -155,6 +219,7 @@ object ShareRefreshManager {
             withheld = ShareRefreshSession.formatWithheld(allWithheld),
             round1Random = RandomInstance.bytes(32).toHex(),
             auxRandom = RandomInstance.bytes(32).toHex(),
+            dealApprovedAt = Clock.System.now(),
         )
         database.shareRefreshDao().upsert(session)
         announce(database, session, ChatMessage.TYPE_SHARE_REFRESH_STARTED, startedLine(session, shares), userPublicKey)
@@ -203,11 +268,108 @@ object ShareRefreshManager {
         return proposeRefresh(database, localChatRoom, userPublicKey, nostrPrivateKey, key, mapOf(id to ShareStanding.RETIRED))
     }
 
+    /**
+     * Why this device must not propose a rotation of [key] now, or null when it may
+     * (docs/rotation-waits-for-key-state.md). The Shares section and [proposeRefresh]
+     * both read this, so the button and the protocol cannot disagree.
+     *
+     * A rotation is not over when its refresh is: it is over when the group has
+     * signed the key state at the new generation, the first signature the new
+     * shares make and what every device waits on before deleting the old ones
+     * (D6). Rotating again before then stacks a second unproven generation on the
+     * first, and leaves the first one's key-state proposal to fail under its
+     * signers.
+     *
+     * Checked on the proposer's device only. A recipient a few seconds behind on
+     * the signature would refuse out loud and end a rotation that was fine.
+     */
+    suspend fun rotationHold(database: GizaDatabase, localChatRoom: LocalChatRoom, key: DkgSession): RotationHold? {
+        running(database, key)?.let { return RotationHold.Running(it.id) }
+
+        val active = ShareGenerations.active(database, key).generation
+        val signed = GroupKeyStateManager.keyStateFor(database, localChatRoom.chatRoom.id)
+            ?.takeIf { it.dkgSessionId == key.id }
+            ?.generation ?: 0
+        if (signed > active) return RotationHold.Behind(groupGeneration = signed, localGeneration = active)
+
+        val open = openKeyStateSession(database, key)
+        if (signed < active || open != null) return RotationHold.AwaitingKeyState(active, open?.id)
+        return null
+    }
+
+    /**
+     * Asks the group to sign the key state it owes for the generation the last
+     * rotation produced, when nobody here is asking -- the coordinator's proposal
+     * failed, or its device is gone. Anyone may (docs/frost-share-refresh.md,
+     * Phase 8); without it a lost coordinator holds every later rotation for good
+     * (docs/rotation-waits-for-key-state.md, R4).
+     */
+    suspend fun proposeOwedKeyState(database: GizaDatabase, localChatRoom: LocalChatRoom, userPublicKey: HexKey, key: DkgSession): FrostSigningSession {
+        val hold = rotationHold(database, localChatRoom, key)
+        check(hold is RotationHold.AwaitingKeyState && hold.signingSessionId == null) {
+            "The group is not waiting on anyone to ask for its key state"
+        }
+        // The refresh that produced the generation, named on the state as the
+        // coordinator would have named it.
+        val refreshId = database.shareRefreshDao().getSessionsForKey(key.id)
+            .firstOrNull { it.stage == ShareRefreshStage.COMPLETE && it.baseGeneration + 1 == hold.generation }
+            ?.id
+        return GroupKeyStateManager.proposeGeneration(database, localChatRoom, userPublicKey, key, refreshId)
+    }
+
+    /**
+     * A key-state signing session of [key] still open on this device -- a
+     * rotation's, a rebind's, or the ceremony's first -- unless this device has
+     * declined it. A session fails only once enough members decline, so one this
+     * device has refused can sit open for as long as the others stay quiet; it
+     * does not hold this device's hand for that long.
+     */
+    private suspend fun openKeyStateSession(database: GizaDatabase, key: DkgSession): FrostSigningSession? {
+        val dao = database.frostSigningSessionDao()
+        return dao.getOpenSessionsForKey(key.id)
+            .filter { it.signDeclinedAt == null }
+            .firstOrNull { session ->
+                dao.getItems(session.id).singleOrNull()
+                    ?.let { Event.fromJsonOrNull(it.unsignedEventJson) }
+                    ?.kind == GroupKeyStateEvent.KIND
+            }
+    }
+
     /** A refresh of [key] still running on this device, if there is one. One at a time per key. */
     private suspend fun running(database: GizaDatabase, key: DkgSession): ShareRefreshSession? =
         database.shareRefreshDao().getSessionsForKey(key.id).firstOrNull {
             it.stage != ShareRefreshStage.COMPLETE && it.stage != ShareRefreshStage.FAILED
         }
+
+    // ---- resuming ------------------------------------------------------------------------------------------------
+
+    /**
+     * Moves every running refresh of this user's as far as its stored messages
+     * allow. What a tap on "Store your new share" used to do, for refreshes that
+     * already have everything they need and will receive nothing more -- one an
+     * older build left waiting on that tap, or one the app died in between
+     * storing a message and acting on it (docs/rotate-shares-single-approval.md,
+     * Phase 3).
+     *
+     * Not only the approved ones: a coordinator waiting on everyone's round 1 and
+     * a withheld device waiting on the certificate may also hold what they need,
+     * and [advance] stops at the one gate for anyone who has not taken part.
+     * Safe to run as often as the caller likes: [advance] repeats no work.
+     */
+    suspend fun resumeRunning(database: GizaDatabase, userPublicKey: HexKey, nostrPrivateKey: ByteArray): Int {
+        if (!ExperimentalFeatures.shareRefresh) return 0
+        val running = database.shareRefreshDao().getRunningSessionsFor(userPublicKey)
+        running.forEach { session ->
+            val localChatRoom = database.chatRoomDao().findChatRoomById(session.chatRoomId)
+            if (localChatRoom == null) {
+                logger.w("Refresh ${session.id} is in ${session.chatRoomId}, which is gone; not resuming it")
+                return@forEach
+            }
+            advance(database, localChatRoom, session.id, nostrPrivateKey)
+        }
+        if (running.isNotEmpty()) logger.i("Resumed ${running.size} running refresh(es)")
+        return running.size
+    }
 
     // ---- inbound ---------------------------------------------------------------------------------------------------
 
@@ -340,10 +502,14 @@ object ShareRefreshManager {
                     logger.w("Refresh ${session.id}: kind ${innerEvent.kind} from ${innerEvent.pubKey.take(8)}, who is not a recipient; ignoring")
                     return true
                 }
+                // Stored once, on first arrival: its time is when the rotation last
+                // moved, and a relay repeating itself is not progress ([progress]).
                 val known = database.shareRefreshDao().getMessage(session.id, innerEvent.kind, innerEvent.pubKey) != null
-                database.shareRefreshDao().upsert(ShareRefreshMessage(session.id, innerEvent.pubKey, innerEvent.kind, innerEvent.content))
-                if (!known && innerEvent.pubKey != session.userPublicKey) {
-                    announce(database, session, stepType(innerEvent.kind), stepLine(innerEvent.kind), innerEvent.pubKey)
+                if (!known) {
+                    database.shareRefreshDao().upsert(ShareRefreshMessage(session.id, innerEvent.pubKey, innerEvent.kind, innerEvent.content))
+                    if (innerEvent.pubKey != session.userPublicKey) {
+                        announce(database, session, stepType(innerEvent.kind), stepLine(innerEvent.kind), innerEvent.pubKey)
+                    }
                 }
             }
 
@@ -388,6 +554,8 @@ object ShareRefreshManager {
             val hostSecretKey = ChillDkgRitualManager.deriveHostSecretKey(nostrPrivateKey)
 
             if (isRecipient) {
+                // The one gate: taking part, with these members withheld. Every
+                // step after it follows from that decision and asks nothing more.
                 if (session.dealApprovedAt == null) {
                     announceApprovalNeeded(database, session, ShareRefreshApprovalStep.DEAL)
                     return
@@ -412,10 +580,10 @@ object ShareRefreshManager {
             session = moveTo(database, session, ShareRefreshStage.COLLECTING_ROUND_2)
 
             if (isRecipient && ownMessage(database, session, ShareRefreshEvents.ROUND_2) == null) {
-                if (session.confirmApprovedAt == null) {
-                    announceApprovalNeeded(database, session, ShareRefreshApprovalStep.CONFIRM)
-                    return
-                }
+                // No gate here. participantStep2 is the check that stops a
+                // coordinator substituting a table nobody dealt, and it runs
+                // whoever is looking; confirmAndStore is the one-confirmation
+                // rule, and it holds whoever is looking.
                 val secretShare = base.secretShare ?: throw IllegalStateException("this device holds no share of generation ${base.generation}")
                 val step2 = FrostRefresh.participantStep2(hostSecretKey, secretShare, params, myId.toUInt(), ByteVector(cmsg1.hexToByteArray()), ByteVector32(session.auxRandom))
                 step2.fault.raiseIfFaulty("round 2", base)
@@ -583,8 +751,11 @@ object ShareRefreshManager {
 
     /**
      * What this device's owner is being asked for, or null. **Must mirror the
-     * gates in [advance] exactly**: drift makes the screen offer an approval that
+     * gate in [advance] exactly**: drift makes the screen offer an approval that
      * does nothing, or none while the refresh sits still.
+     *
+     * Only ever [ShareRefreshApprovalStep.DEAL]. [ShareRefreshApprovalStep.CONFIRM]
+     * was a second gate until docs/rotate-shares-single-approval.md.
      */
     suspend fun pendingApproval(database: GizaDatabase, session: ShareRefreshSession): ShareRefreshApprovalStep? {
         if (session.stage == ShareRefreshStage.COMPLETE || session.stage == ShareRefreshStage.FAILED) return null
@@ -592,11 +763,44 @@ object ShareRefreshManager {
         val base = ShareGenerations.at(database, key, session.baseGeneration) ?: return null
         val myId = base.roster.firstOrNull { it.memberPublicKey == session.userPublicKey }?.participantId ?: return null
         if (myId !in session.recipientIdList()) return null
-        if (session.dealApprovedAt == null) return ShareRefreshApprovalStep.DEAL
-        if (session.coordinatorRound1 != null && session.confirmApprovedAt == null &&
-            ownMessage(database, session, ShareRefreshEvents.ROUND_2) == null
-        ) return ShareRefreshApprovalStep.CONFIRM
-        return null
+        return if (session.dealApprovedAt == null) ShareRefreshApprovalStep.DEAL else null
+    }
+
+    /**
+     * Where a running refresh stands, as the Shares section shows it once its one
+     * approval is given: which step, who it waits on, since when, and whether
+     * this device may abandon it (docs/rotate-shares-single-approval.md, Phase 6).
+     * Null once it has finished.
+     *
+     * With nothing left to approve, this is the only place a member who took part
+     * can see a rotation stall, and the only way they can end it.
+     */
+    suspend fun progress(database: GizaDatabase, session: ShareRefreshSession): Progress? {
+        if (session.stage == ShareRefreshStage.COMPLETE || session.stage == ShareRefreshStage.FAILED) return null
+        val key = database.dkgSessionDao().getSessionById(session.dkgSessionId) ?: return null
+        val base = ShareGenerations.at(database, key, session.baseGeneration) ?: return null
+        val memberOf = base.roster.associate { it.participantId to it.memberPublicKey }
+        val recipients = session.recipientIdList()
+        val messages = database.shareRefreshDao().getMessagesForSession(session.id)
+        fun missing(kind: Kind) = recipients
+            .filter { id -> messages.none { it.kind == kind && it.participantPublicKey == memberOf[id] } }
+            .mapNotNull { memberOf[it] }
+        val (step, waitingOn) = when {
+            session.coordinatorRound1 == null -> Progress.Step.DEALING to missing(ShareRefreshEvents.ROUND_1).ifEmpty { listOf(session.coordinatorPublicKey) }
+            else -> Progress.Step.STORING to missing(ShareRefreshEvents.ROUND_2).ifEmpty { listOf(session.coordinatorPublicKey) }
+        }
+        val myId = memberOf.entries.firstOrNull { it.value == session.userPublicKey }?.key
+        return Progress(
+            step = step,
+            waitingOn = waitingOn,
+            since = messages.maxOfOrNull { it.createdAt } ?: session.createdAt,
+            canAbandon = myId != null && myId in recipients,
+        )
+    }
+
+    /** See [progress]. */
+    data class Progress(val step: Step, val waitingOn: List<HexKey>, val since: Instant, val canAbandon: Boolean) {
+        enum class Step { DEALING, STORING }
     }
 
     /** Approves the step this device's owner is being asked for, and moves on. */
@@ -605,8 +809,8 @@ object ShareRefreshManager {
         val now = Clock.System.now()
         when (pendingApproval(database, session)) {
             ShareRefreshApprovalStep.DEAL -> update(database, session) { it.copy(dealApprovedAt = now) }
-            ShareRefreshApprovalStep.CONFIRM -> update(database, session) { it.copy(confirmApprovedAt = now) }
-            null -> return
+            // Never pending any more; kept so the `when` stays over the whole enum.
+            ShareRefreshApprovalStep.CONFIRM, null -> return
         }
         advance(database, localChatRoom, sessionId, nostrPrivateKey)
     }
@@ -649,9 +853,9 @@ object ShareRefreshManager {
     /** Queues this device's own message and records it, so the coordinator's own is in its sums. */
     private suspend fun publishOwn(database: GizaDatabase, localChatRoom: LocalChatRoom, session: ShareRefreshSession, kind: Kind, content: String) {
         broadcast(database, localChatRoom, session, kind, content, ShareRefreshEvents.assembleTags(session.id))
-        val known = ownMessage(database, session, kind) != null
+        if (ownMessage(database, session, kind) != null) return
         database.shareRefreshDao().upsert(ShareRefreshMessage(session.id, session.userPublicKey, kind, content))
-        if (!known) announce(database, session, stepType(kind), stepLine(kind), session.userPublicKey)
+        announce(database, session, stepType(kind), stepLine(kind), session.userPublicKey)
     }
 
     /** One of this device's messages, as an inner event of the key's Marmot room. */
@@ -707,6 +911,7 @@ object ShareRefreshManager {
         update(database, session) { it.copy(approvalRequestedThrough = step) }
         val line = when (step) {
             ShareRefreshApprovalStep.DEAL -> "Your approval is needed to take part in rotating the group's shares."
+            // Unreachable: CONFIRM is no longer asked. Kept because the enum keeps the value.
             ShareRefreshApprovalStep.CONFIRM -> "Your approval is needed to store your new share."
         }
         announce(database, session, ChatMessage.TYPE_SHARE_REFRESH_APPROVAL_NEEDED, line, session.userPublicKey)

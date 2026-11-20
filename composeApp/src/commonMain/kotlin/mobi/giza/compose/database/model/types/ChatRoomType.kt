@@ -7,9 +7,8 @@ import kotlinx.serialization.Serializable
  *
  * The choice decides the room's founding admins, written into its epoch-0 admin
  * list. That list is the group's state from then on, and a promotion or demotion
- * changes it; `MarmotInboundManager.reconcileAdmins` and
- * `processGroupMembershipChanges` keep each participant's `adminAt` in line with
- * whatever it says now. See docs/member-admin-promotion.md.
+ * changes it; `AdminFlags.reconcile` keeps each participant's `adminAt` in line
+ * with whatever it says now. See docs/member-admin-promotion.md.
  */
 @Serializable
 enum class ChatRoomType {

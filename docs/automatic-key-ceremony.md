@@ -388,6 +388,11 @@ on a COMPLETE ceremony this device coordinated:
   room does not exist                                     -> create it
 ```
 
+> **Since [robust-group-admins.md](./robust-group-admins.md), Phase 4:** a fifth line, after
+> the room exists -- a room still at epoch 0 without its founders, whose founding invite never
+> went out, has it finished. And the room's admins are no longer the caller's to pass: the
+> repository takes the ceremony and reads them off it.
+
 - **What it calls:** the code behind `DkgRitualViewModel.proposeBirthCertificate`,
   `proposeKeyState` and `createAdminGroup`. That code moves from the view model
   into the manager (and `DkgRepository`), along with each one's "already asked"
@@ -514,7 +519,9 @@ decline. It means the device cannot vouch for the statement, so a person has to.
   waits for that member's taps.
 - **It does not automate signatures other than the key state.** A post, a
   profile, a certificate for some other group, or anything in a batch is still
-  asked about, exactly as today.
+  asked about, exactly as today. A share rotation's key state for its new
+  generation was automated later, by the same rule, in
+  [rotate-shares-single-approval.md](./rotate-shares-single-approval.md).
 
 ## Order and size
 

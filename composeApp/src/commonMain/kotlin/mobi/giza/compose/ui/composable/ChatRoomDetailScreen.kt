@@ -14,6 +14,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import mobi.giza.compose.managers.MarmotGroupCreation
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.Autorenew
@@ -88,10 +91,21 @@ import mobi.giza.compose.resources.stepping_down_to_leave
 import mobi.giza.compose.resources.require_signatures_sent
 import mobi.giza.compose.resources.change_proposed
 import mobi.giza.compose.ui.view.state.GovernanceStatus
-import mobi.giza.compose.resources.admin_badge
 import mobi.giza.compose.resources.holds_a_share
 import mobi.giza.compose.ui.view.state.AdminLeave
 import mobi.giza.compose.ui.view.state.MemberAction
+import mobi.giza.compose.resources.every_member_of_this_group_administers_it_there
+import mobi.giza.compose.resources.admin_room
+import mobi.giza.compose.resources.founding_members_have_no_key_package
+import mobi.giza.compose.resources.founding_members_invited
+import mobi.giza.compose.resources.invite_them
+import mobi.giza.compose.resources.s_took_part_in_the_key_ceremony_but_were_not_invited
+import mobi.giza.compose.resources.not_every_founding_member_was_invited
+import mobi.giza.compose.resources.founding_members_made_admins_requested
+import mobi.giza.compose.resources.make_them_admins
+import mobi.giza.compose.resources.s_took_part_in_the_key_ceremony_but_are_not_admins
+import mobi.giza.compose.resources.founding_members_are_not_admins
+import mobi.giza.compose.resources.admin
 import mobi.giza.compose.resources.run_by_members
 import mobi.giza.compose.resources.parent_group
 import mobi.giza.compose.resources.a_subgroup
@@ -115,7 +129,6 @@ import mobi.giza.compose.resources.leave_group
 import mobi.giza.compose.resources.remove_from_group
 import mobi.giza.compose.resources.shares_action_sent
 import mobi.giza.compose.resources.pending_repair_help
-import mobi.giza.compose.resources.pending_rotation_confirm
 import mobi.giza.compose.resources.pending_rotation_deal
 import mobi.giza.compose.resources.abandon
 import mobi.giza.compose.resources.approve
@@ -133,8 +146,39 @@ import androidx.compose.foundation.layout.Row
 import mobi.giza.compose.resources.share_rotation_requested
 import mobi.giza.compose.resources.not_now
 import mobi.giza.compose.resources.rotate_shares
+import mobi.giza.compose.resources.rotation_held_running
+import mobi.giza.compose.resources.rotate_shares_confirm_title
+import mobi.giza.compose.resources.rotation_held_awaiting_signatures
+import mobi.giza.compose.resources.rotation_held_behind
+import mobi.giza.compose.resources.rotation_held_after_removal
+import mobi.giza.compose.resources.ask_the_group_to_sign_the_new_shares
+import mobi.giza.compose.resources.key_state_requested
+import mobi.giza.compose.resources.see_the_proposal
 import mobi.giza.compose.resources.rotate_shares_without_body
 import mobi.giza.compose.resources.rotate_shares_without_title
+import mobi.giza.compose.resources.rotation_cannot_start
+import mobi.giza.compose.resources.rotation_left_out_for_good
+import mobi.giza.compose.resources.rotation_left_out_until_brought_back
+import mobi.giza.compose.resources.rotation_proposing_is_taking_part
+import mobi.giza.compose.resources.rotation_taking_part
+import mobi.giza.compose.resources.rotation_no_key
+import mobi.giza.compose.ui.view.state.RotationPreview
+import androidx.compose.runtime.remember
+import mobi.giza.compose.resources.waiting_on_s_since_s
+import mobi.giza.compose.resources.rotation_ended
+import mobi.giza.compose.resources.abandon_rotation_body
+import mobi.giza.compose.resources.abandon_rotation_question
+import mobi.giza.compose.resources.abandon_rotation
+import mobi.giza.compose.resources.rotation_abandon_explainer
+import mobi.giza.compose.resources.rotation_step_signing
+import mobi.giza.compose.resources.rotation_step_storing
+import mobi.giza.compose.resources.rotation_step_dealing
+import mobi.giza.compose.resources.rotation_running
+import mobi.giza.compose.resources.pending_rotation_commits
+import mobi.giza.compose.resources.rotation_withheld_for_good
+import mobi.giza.compose.resources.rotation_withheld_until_back
+import mobi.giza.compose.resources.pending_rotation_without
+import mobi.giza.compose.resources.pending_rotation_everyone
 import androidx.compose.material3.AlertDialog
 import mobi.giza.compose.resources.disband_group
 import mobi.giza.compose.resources.disband_group_explainer
@@ -199,10 +243,16 @@ fun ChatRoomDetailScreen(
     val steppingDownToLeave = stringResource(Res.string.stepping_down_to_leave)
     val requireSignaturesSent = stringResource(Res.string.require_signatures_sent)
     val changeProposed = stringResource(Res.string.change_proposed)
-    val adminLabel = stringResource(Res.string.admin_badge)
+    val adminLabel = stringResource(Res.string.admin)
     val shareLabel = stringResource(Res.string.holds_a_share)
     val rotationRequested = stringResource(Res.string.share_rotation_requested)
     val sharesActionSent = stringResource(Res.string.shares_action_sent)
+    val noKeyToRotate = stringResource(Res.string.rotation_no_key)
+    val keyStateRequested = stringResource(Res.string.key_state_requested)
+    val rotationHeldAfterRemoval = stringResource(Res.string.rotation_held_after_removal)
+    val madeAdminsRequested = stringResource(Res.string.founding_members_made_admins_requested)
+    val foundersInvited = stringResource(Res.string.founding_members_invited)
+    val foundersHaveNoKeyPackage = stringResource(Res.string.founding_members_have_no_key_package)
 
     // Offered after removing a member who still holds a share of the room's key:
     // the removal took them out of the room, not out of the key
@@ -211,14 +261,86 @@ fun ChatRoomDetailScreen(
         AlertDialog(
             onDismissRequest = { chatRoomDetailViewModel.dismissRotationOffer() },
             title = { Text(stringResource(Res.string.rotate_shares_without_title)) },
-            text = { Text(stringResource(Res.string.rotate_shares_without_body)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.relatedGap)) {
+                    Text(stringResource(Res.string.rotate_shares_without_body))
+                    // The removed member is named by the title; the others it would leave out are not.
+                    offer.preview?.let { RotationLeftOut(it.copy(forGood = emptyList())) }
+                    offer.preview?.refusal?.let { Text(stringResource(Res.string.rotation_cannot_start, it), color = MaterialTheme.colorScheme.error) }
+                }
+            },
             confirmButton = {
-                TextButton(onClick = { chatRoomDetailViewModel.rotateSharesWithout(offer) { failure -> notify(failure ?: rotationRequested) } }) {
+                TextButton(
+                    enabled = offer.preview?.refusal == null,
+                    onClick = { chatRoomDetailViewModel.rotateSharesWithout(offer) { failure -> notify(failure ?: rotationRequested) } }
+                ) {
                     Text(stringResource(Res.string.rotate_shares))
                 }
             },
             dismissButton = {
                 TextButton(onClick = { chatRoomDetailViewModel.dismissRotationOffer() }) {
+                    Text(stringResource(Res.string.not_now))
+                }
+            },
+        )
+    }
+
+    var abandoningRotation by remember { mutableStateOf<String?>(null) }
+    abandoningRotation?.let { sessionId ->
+        AlertDialog(
+            onDismissRequest = { abandoningRotation = null },
+            title = { Text(stringResource(Res.string.abandon_rotation_question)) },
+            text = { Text(stringResource(Res.string.abandon_rotation_body)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        abandoningRotation = null
+                        (chatRoomDetailViewModel.chatRoomDetailUIState as? ChatRoomDetailUIState.Loaded)?.let { loaded ->
+                            chatRoomDetailViewModel.abandonRotation(loaded.localChatRoom, sessionId) { failure -> notify(failure ?: sharesActionSent) }
+                        }
+                    },
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                ) {
+                    Text(stringResource(Res.string.abandon_rotation))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { abandoningRotation = null }) {
+                    Text(stringResource(Res.string.not_now))
+                }
+            },
+        )
+    }
+
+    // The proposer's one approval: the rotation as it will be proposed, with
+    // everyone it leaves out named (docs/rotate-shares-single-approval.md, Phase 4).
+    chatRoomDetailViewModel.rotationProposal?.let { proposal ->
+        AlertDialog(
+            onDismissRequest = { chatRoomDetailViewModel.dismissRotationProposal() },
+            title = { Text(stringResource(Res.string.rotate_shares_confirm_title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.relatedGap)) {
+                    Text(stringResource(Res.string.shares_rotation_caveat))
+                    Text(stringResource(Res.string.rotation_taking_part, proposal.preview.takingPart.joinToString(", ")))
+                    RotationLeftOut(proposal.preview)
+                    val refusal = proposal.preview.refusal
+                    if (refusal != null) {
+                        Text(stringResource(Res.string.rotation_cannot_start, refusal), color = MaterialTheme.colorScheme.error)
+                    } else {
+                        Text(stringResource(Res.string.rotation_proposing_is_taking_part))
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = proposal.preview.refusal == null,
+                    onClick = { chatRoomDetailViewModel.rotateShares(proposal) { failure -> notify(failure ?: rotationRequested) } }
+                ) {
+                    Text(stringResource(Res.string.rotate_shares))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { chatRoomDetailViewModel.dismissRotationProposal() }) {
                     Text(stringResource(Res.string.not_now))
                 }
             },
@@ -425,6 +547,94 @@ fun ChatRoomDetailScreen(
                                 }
                             }
 
+                            // The founding members, where the room is not as the
+                            // ceremony that made its key left it: founders its
+                            // policy does not list as admins, or founders its
+                            // founding invite never reached. Under the key and the
+                            // parent, because it is about the same thing -- who the
+                            // group that made this room is. docs/robust-group-admins.md,
+                            // Phase 5.
+                            if (chatRoomDetailUIState.missingFoundingAdmins.isNotEmpty()) {
+                                item {
+                                    FoundingMembersCard(
+                                        title = stringResource(Res.string.founding_members_are_not_admins),
+                                        body = stringResource(
+                                            Res.string.s_took_part_in_the_key_ceremony_but_are_not_admins,
+                                            chatRoomDetailUIState.founderNamesFor(chatRoomDetailUIState.missingFoundingAdmins),
+                                        ),
+                                        // An admin of a room the app governs: the
+                                        // repair is a commit only they can make.
+                                        actionLabel = stringResource(Res.string.make_them_admins)
+                                            .takeIf { chatRoomDetailUIState.canGovern },
+                                        isActionPending = chatRoomDetailViewModel.isActionPending.value,
+                                        onAction = {
+                                            chatRoomDetailViewModel.addMissingFoundingAdmins(
+                                                localChatRoom = chatRoomDetailUIState.localChatRoom,
+                                                missing = chatRoomDetailUIState.missingFoundingAdmins,
+                                            ) { failure -> notify(failure ?: madeAdminsRequested) }
+                                        },
+                                    )
+                                }
+                            }
+
+                            if (chatRoomDetailUIState.uninvitedFounders.isNotEmpty()) {
+                                item {
+                                    FoundingMembersCard(
+                                        title = stringResource(Res.string.not_every_founding_member_was_invited),
+                                        body = stringResource(
+                                            Res.string.s_took_part_in_the_key_ceremony_but_were_not_invited,
+                                            chatRoomDetailUIState.founderNamesFor(chatRoomDetailUIState.uninvitedFounders),
+                                        ),
+                                        actionLabel = stringResource(Res.string.invite_them),
+                                        isActionPending = chatRoomDetailViewModel.isActionPending.value,
+                                        onAction = {
+                                            chatRoomDetailViewModel.inviteFounders(chatRoomId) { invite ->
+                                                notify(
+                                                    when (invite) {
+                                                        is MarmotGroupCreation.FoundingInvite.BlockedOn -> foundersHaveNoKeyPackage
+                                                        is MarmotGroupCreation.FoundingInvite.Failed -> invite.reason
+                                                        else -> foundersInvited
+                                                    }
+                                                )
+                                            }
+                                        },
+                                    )
+                                }
+                            }
+
+                            // A robust group's NIP-17 room has no admins of its own;
+                            // its members are admins of the room its key made.
+                            chatRoomDetailUIState.adminRoomId?.let { adminRoomId ->
+                                item {
+                                    Card(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        onClick = {
+                                            onNavigateToRoute.invoke(
+                                                ChatRoomDetailRoute(
+                                                    activeUserPublicKey = activeUserPublicKey,
+                                                    chatRoomId = adminRoomId,
+                                                    relayHint = relayHint
+                                                )
+                                            )
+                                        }
+                                    ) {
+                                        ListItem(
+                                            leadingContent = {
+                                                Icon(Icons.Default.AdminPanelSettings, contentDescription = Decorative)
+                                            },
+                                            trailingContent = {
+                                                Icon(Icons.Default.ChevronRight, contentDescription = Decorative)
+                                            },
+                                            headlineContent = {
+                                                Text(text = stringResource(Res.string.admin_room))
+                                            },
+                                            supportingContent = {
+                                                Text(text = stringResource(Res.string.every_member_of_this_group_administers_it_there))
+                                            }
+                                        )
+                                    }
+                                }
+                            }
                             item {
                                 chatRoomDetailUIState.localChatRoom.chatRoom.description?.let {
                                     Text(
@@ -456,6 +666,28 @@ fun ChatRoomDetailScreen(
                                         style = MaterialTheme.typography.bodyMedium
                                     )
                                 }
+                                // Above the members: with nothing left to approve, this is
+                                // where a member who took part sees a rotation stall, and the
+                                // only way out of one (docs/rotate-shares-single-approval.md).
+                                shares.running?.let { running ->
+                                    item(key = "rotation-running") {
+                                        RotationRunningCard(
+                                            running = running,
+                                            onAbandon = { abandoningRotation = running.sessionId },
+                                        )
+                                    }
+                                }
+                                if (shares.running == null) {
+                                    shares.lastFailure?.let { reason ->
+                                        item(key = "rotation-ended") {
+                                            Text(
+                                                text = stringResource(Res.string.rotation_ended, reason),
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                }
                                 items(items = shares.members, key = { member -> "share-${member.publicKey}" }) { member ->
                                     ListItem(
                                         headlineContent = {
@@ -481,16 +713,23 @@ fun ChatRoomDetailScreen(
                                                 stringResource(
                                                     when (approval.kind) {
                                                         SharesSummary.PendingApproval.Kind.REFRESH_DEAL -> Res.string.pending_rotation_deal
-                                                        SharesSummary.PendingApproval.Kind.REFRESH_CONFIRM -> Res.string.pending_rotation_confirm
                                                         SharesSummary.PendingApproval.Kind.REPAIR_HELP -> Res.string.pending_repair_help
                                                     }
                                                 )
                                             )
                                         },
+                                        // Taking part is agreeing to who is left out, and it is the
+                                        // only thing this rotation will ask: so the row says both.
+                                        supportingContent = if (approval.kind == SharesSummary.PendingApproval.Kind.REFRESH_DEAL) {
+                                            { RotationTakingPart(approval.withheld) }
+                                        } else {
+                                            null
+                                        },
                                         trailingContent = {
                                             Row(horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.relatedGap)) {
                                                 if (approval.kind != SharesSummary.PendingApproval.Kind.REPAIR_HELP) {
                                                     TextButton(
+                                                        enabled = !chatRoomDetailViewModel.isActionPending.value,
                                                         onClick = {
                                                             chatRoomDetailViewModel.abandonRotation(chatRoomDetailUIState.localChatRoom, approval.sessionId) { failure ->
                                                                 notify(failure ?: sharesActionSent)
@@ -501,6 +740,7 @@ fun ChatRoomDetailScreen(
                                                     }
                                                 }
                                                 FilledTonalButton(
+                                                    enabled = !chatRoomDetailViewModel.isActionPending.value,
                                                     onClick = {
                                                         chatRoomDetailViewModel.approveShares(chatRoomDetailUIState.localChatRoom, approval) { failure ->
                                                             notify(failure ?: sharesActionSent)
@@ -513,7 +753,9 @@ fun ChatRoomDetailScreen(
                                         }
                                     )
                                 }
-                                if (shares.canRotate || shares.canAskToBeRepaired) {
+                                val rotation = shares.rotation
+                                val actionPending = chatRoomDetailViewModel.isActionPending.value
+                                if (rotation != SharesSummary.Rotation.Unavailable || shares.canAskToBeRepaired) {
                                     item {
                                         Column(verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.relatedGap)) {
                                             Text(
@@ -521,19 +763,65 @@ fun ChatRoomDetailScreen(
                                                 style = MaterialTheme.typography.bodyMedium,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
-                                            if (shares.canRotate) {
+                                            if (rotation != SharesSummary.Rotation.Unavailable) {
+                                                // Disabled rather than hidden while the last rotation is
+                                                // unfinished, with the reason beneath it
+                                                // (docs/rotation-waits-for-key-state.md, Phase 2).
                                                 FilledTonalButton(
+                                                    enabled = rotation == SharesSummary.Rotation.Available && !actionPending,
                                                     onClick = {
-                                                        chatRoomDetailViewModel.rotateShares(chatRoomDetailUIState.localChatRoom) { failure ->
-                                                            notify(failure ?: rotationRequested)
+                                                        chatRoomDetailViewModel.previewRotation(chatRoomDetailUIState.localChatRoom) {
+                                                            notify(noKeyToRotate)
                                                         }
                                                     }
                                                 ) {
                                                     Text(stringResource(Res.string.rotate_shares))
                                                 }
                                             }
+                                            if (rotation is SharesSummary.Rotation.Held) {
+                                                Text(
+                                                    text = stringResource(
+                                                        when (rotation.reason) {
+                                                            SharesSummary.Rotation.Reason.ROTATION_RUNNING -> Res.string.rotation_held_running
+                                                            SharesSummary.Rotation.Reason.AWAITING_SIGNATURES -> Res.string.rotation_held_awaiting_signatures
+                                                            SharesSummary.Rotation.Reason.BEHIND -> Res.string.rotation_held_behind
+                                                        }
+                                                    ),
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                                if (rotation.canAskForSignature) {
+                                                    // Nobody is asking for the key state the group owes:
+                                                    // the coordinator's proposal failed, or its device is
+                                                    // gone. Anyone may ask again (frost-share-refresh.md, Phase 8).
+                                                    TextButton(
+                                                        enabled = !actionPending,
+                                                        onClick = {
+                                                            chatRoomDetailViewModel.proposeKeyState(chatRoomDetailUIState.localChatRoom) { failure ->
+                                                                notify(failure ?: keyStateRequested)
+                                                            }
+                                                        }
+                                                    ) {
+                                                        Text(stringResource(Res.string.ask_the_group_to_sign_the_new_shares))
+                                                    }
+                                                } else if (rotation.reason == SharesSummary.Rotation.Reason.AWAITING_SIGNATURES) {
+                                                    TextButton(
+                                                        onClick = {
+                                                            onNavigateToRoute.invoke(
+                                                                ProposalListRoute(
+                                                                    activeUserPublicKey = activeUserPublicKey,
+                                                                    chatRoomId = chatRoomId
+                                                                )
+                                                            )
+                                                        }
+                                                    ) {
+                                                        Text(stringResource(Res.string.see_the_proposal))
+                                                    }
+                                                }
+                                            }
                                             if (shares.canAskToBeRepaired) {
                                                 TextButton(
+                                                    enabled = !actionPending,
                                                     onClick = {
                                                         chatRoomDetailViewModel.askToBeRepaired(chatRoomDetailUIState.localChatRoom) { failure ->
                                                             notify(failure ?: sharesActionSent)
@@ -787,11 +1075,17 @@ fun ChatRoomDetailScreen(
                                                         chatRoomDetailViewModel.removeMember(
                                                             localChatRoom = chatRoomDetailUIState.localChatRoom,
                                                             memberPublicKey = memberPublicKey,
-                                                        ) { failure ->
+                                                        ) { failure, rotationHeld ->
                                                             // In a governed room the removal is a proposal
                                                             // the group still has to sign.
                                                             val governed = chatRoomDetailUIState.governance is GovernanceStatus.Governed
-                                                            notify(failure ?: if (governed) changeProposed else removalRequested)
+                                                            notify(
+                                                                failure ?: when {
+                                                                    governed -> changeProposed
+                                                                    rotationHeld -> rotationHeldAfterRemoval
+                                                                    else -> removalRequested
+                                                                }
+                                                            )
                                                         }
                                                     } else {
                                                         confirmingAdminChange = action to memberPublicKey
@@ -811,11 +1105,13 @@ fun ChatRoomDetailScreen(
                                         },
                                         supportingContent = {
                                             // Two facts, shown apart: when they disagree, a share is
-                                            // still owed or still to be rotated away.
-                                            // docs/member-admin-promotion.md, D2.
+                                            // still owed or still to be rotated away
+                                            // (docs/member-admin-promotion.md, D2). Admin from the
+                                            // group's policy, through `AdminFlags` --
+                                            // docs/robust-group-admins.md.
                                             val memberPublicKey = localParticipant.participant.participantPublicKey
                                             val roles = listOfNotNull(
-                                                adminLabel.takeIf { memberPublicKey in chatRoomDetailUIState.adminPublicKeys },
+                                                adminLabel.takeIf { localParticipant.participant.adminAt != null },
                                                 shareLabel.takeIf { memberPublicKey in chatRoomDetailUIState.shareHolders },
                                             )
                                             Column {
@@ -1452,3 +1748,138 @@ private fun ChatRoomMessagingScreenPreview() {
         }
     }
 }
+
+/** Who a rotation leaves out, a line per standing, nothing when it leaves out nobody. */
+@Composable
+private fun RotationLeftOut(preview: RotationPreview) {
+    if (preview.untilBroughtBack.isNotEmpty()) {
+        Text(stringResource(Res.string.rotation_left_out_until_brought_back, preview.untilBroughtBack.joinToString(", ")))
+    }
+    if (preview.forGood.isNotEmpty()) {
+        Text(stringResource(Res.string.rotation_left_out_for_good, preview.forGood.joinToString(", ")))
+    }
+}
+
+/** What taking part in a rotation agrees to: who it leaves out, and that nothing more will be asked. */
+@Composable
+private fun RotationTakingPart(withheld: List<SharesSummary.Withheld>) {
+    val leftOut = withheld.map { entry ->
+        stringResource(
+            if (entry.standing == ShareStanding.RETIRED) Res.string.rotation_withheld_for_good else Res.string.rotation_withheld_until_back,
+            entry.name
+        )
+    }
+    Column {
+        Text(
+            if (leftOut.isEmpty()) stringResource(Res.string.pending_rotation_everyone)
+            else stringResource(Res.string.pending_rotation_without, leftOut.joinToString(", "))
+        )
+        Text(stringResource(Res.string.pending_rotation_commits))
+    }
+}
+
+/**
+ * A rotation past its one approval: the step it is on, who it waits on and since
+ * when, and abandon for a member taking part. Shown whether or not it has
+ * stalled -- unlike a ceremony, a rotation has no screen of its own to show it.
+ */
+@Composable
+private fun RotationRunningCard(running: SharesSummary.Running, onAbandon: () -> Unit) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+            contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+        )
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(MaterialTheme.spacing.containerPadding),
+            verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.relatedGap)
+        ) {
+            Text(stringResource(Res.string.rotation_running), style = MaterialTheme.typography.titleSmall)
+            Text(
+                stringResource(
+                    when (running.step) {
+                        SharesSummary.Running.Step.DEALING -> Res.string.rotation_step_dealing
+                        SharesSummary.Running.Step.STORING -> Res.string.rotation_step_storing
+                        SharesSummary.Running.Step.SIGNING -> Res.string.rotation_step_signing
+                    }
+                ),
+                style = MaterialTheme.typography.bodyMedium
+            )
+            if (running.waitingOn.isNotEmpty()) {
+                Text(
+                    stringResource(Res.string.waiting_on_s_since_s, running.waitingOn.joinToString(", "), running.since.toFormattedTimeAndDateString()),
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            }
+            if (running.canAbandon) {
+                Text(stringResource(Res.string.rotation_abandon_explainer), style = MaterialTheme.typography.bodyMedium)
+                TextButton(
+                    onClick = onAbandon,
+                    modifier = Modifier.align(Alignment.End),
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                ) {
+                    Text(stringResource(Res.string.abandon_rotation))
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Something about this room's founding members that is not as the ceremony
+ * left it -- founders it does not list as admins, or founders its invite never
+ * reached -- and, where this device can, the one action that repairs it.
+ *
+ * On the error container: the room works, but not as the group that made it
+ * agreed, and that is worth more than a supporting line. docs/robust-group-admins.md,
+ * Phase 5.
+ */
+@Composable
+private fun FoundingMembersCard(
+    title: String,
+    body: String,
+    actionLabel: String?,
+    isActionPending: Boolean,
+    onAction: () -> Unit,
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.errorContainer,
+            contentColor = MaterialTheme.colorScheme.onErrorContainer,
+        )
+    ) {
+        Column(
+            modifier = Modifier.padding(MaterialTheme.spacing.containerPadding),
+            verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.relatedGap),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.relatedGap),
+            ) {
+                Icon(Icons.Default.AdminPanelSettings, contentDescription = Decorative)
+                Text(text = title, style = MaterialTheme.typography.titleSmall)
+            }
+
+            Text(text = body, style = MaterialTheme.typography.bodyMedium)
+
+            actionLabel?.let { label ->
+                TextButton(
+                    onClick = onAction,
+                    enabled = !isActionPending,
+                    colors = ButtonDefaults.textButtonColors(
+                        contentColor = MaterialTheme.colorScheme.onErrorContainer
+                    ),
+                ) {
+                    Text(label)
+                }
+            }
+        }
+    }
+}
+
+/** The founders [publicKeys] names, as the screen calls them, in a stable order. */
+private fun ChatRoomDetailUIState.Loaded.founderNamesFor(publicKeys: Set<HexKey>): String =
+    publicKeys.map { founderNames[it] ?: it }.sorted().joinToString(", ")

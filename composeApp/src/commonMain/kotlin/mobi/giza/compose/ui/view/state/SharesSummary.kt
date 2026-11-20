@@ -1,26 +1,75 @@
 package mobi.giza.compose.ui.view.state
 
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
+import kotlin.time.Instant
 import mobi.giza.compose.database.model.types.ShareStanding
 
 /**
  * A room's key, as the Shares section shows it (docs/frost-share-refresh.md,
  * Phase 11): the generation the group signs with, who holds what, what this
- * device is being asked, and what it may start.
+ * device is being asked, what is running, and what it may start.
  */
 data class SharesSummary(
     val generation: Int,
     val members: List<Member>,
     val pending: List<PendingApproval>,
-    /** This device holds a live share and no rotation is running: it may propose one. */
-    val canRotate: Boolean,
+    /** Whether this device may propose a rotation, and if not, what it waits on. */
+    val rotation: Rotation,
     /** This device's own id is stale and nothing is bringing it back yet. */
     val canAskToBeRepaired: Boolean,
+    /** A rotation under way, from its one approval until the group signs the new generation. */
+    val running: Running? = null,
+    /** Why the newest rotation ended, when it ended without completing and nothing has run since. */
+    val lastFailure: String? = null,
 ) {
     data class Member(val publicKey: HexKey, val name: String, val standing: ShareStanding, val isSelf: Boolean)
 
-    /** Something this device's owner is being asked, and the session it is for. */
-    data class PendingApproval(val sessionId: String, val kind: Kind) {
-        enum class Kind { REFRESH_DEAL, REFRESH_CONFIRM, REPAIR_HELP }
+    /**
+     * The rotate action, as the section shows it (docs/rotation-waits-for-key-state.md).
+     * [ShareRefreshManager.rotationHold][mobi.giza.compose.managers.ShareRefreshManager.rotationHold]
+     * decides it, the same function proposing asks, so the button and the protocol agree.
+     */
+    sealed interface Rotation {
+        /** No live share here, or a build without the feature: no button. */
+        data object Unavailable : Rotation
+
+        data object Available : Rotation
+
+        /**
+         * The button, disabled, and why. [canAskForSignature]: the group owes the
+         * key state at this generation and nobody here is asking for it, so this
+         * device can.
+         */
+        data class Held(val reason: Reason, val canAskForSignature: Boolean = false) : Rotation
+
+        enum class Reason { ROTATION_RUNNING, AWAITING_SIGNATURES, BEHIND }
+    }
+
+    /**
+     * Something this device's owner is being asked, and the session it is for.
+     * A rotation's carries who it leaves out, because agreeing to that is what
+     * taking part is (docs/rotate-shares-single-approval.md, Phase 6).
+     */
+    data class PendingApproval(val sessionId: String, val kind: Kind, val withheld: List<Withheld> = emptyList()) {
+        /** A rotation asks one thing, to take part; storing the new share stopped being a question. */
+        enum class Kind { REFRESH_DEAL, REPAIR_HELP }
+    }
+
+    data class Withheld(val name: String, val standing: ShareStanding)
+
+    /**
+     * A rotation running past its one approval. With nothing left to approve,
+     * this is the only place a member who took part sees it stall, and the only
+     * way out of one.
+     */
+    data class Running(
+        val sessionId: String,
+        val step: Step,
+        val waitingOn: List<String>,
+        val since: Instant,
+        /** This device is a recipient of a rotation not yet certified, so it may end it for everyone. */
+        val canAbandon: Boolean,
+    ) {
+        enum class Step { DEALING, STORING, SIGNING }
     }
 }

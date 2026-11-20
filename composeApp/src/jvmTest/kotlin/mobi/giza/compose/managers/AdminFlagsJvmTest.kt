@@ -18,7 +18,6 @@ import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.builder.getRoomDatabase
 import mobi.giza.compose.database.model.MarmotKeyPackage
 import mobi.giza.compose.database.model.NostrEvent
-import mobi.giza.compose.database.model.Participant
 import mobi.giza.compose.database.model.Profile
 import mobi.giza.compose.database.repository.DatabaseChatRepository
 import mobi.giza.compose.nostr.MarmotProfile
@@ -94,22 +93,5 @@ class AdminFlagsJvmTest {
         assertNotNull(flags(roomId)[user])
         assertEquals(linesBefore, db.chatMessageDao().getChatMessagesByChatRoomId(roomId).size, "a reconcile wrote a line")
         assertFalse(chatRepository.reconcileAdmins(roomId), "a second reconcile found something to change")
-    }
-
-    @Test
-    fun `a flag the group no longer backs is cleared, and one that agrees keeps its moment`() {
-        val since = Instant.fromEpochSeconds(1_700_000_000)
-        val rows = listOf(
-            Participant(participantPublicKey = "a", chatRoomId = "r", relayHint = null, adminAt = since),
-            Participant(participantPublicKey = "b", chatRoomId = "r", relayHint = null, adminAt = since),
-            Participant(participantPublicKey = "c", chatRoomId = "r", relayHint = null),
-        )
-
-        val changes = MarmotInboundManager.adminFlagChanges(rows, adminPublicKeys = setOf("a", "c"))
-            .associateBy { it.participantPublicKey }
-
-        assertEquals(setOf("b", "c"), changes.keys, "a row that already agreed was rewritten")
-        assertNull(changes.getValue("b").adminAt)
-        assertNotNull(changes.getValue("c").adminAt)
     }
 }

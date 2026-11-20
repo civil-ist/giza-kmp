@@ -68,6 +68,8 @@ import mobi.giza.compose.exceptions.MarmotMissingKeyPackageBundleException
 import mobi.giza.compose.exceptions.MarmotMissingNostrGroupDataExtension
 import mobi.giza.compose.exceptions.MarmotNotMemberOfChatGroupException
 import mobi.giza.compose.extensions.toHex
+import mobi.giza.compose.managers.AdminFlags
+import mobi.giza.compose.managers.FoundingAdmins
 import mobi.giza.compose.managers.ChillDkgRitualManager
 import mobi.giza.compose.managers.ShareRefreshManager
 import mobi.giza.compose.managers.ShareRepairManager
@@ -908,6 +910,17 @@ abstract class NostrDao(
                                         participants
                                     )
 
+                                    // The admins, from the group context this device
+                                    // was welcomed into. Without it a joiner's rows
+                                    // flagged nobody until some later commit arrived,
+                                    // which in a robust group's admin room may be
+                                    // never -- docs/robust-group-admins.md, Phase 2.
+                                    AdminFlags.reconcile(
+                                        database = database,
+                                        chatRoomId = nostrGroupId,
+                                        mlsGroup = group,
+                                    )
+
                                     // Save ChatRoom Relays...
                                     participants.filter { it.participantPublicKey != userPublicKey }.forEach { participant ->
                                         val publicKey = participant.participantPublicKey
@@ -967,6 +980,17 @@ abstract class NostrDao(
                                     GroupKeyStateManager.adopt(
                                         database = database,
                                         chatRoomId = nostrGroupId
+                                    )
+
+                                    // And with the state on file, whether the room
+                                    // names every member of that ceremony as an
+                                    // admin -- this device's own record against the
+                                    // creator's list. docs/robust-group-admins.md,
+                                    // Phase 3.
+                                    FoundingAdmins.announceIfMissing(
+                                        database = database,
+                                        chatRoomId = nostrGroupId,
+                                        userPublicKey = userPublicKey,
                                     )
 
                                     // Where is the decoded welcome message...

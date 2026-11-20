@@ -142,7 +142,6 @@ object MarmotInboundManager {
         priorAdmins: Set<HexKey>? = null,
     ) {
         logger.d("processGroupMembershipChanges")
-        val adminPublicKeys = mlsGroup.currentAdminIdentities()
 
         val commitedGroupMembers = Participant.fromMlsGroup(
             mlsGroup = mlsGroup,
@@ -159,20 +158,13 @@ object MarmotInboundManager {
         }
         logger.d("excludedParticipants: $excludedParticipants")
         val existingParticipantPublicKeys = localChatRoom.localParticipants.map { it.participant.participantPublicKey }
+        // Admin flags are not written here: `AdminFlags.reconcile` below reads the
+        // rows this function leaves and flags them from the group's policy, the
+        // same call the Welcome and the room's creation make.
         val newParticipants = commitedGroupMembers.filter { committedGroupMember ->
             existingParticipantPublicKeys.contains(committedGroupMember.participantPublicKey).not()
-        }.map { newParticipant ->
-            newParticipant.copy(
-                adminAt = if (adminPublicKeys.contains(newParticipant.participantPublicKey)) {
-                    Clock.System.now()
-                } else {
-                    null
-                }
-            )
         }
         logger.d("newParticipants: $newParticipants")
-        val adminFlags = adminFlagChanges(localChatRoom.localParticipants.map { it.participant }, adminPublicKeys)
-        logger.d("adminFlags: $adminFlags")
 
         // Placeholder profiles for new participants...
         newParticipants.forEach { newParticipant ->
@@ -237,9 +229,9 @@ object MarmotInboundManager {
             )
         }
         // Handle membership changes...
-        database.participantDao().upsert(adminFlags)
         database.participantDao().delete(excludedParticipants)
         database.participantDao().upsert(newParticipants)
+        AdminFlags.reconcile(database, localChatRoom.chatRoom.id, mlsGroup)
 
         val userPublicKey = localChatRoom.chatRoom.userPublicKey
         val disbanded = mlsGroup.currentGroupState().isDisbanded
@@ -265,6 +257,7 @@ object MarmotInboundManager {
         // Phase 1 could have wrong. Only for accounts still in the tree: one that
         // left took its admin rights with it, and "left the group" says so already.
         if (priorAdmins != null && !disbanded && !removedUs) {
+            val adminPublicKeys = mlsGroup.currentAdminIdentities()
             val members = committedGroupMembersPublicKeys.toSet()
             (priorAdmins - adminPublicKeys).filter { it in members }.sorted().forEach { demoted ->
                 announceLine(database, localChatRoom, ChatMessage.TYPE_ADMIN_REMOVED,
@@ -285,45 +278,6 @@ object MarmotInboundManager {
         if ((disbanded || removedUs) && localChatRoom.chatRoom.leftGroupAt == null) {
             database.chatRoomDao().upsert(localChatRoom.chatRoom.copy(leftGroupAt = Clock.System.now()))
         }
-    }
-
-    /**
-     * The participant rows whose `adminAt` disagrees with [adminPublicKeys], each
-     * corrected: flagged now if the group names them, cleared if it does not. Rows
-     * that already agree are left out, so a flag keeps the moment it was first set.
-     */
-    internal fun adminFlagChanges(participants: List<Participant>, adminPublicKeys: Set<HexKey>): List<Participant> {
-        val now = Clock.System.now()
-        return participants.mapNotNull { participant ->
-            val named = participant.participantPublicKey in adminPublicKeys
-            when {
-                named && participant.adminAt == null -> participant.copy(adminAt = now)
-                !named && participant.adminAt != null -> participant.copy(adminAt = null)
-                else -> null
-            }
-        }
-    }
-
-    /**
-     * Brings the room's `adminAt` flags into line with [mlsGroup]'s admin set, and
-     * says nothing about it.
-     *
-     * The flag is a cache of the group's state, and until this existed it was written
-     * only when a commit arrived -- so on the device that created a convenient room or
-     * a direct message, nobody was an admin until somebody else committed. Run where
-     * rooms are made and when a room is opened, it makes the cache true before
-     * anything reads it as news. Only flags move: membership is
-     * [processGroupMembershipChanges]'s, which also captions what it changes. Returns
-     * whether any row changed. See docs/member-admin-promotion.md, Phase 1.
-     */
-    suspend fun reconcileAdmins(database: GizaDatabase, chatRoomId: String, mlsGroup: MlsGroup): Boolean {
-        val room = database.chatRoomDao().findChatRoomById(chatRoomId) ?: return false
-        val changes = adminFlagChanges(
-            participants = room.localParticipants.map { it.participant },
-            adminPublicKeys = mlsGroup.currentAdminIdentities(),
-        )
-        if (changes.isNotEmpty()) database.participantDao().upsert(changes)
-        return changes.isNotEmpty()
     }
 
     private suspend fun memberName(database: GizaDatabase, publicKey: HexKey): String =
