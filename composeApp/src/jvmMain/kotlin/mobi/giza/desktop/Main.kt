@@ -42,7 +42,9 @@ import mobi.giza.compose.PlatformContext
 import mobi.giza.compose.defaultGizaDir
 import mobi.giza.compose.resources.Res
 import mobi.giza.compose.resources.app_name
+import mobi.giza.compose.resources.compose_multiplatform
 import mobi.giza.compose.resources.unlock_s
+import org.jetbrains.compose.resources.painterResource
 import org.jetbrains.compose.resources.stringResource
 import mobi.giza.compose.ui.theme.GizaTheme
 import java.awt.Dimension
@@ -65,6 +67,11 @@ fun main() = application {
     Window(
         onCloseRequest = ::exitApplication,
         title = stringResource(Res.string.app_name),
+        // The title bar and taskbar on Windows and X11. It is the in-app logo, the same one
+        // the QR codes carry. The installers' icons are the .icns/.ico/.png named in
+        // build.gradle.kts; the macOS dock and GNOME on Wayland take theirs from the bundle
+        // and the installed .desktop file, never from here (docs/giza-app-icon.md, Phase 4).
+        icon = painterResource(Res.drawable.compose_multiplatform),
         // 1100dp is the expanded breakpoint -- 840 to 1199 -- which is the narrowest window
         // M3 recommends two panes in, and so the smallest opening size at which a desktop
         // user sees a desktop layout rather than a phone one stretched. It used to open at

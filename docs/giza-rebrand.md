@@ -331,6 +331,10 @@ the other phases touch.
 **Done when** the launcher, home screen, app switcher and installer show Giza's icon on every
 platform, and `:composeApp:jvmTest` (contrast) passes.
 
+The icon itself — the desert sphinx — went onto Android in `a4f54ad4`, and onto iOS, desktop and
+the in-app logo by [giza-app-icon.md](./giza-app-icon.md), which records what is still to be seen
+on devices.
+
 ## Phase 6 — tooling, documents and a guard
 
 1. **Regtest.** `BENNU_REGTEST` → `GIZA_REGTEST`; the `bennuRegtest` task input →
