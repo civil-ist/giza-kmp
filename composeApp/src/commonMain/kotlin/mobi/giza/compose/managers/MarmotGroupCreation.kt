@@ -323,6 +323,18 @@ object MarmotGroupCreation {
     }
 
     /**
+     * The ceremony that made [chatRoomId]'s key, as this device holds it, and the
+     * room it ran in -- or null where this device holds no key state for the room,
+     * no record of that ceremony, or no longer the room it ran in.
+     */
+    suspend fun ceremonyOf(database: GizaDatabase, chatRoomId: String): Pair<DkgSession, LocalChatRoom>? {
+        val state = database.groupKeyStateDao().getByChatRoomId(chatRoomId) ?: return null
+        val ceremony = database.dkgSessionDao().getSessionById(state.dkgSessionId) ?: return null
+        val ceremonyRoom = database.chatRoomDao().findChatRoomById(ceremony.chatRoomId) ?: return null
+        return ceremony to ceremonyRoom
+    }
+
+    /**
      * Invites the founding members [room]'s founding invite never reached -- see
      * [uninvitedFounders] -- in one commit, as [create] would have.
      *
