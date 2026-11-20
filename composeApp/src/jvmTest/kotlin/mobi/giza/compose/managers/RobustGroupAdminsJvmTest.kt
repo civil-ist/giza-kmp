@@ -394,4 +394,65 @@ class RobustGroupAdminsJvmTest {
             }
         }
     }
+
+    // ---- A group run by one person ------------------------------------------------
+
+    /**
+     * Giza stops making groups its creator runs alone, and does not stop joining
+     * them. docs/remove-convenient-groups.md, D4: a Bennu member still makes them,
+     * and a Giza member invited to one takes part like anybody else.
+     *
+     * Made with one admin and a random id -- no key behind it -- which is all a
+     * "convenient" group ever was on the wire.
+     */
+    @Test
+    fun `a group its creator runs alone, made elsewhere, is still joined`(): Unit = runBlocking {
+        listOf(MarmotProfile.LEGACY, MarmotProfile.CURRENT).forEach { profile ->
+            val phones = List(3) { Phone(profile) }
+            try {
+                phones.forEach { it.ready() }
+                phones.forEach { phone -> phones.forEach { MarmotStandIn.seedProfile(phone.db, it.publicKey) } }
+                val creator = phones.first()
+                phones.drop(1).forEach { creator.db.marmotKeyPackageDao().upsert(it.keyPackage) }
+
+                val soloRoomId = KeyPair().pubKey.toHexKey()
+                val outcome = MarmotGroupCreation.create(
+                    database = creator.db,
+                    chatRepository = creator.chatRepository,
+                    groupId = soloRoomId,
+                    name = "Checkers",
+                    purpose = "Run by its creator.",
+                    adminPublicKeys = setOf(creator.publicKey),
+                    userPublicKey = creator.publicKey,
+                    keyPair = creator.keyPair,
+                    keyPackageLookupTimeout = 2_000L,
+                    profile = profile,
+                )
+                assertIs<MarmotGroupCreation.Outcome.Created>(outcome, "($profile)")
+
+                // `create` invites the admins it is given, and here that is nobody but
+                // the creator. The members come the way a creator-run group's always
+                // did: one founding commit for all of them.
+                val room = assertNotNull(creator.db.chatRoomDao().findChatRoomById(soloRoomId), "($profile)")
+                val notAdded = creator.chatRepository.addMembers(room, phones.drop(1).map { it.publicKey to it.keyPackage })
+                assertTrue(notAdded.isEmpty(), "the creator could not invite $notAdded ($profile)")
+
+                phones.drop(1).forEach { joiner ->
+                    welcome(from = creator, to = joiner, roomId = soloRoomId)
+
+                    val room = assertNotNull(joiner.db.chatRoomDao().findChatRoomById(soloRoomId), "$joiner has no room ($profile)")
+                    val group = assertNotNull(room.chatRoom.toMlsGroup(), "$joiner holds no group ($profile)")
+                    assertEquals(setOf(creator.publicKey), group.currentAdminIdentities(), "$joiner's admin policy ($profile)")
+                    assertFalse(group.isLocalAdmin(), "$joiner is not an admin of a room its creator runs ($profile)")
+                    assertEquals(
+                        FoundingAdmins.Check.NotKeyBacked,
+                        FoundingAdmins.check(joiner.db, soloRoomId),
+                        "no key behind it, so no founders to check ($profile)",
+                    )
+                }
+            } finally {
+                phones.forEach { it.close() }
+            }
+        }
+    }
 }

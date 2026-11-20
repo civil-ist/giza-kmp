@@ -521,4 +521,5 @@
     <string name="pick_more">Pick %1$s more</string>
     <string name="not_enough_people_for_a_group_yet">Not enough people for a group yet.</string>
     <string name="a_group_needs_at_least_two_other_people">A group needs at least two other people, and everyone in it is added when it's made. To talk with one person, start a chat with them instead.</string>
+    <string name="run_by_alone">Run by %1$s alone. Changes to this group don't need anyone else's approval.</string>
 </resources>

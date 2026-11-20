@@ -118,6 +118,14 @@ sealed interface ChatRoomDetailUIState {
          * Phase 5.
          */
         val adminRoomId: String? = null,
+        /**
+         * Who runs this group alone, when it is one: a Marmot room with no key
+         * behind it, more than two members and one admin -- a group made before
+         * every group was robust, or one a Bennu peer made. Null for every other
+         * room, a one-to-one chat included, since one person running a chat for
+         * two is not news. docs/remove-convenient-groups.md, Phase 5.
+         */
+        val soleAdminName: String? = null,
     ): ChatRoomDetailUIState
 
     data class Error(

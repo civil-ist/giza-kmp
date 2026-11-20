@@ -10,6 +10,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import co.touchlab.kermit.Logger
+import com.vitorpamplona.marmot.groups.currentAdminIdentities
 import com.vitorpamplona.marmot.groups.currentGroupState
 import com.vitorpamplona.marmot.groups.isLocalAdmin
 import com.vitorpamplona.quartz.nip01Core.core.Event
@@ -135,10 +136,34 @@ class ChatRoomDetailViewModel(
                             ?: publicKey.take(SHORTENED_PUBLIC_KEY_LENGTH)
                     },
                     adminRoomId = if (localChatRoom.chatRoom.mlsGroupState == null) chatRepository.adminRoomOf(chatRoomId) else null,
+                    soleAdminName = soleAdminOf(localChatRoom, hasKey = groupKeyState != null)?.let { publicKey ->
+                        nostrRepository.getProfileWithPublicKey(publicKey)?.humanReadableNameOrPubkey()
+                            ?: publicKey.take(SHORTENED_PUBLIC_KEY_LENGTH)
+                    },
                 )
             }
             localChatRoom?.let { observeShares(it.chatRoom.id) }
         }
+    }
+
+    /**
+     * The one admin of a group run by one person, or null. Every group Giza makes
+     * is robust now, so this only finds groups made before that or by a Bennu peer;
+     * nothing else on the screen says why such a group behaves unlike the others.
+     * docs/remove-convenient-groups.md, Phase 5.
+     */
+    private fun soleAdminOf(localChatRoom: LocalChatRoom, hasKey: Boolean): HexKey? {
+        if (hasKey) return null
+
+        val members = localChatRoom.localParticipants.count { it.participant.deletedAt == null }
+        if (members <= 2) return null
+
+        val admins = runCatching { localChatRoom.chatRoom.toMlsGroup()?.currentAdminIdentities() }
+            .onFailure { logger.w("Couldn't read the admins of ${localChatRoom.chatRoom.id}", it) }
+            .getOrNull()
+            ?: return null
+
+        return admins.singleOrNull()
     }
 
     private var sharesObserver: Job? = null

@@ -86,6 +86,7 @@ import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import mobi.giza.compose.ui.theme.spacing
 import mobi.giza.compose.resources.every_member_of_this_group_administers_it_there
 import mobi.giza.compose.resources.admin_room
+import mobi.giza.compose.resources.run_by_alone
 import mobi.giza.compose.resources.founding_members_have_no_key_package
 import mobi.giza.compose.resources.founding_members_invited
 import mobi.giza.compose.resources.invite_them
@@ -925,6 +926,19 @@ fun ChatRoomDetailScreen(
                                     )
 
                                     Text(stringResource(Res.string.proposals))
+                                }
+                            }
+
+                            // A group run by one person, which Giza no longer makes: said
+                            // above its members, because nothing else here explains why it
+                            // behaves unlike every other group the member is in.
+                            chatRoomDetailUIState.soleAdminName?.let { soleAdminName ->
+                                item {
+                                    Text(
+                                        text = stringResource(Res.string.run_by_alone, soleAdminName),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
                                 }
                             }
 
