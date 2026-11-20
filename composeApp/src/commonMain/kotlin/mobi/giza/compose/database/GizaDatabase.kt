@@ -27,6 +27,7 @@ import mobi.giza.compose.database.dao.InReplyToRelationDao
 import mobi.giza.compose.database.dao.KeyShareDao
 import mobi.giza.compose.database.dao.ShareRefreshDao
 import mobi.giza.compose.database.dao.ShareRepairDao
+import mobi.giza.compose.database.dao.GovernanceProposalDao
 import mobi.giza.compose.database.dao.MarmotCommitResultDao
 import mobi.giza.compose.database.dao.MarmotOutboundDao
 import mobi.giza.compose.database.dao.MarmotGroupEventDao
@@ -75,6 +76,7 @@ import mobi.giza.compose.database.model.ShareRefreshMessage
 import mobi.giza.compose.database.model.ShareRefreshSession
 import mobi.giza.compose.database.model.ShareRepairMessage
 import mobi.giza.compose.database.model.ShareRepairSession
+import mobi.giza.compose.database.model.GovernanceProposal
 import mobi.giza.compose.database.model.GroupSignedEvent
 import mobi.giza.compose.database.model.InReplyToRelation
 import mobi.giza.compose.database.model.MarmotCommitResult
@@ -141,6 +143,7 @@ val GENESIS_AT = Instant.fromEpochMilliseconds(1231006505000L)
         ShareRefreshSession::class,
         ShareRepairMessage::class,
         ShareRepairSession::class,
+        GovernanceProposal::class,
         InReplyToRelation::class,
         MarmotCommitResult::class,
         MarmotGroupEvent::class,
@@ -170,7 +173,7 @@ val GENESIS_AT = Instant.fromEpochMilliseconds(1231006505000L)
         UnsignedNostrEvent::class,
         Zap::class
     ],
-    version = 40,
+    version = 41,
     autoMigrations = [
         // v2 only adds the DkgSession/DkgParticipantMessage tables, so Room can
         // generate the migration itself — nothing existing changes shape.
@@ -427,6 +430,10 @@ val GENESIS_AT = Instant.fromEpochMilliseconds(1231006505000L)
         // ShareRepairSession and ShareRepairMessage tables, and the nullable
         // GroupKeyState.memberBindings. Room generates it.
         AutoMigration(from = 39, to = 40),
+        // v41 adds GovernanceProposal (docs/member-admin-promotion.md, Phase 5): a
+        // change this device proposed to a governed room, held while the group signs
+        // it. One new table, so Room generates it.
+        AutoMigration(from = 40, to = 41),
     ]
 )
 @ConstructedBy(GizaDatabaseConstructor::class)
@@ -464,6 +471,7 @@ abstract class GizaDatabase: RoomDatabase() {
     abstract fun shareRefreshDao(): ShareRefreshDao
 
     abstract fun shareRepairDao(): ShareRepairDao
+    abstract fun governanceProposalDao(): GovernanceProposalDao
 
     abstract fun groupSignedEventDao(): GroupSignedEventDao
 
