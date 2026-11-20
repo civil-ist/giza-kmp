@@ -550,4 +550,194 @@ class GovernanceGateJvmTest {
 
         assertEquals(listOf(proposal.id), GovernanceFollowThrough.rotationsOwed(db).map { it.id })
     }
+
+    // --- docs/admin-change-rotation.md --------------------------------------------
+
+    private val ceremonyId = "c".repeat(64)
+
+    /**
+     * The room's key as this device holds it after its ceremony: [holders] dealt a
+     * share each by a trusted dealer, in host-key order, [t] of them to sign, and a
+     * key state naming it. Enough for the rules that read the key -- what this
+     * device holds, the floor, a rotation -- without a ceremony or a signature.
+     */
+    private suspend fun roomKeyHeldBy(holders: List<String>, t: Int = 2) {
+        // This device's own as a ceremony derives it, so a rotation it proposes can deal.
+        val hosts = holders.map { holder ->
+            if (holder == userHex) ChillDkgRitualManager.deriveHostPublicKey(user.privKey!!).value.toHex()
+            else "02" + KeyPair().pubKey.toHexKey()
+        }
+        val ids = hosts.map { host -> hosts.sorted().indexOf(host) }
+        val material = fr.acinq.bitcoin.crypto.frost.Frost.trustedDealerKeygen(
+            fr.acinq.bitcoin.PrivateKey(fr.acinq.bitcoin.ByteVector32("ab".repeat(32))), holders.size, t,
+        )
+        val me = holders.indexOf(userHex)
+        db.dkgSessionDao().upsert(
+            mobi.giza.compose.database.model.DkgSession(
+                id = ceremonyId, chatRoomId = roomId, coordinatorPublicKey = holders.first(), userPublicKey = userHex,
+                threshold = t, participantCount = holders.size, stage = mobi.giza.compose.database.model.types.DkgRitualStage.COMPLETE,
+                hostPublicKey = hosts[me], round1Random = "1".repeat(64), round2AuxRandom = "2".repeat(64),
+                thresholdPublicKey = material.thresholdPublicKey.value.toHex(),
+                secretShare = material.secretShares[ids[me]].value.toHex(),
+                publicShares = material.publicShares.joinToString(",") { it.value.toHex() },
+            )
+        )
+        holders.forEachIndexed { i, holder ->
+            db.dkgSessionDao().upsert(
+                mobi.giza.compose.database.model.DkgParticipantMessage(
+                    sessionId = ceremonyId, participantPublicKey = holder,
+                    kind = mobi.giza.compose.nostr.dkg.DkgRitualEvents.HOST_KEY, payload = hosts[i],
+                )
+            )
+        }
+        db.groupKeyStateDao().upsert(
+            mobi.giza.compose.database.model.GroupKeyState(
+                chatRoomId = roomId, dkgSessionId = ceremonyId, thresholdPublicKey = material.thresholdPublicKey.value.toHex(),
+                derivationPath = SharedKeyDerivation.formatPath(SharedKeyDerivation.MARMOT_ADMIN_GROUP_PATH),
+                announcedBy = roomId, announcedAt = kotlin.time.Instant.fromEpochSeconds(1_700_000_000),
+            )
+        )
+    }
+
+    /** A rotation of the room's key, proposed by Dana and still dealing. */
+    private suspend fun rotationRunning(): mobi.giza.compose.database.model.ShareRefreshSession =
+        mobi.giza.compose.database.model.ShareRefreshSession(
+            id = "r".repeat(64), chatRoomId = roomId, dkgSessionId = ceremonyId, coordinatorPublicKey = dana.hex,
+            userPublicKey = userHex, baseGeneration = 0, recipientIds = "0,1",
+            round1Random = "3".repeat(64), auxRandom = "4".repeat(64),
+        ).also { db.shareRefreshDao().upsert(it) }
+
+    /**
+     * Phase 6: the first promotion in a keyed room starts the rotation the
+     * ceremony's generation needs, instead of sending the admin to rotate by hand.
+     * Without the key to propose it with, it is refused as before.
+     */
+    @Test
+    fun `making someone an admin at the ceremony's generation rotates the shares first`() = runBlocking {
+        governedRoom()
+        appIsAdmin()
+        erinAddedSigned()
+        roomKeyHeldBy(listOf(dana.hex, userHex))
+        mobi.giza.compose.ExperimentalFeatures.shareRefreshOverride = true
+        try {
+            val refused = assertFailsWith<IllegalStateException> { PromotionManager.offer(db, room(), userHex, erin.hex) }
+            assertTrue("Rotate the group's shares once" in refused.message.orEmpty(), refused.message)
+            assertTrue(db.shareRefreshDao().getSessionsForKey(ceremonyId).isEmpty())
+
+            PromotionManager.offer(db, room(), userHex, erin.hex, user.privKey!!)
+            val rotation = db.shareRefreshDao().getSessionsForKey(ceremonyId).single()
+            assertEquals(0, rotation.baseGeneration)
+            assertEquals(emptyMap(), rotation.withheldStandings(), "the rotation before a promotion left someone out")
+            assertEquals(listOf(erin.hex), db.marmotInnerEventDao().getByChatRoomAndKinds(roomId, listOf(PromotionEvents.OFFER))
+                .map { PromotionEvents.value(it.tags, PromotionEvents.TARGET_TAG) })
+
+            // Another offer meanwhile waits on that rotation like any other change.
+            assertEquals(
+                AdminGovernance.ROTATION_PENDING_REFUSAL,
+                assertFailsWith<IllegalStateException> { PromotionManager.offer(db, room(), userHex, erin.hex, user.privKey!!) }.message,
+            )
+        } finally {
+            mobi.giza.compose.ExperimentalFeatures.shareRefreshOverride = null
+        }
+    }
+
+    /** Phase 6: an accepted first promotion waits for its rotation, and ends out loud, once, if the rotation does not finish. */
+    @Test
+    fun `an accepted first promotion waits for its rotation, and ends if the rotation is abandoned`() = runBlocking {
+        governedRoom()
+        appIsAdmin()
+        erinAddedSigned()
+        roomKeyHeldBy(listOf(dana.hex, userHex))
+        mobi.giza.compose.ExperimentalFeatures.shareRefreshOverride = true
+        try {
+            PromotionManager.offer(db, room(), userHex, erin.hex, user.privKey!!)
+            val offer = db.marmotInnerEventDao().getByChatRoomAndKinds(roomId, listOf(PromotionEvents.OFFER)).single()
+            assertFalse(PromotionManager.readyToPropose(db, room(), userHex, offer), "proposed while its rotation ran")
+            assertTrue(lines(ChatMessage.TYPE_CHANGE_NOT_APPLIED).isEmpty())
+
+            val rotation = db.shareRefreshDao().getSessionsForKey(ceremonyId).single()
+            ShareRefreshManager.abandon(db, room(), rotation.id)
+            assertFalse(PromotionManager.readyToPropose(db, room(), userHex, offer))
+            assertTrue(lines(ChatMessage.TYPE_CHANGE_NOT_APPLIED).single().content.startsWith("Couldn't make Erin an admin"))
+            assertTrue(db.marmotInnerEventDao().getByChatRoomAndKinds(roomId, listOf(PromotionEvents.OFFER)).isEmpty(), "the offer stayed")
+            assertTrue(PromotionManager.acceptedOffers(db, userHex).isEmpty())
+        } finally {
+            mobi.giza.compose.ExperimentalFeatures.shareRefreshOverride = null
+        }
+    }
+
+    /** H5: a step-down request that arrives during a rotation waits for it, and is taken up after. */
+    @Test
+    fun `a step-down request waits through a rotation and is taken up once it ends`() = runBlocking {
+        governedRoom()
+        appIsAdmin()
+        roomKeyHeldBy(listOf(dana.hex, userHex))
+        val rotation = rotationRunning()
+        mobi.giza.compose.ExperimentalFeatures.shareRefreshOverride = true
+        try {
+            danaSays(PromotionEvents.STEP_DOWN, "", PromotionEvents.stepDownTags(roomId))
+            assertEquals(0, PromotionManager.followStepDowns(db, userHex))
+            assertEquals(1, db.marmotInnerEventDao().getByChatRoomAndKinds(roomId, listOf(PromotionEvents.STEP_DOWN)).size, "the request was used up")
+            assertTrue(lines(ChatMessage.TYPE_CHANGE_NOT_APPLIED).isEmpty())
+
+            // The rotation ends; the next pass takes the request up. This room is at its
+            // floor, so the demotion is refused there, out loud, and the request is used.
+            db.shareRefreshDao().upsert(rotation.copy(stage = mobi.giza.compose.database.model.types.ShareRefreshStage.FAILED))
+            PromotionManager.followStepDowns(db, userHex)
+            assertTrue(db.marmotInnerEventDao().getByChatRoomAndKinds(roomId, listOf(PromotionEvents.STEP_DOWN)).isEmpty())
+            assertTrue(lines(ChatMessage.TYPE_CHANGE_NOT_APPLIED).any { "as they asked" in it.content })
+        } finally {
+            mobi.giza.compose.ExperimentalFeatures.shareRefreshOverride = null
+        }
+    }
+
+    /** H1, from the admin side: a demotion is not proposed while the shares are being rotated. */
+    @Test
+    fun `a demotion proposed while the shares are being rotated is refused, and nothing is signed`() = runBlocking {
+        governedRoom()
+        appIsAdmin()
+        roomKeyHeldBy(listOf(dana.hex, userHex))
+        rotationRunning()
+
+        val refused = assertFailsWith<IllegalStateException> {
+            GovernanceManager.propose(db, room(), userHex, thenRotateWithout = dana.hex, propose = ::demoteDana)
+        }
+        assertEquals(AdminGovernance.ROTATION_PENDING_REFUSAL, refused.message)
+        assertTrue(db.governanceProposalDao().getAll().isEmpty())
+        assertTrue(db.frostSigningSessionDao().getSessionsForChatRoom(roomId).isEmpty(), "a signature was asked for")
+    }
+
+    @Test
+    fun `nobody is offered admin, and nobody asks to step down, while the shares are being rotated`() = runBlocking {
+        governedRoom()
+        appIsAdmin()
+        erinAddedSigned()
+        roomKeyHeldBy(listOf(dana.hex, userHex))
+        rotationRunning()
+        mobi.giza.compose.ExperimentalFeatures.shareRefreshOverride = true
+        try {
+            assertEquals(AdminGovernance.ROTATION_PENDING_REFUSAL, assertFailsWith<IllegalStateException> { PromotionManager.offer(db, room(), userHex, erin.hex) }.message)
+            assertEquals(AdminGovernance.ROTATION_PENDING_REFUSAL, assertFailsWith<IllegalStateException> { PromotionManager.requestStepDown(db, room(), userHex) }.message)
+            assertTrue(db.marmotInnerEventDao().getByChatRoomAndKinds(roomId, listOf(PromotionEvents.OFFER, PromotionEvents.STEP_DOWN)).isEmpty())
+
+            // The member rows say why, with the share holders' removal held and nobody else's.
+            val options = chatRepository.memberActionOptions(room())
+            val rotating = options.getValue(dana.hex).first { it.action == mobi.giza.compose.ui.view.state.MemberAction.REMOVE_AS_ADMIN }.blockers
+            assertTrue(rotating.any { it is mobi.giza.compose.ui.view.state.MemberActionBlocker.RotationPending }, rotating.toString())
+            val erinRemoval = options.getValue(erin.hex).first { it.action == mobi.giza.compose.ui.view.state.MemberAction.REMOVE_FROM_GROUP }.blockers
+            assertTrue(erinRemoval.none { it is mobi.giza.compose.ui.view.state.MemberActionBlocker.RotationPending }, erinRemoval.toString())
+        } finally {
+            mobi.giza.compose.ExperimentalFeatures.shareRefreshOverride = null
+        }
+    }
+
+    /** A6: only a change that moves who holds a share waits on a rotation. */
+    @Test
+    fun `inviting or removing a member with no share does not touch the shares`() {
+        val holders = setOf(dana.hex, userHex)
+        assertFalse(AdminGovernance.touchesShares(GovernanceChange(removes = setOf(erin.hex)), holders))
+        assertFalse(AdminGovernance.touchesShares(GovernanceChange(adds = setOf(mobi.giza.compose.nostr.frost.AddedMember(erin.hex, "r"))), holders))
+        assertTrue(AdminGovernance.touchesShares(GovernanceChange(removes = setOf(dana.hex)), holders))
+        assertTrue(AdminGovernance.touchesShares(GovernanceChange(admins = setOf(userHex)), holders))
+    }
 }

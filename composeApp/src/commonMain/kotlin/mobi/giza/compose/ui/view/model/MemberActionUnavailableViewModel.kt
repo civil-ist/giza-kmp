@@ -77,6 +77,7 @@ class MemberActionUnavailableViewModel(
         val named = option.blockers.flatMap { blocker ->
             when (blocker) {
                 is MemberActionBlocker.NotAnAdmin -> blocker.admins
+                is MemberActionBlocker.RotationPending -> blocker.waitingOn
                 else -> emptySet()
             }
         }.toSet()

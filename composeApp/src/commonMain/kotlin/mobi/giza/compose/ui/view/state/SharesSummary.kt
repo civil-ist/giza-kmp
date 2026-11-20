@@ -38,11 +38,12 @@ data class SharesSummary(
         /**
          * The button, disabled, and why. [canAskForSignature]: the group owes the
          * key state at this generation and nobody here is asking for it, so this
-         * device can.
+         * device can. [who]: the new admin an [Reason.ENROLLING] hold waits on.
          */
-        data class Held(val reason: Reason, val canAskForSignature: Boolean = false) : Rotation
+        data class Held(val reason: Reason, val canAskForSignature: Boolean = false, val who: String? = null) : Rotation
 
-        enum class Reason { ROTATION_RUNNING, AWAITING_SIGNATURES, BEHIND }
+        /** [ADMIN_CHANGE] and [ENROLLING]: docs/admin-change-rotation.md, Phase 2. */
+        enum class Reason { ROTATION_RUNNING, AWAITING_SIGNATURES, BEHIND, ADMIN_CHANGE, ENROLLING }
     }
 
     /**
@@ -69,6 +70,12 @@ data class SharesSummary(
         val since: Instant,
         /** This device is a recipient of a rotation not yet certified, so it may end it for everyone. */
         val canAbandon: Boolean,
+        /**
+         * Members whose share it takes away because the group removed them as admin,
+         * by name: what the rotation is for, when it follows an admin change
+         * (docs/admin-change-rotation.md, Phase 7).
+         */
+        val takingAway: Map<HexKey, String> = emptyMap(),
     ) {
         enum class Step { DEALING, STORING, SIGNING }
     }
