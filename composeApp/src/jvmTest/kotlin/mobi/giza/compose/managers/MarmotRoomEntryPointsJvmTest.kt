@@ -1,7 +1,6 @@
 package mobi.giza.compose.managers
 
 import java.io.File
-import kotlin.test.Ignore
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
@@ -37,12 +36,19 @@ class MarmotRoomEntryPointsJvmTest {
             .map { it.nameWithoutExtension }
             .toSet()
 
-    @Ignore // Phase 2: SelectChatRoomTypeViewModel still mints the convenient group
     @Test
     fun `a Marmot room is minted in two places and no others`() {
         assertEquals(
             setOf("MarmotGroupCreation", "MarmotOutboundDao"),
             callersOf("MarmotGroupFactory.create("),
+        )
+    }
+
+    @Test
+    fun `members are added to a room only at its founding`() {
+        assertEquals(
+            setOf("MarmotGroupCreation"),
+            callersOf("chatRepository.addMembers("),
         )
     }
 }

@@ -600,7 +600,7 @@ class DkgRitualViewModel(
     companion object {
         private const val TAG = "DkgRitualViewModel"
 
-        /** Matches SelectChatRoomTypeViewModel: relays are not always prompt. */
+        /** Matches `MarmotGroupCreation.KEY_PACKAGE_LOOKUP_TIMEOUT`: relays are not always prompt. */
         private const val KEY_PACKAGE_LOOKUP_TIMEOUT = 10_000L
 
         fun factory(

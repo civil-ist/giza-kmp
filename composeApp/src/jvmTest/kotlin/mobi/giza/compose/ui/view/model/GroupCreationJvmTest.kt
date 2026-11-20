@@ -23,7 +23,6 @@ import mobi.giza.compose.database.model.DkgSession
 import mobi.giza.compose.database.model.MarmotKeyPackage
 import mobi.giza.compose.database.model.Profile
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
-import mobi.giza.compose.database.model.types.ChatRoomType
 import mobi.giza.compose.identity.Identity
 import mobi.giza.compose.identity.IdentityKind
 import mobi.giza.compose.identity.toWalletId
@@ -34,14 +33,12 @@ import mobi.giza.compose.repository.DkgRepository
 import mobi.giza.compose.repository.NostrRepository
 import mobi.giza.compose.ui.view.state.SelectChatRoomTypeUIState
 import okio.Path.Companion.toPath
-import org.junit.Ignore
 import org.junit.Rule
 import org.junit.rules.TemporaryFolder
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
 /**
@@ -171,13 +168,12 @@ class GroupCreationJvmTest {
         delay(50)
     }
 
-    @Ignore("Phase 2: the screen still starts on a convenient group")
     @Test
     fun `creating a group opens a NIP-17 room and its key ceremony`(): Unit = runBlocking {
         val recorder = Recorder()
         val viewModel = viewModel(recorder, listOf(bob, cleo, dora))
 
-        viewModel.createChatRoom(onNavigateToRoute = {})
+        viewModel.createGroup(onNavigateToRoute = {})
         viewModel.awaitSettled()
 
         assertEquals(listOf(listOf(bob, cleo, dora)), recorder.nip17Rooms)
@@ -191,16 +187,14 @@ class GroupCreationJvmTest {
         val recorder = Recorder()
         val viewModel = viewModel(recorder, listOf(bob, cleo, dora))
 
-        viewModel.selectChatRoomType(ChatRoomType.ROBUST)
         viewModel.setQuorum(4)
-        viewModel.createChatRoom(onNavigateToRoute = {})
+        viewModel.createGroup(onNavigateToRoute = {})
         viewModel.awaitSettled()
 
         assertEquals(listOf(4), recorder.thresholds)
         assertTrue(viewModel.keyCeremonyNotStarted.value)
     }
 
-    @Ignore("Phase 2: a group of two still becomes a convenient one")
     @Test
     fun `a group below the floor is never created`(): Unit = runBlocking {
         val recorder = Recorder()
@@ -210,10 +204,10 @@ class GroupCreationJvmTest {
         withTimeout(5_000) {
             while (viewModel.selectChatRoomTypeUIState is SelectChatRoomTypeUIState.Loading) delay(10)
         }
-        viewModel.createChatRoom(onNavigateToRoute = {})
+        viewModel.createGroup(onNavigateToRoute = {})
         viewModel.awaitSettled()
 
-        assertIs<SelectChatRoomTypeUIState.Error>(viewModel.selectChatRoomTypeUIState)
+        assertEquals(SelectChatRoomTypeUIState.TooFewPeople, viewModel.selectChatRoomTypeUIState)
         assertEquals(emptyList(), recorder.nip17Rooms)
         assertEquals(emptyList(), recorder.thresholds)
     }

@@ -12,5 +12,11 @@ sealed interface SelectChatRoomTypeUIState {
         val message: String
     ): SelectChatRoomTypeUIState
 
+    /**
+     * Fewer people than a group can be made with. The member picker does not let
+     * one through, so reaching this is a route somebody built by hand.
+     */
+    data object TooFewPeople: SelectChatRoomTypeUIState
+
     data object Loading: SelectChatRoomTypeUIState
 }

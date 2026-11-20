@@ -48,7 +48,6 @@
     <string name="cloud_backup">Cloud backup</string>
     <string name="copy_url">Copy URL</string>
     <string name="could_not_unlock_your_phrase_please_try">Could not unlock your phrase. Please try again.</string>
-    <string name="create_chat">Create chat</string>
     <string name="create_new_chat">Create new chat</string>
     <string name="create_profile">Create profile</string>
     <string name="create_project">Create project</string>
@@ -98,7 +97,6 @@
     <string name="invite_a_friend">Invite a friend</string>
     <string name="invite_new_member">Invite new member</string>
     <string name="it_is_cryptographical_secure_and">It is cryptographical secure, and decentralized, putting you in total control of your digital profile</string>
-    <string name="just_you_for_now">Just you for now</string>
     <string name="keep_the_feed_alive">Keep the feed alive.</string>
     <string name="keep_this_phrase_safe_do_not_share_it">Keep this phrase safe.\nDo not share it.</string>
     <string name="key">Key</string>
@@ -279,7 +277,6 @@
     <string name="the_recovery_phrase_sometimes_called_a_seed">The recovery phrase (sometimes called a seed) is a list of 12 English words. It is the only way back to this profile: the key that signs as you is derived from it.\n\nOnly you have this phrase. Keep it private — nobody from Giza will ever ask you for it.\n\nDo not lose it. Write it down and keep it somewhere safe that is not this phone. If you lose both the phone and the phrase, this profile is gone for good.</string>
     <string name="these_are_your_keys_keep_them_safe_so_they">These are your keys. Keep them safe so they can keep unlocking this profile, even when you lose or change your phone.</string>
     <string name="this_device_holds_no_phrase_for_the_profile">This device holds no phrase for the profile that is signed in.</string>
-    <string name="this_decides_who_can_change_the_group_later">This decides who can change the group later. You can't switch afterwards.</string>
     <string name="this_group_has_not_been_asked_to_sign">This group has not been asked to sign anything yet.</string>
     <string name="this_group_has_not_signed_anything_yet">This group has not signed anything yet.</string>
     <string name="this_is_fixed_once_the_ceremony_runs">This is fixed once the ceremony runs. Changing it later means generating a new key.</string>
@@ -322,7 +319,6 @@
     <string name="who_will_you_be_passing_the_aux_to">Who will you be passing the aux to?</string>
     <string name="you">You</string>
     <string name="you_agreed">You agreed.</string>
-    <string name="you_and_1_other">You and 1 other</string>
     <string name="you_are_about_to_create_a_nostr_profile">You are about to create a NOSTR profile.</string>
     <string name="you_are_signing">You are signing.</string>
     <string name="you_can_still_carry_on_and_invite_people">You can still carry on and invite people later.</string>
@@ -343,7 +339,6 @@
     <string name="everyone_has_to_be_online_at_the_same_time">Everyone has to be online at the same time — the ceremony can only finish once all %1$s of you have taken part.</string>
     <string name="filter_and_count">%1$s · %2$s</string>
     <string name="functionality_coming_soon_2">"%1$s" functionality coming soon</string>
-    <string name="how_should_be_run">How should %1$s be run?</string>
     <string name="invite_2">Invite %1$s</string>
     <string name="key_packages">%1$s key packages</string>
     <string name="next_with">Next with %1$s</string>
@@ -367,7 +362,6 @@
     <string name="shared_key_for">Shared key for %1$s</string>
     <string name="to_join_the_chat_room">to join the %1$s chat room.</string>
     <string name="unsupported_event_kind_2">Unsupported event kind: %1$s</string>
-    <string name="was_created_but_couldn_t_be_added_yet_invite">%1$s was created, but %2$s couldn't be added yet. Invite them again from the chat once they've set up encrypted messaging.</string>
     <string name="was_created_but_its_shared_key_ceremony">%1$s was created, but its shared key ceremony couldn't be started. Open the chat and start it from the group's details — until then the group has no key of its own.</string>
     <string name="word_position">#%1$s</string>
     <string name="you_and_others">You and %1$s others</string>
@@ -518,4 +512,11 @@
     <string name="founding_members_have_no_key_package">Some of them haven't published a key package yet</string>
     <string name="admin_room">Admin room</string>
     <string name="every_member_of_this_group_administers_it_there">Every member of this group is an admin there.</string>
+    <string name="create_group">Create group</string>
+    <string name="all_of_you_administer_this_group_together">All %1$s of you administer this group together.</string>
+    <string name="how_many_of_you_have_to_agree">How many of you have to agree to a change?</string>
+    <string name="fewer_approvals">Fewer approvals</string>
+    <string name="more_approvals">More approvals</string>
+    <string name="creating_the_group_starts_a_key_ceremony">Nothing is signed for the group without a quorum of you, and the group outlives any one of you. Creating it starts a key ceremony every member takes part in.</string>
+    <string name="a_group_needs_at_least_people">A group needs at least %1$s people, you included. Go back and pick more.</string>
 </resources>
