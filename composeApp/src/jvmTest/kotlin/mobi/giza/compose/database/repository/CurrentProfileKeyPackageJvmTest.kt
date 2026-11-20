@@ -28,6 +28,7 @@ import kotlin.io.encoding.Base64
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import kotlin.time.Instant
@@ -42,7 +43,7 @@ import mobi.giza.compose.nostr.MarmotProfile
 import mobi.giza.compose.nostr.Relays
 
 /**
- * This identity's own KeyPackages, on both profiles, and the join they make possible.
+ * This identity's own KeyPackage, on the current profile, and the join it makes possible.
  *
  * docs/marmot-v2.md, Phase 3. The current-profile package is what a peer on Amethyst
  * 1.15.2 or White Noise can add to a group -- a leaf carrying the account identity
@@ -82,30 +83,34 @@ class CurrentProfileKeyPackageJvmTest {
             }
 
     @Test
-    fun `one package per profile, the legacy one stamped a second later`() = runBlocking {
+    fun `one package, on the current profile, since the legacy slot was retired`() = runBlocking {
         marmotRepository.publishMarmotKeyPackageBundle(user)
 
-        val events = signedKeyPackageEvents()
-        val current = assertNotNull(events.singleOrNull { it.isCurrentProfile() }, "no current-profile package")
-        val legacy = assertNotNull(events.singleOrNull { !it.isCurrentProfile() }, "no legacy package")
-
-        // An inviter picks the peer's newest, and an old build cannot decode a framed
-        // one, so the legacy package has to be the newest for as long as it exists.
-        assertEquals(current.createdAt + 1, legacy.createdAt)
+        // docs/marmot-v2.md, Phase 9: the legacy package existed only for builds that
+        // decode kind:30443 content as a bare KeyPackage, and is no longer published.
+        val current = assertNotNull(signedKeyPackageEvents().singleOrNull(), "not exactly one package")
+        assertTrue(current.isCurrentProfile(), "the one package is not on the current profile")
 
         val bundles = db.marmotKeyPackageBundleDao().getAllMarmotKeyPackageBundles(userHex)
-        assertEquals(setOf(MarmotProfile.CURRENT, MarmotProfile.LEGACY), bundles.map { it.profileOrLegacy }.toSet())
-        assertEquals(setOf(current.id, legacy.id), bundles.map { it.id }.toSet(), "bundles are not keyed on the events' ids")
+        assertEquals(listOf(MarmotProfile.CURRENT), bundles.map { it.profileOrLegacy })
+        assertEquals(listOf(current.id), bundles.map { it.id }, "the bundle is not keyed on the event's id")
     }
 
     @Test
-    fun `both packages pass the validator a peer runs`() = runBlocking {
+    fun `asking for a legacy package is refused, not quietly skipped`() = runBlocking {
+        assertFailsWith<IllegalArgumentException> {
+            marmotRepository.publishMarmotKeyPackageBundle(user, setOf(MarmotProfile.LEGACY))
+        }
+        assertTrue(signedKeyPackageEvents().isEmpty(), "something was queued for a refused profile")
+    }
+
+    @Test
+    fun `the package passes the validator a peer runs`() = runBlocking {
         marmotRepository.publishMarmotKeyPackageBundle(user)
 
-        signedKeyPackageEvents().forEach { event ->
-            assertTrue(KeyPackageUtils.isValid(event), "${event.tags.toList().map { it.toList() }} is not a valid kind:30443")
-            assertTrue(KeyPackageUtils.isCryptographicallyValid(event), "the ${if (event.isCurrentProfile()) "current" else "legacy"} package does not verify")
-        }
+        val event = signedKeyPackageEvents().single()
+        assertTrue(KeyPackageUtils.isValid(event), "${event.tags.toList().map { it.toList() }} is not a valid kind:30443")
+        assertTrue(KeyPackageUtils.isCryptographicallyValid(event), "the package does not verify")
     }
 
     @Test
@@ -140,8 +145,8 @@ class CurrentProfileKeyPackageJvmTest {
         marmotRepository.publishMarmotKeyPackageBundle(user)
         val bundles = db.marmotKeyPackageBundleDao().getAllMarmotKeyPackageBundles(userHex)
 
-        assertEquals(4, bundles.size)
-        MarmotProfile.entries.forEach { profile ->
+        assertEquals(2, bundles.size)
+        MarmotProfile.PUBLISHED.forEach { profile ->
             val slots = bundles.filter { it.profileOrLegacy == profile }.map { it.dTag }.toSet()
             assertEquals(setOf(firstSlots[profile]), slots, "$profile did not keep its slot across a rotation")
         }

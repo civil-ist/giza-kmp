@@ -279,7 +279,10 @@ class NotaryViewModel(
 
 
     /**
-     * Keeps one publishable bundle per Marmot profile on the relays.
+     * Keeps one publishable bundle per Marmot profile this app publishes on the
+     * relays -- the current one alone since the legacy slot was retired
+     * (docs/marmot-v2.md, Phase 9). A legacy bundle still active from before then is
+     * left to be consumed, and not replaced.
      *
      * A bundle leaves the active set when a Welcome consumes it or the user rotates
      * it, and whichever profile is then left without one gets a fresh package. Per
@@ -295,7 +298,7 @@ class NotaryViewModel(
             publicKey = keyPair.pubKey.toHexKey()
         ).distinctUntilChanged().collect { activeBundles ->
             val covered = activeBundles.map { it.profileOrLegacy }.toSet()
-            val missing = MarmotProfile.entries.filterNot { it in covered }.toSet()
+            val missing = MarmotProfile.PUBLISHED.filterNot { it in covered }.toSet()
 
             if (missing.isNotEmpty()) {
                 guardNotarization("key package bundle for ${keyPair.pubKey.toHexKey()}") {

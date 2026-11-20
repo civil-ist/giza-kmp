@@ -15,9 +15,10 @@ invite race the current pipeline has, which v2's publish rule is the real fix fo
 The second explains why a room's id *is* a key -- and that is the thing v2's routing
 rule is about to collide with.
 
-**Built**, phases 0-8, one commit each and three follow-ups where a phase's commit
-had left a line of its own phase unbuilt; Phase 9 is the rollout and is process
-rather than code, and where it stands is noted at its end. The phases are kept as
+**Built and rolled out**, phases 0-8, one commit each and three follow-ups where a
+phase's commit had left a line of its own phase unbuilt; Phase 9, the rollout, is
+done -- new rooms are made on the current profile and the legacy KeyPackage slot is
+retired -- and what that took is noted at its end. The phases are kept as
 written because they are the reasoning, and the code reads better against the
 argument it came from than against a summary of itself. It is deliberately ordered
 so that the phases that buy interoperability with other v2 clients come before the
@@ -422,7 +423,8 @@ transition, because an old build of this app decodes kind:30443 content as a bar
 KeyPackage and would otherwise be unable to invite anyone who upgraded. The
 current-profile leaf also advertises `0xF2EE`, so a *new* build can be invited into
 a legacy room with either package; the second slot exists purely for old inviters
-and is retired in Phase 9.
+and is retired in Phase 9. *It has been: the app publishes the current-profile
+package alone, `MarmotProfile.PUBLISHED`.*
 
 One wrinkle decides the publish order. `MarmotKeyPackageDao` hands an inviter the
 peer's *newest* package by `created_at`, and an old build does exactly that and
@@ -528,7 +530,7 @@ One constant, `MarmotProfile.DEFAULT_FOR_NEW_ROOMS`, legacy until Phase 9 flips 
 and read only by the two creation sites. A current-profile room can only ever hold
 Phase 3 builds, so flipping the constant is the moment this app's users stop being
 able to make rooms for members who have not upgraded -- which is why it is the last
-act of the rollout and not part of this phase.
+act of the rollout and not part of this phase. *Phase 9 has flipped it.*
 
 ### Refusals at the add step
 
@@ -852,12 +854,32 @@ the first current-profile room a user creates (Phase 4 flipped; it can never hol
 an old build), and the envelope (Phase 2; a legacy room that ever sends one has a
 member who cannot read it, which is why it never does).
 
-**Where it stands.** Everything above ships built and unflipped:
-`MarmotProfile.DEFAULT_FOR_NEW_ROOMS` is `LEGACY`, both KeyPackage slots are
-published and kept, and no room this app has made is on the current profile
-unless a caller asked for one by name -- the tests do; the creation screens do
-not. The first door is behind us the moment a build with the bump runs. The
-other two wait on the flip, which waits on the people this app's users invite.
+**Where it stands.** Done, both steps, on 2026-11-20.
+
+- **The flip.** `MarmotProfile.DEFAULT_FOR_NEW_ROOMS` is `CURRENT`. Every creation
+  site -- a direct message, a convenient room, a keyed room and its subgroups -- makes
+  a current-profile group, and the pickers ask a peer for their current-profile
+  package. Rooms made before stay legacy, as the plan said they would: the
+  governance in [member-admin-promotion.md](./member-admin-promotion.md) reads the
+  current profile's admin policy, so a room that wants it is a new room.
+- **The retirement**, without the thirty days. `MarmotProfile.PUBLISHED` is the
+  current profile alone; `KeyPackageEvent.build` has no caller and the legacy leaf
+  builder is gone from `DatabaseMarmotRepository`, which refuses to be asked for a
+  legacy package rather than skip it. The notary republishes only what `PUBLISHED`
+  names, so a legacy bundle still active from before is left to be consumed and is
+  not replaced. Not waiting a KeyPackage lifetime was the project's call, and its
+  cost is old inviters: Bennu carries phases 0-8 as well, so a current Bennu build
+  invites and is invited as before, but a build of either from before Phase 3 can no
+  longer invite this app's users once their last legacy package is consumed.
+
+What a legacy room still does without the slot: it invites with the current-profile
+package, which advertises `0xF2EE`. `RobustGroupAdminsJvmTest` runs its legacy-room
+cases that way -- every phone publishes the one package the app does, and joins a
+legacy room from it.
+
+The three doors are all behind us now. A build before Phase 3 can be neither
+invited into a room this app makes nor invite this app's users into one of its own,
+and it is told so at the add step.
 
 ---
 

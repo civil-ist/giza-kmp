@@ -233,15 +233,16 @@ class NpubPreviewRoundTripJvmTest {
             scope = scope,
         )
 
-        // One per profile: the notary keeps a current-profile bundle and a legacy one
-        // publishable at all times -- docs/marmot-v2.md, Phase 3.
+        // One per profile the app publishes: the notary keeps a current-profile bundle
+        // publishable at all times, and no legacy one since the slot was retired --
+        // docs/marmot-v2.md, Phase 9.
         val bundles = withTimeout(20_000) {
-            marmotRepository.observeActiveMarmotKeyPackageBundles(publicKey).first { it.size >= 2 }
+            marmotRepository.observeActiveMarmotKeyPackageBundles(publicKey).first { it.isNotEmpty() }
         }
         assertEquals(
-            MarmotProfile.entries.toSet(),
+            MarmotProfile.PUBLISHED,
             bundles.map { it.profileOrLegacy }.toSet(),
-            "the notary did not publish one bundle per profile",
+            "the notary did not publish one bundle per published profile",
         )
         assertTrue(db.marmotKeyPackageBundleDao().getAllMarmotKeyPackageBundles(publicKey).isNotEmpty())
     }
