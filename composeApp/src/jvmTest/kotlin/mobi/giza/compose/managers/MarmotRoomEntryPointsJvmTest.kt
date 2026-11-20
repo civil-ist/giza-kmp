@@ -5,24 +5,29 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 
 /**
- * A Marmot room is minted in exactly two places, and members are put into one
- * only when it is founded.
+ * A Marmot room is minted in exactly two places, and grows after its founding
+ * through exactly one.
  *
  * - `MarmotGroupCreation`, a robust group's admin room or a subgroup's: its id is
  *   derived from the threshold key the group made, and its admins are the
- *   ceremony's participants;
+ *   ceremony's participants. It is also the only caller of `addMembers`, the
+ *   founding invite;
  * - `MarmotOutboundDao.createMlsDirectMessageChatRoom`, a one-to-one chat started
  *   from a profile: two people, its creator the only admin, and no key. A chat is
  *   not a group, and two people cannot carry a threshold.
  *
- * A third used to exist: the "convenient" group, which its creator ran alone.
- * Every group a member makes is robust now -- see docs/remove-convenient-groups.md.
+ * After its founding a room takes a member only through
+ * `AddMemberToChatRoomConfirmationViewModel`, which refuses a room with no key
+ * behind it: a one-to-one chat grown by a third person would be a group run by
+ * one person.
+ *
+ * A third minter used to exist: the "convenient" group, which its creator ran
+ * alone. Every group a member makes is robust now -- see
+ * docs/remove-convenient-groups.md.
  *
  * Like `CeremonyEntryPointsJvmTest` this counts calls rather than proving
- * anything about them, which is the point: it fails the day a third minter
- * appears, or the day something can add a member to a room after its founding
- * -- which would let a one-to-one chat grow into a group run by one person.
- * Adding either is a decision somebody makes here.
+ * anything about them, which is the point: it fails the day another minter or
+ * another way in appears, and adding one is a decision somebody makes here.
  */
 class MarmotRoomEntryPointsJvmTest {
 
@@ -45,10 +50,18 @@ class MarmotRoomEntryPointsJvmTest {
     }
 
     @Test
-    fun `members are added to a room only at its founding`() {
+    fun `a room's founding invite is sent from one place`() {
         assertEquals(
             setOf("MarmotGroupCreation"),
             callersOf("chatRepository.addMembers("),
+        )
+    }
+
+    @Test
+    fun `a member joins an existing room through one screen, which checks for a key`() {
+        assertEquals(
+            setOf("AddMemberToChatRoomConfirmationViewModel"),
+            callersOf("chatRepository.inviteMember("),
         )
     }
 }

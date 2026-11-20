@@ -928,7 +928,7 @@ fun ChatRoomDetailScreen(
                                 }
                             }
 
-                            item {
+                            if (chatRoomDetailUIState.canInvite) item {
                                 TextButton(
                                     onClick = {
                                         // Navigate to the invite user screen...

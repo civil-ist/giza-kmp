@@ -60,12 +60,11 @@ only admin, which is structurally a convenient group. It stays as it is because:
 
 - two people cannot carry a meaningful threshold (D2), so the robust alternative is a
   2-of-2 key that freezes the chat the day one phone is lost;
-- the app has no path that adds a third member to an existing room (`addMembers` is
-  called only at creation, by `SelectChatRoomTypeViewModel` and `MarmotGroupCreation`),
-  so a one-to-one chat cannot grow into a group run by one person.
-
-Phase 2 records the second point as a test, so that adding an "add member" action
-later is a decision someone makes in that test, not a side effect.
+- ~~the app has no path that adds a third member to an existing room~~. **Wrong, and
+  found while building Phase 2:** the detail screen's "Invite new member" reaches
+  `chatRepository.inviteMember` through `AddMemberToChatRoomConfirmationViewModel`,
+  for any room. So a one-to-one chat *could* grow into a group run by one person.
+  D7 closes that, and Phase 2b builds it.
 Confirmed before any phase was built. If one-to-one chats should ever be robust too,
 that is a separate plan: a 2-of-2 key, the ceremony started from a profile, and an
 answer for a peer who never comes online.
@@ -80,7 +79,7 @@ convenient without anyone choosing it. After this plan, the picker will not let 
 of fewer than three be made at all, and will say why, pointing anyone with only one
 person in mind at a direct message. Confirmed before any phase was built.
 
-**D3. Convenient rooms that already exist keep working, unchanged.** That covers rooms
+**D3. Convenient rooms that already exist keep working, unchanged -- except that, by D7, they take no new members.** That covers rooms
 this device made before the change and rooms a Bennu peer makes and invites a Giza
 member into. Receiving, reading, sending, leaving and the creator's own governance
 (removing a member, disbanding) all stay. There is no migration, and there is **no
@@ -102,6 +101,20 @@ so deleting it touches no stored row, no route argument and no event.
 new `Quorum` object in `managers/`, next to `ChillDkgRitualManager`, which enforces them.
 They move in a phase of their own (Phase 1), so the deletion in Phase 4 changes no
 behaviour.
+
+**D7. Only a room with a key behind it takes members after its founding.** Added
+during the build, when D1's second reason turned out to be false. A Marmot room with
+no `GroupKeyState` -- a one-to-one chat, or a convenient group made before this plan
+or by a Bennu peer -- takes no new members. One more person in either would be a group
+its creator runs alone, which is what this plan stops Giza making. The people in it
+can make a group together instead. This narrows D3: a legacy convenient group's
+creator can still remove members and disband it, but no longer add to it.
+
+The rule lives in `AddMemberToChatRoomConfirmationViewModel`, the app's one caller of
+`chatRepository.inviteMember`. It is not in `MarmotOutboundDao.inviteMemberToChatRoom`,
+because twenty-odd tests drive that DAO on keyless fixture rooms to exercise MLS
+itself (epoch races, publish-before-apply, convergence). `MarmotRoomEntryPointsJvmTest`
+pins the single entrance instead.
 
 ## What changes for a person making a group
 
@@ -235,6 +248,27 @@ become a group without someone changing this line.
 
 **Done when** no path through the app makes a Marmot room with a single admin and
 more than one member.
+
+### Phase 2b: a room with no key takes no new members (D7)
+
+Not in the plan as first written; see D1.
+
+- `AddMemberToChatRoomConfirmationViewModel` checks `chatRepository.groupKeyState`
+  twice. The first check is in `initiate`, before the invitee's key package is looked
+  up. The second is in `inviteToChatRoom`, at the act itself. A keyless room gets an
+  `Error` that says to make a group instead.
+- `ChatRoomDetailUIState.canInvite` is true for a room with key state, MLS state, not
+  disbanded and not left. The "Invite new member" button shows only when it is true.
+  This also takes the button off NIP-17 rooms, where an invite could only fail for
+  want of MLS state.
+- `MarmotRoomEntryPointsJvmTest` adds a test that `chatRepository.inviteMember(` is
+  called only from that view model.
+
+**Tests.** Add `AddMemberToChatRoomConfirmationViewModelJvmTest` with three cases. A
+keyless room is refused on load, and refused at the act with no invite sent. A keyed
+room is invited into.
+
+**Done when** a one-to-one chat cannot become a group, from any screen.
 
 ### Phase 3: the member picker holds the floor (D2)
 

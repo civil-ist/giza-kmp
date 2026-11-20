@@ -120,6 +120,12 @@ class ChatRoomDetailViewModel(
                     canAddSubgroup = canSign && !subgroupsNeedAWallet,
                     subgroupsNeedAWallet = canSign && subgroupsNeedAWallet,
                     canGovern = canGovern,
+                    // The same rule `AddMemberToChatRoomConfirmationViewModel` enforces;
+                    // this only keeps the button from offering what it would refuse.
+                    canInvite = groupKeyState != null &&
+                        localChatRoom.chatRoom.mlsGroupState != null &&
+                        !isDisbanded &&
+                        localChatRoom.chatRoom.leftGroupAt == null,
                     isDisbanded = isDisbanded,
                     shares = chatRepository.sharesSummary(localChatRoom),
                     missingFoundingAdmins = missingFoundingAdmins,

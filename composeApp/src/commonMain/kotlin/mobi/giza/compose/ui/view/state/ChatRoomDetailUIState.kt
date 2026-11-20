@@ -74,6 +74,13 @@ sealed interface ChatRoomDetailUIState {
          */
         val canGovern: Boolean = false,
         /**
+         * Whether the room takes new members: a Marmot room with a threshold key
+         * behind it, still open. A one-to-one chat and a group its creator runs
+         * alone take none -- inviting a third person is how one would become a
+         * group run by one person. docs/remove-convenient-groups.md, D7.
+         */
+        val canInvite: Boolean = false,
+        /**
          * The group's lifecycle says it is over. Absorbing: nothing is sent into it
          * and nobody rejoins, so every write entrance is hidden and the room says so.
          */
