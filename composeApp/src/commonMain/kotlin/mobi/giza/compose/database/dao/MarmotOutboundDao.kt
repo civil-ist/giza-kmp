@@ -64,6 +64,7 @@ import mobi.giza.compose.extensions.toHex
 import mobi.giza.compose.managers.AdminFlags
 import mobi.giza.compose.managers.AdminGovernance
 import mobi.giza.compose.managers.ShareRefreshManager
+import mobi.giza.compose.managers.PromotionManager
 import mobi.giza.compose.ExperimentalFeatures
 import mobi.giza.compose.managers.GovernanceGate
 import mobi.giza.compose.managers.GovernanceManager
@@ -950,7 +951,14 @@ abstract class MarmotOutboundDao(
     open suspend fun promote(localChatRoom: LocalChatRoom, memberPublicKey: HexKey) {
         val group = governedGroup(localChatRoom)
         if (memberPublicKey in group.currentAdminIdentities()) return
-        check(!AdminGovernance.isKeyedRoom(group)) { KEYED_ROOM_REFUSAL }
+        // A keyed room: an offer the member accepts, then the group signs the change
+        // and the key state that gives them a share (docs/member-admin-promotion.md,
+        // Phase 8).
+        if (AdminGovernance.isKeyedRoom(group)) {
+            check(AdminGovernance.keyedChangesAllowed(group)) { KEYED_ROOM_REFUSAL }
+            PromotionManager.offer(database, localChatRoom, localChatRoom.chatRoom.userPublicKey, memberPublicKey)
+            return
+        }
         if (memberPublicKey !in AdminGovernance.members(group)) {
             throw IllegalArgumentException("${memberName(memberPublicKey)} is not in the group any more")
         }
