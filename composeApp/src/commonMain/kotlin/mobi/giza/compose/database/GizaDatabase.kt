@@ -9,6 +9,7 @@ import androidx.room3.immediateTransaction
 import androidx.room3.useWriterConnection
 import mobi.giza.compose.database.converters.GizaConverters
 import mobi.giza.compose.database.dao.BroadcastNostrEventReceiptDao
+import mobi.giza.compose.database.dao.ConfederationCeremonyDao
 import mobi.giza.compose.database.dao.ConfederationDao
 import mobi.giza.compose.database.dao.BroadcastNostrEventRequestDao
 import mobi.giza.compose.database.dao.ChatMessageBroadcastNostrEventReceiptRelationDao
@@ -65,6 +66,8 @@ import mobi.giza.compose.database.model.ChatMessageBroadcastNostrEventReceiptRel
 import mobi.giza.compose.database.model.ChatMessageBroadcastNostrEventRequestRelation
 import mobi.giza.compose.database.model.ChatMessageNostrEventRelation
 import mobi.giza.compose.database.model.ChatRoom
+import mobi.giza.compose.database.model.ConfederationCeremony
+import mobi.giza.compose.database.model.ConfederationCeremonyMessage
 import mobi.giza.compose.database.model.ConfederationEvent
 import mobi.giza.compose.database.model.ConfederationInvitee
 import mobi.giza.compose.database.model.ConfederationSigning
@@ -130,6 +133,8 @@ val GENESIS_AT = Instant.fromEpochMilliseconds(1231006505000L)
         ChatMessageBroadcastNostrEventReceiptRelation::class,
         ChatMessageNostrEventRelation::class,
         ChatRoom::class,
+        ConfederationCeremony::class,
+        ConfederationCeremonyMessage::class,
         ConfederationEvent::class,
         ConfederationInvitee::class,
         ConfederationSigning::class,
@@ -180,7 +185,7 @@ val GENESIS_AT = Instant.fromEpochMilliseconds(1231006505000L)
         UnsignedNostrEvent::class,
         Zap::class
     ],
-    version = 43,
+    version = 44,
     autoMigrations = [
         // v2 only adds the DkgSession/DkgParticipantMessage tables, so Room can
         // generate the migration itself — nothing existing changes shape.
@@ -448,6 +453,10 @@ val GENESIS_AT = Instant.fromEpochMilliseconds(1231006505000L)
         // v43 adds the confederation (docs/confederation.md, Phase 4): ConfederationEvent,
         // ConfederationInvitee and ConfederationSigning. Three new tables, so Room generates it.
         AutoMigration(from = 42, to = 43),
+        // v44 adds the confederation's key ceremony (docs/confederation.md, Phase 11):
+        // ConfederationCeremony and ConfederationCeremonyMessage. Two new tables, so Room
+        // generates it.
+        AutoMigration(from = 43, to = 44),
     ]
 )
 @ConstructedBy(GizaDatabaseConstructor::class)
@@ -475,6 +484,8 @@ abstract class GizaDatabase: RoomDatabase() {
     abstract fun chatRoomDao(): ChatRoomDao
 
     abstract fun confederationDao(): ConfederationDao
+
+    abstract fun confederationCeremonyDao(): ConfederationCeremonyDao
 
     abstract fun dkgSessionDao(): DkgSessionDao
 

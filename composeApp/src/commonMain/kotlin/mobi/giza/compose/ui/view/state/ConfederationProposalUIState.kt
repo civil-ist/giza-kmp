@@ -3,6 +3,7 @@ package mobi.giza.compose.ui.view.state
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
 import mobi.giza.compose.managers.ConfederationManager
+import mobi.giza.compose.database.model.ConfederationCeremony
 import mobi.giza.compose.nostr.confederation.ConfederationStatus
 
 /** One proposal, seen from one of the groups it names (docs/confederation.md, Phase 7). */
@@ -19,6 +20,8 @@ sealed interface ConfederationProposalUIState {
         val isActing: Boolean = false,
         /** On the coordinator's device once every group has accepted: what it can say about forming it. */
         val outcome: ConfederationManager.Outcome? = null,
+        /** The key ceremony this device holds for the proposal, once one is open. */
+        val ceremony: ConfederationCeremony? = null,
     ) : ConfederationProposalUIState {
         private val roomId get() = localChatRoom.chatRoom.id
 

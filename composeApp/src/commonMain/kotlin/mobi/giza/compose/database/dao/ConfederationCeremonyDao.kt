@@ -1,0 +1,47 @@
+package mobi.giza.compose.database.dao
+
+import androidx.room3.Dao
+import androidx.room3.Insert
+import androidx.room3.OnConflictStrategy
+import androidx.room3.Query
+import androidx.room3.Upsert
+import com.vitorpamplona.quartz.nip01Core.core.HexKey
+import com.vitorpamplona.quartz.nip01Core.core.Kind
+import kotlinx.coroutines.flow.Flow
+import mobi.giza.compose.database.model.ConfederationCeremony
+import mobi.giza.compose.database.model.ConfederationCeremonyMessage
+
+@Dao
+interface ConfederationCeremonyDao {
+    @Query("SELECT * FROM ConfederationCeremony WHERE id = :id")
+    suspend fun getCeremony(id: String): ConfederationCeremony?
+
+    @Query("SELECT * FROM ConfederationCeremony WHERE id = :id")
+    fun observeCeremony(id: String): Flow<ConfederationCeremony?>
+
+    /** The newest ceremony for a proposal on this device: one per proposal is what runs. */
+    @Query("SELECT * FROM ConfederationCeremony WHERE proposalId = :proposalId ORDER BY createdAt DESC LIMIT 1")
+    suspend fun getLatestForProposal(proposalId: HexKey): ConfederationCeremony?
+
+    @Query("SELECT * FROM ConfederationCeremony WHERE proposalId = :proposalId ORDER BY createdAt DESC LIMIT 1")
+    fun observeLatestForProposal(proposalId: HexKey): Flow<ConfederationCeremony?>
+
+    @Query("SELECT * FROM ConfederationCeremony WHERE userPublicKey = :userPublicKey AND stage NOT IN ('COMPLETE', 'FAILED')")
+    suspend fun getRunning(userPublicKey: HexKey): List<ConfederationCeremony>
+
+    @Upsert
+    suspend fun upsert(ceremony: ConfederationCeremony)
+
+    @Query("SELECT * FROM ConfederationCeremonyMessage WHERE sessionId = :sessionId")
+    suspend fun getMessages(sessionId: String): List<ConfederationCeremonyMessage>
+
+    @Query("SELECT * FROM ConfederationCeremonyMessage WHERE sessionId = :sessionId")
+    fun observeMessages(sessionId: String): Flow<List<ConfederationCeremonyMessage>>
+
+    @Query("SELECT * FROM ConfederationCeremonyMessage WHERE sessionId = :sessionId AND senderPublicKey = :sender AND kind = :kind")
+    suspend fun getMessage(sessionId: String, sender: HexKey, kind: Kind): ConfederationCeremonyMessage?
+
+    /** Once per sender and kind: a person's message for a step is the same bytes every time it is sent. */
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertMessage(message: ConfederationCeremonyMessage): Long
+}

@@ -51,7 +51,8 @@ class ConfederationProposalViewModel(
             combine(
                 confederationRepository.observeStatus(proposalId),
                 confederationRepository.observePendingAnswer(chatRoomId, proposalId),
-            ) { status, pending -> status to pending }.collect { (status, pending) ->
+                confederationRepository.observeCeremony(proposalId),
+            ) { status, pending, ceremony -> Triple(status, pending, ceremony) }.collect { (status, pending, ceremony) ->
                 if (status == null) {
                     state.value = ConfederationProposalUIState.NotHeld
                     return@collect
@@ -71,6 +72,7 @@ class ConfederationProposalViewModel(
                     } else {
                         null
                     },
+                    ceremony = ceremony,
                 )
             }
         }
@@ -82,6 +84,20 @@ class ConfederationProposalViewModel(
 
     fun reject(reason: String, onSuccess: (String) -> Unit, onFailure: () -> Unit) = act(onSuccess, onFailure) { loaded ->
         confederationRepository.proposeRejection(loaded.localChatRoom, activeUserPublicKey, proposalId, reason.trim())
+    }
+
+    /** Opens the key ceremony, on the coordinator's device. docs/confederation.md, Phase 11. */
+    fun openCeremony(onSuccess: () -> Unit, onFailure: () -> Unit) {
+        val loaded = state.value as? ConfederationProposalUIState.Loaded ?: return
+        if (loaded.isActing) return
+        state.update { (it as? ConfederationProposalUIState.Loaded)?.copy(isActing = true) ?: it }
+        viewModelScope.launch(Dispatchers.IO) {
+            val opened = runCatching { confederationRepository.openCeremony(proposalId) }
+                .onFailure { logger.e("Could not open the key ceremony for $proposalId", it) }
+                .isSuccess
+            state.update { (it as? ConfederationProposalUIState.Loaded)?.copy(isActing = false) ?: it }
+            viewModelScope.launch(Dispatchers.Main) { if (opened) onSuccess() else onFailure() }
+        }
     }
 
     fun withdraw(onSuccess: (String) -> Unit, onFailure: () -> Unit) = act(onSuccess, onFailure) { loaded ->

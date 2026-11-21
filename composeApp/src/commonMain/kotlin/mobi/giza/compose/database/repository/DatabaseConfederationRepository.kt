@@ -12,7 +12,13 @@ import mobi.giza.compose.identity.Identity
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import mobi.giza.compose.database.GizaDatabase
+import mobi.giza.compose.database.model.ConfederationCeremony
+import mobi.giza.compose.database.model.ConfederationCeremonyMessage
 import mobi.giza.compose.database.model.ConfederationEvent
+import mobi.giza.compose.managers.ConfederationRitualManager
+import mobi.giza.compose.nostr.confederation.ConfederationRitualEvents
+import mobi.giza.compose.nostr.confederation.ConfederationRosterBuilder
+import fr.acinq.bitcoin.utils.Either
 import mobi.giza.compose.database.model.FrostSigningSession
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
 import mobi.giza.compose.database.model.types.FrostSigningStage
@@ -29,6 +35,29 @@ class DatabaseConfederationRepository(
     /** The identity the app runs as: its key opens the acceptances when it coordinates. */
     private val activeIdentity: StateFlow<Identity?> = MutableStateFlow(null),
 ) : ConfederationRepository {
+    override fun observeCeremony(proposalId: HexKey): Flow<ConfederationCeremony?> =
+        database.confederationCeremonyDao().observeLatestForProposal(proposalId)
+
+    override fun observeCeremonyMessages(sessionId: String): Flow<List<ConfederationCeremonyMessage>> =
+        database.confederationCeremonyDao().observeMessages(sessionId)
+
+    override fun ceremonyPlan(ceremony: ConfederationCeremony): ConfederationRosterBuilder.Plan? =
+        ConfederationRitualEvents.Opening.decode(ceremony.openingJson)
+            ?.let { ConfederationRitualManager.planFrom(it) as? Either.Right }
+            ?.value
+
+    override suspend fun openCeremony(proposalId: HexKey): ConfederationCeremony {
+        val secret = activeIdentity.value?.nostrPrivateKey ?: throw IllegalStateException("This identity cannot sign")
+        return ConfederationRitualManager.open(database, proposalId, secret)
+    }
+
+    override suspend fun joinCeremony(sessionId: String) {
+        val secret = activeIdentity.value?.nostrPrivateKey ?: return
+        ConfederationRitualManager.join(database, sessionId, secret.value.toByteArray())
+    }
+
+    override suspend fun abandonCeremony(sessionId: String) = ConfederationRitualManager.abandon(database, sessionId)
+
     override suspend fun outcome(proposalId: HexKey): ConfederationManager.Outcome? {
         val secret = activeIdentity.value?.nostrPrivateKey ?: return null
         return ConfederationManager.outcome(database, proposalId, secret)

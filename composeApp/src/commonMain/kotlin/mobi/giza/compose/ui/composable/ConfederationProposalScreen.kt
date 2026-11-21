@@ -52,7 +52,9 @@ import mobi.giza.compose.resources.confederation_proposal
 import mobi.giza.compose.resources.confederation_proposed_by
 import mobi.giza.compose.resources.coordinated_by
 import mobi.giza.compose.resources.every_group_accepted_admins_across_groups
-import mobi.giza.compose.resources.the_key_ceremony_is_not_available_yet
+import mobi.giza.compose.resources.key_ceremony
+import mobi.giza.compose.resources.open_the_key_ceremony
+import mobi.giza.compose.resources.could_not_open_the_key_ceremony
 import mobi.giza.compose.resources.could_not_ask_the_group_to_answer
 import mobi.giza.compose.resources.open_the_signing_session
 import mobi.giza.compose.resources.open_until
@@ -62,6 +64,7 @@ import mobi.giza.compose.resources.propose_withdrawing
 import mobi.giza.compose.resources.reason_optional
 import mobi.giza.compose.resources.this_device_does_not_hold_that_proposal
 import mobi.giza.compose.resources.waiting_for_the_group_to_sign_its_answer
+import mobi.giza.compose.ui.composable.navigation.routes.ConfederationRitualRoute
 import mobi.giza.compose.ui.composable.navigation.routes.FrostSigningRoute
 import mobi.giza.compose.ui.composable.navigation.routes.Route
 import mobi.giza.compose.ui.composable.widgets.Decorative
@@ -114,6 +117,7 @@ fun ConfederationProposalScreen(
 
     val notify = rememberNotifier(rememberCoroutineScope())
     val couldNotAnswer = stringResource(Res.string.could_not_ask_the_group_to_answer)
+    val couldNotOpenCeremony = stringResource(Res.string.could_not_open_the_key_ceremony)
     val identityCanSign = LocalCanSign.current
     val reasonField = rememberTextFieldState()
     val state by viewModel.uiState.collectAsState()
@@ -206,11 +210,25 @@ fun ConfederationProposalScreen(
                         outcome.notes.forEach { note ->
                             Text(text = note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        Text(
-                            text = stringResource(Res.string.the_key_ceremony_is_not_available_yet),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                        if (outcome.ready && current.ceremony == null && identityCanSign) {
+                            Button(
+                                modifier = Modifier.fillMaxWidth(),
+                                enabled = !current.isActing,
+                                onClick = {
+                                    viewModel.openCeremony(
+                                        onSuccess = { onNavigateToRoute(ConfederationRitualRoute(activeUserPublicKey, proposalId)) },
+                                        onFailure = { notify(couldNotOpenCeremony) },
+                                    )
+                                },
+                            ) { Text(stringResource(Res.string.open_the_key_ceremony)) }
+                        }
+                    }
+
+                    // The ceremony itself, on every device that holds one. docs/confederation.md, Phase 11.
+                    if (current.ceremony != null) {
+                        TextButton(onClick = { onNavigateToRoute(ConfederationRitualRoute(activeUserPublicKey, proposalId)) }) {
+                            Text(stringResource(Res.string.key_ceremony))
+                        }
                     }
 
                     current.pendingSessionId?.let { sessionId ->

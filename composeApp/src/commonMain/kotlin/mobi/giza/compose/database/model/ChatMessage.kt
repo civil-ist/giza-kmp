@@ -536,11 +536,19 @@ data class ChatMessage(
         const val TYPE_CONFEDERATION_REJECTED = "confederationRejected"
         const val TYPE_CONFEDERATION_WITHDRAWN = "confederationWithdrawn"
 
+        /** The confederation's key ceremony, in its NIP-17 room (docs/confederation.md, Phase 11). */
+        const val TYPE_CONFEDERATION_CEREMONY_STARTED = "confederationCeremonyStarted"
+        const val TYPE_CONFEDERATION_CEREMONY_COMPLETE = "confederationCeremonyComplete"
+        const val TYPE_CONFEDERATION_CEREMONY_FAILED = "confederationCeremonyFailed"
+
         val CONFEDERATION_TYPES = setOf(
             TYPE_CONFEDERATION_PROPOSED,
             TYPE_CONFEDERATION_ACCEPTED,
             TYPE_CONFEDERATION_REJECTED,
             TYPE_CONFEDERATION_WITHDRAWN,
+            TYPE_CONFEDERATION_CEREMONY_STARTED,
+            TYPE_CONFEDERATION_CEREMONY_COMPLETE,
+            TYPE_CONFEDERATION_CEREMONY_FAILED,
         )
 
         val GROUP_IDENTITY_TYPES = setOf(

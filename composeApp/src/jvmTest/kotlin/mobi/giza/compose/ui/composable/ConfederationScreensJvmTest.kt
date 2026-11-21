@@ -22,6 +22,9 @@ import mobi.giza.compose.repository.NostrRepository
 import mobi.giza.compose.ui.composable.widgets.ProvideSnackbarHost
 import mobi.giza.compose.ui.theme.GizaTheme
 import mobi.giza.compose.ui.view.state.ConfederationProposalUIState
+import mobi.giza.compose.ui.view.state.ConfederationRitualUIState
+import mobi.giza.compose.database.model.ConfederationCeremony
+import mobi.giza.compose.database.model.ConfederationCeremonyStage
 import mobi.giza.compose.ui.view.state.ConfederationsUIState
 import mobi.giza.compose.ui.view.state.ProposeConfederationUIState
 import mobi.giza.compose.ui.view.state.ProposeConfederationUIState.GroupLookup
@@ -197,6 +200,65 @@ class ConfederationScreensJvmTest {
                                 chatRepository = ChatRepository.NO_OP_CHAT_REPOSITORY,
                                 confederationRepository = ConfederationRepository.NO_OP_CONFEDERATION_REPOSITORY,
                                 onNavigateToRoute = {},
+                                onNavigateBack = {},
+                            )
+                        }
+                    }
+                }
+            }
+            assertions()
+        }
+
+    private fun ceremony(stage: ConfederationCeremonyStage, approved: Boolean, failure: String? = null) = ConfederationCeremony(
+        id = "s".repeat(64), chatRoomId = roomId, proposalId = "p".padEnd(64, '0'), coordinatorPublicKey = polis,
+        userPublicKey = "a".repeat(64), openingJson = "{}", stage = stage,
+        approvedAt = if (approved) kotlin.time.Instant.fromEpochSeconds(1) else null, failureReason = failure,
+    )
+
+    private fun ritual(stage: ConfederationCeremonyStage, approved: Boolean, failure: String? = null, waiting: List<String> = listOf("Bo")) =
+        ConfederationRitualUIState.Loaded(
+            ceremony = ceremony(stage, approved, failure),
+            name = "Atlas",
+            groups = listOf(
+                ConfederationRitualUIState.GroupRoles("Polis", 2, listOf("Ana", "Bo", "Cy")),
+                ConfederationRitualUIState.GroupRoles("Agora", 2, listOf("Di", "Ed", "Fi")),
+            ),
+            threshold = 2,
+            steps = ConfederationRitualUIState.StepKind.entries.map { ConfederationRitualUIState.Step(it, if (it.ordinal == 0) waiting else listOf("Ana", "Bo")) },
+            awaitingJoin = !approved && stage != ConfederationCeremonyStage.FAILED,
+        )
+
+    @Test
+    fun `a member is asked to join, and told what joining gives them`() = renderRitual(ritual(ConfederationCeremonyStage.WAITING_TO_JOIN, approved = false)) {
+        onNodeWithText("Join the key ceremony").assertIsDisplayed()
+        onNodeWithText("Joining gives you a share", substring = true).assertIsDisplayed()
+        onNodeWithText("Polis: 2 of 3 admins to sign").assertIsDisplayed()
+    }
+
+    @Test
+    fun `a running ceremony names whom each step waits on, and can be abandoned`() = renderRitual(ritual(ConfederationCeremonyStage.COLLECTING_HOST_KEYS, approved = true)) {
+        onAllNodesWithText("Join the key ceremony").assertCountEquals(0)
+        onNodeWithText("Waiting on Bo").assertIsDisplayed()
+        onNodeWithText("Abandon the key ceremony").assertIsDisplayed()
+    }
+
+    @Test
+    fun `an ended ceremony says why`() = renderRitual(ritual(ConfederationCeremonyStage.FAILED, approved = true, failure = "Abandoned by a participant")) {
+        onNodeWithText("The ceremony ended: Abandoned by a participant").assertIsDisplayed()
+        onAllNodesWithText("Abandon the key ceremony").assertCountEquals(0)
+    }
+
+    private fun renderRitual(state: ConfederationRitualUIState, assertions: ComposeUiTest.() -> Unit) =
+        runDesktopComposeUiTest(width = 400, height = 3000) {
+            setContent {
+                GizaTheme {
+                    ProvideSnackbarHost {
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            ConfederationRitualScreen(
+                                activeUserPublicKey = "a".repeat(64),
+                                proposalId = "p".padEnd(64, '0'),
+                                initialConfederationRitualUIState = state,
+                                confederationRepository = ConfederationRepository.NO_OP_CONFEDERATION_REPOSITORY,
                                 onNavigateBack = {},
                             )
                         }

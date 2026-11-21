@@ -5,7 +5,10 @@ import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import kotlin.time.Instant
+import mobi.giza.compose.database.model.ConfederationCeremony
+import mobi.giza.compose.database.model.ConfederationCeremonyMessage
 import mobi.giza.compose.database.model.ConfederationEvent
+import mobi.giza.compose.nostr.confederation.ConfederationRosterBuilder
 import mobi.giza.compose.database.model.FrostSigningSession
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
 import mobi.giza.compose.managers.ConfederationManager
@@ -67,6 +70,21 @@ interface ConfederationRepository {
     /** A signing session this room has open over an answer to [proposalId], if any: one at a time. */
     fun observePendingAnswer(chatRoomId: String, proposalId: HexKey): Flow<FrostSigningSession?>
 
+    /** The key ceremony this device holds for [proposalId], as it changes. docs/confederation.md, Phase 11. */
+    fun observeCeremony(proposalId: HexKey): Flow<ConfederationCeremony?>
+
+    fun observeCeremonyMessages(sessionId: String): Flow<List<ConfederationCeremonyMessage>>
+
+    /** The roster's plan a ceremony runs over, or null if its opening no longer reads. */
+    fun ceremonyPlan(ceremony: ConfederationCeremony): ConfederationRosterBuilder.Plan?
+
+    /** Opens the key ceremony, on the coordinator's device, once every group has accepted. */
+    suspend fun openCeremony(proposalId: HexKey): ConfederationCeremony
+
+    suspend fun joinCeremony(sessionId: String)
+
+    suspend fun abandonCeremony(sessionId: String)
+
     companion object {
         /** Holds nothing and proposes nothing: for screens and tests with no confederation behind them. */
         val NO_OP_CONFEDERATION_REPOSITORY: ConfederationRepository = object : ConfederationRepository {
@@ -96,6 +114,13 @@ interface ConfederationRepository {
                 throw UnsupportedOperationException("No confederation here")
             override fun observePendingAnswer(chatRoomId: String, proposalId: HexKey): Flow<FrostSigningSession?> = flowOf(null)
             override suspend fun outcome(proposalId: HexKey): ConfederationManager.Outcome? = null
+            override fun observeCeremony(proposalId: HexKey): Flow<ConfederationCeremony?> = flowOf(null)
+            override fun observeCeremonyMessages(sessionId: String): Flow<List<ConfederationCeremonyMessage>> = flowOf(emptyList())
+            override fun ceremonyPlan(ceremony: ConfederationCeremony): ConfederationRosterBuilder.Plan? = null
+            override suspend fun openCeremony(proposalId: HexKey): ConfederationCeremony =
+                throw UnsupportedOperationException("No confederation here")
+            override suspend fun joinCeremony(sessionId: String) = Unit
+            override suspend fun abandonCeremony(sessionId: String) = Unit
         }
     }
 }
