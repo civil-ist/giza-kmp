@@ -59,6 +59,9 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import mobi.giza.compose.nostr.SignInSync
 import kotlinx.coroutines.sync.withPermit
+import mobi.giza.compose.ExperimentalFeatures
+import mobi.giza.compose.managers.ConfederationPublisher
+import mobi.giza.compose.repository.ConfederationRepository
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 
@@ -68,6 +71,7 @@ class SynchronizationViewModel(
     val chatRepository: ChatRepository,
     val relayRepository: RelayRepository,
     val scope: CoroutineScope,
+    val confederationRepository: ConfederationRepository? = null,
 ): ViewModel() {
 
     val relaysSocketManager = RelaysSocketManager(
@@ -87,7 +91,13 @@ class SynchronizationViewModel(
         nostrRepository = nostrRepository,
         chatRepository = chatRepository,
         isForeground = AppLifecycle.isForeground,
+        confederationRepository = confederationRepository,
     )
+
+    /** Sends the confederation events this device signed for (docs/confederation.md, D9). */
+    private val confederationPublisher = confederationRepository?.let {
+        ConfederationPublisher(repository = it, transport = relaysSocketManager)
+    }
 
     companion object {
         private const val TAG = "SynchronizationViewModel"
@@ -139,6 +149,7 @@ class SynchronizationViewModel(
             chatRepository: ChatRepository,
             relayRepository: RelayRepository,
             scope: CoroutineScope,
+            confederationRepository: ConfederationRepository? = null,
         ): ViewModelProvider.Factory = viewModelFactory {
             initializer {
                 SynchronizationViewModel(
@@ -146,7 +157,8 @@ class SynchronizationViewModel(
                     nostrRepository = nostrRepository,
                     chatRepository = chatRepository,
                     relayRepository = relayRepository,
-                    scope = scope
+                    scope = scope,
+                    confederationRepository = confederationRepository,
                 )
             }
         }
@@ -260,6 +272,17 @@ class SynchronizationViewModel(
                             // belongs here for the same reason the pumps do: it needs the
                             // active wallet's key pair, and a wallet switch must tear it down.
                             launch(Dispatchers.IO) { liveSubscriptionManager.observe(keyPair) }
+                            // Confederation events this device signed for, owed to relays
+                            // until one takes them. docs/confederation.md, D9.
+                            confederationPublisher?.takeIf { ExperimentalFeatures.confederation }?.let { publisher ->
+                                launch(Dispatchers.IO) {
+                                    runCatching { publisher.run() }
+                                        .onFailure {
+                                            if (it is CancellationException) throw it
+                                            logger.e("Publishing confederation events stopped", it)
+                                        }
+                                }
+                            }
                             // A key ceremony this profile opened, taken from a key to a
                             // working room without anybody pressing a button: the key
                             // state proposed, a subgroup's certificate asked for, the

@@ -37,7 +37,11 @@ import mobi.giza.compose.network.sockets.endsLiveSubscription
 import mobi.giza.compose.nostr.MemberProfileSync
 import mobi.giza.compose.nostr.Nip17Filters
 import mobi.giza.compose.nostr.Relays
+import mobi.giza.compose.ExperimentalFeatures
+import mobi.giza.compose.nostr.confederation.ConfederationKinds
 import mobi.giza.compose.repository.ChatRepository
+import mobi.giza.compose.repository.ConfederationRepository
+import kotlinx.coroutines.flow.combine
 import mobi.giza.compose.repository.NostrRepository
 import kotlin.concurrent.Volatile
 import kotlin.time.Duration.Companion.milliseconds
@@ -69,6 +73,11 @@ class LiveSubscriptionManager(
     private val nostrRepository: NostrRepository,
     private val chatRepository: ChatRepository,
     private val isForeground: StateFlow<Boolean>,
+    /**
+     * Where confederation events heard on a relay are filed, rather than as `NostrEvent` rows
+     * (docs/confederation.md, Phase 5). Null, or the feature off, and nothing is asked for.
+     */
+    private val confederationRepository: ConfederationRepository? = null,
 ) {
     private val logger = Logger.withTag(TAG)
 
@@ -83,6 +92,12 @@ class LiveSubscriptionManager(
         const val GIFT_WRAP_SUB_ID = "live-giftwrap"
 
         const val GROUP_SUB_ID_PREFIX = "live-groups-"
+
+        /** The confederation's public events, on the public relays they are published to. */
+        const val CONFEDERATION_SUB_ID = "live-confederation"
+
+        /** Ids per tag array in the confederation filter, for the reason [MAX_GROUPS_PER_SUBSCRIPTION] gives. */
+        private const val MAX_CONFEDERATION_IDS = 100
 
         /**
          * Group ids per `#h` filter. One subscription per group would be simpler, but every
@@ -168,6 +183,31 @@ class LiveSubscriptionManager(
                 .distinct()
                 .sorted()
 
+        /**
+         * What the confederation subscription asks for: every confederation event that names one
+         * of our keyed rooms -- a proposal inviting it, an answer addressed to it -- and every
+         * answer to a proposal still open on this device, whoever it is addressed to, so a
+         * proposal's progress is seen by every group on it (docs/confederation.md, Phase 5).
+         *
+         * Signed by groups and public, so nothing here is ours to decrypt and nothing is
+         * p-tagged to a person.
+         */
+        internal fun confederationFilters(roomIds: List<HexKey>, openProposalIds: List<HexKey>): List<Filter> =
+            roomIds.chunked(MAX_CONFEDERATION_IDS).map { chunk ->
+                Filter(kinds = ConfederationKinds.ALL.toList(), tags = mapOf("p" to chunk), limit = INITIAL_GROUP_HISTORY_LIMIT)
+            } + openProposalIds.chunked(MAX_CONFEDERATION_IDS).map { chunk ->
+                Filter(kinds = ConfederationKinds.ANSWERS.toList(), tags = mapOf("e" to chunk), limit = INITIAL_GROUP_HISTORY_LIMIT)
+            }
+
+        /** The keyed rooms a confederation could name: Marmot rooms we are still in, by their own ids. */
+        internal fun confederationRoomIdsFrom(rooms: List<LocalChatRoom>): List<HexKey> =
+            rooms
+                .filter { it.chatRoom.mlsGroupState != null }
+                .filter { it.chatRoom.leftGroupAt == null && it.chatRoom.deletedAt == null }
+                .map { it.chatRoom.id }
+                .distinct()
+                .sorted()
+
         internal fun groupChunks(groupIds: List<HexKey>): List<List<HexKey>> =
             groupIds.chunked(MAX_GROUPS_PER_SUBSCRIPTION)
 
@@ -244,6 +284,44 @@ class LiveSubscriptionManager(
         }
 
         launch { followGroupMembership(publicKey = publicKey, keyPair = keyPair) }
+
+        confederationRepository?.takeIf { ExperimentalFeatures.confederation }?.let { repository ->
+            launch { followConfederations(publicKey = publicKey, keyPair = keyPair, repository = repository) }
+        }
+    }
+
+    /**
+     * Keeps one subscription per public relay open on [confederationFilters], re-sent whenever
+     * the rooms or the open proposals change. Events go to [repository], never to the
+     * `NostrEvent` table (docs/confederation.md, Phase 5).
+     */
+    @OptIn(FlowPreview::class)
+    private suspend fun followConfederations(publicKey: HexKey, keyPair: KeyPair, repository: ConfederationRepository) {
+        combine(
+            chatRepository.observeChatRoomListByPublicKey(publicKey).map(::confederationRoomIdsFrom).distinctUntilChanged(),
+            repository.observeOpenProposalIds(),
+        ) { roomIds, proposalIds -> confederationFilters(roomIds, proposalIds) }
+            .distinctUntilChanged()
+            .debounce(GROUP_CHANGE_DEBOUNCE)
+            .collectLatest { filters ->
+                if (filters.isEmpty()) return@collectLatest
+                coroutineScope {
+                    Relays.eventPublishRelaySet.forEach { relay ->
+                        launch {
+                            runLiveSubscription(
+                                subId = CONFEDERATION_SUB_ID,
+                                relayUrl = relay.url,
+                                filters = { filters },
+                                keyPair = keyPair,
+                                onEvent = { nostrEvent, _ ->
+                                    runCatching { repository.record(nostrEvent.toEvent()) }
+                                        .onFailure { logger.w(throwable = it) { "Could not file confederation event ${nostrEvent.id}" } }
+                                },
+                            )
+                        }
+                    }
+                }
+            }
     }
 
     /**
@@ -415,6 +493,7 @@ class LiveSubscriptionManager(
         relayUrl: String,
         filters: () -> List<Filter>,
         keyPair: KeyPair,
+        onEvent: (suspend (NostrEvent, String) -> Unit)? = null,
     ) {
         var reopenDelay = INITIAL_REOPEN_DELAY
 
@@ -434,6 +513,7 @@ class LiveSubscriptionManager(
                         relayUrl = relayUrl,
                         filters = currentFilters,
                         keyPair = keyPair,
+                        onEvent = onEvent,
                     )
                 } catch (error: CancellationException) {
                     throw error
@@ -480,7 +560,11 @@ class LiveSubscriptionManager(
         relayUrl: String,
         filters: List<Filter>,
         keyPair: KeyPair,
+        onEvent: (suspend (NostrEvent, String) -> Unit)? = null,
     ): SubscriptionEnd {
+        val handle: suspend (NostrEvent) -> Unit = { event ->
+            if (onEvent != null) onEvent(event, relayUrl) else save(event, relayUrl, keyPair)
+        }
         var reason: String? = null
         var reachedEose = false
 
@@ -493,11 +577,11 @@ class LiveSubscriptionManager(
         }.collect { message ->
             when (message) {
                 is NostrIncomingMessage.EventMessage -> {
-                    message.nostrEvent?.let { save(it, relayUrl, keyPair) }
+                    message.nostrEvent?.let { handle(it) }
                 }
 
                 is NostrIncomingMessage.EventsMessage -> {
-                    message.nostrEvents.forEach { save(it, relayUrl, keyPair) }
+                    message.nostrEvents.forEach { handle(it) }
                 }
 
                 is NostrIncomingMessage.EoseMessage -> {

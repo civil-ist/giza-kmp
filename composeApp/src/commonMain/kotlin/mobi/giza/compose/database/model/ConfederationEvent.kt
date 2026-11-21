@@ -22,7 +22,7 @@ import kotlin.time.Instant
  * (docs/subgroups.md). And never a `NostrEvent` row: that would put a group's confederation
  * event in the home feed and make it a `Profile` (docs/group-nostr-profile-and-posts.md, D7).
  */
-@Entity(indices = [Index("proposalId"), Index("kind")])
+@Entity(indices = [Index("proposalId"), Index("kind"), Index("publishedAt")])
 data class ConfederationEvent(
     @PrimaryKey
     val id: HexKey,
@@ -34,6 +34,14 @@ data class ConfederationEvent(
     val eventCreatedAt: Long,
     val eventJson: String,
     val receivedAt: Instant = Clock.System.now(),
+    /**
+     * The signing session this device coordinated to make it, if it did: this device is the
+     * one that sends it to relays (D9). Null for everything heard from a relay or signed by
+     * another member's session.
+     */
+    val ownSessionId: String? = null,
+    /** When a relay first accepted it from this device. Null while it is still owed. */
+    val publishedAt: Instant? = null,
 ) {
     fun toEvent(): Event = Event.fromJson(eventJson)
 }

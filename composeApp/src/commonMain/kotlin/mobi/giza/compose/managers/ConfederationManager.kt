@@ -71,6 +71,19 @@ object ConfederationManager {
         )
     }
 
+    /**
+     * The group signed [signedEvents] in [session]: file the confederation's among them, as every
+     * device that completes the session does, and on the device that coordinated it, mark them
+     * owed to relays (D9). A confederation event exists only to be read on relays, so the
+     * quorum's approval of one is the decision to send it.
+     */
+    suspend fun onSigned(database: GizaDatabase, session: FrostSigningSession, signedEvents: List<Event>) {
+        signedEvents.filter { ConfederationKinds.isConfederationKind(it.kind) }.forEach { signed ->
+            if (!record(database, signed) && database.confederationDao().getEvent(signed.id) == null) return@forEach
+            if (session.isCoordinator()) database.confederationDao().markOwn(signed.id, session.id)
+        }
+    }
+
     /** The proposal [proposalId], if this device holds it. */
     suspend fun proposal(database: GizaDatabase, proposalId: HexKey): ConfederationProposalEvent.Proposal? =
         database.confederationDao().getEvent(proposalId)

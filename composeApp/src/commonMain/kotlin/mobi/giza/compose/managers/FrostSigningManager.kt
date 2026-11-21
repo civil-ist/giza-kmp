@@ -1418,6 +1418,14 @@ object FrostSigningManager {
             logger.e("Signed session ${session.id} but could not publish its change", e)
         }
 
+        // A confederation event: filed, and owed to relays by the device that
+        // proposed it. docs/confederation.md, D9.
+        try {
+            ConfederationManager.onSigned(database, session, signedEvents)
+        } catch (e: Throwable) {
+            logger.e("Signed session ${session.id} but could not file its confederation event", e)
+        }
+
         announce(
             database = database,
             session = session,

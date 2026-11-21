@@ -3,6 +3,7 @@ package mobi.giza.compose.database.model
 import com.vitorpamplona.quartz.nip10Notes.TextNoteEvent
 import mobi.giza.compose.nostr.GroupNostrProfile
 import mobi.giza.compose.nostr.RetiredKinds
+import mobi.giza.compose.nostr.confederation.ConfederationKinds
 
 import androidx.room3.Entity
 import androidx.room3.ForeignKey
@@ -1400,6 +1401,12 @@ data class ChatMessage(
                 // a White Noise member. Every other unknown kind keeps the bubble,
                 // which is the only trace an unrecognised payload leaves.
                 MarmotAppEvent.KIND_SYSTEM, MarmotAppEvent.KIND_EDIT -> null
+
+                // A confederation event the group signed. Its lines are written from the
+                // confederation's own table, which hears the same events from relays as
+                // well as from a session here, so this arm writes nothing rather than a
+                // raw-JSON bubble (docs/confederation.md, Phase 5).
+                in ConfederationKinds.ALL -> null
 
                 // Bennu's wallets, which a Bennu member can bring into a room this
                 // device shares. What announces one is a line saying Giza takes no part;

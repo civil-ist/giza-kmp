@@ -12,6 +12,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.builder.getRoomDatabase
+import mobi.giza.compose.database.model.FrostSigningSession
+import mobi.giza.compose.database.model.types.FrostSigningSubject
 import mobi.giza.compose.managers.ConfederationTestGroups.key
 import mobi.giza.compose.managers.ConfederationTestGroups.npub
 import mobi.giza.compose.nostr.confederation.ConfederationProposalState
@@ -80,5 +82,36 @@ class ConfederationStorageJvmTest {
 
         ConfederationManager.record(db, proposal)
         assertEquals(ConfederationProposalState.REJECTED, ConfederationManager.status(db, proposal.id)?.state)
+    }
+
+    private fun session(coordinator: String, user: String) = FrostSigningSession(
+        id = "s".repeat(64),
+        chatRoomId = npub(1),
+        coordinatorPublicKey = coordinator,
+        userPublicKey = user,
+        dkgSessionId = "k".repeat(64),
+        threshold = 2,
+        participantCount = 3,
+        signerId = 1,
+        derivationPath = null,
+        subject = FrostSigningSubject.EVENTS,
+    )
+
+    @Test
+    fun `what the group signed is filed, and owed to relays by the device that proposed it`() = runBlocking {
+        ConfederationManager.onSigned(db, session(coordinator = coordinator, user = coordinator), listOf(proposal))
+        val owed = db.confederationDao().observeUnpublished().first()
+        assertEquals(listOf(proposal.id), owed.map { it.id })
+        assertEquals("s".repeat(64), owed.single().ownSessionId)
+
+        db.confederationDao().markPublished(proposal.id, kotlin.time.Clock.System.now())
+        assertEquals(emptyList(), db.confederationDao().observeUnpublished().first())
+    }
+
+    @Test
+    fun `on a device that only signed, it is filed and owed to nobody`() = runBlocking {
+        ConfederationManager.onSigned(db, session(coordinator = coordinator, user = npub(10)), listOf(proposal))
+        assertEquals(proposal.id, db.confederationDao().getEvent(proposal.id)?.id)
+        assertEquals(emptyList(), db.confederationDao().observeUnpublished().first())
     }
 }

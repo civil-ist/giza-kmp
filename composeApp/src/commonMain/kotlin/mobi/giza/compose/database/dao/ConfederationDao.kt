@@ -62,6 +62,16 @@ abstract class ConfederationDao {
         return inserted
     }
 
+    /** Events this device signed for and still owes to relays (D9), oldest first. */
+    @Query("SELECT * FROM ConfederationEvent WHERE ownSessionId IS NOT NULL AND publishedAt IS NULL ORDER BY eventCreatedAt ASC, id ASC")
+    abstract fun observeUnpublished(): Flow<List<ConfederationEvent>>
+
+    @Query("UPDATE ConfederationEvent SET ownSessionId = :sessionId WHERE id = :id AND ownSessionId IS NULL")
+    abstract suspend fun markOwn(id: HexKey, sessionId: String)
+
+    @Query("UPDATE ConfederationEvent SET publishedAt = :at WHERE id = :id")
+    abstract suspend fun markPublished(id: HexKey, at: kotlin.time.Instant)
+
     @Query("SELECT * FROM ConfederationSigning WHERE sessionId = :sessionId")
     abstract suspend fun getSigning(sessionId: String): ConfederationSigning?
 

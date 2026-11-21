@@ -37,6 +37,7 @@ import androidx.navigation.toRoute
 import mobi.giza.compose.GizaGlobal
 import mobi.giza.compose.database.repository.DatabaseChatRepository
 import mobi.giza.compose.database.repository.DatabaseDkgRepository
+import mobi.giza.compose.database.repository.DatabaseConfederationRepository
 import mobi.giza.compose.database.repository.DatabaseFrostSigningRepository
 import mobi.giza.compose.database.repository.DatabaseMarmotRepository
 import mobi.giza.compose.database.repository.DatabaseNostrRepository
@@ -207,6 +208,12 @@ fun GizaNavHost(
             applicationIOScope
         )
     }
+    val databaseConfederationRepository = remember {
+        DatabaseConfederationRepository(
+            database = auxDatabaseManager.auxDatabase,
+            applicationIOScope
+        )
+    }
     val databaseMarmotRepository = remember {
         DatabaseMarmotRepository(
             database = auxDatabaseManager.auxDatabase,
@@ -246,7 +253,8 @@ fun GizaNavHost(
             nostrRepository = databaseNostrRepository,
             chatRepository = databaseChatRepository,
             relayRepository = databaseNostrRepository,
-            scope = applicationIOScope
+            scope = applicationIOScope,
+            confederationRepository = databaseConfederationRepository,
         )
     )
 
