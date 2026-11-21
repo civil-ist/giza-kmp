@@ -131,6 +131,7 @@ class ChatRoomDetailViewModel(
                     parentChatRoomId = chatRepository.parentOf(chatRoomId),
                     canAddSubgroup = canSign && !subgroupsNeedAWallet,
                     groupNostrProfile = chatRepository.groupNostrProfile(chatRoomId),
+                    groupPosts = chatRepository.groupPosts(chatRoomId),
                     canProposeAsGroup = canSign && roomIsOpen,
                     subgroupsNeedAWallet = canSign && subgroupsNeedAWallet,
                     canGovern = canGovern,

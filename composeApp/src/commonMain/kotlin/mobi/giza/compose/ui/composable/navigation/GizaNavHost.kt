@@ -1,5 +1,9 @@
 package mobi.giza.compose.ui.composable.navigation
 
+import mobi.giza.compose.ui.composable.navigation.routes.AddGroupPostRoute
+import mobi.giza.compose.ui.composable.navigation.routes.GroupPostsRoute
+import mobi.giza.compose.ui.composable.AddGroupPostScreen
+import mobi.giza.compose.ui.composable.GroupPostsScreen
 import mobi.giza.compose.ui.composable.navigation.routes.EditGroupNostrProfileRoute
 import mobi.giza.compose.ui.composable.navigation.routes.GroupNostrProfileRoute
 import mobi.giza.compose.ui.composable.EditGroupNostrProfileScreen
@@ -1259,6 +1263,46 @@ fun GizaNavHost(
                         // than to an edit whose proposal has already gone out.
                         navController.navigate(route = signingRoute) {
                             popUpTo<EditGroupNostrProfileRoute> {
+                                inclusive = true
+                            }
+                        }
+                    },
+                    onNavigateBack = {
+                        navController.popBackStack()
+                    }
+                )
+            }
+            // The group's posts: docs/group-nostr-profile-and-posts.md.
+            composable<GroupPostsRoute> { backStackEntry ->
+                val route = backStackEntry.toRoute<GroupPostsRoute>()
+
+                GroupPostsScreen(
+                    activeUserPublicKey = route.activeUserPublicKey,
+                    chatRoomId = route.chatRoomId,
+                    relayHint = route.relayHint,
+                    chatRepository = databaseChatRepository,
+                    onNavigateToRoute = { actionRoute ->
+                        navController.navigate(route = actionRoute)
+                    },
+                    onNavigateBack = {
+                        navController.popBackStack()
+                    }
+                )
+            }
+            composable<AddGroupPostRoute> { backStackEntry ->
+                val route = backStackEntry.toRoute<AddGroupPostRoute>()
+
+                AddGroupPostScreen(
+                    activeUserPublicKey = route.activeUserPublicKey,
+                    chatRoomId = route.chatRoomId,
+                    relayHint = route.relayHint,
+                    chatRepository = databaseChatRepository,
+                    frostSigningRepository = databaseFrostSigningRepository,
+                    onNavigateToRouteAndPopUpInclusive = { signingRoute ->
+                        // Replace the composer so back returns to the posts rather
+                        // than to a draft whose proposal has already gone out.
+                        navController.navigate(route = signingRoute) {
+                            popUpTo<AddGroupPostRoute> {
                                 inclusive = true
                             }
                         }

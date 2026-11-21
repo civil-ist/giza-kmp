@@ -10,12 +10,15 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.runDesktopComposeUiTest
 import mobi.giza.compose.nostr.GroupNostrProfile
+import mobi.giza.compose.nostr.GroupPost
 import mobi.giza.compose.repository.ChatRepository
 import mobi.giza.compose.repository.NostrRepository
 import mobi.giza.compose.ui.composable.GroupSignedWorkFixtures.activeUserPublicKey
 import mobi.giza.compose.ui.composable.GroupSignedWorkFixtures.chatRoomId
+import mobi.giza.compose.ui.composable.GroupSignedWorkFixtures.post
 import mobi.giza.compose.ui.composable.GroupSignedWorkFixtures.profile
 import mobi.giza.compose.ui.composable.navigation.routes.GroupNostrProfileRoute
+import mobi.giza.compose.ui.composable.navigation.routes.GroupPostsRoute
 import mobi.giza.compose.ui.composable.navigation.routes.Route
 import mobi.giza.compose.ui.composable.widgets.ProvideSnackbarHost
 import mobi.giza.compose.ui.theme.GizaTheme
@@ -25,7 +28,7 @@ import kotlin.test.assertEquals
 
 /**
  * The rows on the group's screen that lead to what the group says as itself on
- * nostr: its profile (docs/group-nostr-profile-and-posts.md).
+ * nostr: its profile and its posts (docs/group-nostr-profile-and-posts.md).
  *
  * The relay lists were not brought back with them (D1), so their row stays absent.
  */
@@ -62,6 +65,41 @@ class GroupSignedWorkRowsJvmTest {
     }
 
     @Test
+    fun `the posts row counts them, and opens them`() {
+        var opened: Route? = null
+
+        render(
+            state(
+                groupNostrProfile = profile,
+                groupPosts = listOf(post("One", 1_700_000_000), post("Two", 1_700_000_100)),
+            ),
+            onNavigateToRoute = { opened = it },
+        ) {
+            onNodeWithText("Posts").assertIsDisplayed()
+            onNodeWithText("2 posts").assertIsDisplayed().performClick()
+        }
+
+        assertEquals(GroupPostsRoute(activeUserPublicKey, chatRoomId, relayHint = null), opened)
+    }
+
+    @Test
+    fun `the posts row says when there are none, or one`() {
+        render(state(groupNostrProfile = null)) {
+            onNodeWithText("No posts yet").assertIsDisplayed()
+        }
+        render(state(groupNostrProfile = null, groupPosts = listOf(post("One", 1_700_000_000)))) {
+            onNodeWithText("1 post").assertIsDisplayed()
+        }
+    }
+
+    @Test
+    fun `a NIP-17 room has no posts row either`() = render(
+        state(groupNostrProfile = null, mlsGroupState = null)
+    ) {
+        onNodeWithText("Posts").assertDoesNotExist()
+    }
+
+    @Test
     fun `there is no relays row`() = render(state(groupNostrProfile = profile)) {
         onNodeWithText("Relays").assertDoesNotExist()
         onNodeWithText("Subgroups").assertIsDisplayed()
@@ -69,12 +107,14 @@ class GroupSignedWorkRowsJvmTest {
 
     private fun state(
         groupNostrProfile: GroupNostrProfile?,
+        groupPosts: List<GroupPost> = emptyList(),
         mlsGroupState: String? = "state",
         canProposeAsGroup: Boolean = true,
     ) = ChatRoomDetailUIState.Loaded(
         localChatRoom = GroupSignedWorkFixtures.localChatRoom(mlsGroupState),
         groupKeyState = GroupSignedWorkFixtures.groupKeyState,
         groupNostrProfile = groupNostrProfile,
+        groupPosts = groupPosts,
         canProposeAsGroup = canProposeAsGroup,
     )
 

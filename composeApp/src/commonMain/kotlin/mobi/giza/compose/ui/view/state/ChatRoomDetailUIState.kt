@@ -6,6 +6,7 @@ import mobi.giza.compose.managers.SubgroupManager
 import mobi.giza.compose.database.model.GroupSignedEvent
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
 import mobi.giza.compose.nostr.GroupNostrProfile
+import mobi.giza.compose.nostr.GroupPost
 
 sealed interface ChatRoomDetailUIState {
     data class Loaded(
@@ -66,6 +67,11 @@ sealed interface ChatRoomDetailUIState {
          * none. docs/group-nostr-profile-and-posts.md.
          */
         val groupNostrProfile: GroupNostrProfile? = null,
+        /**
+         * The kind:1s the group signed as itself, newest first, as many as this
+         * device holds. docs/group-nostr-profile-and-posts.md.
+         */
+        val groupPosts: List<GroupPost> = emptyList(),
         /**
          * Whether this device could put a profile or a post to the group's quorum:
          * a Marmot room it has not left, not disbanded, where it holds a share of
