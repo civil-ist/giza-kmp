@@ -69,6 +69,8 @@ import mobi.giza.compose.database.model.ChatRoom
 import mobi.giza.compose.database.model.Confederation
 import mobi.giza.compose.database.model.ConfederationCeremony
 import mobi.giza.compose.database.model.ConfederationMember
+import mobi.giza.compose.database.model.ConfederationSigningAttempt
+import mobi.giza.compose.database.model.ConfederationSigningMessage
 import mobi.giza.compose.database.model.ConfederationCeremonyMessage
 import mobi.giza.compose.database.model.ConfederationEvent
 import mobi.giza.compose.database.model.ConfederationInvitee
@@ -138,6 +140,8 @@ val GENESIS_AT = Instant.fromEpochMilliseconds(1231006505000L)
         Confederation::class,
         ConfederationCeremony::class,
         ConfederationMember::class,
+        ConfederationSigningAttempt::class,
+        ConfederationSigningMessage::class,
         ConfederationCeremonyMessage::class,
         ConfederationEvent::class,
         ConfederationInvitee::class,
@@ -189,7 +193,7 @@ val GENESIS_AT = Instant.fromEpochMilliseconds(1231006505000L)
         UnsignedNostrEvent::class,
         Zap::class
     ],
-    version = 44,
+    version = 45,
     autoMigrations = [
         // v2 only adds the DkgSession/DkgParticipantMessage tables, so Room can
         // generate the migration itself — nothing existing changes shape.
@@ -461,6 +465,9 @@ val GENESIS_AT = Instant.fromEpochMilliseconds(1231006505000L)
         // Phases 11 and 12): ConfederationCeremony, ConfederationCeremonyMessage, Confederation
         // and ConfederationMember. New tables only, so Room generates it.
         AutoMigration(from = 43, to = 44),
+        // v45 adds the confederation signing as itself (docs/confederation.md, Phase 14):
+        // ConfederationSigningAttempt and ConfederationSigningMessage. New tables only.
+        AutoMigration(from = 44, to = 45),
     ]
 )
 @ConstructedBy(GizaDatabaseConstructor::class)

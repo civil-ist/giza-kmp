@@ -81,6 +81,7 @@ import mobi.giza.compose.managers.ChronicleManager
 import mobi.giza.compose.managers.FrostSigningManager
 import mobi.giza.compose.extensions.toHex
 import mobi.giza.compose.managers.ConfederationRitualManager
+import mobi.giza.compose.managers.ConfederationSigningManager
 import mobi.giza.compose.managers.ConfederationFormation
 import mobi.giza.compose.managers.ConfederationFollowThrough
 import mobi.giza.compose.managers.GroupKeyStateManager
@@ -173,6 +174,9 @@ class DatabaseChatRepository(
                 launch {
                     runCatching { ConfederationRitualManager.resumeRunning(database, keyPair.pubKey.toHex(), secret) }
                         .onFailure { logger.e("Could not resume confederation ceremonies", it) }
+                    // An attempt this device was signing in cannot survive a restart: ended out loud.
+                    runCatching { ConfederationSigningManager.resumeRunning(database, keyPair.pubKey.toHex(), secret) }
+                        .onFailure { logger.e("Could not resume confederation signing", it) }
                 }
             }
         }

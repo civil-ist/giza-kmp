@@ -4,6 +4,7 @@ import com.vitorpamplona.quartz.nip10Notes.TextNoteEvent
 import mobi.giza.compose.nostr.GroupNostrProfile
 import mobi.giza.compose.nostr.RetiredKinds
 import mobi.giza.compose.nostr.confederation.ConfederationKinds
+import mobi.giza.compose.nostr.confederation.ConfederationSigningEvents
 
 import androidx.room3.Entity
 import androidx.room3.ForeignKey
@@ -544,6 +545,10 @@ data class ChatMessage(
         /** A group's room, on its admins' devices: the group is now part of a formed confederation (Phase 12). */
         const val TYPE_CONFEDERATION_FORMED = "confederationFormed"
 
+        /** The confederation's room: a proposal for it to sign, and one that did not finish (Phase 14). */
+        const val TYPE_CONFEDERATION_SIGNING_PROPOSED = "confederationSigningProposed"
+        const val TYPE_CONFEDERATION_SIGNING_FAILED = "confederationSigningFailed"
+
         val CONFEDERATION_TYPES = setOf(
             TYPE_CONFEDERATION_PROPOSED,
             TYPE_CONFEDERATION_ACCEPTED,
@@ -553,6 +558,8 @@ data class ChatMessage(
             TYPE_CONFEDERATION_CEREMONY_COMPLETE,
             TYPE_CONFEDERATION_CEREMONY_FAILED,
             TYPE_CONFEDERATION_FORMED,
+            TYPE_CONFEDERATION_SIGNING_PROPOSED,
+            TYPE_CONFEDERATION_SIGNING_FAILED,
         )
 
         val GROUP_IDENTITY_TYPES = setOf(
@@ -994,7 +1001,8 @@ data class ChatMessage(
                             event.kind in FrostSigningEvents.ALL ||
                             event.kind in ShareRefreshEvents.ALL ||
                             event.kind in ShareRepairEvents.ALL ||
-                            event.kind in GovernanceEvents.ALL
+                            event.kind in GovernanceEvents.ALL ||
+                            event.kind in ConfederationSigningEvents.ALL
                     )
 
                     database.marmotInnerEventDao().upsert(

@@ -897,6 +897,8 @@ private fun RitualNotice(
         ChatMessage.TYPE_CONFEDERATION_CEREMONY_COMPLETE -> Icons.Default.CheckCircle
         ChatMessage.TYPE_CONFEDERATION_CEREMONY_FAILED -> Icons.Default.ErrorOutline
         ChatMessage.TYPE_CONFEDERATION_FORMED -> Icons.Default.Hub
+        ChatMessage.TYPE_CONFEDERATION_SIGNING_PROPOSED -> Icons.Default.Draw
+        ChatMessage.TYPE_CONFEDERATION_SIGNING_FAILED -> Icons.Default.ErrorOutline
 
 
         else -> Icons.Default.PanTool
