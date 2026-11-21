@@ -739,4 +739,5 @@
     <string name="the_ceremony_ended">The ceremony ended: %1$s</string>
     <string name="group_signs_with">%1$s: %2$d of %3$d admins to sign</string>
     <string name="confederation_formed">Formed</string>
+    <string name="this_is_the_confederations_room">This is the room of the confederation %1$s. Its key is held by the admins of its groups together. Until the confederation can sign, who is in this room cannot change.</string>
 </resources>

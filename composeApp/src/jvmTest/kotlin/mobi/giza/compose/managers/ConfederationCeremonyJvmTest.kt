@@ -1,6 +1,17 @@
 package mobi.giza.compose.managers
 
 import androidx.room3.Room
+import mobi.giza.compose.nostr.MarmotProfile
+import mobi.giza.compose.database.repository.DatabaseChatRepository
+import mobi.giza.compose.database.model.MarmotKeyPackage
+import kotlinx.coroutines.IO
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineScope
+import kotlin.test.assertIs
+import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerInternal
+import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
+import com.vitorpamplona.marmot.groups.currentAdminIdentities
+import com.vitorpamplona.marmot.appComponents.CurrentProfileGroupFactory
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import fr.acinq.bitcoin.ByteVector
@@ -322,5 +333,69 @@ class ConfederationCeremonyJvmTest {
         runBlocking { ConfederationRitualManager.join(late.db, opened.id, late.secret.value.toByteArray()) }
         pump()
         ceremonies(opened.id).values.forEach { assertEquals(ConfederationCeremonyStage.COMPLETE, it?.stage, it?.failureReason) }
+    }
+
+    // ---- Phase 13: the confederation's room ----------------------------------------------
+
+    private fun formed(): Pair<Device, mobi.giza.compose.database.model.Confederation> {
+        val (host, proposalId) = network(listOf(listOf(11, 12, 13), listOf(21, 22, 23), listOf(31, 32, 33)))
+        val opened = open(host, proposalId)
+        pump()
+        joinAll(opened.id)
+        pump()
+        return host to runBlocking { assertNotNull(host.db.confederationCeremonyDao().getConfederationForProposal(proposalId)) }
+    }
+
+    /** Every member's key package on [device], as it would have synced them, but for [except]. */
+    private fun keyPackagesOn(device: Device, except: Set<HexKey> = emptySet()) = runBlocking {
+        devices.values.filter { it !== device && it.person !in except }.forEach { peer ->
+            val bundle = CurrentProfileGroupFactory.createKeyPackage(NostrSignerInternal(KeyPair(privKey = peer.secret.value.toByteArray())))
+            device.db.marmotKeyPackageDao().upsert(
+                MarmotKeyPackage(
+                    id = peer.person.take(60) + "0000",
+                    publicKey = peer.person,
+                    tlsEncodedMarmotKeyPackage = bundle.keyPackage.toTlsBytes(),
+                    profile = MarmotProfile.CURRENT.wireName,
+                )
+            )
+        }
+    }
+
+    private fun repository(device: Device) = DatabaseChatRepository(device.db, CoroutineScope(Dispatchers.IO))
+
+    @Test
+    fun `the coordinator's device makes the room the key derives, with every role holder its admin`() {
+        val (host, confederation) = formed()
+        keyPackagesOn(host)
+
+        val outcome = runBlocking {
+            ConfederationFollowThrough.takeNextStep(host.db, repository(host), confederation, KeyPair(privKey = host.secret.value.toByteArray()), keyPackageLookupTimeout = 2_000L)
+        }
+        val created = assertIs<MarmotGroupCreation.Outcome.Created>(outcome)
+        assertEquals(confederation.id, created.room.chatRoom.id, "the room is the one the confederation's key derives")
+        assertEquals("#Atlas", created.room.chatRoom.subject)
+        val group = assertNotNull(created.room.chatRoom.toMlsGroup())
+        assertEquals(devices.keys, group.currentAdminIdentities())
+        assertEquals(Quorum.minimumAdmins(2), GovernanceGate.minimumAdmins(group), "born governed: fixed until the confederation can sign")
+        assertEquals(emptyList(), created.notAdded)
+        assertEquals("Atlas", runBlocking { repository(host).confederationOfRoom(confederation.id) })
+    }
+
+    @Test
+    fun `a member's key package missing holds the room back, and nobody else's device makes it`() {
+        val (host, confederation) = formed()
+        val missing = npub(secret(23))
+        keyPackagesOn(host, except = setOf(missing))
+        val hostKeys = KeyPair(privKey = host.secret.value.toByteArray())
+
+        val blocked = runBlocking { ConfederationFollowThrough.takeNextStep(host.db, repository(host), confederation, hostKeys, keyPackageLookupTimeout = 500L) }
+        assertEquals(listOf(missing), assertIs<MarmotGroupCreation.Outcome.BlockedOn>(blocked).missing)
+
+        val member = devices.getValue(npub(secret(22)))
+        val memberCopy = runBlocking { assertNotNull(member.db.confederationCeremonyDao().getConfederation(confederation.id)) }
+        assertNull(runBlocking { ConfederationFollowThrough.takeNextStep(member.db, repository(member), memberCopy, KeyPair(privKey = member.secret.value.toByteArray())) })
+
+        val outsider = runBlocking { ConfederationFollowThrough.createRoom(host.db, repository(host), confederation, KeyPair(), keyPackageLookupTimeout = 500L) }
+        assertIs<MarmotGroupCreation.Outcome.Failed>(outsider)
     }
 }

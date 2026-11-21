@@ -135,6 +135,9 @@ interface ChatRepository {
     /** How many confederation proposals naming [chatRoomId] this device holds. docs/confederation.md. */
     suspend fun confederationProposalCount(chatRoomId: String): Int = 0
 
+    /** The confederation whose room [chatRoomId] is, by name, if its record verifies here. docs/confederation.md, Phase 13. */
+    suspend fun confederationOfRoom(chatRoomId: String): String? = null
+
     /**
      * Why these members cannot hold a subgroup ceremony together, or null when
      * they can.

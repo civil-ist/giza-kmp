@@ -16,6 +16,7 @@ import mobi.giza.compose.resources.confederations
 import mobi.giza.compose.resources.no_confederations_yet
 import mobi.giza.compose.resources.one_confederation_proposal
 import mobi.giza.compose.resources.n_confederation_proposals
+import mobi.giza.compose.resources.this_is_the_confederations_room
 import androidx.compose.material.icons.filled.Campaign
 import mobi.giza.compose.resources.not_described_yet
 import mobi.giza.compose.resources.no_name_on_this_profile
@@ -715,6 +716,20 @@ fun ChatRoomDetailScreen(
                                 // The confederations naming this group, and the way into
                                 // proposing one (docs/confederation.md). Every member can
                                 // read them; the screen behind it gates proposing.
+                                // The confederation's own room: what it is, and why it cannot
+                                // change its members yet. docs/confederation.md, Phase 13.
+                                chatRoomDetailUIState.confederationName?.let { name ->
+                                    item {
+                                        Card(modifier = Modifier.fillMaxWidth()) {
+                                            Text(
+                                                modifier = Modifier.padding(MaterialTheme.spacing.containerPadding),
+                                                text = stringResource(Res.string.this_is_the_confederations_room, name),
+                                                style = MaterialTheme.typography.bodyMedium,
+                                            )
+                                        }
+                                    }
+                                }
+
                                 if (ExperimentalFeatures.confederation) {
                                     item {
                                         ConfederationsRow(
