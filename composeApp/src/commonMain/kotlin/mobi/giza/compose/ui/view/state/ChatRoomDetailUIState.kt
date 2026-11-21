@@ -5,6 +5,7 @@ import mobi.giza.compose.database.model.GroupKeyState
 import mobi.giza.compose.managers.SubgroupManager
 import mobi.giza.compose.database.model.GroupSignedEvent
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
+import mobi.giza.compose.nostr.GroupNostrProfile
 
 sealed interface ChatRoomDetailUIState {
     data class Loaded(
@@ -60,6 +61,20 @@ sealed interface ChatRoomDetailUIState {
          * missing and what to do about it.
          */
         val canAddSubgroup: Boolean = false,
+        /**
+         * The kind:0 the group signed about itself, or null while this device holds
+         * none. docs/group-nostr-profile-and-posts.md.
+         */
+        val groupNostrProfile: GroupNostrProfile? = null,
+        /**
+         * Whether this device could put a profile or a post to the group's quorum:
+         * a Marmot room it has not left, not disbanded, where it holds a share of
+         * the key (D4 of docs/group-nostr-profile-and-posts.md). Capability, not
+         * permission -- any member with a share may propose, and the quorum is what
+         * decides. The identity's own capability, an npub that cannot sign at all,
+         * is the screen's to add: it is a composition local, not room state.
+         */
+        val canProposeAsGroup: Boolean = false,
         /**
          * Whether this device could open a subgroup here but for the room's own
          * certificate saying `wallet=guarded`: a guarded group's subgroups are

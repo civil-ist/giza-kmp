@@ -1,5 +1,11 @@
 package mobi.giza.compose.ui.composable
 
+import mobi.giza.compose.resources.not_described_yet
+import mobi.giza.compose.resources.no_name_on_this_profile
+import mobi.giza.compose.resources.nostr_profile
+import mobi.giza.compose.ui.composable.navigation.routes.GroupNostrProfileRoute
+import mobi.giza.compose.nostr.GroupNostrProfile
+import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material3.ListItem
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.layout.Arrangement
@@ -643,6 +649,34 @@ fun ChatRoomDetailScreen(
 
                             item {
                                 HorizontalDivider()
+                            }
+
+                            // What the group says about itself on nostr, as the group
+                            // signed it (docs/group-nostr-profile-and-posts.md). A
+                            // Marmot room only: the room's id is the key it signs as,
+                            // and a NIP-17 room has no key of its own to describe.
+                            // Shown to every member -- the profile is worth reading
+                            // without a share -- and the screen behind it is where a
+                            // member who holds one finds the editor.
+                            if (chatRoomDetailUIState.localChatRoom.chatRoom.mlsGroupState != null) {
+                                item {
+                                    GroupNostrProfileRow(
+                                        groupNostrProfile = chatRoomDetailUIState.groupNostrProfile,
+                                        onClick = {
+                                            onNavigateToRoute.invoke(
+                                                GroupNostrProfileRoute(
+                                                    activeUserPublicKey = activeUserPublicKey,
+                                                    chatRoomId = chatRoomId,
+                                                    relayHint = relayHint
+                                                )
+                                            )
+                                        }
+                                    )
+                                }
+
+                                item {
+                                    HorizontalDivider()
+                                }
                             }
 
                             // The room's key, share by share (docs/frost-share-refresh.md,
@@ -1929,3 +1963,44 @@ private fun FoundingMembersCard(
 /** The founders [publicKeys] names, as the screen calls them, in a stable order. */
 private fun ChatRoomDetailUIState.Loaded.founderNamesFor(publicKeys: Set<HexKey>): String =
     publicKeys.map { founderNames[it] ?: it }.sorted().joinToString(", ")
+
+/**
+ * The row on the group's screen that leads to its nostr profile: what the group is
+ * called and its nostr address, or that this device holds no profile for it. The
+ * signing-key card's shape, since both are the group's identity rather than its
+ * members' business.
+ */
+@Composable
+private fun GroupNostrProfileRow(
+    groupNostrProfile: GroupNostrProfile?,
+    onClick: () -> Unit,
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        onClick = onClick
+    ) {
+        ListItem(
+            leadingContent = {
+                Icon(Icons.Default.Badge, contentDescription = Decorative)
+            },
+            trailingContent = {
+                Icon(Icons.Default.ChevronRight, contentDescription = Decorative)
+            },
+            headlineContent = {
+                Text(text = stringResource(Res.string.nostr_profile))
+            },
+            supportingContent = {
+                Text(
+                    text = groupNostrProfile?.let { profile ->
+                        listOfNotNull(
+                            profile.name() ?: stringResource(Res.string.no_name_on_this_profile),
+                            profile.nip05()
+                        ).joinToString(" · ")
+                    } ?: stringResource(Res.string.not_described_yet),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        )
+    }
+}

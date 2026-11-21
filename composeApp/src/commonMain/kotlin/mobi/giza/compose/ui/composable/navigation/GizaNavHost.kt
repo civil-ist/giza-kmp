@@ -1,5 +1,9 @@
 package mobi.giza.compose.ui.composable.navigation
 
+import mobi.giza.compose.ui.composable.navigation.routes.EditGroupNostrProfileRoute
+import mobi.giza.compose.ui.composable.navigation.routes.GroupNostrProfileRoute
+import mobi.giza.compose.ui.composable.EditGroupNostrProfileScreen
+import mobi.giza.compose.ui.composable.GroupNostrProfileScreen
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
 import androidx.compose.material3.MaterialTheme
@@ -1222,6 +1226,46 @@ fun GizaNavHost(
                     onNavigateBack = {
                         navController.popBackStack()
                     },
+                )
+            }
+            // The group's nostr profile: docs/group-nostr-profile-and-posts.md.
+            composable<GroupNostrProfileRoute> { backStackEntry ->
+                val route = backStackEntry.toRoute<GroupNostrProfileRoute>()
+
+                GroupNostrProfileScreen(
+                    activeUserPublicKey = route.activeUserPublicKey,
+                    chatRoomId = route.chatRoomId,
+                    relayHint = route.relayHint,
+                    chatRepository = databaseChatRepository,
+                    onNavigateToRoute = { actionRoute ->
+                        navController.navigate(route = actionRoute)
+                    },
+                    onNavigateBack = {
+                        navController.popBackStack()
+                    }
+                )
+            }
+            composable<EditGroupNostrProfileRoute> { backStackEntry ->
+                val route = backStackEntry.toRoute<EditGroupNostrProfileRoute>()
+
+                EditGroupNostrProfileScreen(
+                    activeUserPublicKey = route.activeUserPublicKey,
+                    chatRoomId = route.chatRoomId,
+                    relayHint = route.relayHint,
+                    chatRepository = databaseChatRepository,
+                    frostSigningRepository = databaseFrostSigningRepository,
+                    onNavigateToRouteAndPopUpInclusive = { signingRoute ->
+                        // Replace the form so back returns to the profile rather
+                        // than to an edit whose proposal has already gone out.
+                        navController.navigate(route = signingRoute) {
+                            popUpTo<EditGroupNostrProfileRoute> {
+                                inclusive = true
+                            }
+                        }
+                    },
+                    onNavigateBack = {
+                        navController.popBackStack()
+                    }
                 )
             }
             composable<ImplementationPendingRoute> { backStackEntry ->
