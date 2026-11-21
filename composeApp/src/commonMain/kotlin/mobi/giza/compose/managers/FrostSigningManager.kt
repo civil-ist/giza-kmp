@@ -658,6 +658,21 @@ object FrostSigningManager {
             return declined
         }
 
+        // A profile or a post that nothing would show once signed: a kind:0 that is
+        // not a profile, a kind:1 with nothing in it. Declined on arrival for the
+        // wallet's reason -- Giza signs only what it can check -- and filed the same
+        // way, so the decline goes out through [advance].
+        // docs/group-nostr-profile-and-posts.md, D5.
+        GroupStatementRefusal.of(unsignedEvents)?.let { why ->
+            logger.w("Signing proposal $sessionId $why; declining")
+            val declined = newSession(sessionId, localChatRoom, innerEvent, userPublicKey, key, signerId, path, generation ?: 0, participantCount = n)
+                .copy(signDeclinedAt = Clock.System.now())
+            database.frostSigningSessionDao().upsert(declined)
+            database.frostSigningSessionDao().upsertItems(itemsOver(sessionId, unsignedEvents))
+            announceStarted(database, declined)
+            return declined
+        }
+
         // A change to a governed room whose commit does not say what its statement
         // says -- or that the group's door would refuse anyway -- is declined before
         // anybody is asked, for the wallet's reason: a device that signs what it
@@ -1007,6 +1022,15 @@ object FrostSigningManager {
     private fun isWalletSession(session: FrostSigningSession, items: List<FrostSigningItem>): Boolean =
         session.subject != FrostSigningSubject.EVENTS ||
             items.any { item -> Event.fromJsonOrNull(item.unsignedEventJson)?.let(WalletRefusal::of) != null }
+
+    /**
+     * Events [GroupStatementRefusal] says nothing would show once signed: a profile
+     * no reader could parse, a post with nothing in it.
+     * docs/group-nostr-profile-and-posts.md, D5.
+     */
+    private fun isUnshowableSession(session: FrostSigningSession, items: List<FrostSigningItem>): Boolean =
+        session.subject == FrostSigningSubject.EVENTS &&
+            items.any { item -> Event.fromJsonOrNull(item.unsignedEventJson)?.let(GroupStatementRefusal::of) != null }
 
     private fun isFromCoordinator(
         session: FrostSigningSession,
@@ -2126,6 +2150,15 @@ object FrostSigningManager {
             return
         }
 
+        // The same backstop for a profile or a post nothing would show, for a
+        // session an older build filed before it declined those on arrival.
+        if (isUnshowableSession(session, items)) {
+            logger.w("Session $sessionId signs a profile or a post nothing could show; declining")
+            update(database, session) { it.copy(signDeclinedAt = Clock.System.now()) }
+            advance(database, localChatRoom, sessionId)
+            return
+        }
+
         update(database, session) { it.copy(signApprovedAt = Clock.System.now()) }
 
         logger.i("Session $sessionId: signing approved")
@@ -2606,6 +2639,7 @@ object FrostSigningManager {
         val items = database.frostSigningSessionDao().getItems(session.id)
         val reason = when {
             isWalletSession(session, items) -> WalletRefusal.REASON
+            isUnshowableSession(session, items) -> GroupStatementRefusal.REASON
             !holdsShareFor(database, session) -> GENERATION_REFUSAL
             else -> "Declined to sign"
         }

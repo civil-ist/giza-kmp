@@ -32,7 +32,7 @@ class RelaysSocketManager(
     private val relayRepository: mobi.giza.compose.repository.RelayRepository,
     /** Injectable so that a test can drive the identity observer on a dispatcher it controls. */
     private val scope: CoroutineScope = CoroutineScope(Dispatchers.IO),
-) : LiveSubscriptionTransport {
+) : LiveSubscriptionTransport, EventPublishTransport {
     val logger = Logger.withTag("RelaysSocketManager")
     private val relayPoolsMutex = Mutex()
 
@@ -116,7 +116,7 @@ class RelaysSocketManager(
     }
 
     @Throws(mobi.giza.compose.exceptions.NostrPublishException::class, kotlin.coroutines.cancellation.CancellationException::class)
-    suspend fun publishEvent(nostrEvent: mobi.giza.compose.database.model.NostrEvent, relays: Set<mobi.giza.compose.network.dto.RelayDTO>): Flow<NostrPublishResult> {
+    override suspend fun publishEvent(nostrEvent: mobi.giza.compose.database.model.NostrEvent, relays: Set<mobi.giza.compose.network.dto.RelayDTO>): Flow<NostrPublishResult> {
         logger.d("publishEvent: $nostrEvent")
         return relayPool.publishEvent(
             nostrEvent = nostrEvent,

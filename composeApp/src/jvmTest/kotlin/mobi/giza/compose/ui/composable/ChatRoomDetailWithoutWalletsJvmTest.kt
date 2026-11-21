@@ -42,15 +42,6 @@ class ChatRoomDetailWithoutWalletsJvmTest {
     }
 
     @Test
-    fun `the group's screen has no nostr profile, relays, posts or paste`() = render(state()) {
-        onNodeWithText("Nostr profile").assertDoesNotExist()
-        onNodeWithText("Relays").assertDoesNotExist()
-        onNodeWithText("Posts").assertDoesNotExist()
-        onNodeWithText("Propose event").assertDoesNotExist()
-        onNodeWithText("Subgroups").assertIsDisplayed()
-    }
-
-    @Test
     fun `a group that can sign offers a subgroup`() = render(state(canAddSubgroup = true)) {
         onNodeWithText("Add subgroup").assertIsDisplayed()
         onNodeWithText("must keep guarded wallets", substring = true).assertDoesNotExist()
