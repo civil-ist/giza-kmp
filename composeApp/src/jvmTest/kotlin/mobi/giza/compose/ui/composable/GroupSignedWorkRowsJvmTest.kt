@@ -2,6 +2,7 @@ package mobi.giza.compose.ui.composable
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
@@ -19,7 +20,9 @@ import mobi.giza.compose.ui.composable.GroupSignedWorkFixtures.post
 import mobi.giza.compose.ui.composable.GroupSignedWorkFixtures.profile
 import mobi.giza.compose.ui.composable.navigation.routes.GroupNostrProfileRoute
 import mobi.giza.compose.ui.composable.navigation.routes.GroupPostsRoute
+import mobi.giza.compose.ui.composable.navigation.routes.ProposeGroupEventRoute
 import mobi.giza.compose.ui.composable.navigation.routes.Route
+import mobi.giza.compose.ui.composable.widgets.LocalCanSign
 import mobi.giza.compose.ui.composable.widgets.ProvideSnackbarHost
 import mobi.giza.compose.ui.theme.GizaTheme
 import mobi.giza.compose.ui.view.state.ChatRoomDetailUIState
@@ -28,7 +31,7 @@ import kotlin.test.assertEquals
 
 /**
  * The rows on the group's screen that lead to what the group says as itself on
- * nostr: its profile and its posts (docs/group-nostr-profile-and-posts.md).
+ * nostr: its profile, its posts, and the paste (docs/group-nostr-profile-and-posts.md).
  *
  * The relay lists were not brought back with them (D1), so their row stays absent.
  */
@@ -100,6 +103,33 @@ class GroupSignedWorkRowsJvmTest {
     }
 
     @Test
+    fun `a member who can propose is offered the paste, and it opens`() {
+        var opened: Route? = null
+
+        render(state(groupNostrProfile = profile), onNavigateToRoute = { opened = it }) {
+            onNodeWithText("Propose event").assertIsDisplayed().performClick()
+        }
+
+        assertEquals(ProposeGroupEventRoute(activeUserPublicKey, chatRoomId, relayHint = null), opened)
+    }
+
+    @Test
+    fun `a member who cannot propose is not offered the paste`() = render(
+        state(groupNostrProfile = profile, canProposeAsGroup = false)
+    ) {
+        onNodeWithText("Nostr profile").assertIsDisplayed()
+        onNodeWithText("Propose event").assertDoesNotExist()
+    }
+
+    @Test
+    fun `an identity that cannot sign is not offered the paste`() = render(
+        state(groupNostrProfile = profile),
+        identityCanSign = false,
+    ) {
+        onNodeWithText("Propose event").assertDoesNotExist()
+    }
+
+    @Test
     fun `there is no relays row`() = render(state(groupNostrProfile = profile)) {
         onNodeWithText("Relays").assertDoesNotExist()
         onNodeWithText("Subgroups").assertIsDisplayed()
@@ -125,11 +155,13 @@ class GroupSignedWorkRowsJvmTest {
     private fun render(
         uiState: ChatRoomDetailUIState,
         onNavigateToRoute: (Route) -> Unit = {},
+        identityCanSign: Boolean = true,
         assertions: ComposeUiTest.() -> Unit
     ) = runDesktopComposeUiTest(width = 400, height = 4000) {
         setContent {
             GizaTheme {
                 ProvideSnackbarHost {
+                    CompositionLocalProvider(LocalCanSign provides identityCanSign) {
                     Box(modifier = Modifier.fillMaxSize()) {
                         ChatRoomDetailScreen(
                             activeUserPublicKey = activeUserPublicKey,
@@ -142,6 +174,7 @@ class GroupSignedWorkRowsJvmTest {
                             onPopBackToRoute = {},
                             onNavigateBack = {},
                         )
+                    }
                     }
                 }
             }

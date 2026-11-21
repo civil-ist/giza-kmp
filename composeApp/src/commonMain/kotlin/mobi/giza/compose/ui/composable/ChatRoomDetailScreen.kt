@@ -1,5 +1,9 @@
 package mobi.giza.compose.ui.composable
 
+import mobi.giza.compose.ui.composable.widgets.LocalCanSign
+import mobi.giza.compose.resources.propose_event
+import mobi.giza.compose.ui.composable.navigation.routes.ProposeGroupEventRoute
+import androidx.compose.material.icons.filled.DataObject
 import mobi.giza.compose.resources.n_posts
 import mobi.giza.compose.resources.one_post
 import mobi.giza.compose.resources.no_posts_yet
@@ -255,6 +259,10 @@ fun ChatRoomDetailScreen(
 
     // Read outside the click handlers: stringResource and rememberNotifier are both
     // composable, and a lambda passed to onClick is not.
+    // Read here rather than in the list's DSL, which is not composable: whether the
+    // identity can sign at all, for the one write entrance below that is not its own
+    // screen. docs/npub-sign-in.md.
+    val identityCanSign = LocalCanSign.current
     val notify = rememberNotifier(rememberCoroutineScope())
     val removalRequested = stringResource(Res.string.member_removal_requested)
     val couldNotLeave = stringResource(Res.string.couldn_t_leave_the_group)
@@ -695,6 +703,40 @@ fun ChatRoomDetailScreen(
                                             )
                                         }
                                     )
+                                }
+
+                                // The untyped way in: an unsigned event, pasted. It
+                                // lands on its kind's screen above once the quorum
+                                // signs. Behind the same gate as the editors, and the
+                                // identity's: an npub-only profile cannot propose.
+                                // docs/group-nostr-profile-and-posts.md, D9.
+                                if (chatRoomDetailUIState.canProposeAsGroup && identityCanSign) {
+                                    item {
+                                        TextButton(
+                                            onClick = {
+                                                onNavigateToRoute.invoke(
+                                                    ProposeGroupEventRoute(
+                                                        activeUserPublicKey = activeUserPublicKey,
+                                                        chatRoomId = chatRoomId,
+                                                        relayHint = relayHint
+                                                    )
+                                                )
+                                            }
+                                        ) {
+                                            Icon(
+                                                Icons.Default.DataObject,
+                                                contentDescription = Decorative
+                                            )
+
+                                            Spacer(
+                                                modifier = Modifier.width(
+                                                    MaterialTheme.spacing.space125
+                                                )
+                                            )
+
+                                            Text(stringResource(Res.string.propose_event))
+                                        }
+                                    }
                                 }
 
                                 item {
