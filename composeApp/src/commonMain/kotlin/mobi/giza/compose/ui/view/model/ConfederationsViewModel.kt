@@ -11,6 +11,7 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import mobi.giza.compose.repository.ChatRepository
 import mobi.giza.compose.repository.ConfederationRepository
@@ -44,13 +45,17 @@ class ConfederationsViewModel(
                 chatRepository.canSign(chatRoomId) &&
                 confederationRepository.isAdmin(chatRoomId, activeUserPublicKey)
 
-            confederationRepository.observeStatusesNaming(chatRoomId).collect { statuses ->
+            combine(
+                confederationRepository.observeStatusesNaming(chatRoomId),
+                confederationRepository.observeConfederationsOf(chatRoomId),
+            ) { statuses, formed -> statuses to formed.map { it.proposalId }.toSet() }.collect { (statuses, formed) ->
                 confederationsUIState = ConfederationsUIState.Loaded(
                     localChatRoom = localChatRoom,
                     proposals = statuses.map { status ->
                         ConfederationsUIState.Item(
                             status = status,
                             proposerName = confederationRepository.nameOf(status.proposal.proposingGroup, chatRoomId),
+                            formed = status.proposal.id in formed,
                         )
                     },
                     canPropose = canPropose,

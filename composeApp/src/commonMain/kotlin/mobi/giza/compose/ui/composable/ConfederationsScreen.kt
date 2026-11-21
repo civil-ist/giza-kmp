@@ -34,6 +34,7 @@ import mobi.giza.compose.repository.ConfederationRepository
 import mobi.giza.compose.resources.Res
 import mobi.giza.compose.resources.confederation_accepted
 import mobi.giza.compose.resources.confederation_expired
+import mobi.giza.compose.resources.confederation_formed
 import mobi.giza.compose.resources.confederation_groups_to_act
 import mobi.giza.compose.resources.confederation_open
 import mobi.giza.compose.resources.confederation_proposed_by
@@ -174,7 +175,9 @@ private fun ConfederationProposalCard(item: ConfederationsUIState.Item, onClick:
         ListItem(
             leadingContent = { Icon(Icons.Default.Hub, contentDescription = Decorative) },
             trailingContent = { Icon(Icons.Default.ChevronRight, contentDescription = Decorative) },
-            overlineContent = { Text(text = stateLabel(status.state)) },
+            overlineContent = {
+                Text(text = if (item.formed) stringResource(Res.string.confederation_formed) else stateLabel(status.state))
+            },
             headlineContent = { Text(text = proposal.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
             supportingContent = {
                 Column {

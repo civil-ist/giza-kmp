@@ -86,6 +86,9 @@ import mobi.giza.compose.nostr.MarmotProfile
 import mobi.giza.compose.extensions.exporterSecret
 import mobi.giza.compose.nostr.Relays
 import mobi.giza.compose.nostr.dkg.DkgRitualEvents
+import mobi.giza.compose.nostr.confederation.ConfederationRitualEvents
+import mobi.giza.compose.managers.ConfederationRitualManager
+import mobi.giza.compose.ExperimentalFeatures
 import mobi.giza.compose.nostr.frost.ShareRefreshEvents
 import mobi.giza.compose.nostr.frost.ShareRepairEvents
 import mobi.giza.compose.nostr.frost.FrostSigningEvents
@@ -1037,6 +1040,37 @@ abstract class NostrDao(
                                         userPublicKey = activeKeyPair.pubKey.toHex(),
                                         nostrPrivateKey = activeKeyPair.privKey!!
                                     )
+                                }
+                            } else if (ConfederationRitualEvents.isRitualKind(decryptedGiftWrapPayload.kind)) {
+                                // A confederation's key ceremony, in the NIP-17 room its
+                                // coordinator opened over every admin of every group
+                                // (docs/confederation.md, Phase 11). The room is made on
+                                // demand from the p-tags, as for a group's own ceremony,
+                                // and the manager is idempotent.
+                                if (ExperimentalFeatures.confederation) {
+                                    val localChatRoom = getOrCreateNip17ChatRoom(
+                                        decryptedGiftWrapPayload = decryptedGiftWrapPayload,
+                                        activeKeyPair = activeKeyPair,
+                                        nostrEventId = nostrEvent.id,
+                                        relayURL = relayURL
+                                    )
+                                    if (localChatRoom != null) {
+                                        ConfederationRitualManager.process(
+                                            database = database,
+                                            localChatRoom = localChatRoom,
+                                            innerEvent = Event(
+                                                id = decryptedGiftWrapPayload.id,
+                                                pubKey = decryptedGiftWrapPayload.publicKey,
+                                                createdAt = decryptedGiftWrapPayload.createdAt.epochSeconds,
+                                                kind = decryptedGiftWrapPayload.kind,
+                                                tags = decryptedGiftWrapPayload.tags,
+                                                content = decryptedGiftWrapPayload.content,
+                                                sig = ""
+                                            ),
+                                            userPublicKey = activeKeyPair.pubKey.toHex(),
+                                            nostrPrivateKey = activeKeyPair.privKey!!
+                                        )
+                                    }
                                 }
                             } else if (FrostSigningEvents.isFrostSigningKind(decryptedGiftWrapPayload.kind)) {
                                 // A FROST signing message for one of our NIP-17

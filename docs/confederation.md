@@ -35,14 +35,19 @@ Read these first:
   the cryptography this plan ends on, and why that cryptography cannot run across devices
   yet.
 
-Written against `c9e6f07c` on 2026-11-21. **Part A is built** (phases 0 to 8) on
-`claude/confederation-implementation-plan-a24dc6`, one commit per phase, behind
-`ExperimentalFeatures.confederation`. Phases 9 to 16 wait on upstream (see the next section).
-jvmTest went from 1,569 to 1,601, all passing, and `./gradlew check` passes: `m3Audit`, `brandAudit` and `walletAudit` are at
-their budgets, and `compileDebugKotlinAndroid` builds.
+Written against `c9e6f07c` on 2026-11-21. **Parts A and B are built**, behind
+`ExperimentalFeatures.confederation`, one commit per phase: Part A (phases 0 to 8) on
+`claude/confederation-implementation-plan-a24dc6`, Phase 9 upstream
+([confederation-upstream.md](./confederation-upstream.md)), and Part B (phases 10 to 13) on
+`claude/confederation-part-b` from `ba3800e1`. Part C (phases 14 to 16) is next; nothing upstream
+blocks it now. jvmTest went from 1,569 to 1,621, all passing, and `./gradlew check` passes:
+`m3Audit`, `brandAudit` and `walletAudit` are at their budgets, and `compileDebugKotlinAndroid`
+builds.
 
 **Not done:** nothing here has run on a device. No proposal has crossed real relays between
-real groups, and no iOS build has been made. The phases are kept as written, because they are
+real groups, no ceremony has run on more than one real device, and no iOS build has been made.
+Upstream's independent review of the step interface is still pending
+(`doc/confederation-review.md` section 21), which is why the flag stays off in release. The phases are kept as written, because they are
 the reasoning. Where the build chose differently:
 
 | what the plan said | what it turned out to be |
@@ -60,6 +65,15 @@ the reasoning. Where the build chose differently:
 | Phase 7: invitations feed `observeProposalsAwaitingYou` | not done. That feed is shaped around FROST sessions; the transcript line is the notice |
 | Phase 7: the run on `SignedGroupKeyStateTest`'s harness | `ConfederationNetworkJvmTest`, its own three groups of three devices each, with real FROST signatures and relays as copies. It found an answer filed before its proposal losing its line; a proposal now writes the lines for answers already held |
 | Phase 8: the coordinator decrypts | with the active identity's own key, so an npub-only identity that coordinated (it cannot, since it cannot propose) would see nothing |
+| Phase 10: hash inputs only | `ConfederationRosterBuilder` also writes the roster's bytes: upstream has `fromData` and no builder |
+| Phase 11: one host key message per role | one message per person per step, a value per role keyed by group, so a person in two groups joins once |
+| Phase 11: 30386, the coordinator's certificate | not sent. Every device assembles the certified genesis itself from evidence it already holds, so nobody can hand one over |
+| Phase 11: investigation (30388) | not built. A decryption fault names "a participant or the coordinator" and ends the ceremony |
+| Phase 11: the coordinator's device opens it on its own | a button on the proposal screen once the outcome is ready; opening is the coordinator's join |
+| Phase 11: a group's admins checked through its sealed list | the admins compared on their own, so a member without a share (and so without the threshold) still checks; the threshold where it can be read |
+| Phase 12: `ConfederationKeyStateEvent` (30389) | not built. Every founding member holds the record; `ConfederationFormation.verifies` checks it. A member added later needs one, and that waits for Part C's governance |
+| Phase 12: a line posted into each group's room by the coordinator | a line each admin's own device writes in its own group rooms, sending nothing |
+| Phase 13: `MarmotGroupCreation.createForConfederation` | `ConfederationFollowThrough` calling `MarmotGroupCreation.create` directly, as subgroups do |
 
 ## Progress
 
@@ -74,6 +88,10 @@ the reasoning. Where the build chose differently:
 | 6 | done. Four system lines (`TYPE_CONFEDERATION_PROPOSED`, `…_ACCEPTED`, `…_REJECTED`, `…_WITHDRAWN`) written by `ConfederationManager.record` in every local room the proposal names, once per event because the event row is written once. No line for an expiry: nothing happens at an expiry to write one from. A "Confederations" row on the group's screen while the flag is on, for every member of a Marmot room. `ConfederationsScreen` watches every proposal naming the group. `ProposeConfederationScreen` looks every group up on the relays, this one included, and its button waits on a name, an admin, a share, a group that can take part and every group found. Relay hints are not written yet: the profile lookup does not say which relay answered. Its view model's state is a `MutableStateFlow` updated atomically, because a lookup settling on an IO thread and a group added on the main one lost updates under the full suite. `ConfederationRepository.NO_OP_CONFEDERATION_REPOSITORY` for fakes. `ProposeConfederationViewModelJvmTest` 8/8, `ConfederationScreensJvmTest` 4/4, `ConfederationStorageJvmTest` 9/9. jvmTest 1,591, `m3Audit`, brand and wallet audits clean |
 | 7 | done but for the badge. `ConfederationProposalScreen`, opened from each card: the proposal, its coordinator, every group's answer, and for a member with a share either both answers (in an invited group that has not answered) or withdrawal (in the proposing group), giving way to a pending answer's session. The approval screen shows D6's notes: the groups by name, `T`, the coordinator, what an acceptance discloses, and each listed group with no public profile on this device, as a warning. `ConfederationNetworkJvmTest` 3/3 is the plan's three-group run: real FROST signatures per group, relays as copies, every device on every group agreeing on `REJECTED` and then on `ACCEPTED`, and the coordinator opening each group's admins. It found answers filed before their proposal losing their line, since a proposal and its proposer's acceptance share a second and relay order is by id; a proposal now writes the lines for answers already held. **Not done:** invitations do not feed `observeProposalsAwaitingYou`, which is FROST-session shaped; the transcript line is the notice. jvmTest 1,598 |
 | 8 | done. `ConfederationManager.outcome` on the coordinator's device opens each acceptance with the active identity's key, checks each list names its group and proposal, counts roles (refusing more than 128, noting more than 16), names any listed group with no public profile on this device as what stands in the way, and lists admins who sit in more than one group. The proposal screen shows it once every group has accepted, ending on "the confederation's key ceremony is not available in this version yet". Withdrawal was built with the answers in Phases 3 and 7. `ConfederationNetworkJvmTest` 5/5, `ConfederationStorageJvmTest` 11/11 |
+| 10 | done. `ConfederationRosterBuilder` writes upstream's RPD bytes itself, since `ConfederationRoster` has only `fromData`: big-endian, a 96-byte header, 20 bytes a group, 69 a role. `plan` refuses rather than repairs (a list for another group or proposal, a missing acceptance, more than 128 roles). Host keys are `sha256(HOST_KEY_TAG ‖ nsec ‖ group ‖ proposal id)`, so one person holds a different key per role and per confederation. `ConfederationRosterBuilderJvmTest` 7/7: the roster parses, is byte-identical under any input order, and its `dkgLocal` key signs as the room's id |
+| 11 | done. `ConfederationRitualManager` over upstream's `ConfederationDkg`, in a NIP-17 room the coordinator opens over every admin (with placeholder profiles for members this device has none for). Kinds 30380 (opening), 30381 (host keys), 30382 (dealings), 30383 (roster and broadcast), 30384 (authorizations), 30385 (acknowledgments), 30387 (failure). One message per person per step, one value per role, keyed by group. **No 30386:** every device assembles the certified genesis itself from evidence it already holds, so nobody can hand one over. **No investigation (30388):** a decryption fault names "a participant or the coordinator" and ends the ceremony. Before joining, a device checks the proposal and acceptances are their groups' own, every acceptance opens with its disclosed key, the room is exactly the roster's people, and each group it is in still has the admins it accepted with, compared on their own so a member without a share still checks. Joining is the only approval; dealer seeds are erased once dealt; every role derives its key state itself and the coordinator's roster must match byte for byte. Schema 44. The coordinator opens it by a button on the proposal screen rather than on its own. `ConfederationRitualScreen`, with a join, each step's named waits and abandon. `ConfederationCeremonyJvmTest` 7/7: three groups of three on nine devices reach one key that signs as the room once each recovery package is opened; one person in two groups; a holdout and abandon; a disclosed key that does not open; a substituted roster; admins changed; messages before the opening. jvmTest 1,619 |
+| 12 | done. `ConfederationFormation.onComplete` files a `Confederation` (room id, X, roster, key state, genesis, the `(configSeq, rpdHash, ksdHash)` triple, this device's recovery packages) and `ConfederationMember` rows, folded into schema 44 since it has not shipped. The genesis is verified against the key state before anything is written. A line goes into each of this device's own member groups' rooms; nothing is sent to them. **No 30389 key-state event:** every founding member of the room took part and holds the record, so `ConfederationFormation.verifies` checks the stored descriptors instead; a member added later needs one, which waits for Part C's governance. A formed confederation reads "Formed" on the group's list. `ConfederationCeremonyJvmTest` now also checks every device files the same verified confederation under the room its key derives |
+| 13 | done. `ConfederationFollowThrough` on the coordinator's device makes the room once every member's key package is in, retrying when one arrives, through `MarmotGroupCreation.create` rather than a new `createForConfederation`: id `marmotGroupId(02‖X)`, a random routing address, every role holder a member and an admin, `#name`, born governed with `Quorum.minimumAdmins(T)`. A record that no longer verifies, or a device holding no role, makes no room. Adoption needs no new check: every founding member holds the `Confederation` row under the room's id, and `confederationOfRoom` reads it only if it verifies. The room's screen says whose room it is and that its members are fixed until the confederation can sign. `ConfederationCeremonyJvmTest` 9/9. `./gradlew check` passes, jvmTest 1,621 |
 
 ---
 
@@ -665,7 +683,7 @@ withdraw, and the coordinator's device ends holding three verified admin lists.
 
 ---
 
-# Part B: forming (blocked on upstream)
+# Part B: forming
 
 ## Phase 9: the upstream prerequisite
 

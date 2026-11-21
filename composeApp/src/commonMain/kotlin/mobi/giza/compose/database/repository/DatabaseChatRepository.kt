@@ -79,6 +79,10 @@ import mobi.giza.compose.managers.ShareRepairManager
 import mobi.giza.compose.ExperimentalFeatures
 import mobi.giza.compose.managers.ChronicleManager
 import mobi.giza.compose.managers.FrostSigningManager
+import mobi.giza.compose.extensions.toHex
+import mobi.giza.compose.managers.ConfederationRitualManager
+import mobi.giza.compose.managers.ConfederationFormation
+import mobi.giza.compose.managers.ConfederationFollowThrough
 import mobi.giza.compose.managers.GroupKeyStateManager
 import mobi.giza.compose.managers.MarmotGroupCreation
 import mobi.giza.compose.managers.SubgroupManager
@@ -159,6 +163,19 @@ class DatabaseChatRepository(
         // without a demoted member, a promotion's next steps.
         // docs/member-admin-promotion.md, Phases 8 and 9.
         launch { GovernanceFollowThrough.observe(database = database, keyPair = keyPair) }
+        // A confederation's key ceremony this device joined, moved as far as its stored
+        // messages allow, as ChillDKG's are on resume. docs/confederation.md, Phase 11.
+        if (ExperimentalFeatures.confederation) {
+            // A formed confederation's room, made by its coordinator's device.
+            // docs/confederation.md, Phase 13.
+            launch { ConfederationFollowThrough.observe(database = database, chatRepository = this@DatabaseChatRepository, keyPair = keyPair) }
+            keyPair.privKey?.let { secret ->
+                launch {
+                    runCatching { ConfederationRitualManager.resumeRunning(database, keyPair.pubKey.toHex(), secret) }
+                        .onFailure { logger.e("Could not resume confederation ceremonies", it) }
+                }
+            }
+        }
         Unit
     }
 
@@ -248,6 +265,11 @@ class DatabaseChatRepository(
 
     override suspend fun confederationProposalCount(chatRoomId: String): Int =
         database.confederationDao().getProposalsNaming(chatRoomId).size
+
+    override suspend fun confederationOfRoom(chatRoomId: String): String? =
+        database.confederationCeremonyDao().getConfederation(chatRoomId)
+            ?.takeIf { ConfederationFormation.verifies(it) }
+            ?.name
 
     override suspend fun canSign(chatRoomId: String): Boolean = try {
         FrostSigningManager.canSign(database, chatRoomId)

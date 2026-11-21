@@ -7,6 +7,8 @@ import mobi.giza.compose.ui.composable.BroadcastGroupSignedEventScreen
 import mobi.giza.compose.ui.composable.navigation.routes.AddGroupPostRoute
 import mobi.giza.compose.ui.composable.navigation.routes.ConfederationsRoute
 import mobi.giza.compose.ui.composable.navigation.routes.ConfederationProposalRoute
+import mobi.giza.compose.ui.composable.navigation.routes.ConfederationRitualRoute
+import mobi.giza.compose.ui.composable.ConfederationRitualScreen
 import mobi.giza.compose.ui.composable.ConfederationProposalScreen
 import mobi.giza.compose.ui.composable.navigation.routes.ProposeConfederationRoute
 import mobi.giza.compose.ui.composable.ConfederationsScreen
@@ -1314,6 +1316,16 @@ fun GizaNavHost(
                     chatRepository = databaseChatRepository,
                     confederationRepository = databaseConfederationRepository,
                     onNavigateToRoute = { actionRoute -> navController.navigate(route = actionRoute) },
+                    onNavigateBack = { navController.popBackStack() }
+                )
+            }
+            composable<ConfederationRitualRoute> { backStackEntry ->
+                val route = backStackEntry.toRoute<ConfederationRitualRoute>()
+
+                ConfederationRitualScreen(
+                    activeUserPublicKey = route.activeUserPublicKey,
+                    proposalId = route.proposalId,
+                    confederationRepository = databaseConfederationRepository,
                     onNavigateBack = { navController.popBackStack() }
                 )
             }
