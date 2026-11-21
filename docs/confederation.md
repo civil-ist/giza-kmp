@@ -669,6 +669,8 @@ withdraw, and the coordinator's device ends holding three verified admin lists.
 
 ## Phase 9: the upstream prerequisite
 
+Planned in detail, level by level, in [confederation-upstream.md](./confederation-upstream.md).
+
 Not Giza work, but Part B cannot start without it. Giza needs these to be public in zkp,
 bound in secp256k1-kmp, and wrapped in bitcoin-kmp. The names are from zkp's static
 functions:
