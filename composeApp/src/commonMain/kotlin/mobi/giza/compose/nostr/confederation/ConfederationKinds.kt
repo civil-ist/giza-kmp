@@ -20,7 +20,10 @@ object ConfederationKinds {
     const val REJECTION: Kind = 9432
     const val WITHDRAWAL: Kind = 9433
 
-    val ALL: Set<Kind> = setOf(PROPOSAL, ACCEPTANCE, REJECTION, WITHDRAWAL)
+    /** The confederation's own public statement of which groups it is made of (Phase 15). Signed by the confederation. */
+    const val CHARTER: Kind = 9434
+
+    val ALL: Set<Kind> = setOf(PROPOSAL, ACCEPTANCE, REJECTION, WITHDRAWAL, CHARTER)
 
     /** The answers a group can give, and the one a proposing group can take back. */
     val ANSWERS: Set<Kind> = setOf(ACCEPTANCE, REJECTION, WITHDRAWAL)

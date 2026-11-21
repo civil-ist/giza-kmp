@@ -16,6 +16,7 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
 import kotlin.time.Instant
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.builder.getRoomDatabase
@@ -28,6 +29,7 @@ import mobi.giza.compose.database.model.Profile
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
 import mobi.giza.compose.extensions.toHex
 import mobi.giza.compose.nostr.GroupNostrProfile
+import mobi.giza.compose.nostr.confederation.ConfederationCharterEvent
 import mobi.giza.compose.nostr.confederation.ConfederationRitualEvents
 import mobi.giza.compose.nostr.confederation.ConfederationSigningEvents
 import mobi.giza.compose.nostr.frost.GroupKeyStateEvent
@@ -213,5 +215,45 @@ class ConfederationSigningJvmTest {
     fun `a confederation signs only its profile and its posts`() {
         assertFailsWith<IllegalArgumentException> { propose(kind = 30023, content = "long form") }
         assertFailsWith<IllegalArgumentException> { propose(kind = TextNoteEvent.KIND, content = "  ") }
+    }
+
+    // ---- Phase 15: the charter ------------------------------------------------------------
+
+    @Test
+    fun `a charter naming exactly its groups is signed, filed and owed to relays`() {
+        val polisMember = devices.getValue(npub(secret(22)))
+        runBlocking {
+            polisMember.db.chatRoomDao().upsert(ChatRoom(id = groups[1], userPublicKey = polisMember.person, subject = "#Polis", description = null, mlsGroupState = "00"))
+        }
+        val (kind, tags, content) = runBlocking { assertNotNull(ConfederationSigningManager.charterTemplate(proposer.db, confederation.id)) }
+        val attempt = runBlocking { ConfederationSigningManager.propose(proposer.db, proposer.room, proposer.person, kind, tags, content, proposer.nsec) }
+        pump()
+        approve(attempt.id, people - 11)
+        pump()
+
+        attempts(attempt.id).values.forEach { assertEquals(ConfederationSigningStage.COMPLETE, it?.stage, it?.failureReason) }
+        val signed = Event.fromJson(attempts(attempt.id).getValue(proposer.person)!!.signedEventJson!!)
+        runBlocking {
+            val owed = proposer.db.confederationDao().observeUnpublished().first()
+            assertEquals(listOf(signed.id), owed.map { it.id }, "the proposer's device owes it to relays")
+            assertEquals(groups.toSet(), proposer.db.confederationDao().getEvent(signed.id)?.let { listOf(it) }?.let {
+                ConfederationCharterEvent.parse(it.single().toEvent())?.groups?.toSet()
+            })
+            assertTrue(
+                polisMember.db.chatMessageDao().getChatMessagesByChatRoomId(groups[1])
+                    .any { it.chatMessage.content.contains("signed its charter") },
+                "Polis's room hears of it",
+            )
+        }
+    }
+
+    @Test
+    fun `a charter that leaves out a group is refused`() {
+        val wrong = ConfederationCharterEvent.assembleTags(confederation.name, groups.take(2))
+        assertFailsWith<IllegalArgumentException> {
+            runBlocking {
+                ConfederationSigningManager.propose(proposer.db, proposer.room, proposer.person, ConfederationCharterEvent.KIND, wrong, "x", proposer.nsec)
+            }
+        }
     }
 }

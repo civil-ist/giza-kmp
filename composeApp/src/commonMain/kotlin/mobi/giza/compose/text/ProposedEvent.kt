@@ -4,6 +4,7 @@ import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.metadata.MetadataEvent
 import com.vitorpamplona.quartz.nip10Notes.TextNoteEvent
+import mobi.giza.compose.nostr.confederation.ConfederationCharterEvent
 import mobi.giza.compose.nostr.confederation.ConfederationKinds
 import mobi.giza.compose.nostr.confederation.ConfederationProposalEvent
 import mobi.giza.compose.managers.SharedKeyDerivation
@@ -123,6 +124,10 @@ object ProposedEvent {
                     "${proposal.threshold} of ${proposal.groups.size} groups to act",
             )
         } ?: Summary(label = "A confederation that cannot be read", detail = "")
+
+        ConfederationKinds.CHARTER -> ConfederationCharterEvent.parse(event)?.let { charter ->
+            Summary(label = "The confederation's charter", detail = "${charter.name}, naming its ${charter.groups.size} groups")
+        } ?: Summary(label = "A charter that cannot be read", detail = "")
 
         ConfederationKinds.ACCEPTANCE -> Summary(
             label = "Accepting a confederation",

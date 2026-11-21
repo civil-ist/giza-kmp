@@ -39,6 +39,7 @@ import mobi.giza.compose.database.model.GroupSignedEvent
 import mobi.giza.compose.database.model.MarmotInnerEvent
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
 import mobi.giza.compose.extensions.toHex
+import mobi.giza.compose.nostr.confederation.ConfederationCharterEvent
 import mobi.giza.compose.nostr.confederation.ConfederationRitualEvents
 import mobi.giza.compose.nostr.confederation.ConfederationRosterBuilder
 import mobi.giza.compose.nostr.confederation.ConfederationRosterBuilder.Plan
@@ -76,8 +77,8 @@ object ConfederationSigningManager {
 
     private fun signerKey(user: HexKey, attemptId: String, role: ConfederationRoleId) = "$user/$attemptId/${role.groupId}:${role.adminId}"
 
-    /** The kinds a confederation signs here: its profile and its posts (Phase 15). */
-    val SIGNABLE_KINDS: Set<Kind> = setOf(MetadataEvent.KIND, TextNoteEvent.KIND)
+    /** The kinds a confederation signs here: its profile, its posts and its charter (Phase 15). */
+    val SIGNABLE_KINDS: Set<Kind> = setOf(MetadataEvent.KIND, TextNoteEvent.KIND, ConfederationCharterEvent.KIND)
 
     const val RESTARTED = "A device restarted while signing, so this attempt cannot finish. Propose it again"
 
@@ -113,11 +114,29 @@ object ConfederationSigningManager {
     /** Why this device would not sign [event] for [held]'s confederation, or null. */
     private fun refusalOf(held: Held, event: Event): String? = when {
         event.pubKey != held.confederation.id -> "The event is not authored by the confederation"
-        event.kind !in SIGNABLE_KINDS -> "A confederation signs only its profile and its posts here"
+        event.kind !in SIGNABLE_KINDS -> "A confederation signs only its profile, its posts and its charter here"
+        event.kind == ConfederationCharterEvent.KIND && !isTrueCharter(held, event) ->
+            "The charter does not name exactly this confederation's groups, under its name"
         event.kind == MetadataEvent.KIND && GroupStatementRefusal.isUnreadableProfile(event.tags, event.content) -> GroupStatementRefusal.REASON
         event.kind == TextNoteEvent.KIND && GroupStatementRefusal.isBlankPost(event.content) -> GroupStatementRefusal.REASON
         EventHasher.hashId(event.pubKey, event.createdAt, event.kind, event.tags, event.content) != event.id -> "The event's id is not the hash of its fields"
         else -> null
+    }
+
+    /** A charter names exactly the groups the confederation was formed from, under its name. */
+    private fun isTrueCharter(held: Held, event: Event): Boolean {
+        val charter = ConfederationCharterEvent.parse(event) ?: return false
+        return charter.groups.toSet() == held.plan.groups.toSet() && charter.name == held.confederation.name
+    }
+
+    /** The charter [held]'s confederation would sign: its groups, under its name. */
+    suspend fun charterTemplate(database: GizaDatabase, confederationId: HexKey): Triple<Kind, Array<Array<String>>, String>? {
+        val held = held(database, confederationId) ?: return null
+        return Triple(
+            ConfederationCharterEvent.KIND,
+            ConfederationCharterEvent.assembleTags(held.confederation.name, held.plan.groups),
+            ConfederationCharterEvent.content(held.confederation.name, held.plan.groups.size),
+        )
     }
 
     // ---- proposing -------------------------------------------------------------------------
@@ -403,9 +422,19 @@ object ConfederationSigningManager {
         database.groupSignedEventDao().record(GroupSignedEvent.fromEvent(signed, chatRoomId = held.confederation.id))
         announce(
             database, attempt,
-            if (signed.kind == MetadataEvent.KIND) ChatMessage.TYPE_GROUP_PROFILE_SIGNED else ChatMessage.TYPE_GROUP_POST_SIGNED,
+            when (signed.kind) {
+                MetadataEvent.KIND -> ChatMessage.TYPE_GROUP_PROFILE_SIGNED
+                ConfederationCharterEvent.KIND -> ChatMessage.TYPE_CONFEDERATION_FORMED
+                else -> ChatMessage.TYPE_GROUP_POST_SIGNED
+            },
             "The confederation signed ${describe(signed)}",
         )
+        // The charter is the confederation's public statement: filed as Part A's events are, and
+        // owed to relays by the device that proposed it (D9), where the member groups' devices hear it.
+        if (signed.kind == ConfederationCharterEvent.KIND) {
+            ConfederationManager.record(database, signed)
+            if (attempt.proposerPublicKey == attempt.userPublicKey) database.confederationDao().markOwn(signed.id, attempt.id)
+        }
         logger.i("Confederation ${held.confederation.id.take(12)} signed ${signed.id.take(8)}")
     }
 
@@ -541,12 +570,16 @@ object ConfederationSigningManager {
     private fun describe(event: Event): String = when (event.kind) {
         MetadataEvent.KIND -> "its profile"
         TextNoteEvent.KIND -> "a post"
+        ConfederationCharterEvent.KIND -> "its charter"
         else -> "an event of kind ${event.kind}"
     }
 
     private suspend fun announce(database: GizaDatabase, attempt: ConfederationSigningAttempt, type: String, content: String) {
         database.chatMessageDao().upsert(
             ChatMessage(
+                // The attempt, so the line opens it. Not a FROST session: the column has no key
+                // onto one, and the transcript reads it by the line's type.
+                frostSigningSessionId = attempt.id,
                 senderPublicKey = attempt.proposerPublicKey,
                 isUserMessage = false,
                 giftWrapPayloadId = null,

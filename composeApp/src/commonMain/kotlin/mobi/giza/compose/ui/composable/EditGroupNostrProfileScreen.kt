@@ -47,6 +47,7 @@ import mobi.giza.compose.database.model.ChatRoom
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
 import mobi.giza.compose.repository.ChatRepository
 import mobi.giza.compose.repository.FrostSigningRepository
+import mobi.giza.compose.ui.composable.navigation.routes.ConfederationSigningRoute
 import mobi.giza.compose.ui.composable.navigation.routes.FrostSigningRoute
 import mobi.giza.compose.ui.composable.navigation.routes.Route
 import mobi.giza.compose.ui.composable.widgets.ErrorState
@@ -198,11 +199,18 @@ fun EditGroupNostrProfileScreen(
                                                 // group still showing the old one
                                                 // would read as a failure.
                                                 onNavigateToRouteAndPopUpInclusive.invoke(
-                                                    FrostSigningRoute(
-                                                        activeUserPublicKey = activeUserPublicKey,
-                                                        chatRoomId = chatRoomId,
-                                                        sessionId = sessionId
-                                                    )
+                                                    if (editGroupNostrProfileViewModel.isConfederation) {
+                                                        ConfederationSigningRoute(
+                                                            activeUserPublicKey = activeUserPublicKey,
+                                                            attemptId = sessionId
+                                                        )
+                                                    } else {
+                                                        FrostSigningRoute(
+                                                            activeUserPublicKey = activeUserPublicKey,
+                                                            chatRoomId = chatRoomId,
+                                                            sessionId = sessionId
+                                                        )
+                                                    }
                                                 )
                                             },
                                             // Stay on the form with what was typed

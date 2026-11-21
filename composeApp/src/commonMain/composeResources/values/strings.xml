@@ -740,4 +740,16 @@
     <string name="group_signs_with">%1$s: %2$d of %3$d admins to sign</string>
     <string name="confederation_formed">Formed</string>
     <string name="this_is_the_confederations_room">This is the room of the confederation %1$s. Its key is held by the admins of its groups together. Until the confederation can sign, who is in this room cannot change.</string>
+    <string name="confederation_signing">The confederation's signature</string>
+    <string name="approve_for_the_confederation">Approve</string>
+    <string name="decline_for_the_confederation">Decline</string>
+    <string name="signed_by_admins_of_groups">Signed by %1$d admins of %2$d groups together, once enough of them approve. You approve for every group you are an admin of.</string>
+    <string name="the_confederation_signed_it">The confederation signed it</string>
+    <string name="the_confederation_did_not_sign_it">The confederation did not sign it: %1$s</string>
+    <string name="you_declined_this">You declined this</string>
+    <string name="answer_yes">Approved</string>
+    <string name="answer_no">Declined</string>
+    <string name="this_device_holds_no_such_request">This device holds no such request for the confederation to sign</string>
+    <string name="propose_the_charter">Propose the charter</string>
+    <string name="the_charter_names_the_groups">The charter is the confederation's public statement of the groups it is made of, signed with its own key. It is how members who are not admins hear of it.</string>
 </resources>

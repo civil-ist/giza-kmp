@@ -17,6 +17,9 @@ import mobi.giza.compose.resources.no_confederations_yet
 import mobi.giza.compose.resources.one_confederation_proposal
 import mobi.giza.compose.resources.n_confederation_proposals
 import mobi.giza.compose.resources.this_is_the_confederations_room
+import mobi.giza.compose.resources.propose_the_charter
+import mobi.giza.compose.resources.the_charter_names_the_groups
+import mobi.giza.compose.ui.composable.navigation.routes.ConfederationSigningRoute
 import androidx.compose.material.icons.filled.Campaign
 import mobi.giza.compose.resources.not_described_yet
 import mobi.giza.compose.resources.no_name_on_this_profile
@@ -721,11 +724,35 @@ fun ChatRoomDetailScreen(
                                 chatRoomDetailUIState.confederationName?.let { name ->
                                     item {
                                         Card(modifier = Modifier.fillMaxWidth()) {
-                                            Text(
+                                            Column(
                                                 modifier = Modifier.padding(MaterialTheme.spacing.containerPadding),
-                                                text = stringResource(Res.string.this_is_the_confederations_room, name),
-                                                style = MaterialTheme.typography.bodyMedium,
-                                            )
+                                                verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.itemGap),
+                                            ) {
+                                                Text(
+                                                    text = stringResource(Res.string.this_is_the_confederations_room, name),
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                )
+                                                // Its charter, which it signs itself (Phase 15).
+                                                if (chatRoomDetailUIState.canSignAsConfederation && identityCanSign) {
+                                                    Text(
+                                                        text = stringResource(Res.string.the_charter_names_the_groups),
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    )
+                                                    TextButton(onClick = {
+                                                        chatRoomDetailViewModel.proposeCharter(
+                                                            onSuccess = { attemptId ->
+                                                                onNavigateToRoute.invoke(
+                                                                    ConfederationSigningRoute(activeUserPublicKey = activeUserPublicKey, attemptId = attemptId)
+                                                                )
+                                                            },
+                                                            onFailure = {},
+                                                        )
+                                                    }) {
+                                                        Text(stringResource(Res.string.propose_the_charter))
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }

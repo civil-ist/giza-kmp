@@ -270,6 +270,31 @@ class DatabaseChatRepository(
     override suspend fun confederationProposalCount(chatRoomId: String): Int =
         database.confederationDao().getProposalsNaming(chatRoomId).size
 
+    override suspend fun canSignAsConfederation(chatRoomId: String): Boolean {
+        if (!ExperimentalFeatures.confederation) return false
+        val me = activeIdentity.value?.takeIf { it.canSign }?.nostrPublicKey ?: return false
+        return ConfederationSigningManager.canSign(database, chatRoomId, me)
+    }
+
+    override suspend fun proposeAsConfederation(
+        localChatRoom: LocalChatRoom,
+        kind: Kind,
+        tags: Array<Array<String>>,
+        content: String,
+    ): String {
+        val identity = activeIdentity.value ?: throw IllegalStateException("No identity is signed in")
+        val secret = identity.nostrPrivateKey ?: throw IllegalStateException("This identity cannot sign")
+        return ConfederationSigningManager.propose(
+            database, localChatRoom, identity.nostrPublicKey, kind, tags, content, secret.value.toByteArray(),
+        ).id
+    }
+
+    override suspend fun proposeCharter(localChatRoom: LocalChatRoom): String {
+        val (kind, tags, content) = ConfederationSigningManager.charterTemplate(database, localChatRoom.chatRoom.id)
+            ?: throw IllegalStateException("This device holds no confederation for this room")
+        return proposeAsConfederation(localChatRoom, kind, tags, content)
+    }
+
     override suspend fun confederationOfRoom(chatRoomId: String): String? =
         database.confederationCeremonyDao().getConfederation(chatRoomId)
             ?.takeIf { ConfederationFormation.verifies(it) }

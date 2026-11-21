@@ -8,6 +8,8 @@ import mobi.giza.compose.ui.composable.navigation.routes.AddGroupPostRoute
 import mobi.giza.compose.ui.composable.navigation.routes.ConfederationsRoute
 import mobi.giza.compose.ui.composable.navigation.routes.ConfederationProposalRoute
 import mobi.giza.compose.ui.composable.navigation.routes.ConfederationRitualRoute
+import mobi.giza.compose.ui.composable.navigation.routes.ConfederationSigningRoute
+import mobi.giza.compose.ui.composable.ConfederationSigningScreen
 import mobi.giza.compose.ui.composable.ConfederationRitualScreen
 import mobi.giza.compose.ui.composable.ConfederationProposalScreen
 import mobi.giza.compose.ui.composable.navigation.routes.ProposeConfederationRoute
@@ -1316,6 +1318,15 @@ fun GizaNavHost(
                     chatRepository = databaseChatRepository,
                     confederationRepository = databaseConfederationRepository,
                     onNavigateToRoute = { actionRoute -> navController.navigate(route = actionRoute) },
+                    onNavigateBack = { navController.popBackStack() }
+                )
+            }
+            composable<ConfederationSigningRoute> { backStackEntry ->
+                val route = backStackEntry.toRoute<ConfederationSigningRoute>()
+
+                ConfederationSigningScreen(
+                    attemptId = route.attemptId,
+                    confederationRepository = databaseConfederationRepository,
                     onNavigateBack = { navController.popBackStack() }
                 )
             }

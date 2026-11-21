@@ -138,6 +138,17 @@ interface ChatRepository {
     /** The confederation whose room [chatRoomId] is, by name, if its record verifies here. docs/confederation.md, Phase 13. */
     suspend fun confederationOfRoom(chatRoomId: String): String? = null
 
+    /** Whether this device holds a role in the confederation whose room [chatRoomId] is. docs/confederation.md, Phase 15. */
+    suspend fun canSignAsConfederation(chatRoomId: String): Boolean = false
+
+    /** Proposes that the confederation whose room [localChatRoom] is sign one event. The attempt's id. */
+    suspend fun proposeAsConfederation(localChatRoom: LocalChatRoom, kind: Kind, tags: Array<Array<String>>, content: String): String =
+        throw UnsupportedOperationException("No confederation here")
+
+    /** Proposes that the confederation sign its charter: its groups, under its name. The attempt's id. */
+    suspend fun proposeCharter(localChatRoom: LocalChatRoom): String =
+        throw UnsupportedOperationException("No confederation here")
+
     /**
      * Why these members cannot hold a subgroup ceremony together, or null when
      * they can.
