@@ -12,7 +12,11 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.builder.getRoomDatabase
+import mobi.giza.compose.database.model.ChatMessage
+import mobi.giza.compose.database.model.ChatRoom
 import mobi.giza.compose.database.model.FrostSigningSession
+import mobi.giza.compose.database.model.NostrEvent
+import mobi.giza.compose.database.model.Profile
 import mobi.giza.compose.database.model.types.FrostSigningSubject
 import mobi.giza.compose.managers.ConfederationTestGroups.key
 import mobi.giza.compose.managers.ConfederationTestGroups.npub
@@ -113,5 +117,41 @@ class ConfederationStorageJvmTest {
         ConfederationManager.onSigned(db, session(coordinator = coordinator, user = npub(10)), listOf(proposal))
         assertEquals(proposal.id, db.confederationDao().getEvent(proposal.id)?.id)
         assertEquals(emptyList(), db.confederationDao().observeUnpublished().first())
+    }
+
+    private suspend fun room(group: String) {
+        val eventId = "e".repeat(64)
+        db.nostrEventDao().upsert(NostrEvent(id = eventId, pubKey = coordinator, kind = 0, tags = emptyArray(), content = "{}", sig = "0".repeat(128)))
+        db.profileDao().upsert(Profile(publicKey = coordinator, nostrEventId = eventId))
+        db.chatRoomDao().upsert(ChatRoom(id = group, userPublicKey = coordinator, subject = "#Polis", description = null, mlsGroupState = "state"))
+    }
+
+    private suspend fun lines(group: String) = db.chatMessageDao().getChatMessagesByChatRoomId(group)
+        .map { it.chatMessage }
+        .filter { it.messageType in ChatMessage.CONFEDERATION_TYPES }
+        .sortedBy { it.createdAt }
+
+    @Test
+    fun `an invitation and its answers are lines in the invited room, once each`() = runBlocking {
+        room(npub(2))
+        ConfederationManager.record(db, proposal)
+        ConfederationManager.record(db, proposal)
+        ConfederationManager.record(db, ConfederationTestGroups.acceptance(polis, proposal, admins))
+
+        val written = lines(npub(2))
+        assertEquals(
+            listOf(ChatMessage.TYPE_CONFEDERATION_PROPOSED, ChatMessage.TYPE_CONFEDERATION_ACCEPTED),
+            written.map { it.messageType },
+            "a redelivered proposal writes no second line",
+        )
+        assertTrue(written[0].content.endsWith("invited this group to a confederation, Atlas"))
+        assertEquals("This group accepted the confederation Atlas", written[1].content)
+    }
+
+    @Test
+    fun `a room the proposal does not name gets no line`() = runBlocking {
+        room(npub(4))
+        ConfederationManager.record(db, proposal)
+        assertEquals(emptyList(), lines(npub(4)))
     }
 }

@@ -245,7 +245,7 @@ private class ConfederationFakePublisher(var accept: Boolean) : EventPublishTran
 private class FakeConfederationRepository(
     openIds: List<HexKey>,
     private val hints: List<String> = emptyList(),
-) : ConfederationRepository {
+) : ConfederationRepository by ConfederationRepository.NO_OP_CONFEDERATION_REPOSITORY {
     val openIds = MutableStateFlow(openIds)
     val owed = MutableStateFlow<List<ConfederationEvent>>(emptyList())
     val recorded = mutableListOf<Event>()

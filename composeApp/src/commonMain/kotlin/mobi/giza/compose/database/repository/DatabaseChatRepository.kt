@@ -246,6 +246,9 @@ class DatabaseChatRepository(
         null
     }
 
+    override suspend fun confederationProposalCount(chatRoomId: String): Int =
+        database.confederationDao().getProposalsNaming(chatRoomId).size
+
     override suspend fun canSign(chatRoomId: String): Boolean = try {
         FrostSigningManager.canSign(database, chatRoomId)
     } catch (e: Throwable) {

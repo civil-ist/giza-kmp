@@ -132,6 +132,7 @@ class ChatRoomDetailViewModel(
                     canAddSubgroup = canSign && !subgroupsNeedAWallet,
                     groupNostrProfile = chatRepository.groupNostrProfile(chatRoomId),
                     groupPosts = chatRepository.groupPosts(chatRoomId),
+                    confederationProposalCount = chatRepository.confederationProposalCount(chatRoomId),
                     canProposeAsGroup = canSign && roomIsOpen,
                     subgroupsNeedAWallet = canSign && subgroupsNeedAWallet,
                     canGovern = canGovern,

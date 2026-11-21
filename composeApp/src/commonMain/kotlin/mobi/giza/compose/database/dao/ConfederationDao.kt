@@ -40,6 +40,14 @@ abstract class ConfederationDao {
     )
     abstract suspend fun getProposalsNaming(groupPublicKey: HexKey): List<ConfederationEvent>
 
+    /** Every proposal naming [groupPublicKey] and everything said about each, as it changes. */
+    @Query(
+        "SELECT * FROM ConfederationEvent WHERE proposalId IN " +
+            "(SELECT proposalId FROM ConfederationInvitee WHERE groupPublicKey = :groupPublicKey) " +
+            "ORDER BY eventCreatedAt ASC, id ASC"
+    )
+    abstract fun observeEventsNaming(groupPublicKey: HexKey): Flow<List<ConfederationEvent>>
+
     /** Every proposal this device holds, for the relay filter and the coordinator's sweep. */
     @Query("SELECT * FROM ConfederationEvent WHERE kind = ${ConfederationKinds.PROPOSAL} ORDER BY eventCreatedAt DESC, id DESC")
     abstract suspend fun getProposals(): List<ConfederationEvent>

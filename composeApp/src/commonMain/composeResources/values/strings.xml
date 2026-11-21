@@ -665,4 +665,45 @@
     <string name="this_group_has_no_shared_key_to_sign_an_event">This group has no shared key, so it cannot sign an event. Run a shared key ceremony first.</string>
     <string name="unsigned_event">Unsigned event</string>
     <string name="what_the_group_would_sign">What the group would sign</string>
+
+    <!-- Confederations: docs/confederation.md -->
+    <string name="confederations">Confederations</string>
+    <string name="no_confederations_yet">None yet</string>
+    <string name="one_confederation_proposal">1 proposal</string>
+    <string name="n_confederation_proposals">%1$d proposals</string>
+    <string name="this_device_holds_no_confederation_proposals_for_this_group">This device holds no confederation proposals naming this group</string>
+    <string name="propose_a_confederation">Propose a confederation</string>
+    <string name="confederation_open">Open</string>
+    <string name="confederation_accepted">Every group accepted</string>
+    <string name="confederation_rejected">Declined</string>
+    <string name="confederation_expired">Expired</string>
+    <string name="confederation_withdrawn">Withdrawn</string>
+    <string name="confederation_proposed_by">Proposed by %1$s</string>
+    <string name="confederation_waiting_on_groups">Waiting on %1$d of %2$d groups</string>
+    <string name="confederation_groups_to_act">%1$d of %2$d groups to act</string>
+    <string name="confederation_name">Name</string>
+    <string name="confederation_name_supporting">What the confederation is called</string>
+    <string name="confederation_groups">Groups</string>
+    <string name="group_npub">Group npub</string>
+    <string name="group_npub_supporting">The npub of a group with a public nostr profile</string>
+    <string name="add_group">Add group</string>
+    <string name="remove_group">Remove group</string>
+    <string name="that_is_not_an_npub">That is not an npub</string>
+    <string name="that_group_is_already_on_the_proposal">That group is already on the proposal</string>
+    <string name="looking_for_its_public_profile">Looking for its public profile…</string>
+    <string name="no_public_profile_found">No public profile found, so it cannot take part</string>
+    <string name="this_group_has_no_public_profile">This group has no public profile on the relays yet. Broadcast its profile first.</string>
+    <string name="groups_needed_to_act">Groups needed to act</string>
+    <string name="groups_needed_to_act_supporting">%1$d of %2$d groups must take part for the confederation to sign</string>
+    <string name="fewer_groups_needed">Fewer groups needed</string>
+    <string name="more_groups_needed">More groups needed</string>
+    <string name="open_for_days">Open for %1$d days</string>
+    <string name="shorter">Shorter</string>
+    <string name="longer">Longer</string>
+    <string name="you_will_coordinate_the_confederation">You will coordinate its key ceremony, and every group that accepts discloses its admins to you.</string>
+    <string name="this_group_discloses_its_admins">This group discloses its %1$d admins and its threshold of %2$d to you</string>
+    <string name="only_an_admin_can_propose_a_confederation">Only one of the group's admins can propose a confederation</string>
+    <string name="this_group_cannot_take_part_in_a_confederation">This group cannot take part: it needs at least as many admins as its threshold, and a threshold of two or more</string>
+    <string name="propose_confederation">Propose confederation</string>
+    <string name="could_not_propose_the_confederation">Couldn't propose the confederation</string>
 </resources>

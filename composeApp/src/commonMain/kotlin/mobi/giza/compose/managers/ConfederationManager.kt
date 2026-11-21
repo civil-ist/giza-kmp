@@ -7,7 +7,11 @@ import com.vitorpamplona.quartz.nip01Core.signers.EventTemplate
 import com.vitorpamplona.crypto.random.RandomInstance
 import kotlin.time.Clock
 import mobi.giza.compose.database.GizaDatabase
+import mobi.giza.compose.database.model.ChatMessage
 import mobi.giza.compose.database.model.ConfederationEvent
+import mobi.giza.compose.extensions.toNpub
+import com.vitorpamplona.quartz.nip01Core.core.hexToByteArray
+import kotlin.time.Instant
 import mobi.giza.compose.database.model.FrostSigningSession
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
 import mobi.giza.compose.extensions.toHex
@@ -58,7 +62,7 @@ object ConfederationManager {
             return false
         }
 
-        return database.confederationDao().record(
+        val filed = database.confederationDao().record(
             ConfederationEvent(
                 id = event.id,
                 kind = event.kind,
@@ -69,6 +73,64 @@ object ConfederationManager {
             ),
             invitees = invitees,
         )
+        // Once per event, by construction: the row above is written once.
+        if (filed) runCatching { announce(database, event, proposalId) }
+            .onFailure { logger.w(throwable = it) { "Filed ${event.id.take(8)} but could not write its line" } }
+        return filed
+    }
+
+    /**
+     * A system line in every room on this device that [event] concerns: each group its
+     * proposal names (docs/confederation.md, Phase 6). An answer whose proposal this device does
+     * not hold yet gets no line; the proposal's own line says who has answered when it comes.
+     */
+    private suspend fun announce(database: GizaDatabase, event: Event, proposalId: HexKey) {
+        val proposal = proposal(database, proposalId) ?: return
+        val rooms = proposal.groupPublicKeys.mapNotNull { database.chatRoomDao().findChatRoomById(it) }
+        if (rooms.isEmpty()) return
+
+        rooms.forEach { room ->
+            val roomId = room.chatRoom.id
+            val who = nameOf(database, event.pubKey, roomId)
+            val (type, content) = when (event.kind) {
+                ConfederationKinds.PROPOSAL ->
+                    ChatMessage.TYPE_CONFEDERATION_PROPOSED to if (event.pubKey == roomId) {
+                        "This group proposed a confederation, ${proposal.name}, of ${proposal.groups.size} groups"
+                    } else {
+                        "$who invited this group to a confederation, ${proposal.name}"
+                    }
+                ConfederationKinds.ACCEPTANCE ->
+                    ChatMessage.TYPE_CONFEDERATION_ACCEPTED to "$who accepted the confederation ${proposal.name}"
+                ConfederationKinds.REJECTION ->
+                    ChatMessage.TYPE_CONFEDERATION_REJECTED to "$who declined the confederation ${proposal.name}"
+                ConfederationKinds.WITHDRAWAL ->
+                    ChatMessage.TYPE_CONFEDERATION_WITHDRAWN to "$who withdrew the proposed confederation ${proposal.name}"
+                else -> return@forEach
+            }
+            database.chatMessageDao().upsert(
+                ChatMessage(
+                    senderPublicKey = event.pubKey,
+                    isUserMessage = false,
+                    giftWrapPayloadId = null,
+                    marmotGroupEventId = null,
+                    marmotInnerEventId = null,
+                    chatRoomId = roomId,
+                    content = content,
+                    messageType = type,
+                    createdAt = Instant.fromEpochSeconds(event.createdAt),
+                )
+            )
+        }
+    }
+
+    /** How a line names a group: "This group" in its own room, else its profile's name or its npub. */
+    suspend fun nameOf(database: GizaDatabase, group: HexKey, inRoom: String? = null): String {
+        if (group == inRoom) return "This group"
+        val profile = database.profileDao().getProfileByPublicKey(group)?.takeIf { it.isResolved() }
+        return profile?.displayName?.takeIf { it.isNotBlank() }
+            ?: profile?.userName?.takeIf { it.isNotBlank() }
+            ?: database.chatRoomDao().findChatRoomById(group)?.chatRoom?.subject?.takeIf { it.isNotBlank() }
+            ?: (group.hexToByteArray().toNpub().take(14) + "…")
     }
 
     /**
@@ -127,6 +189,11 @@ object ConfederationManager {
     /** The admins and threshold [adminListFor] reads, before there is a proposal id to bind them to. */
     class Disclosure(val group: HexKey, val admins: Set<HexKey>, val threshold: Int) {
         fun listFor(proposalId: HexKey): ConfederationAdminList? = ConfederationAdminList.of(proposalId, group, threshold, admins)
+
+        /** Whether upstream's roster would take this group as it stands: `2 <= t_g <= n_g`. */
+        val canTakePart: Boolean
+            get() = threshold >= ConfederationKinds.MIN_INNER_THRESHOLD && threshold <= admins.size &&
+                admins.all(ConfederationKinds::isPublicKey)
     }
 
     suspend fun disclosureFor(database: GizaDatabase, chatRoomId: String): Disclosure? {

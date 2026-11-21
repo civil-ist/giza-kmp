@@ -10,6 +10,12 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.model.ConfederationEvent
+import mobi.giza.compose.database.model.FrostSigningSession
+import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
+import mobi.giza.compose.database.model.types.FrostSigningStage
+import mobi.giza.compose.managers.RoomAdmins
+import mobi.giza.compose.nostr.confederation.ConfederationKinds
+import mobi.giza.compose.nostr.confederation.ConfederationStatus
 import mobi.giza.compose.managers.ConfederationManager
 import mobi.giza.compose.nostr.confederation.ConfederationProposalEvent
 import mobi.giza.compose.repository.ConfederationRepository
@@ -39,4 +45,64 @@ class DatabaseConfederationRepository(
 
     override suspend fun relayHintsFor(proposalId: HexKey): List<String> =
         ConfederationManager.proposal(database, proposalId)?.groups?.mapNotNull { it.relayHint }?.distinct().orEmpty()
+
+    override fun observeStatusesNaming(groupPublicKey: HexKey): Flow<List<ConfederationStatus>> =
+        database.confederationDao().observeEventsNaming(groupPublicKey).map { rows ->
+            val now = Clock.System.now().epochSeconds
+            rows.groupBy { it.proposalId }.values.mapNotNull { events ->
+                val proposal = events.firstOrNull { it.kind == ConfederationKinds.PROPOSAL && it.id == it.proposalId }
+                    ?.let { ConfederationProposalEvent.parse(it.toEvent()) } ?: return@mapNotNull null
+                ConfederationManager.statusOf(proposal, events, now)
+            }.sortedWith(compareByDescending<ConfederationStatus> { it.proposal.createdAt }.thenBy { it.proposal.id })
+        }
+
+    override fun observeStatus(proposalId: HexKey): Flow<ConfederationStatus?> =
+        database.confederationDao().observeEventsForProposal(proposalId).map { rows ->
+            val proposal = rows.firstOrNull { it.kind == ConfederationKinds.PROPOSAL && it.id == proposalId }
+                ?.let { ConfederationProposalEvent.parse(it.toEvent()) } ?: return@map null
+            ConfederationManager.statusOf(proposal, rows)
+        }
+
+    override suspend fun isAdmin(chatRoomId: String, userPublicKey: HexKey): Boolean =
+        RoomAdmins.of(database, chatRoomId)?.admins?.contains(userPublicKey) == true
+
+    override suspend fun disclosure(chatRoomId: String): ConfederationManager.Disclosure? =
+        ConfederationManager.disclosureFor(database, chatRoomId)
+
+    override suspend fun nameOf(groupPublicKey: HexKey, inRoom: String?): String =
+        ConfederationManager.nameOf(database, groupPublicKey, inRoom)
+
+    override suspend fun proposeConfederation(
+        localChatRoom: LocalChatRoom,
+        userPublicKey: HexKey,
+        invitees: List<ConfederationProposalEvent.Invitee>,
+        threshold: Int,
+        name: String,
+        expiresAt: Long,
+    ): FrostSigningSession = ConfederationManager.proposeConfederation(
+        database, localChatRoom, userPublicKey, invitees, threshold, name, expiresAt,
+    )
+
+    override suspend fun proposeAcceptance(localChatRoom: LocalChatRoom, userPublicKey: HexKey, proposalId: HexKey) =
+        ConfederationManager.proposeAcceptance(database, localChatRoom, userPublicKey, proposalId)
+
+    override suspend fun proposeRejection(localChatRoom: LocalChatRoom, userPublicKey: HexKey, proposalId: HexKey, reason: String) =
+        ConfederationManager.proposeRejection(database, localChatRoom, userPublicKey, proposalId, reason)
+
+    override suspend fun proposeWithdrawal(localChatRoom: LocalChatRoom, userPublicKey: HexKey, proposalId: HexKey) =
+        ConfederationManager.proposeWithdrawal(database, localChatRoom, userPublicKey, proposalId)
+
+    override fun observePendingAnswer(chatRoomId: String, proposalId: HexKey): Flow<FrostSigningSession?> =
+        database.frostSigningSessionDao().observeSessionsForChatRoom(chatRoomId).map { sessions ->
+            sessions.firstOrNull { local ->
+                local.session.stage != FrostSigningStage.COMPLETE &&
+                    local.session.stage != FrostSigningStage.FAILED &&
+                    local.items.any { item ->
+                        Event.fromJsonOrNull(item.unsignedEventJson)?.let { event ->
+                            event.kind in ConfederationKinds.ALL &&
+                                (event.id == proposalId || event.tags.any { it.size > 1 && it[0] == "e" && it[1] == proposalId })
+                        } == true
+                    }
+            }?.session
+        }
 }

@@ -3,8 +3,14 @@ package mobi.giza.compose.repository
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
 import kotlin.time.Instant
 import mobi.giza.compose.database.model.ConfederationEvent
+import mobi.giza.compose.database.model.FrostSigningSession
+import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
+import mobi.giza.compose.managers.ConfederationManager
+import mobi.giza.compose.nostr.confederation.ConfederationProposalEvent
+import mobi.giza.compose.nostr.confederation.ConfederationStatus
 
 /**
  * The confederation's events on this device, for the relay layer and the screens
@@ -24,4 +30,68 @@ interface ConfederationRepository {
 
     /** Where to send an event about [proposalId]: the relays the proposal hints at for its groups. */
     suspend fun relayHintsFor(proposalId: HexKey): List<String>
+
+    /** Every proposal naming the group [groupPublicKey], newest first, with where each stands. */
+    fun observeStatusesNaming(groupPublicKey: HexKey): Flow<List<ConfederationStatus>>
+
+    /** Where [proposalId] stands, as it changes. Null while this device does not hold it. */
+    fun observeStatus(proposalId: HexKey): Flow<ConfederationStatus?>
+
+    /** Whether [userPublicKey] is one of [chatRoomId]'s current admins, and so may coordinate (D4). */
+    suspend fun isAdmin(chatRoomId: String, userPublicKey: HexKey): Boolean
+
+    /** What an acceptance by [chatRoomId] would disclose, read as its signers will read it. Null when it could not take part. */
+    suspend fun disclosure(chatRoomId: String): ConfederationManager.Disclosure?
+
+    /** How a line or a screen names a group. */
+    suspend fun nameOf(groupPublicKey: HexKey, inRoom: String? = null): String
+
+    suspend fun proposeConfederation(
+        localChatRoom: LocalChatRoom,
+        userPublicKey: HexKey,
+        invitees: List<ConfederationProposalEvent.Invitee>,
+        threshold: Int,
+        name: String,
+        expiresAt: Long,
+    ): FrostSigningSession
+
+    suspend fun proposeAcceptance(localChatRoom: LocalChatRoom, userPublicKey: HexKey, proposalId: HexKey): FrostSigningSession
+
+    suspend fun proposeRejection(localChatRoom: LocalChatRoom, userPublicKey: HexKey, proposalId: HexKey, reason: String): FrostSigningSession
+
+    suspend fun proposeWithdrawal(localChatRoom: LocalChatRoom, userPublicKey: HexKey, proposalId: HexKey): FrostSigningSession
+
+    /** A signing session this room has open over an answer to [proposalId], if any: one at a time. */
+    fun observePendingAnswer(chatRoomId: String, proposalId: HexKey): Flow<FrostSigningSession?>
+
+    companion object {
+        /** Holds nothing and proposes nothing: for screens and tests with no confederation behind them. */
+        val NO_OP_CONFEDERATION_REPOSITORY: ConfederationRepository = object : ConfederationRepository {
+            override suspend fun record(event: Event): Boolean = false
+            override fun observeUnpublished(): Flow<List<ConfederationEvent>> = flowOf(emptyList())
+            override suspend fun markPublished(eventId: HexKey, at: Instant) = Unit
+            override fun observeOpenProposalIds(): Flow<List<HexKey>> = flowOf(emptyList())
+            override suspend fun relayHintsFor(proposalId: HexKey): List<String> = emptyList()
+            override fun observeStatusesNaming(groupPublicKey: HexKey): Flow<List<ConfederationStatus>> = flowOf(emptyList())
+            override fun observeStatus(proposalId: HexKey): Flow<ConfederationStatus?> = flowOf(null)
+            override suspend fun isAdmin(chatRoomId: String, userPublicKey: HexKey): Boolean = false
+            override suspend fun disclosure(chatRoomId: String): ConfederationManager.Disclosure? = null
+            override suspend fun nameOf(groupPublicKey: HexKey, inRoom: String?): String = groupPublicKey.take(8)
+            override suspend fun proposeConfederation(
+                localChatRoom: LocalChatRoom,
+                userPublicKey: HexKey,
+                invitees: List<ConfederationProposalEvent.Invitee>,
+                threshold: Int,
+                name: String,
+                expiresAt: Long,
+            ): FrostSigningSession = throw UnsupportedOperationException("No confederation here")
+            override suspend fun proposeAcceptance(localChatRoom: LocalChatRoom, userPublicKey: HexKey, proposalId: HexKey): FrostSigningSession =
+                throw UnsupportedOperationException("No confederation here")
+            override suspend fun proposeRejection(localChatRoom: LocalChatRoom, userPublicKey: HexKey, proposalId: HexKey, reason: String): FrostSigningSession =
+                throw UnsupportedOperationException("No confederation here")
+            override suspend fun proposeWithdrawal(localChatRoom: LocalChatRoom, userPublicKey: HexKey, proposalId: HexKey): FrostSigningSession =
+                throw UnsupportedOperationException("No confederation here")
+            override fun observePendingAnswer(chatRoomId: String, proposalId: HexKey): Flow<FrostSigningSession?> = flowOf(null)
+        }
+    }
 }

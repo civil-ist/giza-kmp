@@ -42,9 +42,11 @@ import androidx.compose.material.icons.filled.FactCheck
 import androidx.compose.material.icons.filled.Draw
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.PanTool
 import androidx.compose.material.icons.filled.PersonAdd
+import androidx.compose.material.icons.filled.Undo
 import androidx.compose.material.icons.filled.Upload
 import androidx.compose.material.icons.filled.WorkspacePremium
 import androidx.compose.material.icons.filled.Info
@@ -886,6 +888,11 @@ private fun RitualNotice(
         ChatMessage.TYPE_ADMIN_REMOVED -> Icons.Default.RemoveModerator
         ChatMessage.TYPE_ADMIN_OFFERED -> Icons.Default.AdminPanelSettings
         ChatMessage.TYPE_CHANGE_NOT_APPLIED -> Icons.Default.Block
+
+        ChatMessage.TYPE_CONFEDERATION_PROPOSED -> Icons.Default.Hub
+        ChatMessage.TYPE_CONFEDERATION_ACCEPTED -> Icons.Default.CheckCircle
+        ChatMessage.TYPE_CONFEDERATION_REJECTED -> Icons.Default.Block
+        ChatMessage.TYPE_CONFEDERATION_WITHDRAWN -> Icons.Default.Undo
 
 
         else -> Icons.Default.PanTool
