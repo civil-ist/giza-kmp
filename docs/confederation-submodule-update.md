@@ -18,7 +18,20 @@ Measured on 2026-11-21 after `git fetch --all` at every level, against Giza `d04
 
 | phase | result |
 |---|---|
-| 0 | done 2026-11-21. FROST, ChillDKG, enrollment, refresh, MuSig and schnorrsig sources identical between zkp `31ea015c` and `c68e2384`. Natives rebuilt from scratch for Linux and four Android ABIs, each exporting 30 `secp256k1_confederation_*` symbols. secp256k1-kmp `:tests:jvmTest` 125/125 (13 confederation); bitcoin-kmp `jvmTest` 293/293 (19 confederation, 51 FROST/ChillDKG). `connectedAndroidTest` not run: no emulator |
+| 0 | done 2026-11-21. FROST, ChillDKG, enrollment, refresh, MuSig and schnorrsig sources identical between zkp `31ea015c` and `c68e2384`. Natives rebuilt from scratch for Linux and four Android ABIs, each exporting 30 `secp256k1_confederation_*` symbols. secp256k1-kmp `:tests:jvmTest` 125/125 (13 confederation); bitcoin-kmp `jvmTest` 293/293 (19 confederation, 51 FROST/ChillDKG). `connectedAndroidTest` **cannot build**: see below |
+| 1 | done. lightning-kmp `ab8d4760` on `claude/confederation`. `:lightning-kmp-core:jvmTest` `crypto` + `channel` 568/568, `iceberg` + `prefractal` 47/47 |
+| 2 | done. lightning-kmp-app `e6be5e5` on `claude/confederation`. `:library:compileKotlinJvm`, `:library:compileAndroidMain` |
+| 3 | done. Giza `4555f5d1`. `compileDebugKotlinAndroid`; `jvmTest` 1411/1411; `check` with the brand, M3, Magpie lock, Marmot and wallet audits all at 0. No app change |
+| 4 | done but for the device checks below. `ConfederationReachableJvmTest` 3/3 through the desktop JNI library Giza loads. Android: a debug build installed over the existing one on `Medium_Phone` (API 36, x86_64; its Room schema was 42, the same as this branch's) launches and loads `libsecp256k1-jni.so` with no crash or link error. That profile had no group, so **no group was signed in**. The Alice/Bob/Charlie emulators were left alone. Desktop run and iOS build not done. `libsecp256k1-jni.so` is now 1.6–2.0 MB per ABI; no pre-bump APK was at hand to compare |
+
+**secp256k1-kmp's instrumented tests don't build, and this update didn't cause it.**
+`:tests:dexBuilderDebugAndroidTest` fails because D8 rejects the method name
+`` `the zkp vectors come out the same through the bindings` `` in `FrostRefreshTest`: names with
+spaces need DEX 040, i.e. a minSdk of 30. `-Pandroid.injected.build.api=36` doesn't get around
+it. The test came in with `0f5a710` (2026-11-19, FROST share refresh) and is already in `bcaa985`,
+which Giza pinned before this update. None of the confederation tests use spaced names. The
+fix is to rename the methods in `FrostRefreshTest`. That is a secp256k1-kmp commit, and the
+chain above it would have to be bumped again, so it is left for its own change.
 
 This worktree does **not** use `git submodule update --init`. That would share, and repoint,
 the main checkout's `.git/modules`. Instead each level is an independent `git clone` of the
@@ -241,11 +254,13 @@ A bump that compiles proves the classes are on the classpath. It does not prove 
 Giza loads has the confederation symbols in it. Add one JVM test in `composeApp/src/jvmTest`,
 `ConfederationReachableJvmTest`, that:
 
-- parses the roster from bitcoin-kmp's `confederation/vectors.json`, copied into Giza's test
-  resources with a comment naming bitcoin-kmp `0c34097`;
+- parses the `rpd` roster from bitcoin-kmp's `confederation/vectors.json`, inlined as hex with a
+  comment naming bitcoin-kmp `0c34097`, and checks its hash against the vectors' `rpd_hash`;
 - runs `Confederation.dkgLocal` and `signLocal` once, and verifies the signature with
   `Crypto.verifySignatureSchnorr`;
-- runs `signTaprootInputLocal` once and checks the witness against the P2TR output key.
+- signs under `ConfederationTweak.taproot` and checks the signature against the P2TR output key,
+  and not against the internal key. It does not build or spend a transaction: Giza keeps no
+  wallet, and bitcoin-kmp's own `ConfederationTaprootTestsCommon` already covers the spend.
 
 It is a test, not a feature. Nothing in `commonMain` imports `crypto.confederation`, and the
 test's KDoc repeats upstream's single-process warning, so nobody reads it as a ceremony.
