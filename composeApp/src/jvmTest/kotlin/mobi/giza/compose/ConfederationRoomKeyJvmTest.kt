@@ -34,7 +34,7 @@ class ConfederationRoomKeyJvmTest {
     private fun sign(message: ByteVector32, tweaks: List<ConfederationTweak>, attempt: Int) =
         Confederation.signLocal(
             dkg.keyState, dkg.shares, ConfederationFixture.hostSecrets, ConfederationFixture.selection,
-            tweaks, ConfederationFixture.seed(0x7b, attempt), message,
+            tweaks, ConfederationFixture.seed(0x7b, attempt), message, ConfederationFixture.nonces(0x7b + attempt),
         ).right!!
 
     private val roomTweaks = derived.tweaks.map { ConfederationTweak(it, isXonly = true) }

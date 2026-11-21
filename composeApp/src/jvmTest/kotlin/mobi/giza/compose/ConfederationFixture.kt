@@ -64,4 +64,13 @@ object ConfederationFixture {
     /** Groups 0 and 2, two admins of each: one of the smallest coalitions the roster accepts. */
     val selection = ConfederationSignerSelection(mapOf(0u to setOf(0u, 2u), 2u to setOf(1u, 2u)))
 
+    /**
+     * Nonce randomness for [selection]'s signers, one secret each, distinct per [attempt]. Fixed
+     * so a failure reproduces; a real signer draws it fresh, and never from public data.
+     */
+    fun nonces(attempt: Int, selection: ConfederationSignerSelection = this.selection): Map<ConfederationRoleId, ByteVector32> =
+        selection.signers.associateWith { role ->
+            ByteVector32(ByteArray(32).also { it[0] = 0x4d; it[1] = attempt.toByte(); it[30] = role.groupId.toByte(); it[31] = role.adminId.toByte() })
+        }
+
 }
