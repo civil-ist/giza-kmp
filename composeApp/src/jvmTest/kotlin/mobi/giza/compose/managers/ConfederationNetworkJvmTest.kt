@@ -12,6 +12,7 @@ import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import mobi.giza.compose.database.GizaDatabase
@@ -223,5 +224,38 @@ class ConfederationNetworkJvmTest {
             listOf(ChatMessage.TYPE_CONFEDERATION_PROPOSED, ChatMessage.TYPE_CONFEDERATION_ACCEPTED, ChatMessage.TYPE_CONFEDERATION_ACCEPTED).sorted(),
             lines.sorted(),
         )
+    }
+
+    @Test
+    fun `the coordinator's device says what forming it would take, and nobody else's says anything`() = runBlocking {
+        val proposalId = proposeAtlas()
+        signed(polis) { ConfederationManager.proposeAcceptance(it.db, it.room, it.publicKey, proposalId).id }
+        signed(ekklesia) { ConfederationManager.proposeAcceptance(it.db, it.room, it.publicKey, proposalId).id }
+
+        val coordinator = agora.devices[0]
+        // D2 at the coordinator: each group's profile has come back from the relays.
+        groups.forEach { group ->
+            val eventId = "f${group.index}".padEnd(64, '0')
+            coordinator.db.nostrEventDao().upsert(NostrEvent(id = eventId, pubKey = group.roomId, kind = 0, tags = emptyArray(), content = "{}", sig = "0".repeat(128)))
+            coordinator.db.profileDao().upsert(Profile(publicKey = group.roomId, nostrEventId = eventId, displayName = group.name, createdAt = kotlin.time.Instant.fromEpochSeconds(1_790_000_000)))
+        }
+
+        val outcome = assertNotNull(ConfederationManager.outcome(coordinator.db, proposalId, agora.secrets[0]))
+        assertTrue(outcome.ready, "${outcome.problems}")
+        assertEquals(9, outcome.roleCount)
+        assertEquals(emptyMap(), outcome.overlaps)
+
+        assertEquals(null, ConfederationManager.outcome(polis.devices[0].db, proposalId, polis.secrets[0]), "only the coordinator's key opens them")
+    }
+
+    @Test
+    fun `a group without a public profile at the coordinator is named as what stands in the way`() = runBlocking {
+        val proposalId = proposeAtlas()
+        signed(polis) { ConfederationManager.proposeAcceptance(it.db, it.room, it.publicKey, proposalId).id }
+        signed(ekklesia) { ConfederationManager.proposeAcceptance(it.db, it.room, it.publicKey, proposalId).id }
+
+        val outcome = assertNotNull(ConfederationManager.outcome(agora.devices[0].db, proposalId, agora.secrets[0]))
+        assertEquals(false, outcome.ready)
+        assertEquals(3, outcome.problems.count { it.startsWith("No public profile found") })
     }
 }

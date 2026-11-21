@@ -721,4 +721,6 @@
     <string name="accepting_discloses_admins">Accepting discloses this group's admins and threshold to the coordinator, sealed so that only they can read them.</string>
     <string name="this_device_does_not_hold_that_proposal">This device does not hold that proposal</string>
     <string name="could_not_ask_the_group_to_answer">Couldn't ask the group to answer</string>
+    <string name="every_group_accepted_admins_across_groups">Every group accepted. %1$d admins across %2$d groups would hold the confederation's key.</string>
+    <string name="the_key_ceremony_is_not_available_yet">The confederation's key ceremony is not available in this version yet</string>
 </resources>

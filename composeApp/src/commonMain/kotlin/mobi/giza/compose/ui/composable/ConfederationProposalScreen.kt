@@ -51,6 +51,8 @@ import mobi.giza.compose.resources.confederation_groups_to_act
 import mobi.giza.compose.resources.confederation_proposal
 import mobi.giza.compose.resources.confederation_proposed_by
 import mobi.giza.compose.resources.coordinated_by
+import mobi.giza.compose.resources.every_group_accepted_admins_across_groups
+import mobi.giza.compose.resources.the_key_ceremony_is_not_available_yet
 import mobi.giza.compose.resources.could_not_ask_the_group_to_answer
 import mobi.giza.compose.resources.open_the_signing_session
 import mobi.giza.compose.resources.open_until
@@ -187,6 +189,27 @@ fun ConfederationProposalScreen(
                                     )
                                 )
                             },
+                        )
+                    }
+
+                    // The coordinator's end of Part A: each group's admins opened, and
+                    // what stands between them and a key ceremony. docs/confederation.md, Phase 8.
+                    current.outcome?.let { outcome ->
+                        HorizontalDivider()
+                        Text(
+                            text = stringResource(Res.string.every_group_accepted_admins_across_groups, outcome.roleCount, proposal.groups.size),
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        outcome.problems.forEach { problem ->
+                            Text(text = problem, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                        }
+                        outcome.notes.forEach { note ->
+                            Text(text = note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Text(
+                            text = stringResource(Res.string.the_key_ceremony_is_not_available_yet),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
 

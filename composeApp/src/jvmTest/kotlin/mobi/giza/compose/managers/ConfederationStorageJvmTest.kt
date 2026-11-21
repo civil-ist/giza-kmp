@@ -167,4 +167,19 @@ class ConfederationStorageJvmTest {
             lines(npub(2)).map { it.messageType },
         )
     }
+
+    @Test
+    fun `an admin of two groups is counted twice, and said so`() = runBlocking {
+        val shared = npub(21)
+        listOf(proposal,
+            ConfederationTestGroups.acceptance(agora, proposal, admins),
+            ConfederationTestGroups.acceptance(polis, proposal, listOf(shared, npub(31), npub(32))),
+            ConfederationTestGroups.acceptance(ekklesia, proposal, listOf(npub(41), npub(42), npub(43))),
+        ).forEach { ConfederationManager.record(db, it) }
+
+        val outcome = kotlin.test.assertNotNull(ConfederationManager.outcome(db, proposal.id, key(9)))
+        assertEquals(9, outcome.roleCount)
+        assertEquals(listOf(npub(1), npub(2)), outcome.overlaps[shared])
+        assertTrue(outcome.notes.any { it.contains("would hold a key for each") })
+    }
 }

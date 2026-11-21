@@ -35,8 +35,31 @@ Read these first:
   the cryptography this plan ends on, and why that cryptography cannot run across devices
   yet.
 
-Written against `c9e6f07c` on 2026-11-21. Phases 0 to 8 can be built now. Phases 9 to 16
-wait on upstream (see the next section).
+Written against `c9e6f07c` on 2026-11-21. **Part A is built** (phases 0 to 8) on
+`claude/confederation-implementation-plan-a24dc6`, one commit per phase, behind
+`ExperimentalFeatures.confederation`. Phases 9 to 16 wait on upstream (see the next section).
+jvmTest went from 1,569 to 1,601, all passing, and `./gradlew check` passes: `m3Audit`, `brandAudit` and `walletAudit` are at
+their budgets, and `compileDebugKotlinAndroid` builds.
+
+**Not done:** nothing here has run on a device. No proposal has crossed real relays between
+real groups, and no iOS build has been made. The phases are kept as written, because they are
+the reasoning. Where the build chose differently:
+
+| what the plan said | what it turned out to be |
+|---|---|
+| D4: `canSign` means admin | not while refresh is experimental: a demoted admin keeps a share. The coordinator is also checked against `RoomAdmins.of`, on the form and on every signer (Phase 0) |
+| Phase 3, then Phase 4 | 4 first. A refusal has to outlive the proposal's arrival (approval checks again, the decline says why, a resend carries the seal), so it needed somewhere to live |
+| Phase 4: `ConfederationProposal` and `ConfederationAnswer` tables, a `ConfederationGroup` cache | one `ConfederationEvent` table for every kind, `ConfederationInvitee` to find proposals by group, and `ConfederationSigning` per signing session. No cache: D2's lookups land in the `Profile` rows the profile preview already writes |
+| D5: the seal's secret rides the FROST proposal | and so does the proposal an answer answers (`confederation_proposal`), signed and verified like a relay's copy, so a signer does not depend on its relays having delivered it |
+| D8: an expiry passed before `ACCEPTED` | an answer counts only if its own `created_at` is by the expiry, so whether a proposal was accepted in time does not depend on when a device heard of it |
+| D9: `frostSigningSessionId` on the proposal row | `ownSessionId` and `publishedAt` on every `ConfederationEvent`, set by `onSigned` on the coordinating device and drained by `ConfederationPublisher` with backoff |
+| Phase 5: subscribe on the bootstrap relays and the hints | on the publish set, where the publisher sends. Hints add targets when publishing |
+| Phase 6: relay hints on the proposal's `p` tags | written empty. The profile lookup does not say which relay answered |
+| Phase 6: an `…_EXPIRED` line | none. Nothing happens at an expiry to write one from; the state says it |
+| Phase 6: the form's state as a Compose state | a `MutableStateFlow` updated atomically. A lookup settling on an IO thread and a group added on the main one lost updates under the full suite |
+| Phase 7: invitations feed `observeProposalsAwaitingYou` | not done. That feed is shaped around FROST sessions; the transcript line is the notice |
+| Phase 7: the run on `SignedGroupKeyStateTest`'s harness | `ConfederationNetworkJvmTest`, its own three groups of three devices each, with real FROST signatures and relays as copies. It found an answer filed before its proposal losing its line; a proposal now writes the lines for answers already held |
+| Phase 8: the coordinator decrypts | with the active identity's own key, so an npub-only identity that coordinated (it cannot, since it cannot propose) would see nothing |
 
 ## Progress
 
@@ -50,6 +73,7 @@ wait on upstream (see the next section).
 | 5 | done. `ExperimentalFeatures.confederation`, on in development builds. `LiveSubscriptionManager` holds `live-confederation` on the publish set while it is on: every confederation kind `#p`-tagged to one of our Marmot rooms, and every answer `#e`-tagged to a proposal not yet expired, re-sent when either changes. What arrives goes to `ConfederationRepository.record`, never `saveNostrEvent`. `FrostSigningManager.complete` calls `ConfederationManager.onSigned`, which files the signed events on every device and, on the coordinator's, marks them owed (`ConfederationEvent.ownSessionId`, `publishedAt`, folded into schema 43 since it has not shipped). `ConfederationPublisher`, run by `SynchronizationViewModel`, sends owed events to the publish set and the proposal's hints and backs off from a minute to half an hour until a relay takes each. `BROADCASTABLE_KINDS` gains 9430–9433. `ChatMessage.applyInnerEvent` draws nothing for these kinds rather than a raw-JSON bubble. `ConfederationRelayTest` 6/6, `ConfederationStorageJvmTest` 7/7 |
 | 6 | done. Four system lines (`TYPE_CONFEDERATION_PROPOSED`, `…_ACCEPTED`, `…_REJECTED`, `…_WITHDRAWN`) written by `ConfederationManager.record` in every local room the proposal names, once per event because the event row is written once. No line for an expiry: nothing happens at an expiry to write one from. A "Confederations" row on the group's screen while the flag is on, for every member of a Marmot room. `ConfederationsScreen` watches every proposal naming the group. `ProposeConfederationScreen` looks every group up on the relays, this one included, and its button waits on a name, an admin, a share, a group that can take part and every group found. Relay hints are not written yet: the profile lookup does not say which relay answered. Its view model's state is a `MutableStateFlow` updated atomically, because a lookup settling on an IO thread and a group added on the main one lost updates under the full suite. `ConfederationRepository.NO_OP_CONFEDERATION_REPOSITORY` for fakes. `ProposeConfederationViewModelJvmTest` 8/8, `ConfederationScreensJvmTest` 4/4, `ConfederationStorageJvmTest` 9/9. jvmTest 1,591, `m3Audit`, brand and wallet audits clean |
 | 7 | done but for the badge. `ConfederationProposalScreen`, opened from each card: the proposal, its coordinator, every group's answer, and for a member with a share either both answers (in an invited group that has not answered) or withdrawal (in the proposing group), giving way to a pending answer's session. The approval screen shows D6's notes: the groups by name, `T`, the coordinator, what an acceptance discloses, and each listed group with no public profile on this device, as a warning. `ConfederationNetworkJvmTest` 3/3 is the plan's three-group run: real FROST signatures per group, relays as copies, every device on every group agreeing on `REJECTED` and then on `ACCEPTED`, and the coordinator opening each group's admins. It found answers filed before their proposal losing their line, since a proposal and its proposer's acceptance share a second and relay order is by id; a proposal now writes the lines for answers already held. **Not done:** invitations do not feed `observeProposalsAwaitingYou`, which is FROST-session shaped; the transcript line is the notice. jvmTest 1,598 |
+| 8 | done. `ConfederationManager.outcome` on the coordinator's device opens each acceptance with the active identity's key, checks each list names its group and proposal, counts roles (refusing more than 128, noting more than 16), names any listed group with no public profile on this device as what stands in the way, and lists admins who sit in more than one group. The proposal screen shows it once every group has accepted, ending on "the confederation's key ceremony is not available in this version yet". Withdrawal was built with the answers in Phases 3 and 7. `ConfederationNetworkJvmTest` 5/5, `ConfederationStorageJvmTest` 11/11 |
 
 ---
 

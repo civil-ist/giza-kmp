@@ -6,6 +6,9 @@ import kotlin.time.Clock
 import kotlin.time.Instant
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import mobi.giza.compose.identity.Identity
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import mobi.giza.compose.database.GizaDatabase
@@ -23,7 +26,14 @@ import mobi.giza.compose.repository.ConfederationRepository
 class DatabaseConfederationRepository(
     private val database: GizaDatabase,
     private val scope: CoroutineScope,
+    /** The identity the app runs as: its key opens the acceptances when it coordinates. */
+    private val activeIdentity: StateFlow<Identity?> = MutableStateFlow(null),
 ) : ConfederationRepository {
+    override suspend fun outcome(proposalId: HexKey): ConfederationManager.Outcome? {
+        val secret = activeIdentity.value?.nostrPrivateKey ?: return null
+        return ConfederationManager.outcome(database, proposalId, secret)
+    }
+
     override suspend fun record(event: Event): Boolean = ConfederationManager.record(database, event)
 
     override fun observeUnpublished(): Flow<List<ConfederationEvent>> =

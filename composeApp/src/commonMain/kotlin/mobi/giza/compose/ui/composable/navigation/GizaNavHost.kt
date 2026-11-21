@@ -217,7 +217,8 @@ fun GizaNavHost(
     val databaseConfederationRepository = remember {
         DatabaseConfederationRepository(
             database = auxDatabaseManager.auxDatabase,
-            applicationIOScope
+            applicationIOScope,
+            activeIdentity = sovereignWalletViewModel.activeIdentity,
         )
     }
     val databaseMarmotRepository = remember {

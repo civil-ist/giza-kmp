@@ -61,6 +61,9 @@ interface ConfederationRepository {
 
     suspend fun proposeWithdrawal(localChatRoom: LocalChatRoom, userPublicKey: HexKey, proposalId: HexKey): FrostSigningSession
 
+    /** What the coordinator's device can say once every group has accepted, or null on any other device. */
+    suspend fun outcome(proposalId: HexKey): ConfederationManager.Outcome?
+
     /** A signing session this room has open over an answer to [proposalId], if any: one at a time. */
     fun observePendingAnswer(chatRoomId: String, proposalId: HexKey): Flow<FrostSigningSession?>
 
@@ -92,6 +95,7 @@ interface ConfederationRepository {
             override suspend fun proposeWithdrawal(localChatRoom: LocalChatRoom, userPublicKey: HexKey, proposalId: HexKey): FrostSigningSession =
                 throw UnsupportedOperationException("No confederation here")
             override fun observePendingAnswer(chatRoomId: String, proposalId: HexKey): Flow<FrostSigningSession?> = flowOf(null)
+            override suspend fun outcome(proposalId: HexKey): ConfederationManager.Outcome? = null
         }
     }
 }

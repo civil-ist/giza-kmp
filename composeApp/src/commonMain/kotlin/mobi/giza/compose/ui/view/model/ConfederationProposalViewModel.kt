@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import mobi.giza.compose.database.model.FrostSigningSession
+import mobi.giza.compose.nostr.confederation.ConfederationProposalState
 import mobi.giza.compose.repository.ChatRepository
 import mobi.giza.compose.repository.ConfederationRepository
 import mobi.giza.compose.ui.view.state.ConfederationProposalUIState
@@ -65,6 +66,11 @@ class ConfederationProposalViewModel(
                     pendingSessionId = pending?.id,
                     canSign = canSign,
                     isActing = acting,
+                    outcome = if (status.state == ConfederationProposalState.ACCEPTED) {
+                        runCatching { confederationRepository.outcome(proposalId) }.getOrNull()
+                    } else {
+                        null
+                    },
                 )
             }
         }

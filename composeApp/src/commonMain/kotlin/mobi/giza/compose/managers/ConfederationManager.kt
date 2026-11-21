@@ -22,6 +22,8 @@ import mobi.giza.compose.nostr.confederation.ConfederationProposalEvent
 import mobi.giza.compose.nostr.confederation.ConfederationProposalRejectionEvent
 import mobi.giza.compose.nostr.confederation.ConfederationProposalWithdrawalEvent
 import mobi.giza.compose.nostr.confederation.ConfederationSeal
+import mobi.giza.compose.nostr.confederation.ConfederationProposalState
+import fr.acinq.bitcoin.PrivateKey
 import mobi.giza.compose.nostr.confederation.ConfederationStatus
 import mobi.giza.compose.nostr.frost.GroupKeyStateEvent
 
@@ -362,5 +364,70 @@ object ConfederationManager {
             ConfederationProposalAcceptanceEvent.assembleTags(proposalId, relayHint, proposingGroup, coordinator, sealed.ephemeralPublicKey),
             sealed.content,
         )
+    }
+
+    /**
+     * What the coordinator's device can say once every group has accepted (docs/confederation.md,
+     * Phase 8): each group's admins and threshold, opened from its acceptance with the
+     * coordinator's own key, and what stands between them and a key ceremony.
+     *
+     * Stores nothing: every input is already on file, so it is read again each time.
+     */
+    data class Outcome(
+        val status: ConfederationStatus,
+        /** Each group's opened admin list, or null where its acceptance does not open to a list for it. */
+        val adminLists: Map<HexKey, ConfederationAdminList?>,
+        /** Every admin across every group, counted once per group they sit in: upstream's roles. */
+        val roleCount: Int,
+        /** Admins who sit in more than one of the groups, with those groups. Allowed; each needs a host key per group. */
+        val overlaps: Map<HexKey, List<HexKey>>,
+        /** What has to be put right before a ceremony could start. */
+        val problems: List<String>,
+        /** What the coordinator should know but that stops nothing. */
+        val notes: List<String>,
+    ) {
+        val ready: Boolean get() = status.state == ConfederationProposalState.ACCEPTED && problems.isEmpty()
+    }
+
+    suspend fun outcome(database: GizaDatabase, proposalId: HexKey, coordinatorSecret: PrivateKey): Outcome? {
+        val status = status(database, proposalId) ?: return null
+        val proposal = status.proposal
+        if (coordinatorSecret.publicKey().xOnly().value.toHex() != proposal.coordinator) return null
+
+        val secret = coordinatorSecret.value.toByteArray()
+        val adminLists = proposal.groupPublicKeys.associateWith { group ->
+            status.acceptances[group]?.let { acceptance ->
+                ConfederationSeal.open(ConfederationSeal.conversationKey(secret, acceptance.ephemeralPublicKey), acceptance.content)
+                    ?.takeIf { it.proposalId == proposal.id && it.group == group }
+            }
+        }
+
+        val problems = mutableListOf<String>()
+        val notes = mutableListOf<String>()
+        if (status.state != ConfederationProposalState.ACCEPTED) problems += "Not every group has accepted"
+        adminLists.filter { (group, list) -> status.acceptances[group] != null && list == null }.keys.forEach { group ->
+            problems += "${nameOf(database, group)}'s acceptance does not open to its admins"
+        }
+        val roleCount = adminLists.values.filterNotNull().sumOf { it.admins.size }
+        if (roleCount > ConfederationKinds.MAX_ROLES) {
+            problems += "$roleCount admins in all, more than the ${ConfederationKinds.MAX_ROLES} one confederation can hold"
+        }
+        if (roleCount > ConfederationKinds.MAX_ANALYSED_ROLES) {
+            notes += "With more than ${ConfederationKinds.MAX_ANALYSED_ROLES} admins, which coalitions could sign or block cannot be worked out in advance"
+        }
+        proposal.groupPublicKeys.forEach { group ->
+            if (database.profileDao().getProfileByPublicKey(group)?.isResolved() != true) {
+                problems += "No public profile found for ${nameOf(database, group)} on this device"
+            }
+        }
+        val overlaps = adminLists.entries
+            .flatMap { (group, list) -> list?.admins.orEmpty().map { it to group } }
+            .groupBy({ it.first }, { it.second })
+            .filterValues { it.size > 1 }
+        overlaps.forEach { (admin, groups) ->
+            notes += "${nameOf(database, admin)} is an admin of ${groups.size} of these groups, and would hold a key for each"
+        }
+
+        return Outcome(status, adminLists, roleCount, overlaps, problems, notes)
     }
 }
