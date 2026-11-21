@@ -2,6 +2,8 @@ package mobi.giza.compose.text
 
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
+import com.vitorpamplona.quartz.nip01Core.metadata.MetadataEvent
+import com.vitorpamplona.quartz.nip10Notes.TextNoteEvent
 import mobi.giza.compose.managers.SharedKeyDerivation
 import mobi.giza.compose.managers.WalletRefusal
 import mobi.giza.compose.nostr.RetiredKinds
@@ -87,6 +89,26 @@ object ProposedEvent {
                 ).joinToString(" · ")
             )
         } ?: Summary(label = "A change to this group that cannot be read", detail = "")
+
+        // The group's own profile. Named by what the group would be called and
+        // what it would say about itself, which is the whole of what is being
+        // decided; the JSON in the content is the one thing a signer should not
+        // have to read to find that out. docs/group-nostr-profile-and-posts.md.
+        MetadataEvent.KIND -> Summary(
+            label = "Nostr profile",
+            detail = MetadataEvent(
+                event.id, event.pubKey, event.createdAt, event.tags, event.content, event.sig
+            ).contactMetaData()?.let { metadata ->
+                listOfNotNull(
+                    metadata.anyName()?.takeIf { it.isNotBlank() },
+                    metadata.about?.takeIf { it.isNotBlank() }
+                ).joinToString(" · ").ifEmpty { "An empty profile" }
+            } ?: "Unreadable profile"
+        )
+
+        // A post in the group's name. The words are what is being decided, so
+        // they are the detail rather than a count of them.
+        TextNoteEvent.KIND -> Summary(label = "Post", detail = event.content)
 
         // A Bennu wallet's: declined on arrival, and said as what it is rather than
         // as a number. docs/giza-wallet-removal.md.
