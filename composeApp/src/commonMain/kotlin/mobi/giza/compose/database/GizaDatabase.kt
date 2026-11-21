@@ -25,6 +25,8 @@ import mobi.giza.compose.database.dao.GiftWrapPayloadDao
 import mobi.giza.compose.database.dao.GiftWrapSealDao
 import mobi.giza.compose.database.dao.GroupKeyStateDao
 import mobi.giza.compose.database.dao.GroupSignedEventDao
+import mobi.giza.compose.database.dao.GroupInboxDao
+import mobi.giza.compose.database.dao.InboxKeyDao
 import mobi.giza.compose.database.dao.InReplyToRelationDao
 import mobi.giza.compose.database.dao.KeyShareDao
 import mobi.giza.compose.database.dao.ShareRefreshDao
@@ -112,6 +114,12 @@ import mobi.giza.compose.database.model.Reaction
 import mobi.giza.compose.database.model.RecentSearch
 import mobi.giza.compose.database.model.DkgParticipantMessage
 import mobi.giza.compose.database.model.DkgSession
+import mobi.giza.compose.database.model.GroupInboxMessage
+import mobi.giza.compose.database.model.GroupInboxPublication
+import mobi.giza.compose.database.model.GroupInboxWrap
+import mobi.giza.compose.database.model.InboxKey
+import mobi.giza.compose.database.model.InboxKeyCeremony
+import mobi.giza.compose.database.model.InboxKeyCeremonyMessage
 import mobi.giza.compose.database.model.FrostSignerMessage
 import mobi.giza.compose.database.model.FrostSigningItem
 import mobi.giza.compose.database.model.FrostSigningSession
@@ -150,8 +158,14 @@ val GENESIS_AT = Instant.fromEpochMilliseconds(1231006505000L)
         GiftWrapMessage::class,
         GiftWrapSeal::class,
         GiftWrapPayload::class,
+        GroupInboxMessage::class,
+        GroupInboxPublication::class,
+        GroupInboxWrap::class,
         GroupKeyState::class,
         GroupSignedEvent::class,
+        InboxKey::class,
+        InboxKeyCeremony::class,
+        InboxKeyCeremonyMessage::class,
         KeyShareGeneration::class,
         KeyShareMember::class,
         ShareRefreshConfirmation::class,
@@ -189,7 +203,7 @@ val GENESIS_AT = Instant.fromEpochMilliseconds(1231006505000L)
         UnsignedNostrEvent::class,
         Zap::class
     ],
-    version = 44,
+    version = 45,
     autoMigrations = [
         // v2 only adds the DkgSession/DkgParticipantMessage tables, so Room can
         // generate the migration itself — nothing existing changes shape.
@@ -461,6 +475,11 @@ val GENESIS_AT = Instant.fromEpochMilliseconds(1231006505000L)
         // Phases 11 and 12): ConfederationCeremony, ConfederationCeremonyMessage, Confederation
         // and ConfederationMember. New tables only, so Room generates it.
         AutoMigration(from = 43, to = 44),
+        // v45 adds the group's inbox (docs/group-inbox.md, Phase 3): InboxKeyCeremony,
+        // InboxKeyCeremonyMessage and InboxKey, kept apart from DkgSession so no signing path
+        // can find a threshold-1 key, and GroupInboxWrap, GroupInboxMessage and
+        // GroupInboxPublication. New tables only, so Room generates it.
+        AutoMigration(from = 44, to = 45),
     ]
 )
 @ConstructedBy(GizaDatabaseConstructor::class)
@@ -505,6 +524,10 @@ abstract class GizaDatabase: RoomDatabase() {
     abstract fun governanceProposalDao(): GovernanceProposalDao
 
     abstract fun groupSignedEventDao(): GroupSignedEventDao
+
+    abstract fun inboxKeyDao(): InboxKeyDao
+
+    abstract fun groupInboxDao(): GroupInboxDao
 
 
 
