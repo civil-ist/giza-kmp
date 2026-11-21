@@ -37,7 +37,15 @@ object ConfederationTestGroups {
         return Event(id, pubKey, createdAt, kind, tags, content, sig)
     }
 
-    fun proposal(by: PrivateKey, groups: List<HexKey>, coordinator: HexKey, threshold: Int = 2, name: String = "Atlas"): Event =
+    fun proposal(
+        by: PrivateKey,
+        groups: List<HexKey>,
+        coordinator: HexKey,
+        threshold: Int = 2,
+        name: String = "Atlas",
+        createdAt: Long = CREATED_AT,
+        expiresAt: Long = createdAt + ConfederationKinds.DEFAULT_EXPIRY_SECONDS,
+    ): Event =
         signed(
             by, ConfederationKinds.PROPOSAL,
             ConfederationProposalEvent.assembleTags(
@@ -46,9 +54,10 @@ object ConfederationTestGroups {
                 threshold = threshold,
                 name = name,
                 nonce = "cd".repeat(32),
-                expiresAt = EXPIRES_AT,
+                expiresAt = expiresAt,
             ),
             ConfederationProposalEvent.content(name, groups.size),
+            createdAt = createdAt,
         )
 
     fun acceptance(by: PrivateKey, proposal: Event, admins: List<HexKey>, threshold: Int = 2, secret: ByteArray = ByteArray(32) { 5 }): Event {
@@ -58,19 +67,19 @@ object ConfederationTestGroups {
         return signed(
             by, ConfederationKinds.ACCEPTANCE,
             ConfederationProposalAcceptanceEvent.assembleTags(parsed.id, null, parsed.proposingGroup, parsed.coordinator, sealed.ephemeralPublicKey),
-            sealed.content, createdAt = CREATED_AT + 10,
+            sealed.content, createdAt = proposal.createdAt + 10,
         )
     }
 
     fun rejection(by: PrivateKey, proposal: Event): Event = signed(
         by, ConfederationKinds.REJECTION,
         ConfederationProposalRejectionEvent.assembleTags(proposal.id, null, proposal.pubKey), "Not for us",
-        createdAt = CREATED_AT + 10,
+        createdAt = proposal.createdAt + 10,
     )
 
     fun withdrawal(by: PrivateKey, proposal: Event): Event = signed(
         by, ConfederationKinds.WITHDRAWAL,
         ConfederationProposalWithdrawalEvent.assembleTags(proposal.id, null, ConfederationProposalEvent.parse(proposal)!!.groupPublicKeys), "",
-        createdAt = CREATED_AT + 20,
+        createdAt = proposal.createdAt + 20,
     )
 }

@@ -3,15 +3,21 @@ package mobi.giza.compose.managers
 import co.touchlab.kermit.Logger
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
+import com.vitorpamplona.quartz.nip01Core.signers.EventTemplate
+import com.vitorpamplona.crypto.random.RandomInstance
 import kotlin.time.Clock
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.model.ConfederationEvent
+import mobi.giza.compose.database.model.FrostSigningSession
+import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
+import mobi.giza.compose.extensions.toHex
 import mobi.giza.compose.nostr.confederation.ConfederationAdminList
 import mobi.giza.compose.nostr.confederation.ConfederationKinds
 import mobi.giza.compose.nostr.confederation.ConfederationProposalAcceptanceEvent
 import mobi.giza.compose.nostr.confederation.ConfederationProposalEvent
 import mobi.giza.compose.nostr.confederation.ConfederationProposalRejectionEvent
 import mobi.giza.compose.nostr.confederation.ConfederationProposalWithdrawalEvent
+import mobi.giza.compose.nostr.confederation.ConfederationSeal
 import mobi.giza.compose.nostr.confederation.ConfederationStatus
 import mobi.giza.compose.nostr.frost.GroupKeyStateEvent
 
@@ -102,9 +108,170 @@ object ConfederationManager {
      * The same function on the proposer's device and every signer's, so the list each of them
      * seals comes out the same when they see the same group (docs/confederation.md, D5).
      */
-    suspend fun adminListFor(database: GizaDatabase, chatRoomId: String, proposalId: HexKey): ConfederationAdminList? {
+    suspend fun adminListFor(database: GizaDatabase, chatRoomId: String, proposalId: HexKey): ConfederationAdminList? =
+        disclosureFor(database, chatRoomId)?.listFor(proposalId)
+
+    /** The admins and threshold [adminListFor] reads, before there is a proposal id to bind them to. */
+    class Disclosure(val group: HexKey, val admins: Set<HexKey>, val threshold: Int) {
+        fun listFor(proposalId: HexKey): ConfederationAdminList? = ConfederationAdminList.of(proposalId, group, threshold, admins)
+    }
+
+    suspend fun disclosureFor(database: GizaDatabase, chatRoomId: String): Disclosure? {
         val admins = RoomAdmins.of(database, chatRoomId)?.admins ?: return null
         val threshold = FrostSigningManager.completedKey(database, chatRoomId)?.threshold ?: return null
-        return ConfederationAdminList.of(proposalId, chatRoomId, threshold, admins)
+        return Disclosure(chatRoomId, admins, threshold)
+    }
+
+    /**
+     * Proposes, in [localChatRoom], that its group sign a proposal for a confederation of
+     * [invitees] together with its own acceptance of it, in one session (D3). [userPublicKey]
+     * is the coordinator, and has to be one of the group's admins (D4).
+     *
+     * The group itself is put first on the invitation if [invitees] leave it out.
+     */
+    suspend fun proposeConfederation(
+        database: GizaDatabase,
+        localChatRoom: LocalChatRoom,
+        userPublicKey: HexKey,
+        invitees: List<ConfederationProposalEvent.Invitee>,
+        threshold: Int,
+        name: String,
+        expiresAt: Long,
+        createdAt: Long = Clock.System.now().epochSeconds,
+    ): FrostSigningSession {
+        val group = localChatRoom.chatRoom.id
+        val admins = RoomAdmins.of(database, group)?.admins
+            ?: throw IllegalStateException("This device cannot read the group's admins")
+        check(userPublicKey in admins) { "Only one of the group's admins can coordinate a confederation" }
+
+        val groups = (listOf(ConfederationProposalEvent.Invitee(group)) + invitees)
+            .distinctBy { it.groupPublicKey }
+        val tags = ConfederationProposalEvent.assembleTags(
+            groups = groups,
+            coordinator = userPublicKey,
+            threshold = threshold,
+            name = name,
+            nonce = RandomInstance.bytes(32).toHex(),
+            expiresAt = expiresAt,
+        )
+        val secret = RandomInstance.bytes(32)
+        val carried = ConfederationRefusal.Carried(sealSecret = secret.toHex(), proposalJson = null)
+        val disclosure = disclosureFor(database, group)
+            ?: throw IllegalStateException("This device cannot read the group's admins and threshold")
+
+        val session = FrostSigningManager.proposeSigningBatch(
+            database = database,
+            localChatRoom = localChatRoom,
+            userPublicKey = userPublicKey,
+            lead = EventTemplate<Event>(createdAt, ConfederationKinds.PROPOSAL, tags, ConfederationProposalEvent.content(name, groups.size)),
+            dependents = { lead ->
+                listOf(acceptanceTemplate(disclosure, lead.id, null, group, userPublicKey, secret, createdAt))
+            },
+            proposalTags = carried.toTags(),
+        )
+        ConfederationRefusal.remember(database, session.id, carried, null)
+        return session
+    }
+
+    /** Proposes that this group accept [proposalId], disclosing its admins to the coordinator (D5). */
+    suspend fun proposeAcceptance(
+        database: GizaDatabase,
+        localChatRoom: LocalChatRoom,
+        userPublicKey: HexKey,
+        proposalId: HexKey,
+        createdAt: Long = Clock.System.now().epochSeconds,
+    ): FrostSigningSession {
+        val (event, proposal) = heldProposal(database, proposalId)
+        val secret = RandomInstance.bytes(32)
+        val carried = ConfederationRefusal.Carried(sealSecret = secret.toHex(), proposalJson = event.toJson())
+        val disclosure = disclosureFor(database, localChatRoom.chatRoom.id)
+            ?: throw IllegalStateException("This device cannot read the group's admins and threshold")
+        val template = acceptanceTemplate(
+            disclosure, proposal.id, proposal.relayHintFor(proposal.proposingGroup),
+            proposal.proposingGroup, proposal.coordinator, secret, createdAt,
+        )
+        return proposeAnswer(database, localChatRoom, userPublicKey, template, carried)
+    }
+
+    /** Proposes that this group reject [proposalId], saying [reason] if it gives one. */
+    suspend fun proposeRejection(
+        database: GizaDatabase,
+        localChatRoom: LocalChatRoom,
+        userPublicKey: HexKey,
+        proposalId: HexKey,
+        reason: String = "",
+        createdAt: Long = Clock.System.now().epochSeconds,
+    ): FrostSigningSession {
+        val (event, proposal) = heldProposal(database, proposalId)
+        val template = EventTemplate<Event>(
+            createdAt, ConfederationKinds.REJECTION,
+            ConfederationProposalRejectionEvent.assembleTags(proposal.id, proposal.relayHintFor(proposal.proposingGroup), proposal.proposingGroup),
+            reason,
+        )
+        return proposeAnswer(database, localChatRoom, userPublicKey, template, ConfederationRefusal.Carried(null, event.toJson()))
+    }
+
+    /** Proposes that this group, which made [proposalId], take it back. */
+    suspend fun proposeWithdrawal(
+        database: GizaDatabase,
+        localChatRoom: LocalChatRoom,
+        userPublicKey: HexKey,
+        proposalId: HexKey,
+        reason: String = "",
+        createdAt: Long = Clock.System.now().epochSeconds,
+    ): FrostSigningSession {
+        val (event, proposal) = heldProposal(database, proposalId)
+        val template = EventTemplate<Event>(
+            createdAt, ConfederationKinds.WITHDRAWAL,
+            ConfederationProposalWithdrawalEvent.assembleTags(proposal.id, proposal.relayHintFor(proposal.proposingGroup), proposal.groupPublicKeys),
+            reason,
+        )
+        return proposeAnswer(database, localChatRoom, userPublicKey, template, ConfederationRefusal.Carried(null, event.toJson()))
+    }
+
+    private suspend fun proposeAnswer(
+        database: GizaDatabase,
+        localChatRoom: LocalChatRoom,
+        userPublicKey: HexKey,
+        template: EventTemplate<Event>,
+        carried: ConfederationRefusal.Carried,
+    ): FrostSigningSession {
+        val session = FrostSigningManager.proposeSigningBatch(
+            database = database,
+            localChatRoom = localChatRoom,
+            userPublicKey = userPublicKey,
+            events = listOf(template),
+            proposalTags = carried.toTags(),
+        )
+        ConfederationRefusal.remember(database, session.id, carried, null)
+        return session
+    }
+
+    private suspend fun heldProposal(database: GizaDatabase, proposalId: HexKey): Pair<Event, ConfederationProposalEvent.Proposal> {
+        val event = database.confederationDao().getEvent(proposalId)
+            ?.takeIf { it.kind == ConfederationKinds.PROPOSAL }?.toEvent()
+            ?: throw IllegalStateException("This device does not hold that proposal")
+        val proposal = ConfederationProposalEvent.parse(event)
+            ?: throw IllegalStateException("That proposal is not well formed")
+        return event to proposal
+    }
+
+    private fun acceptanceTemplate(
+        disclosure: Disclosure,
+        proposalId: HexKey,
+        relayHint: String?,
+        proposingGroup: HexKey,
+        coordinator: HexKey,
+        secret: ByteArray,
+        createdAt: Long,
+    ): EventTemplate<Event> {
+        val adminList = disclosure.listFor(proposalId)
+            ?: throw IllegalStateException("This group cannot take part as it stands: it needs at least as many admins as its threshold, and a threshold of two or more")
+        val sealed = ConfederationSeal.seal(secret, coordinator, adminList)
+        return EventTemplate(
+            createdAt, ConfederationKinds.ACCEPTANCE,
+            ConfederationProposalAcceptanceEvent.assembleTags(proposalId, relayHint, proposingGroup, coordinator, sealed.ephemeralPublicKey),
+            sealed.content,
+        )
     }
 }
