@@ -154,4 +154,17 @@ class ConfederationStorageJvmTest {
         ConfederationManager.record(db, proposal)
         assertEquals(emptyList(), lines(npub(4)))
     }
+
+    @Test
+    fun `an answer filed before its proposal gets its line when the proposal comes`() = runBlocking {
+        room(npub(2))
+        ConfederationManager.record(db, ConfederationTestGroups.acceptance(agora, proposal, admins))
+        assertEquals(emptyList(), lines(npub(2)))
+
+        ConfederationManager.record(db, proposal)
+        assertEquals(
+            listOf(ChatMessage.TYPE_CONFEDERATION_PROPOSED, ChatMessage.TYPE_CONFEDERATION_ACCEPTED),
+            lines(npub(2)).map { it.messageType },
+        )
+    }
 }

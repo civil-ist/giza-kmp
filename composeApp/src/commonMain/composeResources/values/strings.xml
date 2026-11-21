@@ -706,4 +706,19 @@
     <string name="this_group_cannot_take_part_in_a_confederation">This group cannot take part: it needs at least as many admins as its threshold, and a threshold of two or more</string>
     <string name="propose_confederation">Propose confederation</string>
     <string name="could_not_propose_the_confederation">Couldn't propose the confederation</string>
+    <string name="confederation_proposal">Confederation proposal</string>
+    <string name="coordinated_by">Coordinated by %1$s</string>
+    <string name="open_until">Open until %1$s</string>
+    <string name="answer_accepted">Accepted</string>
+    <string name="answer_declined">Declined</string>
+    <string name="answer_waiting">Waiting</string>
+    <string name="propose_accepting">Propose accepting</string>
+    <string name="propose_declining">Propose declining</string>
+    <string name="propose_withdrawing">Propose withdrawing</string>
+    <string name="reason_optional">Reason (optional)</string>
+    <string name="waiting_for_the_group_to_sign_its_answer">Waiting for the group to sign its answer</string>
+    <string name="open_the_signing_session">Open the signing session</string>
+    <string name="accepting_discloses_admins">Accepting discloses this group's admins and threshold to the coordinator, sealed so that only they can read them.</string>
+    <string name="this_device_does_not_hold_that_proposal">This device does not hold that proposal</string>
+    <string name="could_not_ask_the_group_to_answer">Couldn't ask the group to answer</string>
 </resources>

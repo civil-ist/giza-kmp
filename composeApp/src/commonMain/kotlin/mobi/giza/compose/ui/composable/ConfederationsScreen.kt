@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -42,6 +43,7 @@ import mobi.giza.compose.resources.confederation_withdrawn
 import mobi.giza.compose.resources.confederations
 import mobi.giza.compose.resources.propose_a_confederation
 import mobi.giza.compose.resources.this_device_holds_no_confederation_proposals_for_this_group
+import mobi.giza.compose.ui.composable.navigation.routes.ConfederationProposalRoute
 import mobi.giza.compose.ui.composable.navigation.routes.ProposeConfederationRoute
 import mobi.giza.compose.ui.composable.navigation.routes.Route
 import mobi.giza.compose.ui.composable.widgets.Decorative
@@ -141,7 +143,18 @@ fun ConfederationsScreen(
                         }
                     } else {
                         items(items = current.proposals, key = { it.status.proposal.id }) { item ->
-                            ConfederationProposalCard(item = item)
+                            ConfederationProposalCard(
+                                item = item,
+                                onClick = {
+                                    onNavigateToRoute(
+                                        ConfederationProposalRoute(
+                                            activeUserPublicKey = activeUserPublicKey,
+                                            chatRoomId = chatRoomId,
+                                            proposalId = item.status.proposal.id,
+                                        )
+                                    )
+                                },
+                            )
                         }
                     }
                 }
@@ -151,14 +164,16 @@ fun ConfederationsScreen(
 }
 
 /** One proposal: what it is called, who made it, how many must act, and where it stands. */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ConfederationProposalCard(item: ConfederationsUIState.Item) {
+private fun ConfederationProposalCard(item: ConfederationsUIState.Item, onClick: () -> Unit) {
     val status = item.status
     val proposal = status.proposal
     val groups = proposal.groups.size
-    Card(modifier = Modifier.fillMaxWidth()) {
+    Card(modifier = Modifier.fillMaxWidth(), onClick = onClick) {
         ListItem(
             leadingContent = { Icon(Icons.Default.Hub, contentDescription = Decorative) },
+            trailingContent = { Icon(Icons.Default.ChevronRight, contentDescription = Decorative) },
             overlineContent = { Text(text = stateLabel(status.state)) },
             headlineContent = { Text(text = proposal.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
             supportingContent = {

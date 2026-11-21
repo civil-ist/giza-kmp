@@ -24,6 +24,9 @@ sealed interface FrostSigningUIState {
          */
         val items: List<FrostSigningItem> = emptyList(),
 
+        /** For a confederation event: who it names, what it discloses, what could not be checked. docs/confederation.md, D6. */
+        val confederationNotes: List<String> = emptyList(),
+
         /** Who has offered a nonce, so the screen can name who it is waiting on. */
         val offeredNonce: Set<HexKey> = emptySet(),
 

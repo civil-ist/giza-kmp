@@ -6,7 +6,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.runDesktopComposeUiTest
 import kotlin.test.Test
@@ -19,6 +21,7 @@ import mobi.giza.compose.repository.ConfederationRepository
 import mobi.giza.compose.repository.NostrRepository
 import mobi.giza.compose.ui.composable.widgets.ProvideSnackbarHost
 import mobi.giza.compose.ui.theme.GizaTheme
+import mobi.giza.compose.ui.view.state.ConfederationProposalUIState
 import mobi.giza.compose.ui.view.state.ConfederationsUIState
 import mobi.giza.compose.ui.view.state.ProposeConfederationUIState
 import mobi.giza.compose.ui.view.state.ProposeConfederationUIState.GroupLookup
@@ -132,6 +135,65 @@ class ConfederationScreensJvmTest {
                                 activeUserPublicKey = "a".repeat(64),
                                 chatRoomId = roomId,
                                 initialConfederationsUIState = state,
+                                chatRepository = ChatRepository.NO_OP_CHAT_REPOSITORY,
+                                confederationRepository = ConfederationRepository.NO_OP_CONFEDERATION_REPOSITORY,
+                                onNavigateToRoute = {},
+                                onNavigateBack = {},
+                            )
+                        }
+                    }
+                }
+            }
+            assertions()
+        }
+
+    private fun status(answers: List<com.vitorpamplona.quartz.nip01Core.core.Event> = emptyList()) = ConfederationStatus.of(
+        ConfederationProposalEvent.Proposal(
+            id = "p".padEnd(64, '0'), proposingGroup = polis, createdAt = 1, coordinator = polis,
+            groups = listOf(ConfederationProposalEvent.Invitee(polis), ConfederationProposalEvent.Invitee(roomId)),
+            threshold = 2, name = "Atlas", nonce = "0".repeat(64), expiresAt = 4_000_000_000,
+        ),
+        answers, now = 2,
+    )
+
+    @Test
+    fun `an invited group is offered both answers, and told what accepting discloses`() = renderProposal(
+        ConfederationProposalUIState.Loaded(localChatRoom = localChatRoom, status = status(), names = mapOf(polis to "Polis", roomId to "This group"), canSign = true)
+    ) {
+        onNodeWithText("Atlas").assertIsDisplayed()
+        onNodeWithText("Coordinated by Polis").assertIsDisplayed()
+        onNodeWithText("Accepting discloses this group's admins", substring = true).assertIsDisplayed()
+        onNodeWithText("Propose accepting").assertIsDisplayed()
+        onNodeWithText("Propose declining").assertIsDisplayed()
+    }
+
+    @Test
+    fun `while an answer is being signed, the buttons give way to it`() = renderProposal(
+        ConfederationProposalUIState.Loaded(localChatRoom = localChatRoom, status = status(), pendingSessionId = "s".repeat(64), canSign = true)
+    ) {
+        onNodeWithText("Waiting for the group to sign its answer").assertIsDisplayed()
+        onAllNodesWithText("Propose accepting").assertCountEquals(0)
+    }
+
+    @Test
+    fun `a member without a share reads it and is offered nothing`() = renderProposal(
+        ConfederationProposalUIState.Loaded(localChatRoom = localChatRoom, status = status(), canSign = false)
+    ) {
+        onNodeWithText("Atlas").assertIsDisplayed()
+        onAllNodesWithText("Propose accepting").assertCountEquals(0)
+    }
+
+    private fun renderProposal(state: ConfederationProposalUIState, assertions: ComposeUiTest.() -> Unit) =
+        runDesktopComposeUiTest(width = 400, height = 3000) {
+            setContent {
+                GizaTheme {
+                    ProvideSnackbarHost {
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            ConfederationProposalScreen(
+                                activeUserPublicKey = "a".repeat(64),
+                                chatRoomId = roomId,
+                                proposalId = "p".padEnd(64, '0'),
+                                initialConfederationProposalUIState = state,
                                 chatRepository = ChatRepository.NO_OP_CHAT_REPOSITORY,
                                 confederationRepository = ConfederationRepository.NO_OP_CONFEDERATION_REPOSITORY,
                                 onNavigateToRoute = {},

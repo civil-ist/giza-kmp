@@ -73,16 +73,25 @@ object ConfederationManager {
             ),
             invitees = invitees,
         )
-        // Once per event, by construction: the row above is written once.
-        if (filed) runCatching { announce(database, event, proposalId) }
-            .onFailure { logger.w(throwable = it) { "Filed ${event.id.take(8)} but could not write its line" } }
+        // Once per event, by construction: the row above is written once. An answer filed
+        // before its proposal had nothing to name, so the proposal writes its lines now --
+        // relays deliver in any order, and a proposal and its proposer's acceptance share a
+        // second, so which comes first is down to their ids.
+        if (filed) runCatching {
+            announce(database, event, proposalId)
+            if (event.kind == ConfederationKinds.PROPOSAL) {
+                database.confederationDao().getEventsForProposal(proposalId)
+                    .filter { it.kind in ConfederationKinds.ANSWERS }
+                    .forEach { announce(database, it.toEvent(), proposalId) }
+            }
+        }.onFailure { logger.w(throwable = it) { "Filed ${event.id.take(8)} but could not write its line" } }
         return filed
     }
 
     /**
      * A system line in every room on this device that [event] concerns: each group its
      * proposal names (docs/confederation.md, Phase 6). An answer whose proposal this device does
-     * not hold yet gets no line; the proposal's own line says who has answered when it comes.
+     * not hold yet gets its line when the proposal is filed.
      */
     private suspend fun announce(database: GizaDatabase, event: Event, proposalId: HexKey) {
         val proposal = proposal(database, proposalId) ?: return

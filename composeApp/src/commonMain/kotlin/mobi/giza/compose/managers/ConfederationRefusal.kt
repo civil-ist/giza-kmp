@@ -189,6 +189,37 @@ object ConfederationRefusal {
         return null
     }
 
+    /**
+     * What a member should read before approving a session over a confederation event, beside
+     * its summary (D6): who it names, what an acceptance discloses, and -- as warnings rather
+     * than refusals -- each listed group whose public profile this device cannot find.
+     */
+    suspend fun notes(database: GizaDatabase, chatRoomId: String, sessionId: String, events: List<Event>): List<String> {
+        if (!involves(events)) return emptyList()
+        val carried = Carried.from(database.confederationDao().getSigning(sessionId))
+        val proposal = events.firstOrNull { it.kind == ConfederationKinds.PROPOSAL }?.let(ConfederationProposalEvent::parse)
+            ?: carried.proposalJson?.let { Event.fromJsonOrNull(it) }?.let(ConfederationProposalEvent::parse)
+            ?: return emptyList()
+
+        val names = proposal.groupPublicKeys.map { ConfederationManager.nameOf(database, it, chatRoomId) }
+        val notes = mutableListOf(
+            "Groups: ${names.joinToString()}",
+            "${proposal.threshold} of ${proposal.groups.size} groups must take part to sign",
+            "Coordinated by ${ConfederationManager.nameOf(database, proposal.coordinator)}",
+        )
+        if (events.any { it.kind == ConfederationKinds.ACCEPTANCE }) {
+            ConfederationManager.adminListFor(database, chatRoomId, proposal.id)?.let { list ->
+                notes += "Discloses this group's ${list.admins.size} admins and its threshold of ${list.threshold} " +
+                    "to the coordinator, sealed so that only they can read them"
+            }
+        }
+        proposal.groupPublicKeys.filter { it != chatRoomId }.forEach { group ->
+            val found = database.profileDao().getProfileByPublicKey(group)?.isResolved() == true
+            if (!found) notes += "No public profile found for ${ConfederationManager.nameOf(database, group)} on this device yet"
+        }
+        return notes
+    }
+
     /** Keeps what a session over a confederation event must remember past its proposal (Phase 4's table). */
     suspend fun remember(database: GizaDatabase, sessionId: String, carried: Carried, refusal: String?) {
         database.confederationDao().upsertSigning(

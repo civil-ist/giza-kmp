@@ -81,6 +81,9 @@ interface FrostSigningRepository {
     /** Whether this room holds a key it can sign with, so the UI offers nothing that would fail. */
     suspend fun canSign(chatRoomId: String): Boolean
 
+    /** What to read before approving a confederation event in [sessionId] (docs/confederation.md, D6). */
+    suspend fun confederationNotes(chatRoomId: String, sessionId: String, events: List<Event>): List<String> = emptyList()
+
     /**
      * Opens a session asking the group to sign an event with these fields. The
      * author is the room's own key, not the proposer's, and is filled in here --

@@ -15,6 +15,7 @@ import mobi.giza.compose.database.model.FrostSigningSession
 import mobi.giza.compose.database.model.intermdiate.FrostSignerTally
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
 import mobi.giza.compose.database.model.intermdiate.LocalFrostSigningSession
+import mobi.giza.compose.managers.ConfederationRefusal
 import mobi.giza.compose.managers.FrostSigningManager
 import mobi.giza.compose.nostr.dkg.DkgRitualEvents
 import mobi.giza.compose.nostr.frost.FrostSigningEvents
@@ -25,6 +26,9 @@ class DatabaseFrostSigningRepository(
     private val scope: CoroutineScope
 ): FrostSigningRepository {
     private val logger = Logger.withTag(TAG)
+
+    override suspend fun confederationNotes(chatRoomId: String, sessionId: String, events: List<Event>): List<String> =
+        runCatching { ConfederationRefusal.notes(database, chatRoomId, sessionId, events) }.getOrDefault(emptyList())
 
     override fun observeSessionById(sessionId: String): Flow<FrostSigningSession?> =
         database.frostSigningSessionDao().observeSessionById(sessionId)
