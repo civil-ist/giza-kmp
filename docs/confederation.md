@@ -35,14 +35,19 @@ Read these first:
   the cryptography this plan ends on, and why that cryptography cannot run across devices
   yet.
 
-Written against `c9e6f07c` on 2026-11-21. **Part A is built** (phases 0 to 8) on
-`claude/confederation-implementation-plan-a24dc6`, one commit per phase, behind
-`ExperimentalFeatures.confederation`. Phases 9 to 16 wait on upstream (see the next section).
-jvmTest went from 1,569 to 1,601, all passing, and `./gradlew check` passes: `m3Audit`, `brandAudit` and `walletAudit` are at
-their budgets, and `compileDebugKotlinAndroid` builds.
+Written against `c9e6f07c` on 2026-11-21. **Parts A and B are built**, behind
+`ExperimentalFeatures.confederation`, one commit per phase: Part A (phases 0 to 8) on
+`claude/confederation-implementation-plan-a24dc6`, Phase 9 upstream
+([confederation-upstream.md](./confederation-upstream.md)), and Part B (phases 10 to 13) on
+`claude/confederation-part-b` from `ba3800e1`. Part C (phases 14 to 16) is next; nothing upstream
+blocks it now. jvmTest went from 1,569 to 1,621, all passing, and `./gradlew check` passes:
+`m3Audit`, `brandAudit` and `walletAudit` are at their budgets, and `compileDebugKotlinAndroid`
+builds.
 
 **Not done:** nothing here has run on a device. No proposal has crossed real relays between
-real groups, and no iOS build has been made. The phases are kept as written, because they are
+real groups, no ceremony has run on more than one real device, and no iOS build has been made.
+Upstream's independent review of the step interface is still pending
+(`doc/confederation-review.md` section 21), which is why the flag stays off in release. The phases are kept as written, because they are
 the reasoning. Where the build chose differently:
 
 | what the plan said | what it turned out to be |
@@ -60,6 +65,15 @@ the reasoning. Where the build chose differently:
 | Phase 7: invitations feed `observeProposalsAwaitingYou` | not done. That feed is shaped around FROST sessions; the transcript line is the notice |
 | Phase 7: the run on `SignedGroupKeyStateTest`'s harness | `ConfederationNetworkJvmTest`, its own three groups of three devices each, with real FROST signatures and relays as copies. It found an answer filed before its proposal losing its line; a proposal now writes the lines for answers already held |
 | Phase 8: the coordinator decrypts | with the active identity's own key, so an npub-only identity that coordinated (it cannot, since it cannot propose) would see nothing |
+| Phase 10: hash inputs only | `ConfederationRosterBuilder` also writes the roster's bytes: upstream has `fromData` and no builder |
+| Phase 11: one host key message per role | one message per person per step, a value per role keyed by group, so a person in two groups joins once |
+| Phase 11: 30386, the coordinator's certificate | not sent. Every device assembles the certified genesis itself from evidence it already holds, so nobody can hand one over |
+| Phase 11: investigation (30388) | not built. A decryption fault names "a participant or the coordinator" and ends the ceremony |
+| Phase 11: the coordinator's device opens it on its own | a button on the proposal screen once the outcome is ready; opening is the coordinator's join |
+| Phase 11: a group's admins checked through its sealed list | the admins compared on their own, so a member without a share (and so without the threshold) still checks; the threshold where it can be read |
+| Phase 12: `ConfederationKeyStateEvent` (30389) | not built. Every founding member holds the record; `ConfederationFormation.verifies` checks it. A member added later needs one, and that waits for Part C's governance |
+| Phase 12: a line posted into each group's room by the coordinator | a line each admin's own device writes in its own group rooms, sending nothing |
+| Phase 13: `MarmotGroupCreation.createForConfederation` | `ConfederationFollowThrough` calling `MarmotGroupCreation.create` directly, as subgroups do |
 
 ## Progress
 
@@ -669,7 +683,7 @@ withdraw, and the coordinator's device ends holding three verified admin lists.
 
 ---
 
-# Part B: forming (blocked on upstream)
+# Part B: forming
 
 ## Phase 9: the upstream prerequisite
 
