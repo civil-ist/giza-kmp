@@ -14,6 +14,17 @@ this time.
 
 Measured on 2026-11-21 after `git fetch --all` at every level, against Giza `d0437d6c`.
 
+## Progress
+
+| phase | result |
+|---|---|
+| 0 | done 2026-11-21. FROST, ChillDKG, enrollment, refresh, MuSig and schnorrsig sources identical between zkp `31ea015c` and `c68e2384`. Natives rebuilt from scratch for Linux and four Android ABIs, each exporting 30 `secp256k1_confederation_*` symbols. secp256k1-kmp `:tests:jvmTest` 125/125 (13 confederation); bitcoin-kmp `jvmTest` 293/293 (19 confederation, 51 FROST/ChillDKG). `connectedAndroidTest` not run: no emulator |
+
+This worktree does **not** use `git submodule update --init`. That would share, and repoint,
+the main checkout's `.git/modules`. Instead each level is an independent `git clone` of the
+main checkout's copy, with `origin` set back to the real remote and fetched. Giza records the
+gitlink from the nested repository's `HEAD` all the same.
+
 ## Where it stands
 
 | level | repository | tracks | pinned by its parent | tip of tracked branch | gap |
