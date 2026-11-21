@@ -18,6 +18,49 @@ Written against zkp `c68e2384`, secp256k1-kmp `fce4d81`, bitcoin-kmp `0c34097` a
 [confederation.md](./confederation.md) first: its Part B (phases 10 to 13) and Part C (phases 14 to
 16) are what this work is for, and its decisions D5, D7 and D10 decide some of the shapes here.
 
+## Status: done, merged and pushed
+
+Every phase below is committed and pushed bottom up, each to its repository's default branch: zkp
+`frost` (the branch secp256k1-kmp's `.gitmodules` tracks; the remote's `main` is upstream's),
+secp256k1-kmp and bitcoin-kmp `threshold`, lightning-kmp and lightning-kmp-app `master`, Giza
+`giza`.
+
+lightning-kmp's `master` had not had the `threshold` line before. It held an earlier Iceberg port
+of its own: JVM-only, over a secp256k1-kmp fork published to mavenLocal. The `threshold` line had
+re-done that port multiplatform and gone on from it. The merge (`47a0f585`) takes the `threshold`
+side for all 28 files both touched. It keeps `master`'s measurement harness, ported to the
+multiplatform signer, and its two plans, each marked as superseded.
+
+| phase | repository | commit | checked by |
+|---|---|---|---|
+| Z0 | secp256k1-zkp | `965fe8ac` | protocol and plan text only |
+| Z1 | secp256k1-zkp | `5078a22e` | the reference model regenerates the vectors |
+| Z2 | secp256k1-zkp | `a56e4a57` | `tests`, ASan/UBSan, Valgrind, the fuzz harness, an Autotools build |
+| Z3 | secp256k1-zkp | `78cf4ebc` | the same |
+| Z4 | secp256k1-zkp | `b5819301` | review intake, `doc/confederation-review.md` section 21 |
+| K0 | secp256k1-kmp | `8394c82` | the Android tests dex |
+| K1 | secp256k1-kmp | `a5aa35e` | `jvmTest`, `linuxX64Test`, `connectedAndroidTest` |
+| K2 | secp256k1-kmp | `8022069` | the same, 138 tests each; 57 exported confederation symbols |
+| B1 | bitcoin-kmp | `18cb99b` | `jvmTest` (298) |
+| B2 | bitcoin-kmp | `bca235a` | `jvmTest` (306), including two threads racing one signer |
+| C1 | lightning-kmp | `54c8c4e8`, merged into `master` as `47a0f585` | `:lightning-kmp-core:jvmTest` crypto, channel, iceberg and prefractal (615) |
+| C1 | lightning-kmp-app | `572b931` | `:library:compileKotlinJvm`, `:library:compileAndroidMain` |
+| C1 | Giza | the commit that adds this table | `compileDebugKotlinAndroid`, `check` (jvmTest 1,602, the audits) |
+
+Two things came out differently from the text below:
+
+- **K2's signer state** is a bare `CONFEDERATION_SIGNER_SIZE` array that the caller allocates
+  and the binding writes back after every call, as planned. The arrays the library reads with no
+  length (nonces, confirmations, partials, group partials) are copied into buffers padded to the
+  module maximum. A short array therefore fails on a NULL or zeroed entry instead of being read
+  past its end.
+- **`Confederation.signLocal` takes nonce randomness**, one secret per selected signer. Z3 gave
+  `secp256k1_confederation_sign` a `nonce_secrands32` argument, and bitcoin-kmp has no secure
+  random source of its own to fill it. Giza's three callers, all tests, pass fixed values.
+
+Not done: the iOS build. Kotlin/Native cinterop regenerates from the header there and needs a Mac.
+`linuxX64Test` exercises the same Kotlin/Native code.
+
 ---
 
 ## Where it stands

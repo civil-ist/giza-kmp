@@ -671,6 +671,12 @@ withdraw, and the coordinator's device ends holding three verified admin lists.
 
 Planned in detail, level by level, in [confederation-upstream.md](./confederation-upstream.md).
 
+**Done, and pushed.** zkp exports the DKG and signing steps; secp256k1-kmp binds them;
+bitcoin-kmp wraps them as `ConfederationDkg` and `ConfederationSigning`; the chain is bumped up to
+Giza. `ConfederationReachableJvmTest` runs three groups through both, one role at a time, and signs
+as the room's id. The commits, and what checked each, are in that plan's "Status". Parts B and C
+can start.
+
 Not Giza work, but Part B cannot start without it. Giza needs these to be public in zkp,
 bound in secp256k1-kmp, and wrapped in bitcoin-kmp. The names are from zkp's static
 functions:
