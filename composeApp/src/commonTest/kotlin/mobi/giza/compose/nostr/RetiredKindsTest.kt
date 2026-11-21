@@ -2,6 +2,7 @@ package mobi.giza.compose.nostr
 
 import mobi.giza.compose.nostr.chronicle.ChronicleEvent
 import mobi.giza.compose.nostr.chronicle.ChronicleRequestEvent
+import mobi.giza.compose.nostr.confederation.ConfederationKinds
 import mobi.giza.compose.nostr.dkg.DkgRitualEvents
 import mobi.giza.compose.nostr.frost.FrostSigningEvents
 import mobi.giza.compose.nostr.frost.GroupKeyStateEvent
@@ -24,7 +25,18 @@ class RetiredKindsTest {
         "a key state" to setOf(GroupKeyStateEvent.KIND),
         "a birth certificate" to setOf(SubgroupBirthCertificateEvent.KIND),
         "a direct message's envelope" to setOf(MarmotDirectMessage.ENVELOPE_KIND),
+        "a confederation" to ConfederationKinds.ALL,
     )
+
+    @Test
+    fun `the confederation's kinds are nobody else's`() {
+        live.filterKeys { it != "a confederation" }.forEach { (what, kinds) ->
+            val overlap = kinds.intersect(ConfederationKinds.ALL)
+            assertTrue(overlap.isEmpty(), "$what shares $overlap with the confederation")
+        }
+        // Regular, not addressable: a relay keeps every one (docs/confederation.md, D1).
+        assertTrue(ConfederationKinds.ALL.all { it in 1000..9999 })
+    }
 
     @Test
     fun `no live kind is a retired one`() {

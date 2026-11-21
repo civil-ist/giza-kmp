@@ -1,0 +1,62 @@
+package mobi.giza.compose.nostr.confederation
+
+import com.vitorpamplona.quartz.nip01Core.core.Kind
+import fr.acinq.bitcoin.PublicKey
+import com.vitorpamplona.quartz.nip01Core.core.hexToByteArrayOrNull
+
+/**
+ * The public events groups use to agree to form a confederation (docs/confederation.md).
+ *
+ * Unlike every other kind this app defines, these leave the encryption: they are signed by a
+ * group's key and sent to relays, because the groups they pass between share no room. So they
+ * are **regular** kinds, outside NIP-01's addressable 30000-39999, where a relay keeps only the
+ * newest event per address and could drop the proposal every acceptance points at (D1).
+ *
+ * 9430-9433 are in no NIP, nor in quartz, Curare or Bennu (Phase 0).
+ */
+object ConfederationKinds {
+    const val PROPOSAL: Kind = 9430
+    const val ACCEPTANCE: Kind = 9431
+    const val REJECTION: Kind = 9432
+    const val WITHDRAWAL: Kind = 9433
+
+    val ALL: Set<Kind> = setOf(PROPOSAL, ACCEPTANCE, REJECTION, WITHDRAWAL)
+
+    /** The answers a group can give, and the one a proposing group can take back. */
+    val ANSWERS: Set<Kind> = setOf(ACCEPTANCE, REJECTION, WITHDRAWAL)
+
+    fun isConfederationKind(kind: Kind): Boolean = kind in ALL
+
+    /** Fewest groups a confederation is made of: one group is a group. */
+    const val MIN_GROUPS = 2
+
+    /** Most groups upstream's roster can carry. */
+    const val MAX_GROUPS = 64
+
+    /** Most roles, across every group, upstream's roster can carry. */
+    const val MAX_ROLES = 128
+
+    /** Most roles upstream's `access()` analysis can look at. Above it, nothing is refused; it is said. */
+    const val MAX_ANALYSED_ROLES = 16
+
+    /** Fewest admins a group can sign with inside the confederation: upstream's `t_g >= 2`. */
+    const val MIN_INNER_THRESHOLD = 2
+
+    /** How long a proposal stays open by default, and at most. */
+    const val DEFAULT_EXPIRY_SECONDS: Long = 7L * 24 * 60 * 60
+    const val MAX_EXPIRY_SECONDS: Long = 30L * 24 * 60 * 60
+
+    /**
+     * Whether [hex] is a 32-byte x-only public key, as an npub or a room id is: lowercase hex,
+     * and a point on the curve. Everything here comes off a relay.
+     */
+    fun isPublicKey(hex: String?): Boolean {
+        if (hex == null || !isHex32(hex)) return false
+        val bytes = hex.hexToByteArrayOrNull() ?: return false
+        return runCatching { PublicKey(byteArrayOf(2) + bytes).isValid() }.getOrDefault(false)
+    }
+
+    /** Whether [hex] is 32 bytes of lowercase hex, for ids and nonces. */
+    fun isHex32(hex: String?): Boolean =
+        hex != null && hex.length == 64 && hex.all { it in '0'..'9' || it in 'a'..'f' }
+}
