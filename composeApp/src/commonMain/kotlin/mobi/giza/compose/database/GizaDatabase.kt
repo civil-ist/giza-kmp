@@ -120,6 +120,7 @@ import mobi.giza.compose.database.model.GroupInboxWrap
 import mobi.giza.compose.database.model.InboxKey
 import mobi.giza.compose.database.model.InboxKeyCeremony
 import mobi.giza.compose.database.model.InboxKeyCeremonyMessage
+import mobi.giza.compose.database.model.InboxSigning
 import mobi.giza.compose.database.model.FrostSignerMessage
 import mobi.giza.compose.database.model.FrostSigningItem
 import mobi.giza.compose.database.model.FrostSigningSession
@@ -166,6 +167,7 @@ val GENESIS_AT = Instant.fromEpochMilliseconds(1231006505000L)
         InboxKey::class,
         InboxKeyCeremony::class,
         InboxKeyCeremonyMessage::class,
+        InboxSigning::class,
         KeyShareGeneration::class,
         KeyShareMember::class,
         ShareRefreshConfirmation::class,
@@ -478,7 +480,7 @@ val GENESIS_AT = Instant.fromEpochMilliseconds(1231006505000L)
         // v45 adds the group's inbox (docs/group-inbox.md, Phase 3): InboxKeyCeremony,
         // InboxKeyCeremonyMessage and InboxKey, kept apart from DkgSession so no signing path
         // can find a threshold-1 key, and GroupInboxWrap, GroupInboxMessage and
-        // GroupInboxPublication. New tables only, so Room generates it.
+        // GroupInboxPublication, and InboxSigning (Phase 5). New tables only, so Room generates it.
         AutoMigration(from = 44, to = 45),
     ]
 )

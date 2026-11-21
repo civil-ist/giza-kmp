@@ -46,6 +46,7 @@ import mobi.giza.compose.GizaGlobal
 import mobi.giza.compose.database.repository.DatabaseChatRepository
 import mobi.giza.compose.database.repository.DatabaseDkgRepository
 import mobi.giza.compose.database.repository.DatabaseConfederationRepository
+import mobi.giza.compose.database.repository.DatabaseGroupInboxRepository
 import mobi.giza.compose.database.repository.DatabaseFrostSigningRepository
 import mobi.giza.compose.database.repository.DatabaseMarmotRepository
 import mobi.giza.compose.database.repository.DatabaseNostrRepository
@@ -223,6 +224,12 @@ fun GizaNavHost(
             activeIdentity = sovereignWalletViewModel.activeIdentity,
         )
     }
+    val databaseGroupInboxRepository = remember {
+        DatabaseGroupInboxRepository(
+            database = auxDatabaseManager.auxDatabase,
+            applicationIOScope,
+        )
+    }
     val databaseMarmotRepository = remember {
         DatabaseMarmotRepository(
             database = auxDatabaseManager.auxDatabase,
@@ -264,6 +271,7 @@ fun GizaNavHost(
             relayRepository = databaseNostrRepository,
             scope = applicationIOScope,
             confederationRepository = databaseConfederationRepository,
+            groupInboxRepository = databaseGroupInboxRepository,
         )
     )
 

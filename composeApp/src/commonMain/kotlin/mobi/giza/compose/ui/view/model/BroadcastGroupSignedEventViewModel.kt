@@ -32,6 +32,7 @@ import mobi.giza.compose.exceptions.NostrPublishException
 import mobi.giza.compose.network.dto.RelayDTO
 import mobi.giza.compose.network.relays.EventPublishTransport
 import mobi.giza.compose.nostr.confederation.ConfederationKinds
+import mobi.giza.compose.nostr.inbox.InboxAnnouncement
 import mobi.giza.compose.network.relays.NostrPublishResult
 import mobi.giza.compose.network.relays.RelayPool
 import mobi.giza.compose.network.sockets.NostrIncomingMessage
@@ -298,9 +299,11 @@ class BroadcastGroupSignedEventViewModel(
         /**
          * The kinds this screen will put on a relay: the group's profile and posts, and its
          * confederation events, which a member sends again by hand when the device that
-         * signed for them never got them out (docs/confederation.md, D9).
+         * signed for them never got them out (docs/confederation.md, D9), and its inbox's key
+         * and relays, for the same reason (docs/group-inbox.md, D7).
          */
-        val BROADCASTABLE_KINDS: Set<Kind> = setOf(MetadataEvent.KIND, TextNoteEvent.KIND) + ConfederationKinds.ALL
+        val BROADCASTABLE_KINDS: Set<Kind> = setOf(MetadataEvent.KIND, TextNoteEvent.KIND) + ConfederationKinds.ALL +
+            setOf(InboxAnnouncement.KEY_KIND, InboxAnnouncement.RELAYS_KIND)
 
         /**
          * Sends [signedEvent] to [targets] and says what each relay answered.
