@@ -134,6 +134,7 @@ class ChatRoomDetailViewModel(
                     groupPosts = chatRepository.groupPosts(chatRoomId),
                     confederationProposalCount = chatRepository.confederationProposalCount(chatRoomId),
                     confederationName = chatRepository.confederationOfRoom(chatRoomId),
+                    canSignAsConfederation = chatRepository.canSignAsConfederation(chatRoomId),
                     canProposeAsGroup = canSign && roomIsOpen,
                     subgroupsNeedAWallet = canSign && subgroupsNeedAWallet,
                     canGovern = canGovern,
@@ -509,6 +510,17 @@ class ChatRoomDetailViewModel(
         }
     }
 
+
+    /** Proposes the confederation's charter, in its own room. docs/confederation.md, Phase 15. */
+    fun proposeCharter(onSuccess: (attemptId: String) -> Unit, onFailure: () -> Unit) {
+        val loaded = chatRoomDetailUIState as? ChatRoomDetailUIState.Loaded ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            val attemptId = runCatching { chatRepository.proposeCharter(loaded.localChatRoom) }
+                .onFailure { logger.e("Could not propose the charter for $chatRoomId", it) }
+                .getOrNull()
+            viewModelScope.launch(Dispatchers.Main) { if (attemptId != null) onSuccess(attemptId) else onFailure() }
+        }
+    }
 
     companion object {
         private const val TAG = "ChatRoomDetailViewModel"

@@ -23,6 +23,9 @@ import mobi.giza.compose.ui.composable.widgets.ProvideSnackbarHost
 import mobi.giza.compose.ui.theme.GizaTheme
 import mobi.giza.compose.ui.view.state.ConfederationProposalUIState
 import mobi.giza.compose.ui.view.state.ConfederationRitualUIState
+import mobi.giza.compose.ui.view.state.ConfederationSigningUIState
+import mobi.giza.compose.database.model.ConfederationSigningAttempt
+import mobi.giza.compose.database.model.ConfederationSigningStage
 import mobi.giza.compose.database.model.ConfederationCeremony
 import mobi.giza.compose.database.model.ConfederationCeremonyStage
 import mobi.giza.compose.ui.view.state.ConfederationsUIState
@@ -258,6 +261,54 @@ class ConfederationScreensJvmTest {
                                 activeUserPublicKey = "a".repeat(64),
                                 proposalId = "p".padEnd(64, '0'),
                                 initialConfederationRitualUIState = state,
+                                confederationRepository = ConfederationRepository.NO_OP_CONFEDERATION_REPOSITORY,
+                                onNavigateBack = {},
+                            )
+                        }
+                    }
+                }
+            }
+            assertions()
+        }
+
+    private fun signing(stage: ConfederationSigningStage, approved: Boolean, failure: String? = null) = ConfederationSigningUIState.Loaded(
+        attempt = ConfederationSigningAttempt(
+            id = "s".repeat(64), confederationId = roomId, proposerPublicKey = polis, userPublicKey = "a".repeat(64),
+            eventJson = "{}", stage = stage, approvedAt = if (approved) kotlin.time.Instant.fromEpochSeconds(1) else null, failureReason = failure,
+        ),
+        event = com.vitorpamplona.quartz.nip01Core.core.Event("e".repeat(64), roomId, 1, 1, emptyArray(), "The first words of a group of groups", ""),
+        answers = listOf("Ana" to true, "Bo" to null, "Cy" to false),
+        roleCount = 9,
+        groupCount = 3,
+    )
+
+    @Test
+    fun `a member is asked to approve what the confederation would sign, and sees who has answered`() =
+        renderSigning(signing(ConfederationSigningStage.SELECTING, approved = false)) {
+            onNodeWithText("The first words of a group of groups").assertIsDisplayed()
+            onNodeWithText("Approve").assertIsDisplayed()
+            onNodeWithText("Decline").assertIsDisplayed()
+            onNodeWithText("Signed by 9 admins of 3 groups together", substring = true).assertIsDisplayed()
+            onNodeWithText("Ana").assertIsDisplayed()
+            onNodeWithText("Approved").assertIsDisplayed()
+        }
+
+    @Test
+    fun `an attempt that did not finish says why, and asks nothing`() =
+        renderSigning(signing(ConfederationSigningStage.FAILED, approved = true, failure = "A device restarted while signing")) {
+            onNodeWithText("The confederation did not sign it: A device restarted while signing").assertIsDisplayed()
+            onAllNodesWithText("Approve").assertCountEquals(0)
+        }
+
+    private fun renderSigning(state: ConfederationSigningUIState, assertions: ComposeUiTest.() -> Unit) =
+        runDesktopComposeUiTest(width = 400, height = 3000) {
+            setContent {
+                GizaTheme {
+                    ProvideSnackbarHost {
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            ConfederationSigningScreen(
+                                attemptId = "s".repeat(64),
+                                initialConfederationSigningUIState = state,
                                 confederationRepository = ConfederationRepository.NO_OP_CONFEDERATION_REPOSITORY,
                                 onNavigateBack = {},
                             )

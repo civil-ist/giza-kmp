@@ -41,6 +41,7 @@ import mobi.giza.compose.database.model.ChatRoom
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
 import mobi.giza.compose.repository.ChatRepository
 import mobi.giza.compose.repository.FrostSigningRepository
+import mobi.giza.compose.ui.composable.navigation.routes.ConfederationSigningRoute
 import mobi.giza.compose.ui.composable.navigation.routes.FrostSigningRoute
 import mobi.giza.compose.ui.composable.navigation.routes.Route
 import mobi.giza.compose.ui.composable.widgets.ErrorState
@@ -158,11 +159,18 @@ fun AddGroupPostScreen(
                                                 // on the list it is not in would
                                                 // read as a failure.
                                                 onNavigateToRouteAndPopUpInclusive.invoke(
-                                                    FrostSigningRoute(
-                                                        activeUserPublicKey = activeUserPublicKey,
-                                                        chatRoomId = chatRoomId,
-                                                        sessionId = sessionId
-                                                    )
+                                                    if (addGroupPostViewModel.isConfederation) {
+                                                        ConfederationSigningRoute(
+                                                            activeUserPublicKey = activeUserPublicKey,
+                                                            attemptId = sessionId
+                                                        )
+                                                    } else {
+                                                        FrostSigningRoute(
+                                                            activeUserPublicKey = activeUserPublicKey,
+                                                            chatRoomId = chatRoomId,
+                                                            sessionId = sessionId
+                                                        )
+                                                    }
                                                 )
                                             },
                                             // Both stay on the draft. One is an

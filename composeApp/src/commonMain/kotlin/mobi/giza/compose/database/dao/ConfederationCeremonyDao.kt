@@ -62,4 +62,31 @@ interface ConfederationCeremonyDao {
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertMembers(members: List<mobi.giza.compose.database.model.ConfederationMember>)
+
+    @Query("SELECT * FROM ConfederationSigningAttempt WHERE id = :id")
+    suspend fun getAttempt(id: String): mobi.giza.compose.database.model.ConfederationSigningAttempt?
+
+    @Query("SELECT * FROM ConfederationSigningAttempt WHERE id = :id")
+    fun observeAttempt(id: String): Flow<mobi.giza.compose.database.model.ConfederationSigningAttempt?>
+
+    @Query("SELECT * FROM ConfederationSigningAttempt WHERE confederationId = :confederationId ORDER BY createdAt DESC")
+    fun observeAttempts(confederationId: HexKey): Flow<List<mobi.giza.compose.database.model.ConfederationSigningAttempt>>
+
+    @Query("SELECT * FROM ConfederationSigningAttempt WHERE userPublicKey = :userPublicKey AND stage NOT IN ('COMPLETE', 'FAILED')")
+    suspend fun getRunningAttempts(userPublicKey: HexKey): List<mobi.giza.compose.database.model.ConfederationSigningAttempt>
+
+    @Upsert
+    suspend fun upsertAttempt(attempt: mobi.giza.compose.database.model.ConfederationSigningAttempt)
+
+    @Query("SELECT * FROM ConfederationSigningMessage WHERE attemptId = :attemptId AND senderPublicKey = :sender AND kind = :kind")
+    suspend fun getSigningMessage(attemptId: String, sender: HexKey, kind: Kind): mobi.giza.compose.database.model.ConfederationSigningMessage?
+
+    @Query("SELECT * FROM ConfederationSigningMessage WHERE attemptId = :attemptId")
+    suspend fun getSigningMessages(attemptId: String): List<mobi.giza.compose.database.model.ConfederationSigningMessage>
+
+    @Query("SELECT * FROM ConfederationSigningMessage WHERE attemptId = :attemptId")
+    fun observeSigningMessages(attemptId: String): Flow<List<mobi.giza.compose.database.model.ConfederationSigningMessage>>
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertSigningMessage(message: mobi.giza.compose.database.model.ConfederationSigningMessage): Long
 }

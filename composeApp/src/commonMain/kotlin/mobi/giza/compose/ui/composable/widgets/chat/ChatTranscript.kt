@@ -123,6 +123,8 @@ fun ChatTranscript(
      * and cannot say which one it meant.
      */
     onOpenSigning: (sessionId: String?) -> Unit,
+    /** Opens a confederation's request to sign: docs/confederation.md, Phase 15. */
+    onOpenConfederationSigning: (attemptId: String) -> Unit = {},
     /** Opens the room's proposals, all of them, whatever their state. */
     onOpenProposals: () -> Unit,
 ) {
@@ -375,6 +377,21 @@ fun ChatTranscript(
                                 // settled because it reports rather than asks -- a
                                 // quorum has already signed by the time this line
                                 // exists. It leads nowhere.
+                                // A request for the confederation to sign: it opens, since a
+                                // member answers it there. docs/confederation.md, Phase 15.
+                                if (localChatMessage.chatMessage.messageType == ChatMessage.TYPE_CONFEDERATION_SIGNING_PROPOSED) {
+                                    RitualNotice(
+                                        localChatMessage = localChatMessage,
+                                        isAnswered = false,
+                                        isSettled = true,
+                                        onClick = {
+                                            localChatMessage.chatMessage.frostSigningSessionId?.let(onOpenConfederationSigning)
+                                        },
+                                        opens = null,
+                                    )
+                                    return@items
+                                }
+
                                 if (localChatMessage.chatMessage.messageType in ChatMessage.GROUP_IDENTITY_TYPES) {
                                     RitualNotice(
                                         localChatMessage = localChatMessage,
@@ -897,6 +914,8 @@ private fun RitualNotice(
         ChatMessage.TYPE_CONFEDERATION_CEREMONY_COMPLETE -> Icons.Default.CheckCircle
         ChatMessage.TYPE_CONFEDERATION_CEREMONY_FAILED -> Icons.Default.ErrorOutline
         ChatMessage.TYPE_CONFEDERATION_FORMED -> Icons.Default.Hub
+        ChatMessage.TYPE_CONFEDERATION_SIGNING_PROPOSED -> Icons.Default.Draw
+        ChatMessage.TYPE_CONFEDERATION_SIGNING_FAILED -> Icons.Default.ErrorOutline
 
 
         else -> Icons.Default.PanTool

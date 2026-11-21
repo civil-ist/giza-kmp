@@ -9,6 +9,8 @@ import mobi.giza.compose.database.model.Confederation
 import mobi.giza.compose.database.model.ConfederationCeremony
 import mobi.giza.compose.database.model.ConfederationCeremonyMessage
 import mobi.giza.compose.database.model.ConfederationEvent
+import mobi.giza.compose.database.model.ConfederationSigningAttempt
+import mobi.giza.compose.database.model.ConfederationSigningMessage
 import mobi.giza.compose.nostr.confederation.ConfederationRosterBuilder
 import mobi.giza.compose.database.model.FrostSigningSession
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
@@ -86,6 +88,18 @@ interface ConfederationRepository {
 
     suspend fun abandonCeremony(sessionId: String)
 
+    /** One attempt by a confederation to sign an event, as it changes. docs/confederation.md, Phase 14. */
+    fun observeSigningAttempt(attemptId: String): Flow<ConfederationSigningAttempt?>
+
+    fun observeSigningMessages(attemptId: String): Flow<List<ConfederationSigningMessage>>
+
+    /** The roster's plan for the confederation whose room [confederationId] is, if this device holds it. */
+    suspend fun confederationPlan(confederationId: HexKey): ConfederationRosterBuilder.Plan?
+
+    suspend fun approveSigning(attemptId: String)
+
+    suspend fun declineSigning(attemptId: String)
+
     /** The confederations [groupPublicKey] is part of, on this device. docs/confederation.md, Phase 12. */
     fun observeConfederationsOf(groupPublicKey: HexKey): Flow<List<Confederation>>
 
@@ -126,6 +140,11 @@ interface ConfederationRepository {
             override suspend fun joinCeremony(sessionId: String) = Unit
             override suspend fun abandonCeremony(sessionId: String) = Unit
             override fun observeConfederationsOf(groupPublicKey: HexKey): Flow<List<Confederation>> = flowOf(emptyList())
+            override fun observeSigningAttempt(attemptId: String): Flow<ConfederationSigningAttempt?> = flowOf(null)
+            override fun observeSigningMessages(attemptId: String): Flow<List<ConfederationSigningMessage>> = flowOf(emptyList())
+            override suspend fun confederationPlan(confederationId: HexKey): ConfederationRosterBuilder.Plan? = null
+            override suspend fun approveSigning(attemptId: String) = Unit
+            override suspend fun declineSigning(attemptId: String) = Unit
         }
     }
 }
