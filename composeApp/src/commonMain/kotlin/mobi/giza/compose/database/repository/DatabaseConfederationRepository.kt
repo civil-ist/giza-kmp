@@ -12,6 +12,7 @@ import mobi.giza.compose.identity.Identity
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import mobi.giza.compose.database.GizaDatabase
+import mobi.giza.compose.database.model.Confederation
 import mobi.giza.compose.database.model.ConfederationCeremony
 import mobi.giza.compose.database.model.ConfederationCeremonyMessage
 import mobi.giza.compose.database.model.ConfederationEvent
@@ -57,6 +58,9 @@ class DatabaseConfederationRepository(
     }
 
     override suspend fun abandonCeremony(sessionId: String) = ConfederationRitualManager.abandon(database, sessionId)
+
+    override fun observeConfederationsOf(groupPublicKey: HexKey): Flow<List<Confederation>> =
+        database.confederationCeremonyDao().observeConfederationsOf(groupPublicKey)
 
     override suspend fun outcome(proposalId: HexKey): ConfederationManager.Outcome? {
         val secret = activeIdentity.value?.nostrPrivateKey ?: return null

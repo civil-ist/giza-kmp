@@ -738,4 +738,5 @@
     <string name="the_confederations_key_is_made">The confederation's key is made</string>
     <string name="the_ceremony_ended">The ceremony ended: %1$s</string>
     <string name="group_signs_with">%1$s: %2$d of %3$d admins to sign</string>
+    <string name="confederation_formed">Formed</string>
 </resources>

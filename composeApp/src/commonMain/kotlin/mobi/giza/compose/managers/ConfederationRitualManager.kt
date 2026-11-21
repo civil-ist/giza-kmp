@@ -556,10 +556,17 @@ object ConfederationRitualManager {
             }
             logger.i("Ceremony ${ceremony.id} complete: the confederation's key is ${ceremony.confederationPublicKey?.take(12)}")
             announce(database, ceremony, ChatMessage.TYPE_CONFEDERATION_CEREMONY_COMPLETE, "The confederation's key ceremony finished. Its key is made")
+            ConfederationFormation.onComplete(database, ceremony, plan, roster)
         }
     }
 
     // ---- helpers ---------------------------------------------------------------------------
+
+    /** The roster a ceremony ran over, once every host key is in; null before. */
+    internal suspend fun rosterFor(database: GizaDatabase, ceremony: ConfederationCeremony, plan: Plan): ConfederationRoster? {
+        val hostKeys = perRole(database, ceremony, plan, ConfederationRitualEvents.HOST_KEYS) { PublicKey(ByteVector(it)) } ?: return null
+        return (plan.roster(hostKeys) as? Either.Right)?.value
+    }
 
     private suspend fun own(database: GizaDatabase, ceremony: ConfederationCeremony, kind: Kind) =
         database.confederationCeremonyDao().getMessage(ceremony.id, ceremony.userPublicKey, kind)

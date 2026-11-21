@@ -14,7 +14,7 @@ sealed interface ConfederationsUIState {
     ) : ConfederationsUIState
 
     /** One proposal, and how to name the group that made it. */
-    data class Item(val status: ConfederationStatus, val proposerName: String)
+    data class Item(val status: ConfederationStatus, val proposerName: String, val formed: Boolean = false)
 
     data class Error(val message: String) : ConfederationsUIState
 

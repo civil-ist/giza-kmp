@@ -161,6 +161,12 @@ class ConfederationCeremonyJvmTest {
     @Test
     fun `three groups of three make one key, the same on every device, that signs as the room`() {
         val (host, proposalId) = network(listOf(listOf(11, 12, 13), listOf(21, 22, 23), listOf(31, 32, 33)))
+        val agoraAdmin = devices.getValue(npub(secret(12)))
+        runBlocking {
+            agoraAdmin.db.chatRoomDao().upsert(
+                mobi.giza.compose.database.model.ChatRoom(id = groups[0], userPublicKey = agoraAdmin.person, subject = "#Agora", description = null, mlsGroupState = "00")
+            )
+        }
         val opened = open(host, proposalId)
         pump()
         joinAll(opened.id)
@@ -171,6 +177,20 @@ class ConfederationCeremonyJvmTest {
         assertEquals(1, all.values.map { it!!.confederationPublicKey }.toSet().size, "one key, everywhere")
         assertEquals(1, all.values.map { it!!.genesis }.toSet().size, "one certified genesis, assembled on each device")
         all.values.forEach { assertNull(it!!.dealerSeeds, "dealer seeds erased once dealt") }
+
+        // Phase 12: every device files the same confederation, certified, under the room its key derives.
+        runBlocking {
+            val formed = devices.values.map { assertNotNull(it.db.confederationCeremonyDao().getConfederationForProposal(proposalId)) }
+            assertEquals(1, formed.map { it.id }.toSet().size)
+            formed.forEach { assertTrue(ConfederationFormation.verifies(it)) }
+            assertEquals(ConfederationFormation.roomIdOf(all.values.first()!!.confederationPublicKey!!), formed.first().id)
+            assertEquals(
+                1,
+                agoraAdmin.db.chatMessageDao().getChatMessagesByChatRoomId(groups[0])
+                    .count { it.chatMessage.messageType == mobi.giza.compose.database.model.ChatMessage.TYPE_CONFEDERATION_FORMED },
+                "one line in the admin's own group room",
+            )
+        }
 
         val (keyState, held) = shares(opened.id)
         val threshold = "02" + keyState.publicKey.value.toHex()

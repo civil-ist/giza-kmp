@@ -66,7 +66,9 @@ import mobi.giza.compose.database.model.ChatMessageBroadcastNostrEventReceiptRel
 import mobi.giza.compose.database.model.ChatMessageBroadcastNostrEventRequestRelation
 import mobi.giza.compose.database.model.ChatMessageNostrEventRelation
 import mobi.giza.compose.database.model.ChatRoom
+import mobi.giza.compose.database.model.Confederation
 import mobi.giza.compose.database.model.ConfederationCeremony
+import mobi.giza.compose.database.model.ConfederationMember
 import mobi.giza.compose.database.model.ConfederationCeremonyMessage
 import mobi.giza.compose.database.model.ConfederationEvent
 import mobi.giza.compose.database.model.ConfederationInvitee
@@ -133,7 +135,9 @@ val GENESIS_AT = Instant.fromEpochMilliseconds(1231006505000L)
         ChatMessageBroadcastNostrEventReceiptRelation::class,
         ChatMessageNostrEventRelation::class,
         ChatRoom::class,
+        Confederation::class,
         ConfederationCeremony::class,
+        ConfederationMember::class,
         ConfederationCeremonyMessage::class,
         ConfederationEvent::class,
         ConfederationInvitee::class,
@@ -453,9 +457,9 @@ val GENESIS_AT = Instant.fromEpochMilliseconds(1231006505000L)
         // v43 adds the confederation (docs/confederation.md, Phase 4): ConfederationEvent,
         // ConfederationInvitee and ConfederationSigning. Three new tables, so Room generates it.
         AutoMigration(from = 42, to = 43),
-        // v44 adds the confederation's key ceremony (docs/confederation.md, Phase 11):
-        // ConfederationCeremony and ConfederationCeremonyMessage. Two new tables, so Room
-        // generates it.
+        // v44 adds the confederation's key ceremony and what it forms (docs/confederation.md,
+        // Phases 11 and 12): ConfederationCeremony, ConfederationCeremonyMessage, Confederation
+        // and ConfederationMember. New tables only, so Room generates it.
         AutoMigration(from = 43, to = 44),
     ]
 )

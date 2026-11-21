@@ -5,6 +5,7 @@ import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import kotlin.time.Instant
+import mobi.giza.compose.database.model.Confederation
 import mobi.giza.compose.database.model.ConfederationCeremony
 import mobi.giza.compose.database.model.ConfederationCeremonyMessage
 import mobi.giza.compose.database.model.ConfederationEvent
@@ -85,6 +86,9 @@ interface ConfederationRepository {
 
     suspend fun abandonCeremony(sessionId: String)
 
+    /** The confederations [groupPublicKey] is part of, on this device. docs/confederation.md, Phase 12. */
+    fun observeConfederationsOf(groupPublicKey: HexKey): Flow<List<Confederation>>
+
     companion object {
         /** Holds nothing and proposes nothing: for screens and tests with no confederation behind them. */
         val NO_OP_CONFEDERATION_REPOSITORY: ConfederationRepository = object : ConfederationRepository {
@@ -121,6 +125,7 @@ interface ConfederationRepository {
                 throw UnsupportedOperationException("No confederation here")
             override suspend fun joinCeremony(sessionId: String) = Unit
             override suspend fun abandonCeremony(sessionId: String) = Unit
+            override fun observeConfederationsOf(groupPublicKey: HexKey): Flow<List<Confederation>> = flowOf(emptyList())
         }
     }
 }

@@ -44,4 +44,22 @@ interface ConfederationCeremonyDao {
     /** Once per sender and kind: a person's message for a step is the same bytes every time it is sent. */
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertMessage(message: ConfederationCeremonyMessage): Long
+
+    @Query("SELECT * FROM Confederation WHERE id = :id")
+    suspend fun getConfederation(id: HexKey): mobi.giza.compose.database.model.Confederation?
+
+    @Query("SELECT * FROM Confederation WHERE proposalId = :proposalId")
+    suspend fun getConfederationForProposal(proposalId: HexKey): mobi.giza.compose.database.model.Confederation?
+
+    @Query("SELECT * FROM Confederation ORDER BY createdAt DESC")
+    fun observeConfederations(): Flow<List<mobi.giza.compose.database.model.Confederation>>
+
+    @Query("SELECT c.* FROM Confederation c JOIN ConfederationMember m ON m.confederationId = c.id WHERE m.groupPublicKey = :groupPublicKey ORDER BY c.createdAt DESC")
+    fun observeConfederationsOf(groupPublicKey: HexKey): Flow<List<mobi.giza.compose.database.model.Confederation>>
+
+    @Upsert
+    suspend fun upsertConfederation(confederation: mobi.giza.compose.database.model.Confederation)
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertMembers(members: List<mobi.giza.compose.database.model.ConfederationMember>)
 }
