@@ -1,0 +1,70 @@
+package mobi.giza.compose.database.dao
+
+import androidx.room3.Dao
+import androidx.room3.Insert
+import androidx.room3.OnConflictStrategy
+import androidx.room3.Query
+import androidx.room3.Transaction
+import androidx.room3.Upsert
+import com.vitorpamplona.quartz.nip01Core.core.HexKey
+import kotlinx.coroutines.flow.Flow
+import mobi.giza.compose.database.model.ConfederationEvent
+import mobi.giza.compose.database.model.ConfederationInvitee
+import mobi.giza.compose.database.model.ConfederationSigning
+import mobi.giza.compose.nostr.confederation.ConfederationKinds
+
+@Dao
+abstract class ConfederationDao {
+    @Query("SELECT * FROM ConfederationEvent WHERE id = :id")
+    abstract suspend fun getEvent(id: HexKey): ConfederationEvent?
+
+    /** A proposal and everything said about it. */
+    @Query("SELECT * FROM ConfederationEvent WHERE proposalId = :proposalId ORDER BY eventCreatedAt ASC, id ASC")
+    abstract suspend fun getEventsForProposal(proposalId: HexKey): List<ConfederationEvent>
+
+    @Query("SELECT * FROM ConfederationEvent WHERE proposalId = :proposalId ORDER BY eventCreatedAt ASC, id ASC")
+    abstract fun observeEventsForProposal(proposalId: HexKey): Flow<List<ConfederationEvent>>
+
+    /** Every proposal naming [groupPublicKey], its own included, newest first. */
+    @Query(
+        "SELECT e.* FROM ConfederationEvent e JOIN ConfederationInvitee i ON i.proposalId = e.id " +
+            "WHERE i.groupPublicKey = :groupPublicKey AND e.kind = ${ConfederationKinds.PROPOSAL} " +
+            "ORDER BY e.eventCreatedAt DESC, e.id DESC"
+    )
+    abstract fun observeProposalsNaming(groupPublicKey: HexKey): Flow<List<ConfederationEvent>>
+
+    @Query(
+        "SELECT e.* FROM ConfederationEvent e JOIN ConfederationInvitee i ON i.proposalId = e.id " +
+            "WHERE i.groupPublicKey = :groupPublicKey AND e.kind = ${ConfederationKinds.PROPOSAL} " +
+            "ORDER BY e.eventCreatedAt DESC, e.id DESC"
+    )
+    abstract suspend fun getProposalsNaming(groupPublicKey: HexKey): List<ConfederationEvent>
+
+    /** Every proposal this device holds, for the relay filter and the coordinator's sweep. */
+    @Query("SELECT * FROM ConfederationEvent WHERE kind = ${ConfederationKinds.PROPOSAL} ORDER BY eventCreatedAt DESC, id DESC")
+    abstract suspend fun getProposals(): List<ConfederationEvent>
+
+    @Query("SELECT * FROM ConfederationEvent WHERE kind = ${ConfederationKinds.PROPOSAL} ORDER BY eventCreatedAt DESC, id DESC")
+    abstract fun observeProposals(): Flow<List<ConfederationEvent>>
+
+    /** Files an event once. An id is the hash of the event, so a second copy is the same one. */
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    protected abstract suspend fun insertEvent(event: ConfederationEvent): Long
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    protected abstract suspend fun insertInvitees(invitees: List<ConfederationInvitee>)
+
+    /** Files [event] and, for a proposal, the groups it names. Whether it was new. */
+    @Transaction
+    open suspend fun record(event: ConfederationEvent, invitees: List<HexKey> = emptyList()): Boolean {
+        val inserted = insertEvent(event) != -1L
+        if (invitees.isNotEmpty()) insertInvitees(invitees.map { ConfederationInvitee(event.id, it) })
+        return inserted
+    }
+
+    @Query("SELECT * FROM ConfederationSigning WHERE sessionId = :sessionId")
+    abstract suspend fun getSigning(sessionId: String): ConfederationSigning?
+
+    @Upsert
+    abstract suspend fun upsertSigning(signing: ConfederationSigning)
+}
