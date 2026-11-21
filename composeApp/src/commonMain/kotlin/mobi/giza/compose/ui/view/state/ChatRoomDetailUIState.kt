@@ -72,6 +72,8 @@ sealed interface ChatRoomDetailUIState {
          * device holds. docs/group-nostr-profile-and-posts.md.
          */
         val groupPosts: List<GroupPost> = emptyList(),
+        /** How many confederation proposals naming this group this device holds. docs/confederation.md. */
+        val confederationProposalCount: Int = 0,
         /**
          * Whether this device could put a profile or a post to the group's quorum:
          * a Marmot room it has not left, not disbanded, where it holds a share of

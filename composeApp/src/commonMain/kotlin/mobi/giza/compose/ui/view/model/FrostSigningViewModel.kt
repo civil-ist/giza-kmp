@@ -43,6 +43,9 @@ class FrostSigningViewModel(
 
     val isActionPending: MutableState<Boolean> = mutableStateOf(false)
 
+    /** Read once, when the session's events are first known: they never change. */
+    private var notes: List<String>? = null
+
     /**
      * Loads the room, then watches the session for as long as the screen lives.
      *
@@ -77,6 +80,9 @@ class FrostSigningViewModel(
                 shareHolders
             ) { session, messages, items, holders -> Observed(session, messages, items, holders) }
                 .collect { (session, messages, items, holders) ->
+                    if (notes == null && items.isNotEmpty()) {
+                        notes = frostSigningRepository.confederationNotes(chatRoomId, sessionId, proposedEvents(items))
+                    }
                     // Read per emission rather than derived from `messages`: who
                     // the session is waiting on is the manager's rule, and it is
                     // not the same rule at every stage. See
@@ -101,6 +107,7 @@ class FrostSigningViewModel(
                             .map { it.signerPublicKey }
                             .toSet(),
                         silent = owed,
+                        confederationNotes = notes.orEmpty(),
                     )
                 }
         }

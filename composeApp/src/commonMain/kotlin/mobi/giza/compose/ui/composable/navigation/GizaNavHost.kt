@@ -5,6 +5,12 @@ import mobi.giza.compose.ui.composable.ProposeGroupEventScreen
 import mobi.giza.compose.ui.composable.navigation.routes.BroadcastGroupSignedEventRoute
 import mobi.giza.compose.ui.composable.BroadcastGroupSignedEventScreen
 import mobi.giza.compose.ui.composable.navigation.routes.AddGroupPostRoute
+import mobi.giza.compose.ui.composable.navigation.routes.ConfederationsRoute
+import mobi.giza.compose.ui.composable.navigation.routes.ConfederationProposalRoute
+import mobi.giza.compose.ui.composable.ConfederationProposalScreen
+import mobi.giza.compose.ui.composable.navigation.routes.ProposeConfederationRoute
+import mobi.giza.compose.ui.composable.ConfederationsScreen
+import mobi.giza.compose.ui.composable.ProposeConfederationScreen
 import mobi.giza.compose.ui.composable.navigation.routes.GroupPostsRoute
 import mobi.giza.compose.ui.composable.AddGroupPostScreen
 import mobi.giza.compose.ui.composable.GroupPostsScreen
@@ -37,6 +43,7 @@ import androidx.navigation.toRoute
 import mobi.giza.compose.GizaGlobal
 import mobi.giza.compose.database.repository.DatabaseChatRepository
 import mobi.giza.compose.database.repository.DatabaseDkgRepository
+import mobi.giza.compose.database.repository.DatabaseConfederationRepository
 import mobi.giza.compose.database.repository.DatabaseFrostSigningRepository
 import mobi.giza.compose.database.repository.DatabaseMarmotRepository
 import mobi.giza.compose.database.repository.DatabaseNostrRepository
@@ -207,6 +214,13 @@ fun GizaNavHost(
             applicationIOScope
         )
     }
+    val databaseConfederationRepository = remember {
+        DatabaseConfederationRepository(
+            database = auxDatabaseManager.auxDatabase,
+            applicationIOScope,
+            activeIdentity = sovereignWalletViewModel.activeIdentity,
+        )
+    }
     val databaseMarmotRepository = remember {
         DatabaseMarmotRepository(
             database = auxDatabaseManager.auxDatabase,
@@ -246,7 +260,8 @@ fun GizaNavHost(
             nostrRepository = databaseNostrRepository,
             chatRepository = databaseChatRepository,
             relayRepository = databaseNostrRepository,
-            scope = applicationIOScope
+            scope = applicationIOScope,
+            confederationRepository = databaseConfederationRepository,
         )
     )
 
@@ -1274,6 +1289,51 @@ fun GizaNavHost(
                     onNavigateBack = {
                         navController.popBackStack()
                     }
+                )
+            }
+            // A group's confederations: docs/confederation.md.
+            composable<ConfederationsRoute> { backStackEntry ->
+                val route = backStackEntry.toRoute<ConfederationsRoute>()
+
+                ConfederationsScreen(
+                    activeUserPublicKey = route.activeUserPublicKey,
+                    chatRoomId = route.chatRoomId,
+                    chatRepository = databaseChatRepository,
+                    confederationRepository = databaseConfederationRepository,
+                    onNavigateToRoute = { actionRoute -> navController.navigate(route = actionRoute) },
+                    onNavigateBack = { navController.popBackStack() }
+                )
+            }
+            composable<ConfederationProposalRoute> { backStackEntry ->
+                val route = backStackEntry.toRoute<ConfederationProposalRoute>()
+
+                ConfederationProposalScreen(
+                    activeUserPublicKey = route.activeUserPublicKey,
+                    chatRoomId = route.chatRoomId,
+                    proposalId = route.proposalId,
+                    chatRepository = databaseChatRepository,
+                    confederationRepository = databaseConfederationRepository,
+                    onNavigateToRoute = { actionRoute -> navController.navigate(route = actionRoute) },
+                    onNavigateBack = { navController.popBackStack() }
+                )
+            }
+            composable<ProposeConfederationRoute> { backStackEntry ->
+                val route = backStackEntry.toRoute<ProposeConfederationRoute>()
+
+                ProposeConfederationScreen(
+                    activeUserPublicKey = route.activeUserPublicKey,
+                    chatRoomId = route.chatRoomId,
+                    chatRepository = databaseChatRepository,
+                    nostrRepository = databaseNostrRepository,
+                    confederationRepository = databaseConfederationRepository,
+                    onNavigateToRouteAndPopUpInclusive = { signingRoute ->
+                        // Replace the form: back from the session returns to the list, not
+                        // to a proposal that has already gone out.
+                        navController.navigate(route = signingRoute) {
+                            popUpTo<ProposeConfederationRoute> { inclusive = true }
+                        }
+                    },
+                    onNavigateBack = { navController.popBackStack() }
                 )
             }
             // The group's posts: docs/group-nostr-profile-and-posts.md.

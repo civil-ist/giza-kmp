@@ -9,6 +9,7 @@ import androidx.room3.immediateTransaction
 import androidx.room3.useWriterConnection
 import mobi.giza.compose.database.converters.GizaConverters
 import mobi.giza.compose.database.dao.BroadcastNostrEventReceiptDao
+import mobi.giza.compose.database.dao.ConfederationDao
 import mobi.giza.compose.database.dao.BroadcastNostrEventRequestDao
 import mobi.giza.compose.database.dao.ChatMessageBroadcastNostrEventReceiptRelationDao
 import mobi.giza.compose.database.dao.ChatMessageBroadcastNostrEventRequestRelationDao
@@ -64,6 +65,9 @@ import mobi.giza.compose.database.model.ChatMessageBroadcastNostrEventReceiptRel
 import mobi.giza.compose.database.model.ChatMessageBroadcastNostrEventRequestRelation
 import mobi.giza.compose.database.model.ChatMessageNostrEventRelation
 import mobi.giza.compose.database.model.ChatRoom
+import mobi.giza.compose.database.model.ConfederationEvent
+import mobi.giza.compose.database.model.ConfederationInvitee
+import mobi.giza.compose.database.model.ConfederationSigning
 import mobi.giza.compose.database.model.Connection
 import mobi.giza.compose.database.model.GiftWrapMessage
 import mobi.giza.compose.database.model.GiftWrapPayload
@@ -126,6 +130,9 @@ val GENESIS_AT = Instant.fromEpochMilliseconds(1231006505000L)
         ChatMessageBroadcastNostrEventReceiptRelation::class,
         ChatMessageNostrEventRelation::class,
         ChatRoom::class,
+        ConfederationEvent::class,
+        ConfederationInvitee::class,
+        ConfederationSigning::class,
         DkgParticipantMessage::class,
         DkgSession::class,
         FrostSignerMessage::class,
@@ -173,7 +180,7 @@ val GENESIS_AT = Instant.fromEpochMilliseconds(1231006505000L)
         UnsignedNostrEvent::class,
         Zap::class
     ],
-    version = 42,
+    version = 43,
     autoMigrations = [
         // v2 only adds the DkgSession/DkgParticipantMessage tables, so Room can
         // generate the migration itself — nothing existing changes shape.
@@ -438,6 +445,9 @@ val GENESIS_AT = Instant.fromEpochMilliseconds(1231006505000L)
         // (docs/member-admin-promotion.md, Phases 8 and 9): two nullable columns, so
         // Room generates it.
         AutoMigration(from = 41, to = 42),
+        // v43 adds the confederation (docs/confederation.md, Phase 4): ConfederationEvent,
+        // ConfederationInvitee and ConfederationSigning. Three new tables, so Room generates it.
+        AutoMigration(from = 42, to = 43),
     ]
 )
 @ConstructedBy(GizaDatabaseConstructor::class)
@@ -463,6 +473,8 @@ abstract class GizaDatabase: RoomDatabase() {
     abstract fun chatMessageNostrEventRelationDao(): ChatMessageNostrEventRelationDao
 
     abstract fun chatRoomDao(): ChatRoomDao
+
+    abstract fun confederationDao(): ConfederationDao
 
     abstract fun dkgSessionDao(): DkgSessionDao
 

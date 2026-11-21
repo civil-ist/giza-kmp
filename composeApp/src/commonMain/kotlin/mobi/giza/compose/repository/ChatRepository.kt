@@ -132,6 +132,9 @@ interface ChatRepository {
      */
     suspend fun canSign(chatRoomId: String): Boolean
 
+    /** How many confederation proposals naming [chatRoomId] this device holds. docs/confederation.md. */
+    suspend fun confederationProposalCount(chatRoomId: String): Int = 0
+
     /**
      * Why these members cannot hold a subgroup ceremony together, or null when
      * they can.

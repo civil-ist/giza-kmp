@@ -65,10 +65,11 @@ class ShippedProfileUpgradeJvmTest {
      * The schema version this branch builds: 38 for share generations, 39 for share
      * refresh and 40 for share repair (docs/frost-share-refresh.md, Phases 6, 7 and
      * 10), 41 for governance proposals and 42 for what follows them
-     * (docs/member-admin-promotion.md, Phases 5, 8 and 9), so the upgrade crosses six
-     * generated migrations and the file has to come out at the last.
+     * (docs/member-admin-promotion.md, Phases 5, 8 and 9), and 43 for the confederation
+     * (docs/confederation.md, Phase 4), so the upgrade crosses seven generated migrations
+     * and the file has to come out at the last.
      */
-    private val current = 42
+    private val current = 43
 
     private val directory: File = Files.createTempDirectory("giza-shipped-profile").toFile()
     private val file: File = File(directory, "aux.db")

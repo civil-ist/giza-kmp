@@ -9,6 +9,13 @@ import mobi.giza.compose.resources.one_post
 import mobi.giza.compose.resources.no_posts_yet
 import mobi.giza.compose.resources.posts
 import mobi.giza.compose.ui.composable.navigation.routes.GroupPostsRoute
+import mobi.giza.compose.ui.composable.navigation.routes.ConfederationsRoute
+import mobi.giza.compose.ExperimentalFeatures
+import androidx.compose.material.icons.filled.Hub
+import mobi.giza.compose.resources.confederations
+import mobi.giza.compose.resources.no_confederations_yet
+import mobi.giza.compose.resources.one_confederation_proposal
+import mobi.giza.compose.resources.n_confederation_proposals
 import androidx.compose.material.icons.filled.Campaign
 import mobi.giza.compose.resources.not_described_yet
 import mobi.giza.compose.resources.no_name_on_this_profile
@@ -703,6 +710,25 @@ fun ChatRoomDetailScreen(
                                             )
                                         }
                                     )
+                                }
+
+                                // The confederations naming this group, and the way into
+                                // proposing one (docs/confederation.md). Every member can
+                                // read them; the screen behind it gates proposing.
+                                if (ExperimentalFeatures.confederation) {
+                                    item {
+                                        ConfederationsRow(
+                                            proposalCount = chatRoomDetailUIState.confederationProposalCount,
+                                            onClick = {
+                                                onNavigateToRoute.invoke(
+                                                    ConfederationsRoute(
+                                                        activeUserPublicKey = activeUserPublicKey,
+                                                        chatRoomId = chatRoomId,
+                                                    )
+                                                )
+                                            }
+                                        )
+                                    }
                                 }
 
                                 // The untyped way in: an unsigned event, pasted. It
@@ -2100,6 +2126,39 @@ private fun GroupPostsRow(
                         0 -> stringResource(Res.string.no_posts_yet)
                         1 -> stringResource(Res.string.one_post)
                         else -> stringResource(Res.string.n_posts, postCount)
+                    }
+                )
+            }
+        )
+    }
+}
+
+/** The row that opens a group's confederations: how many proposals name it. docs/confederation.md. */
+@Composable
+private fun ConfederationsRow(
+    proposalCount: Int,
+    onClick: () -> Unit,
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        onClick = onClick
+    ) {
+        ListItem(
+            leadingContent = {
+                Icon(Icons.Default.Hub, contentDescription = Decorative)
+            },
+            trailingContent = {
+                Icon(Icons.Default.ChevronRight, contentDescription = Decorative)
+            },
+            headlineContent = {
+                Text(text = stringResource(Res.string.confederations))
+            },
+            supportingContent = {
+                Text(
+                    text = when (proposalCount) {
+                        0 -> stringResource(Res.string.no_confederations_yet)
+                        1 -> stringResource(Res.string.one_confederation_proposal)
+                        else -> stringResource(Res.string.n_confederation_proposals, proposalCount)
                     }
                 )
             }

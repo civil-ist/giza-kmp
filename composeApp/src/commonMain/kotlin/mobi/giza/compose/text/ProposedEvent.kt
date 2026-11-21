@@ -4,6 +4,8 @@ import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.metadata.MetadataEvent
 import com.vitorpamplona.quartz.nip10Notes.TextNoteEvent
+import mobi.giza.compose.nostr.confederation.ConfederationKinds
+import mobi.giza.compose.nostr.confederation.ConfederationProposalEvent
 import mobi.giza.compose.managers.SharedKeyDerivation
 import mobi.giza.compose.managers.WalletRefusal
 import mobi.giza.compose.nostr.RetiredKinds
@@ -109,6 +111,27 @@ object ProposedEvent {
         // A post in the group's name. The words are what is being decided, so
         // they are the detail rather than a count of them.
         TextNoteEvent.KIND -> Summary(label = "Post", detail = event.content)
+
+        // The confederation's (docs/confederation.md): what the group would be joining,
+        // with whom and on what terms, rather than a number and a ciphertext. An
+        // acceptance's content is sealed to the coordinator, so its summary says what
+        // the seal discloses instead of showing it.
+        ConfederationKinds.PROPOSAL -> ConfederationProposalEvent.parse(event)?.let { proposal ->
+            Summary(
+                label = "A confederation, ${proposal.name}",
+                detail = "Proposed with ${proposal.groups.size} groups · " +
+                    "${proposal.threshold} of ${proposal.groups.size} groups to act",
+            )
+        } ?: Summary(label = "A confederation that cannot be read", detail = "")
+
+        ConfederationKinds.ACCEPTANCE -> Summary(
+            label = "Accepting a confederation",
+            detail = "Discloses this group's admins and threshold to the coordinator",
+        )
+
+        ConfederationKinds.REJECTION -> Summary(label = "Declining a confederation", detail = event.content)
+
+        ConfederationKinds.WITHDRAWAL -> Summary(label = "Withdrawing a confederation proposal", detail = event.content)
 
         // A Bennu wallet's: declined on arrival, and said as what it is rather than
         // as a number. docs/giza-wallet-removal.md.

@@ -16,6 +16,18 @@ object ExperimentalFeatures {
 
     val shareRefresh: Boolean
         get() = shareRefreshOverride ?: isDevelopmentBuild()
+
+    /** Set by a test that has to see the build a release would be. */
+    var confederationOverride: Boolean? = null
+
+    /**
+     * Groups agreeing in public to form a confederation (docs/confederation.md). Off in a
+     * release while upstream calls the confederation module experimental: off, the app
+     * offers nothing, listens for nothing and publishes nothing. A device still declines,
+     * out loud, a confederation event it finds wrong -- that is a refusal, not a feature.
+     */
+    val confederation: Boolean
+        get() = confederationOverride ?: isDevelopmentBuild()
 }
 
 /** Whether this is a debug or development build of the app, rather than a release. */

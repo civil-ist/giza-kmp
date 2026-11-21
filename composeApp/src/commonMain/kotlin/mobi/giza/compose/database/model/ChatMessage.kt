@@ -3,6 +3,7 @@ package mobi.giza.compose.database.model
 import com.vitorpamplona.quartz.nip10Notes.TextNoteEvent
 import mobi.giza.compose.nostr.GroupNostrProfile
 import mobi.giza.compose.nostr.RetiredKinds
+import mobi.giza.compose.nostr.confederation.ConfederationKinds
 
 import androidx.room3.Entity
 import androidx.room3.ForeignKey
@@ -523,6 +524,25 @@ data class ChatMessage(
          * dispatches on. A type missing from here renders as a chat bubble,
          * silently, looking exactly like somebody having said it.
          */
+        /**
+         * What a group said about a confederation, or had said to it (docs/confederation.md,
+         * Phase 6): a proposal, an acceptance, a rejection, a withdrawal. System lines,
+         * written by each device from the confederation's own table the first time it files
+         * the event -- whether a session here signed it or a relay brought it -- so the line
+         * is written once without a key to dedupe on.
+         */
+        const val TYPE_CONFEDERATION_PROPOSED = "confederationProposed"
+        const val TYPE_CONFEDERATION_ACCEPTED = "confederationAccepted"
+        const val TYPE_CONFEDERATION_REJECTED = "confederationRejected"
+        const val TYPE_CONFEDERATION_WITHDRAWN = "confederationWithdrawn"
+
+        val CONFEDERATION_TYPES = setOf(
+            TYPE_CONFEDERATION_PROPOSED,
+            TYPE_CONFEDERATION_ACCEPTED,
+            TYPE_CONFEDERATION_REJECTED,
+            TYPE_CONFEDERATION_WITHDRAWN,
+        )
+
         val GROUP_IDENTITY_TYPES = setOf(
             TYPE_GROUP_PROFILE_SIGNED,
             TYPE_LEGACY_GROUP_RELAYS_SIGNED,
@@ -530,7 +550,7 @@ data class ChatMessage(
             TYPE_LEGACY_GROUP_SCHEMA_SIGNED,
             TYPE_LEGACY_GROUP_ENTRY_CURATED,
             TYPE_WALLET_NOT_TAKEN_PART_IN,
-        )
+        ) + CONFEDERATION_TYPES
 
         /**
          * Every subgroup line, for the one check the transcript dispatches on.
@@ -1400,6 +1420,12 @@ data class ChatMessage(
                 // a White Noise member. Every other unknown kind keeps the bubble,
                 // which is the only trace an unrecognised payload leaves.
                 MarmotAppEvent.KIND_SYSTEM, MarmotAppEvent.KIND_EDIT -> null
+
+                // A confederation event the group signed. Its lines are written from the
+                // confederation's own table, which hears the same events from relays as
+                // well as from a session here, so this arm writes nothing rather than a
+                // raw-JSON bubble (docs/confederation.md, Phase 5).
+                in ConfederationKinds.ALL -> null
 
                 // Bennu's wallets, which a Bennu member can bring into a room this
                 // device shares. What announces one is a line saying Giza takes no part;

@@ -279,7 +279,8 @@ object FrostSigningManager {
         localChatRoom: LocalChatRoom,
         userPublicKey: HexKey,
         events: List<EventTemplate<*>>,
-        key: DkgSession? = null
+        key: DkgSession? = null,
+        proposalTags: Array<Array<String>> = emptyArray()
     ): FrostSigningSession = proposeSigningBatch(
         database = database,
         localChatRoom = localChatRoom,
@@ -287,6 +288,7 @@ object FrostSigningManager {
         lead = events.firstOrNull()
             ?: throw IllegalArgumentException("A signing session must be given something to sign"),
         dependents = { events.drop(1) },
+        proposalTags = proposalTags,
         key = key
     )
 
@@ -315,7 +317,13 @@ object FrostSigningManager {
         userPublicKey: HexKey,
         lead: EventTemplate<*>,
         dependents: (lead: Event) -> List<EventTemplate<*>>,
-        key: DkgSession? = null
+        key: DkgSession? = null,
+        /**
+         * Tags the proposal rumor carries beside the events, for what a signer needs to check
+         * them and the signed events must not show: a confederation acceptance's seal secret
+         * (docs/confederation.md, D5). Inside the group's encryption like the rest of it.
+         */
+        proposalTags: Array<Array<String>> = emptyArray()
     ): FrostSigningSession {
         val ceremony = key?.takeIf { it.stage == DkgRitualStage.COMPLETE && ShareGenerations.canSign(database, it) }
             ?: completedKey(database, localChatRoom.chatRoom.id)
@@ -381,7 +389,8 @@ object FrostSigningManager {
             session = session,
             kind = FrostSigningEvents.PROPOSAL,
             content = FrostSigningEvents.encodeProposal(unsignedEvents),
-            includeKey = true
+            includeKey = true,
+            extraTags = proposalTags
         )
 
         advance(database, localChatRoom, sessionId)
@@ -689,6 +698,28 @@ object FrostSigningManager {
             }
         }
 
+        // A confederation event this device can check and finds wrong -- a coordinator who
+        // is not the proposer, a sealed admin list that is not this group's -- is declined
+        // before anybody is asked. What it carries to be checked with is kept either way,
+        // since approval checks again. docs/confederation.md, D6.
+        val confederation = if (ConfederationRefusal.involves(unsignedEvents)) {
+            ConfederationRefusal.Carried.from(innerEvent.tags)
+        } else {
+            null
+        }
+        confederation?.let { carried ->
+            ConfederationRefusal.of(database, localChatRoom.chatRoom.id, innerEvent.pubKey, unsignedEvents, carried)
+        }?.let { why ->
+            logger.w("Signing proposal $sessionId: $why")
+            val declined = newSession(sessionId, localChatRoom, innerEvent, userPublicKey, key, signerId, path, generation ?: 0, participantCount = n)
+                .copy(signDeclinedAt = Clock.System.now())
+            database.frostSigningSessionDao().upsert(declined)
+            database.frostSigningSessionDao().upsertItems(itemsOver(sessionId, unsignedEvents))
+            ConfederationRefusal.remember(database, sessionId, confederation, why)
+            announceStarted(database, declined)
+            return declined
+        }
+
         // A share of the generation the proposal names, or a refusal said out loud.
         // Signing with any other generation's share would put a partial signature
         // behind the wrong public share -- it cannot aggregate -- and staying
@@ -731,6 +762,7 @@ object FrostSigningManager {
         val session = newSession(sessionId, localChatRoom, innerEvent, userPublicKey, key, signerId, path, generation ?: 0, participantCount = n)
         database.frostSigningSessionDao().upsert(session)
         database.frostSigningSessionDao().upsertItems(itemsOver(sessionId, unsignedEvents))
+        confederation?.let { ConfederationRefusal.remember(database, sessionId, it, null) }
         announceStarted(database, session)
 
         logger.i(
@@ -1031,6 +1063,28 @@ object FrostSigningManager {
     private fun isUnshowableSession(session: FrostSigningSession, items: List<FrostSigningItem>): Boolean =
         session.subject == FrostSigningSubject.EVENTS &&
             items.any { item -> Event.fromJsonOrNull(item.unsignedEventJson)?.let(GroupStatementRefusal::of) != null }
+
+    /**
+     * The confederation refusal that applies to [session] now, read again from what it
+     * carried when it arrived. docs/confederation.md, D6.
+     */
+    private suspend fun confederationRefusalNow(
+        database: GizaDatabase,
+        localChatRoom: LocalChatRoom,
+        session: FrostSigningSession,
+        items: List<FrostSigningItem>
+    ): String? {
+        if (session.subject != FrostSigningSubject.EVENTS) return null
+        val events = items.mapNotNull { Event.fromJsonOrNull(it.unsignedEventJson) }
+        if (!ConfederationRefusal.involves(events)) return null
+        return ConfederationRefusal.of(
+            database = database,
+            chatRoomId = localChatRoom.chatRoom.id,
+            proposer = session.coordinatorPublicKey,
+            events = events,
+            carried = ConfederationRefusal.Carried.from(database.confederationDao().getSigning(session.id)),
+        )
+    }
 
     private fun isFromCoordinator(
         session: FrostSigningSession,
@@ -1362,6 +1416,14 @@ object FrostSigningManager {
             GovernanceManager.onSigned(database, signedEvents)
         } catch (e: Throwable) {
             logger.e("Signed session ${session.id} but could not publish its change", e)
+        }
+
+        // A confederation event: filed, and owed to relays by the device that
+        // proposed it. docs/confederation.md, D9.
+        try {
+            ConfederationManager.onSigned(database, session, signedEvents)
+        } catch (e: Throwable) {
+            logger.e("Signed session ${session.id} but could not file its confederation event", e)
         }
 
         announce(
@@ -2159,6 +2221,19 @@ object FrostSigningManager {
             return
         }
 
+        // Checked again rather than trusted from arrival: the group's admins can change
+        // while a member decides, and the seal has to hold the ones it has when it signs.
+        // docs/confederation.md, D6.
+        confederationRefusalNow(database, localChatRoom, session, items)?.let { why ->
+            logger.w("Session $sessionId: $why")
+            database.confederationDao().getSigning(sessionId)?.let {
+                database.confederationDao().upsertSigning(it.copy(refusal = why))
+            }
+            update(database, session) { it.copy(signDeclinedAt = Clock.System.now()) }
+            advance(database, localChatRoom, sessionId)
+            return
+        }
+
         update(database, session) { it.copy(signApprovedAt = Clock.System.now()) }
 
         logger.i("Session $sessionId: signing approved")
@@ -2373,7 +2448,12 @@ object FrostSigningManager {
                     )
                     return false
                 }
-                Triple(FrostSigningEvents.PROPOSAL, FrostSigningEvents.encodeProposal(unsigned), emptyArray<Array<String>>())
+                Triple(
+                    FrostSigningEvents.PROPOSAL,
+                    FrostSigningEvents.encodeProposal(unsigned),
+                    // What a confederation event is checked with goes again with it.
+                    ConfederationRefusal.carriedTagsFor(database, sessionId)
+                )
             }
 
             // A Bennu peer's, declined on arrival: this device proposed none, so has
@@ -2637,7 +2717,9 @@ object FrostSigningManager {
         session: FrostSigningSession
     ) {
         val items = database.frostSigningSessionDao().getItems(session.id)
+        val confederationReason = ConfederationRefusal.reasonFor(database, session.id)
         val reason = when {
+            confederationReason != null -> confederationReason
             isWalletSession(session, items) -> WalletRefusal.REASON
             isUnshowableSession(session, items) -> GroupStatementRefusal.REASON
             !holdsShareFor(database, session) -> GENERATION_REFUSAL

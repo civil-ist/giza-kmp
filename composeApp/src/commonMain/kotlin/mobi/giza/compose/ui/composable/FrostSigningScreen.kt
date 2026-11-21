@@ -208,6 +208,12 @@ fun FrostSigningScreen(
                         else -> WhatIsBeingSigned(proposed, state.items.size)
                     }
 
+                    // A confederation event's terms and what this device could not check
+                    // about it, for the member to weigh. docs/confederation.md, D6.
+                    state.confederationNotes.forEach { note ->
+                        Text(text = note, style = MaterialTheme.typography.bodySmall)
+                    }
+
                     HorizontalDivider()
 
                     Text(
