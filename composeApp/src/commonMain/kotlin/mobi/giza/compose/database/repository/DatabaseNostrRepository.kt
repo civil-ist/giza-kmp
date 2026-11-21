@@ -61,6 +61,7 @@ import kotlinx.coroutines.sync.withLock
 import mobi.giza.compose.managers.ChillDkgRitualManager
 import mobi.giza.compose.managers.FrostSigningManager
 import mobi.giza.compose.managers.ShareRefreshManager
+import mobi.giza.compose.managers.InboxKeyRitualManager
 import com.vitorpamplona.quartz.nip01Core.core.toHexKey
 import mobi.giza.compose.identity.Identity
 
@@ -158,6 +159,10 @@ class DatabaseNostrRepository(
             ) + FrostSigningManager.resumeVouched(
                 database = database,
                 userPublicKey = userPublicKey,
+            ) + InboxKeyRitualManager.resumeRunning(
+                database = database,
+                userPublicKey = userPublicKey,
+                nostrPrivateKey = privateKey
             )
         }
     }

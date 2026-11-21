@@ -4,6 +4,7 @@ import com.vitorpamplona.quartz.nip10Notes.TextNoteEvent
 import mobi.giza.compose.nostr.GroupNostrProfile
 import mobi.giza.compose.nostr.RetiredKinds
 import mobi.giza.compose.nostr.confederation.ConfederationKinds
+import mobi.giza.compose.nostr.inbox.InboxKeyRitualEvents
 
 import androidx.room3.Entity
 import androidx.room3.ForeignKey
@@ -555,6 +556,23 @@ data class ChatMessage(
             TYPE_CONFEDERATION_FORMED,
         )
 
+        /**
+         * The group's inbox (docs/group-inbox.md): its key ceremony starting, finishing or
+         * failing, written by `InboxKeyRitualManager` on every device in the room. Three lines a
+         * ceremony rather than a ladder per step: nobody is asked anything in it, so there is
+         * nobody whose door the ladder would tell a member to knock on until it stalls, and the
+         * ceremony's screen names them then.
+         */
+        const val TYPE_INBOX_KEY_STARTED = "inboxKeyStarted"
+        const val TYPE_INBOX_KEY_COMPLETE = "inboxKeyComplete"
+        const val TYPE_INBOX_KEY_FAILED = "inboxKeyFailed"
+
+        val INBOX_TYPES = setOf(
+            TYPE_INBOX_KEY_STARTED,
+            TYPE_INBOX_KEY_COMPLETE,
+            TYPE_INBOX_KEY_FAILED,
+        )
+
         val GROUP_IDENTITY_TYPES = setOf(
             TYPE_GROUP_PROFILE_SIGNED,
             TYPE_LEGACY_GROUP_RELAYS_SIGNED,
@@ -562,7 +580,7 @@ data class ChatMessage(
             TYPE_LEGACY_GROUP_SCHEMA_SIGNED,
             TYPE_LEGACY_GROUP_ENTRY_CURATED,
             TYPE_WALLET_NOT_TAKEN_PART_IN,
-        ) + CONFEDERATION_TYPES
+        ) + CONFEDERATION_TYPES + INBOX_TYPES
 
         /**
          * Every subgroup line, for the one check the transcript dispatches on.
@@ -1268,6 +1286,10 @@ data class ChatMessage(
                 // applies them and writes the lines that report them.
                 in ShareRefreshEvents.ALL -> null
                 in ShareRepairEvents.ALL -> null
+
+                // The inbox key ceremony's messages (docs/group-inbox.md).
+                // `InboxKeyRitualManager` files them and writes its own lines.
+                in InboxKeyRitualEvents.ALL -> null
 
                 ChatEvent.KIND -> {
                     ChatMessage(
