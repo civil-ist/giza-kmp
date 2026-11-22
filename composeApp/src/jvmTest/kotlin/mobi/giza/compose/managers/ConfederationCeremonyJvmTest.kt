@@ -375,7 +375,7 @@ class ConfederationCeremonyJvmTest {
         }
         val created = assertIs<MarmotGroupCreation.Outcome.Created>(outcome)
         assertEquals(confederation.id, created.room.chatRoom.id, "the room is the one the confederation's key derives")
-        assertEquals("#Atlas", created.room.chatRoom.subject)
+        assertEquals("&Atlas", created.room.chatRoom.subject)
         val group = assertNotNull(created.room.chatRoom.toMlsGroup())
         assertEquals(devices.keys, group.currentAdminIdentities())
         assertEquals(Quorum.minimumAdmins(2), GovernanceGate.minimumAdmins(group), "born governed: fixed until the confederation can sign")
