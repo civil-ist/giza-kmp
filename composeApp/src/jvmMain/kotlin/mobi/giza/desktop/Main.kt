@@ -38,6 +38,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import mobi.giza.compose.GizaApp
 import mobi.giza.compose.GizaGlobal
+import mobi.giza.compose.AppLifecycle
 import mobi.giza.compose.GizaRuntime
 import mobi.giza.compose.PlatformContext
 import mobi.giza.compose.defaultGizaDir
@@ -107,6 +108,10 @@ fun main() = application {
                 // After the passphrase, never before: the runtime's database and engines are
                 // the first things that read the key store. docs/notifications-and-background-sync.md, D4.
                 val runtime = remember {
+                    // A minimised window is reported as stopped, which would close every
+                    // subscription; a desktop process is not suspended, so it keeps them for as
+                    // long as it runs. docs/notifications-and-background-sync.md, Phase 8.
+                    AppLifecycle.keepConnected(AppLifecycle.KEEP_DESKTOP)
                     GizaRuntime.getOrCreate {
                         GizaRuntime(
                             gizaGlobal = GizaGlobal(platformContext = PlatformContext(appDir)),

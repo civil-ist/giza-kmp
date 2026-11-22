@@ -228,8 +228,8 @@ fun GizaNavHost(
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_START -> AppLifecycle.enteredForeground()
-                Lifecycle.Event.ON_STOP -> AppLifecycle.enteredBackground()
+                Lifecycle.Event.ON_START -> runtime.enteredForeground()
+                Lifecycle.Event.ON_STOP -> runtime.enteredBackground()
                 else -> Unit
             }
         }

@@ -10,6 +10,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlin.time.Duration
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.map
@@ -136,7 +138,7 @@ class GizaRuntime(
             database = auxDatabaseManager.auxDatabase,
             notifier = notifier,
             strings = { NotificationResources.strings() },
-            appVisible = AppLifecycle.isForeground,
+            appVisible = AppLifecycle.isVisible,
             visibleChatRoomId = VisibleConversation.chatRoomId,
             syncPending = { publicKey ->
                 nostrRepository.observePendingNegentropySynchronizeRequests(publicKey).map { it != null }
@@ -157,6 +159,35 @@ class GizaRuntime(
                 notificationDispatcher.run(identity.nostrPublicKey)
             }
         }
+    }
+
+    private var graceJob: Job? = null
+
+    /**
+     * The app left the screen. Where the platform grants a moment (iOS), the connections are held
+     * for it, inside a background task, so what was queued can still be sent. Phase 8.
+     */
+    fun enteredBackground() {
+        AppLifecycle.enteredBackground()
+        if (platformBackgroundGrace <= Duration.ZERO) return
+        graceJob?.cancel()
+        graceJob = ioScope.launch {
+            inPlatformBackgroundTask("giza-grace") {
+                AppLifecycle.keepConnected(AppLifecycle.KEEP_GRACE)
+                try {
+                    delay(platformBackgroundGrace)
+                } finally {
+                    AppLifecycle.release(AppLifecycle.KEEP_GRACE)
+                }
+            }
+        }
+    }
+
+    fun enteredForeground() {
+        graceJob?.cancel()
+        graceJob = null
+        AppLifecycle.release(AppLifecycle.KEEP_GRACE)
+        AppLifecycle.enteredForeground()
     }
 
     companion object {

@@ -93,7 +93,7 @@ class SynchronizationViewModel(
         relaysSocketManager = relaysSocketManager,
         nostrRepository = nostrRepository,
         chatRepository = chatRepository,
-        isForeground = AppLifecycle.isForeground,
+        holdConnections = AppLifecycle.holdConnections,
         confederationRepository = confederationRepository,
         groupInboxRepository = groupInboxRepository,
     )
