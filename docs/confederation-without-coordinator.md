@@ -40,6 +40,13 @@ from what it planned. Paths starting `K/` are under `composeApp/src/commonMain/k
 | 8 | `bad5d122` | an order of who makes the room, an hour a place; a welcome from earlier in the order wins |
 | 9 | this commit | the record. **No device run** |
 
+**Merged into `giza`** after the notifications work (notifications-and-background-sync.md), which
+had taken schema 48 for its read marks and ledger first. This plan's storage is therefore **v49**,
+`AutoMigration(48, 49)` with the same spec; every "schema 48" below is that one, as it was numbered
+while it was built. A relay test this plan added was moved to the subscription manager's new
+`holdConnections` parameter. After the merge, full `jvmTest` 1,845, all passing, with the audits
+at budget and `compileDebugKotlinAndroid` building.
+
 Full `jvmTest` 1,786 at the end, all passing (from 1,776 at Phase 5), with `m3Audit`, `brandAudit`
 and `walletAudit` at their budgets and `compileDebugKotlinAndroid` building. Two of the seven full runs
 along the way died on a segfault in the bundled SQLite driver, inside a background write

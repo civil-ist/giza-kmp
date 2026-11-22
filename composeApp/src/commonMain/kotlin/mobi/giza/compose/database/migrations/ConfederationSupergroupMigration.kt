@@ -7,7 +7,7 @@ import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.execSQL
 
 /**
- * Schema 48: the confederation's statements move from public events to rumors between the groups'
+ * Schema 49 (built as 48; notifications took 48 first on `giza`): the confederation's statements move from public events to rumors between the groups'
  * inboxes (docs/confederation-without-coordinator.md, D12 and Phase 2).
  *
  * `ConfederationSigning` stops keeping a seal secret and the carried public proposal, and keeps the

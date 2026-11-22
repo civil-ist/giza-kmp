@@ -88,7 +88,7 @@ class ConfederationRelayTest {
                 relaysSocketManager = transport,
                 nostrRepository = ConfederationRecordingNostr(),
                 chatRepository = ConfederationRooms(rooms),
-                isForeground = MutableStateFlow(true),
+                holdConnections = MutableStateFlow(true),
                 confederationRepository = FakeConfederationRepository(),
             ).observe(keyPair)
         }
@@ -192,7 +192,7 @@ class ConfederationRelayTest {
             relaysSocketManager = transport,
             nostrRepository = nostr,
             chatRepository = ConfederationRooms(MutableStateFlow(rooms)),
-            isForeground = MutableStateFlow(true),
+            holdConnections = MutableStateFlow(true),
             confederationRepository = repository,
         ).observe(keyPair)
     }
