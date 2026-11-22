@@ -794,4 +794,7 @@
     <string name="send_reply_again">Send again</string>
     <string name="sent_again">Sent again</string>
     <string name="the_admins_have_changed_since_this_key_was_made">The group's admins have changed since this key was made. It changes on its own once an admin's device starts a new ceremony, or you can rotate it now.</string>
+    <!-- Notifications and read state (docs/notifications-and-background-sync.md) -->
+    <string name="unread_count">Unread: %1$d</string>
+    <string name="unread_conversations">Conversations with unread messages: %1$d</string>
 </resources>

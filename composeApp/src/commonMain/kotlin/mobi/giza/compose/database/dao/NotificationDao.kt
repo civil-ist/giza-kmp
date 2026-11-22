@@ -56,7 +56,8 @@ abstract class NotificationDao {
 
     /** Unread lines per room, for every room [userPublicKey] is in and has not left or deleted. */
     @Query(
-        "SELECT ChatMessage.chatRoomId AS chatRoomId, COUNT(*) AS unread FROM ChatMessage " +
+        "SELECT ChatMessage.chatRoomId AS chatRoomId, COUNT(*) AS unread, " +
+            "ChatRoom.notifications AS notifications FROM ChatMessage " +
             "JOIN ChatRoom ON ChatRoom.id = ChatMessage.chatRoomId " +
             "WHERE ChatRoom.userPublicKey = :userPublicKey AND ChatRoom.deletedAt IS NULL " +
             "AND ChatRoom.leftGroupAt IS NULL AND ChatMessage.isUserMessage = 0 " +
@@ -150,5 +151,11 @@ abstract class NotificationDao {
     }
 }
 
-/** One room's unread count. */
-data class RoomUnread(val chatRoomId: String, val unread: Int)
+/** One room's unread count, and whether the room is muted -- a muted room counts, quietly. */
+data class RoomUnread(
+    val chatRoomId: String,
+    val unread: Int,
+    val notifications: String,
+) {
+    val isMuted: Boolean get() = notifications == mobi.giza.compose.database.model.ChatRoom.NOTIFICATIONS_MUTED
+}
