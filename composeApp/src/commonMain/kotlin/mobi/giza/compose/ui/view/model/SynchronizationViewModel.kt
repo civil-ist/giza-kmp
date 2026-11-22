@@ -61,6 +61,8 @@ import mobi.giza.compose.nostr.SignInSync
 import kotlinx.coroutines.sync.withPermit
 import mobi.giza.compose.ExperimentalFeatures
 import mobi.giza.compose.managers.ConfederationPublisher
+import mobi.giza.compose.managers.GroupInboxPublisher
+import mobi.giza.compose.repository.GroupInboxRepository
 import mobi.giza.compose.repository.ConfederationRepository
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
@@ -72,6 +74,7 @@ class SynchronizationViewModel(
     val relayRepository: RelayRepository,
     val scope: CoroutineScope,
     val confederationRepository: ConfederationRepository? = null,
+    val groupInboxRepository: GroupInboxRepository? = null,
 ): ViewModel() {
 
     val relaysSocketManager = RelaysSocketManager(
@@ -92,11 +95,17 @@ class SynchronizationViewModel(
         chatRepository = chatRepository,
         isForeground = AppLifecycle.isForeground,
         confederationRepository = confederationRepository,
+        groupInboxRepository = groupInboxRepository,
     )
 
     /** Sends the confederation events this device signed for (docs/confederation.md, D9). */
     private val confederationPublisher = confederationRepository?.let {
         ConfederationPublisher(repository = it, transport = relaysSocketManager)
+    }
+
+    /** Sends what this device owes relays for its groups' inboxes (docs/group-inbox.md, D7). */
+    private val groupInboxPublisher = groupInboxRepository?.let {
+        GroupInboxPublisher(repository = it, transport = relaysSocketManager)
     }
 
     companion object {
@@ -150,6 +159,7 @@ class SynchronizationViewModel(
             relayRepository: RelayRepository,
             scope: CoroutineScope,
             confederationRepository: ConfederationRepository? = null,
+            groupInboxRepository: GroupInboxRepository? = null,
         ): ViewModelProvider.Factory = viewModelFactory {
             initializer {
                 SynchronizationViewModel(
@@ -159,6 +169,7 @@ class SynchronizationViewModel(
                     relayRepository = relayRepository,
                     scope = scope,
                     confederationRepository = confederationRepository,
+                    groupInboxRepository = groupInboxRepository,
                 )
             }
         }
@@ -280,6 +291,17 @@ class SynchronizationViewModel(
                                         .onFailure {
                                             if (it is CancellationException) throw it
                                             logger.e("Publishing confederation events stopped", it)
+                                        }
+                                }
+                            }
+                            // The group inbox's announcements and replies this device
+                            // owes relays. docs/group-inbox.md, D7 and D10.
+                            groupInboxPublisher?.takeIf { ExperimentalFeatures.groupInbox }?.let { publisher ->
+                                launch(Dispatchers.IO) {
+                                    runCatching { publisher.run() }
+                                        .onFailure {
+                                            if (it is CancellationException) throw it
+                                            logger.e("Publishing inbox events stopped", it)
                                         }
                                 }
                             }

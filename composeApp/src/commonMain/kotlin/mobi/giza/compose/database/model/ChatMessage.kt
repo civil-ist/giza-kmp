@@ -5,6 +5,8 @@ import mobi.giza.compose.nostr.GroupNostrProfile
 import mobi.giza.compose.nostr.RetiredKinds
 import mobi.giza.compose.nostr.confederation.ConfederationKinds
 import mobi.giza.compose.nostr.confederation.ConfederationSigningEvents
+import mobi.giza.compose.nostr.inbox.InboxAnnouncement
+import mobi.giza.compose.nostr.inbox.InboxKeyRitualEvents
 
 import androidx.room3.Entity
 import androidx.room3.ForeignKey
@@ -562,6 +564,33 @@ data class ChatMessage(
             TYPE_CONFEDERATION_SIGNING_FAILED,
         )
 
+        /**
+         * The group's inbox (docs/group-inbox.md): its key ceremony starting, finishing or
+         * failing, written by `InboxKeyRitualManager` on every device in the room. Three lines a
+         * ceremony rather than a ladder per step: nobody is asked anything in it, so there is
+         * nobody whose door the ladder would tell a member to knock on until it stalls, and the
+         * ceremony's screen names them then.
+         */
+        const val TYPE_INBOX_KEY_STARTED = "inboxKeyStarted"
+        const val TYPE_INBOX_KEY_COMPLETE = "inboxKeyComplete"
+        const val TYPE_INBOX_KEY_FAILED = "inboxKeyFailed"
+
+        /** The group signed an announcement of its inbox's key (10044) or relays (10050). */
+        const val TYPE_INBOX_ANNOUNCED = "inboxAnnounced"
+        const val TYPE_INBOX_RELAYS_ANNOUNCED = "inboxRelaysAnnounced"
+
+        /** This device wiped the group's inbox when its owner stopped being an admin (D14). */
+        const val TYPE_INBOX_FORGOTTEN = "inboxForgotten"
+
+        val INBOX_TYPES = setOf(
+            TYPE_INBOX_KEY_STARTED,
+            TYPE_INBOX_KEY_COMPLETE,
+            TYPE_INBOX_KEY_FAILED,
+            TYPE_INBOX_ANNOUNCED,
+            TYPE_INBOX_RELAYS_ANNOUNCED,
+            TYPE_INBOX_FORGOTTEN,
+        )
+
         val GROUP_IDENTITY_TYPES = setOf(
             TYPE_GROUP_PROFILE_SIGNED,
             TYPE_LEGACY_GROUP_RELAYS_SIGNED,
@@ -569,7 +598,7 @@ data class ChatMessage(
             TYPE_LEGACY_GROUP_SCHEMA_SIGNED,
             TYPE_LEGACY_GROUP_ENTRY_CURATED,
             TYPE_WALLET_NOT_TAKEN_PART_IN,
-        ) + CONFEDERATION_TYPES
+        ) + CONFEDERATION_TYPES + INBOX_TYPES
 
         /**
          * Every subgroup line, for the one check the transcript dispatches on.
@@ -1277,6 +1306,16 @@ data class ChatMessage(
                 in ShareRefreshEvents.ALL -> null
                 in ShareRepairEvents.ALL -> null
 
+                // The inbox key ceremony's messages (docs/group-inbox.md).
+                // `InboxKeyRitualManager` files them and writes its own lines.
+                in InboxKeyRitualEvents.ALL -> null
+
+                // A reply's seals, signed by the group (docs/group-inbox.md, D10). The
+                // signing session's own lines say the group signed something; a line naming
+                // the reply would reach members who are not admins, who must learn nothing of
+                // the inbox (D9).
+                com.vitorpamplona.quartz.nip59Giftwrap.seals.SealEvent.KIND -> null
+
                 ChatEvent.KIND -> {
                     ChatMessage(
                         giftWrapPayloadId = null,
@@ -1369,6 +1408,37 @@ data class ChatMessage(
                 // through the room -- identity plumbing nobody sends on purpose --
                 // and is neither a line nor a raw-JSON bubble.
                 // docs/group-nostr-profile-and-posts.md.
+                // The group announcing its inbox (docs/group-inbox.md, D5 and D6): a 10044
+                // naming the key its admins made, or a 10050 naming where mail should go.
+                // Verified, as a post is, so no member can put the announcement in the group's
+                // mouth; anything else of these kinds says nothing here.
+                InboxAnnouncement.KEY_KIND, InboxAnnouncement.RELAYS_KIND -> {
+                    val signed = GroupSignedEvent.fromEvent(event, chatRoomId = groupId)
+                    if (!event.pubKey.equals(groupId, ignoreCase = true) || !signed.verifies()) return null
+                    val content = if (event.kind == InboxAnnouncement.KEY_KIND) {
+                        val announced = database.groupSignedEventDao().getByChatRoomIdAndKind(groupId, InboxAnnouncement.KEY_KIND)
+                            .count { it.publicKey.equals(groupId, ignoreCase = true) }
+                        if (announced <= 1) {
+                            "The group has an inbox. Anyone on nostr can now write to it privately, and every admin can read what arrives."
+                        } else {
+                            "The group changed its inbox key. Mail sent to the old key can still be read by the admins who held it."
+                        }
+                    } else {
+                        "The group said where its private mail should arrive."
+                    }
+                    ChatMessage(
+                        giftWrapPayloadId = null,
+                        messageType = if (event.kind == InboxAnnouncement.KEY_KIND) TYPE_INBOX_ANNOUNCED else TYPE_INBOX_RELAYS_ANNOUNCED,
+                        marmotGroupEventId = marmotGroupEventId,
+                        marmotInnerEventId = marmotInnerEventId,
+                        senderPublicKey = senderPublicKey,
+                        isUserMessage = isUserMessage,
+                        chatRoomId = groupId,
+                        createdAt = createdAt,
+                        content = content,
+                    )
+                }
+
                 MetadataEvent.KIND -> {
                     if (!event.pubKey.equals(groupId, ignoreCase = true)) return null
 

@@ -81,7 +81,7 @@ class FrostSigningViewModel(
             ) { session, messages, items, holders -> Observed(session, messages, items, holders) }
                 .collect { (session, messages, items, holders) ->
                     if (notes == null && items.isNotEmpty()) {
-                        notes = frostSigningRepository.confederationNotes(chatRoomId, sessionId, proposedEvents(items))
+                        notes = frostSigningRepository.proposalNotes(chatRoomId, sessionId, proposedEvents(items))
                     }
                     // Read per emission rather than derived from `messages`: who
                     // the session is waiting on is the manager's rule, and it is
@@ -107,7 +107,7 @@ class FrostSigningViewModel(
                             .map { it.signerPublicKey }
                             .toSet(),
                         silent = owed,
-                        confederationNotes = notes.orEmpty(),
+                        proposalNotes = notes.orEmpty(),
                     )
                 }
         }

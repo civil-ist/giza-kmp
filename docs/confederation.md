@@ -269,6 +269,12 @@ everything else, and D7 makes sure they cannot substitute a roster.
 
 ### D5. Encrypting the admin list: a seal every signer can recompute
 
+> **Since [group-inbox.md](./group-inbox.md):** something *can* now be encrypted to a group,
+> through the inbox key its admins make and its quorum announces (NIP-4E), and from one, by
+> sealing with that key and signing the seal as the group. Only for a group that has set up an
+> inbox, and the seal below is unchanged. Whether a confederation should use the inbox is its
+> own question.
+
 Nobody holds a group's secret key. So an acceptance **cannot** be NIP-44-encrypted *from*
 the group in the usual way, because NIP-44's conversation key is an ECDH between the
 sender's secret and the recipient's pubkey. For the same reason, nothing can be gift-wrapped

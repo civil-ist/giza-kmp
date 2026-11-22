@@ -27,8 +27,12 @@ class DatabaseFrostSigningRepository(
 ): FrostSigningRepository {
     private val logger = Logger.withTag(TAG)
 
-    override suspend fun confederationNotes(chatRoomId: String, sessionId: String, events: List<Event>): List<String> =
-        runCatching { ConfederationRefusal.notes(database, chatRoomId, sessionId, events) }.getOrDefault(emptyList())
+    override suspend fun proposalNotes(chatRoomId: String, sessionId: String, events: List<Event>): List<String> =
+        runCatching { ConfederationRefusal.notes(database, chatRoomId, sessionId, events) }.getOrDefault(emptyList()) +
+            runCatching {
+                val user = database.frostSigningSessionDao().getSessionById(sessionId)?.userPublicKey ?: return@runCatching emptyList()
+                mobi.giza.compose.managers.InboxRefusal.notes(database, chatRoomId, user, sessionId, events)
+            }.getOrDefault(emptyList())
 
     override fun observeSessionById(sessionId: String): Flow<FrostSigningSession?> =
         database.frostSigningSessionDao().observeSessionById(sessionId)

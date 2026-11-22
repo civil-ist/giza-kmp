@@ -16,6 +16,12 @@ import mobi.giza.compose.ui.composable.navigation.routes.ProposeConfederationRou
 import mobi.giza.compose.ui.composable.ConfederationsScreen
 import mobi.giza.compose.ui.composable.ProposeConfederationScreen
 import mobi.giza.compose.ui.composable.navigation.routes.GroupPostsRoute
+import mobi.giza.compose.ui.composable.navigation.routes.GroupInboxRoute
+import mobi.giza.compose.ui.composable.navigation.routes.GroupInboxConversationRoute
+import mobi.giza.compose.ui.composable.navigation.routes.GroupInboxSettingsRoute
+import mobi.giza.compose.ui.composable.GroupInboxScreen
+import mobi.giza.compose.ui.composable.GroupInboxConversationScreen
+import mobi.giza.compose.ui.composable.GroupInboxSettingsScreen
 import mobi.giza.compose.ui.composable.AddGroupPostScreen
 import mobi.giza.compose.ui.composable.GroupPostsScreen
 import mobi.giza.compose.ui.composable.navigation.routes.EditGroupNostrProfileRoute
@@ -48,6 +54,7 @@ import mobi.giza.compose.GizaGlobal
 import mobi.giza.compose.database.repository.DatabaseChatRepository
 import mobi.giza.compose.database.repository.DatabaseDkgRepository
 import mobi.giza.compose.database.repository.DatabaseConfederationRepository
+import mobi.giza.compose.database.repository.DatabaseGroupInboxRepository
 import mobi.giza.compose.database.repository.DatabaseFrostSigningRepository
 import mobi.giza.compose.database.repository.DatabaseMarmotRepository
 import mobi.giza.compose.database.repository.DatabaseNostrRepository
@@ -225,6 +232,13 @@ fun GizaNavHost(
             activeIdentity = sovereignWalletViewModel.activeIdentity,
         )
     }
+    val databaseGroupInboxRepository = remember {
+        DatabaseGroupInboxRepository(
+            database = auxDatabaseManager.auxDatabase,
+            applicationIOScope,
+            activeIdentity = sovereignWalletViewModel.activeIdentity,
+        )
+    }
     val databaseMarmotRepository = remember {
         DatabaseMarmotRepository(
             database = auxDatabaseManager.auxDatabase,
@@ -266,6 +280,7 @@ fun GizaNavHost(
             relayRepository = databaseNostrRepository,
             scope = applicationIOScope,
             confederationRepository = databaseConfederationRepository,
+            groupInboxRepository = databaseGroupInboxRepository,
         )
     )
 
@@ -1374,6 +1389,44 @@ fun GizaNavHost(
                     onNavigateBack = {
                         navController.popBackStack()
                     }
+                )
+            }
+            // The group's inbox (docs/group-inbox.md, Phase 7).
+            composable<GroupInboxRoute> { backStackEntry ->
+                val route = backStackEntry.toRoute<GroupInboxRoute>()
+                GroupInboxScreen(
+                    activeUserPublicKey = route.activeUserPublicKey,
+                    chatRoomId = route.chatRoomId,
+                    relayHint = route.relayHint,
+                    chatRepository = databaseChatRepository,
+                    inboxRepository = databaseGroupInboxRepository,
+                    onNavigateToRoute = { actionRoute -> navController.navigate(route = actionRoute) },
+                    onNavigateBack = { navController.popBackStack() },
+                )
+            }
+            composable<GroupInboxConversationRoute> { backStackEntry ->
+                val route = backStackEntry.toRoute<GroupInboxConversationRoute>()
+                GroupInboxConversationScreen(
+                    activeUserPublicKey = route.activeUserPublicKey,
+                    chatRoomId = route.chatRoomId,
+                    relayHint = route.relayHint,
+                    conversationId = route.conversationId,
+                    chatRepository = databaseChatRepository,
+                    inboxRepository = databaseGroupInboxRepository,
+                    onNavigateToRoute = { actionRoute -> navController.navigate(route = actionRoute) },
+                    onNavigateBack = { navController.popBackStack() },
+                )
+            }
+            composable<GroupInboxSettingsRoute> { backStackEntry ->
+                val route = backStackEntry.toRoute<GroupInboxSettingsRoute>()
+                GroupInboxSettingsScreen(
+                    activeUserPublicKey = route.activeUserPublicKey,
+                    chatRoomId = route.chatRoomId,
+                    relayHint = route.relayHint,
+                    chatRepository = databaseChatRepository,
+                    inboxRepository = databaseGroupInboxRepository,
+                    onNavigateToRoute = { actionRoute -> navController.navigate(route = actionRoute) },
+                    onNavigateBack = { navController.popBackStack() },
                 )
             }
             composable<AddGroupPostRoute> { backStackEntry ->

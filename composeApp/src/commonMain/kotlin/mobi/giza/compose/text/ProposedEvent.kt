@@ -11,6 +11,8 @@ import mobi.giza.compose.managers.SharedKeyDerivation
 import mobi.giza.compose.managers.WalletRefusal
 import mobi.giza.compose.nostr.RetiredKinds
 import mobi.giza.compose.nostr.frost.GovernanceStatementEvent
+import mobi.giza.compose.nostr.inbox.InboxAnnouncement
+import mobi.giza.compose.nostr.inbox.InboxSeal
 import mobi.giza.compose.nostr.frost.GroupKeyStateEvent
 import mobi.giza.compose.nostr.subgroup.SubgroupBirthCertificateEvent
 
@@ -92,6 +94,27 @@ object ProposedEvent {
                 ).joinToString(" · ")
             )
         } ?: Summary(label = "A change to this group that cannot be read", detail = "")
+
+        // The group's inbox (docs/group-inbox.md, D5 and D6): the key anyone writing to
+        // the group will encrypt to, shown by its fingerprint, and the relays its mail is
+        // to arrive on. Deciding to sign the first is deciding the group has an inbox.
+        InboxAnnouncement.KEY_KIND -> Summary(
+            label = "The group's inbox key",
+            detail = InboxAnnouncement.announcedKeyOf(event)?.let { "Key ${it.take(8)}…${it.takeLast(8)}" }
+                ?: "Names no key",
+        )
+        // A reply from the group's inbox: sealed, so said for what it is. The signing screen
+        // reads it out for a device that holds the inbox key (docs/group-inbox.md, D12), and a
+        // member without one sees only that it exists (D11).
+        InboxSeal.KIND -> Summary(
+            label = "A private reply from the group's inbox",
+            detail = "Sealed: only the group's inbox key opens it",
+        )
+        InboxAnnouncement.RELAYS_KIND -> Summary(
+            label = "Where the group receives private messages",
+            detail = InboxAnnouncement.announcedRelaysOf(event).joinToString(", ") { it.url.removePrefix("wss://").trimEnd('/') }
+                .ifEmpty { "No relays" },
+        )
 
         // The group's own profile. Named by what the group would be called and
         // what it would say about itself, which is the whole of what is being
