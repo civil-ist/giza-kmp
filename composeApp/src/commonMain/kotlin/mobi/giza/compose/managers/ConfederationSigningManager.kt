@@ -368,9 +368,12 @@ object ConfederationSigningManager {
     }
 
     /**
-     * Files one message. Per-person messages only from a person holding a role, with a value for
-     * exactly their roles; the session only from the proposer; a failure from anyone with a role.
-     * Returns false when it ended the attempt.
+     * Files one message. Per-person messages only from a person holding a role: an availability with
+     * a value for exactly their roles, and a nonce, confirmation or partial with a value for some of
+     * them -- only the roles the selection chose, which for somebody seated in several groups is
+     * seldom all of theirs; [perRole] reads one per selected role and waits while any is missing. The
+     * session only from the proposer; a failure from anyone with a role. Returns false when it ended
+     * the attempt.
      */
     private suspend fun record(database: GizaDatabase, held: Held, attempt: ConfederationSigningAttempt, innerEvent: Event): Boolean {
         val sender = innerEvent.pubKey
@@ -378,7 +381,12 @@ object ConfederationSigningManager {
         when (innerEvent.kind) {
             in ConfederationSigningEvents.PER_PERSON -> {
                 if (groups.isEmpty()) return true
-                if (ConfederationRitualEvents.decodeByGroup(innerEvent.content)?.keys != groups) return true
+                val keys = ConfederationRitualEvents.decodeByGroup(innerEvent.content)?.keys ?: return true
+                val wellFormed = if (innerEvent.kind == ConfederationSigningEvents.AVAILABILITY) keys == groups else keys.isNotEmpty() && groups.containsAll(keys)
+                if (!wellFormed) {
+                    logger.w("Signing message kind ${innerEvent.kind} from ${sender.take(8)} does not fit the roles they hold; dropping")
+                    return true
+                }
                 database.confederationCeremonyDao().insertSigningMessage(ConfederationSigningMessage(attempt.id, sender, innerEvent.kind, innerEvent.content))
             }
             ConfederationSigningEvents.SESSION -> {

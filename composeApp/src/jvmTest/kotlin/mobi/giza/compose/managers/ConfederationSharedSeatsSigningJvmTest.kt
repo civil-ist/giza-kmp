@@ -1,0 +1,148 @@
+package mobi.giza.compose.managers
+
+import com.vitorpamplona.quartz.nip01Core.core.Event
+import com.vitorpamplona.quartz.nip01Core.core.HexKey
+import com.vitorpamplona.quartz.nip01Core.core.hexToByteArray
+import com.vitorpamplona.quartz.nip01Core.crypto.EventHasher
+import com.vitorpamplona.quartz.nip01Core.crypto.Nip01Crypto
+import com.vitorpamplona.quartz.nip10Notes.TextNoteEvent
+import kotlin.test.AfterTest
+import kotlin.test.BeforeTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
+import kotlin.time.Clock
+import kotlinx.coroutines.runBlocking
+import mobi.giza.compose.database.model.ChatRoom
+import mobi.giza.compose.database.model.Confederation
+import mobi.giza.compose.database.model.ConfederationSigningStage
+import mobi.giza.compose.database.model.MarmotInnerEvent
+import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
+import mobi.giza.compose.extensions.toHex
+import mobi.giza.compose.nostr.confederation.ConfederationProfileStatements
+import mobi.giza.compose.nostr.confederation.ConfederationRitualEvents
+import mobi.giza.compose.nostr.confederation.ConfederationSigningEvents
+
+/**
+ * A confederation whose people are seated in several of its groups, as admins of related groups
+ * usually are: 11 in all three, the rest in two each. The selection picks some of a person's seats
+ * and not others, so their nonce, confirmation and partial name only the chosen ones -- and have to
+ * be taken as they are, not dropped for not naming every seat the person holds.
+ */
+class ConfederationSharedSeatsSigningJvmTest {
+    private val adminsByGroup = listOf(listOf(11, 12, 13), listOf(11, 12, 14), listOf(11, 13, 14))
+    private val network = ConfederationPeople(adminsByGroup, tag = 0x72)
+    private val groups get() = network.groups
+    private fun npub(n: Int): HexKey = network.npub(n)
+
+    private inner class Device(val ceremonyDevice: ConfederationPeople.Device) {
+        val db get() = ceremonyDevice.db
+        val person get() = ceremonyDevice.person
+        val nsec get() = ceremonyDevice.secret.value.toByteArray()
+        lateinit var room: LocalChatRoom
+        val received = mutableSetOf<String>()
+    }
+
+    private val devices = linkedMapOf<HexKey, Device>()
+    private lateinit var confederation: Confederation
+
+    @BeforeTest
+    fun formed() = runBlocking {
+        network.setUp()
+        network.devices.values.forEach { devices[it.person] = Device(it) }
+        network.joinAll()
+        network.pump()
+        confederation = assertNotNull(devices.getValue(npub(11)).db.confederationCeremonyDao().getConfederationForProposal(network.proposalId))
+        devices.values.forEach { d ->
+            d.db.chatRoomDao().upsert(ChatRoom(id = confederation.id, userPublicKey = d.person, subject = "#Atlas", description = null, mlsGroupState = "00"))
+            d.room = d.db.chatRoomDao().findChatRoomById(confederation.id)!!
+        }
+    }
+
+    @AfterTest
+    fun close() {
+        ConfederationSigningManager.forgetSignersForTest()
+        network.close()
+    }
+
+    private fun pump() = runBlocking {
+        var moved = true
+        while (moved) {
+            moved = false
+            for (from in devices.values) for (to in devices.values) {
+                if (from === to) continue
+                from.db.marmotInnerEventDao().getByChatRoomAndKinds(confederation.id, ConfederationSigningEvents.ALL.toList())
+                    .filter { it.publicKey == from.person }.sortedWith(compareBy({ it.createdAt }, { it.kind }))
+                    .forEach { q: MarmotInnerEvent ->
+                        if (!to.received.add(q.id)) return@forEach
+                        moved = true
+                        to.db.marmotInnerEventDao().upsert(q)
+                        ConfederationSigningManager.process(to.db, to.room, Event(q.id, q.publicKey, q.createdAt.epochSeconds, q.kind, q.tags, q.content, ""), to.person, to.nsec)
+                    }
+            }
+        }
+    }
+
+    private fun stages(attemptId: String) = runBlocking {
+        devices.values.associate { it.person to it.db.confederationCeremonyDao().getAttempt(attemptId) }
+    }
+
+    @Test
+    fun `a post is signed when the selection takes only some of a person's seats`() {
+        val proposer = devices.getValue(npub(11))
+        val attempt = runBlocking {
+            ConfederationSigningManager.propose(proposer.db, proposer.room, proposer.person, TextNoteEvent.KIND, emptyArray(), "Words from groups that share admins", proposer.nsec)
+        }
+        pump()
+        runBlocking { listOf(12, 13, 14).map { devices.getValue(npub(it)) }.forEach { ConfederationSigningManager.approve(it.db, attempt.id, it.nsec) } }
+        pump()
+
+        stages(attempt.id).forEach { (person, a) -> assertEquals(ConfederationSigningStage.COMPLETE, a?.stage, "${person.take(6)}: ${a?.failureReason}") }
+        val selection = runBlocking {
+            proposer.db.confederationCeremonyDao().getSigningMessage(attempt.id, proposer.person, ConfederationSigningEvents.SESSION)
+                ?.let { ConfederationSigningEvents.Session.decode(it.payload) }
+        }
+        assertEquals(2, selection?.selection?.size, "two of the three groups sign, so 11 signs for fewer seats than it holds")
+    }
+
+    private val now get() = Clock.System.now().epochSeconds
+
+    @Test
+    fun `a profile two groups vouched for is signed, and the third group's admins answer for each of their groups`() {
+        val rumor = ConfederationProfileStatements.change(groups[0], groups.drop(1), confederation.id, 2, null, emptyArray(), """{"name":"Atlas"}""", now - 5, now + 1000)
+        val change = ConfederationProfileStatements.parseChange(rumor)!!
+        val endorsement = ConfederationProfileStatements.endorsement(groups[1], change, now - 4)
+        runBlocking {
+            devices.values.forEach { d ->
+                ConfederationProfileManager.recordStatement(d.db, rumor, ConfederationStatementFixture.seal(network.groupKeys[0], rumor), null)
+                ConfederationProfileManager.recordStatement(d.db, endorsement, ConfederationStatementFixture.seal(network.groupKeys[1], endorsement), null)
+            }
+            // Agora's and Polis's vouchers; Ekklesia's has not come by the time the signing starts.
+            listOf(0 to 12, 1 to 14).forEach { (group, poster) ->
+                val template = ConfederationProfileStatements.voucherTemplate(change, now - 3)
+                val id = EventHasher.hashId(groups[group], template.createdAt, template.kind, template.tags, template.content)
+                val voucher = Event(id, groups[group], template.createdAt, template.kind, template.tags, template.content,
+                    Nip01Crypto.sign(id.hexToByteArray(), network.groupKeys[group].value.toByteArray()).toHex())
+                val device = devices.getValue(npub(poster))
+                ConfederationProfileManager.recordVoucher(device.db, voucher)
+                ConfederationSigningManager.postVoucher(device.db, device.person, voucher)
+            }
+        }
+        pump()
+        val started = runBlocking {
+            devices.values.sortedBy { it.person }.flatMap { ConfederationProfileFollowThrough.sweep(it.db, it.person, it.nsec) }
+        }
+        assertEquals(1, started.size)
+        pump()
+
+        val attemptId = started.single().id
+        stages(attemptId).forEach { (person, a) -> assertEquals(ConfederationSigningStage.COMPLETE, a?.stage, "${person.take(6)}: ${a?.failureReason}") }
+        runBlocking {
+            val said = devices.getValue(npub(11)).db.confederationCeremonyDao().getSigningMessage(attemptId, npub(11), ConfederationSigningEvents.AVAILABILITY)
+            val byGroup = assertNotNull(said?.let { ConfederationRitualEvents.decodeByGroup(it.payload) })
+            assertEquals(ConfederationSigningEvents.NO, byGroup[groups[2]], "Ekklesia had not vouched")
+            assertTrue(byGroup.filterKeys { it != groups[2] }.values.all { it == ConfederationSigningEvents.YES }, "yes for the groups that had")
+        }
+    }
+}

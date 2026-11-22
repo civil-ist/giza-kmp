@@ -768,6 +768,9 @@
     <string name="you_declined_this">You declined this</string>
     <string name="answer_yes">Approved</string>
     <string name="answer_no">Declined</string>
+    <string name="answer_approved_for">Approved for %1$s</string>
+    <string name="answer_declined_for">Declined for %1$s</string>
+    <string name="answer_not_yet_endorsed_by">Not for %1$s, which had not endorsed it when signing began</string>
     <string name="this_device_holds_no_such_request">This device holds no such request for the confederation to sign</string>
     <string name="propose_the_charter">Propose the charter</string>
     <string name="the_charter_names_the_groups">The charter is the confederation's public statement of the groups it is made of, signed with its own key. It is how members who are not admins hear of it.</string>
