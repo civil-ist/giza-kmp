@@ -309,6 +309,7 @@
     <string name="the_ceremony_was_abandoned">The ceremony was abandoned.</string>
     <string name="the_group_can_hold_one_key_together_split_so">The group can hold one key together, split so that no single member holds it. Signing with it takes a quorum.</string>
     <string name="the_group_has_a_shared_key">The group has a shared key.</string>
+    <string name="s_has_a_shared_key">%1$s has a shared key.</string>
     <string name="the_recovery_phrase_sometimes_called_a_seed">The recovery phrase (sometimes called a seed) is a list of 12 English words. It is the only way back to this profile: the key that signs as you is derived from it.\n\nOnly you have this phrase. Keep it private — nobody from Giza will ever ask you for it.\n\nDo not lose it. Write it down and keep it somewhere safe that is not this phone. If you lose both the phone and the phrase, this profile is gone for good.</string>
     <string name="these_are_your_keys_keep_them_safe_so_they">These are your keys. Keep them safe so they can keep unlocking this profile, even when you lose or change your phone.</string>
     <string name="this_device_holds_no_phrase_for_the_profile">This device holds no phrase for the profile that is signed in.</string>
