@@ -440,6 +440,16 @@ Then this document and its row in [README.md](./README.md), and before code:
 Tests: `ConfederationProfileStatementsTest` (bytes pinned, every refusal),
 `ConfederationProfileChangeStateTest`, `ConfederationProfileStorageJvmTest`.
 
+**Built.** Where it differs from the above:
+
+| what the phase said | what it turned out to be |
+|---|---|
+| three new tables | **one nullable column.** `ConfederationEvent` gains `confederationId` (schema 50, `AutoMigration(49, 50)`), and changes, answers, vouchers and the signed kind:0 are filed there, the change's rumor id standing as their `proposalId`. It is already the table "for every kind" the formation uses, its `ownSessionId`/`publishedAt` already carry what is owed to relays, and the `ConfederationSigning` rows that carry a statement past its proposal fit a change unchanged |
+| the signed kind:0 in `GroupSignedEvent` under the confederation's id (D7) | **in `ConfederationEvent` too**, through `ConfederationProfileManager.recordProfile`. `GroupSignedEvent` has a foreign key to `ChatRoom`, and a member of a member group who is not an admin holds no room for the confederation. `profiles` reads both |
+| the 9435's tags | **plus `["threshold", "<T>"]`.** A device without the confederation's record (an admin promoted since it formed) has no other way to know `T`; a device with the record checks it (Phase 2) |
+| D4's `ENDORSED` past the expiry | **`EXPIRED`.** The voucher carries the change's expiry and nothing signs past it, so an endorsed change not signed by then is over |
+| `ConfederationProfileChangeStateTest` | folded into `ConfederationProfileStatementsTest`, 11 cases with the wire's; `ConfederationProfileStorageJvmTest` 4 |
+
 ### Phase 2: proposing and answering through the inboxes (D2, D3, D5's batch)
 
 - `ConfederationProfileManager.proposeChange`, `endorse`, `object` and `withdraw`. Each builds its

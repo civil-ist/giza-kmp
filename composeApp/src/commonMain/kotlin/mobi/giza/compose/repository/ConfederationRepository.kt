@@ -16,6 +16,7 @@ import mobi.giza.compose.database.model.FrostSigningSession
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
 import mobi.giza.compose.managers.ConfederationManager
 import mobi.giza.compose.nostr.confederation.ConfederationStatus
+import mobi.giza.compose.nostr.confederation.ConfederationProfileChangeStatus
 
 /**
  * The confederation's events on this device, for the relay layer and the screens
@@ -109,6 +110,15 @@ interface ConfederationRepository {
 
     /** The confederations [groupPublicKey] is part of, on this device. docs/confederation.md, Phase 12. */
     fun observeConfederationsOf(groupPublicKey: HexKey): Flow<List<Confederation>>
+
+    /**
+     * Every change to [confederationId]'s profile this device holds, newest first, with where each
+     * stands, as it changes. docs/confederation-profile.md, D4.
+     */
+    fun observeProfileChanges(confederationId: HexKey): Flow<List<ConfederationProfileChangeStatus>> = flowOf(emptyList())
+
+    /** One change to a confederation's profile, as it changes; null while this device does not hold it. */
+    fun observeProfileChange(changeId: HexKey): Flow<ConfederationProfileChangeStatus?> = flowOf(null)
 
     companion object {
         /** Holds nothing and proposes nothing: for screens and tests with no confederation behind them. */

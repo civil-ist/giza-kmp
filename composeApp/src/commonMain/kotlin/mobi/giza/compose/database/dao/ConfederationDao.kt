@@ -80,6 +80,17 @@ abstract class ConfederationDao {
     @Query("UPDATE ConfederationEvent SET publishedAt = :at WHERE id = :id")
     abstract suspend fun markPublished(id: HexKey, at: kotlin.time.Instant)
 
+    /** Everything filed about [confederationId]'s profile: changes, answers, vouchers, signed kind:0s. */
+    @Query("SELECT * FROM ConfederationEvent WHERE confederationId = :confederationId ORDER BY eventCreatedAt ASC, id ASC")
+    abstract suspend fun getEventsForConfederation(confederationId: HexKey): List<ConfederationEvent>
+
+    @Query("SELECT * FROM ConfederationEvent WHERE confederationId = :confederationId ORDER BY eventCreatedAt ASC, id ASC")
+    abstract fun observeEventsForConfederation(confederationId: HexKey): Flow<List<ConfederationEvent>>
+
+    /** Every profile change this device holds, for the follow-through's sweep. */
+    @Query("SELECT * FROM ConfederationEvent WHERE kind = ${ConfederationKinds.PROFILE_CHANGE} ORDER BY eventCreatedAt DESC, id DESC")
+    abstract suspend fun getProfileChanges(): List<ConfederationEvent>
+
     @Query("SELECT * FROM ConfederationSigning WHERE sessionId = :sessionId")
     abstract suspend fun getSigning(sessionId: String): ConfederationSigning?
 

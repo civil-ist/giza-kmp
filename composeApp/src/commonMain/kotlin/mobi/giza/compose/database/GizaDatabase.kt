@@ -227,7 +227,7 @@ val GENESIS_AT = Instant.fromEpochMilliseconds(1231006505000L)
         UnsignedNostrEvent::class,
         Zap::class
     ],
-    version = 49,
+    version = 50,
     autoMigrations = [
         // v2 only adds the DkgSession/DkgParticipantMessage tables, so Room can
         // generate the migration itself — nothing existing changes shape.
@@ -523,6 +523,11 @@ val GENESIS_AT = Instant.fromEpochMilliseconds(1231006505000L)
         // statements, never in a release, are dropped; the ceremony loses its coordinator; and a
         // confederation records whose MLS group it holds as its room. See ConfederationSupergroupMigration.
         AutoMigration(from = 48, to = 49, spec = ConfederationSupergroupMigration::class),
+        // v50 adds the nullable ConfederationEvent.confederationId and its index, so a formed
+        // confederation's profile changes, their answers and vouchers, and the kind:0 it signs file
+        // beside the formation's statements (docs/confederation-profile.md, Phase 1). Rows written
+        // before it read back null: none of them is about a formed confederation's profile.
+        AutoMigration(from = 49, to = 50),
     ]
 )
 @ConstructedBy(GizaDatabaseConstructor::class)

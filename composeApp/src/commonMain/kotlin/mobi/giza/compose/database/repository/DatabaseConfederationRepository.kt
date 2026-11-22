@@ -11,6 +11,12 @@ import kotlinx.coroutines.flow.StateFlow
 import mobi.giza.compose.identity.Identity
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import com.vitorpamplona.quartz.nip01Core.metadata.MetadataEvent
+import mobi.giza.compose.managers.ConfederationProfileManager
+import mobi.giza.compose.nostr.confederation.ConfederationProfileChangeStatus
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.model.Confederation
 import mobi.giza.compose.database.model.ConfederationCeremony
@@ -108,6 +114,23 @@ class DatabaseConfederationRepository(
             val proposal = rows.firstOrNull { it.kind == ConfederationKinds.PROPOSAL && it.id == proposalId }
                 ?.let { ConfederationStatements.parseProposal(it.toEvent()) } ?: return@map null
             ConfederationManager.statusOf(proposal, rows)
+        }
+
+    override fun observeProfileChanges(confederationId: HexKey): Flow<List<ConfederationProfileChangeStatus>> =
+        combine(
+            database.confederationDao().observeEventsForConfederation(confederationId),
+            database.groupSignedEventDao().observeCountByChatRoomIdAndKind(confederationId, MetadataEvent.KIND),
+        ) { rows, _ -> rows }.map { rows ->
+            ConfederationProfileManager.statusesFrom(rows, ConfederationProfileManager.profiles(database, confederationId), Clock.System.now().epochSeconds)
+        }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    override fun observeProfileChange(changeId: HexKey): Flow<ConfederationProfileChangeStatus?> =
+        database.confederationDao().observeEventsForProposal(changeId).map { rows ->
+            val change = rows.firstOrNull { it.id == changeId && it.kind == ConfederationKinds.PROFILE_CHANGE } ?: return@map null
+            change.confederationId
+        }.distinctUntilChanged().flatMapLatest { confederationId ->
+            if (confederationId == null) flowOf(null) else observeProfileChanges(confederationId).map { list -> list.firstOrNull { it.change.id == changeId } }
         }
 
     override suspend fun isAdmin(chatRoomId: String, userPublicKey: HexKey): Boolean =

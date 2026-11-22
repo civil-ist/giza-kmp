@@ -25,6 +25,29 @@ object ConfederationKinds {
 
     val ALL: Set<Kind> = setOf(PROPOSAL, ACCEPTANCE, REJECTION, WITHDRAWAL, CHARTER)
 
+    /**
+     * A formed confederation's groups deciding its profile (docs/confederation-profile.md): a group
+     * proposing a change, and every other group endorsing or objecting to it. Rumors only, sealed
+     * group to group like the proposal's statements; never on a relay, so never in [ALL].
+     */
+    const val PROFILE_CHANGE: Kind = 9435
+    const val ENDORSEMENT: Kind = 9436
+    const val OBJECTION: Kind = 9437
+
+    /**
+     * A group vouching, with its own signature, for one event its confederation is to sign: signed in
+     * the same session as the group's 9435 or 9436, and carried only into the confederation's room,
+     * where it is a role holder's consent (D5). Never published, so never in [ALL].
+     */
+    const val VOUCHER: Kind = 9438
+
+    /** The statements of a profile change. The voucher is not one: it is signed, not sealed. */
+    val PROFILE_CHANGE_KINDS: Set<Kind> = setOf(PROFILE_CHANGE, ENDORSEMENT, OBJECTION)
+
+    /** How long a profile change stays open by default, and at most (D2). */
+    const val DEFAULT_CHANGE_EXPIRY_SECONDS: Long = 3L * 24 * 60 * 60
+    const val MAX_CHANGE_EXPIRY_SECONDS: Long = 7L * 24 * 60 * 60
+
     /** The answers a group can give, and the one a proposing group can take back. */
     val ANSWERS: Set<Kind> = setOf(ACCEPTANCE, REJECTION, WITHDRAWAL)
 
