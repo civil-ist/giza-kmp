@@ -14,9 +14,25 @@ whose statements, seals and refusals this plan reuses for a new kind of statemen
 [group-nostr-profile-and-posts.md](./group-nostr-profile-and-posts.md) defines what a group's
 profile is and how its form works. This plan reuses that form.
 
-Written against `3b0b3c9a`, on 2026-11-22. **Being built** on `claude/confederation-profile`, one
-commit per phase; each phase says under it what was built and where it differs from what it planned.
-Paths starting `K/` are under `composeApp/src/commonMain/kotlin/mobi/giza/compose/`.
+Written against `3b0b3c9a`, on 2026-11-22. **Built, Phases 0 to 8**, on `claude/confederation-profile`,
+behind `ExperimentalFeatures.confederation` and `ExperimentalFeatures.groupInbox`, both off in release.
+The device run (Phase 9) has not been done. Each phase says under it what was built and where it
+differs from what it planned. Paths starting `K/` are under `composeApp/src/commonMain/kotlin/mobi/giza/compose/`.
+
+| phase | commit | result |
+|---|---|---|
+| 0 | `3e05a28b` | the plan, and three premises as tests. **A profile change carries the whole kind:0 in every group's seal: 1.1 KB of profile fits twelve groups, 13 KB fits two** |
+| 1 | `4994248d` | kinds 9435–9438, the state of a change, and one nullable column (schema 50) rather than three tables |
+| 2 | `c293514d` | a group proposes, endorses or objects, sealed to every member group's inbox, its voucher signed in the same session; seven refusals. The charter gains its threshold |
+| 3 | `44cbe596` | a line in every member group's room for every statement, in any order |
+| 4 | `5d6bbcd5` | the confederation's screen, its profile form and a change's screen, reached from the group's screen |
+| 5 | `8d494ddb` | vouchers into the confederation's room; the first in the order starts the signing; nobody asked; crossing attempts and retries; the direct kind:0 path closed |
+| 6 | `19cd1aae` | the signed profile owed by every signer, to the public and every group's inbox relays; heard by every member by the confederation's key |
+| 7 | `6285033c` | the confederation's room names its groups; the ceremony's room, once formed, leads to the confederation and takes no messages |
+| 8 | this commit | the plan end to end on nine devices, formed the real way, and the record. **No device run** |
+
+Full `jvmTest` 1,903, all passing (from 1,864 before Phase 1); `m3Audit`, `brandAudit` and
+`walletAudit` at their budgets; `compileDebugKotlinAndroid` builds.
 
 ---
 
@@ -652,12 +668,31 @@ a notification. B endorses. The profile is signed with no further question, publ
 back on all nine devices and on a non-admin member's device in each group. Then a second change
 that C objects to and A withdraws.
 
+**Built.** `ConfederationProfileNetworkJvmTest` 2/2, on `ConfederationTestGroups` rather than
+`ConfederationNetworkJvmTest`'s fixture: three groups of three admins, each signing by real FROST and
+holding a real inbox, **form the confederation the real way** -- Agora's proposal and the two
+acceptances sealed group to group, then the key ceremony on all nine devices in the NIP-17 room each
+derives -- and then decide its profile. Agora's change reaches every admin of every group; Agora's
+voucher alone starts nothing; Polis's endorsement makes it `ENDORSED` everywhere; one device, the first
+in the order, starts the signing, and all nine finish it without being asked; every device reads the
+new name and the change as `PUBLISHED`; Ekklesia's room has the proposed, endorsed and published lines
+on each of its admins' devices; and a member of Polis who is no admin, holding only Polis's room,
+hears the charter and the profile from a relay and gets the published line. The second case: Ekklesia
+objects, Agora withdraws, and nothing is signed. Notifications are the classifier's, tested in Phase 3,
+not again here.
+
 ### Phase 9: the record, and devices
 
 This document's header and progress table, as the other confederation plans keep theirs, and a
 row-by-row "where the build chose differently". Then a device run: two phones and the desktop
 build, two real groups with inboxes, one change proposed, endorsed, signed and seen on a third
 client by npub. Record what did not happen.
+
+**The record done; the device run not.** Nothing here has run on a device or a desktop client: no
+change has crossed real inboxes between real groups, no confederation has signed a profile across real
+phones whose nonces live only in memory, and the timing D6 rests on -- ten minutes a place, role
+holders online together -- has only been exercised on a test clock. The ten minutes, the two-hour cap
+and the one-minute sweep are guesses until a device run says otherwise.
 
 ---
 
