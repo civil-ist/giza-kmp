@@ -91,6 +91,8 @@ import mobi.giza.compose.managers.ConfederationRitualManager
 import mobi.giza.compose.ExperimentalFeatures
 import mobi.giza.compose.nostr.frost.ShareRefreshEvents
 import mobi.giza.compose.nostr.frost.ShareRepairEvents
+import mobi.giza.compose.nostr.groupdm.GroupEcdhEvents
+import mobi.giza.compose.managers.GroupEcdhManager
 import mobi.giza.compose.nostr.frost.FrostSigningEvents
 
 @Dao
@@ -1706,6 +1708,18 @@ abstract class NostrDao(
                         // And a repair, in the same room (Phase 10).
                         ShareRepairEvents.isShareRepairKind(innerEvent.kind) ->
                             ShareRepairManager.processRepairPayload(
+                                database = database,
+                                localChatRoom = localChatRoom,
+                                innerEvent = innerEvent,
+                                userPublicKey = activeKeyPair.pubKey.toHex(),
+                                nostrPrivateKey = activeKeyPair.privKey!!
+                            )
+
+                        // The admins opening the group's direct messages together, in the
+                        // room the key derives (docs/group-threshold-ecdh.md, Phase 5).
+                        // Answered unasked, and only while the feature is on.
+                        innerEvent.kind in GroupEcdhEvents.ALL && ExperimentalFeatures.groupDirectMessages ->
+                            GroupEcdhManager.process(
                                 database = database,
                                 localChatRoom = localChatRoom,
                                 innerEvent = innerEvent,

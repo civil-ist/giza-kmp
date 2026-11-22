@@ -83,10 +83,14 @@ import mobi.giza.compose.extensions.toHex
 import mobi.giza.compose.managers.ConfederationRitualManager
 import mobi.giza.compose.managers.ConfederationFormation
 import mobi.giza.compose.managers.ConfederationFollowThrough
+import mobi.giza.compose.managers.GroupEcdhManager
 import mobi.giza.compose.managers.GroupKeyStateManager
 import mobi.giza.compose.managers.MarmotGroupCreation
 import mobi.giza.compose.managers.SubgroupManager
 import mobi.giza.compose.nostr.MarmotProfile
+
+/** How often the group's direct-message rounds are swept while the app runs (docs/group-threshold-ecdh.md, Phase 5). */
+private val GROUP_DM_SWEEP_INTERVAL = kotlin.time.Duration.parse("20s")
 
 /**
  * @param activeIdentity the identity the app runs as. Read by the one write here that
@@ -173,6 +177,24 @@ class DatabaseChatRepository(
                 launch {
                     runCatching { ConfederationRitualManager.resumeRunning(database, keyPair.pubKey.toHex(), secret) }
                         .onFailure { logger.e("Could not resume confederation ceremonies", it) }
+                }
+            }
+        }
+        // The rounds that open and write a group's direct messages: restarted where a
+        // refresh overtook them, owed partials sent, ready ones combined. Messages move
+        // them as they arrive; this catches what a dead app or a missed message left.
+        // docs/group-threshold-ecdh.md, Phase 5.
+        if (ExperimentalFeatures.groupDirectMessages) {
+            keyPair.privKey?.let { secret ->
+                launch {
+                    while (true) {
+                        runCatching { GroupEcdhManager.sweep(database, keyPair.pubKey.toHex(), secret) }
+                            .onFailure {
+                                if (it is kotlinx.coroutines.CancellationException) throw it
+                                logger.e("Could not sweep the group's direct messages", it)
+                            }
+                        kotlinx.coroutines.delay(GROUP_DM_SWEEP_INTERVAL)
+                    }
                 }
             }
         }

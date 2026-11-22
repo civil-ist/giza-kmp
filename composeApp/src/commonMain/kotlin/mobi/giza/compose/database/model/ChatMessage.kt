@@ -44,6 +44,7 @@ import mobi.giza.compose.nostr.dkg.DkgRitualEvents
 import mobi.giza.compose.nostr.frost.GovernanceEvents
 import mobi.giza.compose.nostr.frost.ShareRefreshEvents
 import mobi.giza.compose.nostr.frost.ShareRepairEvents
+import mobi.giza.compose.nostr.groupdm.GroupEcdhEvents
 import mobi.giza.compose.nostr.frost.FrostSigningEvents
 import mobi.giza.compose.nostr.frost.GroupKeyStateEvent
 import mobi.giza.compose.nostr.subgroup.SubgroupBirthCertificateEvent
@@ -994,6 +995,7 @@ data class ChatMessage(
                             event.kind in FrostSigningEvents.ALL ||
                             event.kind in ShareRefreshEvents.ALL ||
                             event.kind in ShareRepairEvents.ALL ||
+                            event.kind in GroupEcdhEvents.ALL ||
                             event.kind in GovernanceEvents.ALL
                     )
 
@@ -1268,6 +1270,10 @@ data class ChatMessage(
                 // applies them and writes the lines that report them.
                 in ShareRefreshEvents.ALL -> null
                 in ShareRepairEvents.ALL -> null
+
+                // The admins' partials for the group's mail: one message per pass, and
+                // a line each would bury the room (docs/group-threshold-ecdh.md, D11).
+                in GroupEcdhEvents.ALL -> null
 
                 ChatEvent.KIND -> {
                     ChatMessage(
