@@ -38,6 +38,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import mobi.giza.compose.GizaApp
 import mobi.giza.compose.GizaGlobal
+import mobi.giza.compose.GizaRuntime
 import mobi.giza.compose.PlatformContext
 import mobi.giza.compose.defaultGizaDir
 import mobi.giza.compose.resources.Res
@@ -103,12 +104,21 @@ fun main() = application {
         GizaTheme {
             if (unlocked) {
                 val navController = rememberNavController()
+                // After the passphrase, never before: the runtime's database and engines are
+                // the first things that read the key store. docs/notifications-and-background-sync.md, D4.
+                val runtime = remember {
+                    GizaRuntime.getOrCreate {
+                        GizaRuntime(
+                            gizaGlobal = GizaGlobal(platformContext = PlatformContext(appDir)),
+                            phoenixGlobal = PhoenixGlobal(
+                                ctx = fr.acinq.phoenix.utils.PlatformContext(applicationDir = appDir),
+                            ),
+                        )
+                    }
+                }
                 GizaApp(
                     navController = navController,
-                    gizaGlobal = GizaGlobal(platformContext = PlatformContext(appDir)),
-                    phoenixGlobal = PhoenixGlobal(
-                        ctx = fr.acinq.phoenix.utils.PlatformContext(applicationDir = appDir),
-                    ),
+                    runtime = runtime,
                 )
             } else {
                 PassphraseGate(appDir = appDir, onUnlocked = { unlocked = true })

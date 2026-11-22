@@ -59,7 +59,7 @@ import mobi.giza.compose.database.repository.DatabaseFrostSigningRepository
 import mobi.giza.compose.database.repository.DatabaseMarmotRepository
 import mobi.giza.compose.database.repository.DatabaseNostrRepository
 import mobi.giza.compose.database.repository.DatabaseSearchRepository
-import mobi.giza.compose.managers.AuxDatabaseManager
+import mobi.giza.compose.GizaRuntime
 import mobi.giza.compose.ui.composable.ActiveProfileScreen
 import mobi.giza.compose.ui.composable.AddMemberToChatRoomConfirmationScreen
 import mobi.giza.compose.ui.composable.ChatRoomCreationScreen
@@ -168,89 +168,37 @@ import mobi.giza.compose.ui.composable.ProposalListScreen
 
 @Composable
 fun GizaNavHost(
-    gizaGlobal: GizaGlobal,
-    phoenixGlobal: PhoenixGlobal,
+    runtime: GizaRuntime,
     navController: NavHostController
 ) {
     val logger = Logger.withTag("GizaNavHost")
 
-    val exceptionHandler = remember {
-        CoroutineExceptionHandler { _, throwable ->
-            logger.e("Caught exception: ${throwable.message}", throwable)
-        }
-    }
+    val phoenixGlobal = runtime.phoenixGlobal
 
-    val applicationIOScope = remember { CoroutineScope(Dispatchers.IO + SupervisorJob() + exceptionHandler) }
+    // The process's, not this composition's: a screen's coroutine that outlives the screen is
+    // the point of using it. docs/notifications-and-background-sync.md, Phase 2.
+    val applicationIOScope = runtime.ioScope
     val applicationMainScope = remember { CoroutineScope(Dispatchers.Main) }
 
     val lifecycleOwner = LocalLifecycleOwner.current
 
-    val auxDatabaseManager = remember {
-        AuxDatabaseManager(gizaGlobal)
-    }
-
-    // Before the repositories: the nostr repository stamps every fetch request it queues
-    // with the active identity, and takes the flow at construction.
+    // Before the repositories are read: they all follow the identity this view model writes,
+    // through the flow the runtime owns.
     val sovereignWalletViewModel: SovereignWalletViewModel = viewModel(
         factory = SovereignWalletViewModel.factory(
-            phoenixGlobal = phoenixGlobal
+            phoenixGlobal = phoenixGlobal,
+            activeIdentityState = runtime.activeIdentity,
         )
     )
 
-    val databaseNostrRepository = remember {
-        DatabaseNostrRepository(
-            database = auxDatabaseManager.auxDatabase,
-            applicationIOScope,
-            activeIdentity = sovereignWalletViewModel.activeIdentity,
-        )
-    }
-
-    val databaseChatRepository = remember {
-        DatabaseChatRepository(
-            database = auxDatabaseManager.auxDatabase,
-            applicationIOScope,
-            activeIdentity = sovereignWalletViewModel.activeIdentity,
-        )
-    }
-
-    val databaseDkgRepository = remember {
-        DatabaseDkgRepository(
-            database = auxDatabaseManager.auxDatabase,
-            applicationIOScope
-        )
-    }
-    val databaseFrostSigningRepository = remember {
-        DatabaseFrostSigningRepository(
-            database = auxDatabaseManager.auxDatabase,
-            applicationIOScope
-        )
-    }
-    val databaseConfederationRepository = remember {
-        DatabaseConfederationRepository(
-            database = auxDatabaseManager.auxDatabase,
-            applicationIOScope,
-            activeIdentity = sovereignWalletViewModel.activeIdentity,
-        )
-    }
-    val databaseGroupInboxRepository = remember {
-        DatabaseGroupInboxRepository(
-            database = auxDatabaseManager.auxDatabase,
-            applicationIOScope,
-            activeIdentity = sovereignWalletViewModel.activeIdentity,
-        )
-    }
-    val databaseMarmotRepository = remember {
-        DatabaseMarmotRepository(
-            database = auxDatabaseManager.auxDatabase,
-            applicationIOScope
-        )
-    }
-
-    val searchRepository = remember {
-        DatabaseSearchRepository(
-            database = auxDatabaseManager.auxDatabase
-        )
-    }
+    val databaseNostrRepository = runtime.nostrRepository
+    val databaseChatRepository = runtime.chatRepository
+    val databaseDkgRepository = runtime.dkgRepository
+    val databaseFrostSigningRepository = runtime.frostSigningRepository
+    val databaseConfederationRepository = runtime.confederationRepository
+    val databaseGroupInboxRepository = runtime.groupInboxRepository
+    val databaseMarmotRepository = runtime.marmotRepository
+    val searchRepository = runtime.searchRepository
 
     val navigationViewModel: NavigationViewModel =  viewModel (
         factory = NavigationViewModel.factory(
@@ -261,28 +209,9 @@ fun GizaNavHost(
         )
     )
 
-    val notaryViewModel: NotaryViewModel = viewModel(
-        factory = NotaryViewModel.factory(
-            activeIdentityStateFlow = sovereignWalletViewModel.activeIdentity,
-            nostrRepository = databaseNostrRepository,
-            chatRepository = databaseChatRepository,
-            marmotRepository = databaseMarmotRepository,
-            scope = applicationIOScope
-        )
-    )
-
-    // TODO: Produce a notary UI Element...
-    val synchronizationViewModel: SynchronizationViewModel = viewModel(
-        factory = SynchronizationViewModel.factory(
-            activeIdentityStateFlow = sovereignWalletViewModel.activeIdentity,
-            nostrRepository = databaseNostrRepository,
-            chatRepository = databaseChatRepository,
-            relayRepository = databaseNostrRepository,
-            scope = applicationIOScope,
-            confederationRepository = databaseConfederationRepository,
-            groupInboxRepository = databaseGroupInboxRepository,
-        )
-    )
+    // One of each per process, started on first read and never cleared.
+    val notaryViewModel: NotaryViewModel = runtime.notary
+    val synchronizationViewModel: SynchronizationViewModel = runtime.synchronization
 
     // TODO: Produce a synchronization UI element...
 

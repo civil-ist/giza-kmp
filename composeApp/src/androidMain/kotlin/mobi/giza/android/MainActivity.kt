@@ -5,10 +5,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.navigation.compose.rememberNavController
-import mobi.giza.compose.PlatformContext
 import mobi.giza.compose.GizaApp
-import mobi.giza.compose.GizaGlobal
-import fr.acinq.phoenix.PhoenixGlobal
 
 class MainActivity : ComponentActivity() {
 
@@ -16,22 +13,16 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
 
+        // The application's runtime, not one of our own: an activity recreated over a living
+        // process used to build a second set of repositories and a second PhoenixGlobal here.
+        val runtime = (application as GizaApplication).runtime
+
         setContent {
             val navController = rememberNavController()
 
             GizaApp(
                 navController = navController,
-                gizaGlobal = GizaGlobal(
-                    platformContext = PlatformContext(
-                        applicationContext = applicationContext
-                    )
-                ),
-                phoenixGlobal = PhoenixGlobal(
-                    ctx = fr.acinq.phoenix.utils.PlatformContext(
-                        applicationContext = applicationContext
-                    )
-                )
-
+                runtime = runtime,
             )
         }
     }
