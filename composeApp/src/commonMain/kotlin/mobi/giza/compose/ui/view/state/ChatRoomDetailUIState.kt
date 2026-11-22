@@ -76,6 +76,8 @@ sealed interface ChatRoomDetailUIState {
         val confederationProposalCount: Int = 0,
         /** The confederation whose room this is, by name: its membership is fixed until it can sign. */
         val confederationName: String? = null,
+        /** What the group's direct messages show here, or nothing. docs/group-threshold-ecdh.md. */
+        val groupDmRow: GroupDmRow? = null,
         /**
          * Whether this device could put a profile or a post to the group's quorum:
          * a Marmot room it has not left, not disbanded, where it holds a share of

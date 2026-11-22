@@ -285,6 +285,22 @@ class DatabaseChatRepository(
         null
     }
 
+    override suspend fun groupDmRow(chatRoomId: String, userPublicKey: HexKey): mobi.giza.compose.ui.view.state.GroupDmRow? {
+        if (!ExperimentalFeatures.groupDirectMessages) return null
+        val key = FrostSigningManager.completedKey(database, chatRoomId) ?: return null
+        val receives = mobi.giza.compose.managers.GroupDmRelays.relaysOf(database, chatRoomId) != null
+        val admin = RoomAdmins.of(database, chatRoomId)?.admins?.contains(userPublicKey) == true &&
+            ShareGenerations.active(database, key).signerIds.containsKey(userPublicKey)
+        return when {
+            admin && receives -> mobi.giza.compose.ui.view.state.GroupDmRow.Messages(
+                unread = database.groupDmDao().countUnread(chatRoomId)
+            )
+            admin -> mobi.giza.compose.ui.view.state.GroupDmRow.OpenMessages
+            receives -> mobi.giza.compose.ui.view.state.GroupDmRow.ReceivesMessages
+            else -> null
+        }
+    }
+
     override suspend fun confederationProposalCount(chatRoomId: String): Int =
         database.confederationDao().getProposalsNaming(chatRoomId).size
 

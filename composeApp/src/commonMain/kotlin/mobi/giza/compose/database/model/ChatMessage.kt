@@ -45,6 +45,7 @@ import mobi.giza.compose.nostr.frost.GovernanceEvents
 import mobi.giza.compose.nostr.frost.ShareRefreshEvents
 import mobi.giza.compose.nostr.frost.ShareRepairEvents
 import mobi.giza.compose.nostr.groupdm.GroupEcdhEvents
+import mobi.giza.compose.managers.GroupDmRelays
 import mobi.giza.compose.nostr.frost.FrostSigningEvents
 import mobi.giza.compose.nostr.frost.GroupKeyStateEvent
 import mobi.giza.compose.nostr.subgroup.SubgroupBirthCertificateEvent
@@ -521,6 +522,12 @@ data class ChatMessage(
         private const val TYPE_LEGACY_GROUP_RELAYS_SIGNED = "groupRelaysSigned"
 
         /**
+         * The group signed where it receives direct messages: the first time, its decision
+         * to receive them at all. docs/group-threshold-ecdh.md, D8.
+         */
+        const val TYPE_GROUP_DM_RELAYS_SIGNED = "groupDmRelaysSigned"
+
+        /**
          * Every line the group signed, for the one check the transcript
          * dispatches on. A type missing from here renders as a chat bubble,
          * silently, looking exactly like somebody having said it.
@@ -560,6 +567,7 @@ data class ChatMessage(
             TYPE_GROUP_PROFILE_SIGNED,
             TYPE_LEGACY_GROUP_RELAYS_SIGNED,
             TYPE_GROUP_POST_SIGNED,
+            TYPE_GROUP_DM_RELAYS_SIGNED,
             TYPE_LEGACY_GROUP_SCHEMA_SIGNED,
             TYPE_LEGACY_GROUP_ENTRY_CURATED,
             TYPE_WALLET_NOT_TAKEN_PART_IN,
@@ -1386,6 +1394,29 @@ data class ChatMessage(
                         createdAt = createdAt,
                         content = profile.name()?.let { "The group is now called $it" }
                             ?: "The group signed a new profile for itself"
+                    )
+                }
+
+                // Where the group receives direct messages, signed by the room's own key.
+                // Verified, as a post is: a rumor's pubkey is whatever its sender wrote.
+                // docs/group-threshold-ecdh.md, D8.
+                GroupDmRelays.KIND -> {
+                    val signed = GroupSignedEvent.fromEvent(event, chatRoomId = groupId)
+                    if (!event.pubKey.equals(groupId, ignoreCase = true) || !signed.verifies()) return null
+                    val earlier = database.groupSignedEventDao().getByChatRoomIdAndKind(groupId, GroupDmRelays.KIND)
+                        .any { it.id != event.id && it.createdAt <= signed.createdAt }
+
+                    ChatMessage(
+                        giftWrapPayloadId = null,
+                        messageType = TYPE_GROUP_DM_RELAYS_SIGNED,
+                        marmotGroupEventId = marmotGroupEventId,
+                        marmotInnerEventId = marmotInnerEventId,
+                        senderPublicKey = senderPublicKey,
+                        isUserMessage = isUserMessage,
+                        chatRoomId = groupId,
+                        createdAt = createdAt,
+                        content = if (earlier) "The group changed where it receives messages"
+                            else "The group can now receive messages"
                     )
                 }
 

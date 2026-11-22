@@ -300,7 +300,7 @@ class BroadcastGroupSignedEventViewModel(
          * confederation events, which a member sends again by hand when the device that
          * signed for them never got them out (docs/confederation.md, D9).
          */
-        val BROADCASTABLE_KINDS: Set<Kind> = setOf(MetadataEvent.KIND, TextNoteEvent.KIND) + ConfederationKinds.ALL
+        val BROADCASTABLE_KINDS: Set<Kind> = setOf(MetadataEvent.KIND, TextNoteEvent.KIND, mobi.giza.compose.managers.GroupDmRelays.KIND) + ConfederationKinds.ALL
 
         /**
          * Sends [signedEvent] to [targets] and says what each relay answered.

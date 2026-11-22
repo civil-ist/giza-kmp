@@ -8,6 +8,7 @@ import mobi.giza.compose.nostr.confederation.ConfederationKinds
 import mobi.giza.compose.nostr.confederation.ConfederationProposalEvent
 import mobi.giza.compose.managers.SharedKeyDerivation
 import mobi.giza.compose.managers.WalletRefusal
+import mobi.giza.compose.managers.GroupDmRelays
 import mobi.giza.compose.nostr.RetiredKinds
 import mobi.giza.compose.nostr.frost.GovernanceStatementEvent
 import mobi.giza.compose.nostr.frost.GroupKeyStateEvent
@@ -132,6 +133,14 @@ object ProposedEvent {
         ConfederationKinds.REJECTION -> Summary(label = "Declining a confederation", detail = event.content)
 
         ConfederationKinds.WITHDRAWAL -> Summary(label = "Withdrawing a confederation proposal", detail = event.content)
+
+        // Where the group receives direct messages: the group's decision to be written
+        // to at all, said as that, with the relays it names. docs/group-threshold-ecdh.md, D8.
+        GroupDmRelays.KIND -> Summary(
+            label = "Where the group receives messages",
+            detail = GroupDmRelays.relaysIn(event.tags)?.joinToString(" · ")
+                ?: "A relay that is not a public wss:// address",
+        )
 
         // A Bennu wallet's: declined on arrival, and said as what it is rather than
         // as a number. docs/giza-wallet-removal.md.

@@ -223,6 +223,9 @@ fun GizaNavHost(
             activeIdentity = sovereignWalletViewModel.activeIdentity,
         )
     }
+    val databaseGroupDmRepository = remember {
+        mobi.giza.compose.database.repository.DatabaseGroupDmRepository(database = auxDatabaseManager.auxDatabase)
+    }
     val databaseMarmotRepository = remember {
         DatabaseMarmotRepository(
             database = auxDatabaseManager.auxDatabase,
@@ -264,6 +267,7 @@ fun GizaNavHost(
             relayRepository = databaseNostrRepository,
             scope = applicationIOScope,
             confederationRepository = databaseConfederationRepository,
+            groupDmRepository = databaseGroupDmRepository,
         )
     )
 
@@ -1291,6 +1295,23 @@ fun GizaNavHost(
                     onNavigateBack = {
                         navController.popBackStack()
                     }
+                )
+            }
+            // Where a group receives direct messages: docs/group-threshold-ecdh.md, D8.
+            composable<mobi.giza.compose.ui.composable.navigation.routes.GroupDmSetupRoute> { backStackEntry ->
+                val route = backStackEntry.toRoute<mobi.giza.compose.ui.composable.navigation.routes.GroupDmSetupRoute>()
+
+                mobi.giza.compose.ui.composable.GroupDmSetupScreen(
+                    activeUserPublicKey = route.activeUserPublicKey,
+                    chatRoomId = route.chatRoomId,
+                    chatRepository = databaseChatRepository,
+                    groupDmRepository = databaseGroupDmRepository,
+                    onNavigateToRouteAndPopUpInclusive = { signingRoute ->
+                        navController.navigate(route = signingRoute) {
+                            popUpTo(route) { inclusive = true }
+                        }
+                    },
+                    onNavigateBack = { navController.popBackStack() }
                 )
             }
             // A group's confederations: docs/confederation.md.

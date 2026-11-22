@@ -138,6 +138,9 @@ interface ChatRepository {
     /** The confederation whose room [chatRoomId] is, by name, if its record verifies here. docs/confederation.md, Phase 13. */
     suspend fun confederationOfRoom(chatRoomId: String): String? = null
 
+    /** What [chatRoomId]'s screen says about its direct messages, to [userPublicKey]. docs/group-threshold-ecdh.md. */
+    suspend fun groupDmRow(chatRoomId: String, userPublicKey: HexKey): mobi.giza.compose.ui.view.state.GroupDmRow? = null
+
     /**
      * Why these members cannot hold a subgroup ceremony together, or null when
      * they can.

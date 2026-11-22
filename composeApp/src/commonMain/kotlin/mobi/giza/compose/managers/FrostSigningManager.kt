@@ -682,6 +682,20 @@ object FrostSigningManager {
             return declined
         }
 
+        // Where the group receives direct messages, listing a relay that is not a
+        // public wss:// address: declined on arrival for the same reason, so the
+        // group's decision to receive is never spent on relays nobody can reach.
+        // docs/group-threshold-ecdh.md, D8.
+        GroupDmRelayRefusal.of(unsignedEvents)?.let { why ->
+            logger.w("Signing proposal $sessionId $why; declining")
+            val declined = newSession(sessionId, localChatRoom, innerEvent, userPublicKey, key, signerId, path, generation ?: 0, participantCount = n)
+                .copy(signDeclinedAt = Clock.System.now())
+            database.frostSigningSessionDao().upsert(declined)
+            database.frostSigningSessionDao().upsertItems(itemsOver(sessionId, unsignedEvents))
+            announceStarted(database, declined)
+            return declined
+        }
+
         // A change to a governed room whose commit does not say what its statement
         // says -- or that the group's door would refuse anyway -- is declined before
         // anybody is asked, for the wallet's reason: a device that signs what it
@@ -1064,6 +1078,11 @@ object FrostSigningManager {
         session.subject == FrostSigningSubject.EVENTS &&
             items.any { item -> Event.fromJsonOrNull(item.unsignedEventJson)?.let(GroupStatementRefusal::of) != null }
 
+    /** A 10050 [GroupDmRelayRefusal] declines. docs/group-threshold-ecdh.md, D8. */
+    private fun isRefusedRelayList(session: FrostSigningSession, items: List<FrostSigningItem>): Boolean =
+        session.subject == FrostSigningSubject.EVENTS &&
+            items.any { item -> Event.fromJsonOrNull(item.unsignedEventJson)?.let(GroupDmRelayRefusal::of) != null }
+
     /**
      * The confederation refusal that applies to [session] now, read again from what it
      * carried when it arrived. docs/confederation.md, D6.
@@ -1424,6 +1443,14 @@ object FrostSigningManager {
             ConfederationManager.onSigned(database, session, signedEvents)
         } catch (e: Throwable) {
             logger.e("Signed session ${session.id} but could not file its confederation event", e)
+        }
+
+        // Where the group receives messages: owed to relays by the device that
+        // proposed it. docs/group-threshold-ecdh.md, D8.
+        try {
+            GroupDmRelays.onSigned(database, session, signedEvents)
+        } catch (e: Throwable) {
+            logger.e("Signed session ${session.id} but could not file its message relays", e)
         }
 
         announce(
@@ -2221,6 +2248,14 @@ object FrostSigningManager {
             return
         }
 
+        // And for a relay list a member could not have been asked about.
+        if (isRefusedRelayList(session, items)) {
+            logger.w("Session $sessionId signs a message relay list with a relay nobody can reach; declining")
+            update(database, session) { it.copy(signDeclinedAt = Clock.System.now()) }
+            advance(database, localChatRoom, sessionId)
+            return
+        }
+
         // Checked again rather than trusted from arrival: the group's admins can change
         // while a member decides, and the seal has to hold the ones it has when it signs.
         // docs/confederation.md, D6.
@@ -2722,6 +2757,7 @@ object FrostSigningManager {
             confederationReason != null -> confederationReason
             isWalletSession(session, items) -> WalletRefusal.REASON
             isUnshowableSession(session, items) -> GroupStatementRefusal.REASON
+            isRefusedRelayList(session, items) -> GroupDmRelayRefusal.REASON
             !holdsShareFor(database, session) -> GENERATION_REFUSAL
             else -> "Declined to sign"
         }
