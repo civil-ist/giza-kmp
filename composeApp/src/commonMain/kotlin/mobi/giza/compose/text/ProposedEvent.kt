@@ -4,13 +4,15 @@ import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.metadata.MetadataEvent
 import com.vitorpamplona.quartz.nip10Notes.TextNoteEvent
+import mobi.giza.compose.nostr.confederation.ConfederationCharterEvent
 import mobi.giza.compose.nostr.confederation.ConfederationKinds
 import mobi.giza.compose.nostr.confederation.ConfederationProposalEvent
 import mobi.giza.compose.managers.SharedKeyDerivation
 import mobi.giza.compose.managers.WalletRefusal
-import mobi.giza.compose.managers.GroupDmRelays
 import mobi.giza.compose.nostr.RetiredKinds
 import mobi.giza.compose.nostr.frost.GovernanceStatementEvent
+import mobi.giza.compose.nostr.inbox.InboxAnnouncement
+import mobi.giza.compose.nostr.inbox.InboxSeal
 import mobi.giza.compose.nostr.frost.GroupKeyStateEvent
 import mobi.giza.compose.nostr.subgroup.SubgroupBirthCertificateEvent
 
@@ -93,6 +95,33 @@ object ProposedEvent {
             )
         } ?: Summary(label = "A change to this group that cannot be read", detail = "")
 
+        // The group's inbox (docs/group-inbox.md, D5 and D6): the key anyone writing to
+        // the group will encrypt to, shown by its fingerprint, and the relays its mail is
+        // to arrive on. Deciding to sign the first is deciding the group has an inbox.
+        InboxAnnouncement.KEY_KIND -> Summary(
+            label = "The group's inbox key",
+            detail = InboxAnnouncement.announcedKeyOf(event)?.let { "Key ${it.take(8)}…${it.takeLast(8)}" }
+                ?: "Names no key",
+        )
+        // A reply from the group's inbox: sealed, so said for what it is. The signing screen
+        // reads it out for a device that holds the inbox key (docs/group-inbox.md, D12), and a
+        // member without one sees only that it exists (D11).
+        // A seal with no `n` tag is the group writing by threshold ECDH instead
+        // (docs/group-threshold-ecdh.md, D12): ciphertext to its recipient's own key.
+        InboxSeal.KIND -> if (InboxSeal.encryptionKeyOf(event.tags) != null) {
+            Summary(
+                label = "A private reply from the group's inbox",
+                detail = "Sealed: only the group's inbox key opens it",
+            )
+        } else {
+            Summary(label = "A private message from the group", detail = "Sealed to its recipient")
+        }
+        InboxAnnouncement.RELAYS_KIND -> Summary(
+            label = "Where the group receives private messages",
+            detail = InboxAnnouncement.announcedRelaysOf(event).joinToString(", ") { it.url.removePrefix("wss://").trimEnd('/') }
+                .ifEmpty { "No relays" },
+        )
+
         // The group's own profile. Named by what the group would be called and
         // what it would say about itself, which is the whole of what is being
         // decided; the JSON in the content is the one thing a signer should not
@@ -125,6 +154,10 @@ object ProposedEvent {
             )
         } ?: Summary(label = "A confederation that cannot be read", detail = "")
 
+        ConfederationKinds.CHARTER -> ConfederationCharterEvent.parse(event)?.let { charter ->
+            Summary(label = "The confederation's charter", detail = "${charter.name}, naming its ${charter.groups.size} groups")
+        } ?: Summary(label = "A charter that cannot be read", detail = "")
+
         ConfederationKinds.ACCEPTANCE -> Summary(
             label = "Accepting a confederation",
             detail = "Discloses this group's admins and threshold to the coordinator",
@@ -133,22 +166,6 @@ object ProposedEvent {
         ConfederationKinds.REJECTION -> Summary(label = "Declining a confederation", detail = event.content)
 
         ConfederationKinds.WITHDRAWAL -> Summary(label = "Withdrawing a confederation proposal", detail = event.content)
-
-        // A message from the group, sealed to one recipient: ciphertext. What it says is
-        // on the signing screen of an admin's device, read from the manifest; to anyone
-        // else this is all there is to say. docs/group-threshold-ecdh.md, D12.
-        com.vitorpamplona.quartz.nip59Giftwrap.seals.SealEvent.KIND -> Summary(
-            label = "A private message from the group",
-            detail = "Sealed to its recipient",
-        )
-
-        // Where the group receives direct messages: the group's decision to be written
-        // to at all, said as that, with the relays it names. docs/group-threshold-ecdh.md, D8.
-        GroupDmRelays.KIND -> Summary(
-            label = "Where the group receives messages",
-            detail = GroupDmRelays.relaysIn(event.tags)?.joinToString(" · ")
-                ?: "A relay that is not a public wss:// address",
-        )
 
         // A Bennu wallet's: declined on arrival, and said as what it is rather than
         // as a number. docs/giza-wallet-removal.md.

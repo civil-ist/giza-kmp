@@ -9,6 +9,17 @@ import mobi.giza.compose.resources.one_post
 import mobi.giza.compose.resources.no_posts_yet
 import mobi.giza.compose.resources.posts
 import mobi.giza.compose.ui.composable.navigation.routes.GroupPostsRoute
+import mobi.giza.compose.resources.inbox
+import mobi.giza.compose.resources.set_up_an_inbox
+import mobi.giza.compose.resources.no_new_messages
+import mobi.giza.compose.resources.one_new_message
+import mobi.giza.compose.resources.n_new_messages
+import mobi.giza.compose.resources.the_admins_are_making_the_inbox_key
+import mobi.giza.compose.resources.let_anyone_on_nostr_write_to_the_group_privately
+import mobi.giza.compose.ui.composable.navigation.routes.GroupInboxRoute
+import mobi.giza.compose.ui.composable.navigation.routes.GroupInboxSettingsRoute
+import mobi.giza.compose.ui.view.state.InboxRowSummary
+import androidx.compose.material.icons.filled.Mail
 import mobi.giza.compose.ui.composable.navigation.routes.ConfederationsRoute
 import mobi.giza.compose.ui.composable.navigation.routes.GroupDmSetupRoute
 import mobi.giza.compose.ui.view.state.GroupDmRow
@@ -27,6 +38,9 @@ import mobi.giza.compose.resources.no_confederations_yet
 import mobi.giza.compose.resources.one_confederation_proposal
 import mobi.giza.compose.resources.n_confederation_proposals
 import mobi.giza.compose.resources.this_is_the_confederations_room
+import mobi.giza.compose.resources.propose_the_charter
+import mobi.giza.compose.resources.the_charter_names_the_groups
+import mobi.giza.compose.ui.composable.navigation.routes.ConfederationSigningRoute
 import androidx.compose.material.icons.filled.Campaign
 import mobi.giza.compose.resources.not_described_yet
 import mobi.giza.compose.resources.no_name_on_this_profile
@@ -723,6 +737,26 @@ fun ChatRoomDetailScreen(
                                     )
                                 }
 
+                                // The group's inbox (docs/group-inbox.md, D9): on a device that
+                                // holds its key, or whose identity could set one up. A member
+                                // who is not an admin sees no row at all.
+                                chatRoomDetailUIState.inbox?.let { inbox ->
+                                    item {
+                                        GroupInboxRow(
+                                            inbox = inbox,
+                                            onClick = {
+                                                onNavigateToRoute.invoke(
+                                                    if (inbox.holdsKey) {
+                                                        GroupInboxRoute(activeUserPublicKey = activeUserPublicKey, chatRoomId = chatRoomId, relayHint = relayHint)
+                                                    } else {
+                                                        GroupInboxSettingsRoute(activeUserPublicKey = activeUserPublicKey, chatRoomId = chatRoomId, relayHint = relayHint)
+                                                    }
+                                                )
+                                            }
+                                        )
+                                    }
+                                }
+
                                 // The confederations naming this group, and the way into
                                 // proposing one (docs/confederation.md). Every member can
                                 // read them; the screen behind it gates proposing.
@@ -731,11 +765,35 @@ fun ChatRoomDetailScreen(
                                 chatRoomDetailUIState.confederationName?.let { name ->
                                     item {
                                         Card(modifier = Modifier.fillMaxWidth()) {
-                                            Text(
+                                            Column(
                                                 modifier = Modifier.padding(MaterialTheme.spacing.containerPadding),
-                                                text = stringResource(Res.string.this_is_the_confederations_room, name),
-                                                style = MaterialTheme.typography.bodyMedium,
-                                            )
+                                                verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.itemGap),
+                                            ) {
+                                                Text(
+                                                    text = stringResource(Res.string.this_is_the_confederations_room, name),
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                )
+                                                // Its charter, which it signs itself (Phase 15).
+                                                if (chatRoomDetailUIState.canSignAsConfederation && identityCanSign) {
+                                                    Text(
+                                                        text = stringResource(Res.string.the_charter_names_the_groups),
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    )
+                                                    TextButton(onClick = {
+                                                        chatRoomDetailViewModel.proposeCharter(
+                                                            onSuccess = { attemptId ->
+                                                                onNavigateToRoute.invoke(
+                                                                    ConfederationSigningRoute(activeUserPublicKey = activeUserPublicKey, attemptId = attemptId)
+                                                                )
+                                                            },
+                                                            onFailure = {},
+                                                        )
+                                                    }) {
+                                                        Text(stringResource(Res.string.propose_the_charter))
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -2177,6 +2235,46 @@ private fun GroupPostsRow(
                         0 -> stringResource(Res.string.no_posts_yet)
                         1 -> stringResource(Res.string.one_post)
                         else -> stringResource(Res.string.n_posts, postCount)
+                    }
+                )
+            }
+        )
+    }
+}
+
+/**
+ * The row that opens the group's inbox, with how much is unread; or, where this device holds no
+ * key yet, the way to set one up or the ceremony making it. docs/group-inbox.md.
+ */
+@Composable
+private fun GroupInboxRow(
+    inbox: InboxRowSummary,
+    onClick: () -> Unit,
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        onClick = onClick
+    ) {
+        ListItem(
+            leadingContent = {
+                Icon(Icons.Default.Mail, contentDescription = Decorative)
+            },
+            trailingContent = {
+                Icon(Icons.Default.ChevronRight, contentDescription = Decorative)
+            },
+            headlineContent = {
+                Text(text = stringResource(if (inbox.holdsKey || inbox.ceremonyRunning) Res.string.inbox else Res.string.set_up_an_inbox))
+            },
+            supportingContent = {
+                Text(
+                    text = when {
+                        inbox.holdsKey -> when (inbox.unread) {
+                            0 -> stringResource(Res.string.no_new_messages)
+                            1 -> stringResource(Res.string.one_new_message)
+                            else -> stringResource(Res.string.n_new_messages, inbox.unread)
+                        }
+                        inbox.ceremonyRunning -> stringResource(Res.string.the_admins_are_making_the_inbox_key)
+                        else -> stringResource(Res.string.let_anyone_on_nostr_write_to_the_group_privately)
                     }
                 )
             }

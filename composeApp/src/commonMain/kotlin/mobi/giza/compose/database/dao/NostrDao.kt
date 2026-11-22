@@ -88,6 +88,10 @@ import mobi.giza.compose.nostr.Relays
 import mobi.giza.compose.nostr.dkg.DkgRitualEvents
 import mobi.giza.compose.nostr.confederation.ConfederationRitualEvents
 import mobi.giza.compose.managers.ConfederationRitualManager
+import mobi.giza.compose.managers.ConfederationSigningManager
+import mobi.giza.compose.nostr.confederation.ConfederationSigningEvents
+import mobi.giza.compose.managers.InboxKeyRitualManager
+import mobi.giza.compose.nostr.inbox.InboxKeyRitualEvents
 import mobi.giza.compose.ExperimentalFeatures
 import mobi.giza.compose.nostr.frost.ShareRefreshEvents
 import mobi.giza.compose.nostr.frost.ShareRepairEvents
@@ -1687,6 +1691,20 @@ abstract class NostrDao(
             Event.fromJsonOrNull(groupEventResult.innerEventJson)
                 ?.let { innerEvent ->
                     when {
+                        // The confederation signing as itself, in its own room.
+                        // docs/confederation.md, Phase 14.
+                        ConfederationSigningEvents.isSigningKind(innerEvent.kind) -> {
+                            if (ExperimentalFeatures.confederation) {
+                                ConfederationSigningManager.process(
+                                    database = database,
+                                    localChatRoom = localChatRoom,
+                                    innerEvent = innerEvent,
+                                    userPublicKey = activeKeyPair.pubKey.toHex(),
+                                    nostrPrivateKey = activeKeyPair.privKey!!,
+                                )
+                            }
+                        }
+
                         FrostSigningEvents.isFrostSigningKind(innerEvent.kind) ->
                             FrostSigningManager.processSigningPayload(
                                 database = database,
@@ -1715,6 +1733,21 @@ abstract class NostrDao(
                                 userPublicKey = activeKeyPair.pubKey.toHex(),
                                 nostrPrivateKey = activeKeyPair.privKey!!
                             )
+
+                        // The group's inbox key, made by its admins in the group's own
+                        // room (docs/group-inbox.md, D3). Off with the feature: a release
+                        // build takes no part in a ceremony for a key it would not use.
+                        InboxKeyRitualEvents.isInboxKeyKind(innerEvent.kind) -> {
+                            if (ExperimentalFeatures.groupInbox) {
+                                InboxKeyRitualManager.process(
+                                    database = database,
+                                    localChatRoom = localChatRoom,
+                                    innerEvent = innerEvent,
+                                    userPublicKey = activeKeyPair.pubKey.toHex(),
+                                    nostrPrivateKey = activeKeyPair.privKey!!
+                                )
+                            }
+                        }
 
                         // And a repair, in the same room (Phase 10).
                         ShareRepairEvents.isShareRepairKind(innerEvent.kind) ->

@@ -111,6 +111,25 @@ class ProposedEventTest {
         )
     }
 
+    /**
+     * docs/group-inbox.md: the group's inbox key and its relays are said by what they are
+     * (Phase 5), and a seal as the sealed reply it is (Phase 8).
+     */
+    @Test
+    fun `an inbox key, its relays and a sealed reply are named`() {
+        val key = "e".repeat(64)
+        val announcement = ProposedEvent.summarize(event(10044, tags = arrayOf(arrayOf("n", key))))
+        assertEquals("The group's inbox key", announcement.label)
+        assertEquals("Key eeeeeeee…eeeeeeee", announcement.detail)
+        val relays = ProposedEvent.summarize(event(10050, tags = arrayOf(arrayOf("relay", "wss://inbox.example.com/"))))
+        assertEquals("Where the group receives private messages", relays.label)
+        assertEquals("inbox.example.com", relays.detail)
+        // A reply names the inbox key it is sealed from; a seal without that `n` tag is the
+        // group writing by threshold ECDH instead (docs/group-threshold-ecdh.md, D12).
+        assertEquals("A private reply from the group's inbox", ProposedEvent.summarize(event(13, tags = arrayOf(arrayOf("n", "c".repeat(64))))).label)
+        assertEquals("A private message from the group", ProposedEvent.summarize(event(13)).label)
+    }
+
     private fun event(
         kind: Int,
         tags: Array<Array<String>> = emptyArray(),

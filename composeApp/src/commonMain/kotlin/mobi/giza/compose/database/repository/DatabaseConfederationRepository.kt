@@ -16,6 +16,9 @@ import mobi.giza.compose.database.model.Confederation
 import mobi.giza.compose.database.model.ConfederationCeremony
 import mobi.giza.compose.database.model.ConfederationCeremonyMessage
 import mobi.giza.compose.database.model.ConfederationEvent
+import mobi.giza.compose.database.model.ConfederationSigningAttempt
+import mobi.giza.compose.database.model.ConfederationSigningMessage
+import mobi.giza.compose.managers.ConfederationSigningManager
 import mobi.giza.compose.managers.ConfederationRitualManager
 import mobi.giza.compose.nostr.confederation.ConfederationRitualEvents
 import mobi.giza.compose.nostr.confederation.ConfederationRosterBuilder
@@ -58,6 +61,22 @@ class DatabaseConfederationRepository(
     }
 
     override suspend fun abandonCeremony(sessionId: String) = ConfederationRitualManager.abandon(database, sessionId)
+
+    override fun observeSigningAttempt(attemptId: String): Flow<ConfederationSigningAttempt?> =
+        database.confederationCeremonyDao().observeAttempt(attemptId)
+
+    override fun observeSigningMessages(attemptId: String): Flow<List<ConfederationSigningMessage>> =
+        database.confederationCeremonyDao().observeSigningMessages(attemptId)
+
+    override suspend fun confederationPlan(confederationId: HexKey): ConfederationRosterBuilder.Plan? =
+        ConfederationSigningManager.held(database, confederationId)?.plan
+
+    override suspend fun approveSigning(attemptId: String) {
+        val secret = activeIdentity.value?.nostrPrivateKey ?: return
+        ConfederationSigningManager.approve(database, attemptId, secret.value.toByteArray())
+    }
+
+    override suspend fun declineSigning(attemptId: String) = ConfederationSigningManager.decline(database, attemptId)
 
     override fun observeConfederationsOf(groupPublicKey: HexKey): Flow<List<Confederation>> =
         database.confederationCeremonyDao().observeConfederationsOf(groupPublicKey)

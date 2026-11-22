@@ -81,6 +81,7 @@ import mobi.giza.compose.managers.ChronicleManager
 import mobi.giza.compose.managers.FrostSigningManager
 import mobi.giza.compose.extensions.toHex
 import mobi.giza.compose.managers.ConfederationRitualManager
+import mobi.giza.compose.managers.ConfederationSigningManager
 import mobi.giza.compose.managers.ConfederationFormation
 import mobi.giza.compose.managers.ConfederationFollowThrough
 import mobi.giza.compose.managers.GroupEcdhManager
@@ -177,6 +178,9 @@ class DatabaseChatRepository(
                 launch {
                     runCatching { ConfederationRitualManager.resumeRunning(database, keyPair.pubKey.toHex(), secret) }
                         .onFailure { logger.e("Could not resume confederation ceremonies", it) }
+                    // An attempt this device was signing in cannot survive a restart: ended out loud.
+                    runCatching { ConfederationSigningManager.resumeRunning(database, keyPair.pubKey.toHex(), secret) }
+                        .onFailure { logger.e("Could not resume confederation signing", it) }
                 }
             }
         }
@@ -301,8 +305,46 @@ class DatabaseChatRepository(
         }
     }
 
+    override suspend fun inboxSummary(localChatRoom: LocalChatRoom): mobi.giza.compose.ui.view.state.InboxRowSummary? {
+        if (!mobi.giza.compose.ExperimentalFeatures.groupInbox || localChatRoom.chatRoom.mlsGroupState == null) return null
+        val roomId = localChatRoom.chatRoom.id
+        val user = localChatRoom.chatRoom.userPublicKey
+        val holds = database.inboxKeyDao().getKeys(roomId, user).any { it.secretKey != null }
+        val running = database.inboxKeyDao().getRunningCeremoniesIn(roomId).any { it.userPublicKey == user && it.isParticipant() }
+        val canSetUp = !holds && !running &&
+            mobi.giza.compose.managers.InboxKeyRitualManager.refusal(database, localChatRoom, user) == null
+        if (!holds && !running && !canSetUp) return null
+        val unread = if (holds) database.groupInboxDao().getMessages(roomId).count { !it.outgoing && it.readAt == null } else 0
+        return mobi.giza.compose.ui.view.state.InboxRowSummary(holdsKey = holds, unread = unread, ceremonyRunning = running, canSetUp = canSetUp)
+    }
+
     override suspend fun confederationProposalCount(chatRoomId: String): Int =
         database.confederationDao().getProposalsNaming(chatRoomId).size
+
+    override suspend fun canSignAsConfederation(chatRoomId: String): Boolean {
+        if (!ExperimentalFeatures.confederation) return false
+        val me = activeIdentity.value?.takeIf { it.canSign }?.nostrPublicKey ?: return false
+        return ConfederationSigningManager.canSign(database, chatRoomId, me)
+    }
+
+    override suspend fun proposeAsConfederation(
+        localChatRoom: LocalChatRoom,
+        kind: Kind,
+        tags: Array<Array<String>>,
+        content: String,
+    ): String {
+        val identity = activeIdentity.value ?: throw IllegalStateException("No identity is signed in")
+        val secret = identity.nostrPrivateKey ?: throw IllegalStateException("This identity cannot sign")
+        return ConfederationSigningManager.propose(
+            database, localChatRoom, identity.nostrPublicKey, kind, tags, content, secret.value.toByteArray(),
+        ).id
+    }
+
+    override suspend fun proposeCharter(localChatRoom: LocalChatRoom): String {
+        val (kind, tags, content) = ConfederationSigningManager.charterTemplate(database, localChatRoom.chatRoom.id)
+            ?: throw IllegalStateException("This device holds no confederation for this room")
+        return proposeAsConfederation(localChatRoom, kind, tags, content)
+    }
 
     override suspend fun confederationOfRoom(chatRoomId: String): String? =
         database.confederationCeremonyDao().getConfederation(chatRoomId)

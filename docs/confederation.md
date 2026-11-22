@@ -35,17 +35,19 @@ Read these first:
   the cryptography this plan ends on, and why that cryptography cannot run across devices
   yet.
 
-Written against `c9e6f07c` on 2026-11-21. **Parts A and B are built**, behind
+Written against `c9e6f07c` on 2026-11-21. **Parts A, B and C are built**, behind
 `ExperimentalFeatures.confederation`, one commit per phase: Part A (phases 0 to 8) on
 `claude/confederation-implementation-plan-a24dc6`, Phase 9 upstream
-([confederation-upstream.md](./confederation-upstream.md)), and Part B (phases 10 to 13) on
-`claude/confederation-part-b` from `ba3800e1`. Part C (phases 14 to 16) is next; nothing upstream
-blocks it now. jvmTest went from 1,569 to 1,621, all passing, and `./gradlew check` passes:
-`m3Audit`, `brandAudit` and `walletAudit` are at their budgets, and `compileDebugKotlinAndroid`
-builds.
+([confederation-upstream.md](./confederation-upstream.md)), Part B (phases 10 to 13) on
+`claude/confederation-part-b` and Part C (phases 14 and 15) on `claude/confederation-part-c`.
+Phase 16's device run is what is left. jvmTest went from 1,569 to 1,630, all passing, and
+`./gradlew check` passes: `m3Audit`, `brandAudit` and `walletAudit` are at their budgets, and
+`compileDebugKotlinAndroid` builds.
 
 **Not done:** nothing here has run on a device. No proposal has crossed real relays between
-real groups, no ceremony has run on more than one real device, and no iOS build has been made.
+real groups, no ceremony or signing attempt has run on more than one real device, and no iOS
+build has been made. The confederation's room cannot yet change its members: admin changes
+signed by the confederation are not built.
 Upstream's independent review of the step interface is still pending
 (`doc/confederation-review.md` section 21), which is why the flag stays off in release. The phases are kept as written, because they are
 the reasoning. Where the build chose differently:
@@ -74,6 +76,12 @@ the reasoning. Where the build chose differently:
 | Phase 12: `ConfederationKeyStateEvent` (30389) | not built. Every founding member holds the record; `ConfederationFormation.verifies` checks it. A member added later needs one, and that waits for Part C's governance |
 | Phase 12: a line posted into each group's room by the coordinator | a line each admin's own device writes in its own group rooms, sending nothing |
 | Phase 13: `MarmotGroupCreation.createForConfederation` | `ConfederationFollowThrough` calling `MarmotGroupCreation.create` directly, as subgroups do |
+| Phase 14: a group coordinator per group, the outer coordinator aggregating | only the selection is coordinated. The transcript, the certificate, every group's partial and the signature take no secret, so every device computes them and checks the signature against the room's id |
+| Phase 14: kinds 30390 to 30399 | 30390 to 30395 and 30399; the rest unused |
+| Phase 14: the selection "in the order approvals arrive" | the first `T` groups in roster order with `t_g` yeses, the lowest admins first, so the selection does not depend on delivery order once enough have said yes |
+| Phase 15: the confederation's kind:0 and kind:1 through `GroupNostrProfile` and `GroupPost` | the same editors and readers, with `ChatRepository.canSignAsConfederation` and `proposeAsConfederation` deciding which signer a room's statements go to |
+| Phase 15: a charter that each group's members find on relays | as planned, kind 9434, carried by Part A's publisher and subscription; a device signs only one naming exactly the confederation's groups |
+| Phase 15: governance of the room through `GovernanceManager` | not built: the room stays fixed at its founding members |
 
 ## Progress
 
@@ -92,6 +100,9 @@ the reasoning. Where the build chose differently:
 | 11 | done. `ConfederationRitualManager` over upstream's `ConfederationDkg`, in a NIP-17 room the coordinator opens over every admin (with placeholder profiles for members this device has none for). Kinds 30380 (opening), 30381 (host keys), 30382 (dealings), 30383 (roster and broadcast), 30384 (authorizations), 30385 (acknowledgments), 30387 (failure). One message per person per step, one value per role, keyed by group. **No 30386:** every device assembles the certified genesis itself from evidence it already holds, so nobody can hand one over. **No investigation (30388):** a decryption fault names "a participant or the coordinator" and ends the ceremony. Before joining, a device checks the proposal and acceptances are their groups' own, every acceptance opens with its disclosed key, the room is exactly the roster's people, and each group it is in still has the admins it accepted with, compared on their own so a member without a share still checks. Joining is the only approval; dealer seeds are erased once dealt; every role derives its key state itself and the coordinator's roster must match byte for byte. Schema 44. The coordinator opens it by a button on the proposal screen rather than on its own. `ConfederationRitualScreen`, with a join, each step's named waits and abandon. `ConfederationCeremonyJvmTest` 7/7: three groups of three on nine devices reach one key that signs as the room once each recovery package is opened; one person in two groups; a holdout and abandon; a disclosed key that does not open; a substituted roster; admins changed; messages before the opening. jvmTest 1,619 |
 | 12 | done. `ConfederationFormation.onComplete` files a `Confederation` (room id, X, roster, key state, genesis, the `(configSeq, rpdHash, ksdHash)` triple, this device's recovery packages) and `ConfederationMember` rows, folded into schema 44 since it has not shipped. The genesis is verified against the key state before anything is written. A line goes into each of this device's own member groups' rooms; nothing is sent to them. **No 30389 key-state event:** every founding member of the room took part and holds the record, so `ConfederationFormation.verifies` checks the stored descriptors instead; a member added later needs one, which waits for Part C's governance. A formed confederation reads "Formed" on the group's list. `ConfederationCeremonyJvmTest` now also checks every device files the same verified confederation under the room its key derives |
 | 13 | done. `ConfederationFollowThrough` on the coordinator's device makes the room once every member's key package is in, retrying when one arrives, through `MarmotGroupCreation.create` rather than a new `createForConfederation`: id `marmotGroupId(02‖X)`, a random routing address, every role holder a member and an admin, `#name`, born governed with `Quorum.minimumAdmins(T)`. A record that no longer verifies, or a device holding no role, makes no room. Adoption needs no new check: every founding member holds the `Confederation` row under the room's id, and `confederationOfRoom` reads it only if it verifies. The room's screen says whose room it is and that its members are fixed until the confederation can sign. `ConfederationCeremonyJvmTest` 9/9. `./gradlew check` passes, jvmTest 1,621 |
+| 14 | done. `ConfederationSigningManager` over upstream's `ConfederationSigning`, in the confederation's Marmot room. Kinds 30390 (proposal), 30391 (each person's yes or no per role), 30392 (the proposer's selection and D_sign), 30393 (nonces), 30394 (confirmations), 30395 (partials), 30399 (failure). Only the selection is coordinated: the first `T` groups in roster order with `t_g` yeses, the lowest admins first. The transcript, the certificate, every group's partial and the signature take no secret, so **every device computes them itself** and checks the signature against the room's id before keeping it: no group coordinator and no outer coordinator message. Signer state is held in memory only; a device that restarts after sending a nonce ends the attempt out loud on its next step, and `resumeRunning` does it on start. A confederation signs kinds 0 and 1 only, with Part A's statement refusals; anything else is declined out loud. A signed event lands in `GroupSignedEvent` under the room, so the existing profile, posts and broadcast screens read it. Schema 45. `ConfederationSigningJvmTest` 5/5 on nine devices: a profile signed and read back on every device; two groups of two admins enough; a restart between nonces and confirmations failing it everywhere; too many declines; refused kinds. jvmTest 1,626 |
+| 15 | done but for governance. **Profile and posts:** the existing editors work in a confederation's room. `ChatRepository.canSignAsConfederation` opens them to a role holder, and `proposeAsConfederation` sends the proposal through `ConfederationSigningManager` instead of FROST; the signed event lands where the profile and posts screens and the broadcast screen already read. **Charter (9434):** the confederation's own public statement naming its groups, proposed from its room's card. A device signs only a charter naming exactly the confederation's groups under its name. Once signed it is filed as Part A's events are and owed to relays by the proposer's device, and every member group's devices hear it through the existing `#p` filter and write a line in the group's room. That is how members who are not admins learn of it. `ConfederationSigningScreen` approves or declines for every role a person holds and lists who has answered, opened from the line in the room's transcript (the line carries the attempt id) or after proposing. **Not done:** admin changes in the confederation's room signed by the confederation; the room stays fixed at its founders. `ConfederationSigningJvmTest` 7/7, `ConfederationScreensJvmTest` 12/12. `./gradlew check` passes, jvmTest 1,630 |
+| 16 | the record done; the device run not. No ceremony or signing attempt has run across real devices, relays or an iOS build |
 
 ---
 
@@ -257,6 +268,12 @@ admin list. ChillDKG and the confederation DKG both treat a coordinator as untru
 everything else, and D7 makes sure they cannot substitute a roster.
 
 ### D5. Encrypting the admin list: a seal every signer can recompute
+
+> **Since [group-inbox.md](./group-inbox.md):** something *can* now be encrypted to a group,
+> through the inbox key its admins make and its quorum announces (NIP-4E), and from one, by
+> sealing with that key and signing the seal as the group. Only for a group that has set up an
+> inbox, and the seal below is unchanged. Whether a confederation should use the inbox is its
+> own question.
 
 Nobody holds a group's secret key. So an acceptance **cannot** be NIP-44-encrypted *from*
 the group in the usual way, because NIP-44's conversation key is an ECDH between the
@@ -864,7 +881,7 @@ group, rather than "17 of 21".
 
 ---
 
-# Part C: acting (blocked on upstream)
+# Part C: acting
 
 ## Phase 14: nested signing across devices
 

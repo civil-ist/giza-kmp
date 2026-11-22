@@ -278,6 +278,14 @@ object MarmotInboundManager {
         if ((disbanded || removedUs) && localChatRoom.chatRoom.leftGroupAt == null) {
             database.chatRoomDao().upsert(localChatRoom.chatRoom.copy(leftGroupAt = Clock.System.now()))
         }
+
+        // An admin no longer: this device lets go of the group's inbox (docs/group-inbox.md, D14).
+        GroupInboxManager.forgetIfNotAdmin(
+            database = database,
+            chatRoomId = localChatRoom.chatRoom.id,
+            userPublicKey = userPublicKey,
+            stillAdmin = !disbanded && !removedUs && userPublicKey in mlsGroup.currentAdminIdentities(),
+        )
     }
 
     private suspend fun memberName(database: GizaDatabase, publicKey: HexKey): String =

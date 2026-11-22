@@ -16,6 +16,7 @@ import mobi.giza.compose.database.model.FrostSigningSession
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
 import mobi.giza.compose.extensions.toHex
 import mobi.giza.compose.nostr.confederation.ConfederationAdminList
+import mobi.giza.compose.nostr.confederation.ConfederationCharterEvent
 import mobi.giza.compose.nostr.confederation.ConfederationKinds
 import mobi.giza.compose.nostr.confederation.ConfederationProposalAcceptanceEvent
 import mobi.giza.compose.nostr.confederation.ConfederationProposalEvent
@@ -58,6 +59,9 @@ object ConfederationManager {
                 ?.let { it.proposalId to emptyList() }
             ConfederationKinds.WITHDRAWAL -> ConfederationProposalWithdrawalEvent.parse(event)
                 ?.let { it.proposalId to emptyList() }
+            // Filed under its own id, and under every group it names, so each member group finds it.
+            ConfederationKinds.CHARTER -> ConfederationCharterEvent.parse(event)
+                ?.let { it.id to it.groups }
             else -> null
         } ?: run {
             logger.w("Confederation event ${event.id.take(8)} of kind ${event.kind} is not well formed; dropping")
@@ -96,6 +100,7 @@ object ConfederationManager {
      * not hold yet gets its line when the proposal is filed.
      */
     private suspend fun announce(database: GizaDatabase, event: Event, proposalId: HexKey) {
+        if (event.kind == ConfederationKinds.CHARTER) return announceCharter(database, event)
         val proposal = proposal(database, proposalId) ?: return
         val rooms = proposal.groupPublicKeys.mapNotNull { database.chatRoomDao().findChatRoomById(it) }
         if (rooms.isEmpty()) return
@@ -128,6 +133,31 @@ object ConfederationManager {
                     chatRoomId = roomId,
                     content = content,
                     messageType = type,
+                    createdAt = Instant.fromEpochSeconds(event.createdAt),
+                )
+            )
+        }
+    }
+
+    /**
+     * A line in each member group's room this device holds: the one way a group's members who are
+     * not admins hear that their group is part of a confederation. A claim by the confederation's
+     * key, which the line says.
+     */
+    private suspend fun announceCharter(database: GizaDatabase, event: Event) {
+        val charter = ConfederationCharterEvent.parse(event) ?: return
+        charter.groups.forEach { group ->
+            if (database.chatRoomDao().findChatRoomById(group) == null) return@forEach
+            database.chatMessageDao().upsert(
+                ChatMessage(
+                    senderPublicKey = event.pubKey,
+                    isUserMessage = false,
+                    giftWrapPayloadId = null,
+                    marmotGroupEventId = null,
+                    marmotInnerEventId = null,
+                    chatRoomId = group,
+                    content = "The confederation ${charter.name} signed its charter, naming this group among its ${charter.groups.size}",
+                    messageType = ChatMessage.TYPE_CONFEDERATION_FORMED,
                     createdAt = Instant.fromEpochSeconds(event.createdAt),
                 )
             )

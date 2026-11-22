@@ -48,6 +48,10 @@ class EditGroupNostrProfileViewModel(
 
     val isActionPending: MutableState<Boolean> = mutableStateOf(false)
 
+    /** Whether this room is a confederation's, whose statements the confederation signs. Read at load. */
+    var isConfederation: Boolean = false
+        private set
+
     fun initiateEditGroupNostrProfile() {
         viewModelScope.launch(Dispatchers.IO) {
             val localChatRoom = chatRepository.getChatRoomByIdentifier(chatRoomId)
@@ -61,7 +65,8 @@ class EditGroupNostrProfileViewModel(
                     // The same condition the group detail screen gates the entry
                     // point on.
                     canSign = GroupStatementCapability.roomIsOpen(localChatRoom) &&
-                        frostSigningRepository.canSign(chatRoomId),
+                        (frostSigningRepository.canSign(chatRoomId) ||
+                            chatRepository.canSignAsConfederation(chatRoomId).also { isConfederation = it }),
                 )
             }
         }
@@ -108,20 +113,26 @@ class EditGroupNostrProfileViewModel(
 
         viewModelScope.launch(Dispatchers.IO) {
             val session = runCatching {
-                frostSigningRepository.proposeSigning(
-                    localChatRoom = localChatRoom,
-                    userPublicKey = activeUserPublicKey,
-                    kind = template.kind,
-                    tags = template.tags,
-                    content = template.content,
-                )
+                // A confederation's room signs through the confederation, not a FROST
+                // key: docs/confederation.md, Phase 15.
+                if (isConfederation) {
+                    chatRepository.proposeAsConfederation(localChatRoom, template.kind, template.tags, template.content)
+                } else {
+                    frostSigningRepository.proposeSigning(
+                        localChatRoom = localChatRoom,
+                        userPublicKey = activeUserPublicKey,
+                        kind = template.kind,
+                        tags = template.tags,
+                        content = template.content,
+                    )?.id
+                }
             }.onFailure { error ->
                 logger.e("Failed to propose a nostr profile for $chatRoomId", error)
             }.getOrNull()
 
             viewModelScope.launch(Dispatchers.Main) {
                 if (session != null) {
-                    onSuccess.invoke(session.id)
+                    onSuccess.invoke(session)
                 } else {
                     onFailure.invoke()
                 }

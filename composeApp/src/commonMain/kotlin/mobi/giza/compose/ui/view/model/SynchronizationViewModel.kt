@@ -61,6 +61,8 @@ import mobi.giza.compose.nostr.SignInSync
 import kotlinx.coroutines.sync.withPermit
 import mobi.giza.compose.ExperimentalFeatures
 import mobi.giza.compose.managers.ConfederationPublisher
+import mobi.giza.compose.managers.GroupInboxPublisher
+import mobi.giza.compose.repository.GroupInboxRepository
 import mobi.giza.compose.repository.ConfederationRepository
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
@@ -73,6 +75,7 @@ class SynchronizationViewModel(
     val scope: CoroutineScope,
     val confederationRepository: ConfederationRepository? = null,
     val groupDmRepository: mobi.giza.compose.repository.GroupDmRepository? = null,
+    val groupInboxRepository: GroupInboxRepository? = null,
 ): ViewModel() {
 
     val relaysSocketManager = RelaysSocketManager(
@@ -94,6 +97,7 @@ class SynchronizationViewModel(
         isForeground = AppLifecycle.isForeground,
         confederationRepository = confederationRepository,
         groupDmRepository = groupDmRepository,
+        groupInboxRepository = groupInboxRepository,
     )
 
     /** Sends the confederation events this device signed for (docs/confederation.md, D9). */
@@ -104,6 +108,11 @@ class SynchronizationViewModel(
     /** Sends the group's signed 10050s and message wraps (docs/group-threshold-ecdh.md, D8 and D10). */
     private val groupDmPublisher = groupDmRepository?.let {
         mobi.giza.compose.managers.GroupDmPublisher(repository = it, transport = relaysSocketManager)
+    }
+
+    /** Sends what this device owes relays for its groups' inboxes (docs/group-inbox.md, D7). */
+    private val groupInboxPublisher = groupInboxRepository?.let {
+        GroupInboxPublisher(repository = it, transport = relaysSocketManager)
     }
 
     companion object {
@@ -158,6 +167,7 @@ class SynchronizationViewModel(
             scope: CoroutineScope,
             confederationRepository: ConfederationRepository? = null,
             groupDmRepository: mobi.giza.compose.repository.GroupDmRepository? = null,
+            groupInboxRepository: GroupInboxRepository? = null,
         ): ViewModelProvider.Factory = viewModelFactory {
             initializer {
                 SynchronizationViewModel(
@@ -168,6 +178,7 @@ class SynchronizationViewModel(
                     scope = scope,
                     confederationRepository = confederationRepository,
                     groupDmRepository = groupDmRepository,
+                    groupInboxRepository = groupInboxRepository,
                 )
             }
         }
@@ -300,6 +311,17 @@ class SynchronizationViewModel(
                                         .onFailure {
                                             if (it is CancellationException) throw it
                                             logger.e("Publishing the group's direct messages stopped", it)
+                                        }
+                                }
+                            }
+                            // The group inbox's announcements and replies this device
+                            // owes relays. docs/group-inbox.md, D7 and D10.
+                            groupInboxPublisher?.takeIf { ExperimentalFeatures.groupInbox }?.let { publisher ->
+                                launch(Dispatchers.IO) {
+                                    runCatching { publisher.run() }
+                                        .onFailure {
+                                            if (it is CancellationException) throw it
+                                            logger.e("Publishing inbox events stopped", it)
                                         }
                                 }
                             }

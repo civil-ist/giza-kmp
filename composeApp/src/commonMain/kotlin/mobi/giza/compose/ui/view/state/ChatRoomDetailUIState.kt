@@ -74,10 +74,14 @@ sealed interface ChatRoomDetailUIState {
         val groupPosts: List<GroupPost> = emptyList(),
         /** How many confederation proposals naming this group this device holds. docs/confederation.md. */
         val confederationProposalCount: Int = 0,
+        /** The group's inbox, for its row; null where this device has nothing of it to show. */
+        val inbox: InboxRowSummary? = null,
         /** The confederation whose room this is, by name: its membership is fixed until it can sign. */
         val confederationName: String? = null,
         /** What the group's direct messages show here, or nothing. docs/group-threshold-ecdh.md. */
         val groupDmRow: GroupDmRow? = null,
+        /** Whether this device holds a role in that confederation, and so can propose what it signs. */
+        val canSignAsConfederation: Boolean = false,
         /**
          * Whether this device could put a profile or a post to the group's quorum:
          * a Marmot room it has not left, not disbanded, where it holds a share of

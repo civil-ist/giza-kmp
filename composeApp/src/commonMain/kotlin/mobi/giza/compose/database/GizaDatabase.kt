@@ -26,6 +26,8 @@ import mobi.giza.compose.database.dao.GiftWrapSealDao
 import mobi.giza.compose.database.dao.GroupDmDao
 import mobi.giza.compose.database.dao.GroupKeyStateDao
 import mobi.giza.compose.database.dao.GroupSignedEventDao
+import mobi.giza.compose.database.dao.GroupInboxDao
+import mobi.giza.compose.database.dao.InboxKeyDao
 import mobi.giza.compose.database.dao.InReplyToRelationDao
 import mobi.giza.compose.database.dao.KeyShareDao
 import mobi.giza.compose.database.dao.ShareRefreshDao
@@ -76,6 +78,8 @@ import mobi.giza.compose.database.model.GroupEcdhPartial
 import mobi.giza.compose.database.model.GroupEcdhRound
 import mobi.giza.compose.database.model.ConfederationCeremony
 import mobi.giza.compose.database.model.ConfederationMember
+import mobi.giza.compose.database.model.ConfederationSigningAttempt
+import mobi.giza.compose.database.model.ConfederationSigningMessage
 import mobi.giza.compose.database.model.ConfederationCeremonyMessage
 import mobi.giza.compose.database.model.ConfederationEvent
 import mobi.giza.compose.database.model.ConfederationInvitee
@@ -119,6 +123,13 @@ import mobi.giza.compose.database.model.Reaction
 import mobi.giza.compose.database.model.RecentSearch
 import mobi.giza.compose.database.model.DkgParticipantMessage
 import mobi.giza.compose.database.model.DkgSession
+import mobi.giza.compose.database.model.GroupInboxMessage
+import mobi.giza.compose.database.model.GroupInboxPublication
+import mobi.giza.compose.database.model.GroupInboxWrap
+import mobi.giza.compose.database.model.InboxKey
+import mobi.giza.compose.database.model.InboxKeyCeremony
+import mobi.giza.compose.database.model.InboxKeyCeremonyMessage
+import mobi.giza.compose.database.model.InboxSigning
 import mobi.giza.compose.database.model.FrostSignerMessage
 import mobi.giza.compose.database.model.FrostSigningItem
 import mobi.giza.compose.database.model.FrostSigningSession
@@ -145,6 +156,8 @@ val GENESIS_AT = Instant.fromEpochMilliseconds(1231006505000L)
         Confederation::class,
         ConfederationCeremony::class,
         ConfederationMember::class,
+        ConfederationSigningAttempt::class,
+        ConfederationSigningMessage::class,
         ConfederationCeremonyMessage::class,
         ConfederationEvent::class,
         ConfederationInvitee::class,
@@ -163,8 +176,15 @@ val GENESIS_AT = Instant.fromEpochMilliseconds(1231006505000L)
         GroupDmWrap::class,
         GroupEcdhPartial::class,
         GroupEcdhRound::class,
+        GroupInboxMessage::class,
+        GroupInboxPublication::class,
+        GroupInboxWrap::class,
         GroupKeyState::class,
         GroupSignedEvent::class,
+        InboxKey::class,
+        InboxKeyCeremony::class,
+        InboxKeyCeremonyMessage::class,
+        InboxSigning::class,
         KeyShareGeneration::class,
         KeyShareMember::class,
         ShareRefreshConfirmation::class,
@@ -202,7 +222,7 @@ val GENESIS_AT = Instant.fromEpochMilliseconds(1231006505000L)
         UnsignedNostrEvent::class,
         Zap::class
     ],
-    version = 45,
+    version = 47,
     autoMigrations = [
         // v2 only adds the DkgSession/DkgParticipantMessage tables, so Room can
         // generate the migration itself — nothing existing changes shape.
@@ -474,10 +494,18 @@ val GENESIS_AT = Instant.fromEpochMilliseconds(1231006505000L)
         // Phases 11 and 12): ConfederationCeremony, ConfederationCeremonyMessage, Confederation
         // and ConfederationMember. New tables only, so Room generates it.
         AutoMigration(from = 43, to = 44),
-        // v45 adds a group's direct messages (docs/group-threshold-ecdh.md, Phase 4):
-        // GroupEcdhRound, GroupEcdhPartial, GroupConversationKey, GroupDmWrap, GroupDmMessage
-        // and GroupDmOutbound. New tables only, so Room generates it.
+        // v45 adds the confederation signing as itself (docs/confederation.md, Phase 14):
+        // ConfederationSigningAttempt and ConfederationSigningMessage. New tables only.
         AutoMigration(from = 44, to = 45),
+        // v46 adds the group's inbox (docs/group-inbox.md, Phase 3): InboxKeyCeremony,
+        // InboxKeyCeremonyMessage and InboxKey, kept apart from DkgSession so no signing path
+        // can find a threshold-1 key, and GroupInboxWrap, GroupInboxMessage and
+        // GroupInboxPublication, and InboxSigning (Phase 5). New tables only, so Room generates it.
+        AutoMigration(from = 45, to = 46),
+        // v47 adds a group's direct messages by threshold ECDH (docs/group-threshold-ecdh.md,
+        // Phase 4): GroupEcdhRound, GroupEcdhPartial, GroupConversationKey, GroupDmWrap,
+        // GroupDmMessage and GroupDmOutbound. New tables only, so Room generates it.
+        AutoMigration(from = 46, to = 47),
     ]
 )
 @ConstructedBy(GizaDatabaseConstructor::class)
@@ -524,6 +552,10 @@ abstract class GizaDatabase: RoomDatabase() {
     abstract fun governanceProposalDao(): GovernanceProposalDao
 
     abstract fun groupSignedEventDao(): GroupSignedEventDao
+
+    abstract fun inboxKeyDao(): InboxKeyDao
+
+    abstract fun groupInboxDao(): GroupInboxDao
 
 
 

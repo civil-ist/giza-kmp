@@ -45,6 +45,7 @@ import mobi.giza.compose.database.model.types.ShareGenerationState
 import mobi.giza.compose.extensions.toHex
 import mobi.giza.compose.nostr.dkg.DkgRitualEvents
 import mobi.giza.compose.nostr.frost.FrostSigningEvents
+import mobi.giza.compose.nostr.inbox.InboxReplyManifest
 import mobi.giza.compose.nostr.frost.GovernanceStatementEvent
 import mobi.giza.compose.nostr.frost.GroupKeyStateEvent
 
@@ -690,20 +691,6 @@ object FrostSigningManager {
             return declined
         }
 
-        // Where the group receives direct messages, listing a relay that is not a
-        // public wss:// address: declined on arrival for the same reason, so the
-        // group's decision to receive is never spent on relays nobody can reach.
-        // docs/group-threshold-ecdh.md, D8.
-        GroupDmRelayRefusal.of(unsignedEvents)?.let { why ->
-            logger.w("Signing proposal $sessionId $why; declining")
-            val declined = newSession(sessionId, localChatRoom, innerEvent, userPublicKey, key, signerId, path, generation ?: 0, participantCount = n)
-                .copy(signDeclinedAt = Clock.System.now())
-            database.frostSigningSessionDao().upsert(declined)
-            database.frostSigningSessionDao().upsertItems(itemsOver(sessionId, unsignedEvents))
-            announceStarted(database, declined)
-            return declined
-        }
-
         // A message the group would send: every signer reads it first, and declines one
         // it cannot read or that says different things to different people. One still
         // waiting on a recipient's key is held, stored, and asked once the key is made.
@@ -766,6 +753,25 @@ object FrostSigningManager {
             return declined
         }
 
+        // The group's inbox: an announcement of a key its admins did not make together, or
+        // of one since replaced, or relays a stranger could not reach, is declined before
+        // anybody is asked. docs/group-inbox.md, D5.
+        // A reply from the group's inbox carries its manifest beside the seals (D11), kept so
+        // approval can read the reply again and the signed seals can be sent.
+        val inboxManifest = InboxReplyManifest.sealedIn(innerEvent.tags)
+        if (InboxRefusal.involves(unsignedEvents)) {
+            InboxRefusal.of(database, localChatRoom, userPublicKey, unsignedEvents, inboxManifest)?.let { why ->
+                logger.w("Signing proposal $sessionId: $why")
+                val declined = newSession(sessionId, localChatRoom, innerEvent, userPublicKey, key, signerId, path, generation ?: 0, participantCount = n)
+                    .copy(signDeclinedAt = Clock.System.now())
+                database.frostSigningSessionDao().upsert(declined)
+                database.frostSigningSessionDao().upsertItems(itemsOver(sessionId, unsignedEvents))
+                InboxRefusal.remember(database, sessionId, localChatRoom.chatRoom.id, why, inboxManifest)
+                announceStarted(database, declined)
+                return declined
+            }
+        }
+
         // A share of the generation the proposal names, or a refusal said out loud.
         // Signing with any other generation's share would put a partial signature
         // behind the wrong public share -- it cannot aggregate -- and staying
@@ -811,6 +817,9 @@ object FrostSigningManager {
         confederation?.let { ConfederationRefusal.remember(database, sessionId, it, null) }
         // Read, so filed: every admin's device sees what the group is sending (D12).
         groupDm?.let { GroupDmSender.record(database, session, localChatRoom.chatRoom.id, it.rumor, it.manifest) }
+        if (inboxManifest != null && InboxRefusal.involves(unsignedEvents)) {
+            InboxRefusal.remember(database, sessionId, localChatRoom.chatRoom.id, null, inboxManifest)
+        }
         announceStarted(database, session)
 
         logger.i(
@@ -1090,6 +1099,32 @@ object FrostSigningManager {
         )
     }
 
+    /**
+     * The one inbox question a device answers for its owner: the group's announcement of the
+     * key a rotation made, once the group has announced an inbox before and this device holds
+     * the new key. docs/group-inbox.md, D5.
+     */
+    private suspend fun announcesItsRotatedInbox(database: GizaDatabase, session: FrostSigningSession): Boolean {
+        val current = database.frostSigningSessionDao().getSessionById(session.id) ?: return false
+        if (current.signApprovedAt != null || current.signDeclinedAt != null) return false
+        if (current.stage == FrostSigningStage.COMPLETE || current.stage == FrostSigningStage.FAILED) return false
+        val room = database.chatRoomDao().findChatRoomById(current.chatRoomId) ?: return false
+        return InboxRefusal.vouchesFor(database, room, current, database.frostSigningSessionDao().getItems(current.id))
+    }
+
+    /** The inbox refusal that applies to [session] now. docs/group-inbox.md, D5. */
+    private suspend fun inboxRefusalNow(
+        database: GizaDatabase,
+        localChatRoom: LocalChatRoom,
+        session: FrostSigningSession,
+        items: List<FrostSigningItem>
+    ): String? {
+        if (session.subject != FrostSigningSubject.EVENTS) return null
+        val events = items.mapNotNull { Event.fromJsonOrNull(it.unsignedEventJson) }
+        if (!InboxRefusal.involves(events)) return null
+        return InboxRefusal.of(database, localChatRoom, session.userPublicKey, events, database.groupInboxDao().getSigning(session.id)?.manifest)
+    }
+
     /** Whether [session] is waiting on this device and is a wallet's to sign. */
     private suspend fun declinesAsWallet(database: GizaDatabase, session: FrostSigningSession): Boolean =
         session.signApprovedAt == null && session.signDeclinedAt == null &&
@@ -1111,11 +1146,6 @@ object FrostSigningManager {
     private fun isUnshowableSession(session: FrostSigningSession, items: List<FrostSigningItem>): Boolean =
         session.subject == FrostSigningSubject.EVENTS &&
             items.any { item -> Event.fromJsonOrNull(item.unsignedEventJson)?.let(GroupStatementRefusal::of) != null }
-
-    /** A 10050 [GroupDmRelayRefusal] declines. docs/group-threshold-ecdh.md, D8. */
-    private fun isRefusedRelayList(session: FrostSigningSession, items: List<FrostSigningItem>): Boolean =
-        session.subject == FrostSigningSubject.EVENTS &&
-            items.any { item -> Event.fromJsonOrNull(item.unsignedEventJson)?.let(GroupDmRelayRefusal::of) != null }
 
     /**
      * The confederation refusal that applies to [session] now, read again from what it
@@ -1471,6 +1501,15 @@ object FrostSigningManager {
             logger.e("Signed session ${session.id} but could not publish its change", e)
         }
 
+        // The group's inbox announced: its key's state moves, and the device that
+        // proposed the announcement owes it to relays. docs/group-inbox.md, D7.
+        try {
+            InboxAnnouncements.onSigned(database, session, signedEvents)
+            InboxReplies.onSigned(database, session, signedEvents)
+        } catch (e: Throwable) {
+            logger.e("Signed session ${session.id} but could not file its inbox announcement", e)
+        }
+
         // A confederation event: filed, and owed to relays by the device that
         // proposed it. docs/confederation.md, D9.
         try {
@@ -1485,14 +1524,6 @@ object FrostSigningManager {
             GroupDmSender.onSigned(database, session, signedEvents)
         } catch (e: Throwable) {
             logger.e("Signed session ${session.id} but could not wrap its message", e)
-        }
-
-        // Where the group receives messages: owed to relays by the device that
-        // proposed it. docs/group-threshold-ecdh.md, D8.
-        try {
-            GroupDmRelays.onSigned(database, session, signedEvents)
-        } catch (e: Throwable) {
-            logger.e("Signed session ${session.id} but could not file its message relays", e)
         }
 
         announce(
@@ -2144,6 +2175,20 @@ object FrostSigningManager {
     }
 
     /**
+     * Takes another pass at every open session in [localChatRoom] once an inbox key ceremony has
+     * finished here (docs/group-inbox.md, D5): an announcement of the key it made, proposed
+     * before this device had made it, can now be vouched for or asked about.
+     */
+    suspend fun resumeInboxAnnouncements(database: GizaDatabase, localChatRoom: LocalChatRoom, userPublicKey: HexKey) {
+        database.frostSigningSessionDao().getOpenUnansweredSessionsFor(userPublicKey)
+            .filter { it.chatRoomId == localChatRoom.chatRoom.id }
+            .forEach { session ->
+                approveIfVouched(database, session)
+                advance(database, localChatRoom, session.id)
+            }
+    }
+
+    /**
      * Signs every open key state this user's device can now vouch for and has not
      * been answered about -- what a build that asked about them left waiting. Run
      * by the sweep beside the rituals' (docs/rotate-shares-single-approval.md,
@@ -2162,7 +2207,7 @@ object FrostSigningManager {
 
     /** Approves [session] on its owner's behalf when [signsAsItsOwnKeyState] says this device can. */
     private suspend fun approveIfVouched(database: GizaDatabase, session: FrostSigningSession): Boolean {
-        if (!signsAsItsOwnKeyState(database, session)) return false
+        if (!signsAsItsOwnKeyState(database, session) && !announcesItsRotatedInbox(database, session)) return false
         logger.i("Session ${session.id} is a key state this device can vouch for; signing")
         update(database, session) { it.copy(signApprovedAt = Clock.System.now()) }
         return true
@@ -2302,14 +2347,6 @@ object FrostSigningManager {
             return
         }
 
-        // And for a relay list a member could not have been asked about.
-        if (isRefusedRelayList(session, items)) {
-            logger.w("Session $sessionId signs a message relay list with a relay nobody can reach; declining")
-            update(database, session) { it.copy(signDeclinedAt = Clock.System.now()) }
-            advance(database, localChatRoom, sessionId)
-            return
-        }
-
         // Checked again rather than trusted from arrival: the group's admins can change
         // while a member decides, and the seal has to hold the ones it has when it signs.
         // docs/confederation.md, D6.
@@ -2318,6 +2355,16 @@ object FrostSigningManager {
             database.confederationDao().getSigning(sessionId)?.let {
                 database.confederationDao().upsertSigning(it.copy(refusal = why))
             }
+            update(database, session) { it.copy(signDeclinedAt = Clock.System.now()) }
+            advance(database, localChatRoom, sessionId)
+            return
+        }
+
+        // And the inbox's, checked again: a newer key can be made, or the admins change,
+        // while a member decides. docs/group-inbox.md, D5.
+        inboxRefusalNow(database, localChatRoom, session, items)?.let { why ->
+            logger.w("Session $sessionId: $why")
+            InboxRefusal.remember(database, sessionId, localChatRoom.chatRoom.id, why)
             update(database, session) { it.copy(signDeclinedAt = Clock.System.now()) }
             advance(database, localChatRoom, sessionId)
             return
@@ -2541,7 +2588,9 @@ object FrostSigningManager {
                     FrostSigningEvents.PROPOSAL,
                     FrostSigningEvents.encodeProposal(unsigned),
                     // What a confederation event is checked with goes again with it.
-                    ConfederationRefusal.carriedTagsFor(database, sessionId)
+                    ConfederationRefusal.carriedTagsFor(database, sessionId) +
+                        // And a reply's manifest (docs/group-inbox.md, D11).
+                        InboxRefusal.carriedTagsFor(database, sessionId)
                 )
             }
 
@@ -2807,11 +2856,12 @@ object FrostSigningManager {
     ) {
         val items = database.frostSigningSessionDao().getItems(session.id)
         val confederationReason = ConfederationRefusal.reasonFor(database, session.id)
+        val inboxReason = InboxRefusal.reasonFor(database, session.id)
         val reason = when {
             confederationReason != null -> confederationReason
+            inboxReason != null -> inboxReason
             isWalletSession(session, items) -> WalletRefusal.REASON
             isUnshowableSession(session, items) -> GroupStatementRefusal.REASON
-            isRefusedRelayList(session, items) -> GroupDmRelayRefusal.REASON
             session.subject == FrostSigningSubject.EVENTS && GroupDmRefusal.involvesItems(items) ->
                 GroupDmRefusal.reasonFor(database, session.chatRoomId, session.userPublicKey)
             !holdsShareFor(database, session) -> GENERATION_REFUSAL

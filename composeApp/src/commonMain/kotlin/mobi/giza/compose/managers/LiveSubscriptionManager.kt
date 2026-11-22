@@ -41,6 +41,8 @@ import mobi.giza.compose.ExperimentalFeatures
 import mobi.giza.compose.nostr.confederation.ConfederationKinds
 import mobi.giza.compose.repository.ChatRepository
 import mobi.giza.compose.repository.ConfederationRepository
+import mobi.giza.compose.repository.GroupInboxRepository
+import mobi.giza.compose.nostr.inbox.InboxWrap
 import kotlinx.coroutines.flow.combine
 import mobi.giza.compose.repository.NostrRepository
 import kotlin.concurrent.Volatile
@@ -83,6 +85,12 @@ class LiveSubscriptionManager(
      * Phase 7). Null, or the feature off, and nothing is asked for.
      */
     private val groupDmRepository: mobi.giza.compose.repository.GroupDmRepository? = null,
+    /**
+     * Where gift wraps to a group this identity holds an inbox key for are filed
+     * (docs/group-inbox.md, D8), never as `NostrEvent` rows nor through the personal inbox.
+     * Null, or the feature off, and nothing is asked for.
+     */
+    private val groupInboxRepository: GroupInboxRepository? = null,
 ) {
     private val logger = Logger.withTag(TAG)
 
@@ -128,6 +136,9 @@ class LiveSubscriptionManager(
 
         /** The confederation's public events, on the public relays they are published to. */
         const val CONFEDERATION_SUB_ID = "live-confederation"
+
+        /** Gift wraps to the groups whose inbox key this identity holds (docs/group-inbox.md, D8). */
+        const val GROUP_INBOX_SUB_ID = "live-group-inbox"
 
         /** Ids per tag array in the confederation filter, for the reason [MAX_GROUPS_PER_SUBSCRIPTION] gives. */
         private const val MAX_CONFEDERATION_IDS = 100
@@ -232,6 +243,18 @@ class LiveSubscriptionManager(
                 Filter(kinds = ConfederationKinds.ANSWERS.toList(), tags = mapOf("e" to chunk), limit = INITIAL_GROUP_HISTORY_LIMIT)
             }
 
+        /**
+         * Every gift wrap `p`-tagged to one of [recipients]: a group's npub, which is its room's
+         * id and where nostr-protocol/nips#2361 has a sender tag it, and the group's inbox keys,
+         * where an app that only encrypts to the announced key tags it instead. No `since`, as
+         * for our own inbox: a wrap's `created_at` is back-dated by up to two days, and a
+         * `since` that looks safe is how mail goes missing.
+         */
+        internal fun groupInboxFilters(recipients: List<HexKey>): List<Filter> =
+            recipients.distinct().sorted().chunked(MAX_CONFEDERATION_IDS).map { chunk ->
+                Filter(kinds = listOf(InboxWrap.KIND), tags = mapOf("p" to chunk), limit = INITIAL_GROUP_HISTORY_LIMIT)
+            }
+
         /** The keyed rooms a confederation could name: Marmot rooms we are still in, by their own ids. */
         internal fun confederationRoomIdsFrom(rooms: List<LocalChatRoom>): List<HexKey> =
             rooms
@@ -325,6 +348,10 @@ class LiveSubscriptionManager(
         groupDmRepository?.takeIf { ExperimentalFeatures.groupDirectMessages }?.let { repository ->
             launch { followGroupDirectMessages(publicKey = publicKey, keyPair = keyPair, repository = repository) }
         }
+
+        groupInboxRepository?.takeIf { ExperimentalFeatures.groupInbox }?.let { repository ->
+            launch { followGroupInboxes(publicKey = publicKey, keyPair = keyPair, repository = repository) }
+        }
     }
 
     /**
@@ -352,6 +379,39 @@ class LiveSubscriptionManager(
                                 onEvent = { nostrEvent, _ ->
                                     runCatching { repository.receiveWrap(nostrEvent.toEvent(), publicKey, secret) }
                                         .onFailure { logger.w(throwable = it) { "Could not take wrap ${nostrEvent.id} for a group" } }
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+    }
+
+    /**
+     * Keeps one subscription per relay a group's mail is announced to arrive on, for every
+     * group this identity holds an inbox key for, re-sent when that set changes. What arrives
+     * goes to [repository] (docs/group-inbox.md, D8).
+     */
+    @OptIn(FlowPreview::class)
+    private suspend fun followGroupInboxes(publicKey: HexKey, keyPair: KeyPair, repository: GroupInboxRepository) {
+        repository.observeRoutes(publicKey)
+            .distinctUntilChanged()
+            .debounce(GROUP_CHANGE_DEBOUNCE)
+            .collectLatest { routes ->
+                if (routes.isEmpty()) return@collectLatest
+                val filters = groupInboxFilters(routes.flatMap { listOf(it.chatRoomId) + it.keys })
+                val relays = (routes.flatMap { it.relays } + Relays.DefaultDMRelayList).map { it.url }.distinct()
+                coroutineScope {
+                    relays.forEach { relay ->
+                        launch {
+                            runLiveSubscription(
+                                subId = GROUP_INBOX_SUB_ID,
+                                relayUrl = relay,
+                                filters = { filters },
+                                keyPair = keyPair,
+                                onEvent = { nostrEvent, _ ->
+                                    runCatching { repository.receive(nostrEvent.toEvent(), publicKey) }
+                                        .onFailure { logger.w(throwable = it) { "Could not file inbox wrap ${nostrEvent.id}" } }
                                 },
                             )
                         }

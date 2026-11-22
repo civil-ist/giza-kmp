@@ -4,7 +4,6 @@ import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.model.FrostSigningSession
-import mobi.giza.compose.database.model.GroupDmOutbound
 import mobi.giza.compose.database.model.GroupSignedEvent
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
 import mobi.giza.compose.nostr.RelayUrlInput
@@ -39,7 +38,7 @@ object GroupDmRelays {
      * Asks the group to sign [relays] as where it receives messages.
      *
      * @throws IllegalArgumentException when a relay is not one [RelayUrlInput] accepts: the
-     * signers would decline it ([GroupDmRelayRefusal]), so it is not proposed.
+     * signers would decline it (`InboxRefusal.RELAYS_SHAPE`), so it is not proposed.
      */
     suspend fun propose(database: GizaDatabase, localChatRoom: LocalChatRoom, userPublicKey: HexKey, relays: List<String>): FrostSigningSession {
         val normalised = relaysIn(tagsFor(relays)) ?: throw IllegalArgumentException("Every relay has to be a public wss:// address")
@@ -62,48 +61,4 @@ object GroupDmRelays {
     /** Where the group receives messages, or null while it has not opened them. */
     suspend fun relaysOf(database: GizaDatabase, chatRoomId: HexKey): List<String>? =
         signedListOf(database, chatRoomId)?.let { relaysIn(it.tags) }
-
-    /** The relays a signed 10050 is sent to: the publish set, and the relays it names. */
-    fun publishTargets(listed: List<String>): List<String> =
-        (Relays.eventPublishRelaySet.map { it.url } + listed).distinct()
-
-    /**
-     * A 10050 the group just signed: owed to relays by the device that proposed it, through
-     * [GroupDmPublisher], with backoff. Any member can send it again from the broadcast screen.
-     */
-    suspend fun onSigned(database: GizaDatabase, session: FrostSigningSession, signedEvents: List<Event>) {
-        if (!session.isCoordinator()) return
-        signedEvents.filter { it.kind == KIND && it.pubKey.equals(session.chatRoomId, ignoreCase = true) }.forEach { signed ->
-            val listed = relaysIn(signed.tags) ?: return@forEach
-            database.groupDmDao().insertOutbound(
-                GroupDmOutbound(
-                    signingSessionId = session.id,
-                    sealId = signed.id,
-                    chatRoomId = session.chatRoomId,
-                    recipient = session.chatRoomId,
-                    relays = publishTargets(listed).joinToString(","),
-                    wrapJson = signed.toJson(),
-                )
-            )
-        }
-    }
-}
-
-/**
- * A 10050 the group is asked to sign whose relays are not all public `wss://` addresses
- * (D8 of docs/group-threshold-ecdh.md). Declined out loud, in the four places every refusal
- * sits, for the reason a wallet's is: a device signs only what it can check, and a relay
- * list senders cannot reach is the group's mail going nowhere.
- */
-object GroupDmRelayRefusal {
-    const val REASON = "Giza doesn't sign a list of message relays that are not public wss:// addresses"
-
-    fun of(event: Event): String? =
-        if (event.kind == GroupDmRelays.KIND && GroupDmRelays.relaysIn(event.tags) == null) {
-            "lists a message relay that is not a public wss:// address"
-        } else {
-            null
-        }
-
-    fun of(events: List<Event>): String? = events.firstNotNullOfOrNull(::of)
 }

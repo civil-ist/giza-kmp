@@ -66,11 +66,12 @@ class ShippedProfileUpgradeJvmTest {
      * refresh and 40 for share repair (docs/frost-share-refresh.md, Phases 6, 7 and
      * 10), 41 for governance proposals and 42 for what follows them
      * (docs/member-admin-promotion.md, Phases 5, 8 and 9), 43 for the confederation
-     * (docs/confederation.md, Phase 4), 44 for its key ceremony (Phase 11) and 45 for a
-     * group's direct messages (docs/group-threshold-ecdh.md, Phase 4), so the upgrade crosses
-     * nine generated migrations and the file has to come out at the last.
+     * (docs/confederation.md, Phase 4), 44 for its key ceremony (Phase 11), 45 for its signing
+     * (Phase 14), 46 for the group's inbox (docs/group-inbox.md, Phase 3) and 47 for a group's
+     * direct messages by threshold ECDH (docs/group-threshold-ecdh.md, Phase 4), so the upgrade
+     * crosses eleven generated migrations and the file has to come out at the last.
      */
-    private val current = 45
+    private val current = 47
 
     private val directory: File = Files.createTempDirectory("giza-shipped-profile").toFile()
     private val file: File = File(directory, "aux.db")

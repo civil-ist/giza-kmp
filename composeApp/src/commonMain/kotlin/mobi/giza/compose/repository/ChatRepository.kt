@@ -135,11 +135,28 @@ interface ChatRepository {
     /** How many confederation proposals naming [chatRoomId] this device holds. docs/confederation.md. */
     suspend fun confederationProposalCount(chatRoomId: String): Int = 0
 
+    /**
+     * The group's inbox as its row on the group's screen shows it, or null where this device
+     * has nothing of it to show (docs/group-inbox.md, D9).
+     */
+    suspend fun inboxSummary(localChatRoom: LocalChatRoom): mobi.giza.compose.ui.view.state.InboxRowSummary? = null
+
     /** The confederation whose room [chatRoomId] is, by name, if its record verifies here. docs/confederation.md, Phase 13. */
     suspend fun confederationOfRoom(chatRoomId: String): String? = null
 
     /** What [chatRoomId]'s screen says about its direct messages, to [userPublicKey]. docs/group-threshold-ecdh.md. */
     suspend fun groupDmRow(chatRoomId: String, userPublicKey: HexKey): mobi.giza.compose.ui.view.state.GroupDmRow? = null
+
+    /** Whether this device holds a role in the confederation whose room [chatRoomId] is. docs/confederation.md, Phase 15. */
+    suspend fun canSignAsConfederation(chatRoomId: String): Boolean = false
+
+    /** Proposes that the confederation whose room [localChatRoom] is sign one event. The attempt's id. */
+    suspend fun proposeAsConfederation(localChatRoom: LocalChatRoom, kind: Kind, tags: Array<Array<String>>, content: String): String =
+        throw UnsupportedOperationException("No confederation here")
+
+    /** Proposes that the confederation sign its charter: its groups, under its name. The attempt's id. */
+    suspend fun proposeCharter(localChatRoom: LocalChatRoom): String =
+        throw UnsupportedOperationException("No confederation here")
 
     /**
      * Why these members cannot hold a subgroup ceremony together, or null when
