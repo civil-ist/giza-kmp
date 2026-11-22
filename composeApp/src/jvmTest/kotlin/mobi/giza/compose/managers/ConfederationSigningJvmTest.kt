@@ -110,6 +110,10 @@ class ConfederationSigningJvmTest {
         }
     }
 
+    /** Whether an envelope in the room carries a message of [kind]. */
+    private fun carries(q: MarmotInnerEvent, kind: Int) =
+        ConfederationSigningEvents.decodeCarried(q.content).orEmpty().any { it.kind == kind }
+
     private fun propose(kind: Int = TextNoteEvent.KIND, content: String = "The first words of a group of groups") = runBlocking {
         ConfederationSigningManager.propose(proposer.db, proposer.room, proposer.person, kind, emptyArray(), content, proposer.nsec)
     }
@@ -248,7 +252,7 @@ class ConfederationSigningJvmTest {
         vouch(change, group = 1, poster = 21)
         pump()
         sweep()
-        pump(hold = { it.kind == ConfederationSigningEvents.NONCES })
+        pump(hold = { carries(it, ConfederationSigningEvents.NONCES) })
         ConfederationSigningManager.forgetSignersForTest()
         pump()
         profileAttempts(change).values.forEach { assertEquals(ConfederationSigningStage.FAILED, it.single().stage) }
@@ -305,7 +309,7 @@ class ConfederationSigningJvmTest {
         val attempt = propose()
         pump()
         approve(attempt.id, people - 11)
-        pump(hold = { it.kind == ConfederationSigningEvents.NONCES })
+        pump(hold = { carries(it, ConfederationSigningEvents.NONCES) })
         ConfederationSigningManager.forgetSignersForTest()   // every device restarts
         pump()
         attempts(attempt.id).values.forEach {
@@ -319,12 +323,59 @@ class ConfederationSigningJvmTest {
         val attempt = propose()
         pump()
         runBlocking {
-            listOf(21, 22, 31, 32).map { devices.getValue(npub(secret(it))) }.forEach { ConfederationSigningManager.decline(it.db, attempt.id) }
+            listOf(21, 22, 31, 32).map { devices.getValue(npub(secret(it))) }.forEach { ConfederationSigningManager.decline(it.db, attempt.id, it.nsec) }
         }
         pump()
         val ended = attempts(attempt.id).getValue(proposer.person)
         assertEquals(ConfederationSigningStage.FAILED, ended?.stage)
         assertTrue(ended!!.failureReason!!.startsWith("Not enough admins"), ended.failureReason)
+    }
+
+    // ---- docs/confederation-room-removal.md, Phase 2: every message signed by its author ----------
+
+    /** A yes for [n]'s seats in [attemptId], signed by [signer], in an envelope as [n]'s device would send it. */
+    private fun envelope(attemptId: String, n: Int, signer: PrivateKey = secret(n), change: (Event) -> Event = { it }): Event = runBlocking {
+        val held = assertNotNull(ConfederationSigningManager.held(proposer.db, confederation.id))
+        val person = npub(secret(n))
+        val tags = arrayOf(ConfederationSigningEvents.sessionTag(attemptId), ConfederationSigningEvents.confederationTag(confederation.id))
+        val content = ConfederationRitualEvents.encodeByGroup(held.plan.seatsOf(person).associate { it.group to ConfederationSigningEvents.YES })
+        val signed = change(
+            com.vitorpamplona.quartz.nip01Core.signers.NostrSignerSync(com.vitorpamplona.quartz.nip01Core.crypto.KeyPair(signer.value.toByteArray()))
+                .sign<Event>(now, ConfederationSigningEvents.AVAILABILITY, tags, content)
+        )
+        val outer = arrayOf(ConfederationSigningEvents.confederationTag(confederation.id))
+        val carried = ConfederationSigningEvents.encodeCarried(listOf(signed))
+        Event(com.vitorpamplona.quartz.nip01Core.crypto.EventHasher.hashId(person, now, ConfederationSigningEvents.CARRIED, outer, carried), person, now, ConfederationSigningEvents.CARRIED, outer, carried, "")
+    }
+
+    private fun said(attemptId: String, by: Int, on: Device) = runBlocking {
+        on.db.confederationCeremonyDao().getSigningMessage(attemptId, npub(secret(by)), ConfederationSigningEvents.AVAILABILITY)
+    }
+
+    @Test
+    fun `a message changed after it was signed is dropped by whoever receives it`() {
+        val attempt = propose()
+        pump()
+        val receiver = devices.getValue(npub(secret(31)))
+        val changed = envelope(attempt.id, 21) { Event(it.id, it.pubKey, it.createdAt, it.kind, it.tags, it.content.replace("yes", "no"), it.sig) }
+        runBlocking { ConfederationSigningManager.process(receiver.db, receiver.room, changed, receiver.person, receiver.nsec) }
+        assertEquals(null, said(attempt.id, 21, receiver), "the changed answer was not filed")
+
+        runBlocking { ConfederationSigningManager.process(receiver.db, receiver.room, envelope(attempt.id, 21), receiver.person, receiver.nsec) }
+        assertNotNull(said(attempt.id, 21, receiver), "the same answer, as signed, is")
+    }
+
+    @Test
+    fun `a message signed by someone who holds no seat is dropped, and so is one signed for someone else`() {
+        val attempt = propose()
+        pump()
+        val receiver = devices.getValue(npub(secret(31)))
+        val outsider = PrivateKey(ByteArray(32).also { it[0] = 0x72; it[31] = 9 })
+        runBlocking {
+            ConfederationSigningManager.process(receiver.db, receiver.room, envelope(attempt.id, 21, signer = outsider), receiver.person, receiver.nsec)
+        }
+        assertEquals(null, said(attempt.id, 21, receiver), "an outsider cannot answer for Polis's seat")
+        assertTrue(runBlocking { receiver.db.confederationCeremonyDao().getSigningMessages(attempt.id) }.none { it.senderPublicKey == npub(outsider) })
     }
 
     @Test

@@ -92,7 +92,11 @@ class DatabaseConfederationRepository(
         ConfederationSigningManager.approve(database, attemptId, secret.value.toByteArray())
     }
 
-    override suspend fun declineSigning(attemptId: String) = ConfederationSigningManager.decline(database, attemptId)
+    override suspend fun declineSigning(attemptId: String) {
+        // Signed like every signing message (docs/confederation-room-removal.md, D3).
+        val secret = activeIdentity.value?.nostrPrivateKey ?: return
+        ConfederationSigningManager.decline(database, attemptId, secret.value.toByteArray())
+    }
 
     override fun observeConfederationsOf(groupPublicKey: HexKey): Flow<List<Confederation>> =
         database.confederationCeremonyDao().observeConfederationsOf(groupPublicKey)
