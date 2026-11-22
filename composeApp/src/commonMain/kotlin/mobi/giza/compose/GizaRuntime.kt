@@ -1,7 +1,7 @@
 package mobi.giza.compose
 
 import mobi.giza.compose.managers.DisappearingMessageSweeper
-import mobi.giza.compose.managers.WrittenOnlyRetention
+import mobi.giza.compose.managers.ProtocolRetention
 import co.touchlab.kermit.Logger
 import fr.acinq.phoenix.PhoenixGlobal
 import kotlin.concurrent.atomics.AtomicReference
@@ -181,7 +181,7 @@ class GizaRuntime(
      */
     val disappearing: Job by lazy {
         ioScope.launch {
-            DisappearingMessageSweeper.run(auxDatabaseManager.auxDatabase, WrittenOnlyRetention) { swept ->
+            DisappearingMessageSweeper.run(auxDatabaseManager.auxDatabase, ProtocolRetention) { swept ->
                 notificationDispatcher.withdraw(swept.messageIds)
             }
         }
