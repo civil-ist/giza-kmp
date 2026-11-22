@@ -1,5 +1,8 @@
 package mobi.giza.compose.ui.composable.navigation
 
+import mobi.giza.compose.ui.composable.navigation.routes.DisappearingMessagesRoute
+import mobi.giza.compose.ui.composable.DisappearingMessagesScreen
+import mobi.giza.compose.database.repository.DisappearingSettingsStore
 import mobi.giza.compose.ui.composable.navigation.routes.ProposeGroupEventRoute
 import mobi.giza.compose.ui.composable.ProposeGroupEventScreen
 import mobi.giza.compose.ui.composable.navigation.routes.BroadcastGroupSignedEventRoute
@@ -925,6 +928,15 @@ fun GizaNavHost(
                 NotificationSettingsScreen(
                     activeUserPublicKey = route.activeUserPublicKey,
                     store = remember(runtime) { NotificationSettingsStore(runtime.auxDatabaseManager.auxDatabase) },
+                    onNavigateBack = { navController.popBackStack() },
+                )
+            }
+            composable<DisappearingMessagesRoute> { backStackEntry ->
+                val route = backStackEntry.toRoute<DisappearingMessagesRoute>()
+                DisappearingMessagesScreen(
+                    activeUserPublicKey = route.activeUserPublicKey,
+                    chatRoomId = route.chatRoomId,
+                    store = remember(runtime) { DisappearingSettingsStore(runtime.auxDatabaseManager.auxDatabase) },
                     onNavigateBack = { navController.popBackStack() },
                 )
             }

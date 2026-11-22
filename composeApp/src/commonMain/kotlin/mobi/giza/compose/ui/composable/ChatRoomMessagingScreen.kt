@@ -1,5 +1,9 @@
 package mobi.giza.compose.ui.composable
 
+import androidx.compose.runtime.remember
+import mobi.giza.compose.GizaRuntime
+import mobi.giza.compose.database.repository.DisappearingSettingsStore
+import mobi.giza.compose.ui.composable.navigation.routes.DisappearingMessagesRoute
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -97,6 +101,10 @@ fun ChatRoomMessagingScreen(
      * phone the same screen is a destination, and the button is what leaves it.
      */
     onNavigateBack: (() -> Unit)?,
+    /** How long what the user writes here lasts (docs/disappearing-messages.md, D12); none in a preview. */
+    disappearingSettings: DisappearingSettingsStore? = remember {
+        GizaRuntime.current()?.let { DisappearingSettingsStore(it.auxDatabaseManager.auxDatabase) }
+    },
 ) {
     val chatRoomMessagingViewModel: ChatRoomMessagingViewModel = viewModel(
         factory = ChatRoomMessagingViewModel.factory(
@@ -156,6 +164,12 @@ fun ChatRoomMessagingScreen(
                                 if (onNavigateBack != null) NavigateBackButton(onNavigateBack)
                             },
                             actions = {
+                                // A NIP-17 conversation's timer: an MLS room follows the group's own retention.
+                                if (disappearingSettings != null && chatRoomDetailUIState.localChatRoom.chatRoom.mlsGroupState == null) {
+                                    DisappearingTimerAction(chatRoomId, activeUserPublicKey, disappearingSettings) {
+                                        onNavigateToRoute.invoke(DisappearingMessagesRoute(activeUserPublicKey, chatRoomId))
+                                    }
+                                }
                                 IconButton(
                                     onClick = {
                                         // Navigate to the invite user screen...
@@ -180,6 +194,11 @@ fun ChatRoomMessagingScreen(
                     Column(
                         modifier = Modifier.padding(innerPadding).readableContent().fillMaxSize()
                     ) {
+                        if (disappearingSettings != null && chatRoomDetailUIState.localChatRoom.chatRoom.mlsGroupState == null) {
+                            DisappearingNotice(chatRoomId, activeUserPublicKey, disappearingSettings) {
+                                onNavigateToRoute.invoke(DisappearingMessagesRoute(activeUserPublicKey, chatRoomId))
+                            }
+                        }
                         Column(
                             modifier = Modifier.weight(1f).fillMaxWidth()
                         ) {

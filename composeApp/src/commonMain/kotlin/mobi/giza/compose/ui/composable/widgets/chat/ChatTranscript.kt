@@ -1,5 +1,6 @@
 package mobi.giza.compose.ui.composable.widgets.chat
 
+import mobi.giza.compose.ui.composable.DisappearsIcon
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -521,6 +522,7 @@ fun ChatTranscript(
                                                         text = localChatMessage.chatMessage.createdAt.toFormattedTimeAndDateString(),
                                                         style = MaterialTheme.typography.labelSmall
                                                     )
+                                                    localChatMessage.chatMessage.expiresAt?.let { DisappearsIcon(it) }
                                                     if (localChatMessage.chatMessage.isUserMessage) {
                                                         if (localChatMessage.chatMessageBroadcastNostrEventReceiptRelation != null) {
                                                             Icon(
