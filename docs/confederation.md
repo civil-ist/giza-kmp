@@ -263,6 +263,13 @@ the group in the usual way, because NIP-44's conversation key is an ECDH between
 sender's secret and the recipient's pubkey. For the same reason, nothing can be gift-wrapped
 *to* a group's npub.
 
+> **Since** [group-threshold-ecdh.md](./group-threshold-ecdh.md): a group *can* now be written
+> to at its npub, through its admins' shares computing the ECDH together, where it has opened
+> its messages (signed a kind 10050). That needs `t` admins' apps to answer, and a device
+> multiplies only by a key whose owner signed something it can check, so it is no use to this
+> seal: the coordinator's key is not one the group could compute for in a signing session.
+> D5's seal stays as it is.
+
 The acceptance uses an ephemeral sender key instead, and makes everything about the
 encryption reproducible by the group's members and by nobody else:
 
