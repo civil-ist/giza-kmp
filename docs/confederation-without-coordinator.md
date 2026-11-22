@@ -25,8 +25,28 @@ and keeps its reasoning wherever it does not say otherwise. Then
 for a new kind of message. [group-threshold-ecdh.md](./group-threshold-ecdh.md) is the other way
 a group can be written to, and is mentioned where it would fit.
 
-Written against `064ca2c4`, on 2026-11-22. **Not built.** Paths starting `K/` are under
-`composeApp/src/commonMain/kotlin/mobi/giza/compose/`.
+Written against `064ca2c4`, on 2026-11-22. **Built, Phases 0 to 8**, behind
+`ExperimentalFeatures.confederation` and `ExperimentalFeatures.groupInbox`, both off in release; the
+device run (Phase 9) has not been done. Each phase says under it what was built and where it differs
+from what it planned. Paths starting `K/` are under `composeApp/src/commonMain/kotlin/mobi/giza/compose/`.
+
+| phase | commit | result |
+|---|---|---|
+| 0 | `f78bd16b`, `b2f22f2c` | the plan, and four premises as tests. The broadcast needs no coordinator; the room id is the set of its people; one group's inbox seal opens in another's. **A statement grows with the square of the groups: twelve fit, sixteen do not**, so a confederation names at most 12 groups, not 64. A welcome for a room a device holds is ignored, which Phase 8 had to handle |
+| 1 | `e2de3fa8` | two coordinator behaviours pinned beside the two already pinned |
+| 2 | `c3d70776` | the statements as rumors, the attestation, ceremony id and seed, admin lists version 2 -- beside version 1 |
+| 3 to 5, 7 | `f64f1619` | one commit: statements sealed to every group's inbox and signed by the quorum, read by every admin of every group; the refusals; the ceremony nobody opens, its id from the proposal, its seed from everyone, its broadcast computed everywhere. Schema 48 |
+| 6 | `66932a84` | the form looks for every group's inbox and stops at twelve; a heard proposal asks after every group's inbox; Try again |
+| 8 | `bad5d122` | an order of who makes the room, an hour a place; a welcome from earlier in the order wins |
+| 9 | this commit | the record. **No device run** |
+
+Full `jvmTest` 1,786 at the end, all passing (from 1,776 at Phase 5), with `m3Audit`, `brandAudit`
+and `walletAudit` at their budgets and `compileDebugKotlinAndroid` building. Two of the seven full runs
+along the way died on a segfault in the bundled SQLite driver, inside a background write
+(`UnsignedNostrEvent`, under `NostrDao.commitPublishedNostrEvent`) in a test fork running the identity
+and database tests, none of which this work touches; each rerun was clean. It is the crash
+[rotate-shares-single-approval.md](./rotate-shares-single-approval.md) recorded: a test leaving a
+write running against an in-memory database it has closed. Not investigated here either.
 
 ---
 
@@ -714,6 +734,10 @@ Full `jvmTest` 1,786, all passing; `m3Audit`, brand and wallet audits at budget;
 `compileDebugKotlinAndroid` builds.
 
 ### Phase 9: the record, and devices
+
+**The record done; the device run not.** Nothing here has run across real devices, relays or an
+iOS build: no statement has crossed real inboxes, no ceremony has formed with nobody opening it on
+more than one real device, and no confederation's room has been made by the second in the order.
 
 - Mark this plan built, with a *what the plan said / what it turned out to be* table, and update the
   README row. In [confederation.md](./confederation.md), a *since* note on D3, D4, D5, D7, Phase 11 and
