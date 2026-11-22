@@ -333,6 +333,33 @@ class ConfederationSigningJvmTest {
         assertFailsWith<IllegalArgumentException> { propose(kind = TextNoteEvent.KIND, content = "  ") }
     }
 
+    // ---- docs/confederation-profile.md, Phase 7: rooms that say what they are ------------------
+
+    @Test
+    fun `the confederation's room says which group each of its people holds roles for`() = runBlocking<Unit> {
+        val polisMember = devices.getValue(npub(secret(22)))
+        polisMember.db.chatRoomDao().upsert(ChatRoom(id = groups[1], userPublicKey = polisMember.person, subject = "#Polis", description = null, mlsGroupState = "00"))
+        val repository = mobi.giza.compose.database.repository.DatabaseChatRepository(polisMember.db, kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined))
+
+        val info = assertNotNull(repository.confederationRoomInfo(confederation.id))
+        assertEquals("Atlas", info.name)
+        assertEquals(listOf("Agora", "Polis", "Ekklesia").sorted(), info.groups.map { it.first }.sorted())
+        info.groups.forEach { (_, holders) -> assertEquals(3, holders.size) }
+        assertEquals(listOf("Polis"), info.groupsOfMember[npub(secret(22))])
+        assertEquals(groups[1], info.homeGroupId, "the confederation's screen opens from the member group this device is in")
+        assertEquals(null, repository.confederationRoomInfo(groups[1]), "a member group's own room is not the confederation's")
+    }
+
+    @Test
+    fun `once formed, the key ceremony's room leads to the confederation`() = runBlocking<Unit> {
+        val device = devices.getValue(npub(secret(11)))
+        val repository = mobi.giza.compose.database.repository.DatabaseChatRepository(device.db, kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined))
+        val link = assertNotNull(repository.keyCeremonyOfRoom(device.ceremonyDevice.room.chatRoom.id))
+        val formed = assertNotNull(link.formed, "the ceremony made the confederation")
+        assertEquals(confederation.id, formed.confederationId)
+        assertEquals("Atlas", formed.name)
+    }
+
     // ---- Phase 15: the charter ------------------------------------------------------------
 
     @Test

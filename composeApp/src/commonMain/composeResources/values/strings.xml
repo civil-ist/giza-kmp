@@ -803,6 +803,10 @@
     <string name="profile_field_empty">Nothing</string>
     <string name="no_field_changes">This change edits no field shown here</string>
     <string name="being_signed_waiting_on">Being signed. Waiting on %1$s</string>
+    <string name="group_and_its_role_holders">%1$s: %2$s</string>
+    <string name="admins_who_joined_later_are_not_here">Admins who joined a group after %1$s formed are not here.</string>
+    <string name="open_the_confederation">Open the confederation</string>
+    <string name="the_key_ceremony_for_is_complete">The key ceremony for %1$s is complete. The confederation works in its own room now.</string>
     <!-- The group's inbox: docs/group-inbox.md -->
     <string name="inbox">Inbox</string>
     <string name="inbox_settings">Inbox settings</string>

@@ -374,7 +374,36 @@ class DatabaseChatRepository(
     override suspend fun keyCeremonyOfRoom(chatRoomId: String): mobi.giza.compose.ui.view.state.KeyCeremonyLink? {
         val proposalId = ConfederationRitualManager.proposalOfRoom(database, chatRoomId) ?: return null
         val joined = database.confederationCeremonyDao().getLatestForProposal(proposalId)?.approvedAt != null
-        return mobi.giza.compose.ui.view.state.KeyCeremonyLink(proposalId = proposalId, joined = joined)
+        val formed = database.confederationCeremonyDao().getConfederationForProposal(proposalId)
+            ?.takeIf { ConfederationFormation.verifies(it) }
+            ?.let { confederation ->
+                mobi.giza.compose.ui.view.state.FormedConfederation(confederation.id, confederation.name, homeGroupOf(confederation.id))
+            }
+        return mobi.giza.compose.ui.view.state.KeyCeremonyLink(proposalId = proposalId, joined = joined, formed = formed)
+    }
+
+    /** A member group of [confederationId] this device holds the room of: where its screen is opened from. */
+    private suspend fun homeGroupOf(confederationId: String): String? =
+        mobi.giza.compose.managers.ConfederationProfileManager.membership(database, confederationId)?.groups
+            ?.firstOrNull { database.chatRoomDao().findChatRoomById(it) != null }
+
+    override suspend fun confederationRoomInfo(chatRoomId: String): mobi.giza.compose.ui.view.state.ConfederationRoomInfo? = try {
+        mobi.giza.compose.managers.ConfederationSigningManager.held(database, chatRoomId)?.let { held ->
+            val names = held.plan.groups.associateWith { mobi.giza.compose.managers.ConfederationManager.nameOf(database, it) }
+            val people = held.plan.people.associateWith { mobi.giza.compose.managers.ConfederationManager.nameOf(database, it) }
+            mobi.giza.compose.ui.view.state.ConfederationRoomInfo(
+                confederationId = chatRoomId,
+                name = held.confederation.name,
+                groups = held.plan.groups.map { group ->
+                    names.getValue(group) to held.plan.seats.filter { it.group == group }.map { people.getValue(it.admin) }
+                },
+                groupsOfMember = held.plan.people.associateWith { person -> held.plan.seatsOf(person).map { names.getValue(it.group) } },
+                homeGroupId = homeGroupOf(chatRoomId),
+            )
+        }
+    } catch (e: Throwable) {
+        logger.e("Error reading the confederation of $chatRoomId", e)
+        null
     }
 
     override suspend fun confederationOfRoom(chatRoomId: String): String? =

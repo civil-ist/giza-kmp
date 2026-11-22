@@ -631,6 +631,18 @@ above:
 Tests: `ConfederationScreensJvmTest` gains the labelled members and a person in two groups shown
 once. The messaging screen's test covers a formed ceremony room with no composer.
 
+**Built.** `ConfederationSigningJvmTest` gains two cases (15): on a Polis admin's device the
+confederation's room names its three groups, each with its three role holders, names the person's own
+group beside them, and opens the confederation's screen from Polis's room; and once formed, the key
+ceremony's room leads to the confederation it made. Audits at budget. Where it differs from the above:
+
+| what the phase said | what it turned out to be |
+|---|---|
+| a **Groups** card above the members | the groups go into the confederation's card the room already had ("This is the room of the confederation Atlas…"), one line a group with its role holders, then the sentence about later admins and **Open the confederation**. One card about whose room it is, rather than two |
+| each member labelled with their groups | beside "Admin" and "Share" on the member's row, as one more label |
+| the ceremony's room moves below active conversations | **not done.** The chat list sorts every room by its last message, and an ended ceremony's room stops getting messages, so it sinks on its own; a special order for one kind of room was more than this needed. The banner and the hidden composer are built |
+| tested through the screens | through `DatabaseChatRepository.confederationRoomInfo` and `keyCeremonyOfRoom` on the nine-device harness, which is where the facts come from; the screens only lay them out |
+
 ### Phase 8: the network run
 
 `ConfederationProfileNetworkJvmTest`, the plan end to end on `ConfederationNetworkJvmTest`'s

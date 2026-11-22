@@ -161,6 +161,9 @@ interface ChatRepository {
      */
     suspend fun keyCeremonyOfRoom(chatRoomId: String): mobi.giza.compose.ui.view.state.KeyCeremonyLink? = null
 
+    /** This room's confederation, said in its groups, if it is one's room. docs/confederation-profile.md, D9. */
+    suspend fun confederationRoomInfo(chatRoomId: String): mobi.giza.compose.ui.view.state.ConfederationRoomInfo? = null
+
     /**
      * The formed confederations the group of [chatRoomId] is a member of, as (id, name), by record or
      * charter: what the group's screen lists, each opening the confederation's own screen.
