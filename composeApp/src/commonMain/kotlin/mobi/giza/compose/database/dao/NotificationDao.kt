@@ -137,6 +137,20 @@ abstract class NotificationDao {
     )
     abstract suspend fun getAfter(userPublicKey: HexKey, cursor: Long, limit: Int = 200): List<ChatMessage>
 
+    /** Writes the switches, leaving the cursor and the sync record alone. */
+    @Query(
+        "UPDATE NotificationLedger SET enabled = :enabled, messages = :messages, needsYou = :needsYou, " +
+            "groupActivity = :groupActivity, showMessageText = :showMessageText WHERE userPublicKey = :userPublicKey"
+    )
+    abstract suspend fun setSettings(
+        userPublicKey: HexKey,
+        enabled: Boolean,
+        messages: Boolean,
+        needsYou: Boolean,
+        groupActivity: Boolean,
+        showMessageText: Boolean,
+    ): Int
+
     // -- the background sync's record (D5) ---------------------------------------------------
 
     @Query(
