@@ -19,6 +19,8 @@ import mobi.giza.compose.managers.ConfederationProfileManager
 import mobi.giza.compose.nostr.confederation.ConfederationProfileChangeStatus
 import mobi.giza.compose.nostr.confederation.ConfederationProfileStatements
 import mobi.giza.compose.nostr.GroupNostrProfile
+import mobi.giza.compose.database.model.GroupSignedEvent
+import mobi.giza.compose.nostr.GroupPost
 import mobi.giza.compose.managers.ConfederationProfileRefusal
 import mobi.giza.compose.managers.FrostSigningManager
 import mobi.giza.compose.managers.InboxReplies
@@ -124,10 +126,7 @@ class DatabaseConfederationRepository(
         }
 
     override fun observeProfileChanges(confederationId: HexKey): Flow<List<ConfederationProfileChangeStatus>> =
-        combine(
-            database.confederationDao().observeEventsForConfederation(confederationId),
-            database.groupSignedEventDao().observeCountByChatRoomIdAndKind(confederationId, MetadataEvent.KIND),
-        ) { rows, _ -> rows }.map { rows ->
+        database.confederationDao().observeEventsForConfederation(confederationId).map { rows ->
             ConfederationProfileManager.statusesFrom(rows, ConfederationProfileManager.profiles(database, confederationId), Clock.System.now().epochSeconds)
         }
 
@@ -144,10 +143,16 @@ class DatabaseConfederationRepository(
         ConfederationProfileManager.membership(database, confederationId)
 
     override fun observeProfile(confederationId: HexKey): Flow<GroupNostrProfile?> =
-        combine(
-            database.confederationDao().observeEventsForConfederation(confederationId),
-            database.groupSignedEventDao().observeCountByChatRoomIdAndKind(confederationId, MetadataEvent.KIND),
-        ) { _, _ -> Unit }.map { ConfederationProfileManager.profiles(database, confederationId).newestProfile }
+        database.confederationDao().observeEventsForConfederation(confederationId)
+            .map { ConfederationProfileManager.profiles(database, confederationId).newestProfile }
+
+    override fun observePosts(confederationId: HexKey): Flow<List<GroupPost>> =
+        database.confederationDao().observePosts(confederationId).map { rows ->
+            GroupPost.newestFirstAmong(
+                rows.map { GroupSignedEvent.fromEvent(it.toEvent(), chatRoomId = confederationId) }.filter { it.publicKey == confederationId },
+                confederationId,
+            )
+        }
 
     override suspend fun roleHolders(confederationId: HexKey): Map<HexKey, List<HexKey>> =
         ConfederationSigningManager.held(database, confederationId)?.plan?.let { plan ->

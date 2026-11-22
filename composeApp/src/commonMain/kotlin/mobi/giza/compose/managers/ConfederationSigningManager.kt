@@ -32,7 +32,9 @@ import kotlinx.coroutines.sync.withLock
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.model.ChatMessage
 import mobi.giza.compose.database.model.Confederation
+import mobi.giza.compose.database.model.ConfederationEvent
 import mobi.giza.compose.database.model.ConfederationSigningAttempt
+import mobi.giza.compose.database.model.ConfederationSigningHeard
 import mobi.giza.compose.database.model.ConfederationSigningMessage
 import mobi.giza.compose.database.model.ConfederationSigningStage
 import mobi.giza.compose.database.model.GroupSignedEvent
@@ -292,9 +294,21 @@ object ConfederationSigningManager {
         }
         val attemptId = ConfederationSigningEvents.parseSessionId(innerEvent.tags) ?: return@withLock
         val held = held(database, localChatRoom.chatRoom.id) ?: run {
-            logger.i("Signing message for ${localChatRoom.chatRoom.id.take(12)}, which is no confederation here; leaving it stored")
+            logger.i("Signing message for ${localChatRoom.chatRoom.id.take(12)}, which is no confederation here; dropping it")
             return@withLock
         }
+        // Kept, whatever happens next: a round can arrive before its proposal, and the attempt is
+        // rebuilt from what was heard (docs/confederation-room-removal.md, Phase 1).
+        database.confederationCeremonyDao().insertHeard(
+            ConfederationSigningHeard(
+                id = innerEvent.id,
+                confederationId = held.confederation.id,
+                sessionId = attemptId,
+                kind = innerEvent.kind,
+                pubKey = innerEvent.pubKey,
+                eventJson = innerEvent.toJson(),
+            )
+        )
         val attempt = if (innerEvent.kind == ConfederationSigningEvents.PROPOSAL) {
             acceptProposal(database, localChatRoom, held, innerEvent, attemptId, userPublicKey)
         } else {
@@ -573,6 +587,21 @@ object ConfederationSigningManager {
             ConfederationManager.record(database, signed)
             if (attempt.proposerPublicKey == attempt.userPublicKey) database.confederationDao().markOwn(signed.id, attempt.id)
         }
+        // A post: filed under the confederation, where its screen reads it and nothing depends on a
+        // room (docs/confederation-room-removal.md, D8).
+        if (signed.kind == TextNoteEvent.KIND) {
+            database.confederationDao().record(
+                ConfederationEvent(
+                    id = signed.id,
+                    kind = signed.kind,
+                    pubKey = signed.pubKey,
+                    proposalId = signed.id,
+                    eventCreatedAt = signed.createdAt,
+                    eventJson = signed.toJson(),
+                    confederationId = signed.pubKey,
+                )
+            )
+        }
         // A profile its groups decided: filed under the confederation beside the change it came from,
         // and owed to relays by the device that started the signing (docs/confederation-profile.md, D7).
         if (signed.kind == MetadataEvent.KIND) {
@@ -676,12 +705,12 @@ object ConfederationSigningManager {
         )
     }
 
+    /** Feeds in what was heard for [attempt] before its proposal arrived, by whichever path it came. */
     private suspend fun replayStoredMessages(database: GizaDatabase, held: Held, attempt: ConfederationSigningAttempt) {
-        database.marmotInnerEventDao()
-            .getByChatRoomAndKinds(attempt.confederationId, (ConfederationSigningEvents.ALL - ConfederationSigningEvents.PROPOSAL).toList())
-            .filter { ConfederationSigningEvents.parseSessionId(it.tags) == attempt.id }
-            .forEach { stored ->
-                val event = Event(stored.id, stored.publicKey, stored.createdAt.epochSeconds, stored.kind, stored.tags, stored.content, "")
+        database.confederationCeremonyDao().getHeardForSession(attempt.id)
+            .filter { it.kind != ConfederationSigningEvents.PROPOSAL }
+            .forEach { heard ->
+                val event = Event.fromJsonOrNull(heard.eventJson) ?: return@forEach
                 if (!record(database, held, database.confederationCeremonyDao().getAttempt(attempt.id) ?: return, event)) return
             }
     }

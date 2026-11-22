@@ -61,6 +61,10 @@ object DisappearingMessageSweeper {
             if (payload.giftWrapSealId == null && DisappearingMessages.classOf(payload.kind) == DisappearingMessages.ExpiryClass.Written) unsent += 1
         }
         val groupMessages = dao.sweepGroupMessages(now)
+        // A confederation's signing rounds, kept while their attempt runs and for the signing floor
+        // when this device holds none for them (docs/confederation-room-removal.md, Phase 1).
+        val heard = database.confederationCeremonyDao().sweepHeard(now - DisappearingMessages.SIGNING_FLOOR.seconds)
+        if (heard > 0) logger.i { "Forgot $heard confederation signing message(s)" }
         val swept = Swept(
             payloads = payloads + groupMessages,
             wraps = dao.deleteDueUnlinkedWraps(now),

@@ -19,6 +19,7 @@ import mobi.giza.compose.nostr.confederation.ConfederationStatus
 import mobi.giza.compose.nostr.confederation.ConfederationProfileChangeStatus
 import mobi.giza.compose.managers.ConfederationProfileManager
 import mobi.giza.compose.nostr.GroupNostrProfile
+import mobi.giza.compose.nostr.GroupPost
 import com.vitorpamplona.quartz.nip01Core.metadata.UserMetadata
 
 /**
@@ -134,6 +135,9 @@ interface ConfederationRepository {
 
     /** The newest profile the confederation has signed that this device holds, as it changes. */
     fun observeProfile(confederationId: HexKey): Flow<GroupNostrProfile?> = flowOf(null)
+
+    /** The posts the confederation has signed that this device holds, newest first (docs/confederation-room-removal.md, D8). */
+    fun observePosts(confederationId: HexKey): Flow<List<GroupPost>> = flowOf(emptyList())
 
     /** Who holds the confederation's roles, by group: empty on a device that holds no record of it. */
     suspend fun roleHolders(confederationId: HexKey): Map<HexKey, List<HexKey>> = emptyMap()

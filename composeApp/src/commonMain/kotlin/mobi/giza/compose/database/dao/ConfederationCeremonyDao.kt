@@ -97,4 +97,22 @@ interface ConfederationCeremonyDao {
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertSigningMessage(message: mobi.giza.compose.database.model.ConfederationSigningMessage): Long
+
+    /** Files a signing message heard by any path; a repeat changes nothing. */
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertHeard(heard: mobi.giza.compose.database.model.ConfederationSigningHeard): Long
+
+    @Query("SELECT * FROM ConfederationSigningHeard WHERE sessionId = :sessionId ORDER BY heardAt ASC, kind ASC")
+    suspend fun getHeardForSession(sessionId: String): List<mobi.giza.compose.database.model.ConfederationSigningHeard>
+
+    /**
+     * Forgets what was heard for attempts that have ended here, and, heard before [cutoff], what
+     * belongs to no attempt this device holds. Returns how many went.
+     */
+    @Query(
+        "DELETE FROM ConfederationSigningHeard WHERE " +
+            "sessionId IN (SELECT id FROM ConfederationSigningAttempt WHERE stage IN ('COMPLETE', 'FAILED')) " +
+            "OR (heardAt < :cutoff AND (sessionId IS NULL OR sessionId NOT IN (SELECT id FROM ConfederationSigningAttempt)))"
+    )
+    suspend fun sweepHeard(cutoff: kotlin.time.Instant): Int
 }
