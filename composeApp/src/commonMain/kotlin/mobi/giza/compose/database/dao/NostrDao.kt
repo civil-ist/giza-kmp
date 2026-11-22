@@ -9,6 +9,7 @@ import com.vitorpamplona.marmot.GroupEventResult
 import com.vitorpamplona.marmot.groups.MarmotGroupPolicy
 import com.vitorpamplona.marmot.groups.currentAdminIdentities
 import mobi.giza.compose.managers.GovernanceGate
+import mobi.giza.compose.managers.MarmotGroupName
 import mobi.giza.compose.nostr.frost.GovernanceEvents
 import mobi.giza.compose.nostr.frost.GovernanceCarrierEvent
 import mobi.giza.compose.nostr.frost.OwnCommitEvent
@@ -874,7 +875,12 @@ abstract class NostrDao(
                                         ChatRoom(
                                             id = nostrGroupId,
                                             userPublicKey = userPublicKey,
-                                            subject = group.roomName(),
+                                            // Under the same rule as a room this device
+                                            // makes, whoever made this one: an older Giza or
+                                            // a Bennu peer wrote `#name`, another client a
+                                            // bare name. The group's own state keeps what its
+                                            // creator wrote. docs/group-name-prefix.md, D4.
+                                            subject = group.roomName()?.let(MarmotGroupName::of),
                                             description = group.roomDescription(),
                                             initialGiftWrapPayloadId = decryptedGiftWrapPayload.id,
                                             createdAt = decryptedGiftWrapPayload.createdAt,
