@@ -765,10 +765,17 @@ fun ChatRoomDetailScreen(
                                             row = row,
                                             onClick = {
                                                 onNavigateToRoute.invoke(
-                                                    GroupDmSetupRoute(
-                                                        activeUserPublicKey = activeUserPublicKey,
-                                                        chatRoomId = chatRoomId,
-                                                    )
+                                                    if (row is GroupDmRow.Messages) {
+                                                        mobi.giza.compose.ui.composable.navigation.routes.GroupDmListRoute(
+                                                            activeUserPublicKey = activeUserPublicKey,
+                                                            chatRoomId = chatRoomId,
+                                                        )
+                                                    } else {
+                                                        GroupDmSetupRoute(
+                                                            activeUserPublicKey = activeUserPublicKey,
+                                                            chatRoomId = chatRoomId,
+                                                        )
+                                                    }
                                                 )
                                             }
                                         )
