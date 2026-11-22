@@ -22,6 +22,7 @@ import mobi.giza.compose.managers.GroupInboxManager
 import mobi.giza.compose.managers.InboxAnnouncements
 import mobi.giza.compose.managers.InboxKeyRitualManager
 import mobi.giza.compose.managers.InboxReplies
+import mobi.giza.compose.managers.InboxRotation
 import mobi.giza.compose.nostr.inbox.InboxKeyRitualEvents
 import mobi.giza.compose.repository.GroupInboxRepository
 
@@ -83,6 +84,7 @@ class DatabaseGroupInboxRepository(
                 relays = InboxAnnouncements.relaysOf(database, roomId),
                 setUpRefusal = InboxKeyRitualManager.refusal(database, localChatRoom, userPublicKey),
                 waitingOn = ceremony?.takeIf { it.isRunning }?.let { waitingOn(it) }.orEmpty(),
+                rotationOwed = InboxRotation.isOwed(database, localChatRoom, userPublicKey),
             )
         }
     }
