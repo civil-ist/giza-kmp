@@ -7,6 +7,12 @@ import mobi.giza.compose.ui.composable.BroadcastGroupSignedEventScreen
 import mobi.giza.compose.ui.composable.navigation.routes.AddGroupPostRoute
 import mobi.giza.compose.ui.composable.navigation.routes.ConfederationsRoute
 import mobi.giza.compose.ui.composable.navigation.routes.ConfederationProposalRoute
+import mobi.giza.compose.ui.composable.navigation.routes.ConfederationRoute
+import mobi.giza.compose.ui.composable.navigation.routes.EditConfederationProfileRoute
+import mobi.giza.compose.ui.composable.navigation.routes.ConfederationProfileChangeRoute
+import mobi.giza.compose.ui.composable.ConfederationScreen
+import mobi.giza.compose.ui.composable.EditConfederationProfileScreen
+import mobi.giza.compose.ui.composable.ConfederationProfileChangeScreen
 import mobi.giza.compose.ui.composable.navigation.routes.ConfederationRitualRoute
 import mobi.giza.compose.ui.composable.navigation.routes.ConfederationSigningRoute
 import mobi.giza.compose.ui.composable.ConfederationSigningScreen
@@ -1342,6 +1348,51 @@ fun GizaNavHost(
                     activeUserPublicKey = route.activeUserPublicKey,
                     chatRoomId = route.chatRoomId,
                     proposalId = route.proposalId,
+                    chatRepository = databaseChatRepository,
+                    confederationRepository = databaseConfederationRepository,
+                    onNavigateToRoute = { actionRoute -> navController.navigate(route = actionRoute) },
+                    onNavigateBack = { navController.popBackStack() }
+                )
+            }
+            composable<ConfederationRoute> { backStackEntry ->
+                val route = backStackEntry.toRoute<ConfederationRoute>()
+
+                ConfederationScreen(
+                    activeUserPublicKey = route.activeUserPublicKey,
+                    chatRoomId = route.chatRoomId,
+                    confederationId = route.confederationId,
+                    chatRepository = databaseChatRepository,
+                    confederationRepository = databaseConfederationRepository,
+                    onNavigateToRoute = { actionRoute -> navController.navigate(route = actionRoute) },
+                    onNavigateBack = { navController.popBackStack() }
+                )
+            }
+            composable<EditConfederationProfileRoute> { backStackEntry ->
+                val route = backStackEntry.toRoute<EditConfederationProfileRoute>()
+
+                EditConfederationProfileScreen(
+                    activeUserPublicKey = route.activeUserPublicKey,
+                    chatRoomId = route.chatRoomId,
+                    confederationId = route.confederationId,
+                    chatRepository = databaseChatRepository,
+                    confederationRepository = databaseConfederationRepository,
+                    onNavigateToRouteAndPopUpInclusive = { signingRoute ->
+                        // Replace the form so back returns to the confederation rather than to
+                        // an edit whose proposal has already gone to the group.
+                        navController.navigate(route = signingRoute) {
+                            popUpTo<EditConfederationProfileRoute> { inclusive = true }
+                        }
+                    },
+                    onNavigateBack = { navController.popBackStack() }
+                )
+            }
+            composable<ConfederationProfileChangeRoute> { backStackEntry ->
+                val route = backStackEntry.toRoute<ConfederationProfileChangeRoute>()
+
+                ConfederationProfileChangeScreen(
+                    activeUserPublicKey = route.activeUserPublicKey,
+                    chatRoomId = route.chatRoomId,
+                    changeId = route.changeId,
                     chatRepository = databaseChatRepository,
                     confederationRepository = databaseConfederationRepository,
                     onNavigateToRoute = { actionRoute -> navController.navigate(route = actionRoute) },

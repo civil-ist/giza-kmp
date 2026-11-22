@@ -334,6 +334,15 @@ class DatabaseChatRepository(
     override suspend fun confederationProposalCount(chatRoomId: String): Int =
         database.confederationDao().getProposalsNaming(chatRoomId).size
 
+    override suspend fun memberConfederations(chatRoomId: String): List<Pair<String, String>> = try {
+        mobi.giza.compose.managers.ConfederationProfileManager.confederationsOf(database, chatRoomId).mapNotNull { id ->
+            mobi.giza.compose.managers.ConfederationProfileManager.membership(database, id)?.let { id to it.name }
+        }
+    } catch (e: Throwable) {
+        logger.e("Error reading the confederations of $chatRoomId", e)
+        emptyList()
+    }
+
     override suspend fun canSignAsConfederation(chatRoomId: String): Boolean {
         if (!ExperimentalFeatures.confederation) return false
         val me = activeIdentity.value?.takeIf { it.canSign }?.nostrPublicKey ?: return false

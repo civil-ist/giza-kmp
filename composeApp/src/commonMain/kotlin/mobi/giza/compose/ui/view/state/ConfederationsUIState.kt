@@ -14,7 +14,13 @@ sealed interface ConfederationsUIState {
     ) : ConfederationsUIState
 
     /** One proposal, and how to name the group that made it. */
-    data class Item(val status: ConfederationStatus, val proposerName: String, val formed: Boolean = false)
+    data class Item(
+        val status: ConfederationStatus,
+        val proposerName: String,
+        val formed: Boolean = false,
+        /** The formed confederation's id, which its card opens. docs/confederation-profile.md, D1. */
+        val confederationId: String? = null,
+    )
 
     data class Error(val message: String) : ConfederationsUIState
 

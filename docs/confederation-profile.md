@@ -535,6 +535,18 @@ Tests: `ConfederationProfileScreensJvmTest`, covering each state, the gating of 
 the non-admin view built from the charter and kind:0 alone. `m3Audit` at budget, with no new
 `.dp` spacing, colour literal or title-case string.
 
+**Built.** `ConfederationProfileScreensJvmTest` 8/8; `m3Audit` at budget; `compileDebugKotlinAndroid`
+builds. Where it differs from the above:
+
+| what the phase said | what it turned out to be |
+|---|---|
+| `NostrProfileForm` | `widgets/NostrProfileFields.kt`: the five fields and a `NostrProfileFieldStates` holder whose `template` builds the kind:0. Its icons are now `Decorative`, since each sits beside its label; they carried hard-coded English descriptions before |
+| the edit screen's own view model | as said; its failure carries the profile-sized reason when there is one, so "too long for 12 groups" reaches the snackbar instead of a generic failure |
+| "Signing: waiting for Agora's admins" (D6) | the change's screen names the endorsing groups whose voucher this device has not yet seen. Phase 5 is what makes those vouchers arrive |
+| repository methods | on `ConfederationRepository` as interface defaults, so `NO_OP_CONFEDERATION_REPOSITORY` and every fake needed no change; `ProfileChangeProblem` says why a member cannot propose, which the screen and the form turn into words |
+| the group detail screen's row | `ChatRepository.memberConfederations`, by record or charter; each row reads "Member of Atlas" and opens the confederation |
+| the lines (Phase 3) open the change | `ChatTranscript` gains `onOpenConfederationProfileChange` and `onOpenConfederation`; the published line opens the confederation |
+
 ### Phase 5: from endorsement to signature (D5, D6)
 
 - The 30396 voucher message: posted by each role holder's device when its group's 9435 or 9436

@@ -17,6 +17,13 @@ import kotlinx.coroutines.flow.flowOf
 import com.vitorpamplona.quartz.nip01Core.metadata.MetadataEvent
 import mobi.giza.compose.managers.ConfederationProfileManager
 import mobi.giza.compose.nostr.confederation.ConfederationProfileChangeStatus
+import mobi.giza.compose.nostr.confederation.ConfederationProfileStatements
+import mobi.giza.compose.nostr.GroupNostrProfile
+import mobi.giza.compose.managers.ConfederationProfileRefusal
+import mobi.giza.compose.managers.FrostSigningManager
+import mobi.giza.compose.managers.InboxReplies
+import mobi.giza.compose.repository.ProfileChangeProblem
+import com.vitorpamplona.quartz.nip01Core.metadata.UserMetadata
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.model.Confederation
 import mobi.giza.compose.database.model.ConfederationCeremony
@@ -122,6 +129,85 @@ class DatabaseConfederationRepository(
             database.groupSignedEventDao().observeCountByChatRoomIdAndKind(confederationId, MetadataEvent.KIND),
         ) { rows, _ -> rows }.map { rows ->
             ConfederationProfileManager.statusesFrom(rows, ConfederationProfileManager.profiles(database, confederationId), Clock.System.now().epochSeconds)
+        }
+
+    override suspend fun membership(confederationId: HexKey): ConfederationProfileManager.Membership? =
+        ConfederationProfileManager.membership(database, confederationId)
+
+    override fun observeProfile(confederationId: HexKey): Flow<GroupNostrProfile?> =
+        combine(
+            database.confederationDao().observeEventsForConfederation(confederationId),
+            database.groupSignedEventDao().observeCountByChatRoomIdAndKind(confederationId, MetadataEvent.KIND),
+        ) { _, _ -> Unit }.map { ConfederationProfileManager.profiles(database, confederationId).newestProfile }
+
+    override suspend fun roleHolders(confederationId: HexKey): Map<HexKey, List<HexKey>> =
+        ConfederationSigningManager.held(database, confederationId)?.plan?.let { plan ->
+            plan.groups.associateWith { group -> plan.seats.filter { it.group == group }.map { it.admin } }
+        } ?: emptyMap()
+
+    override suspend fun formingProposalOf(confederationId: HexKey): HexKey? =
+        database.confederationCeremonyDao().getConfederation(confederationId)?.proposalId
+
+    override suspend fun holdsRoomOf(confederationId: HexKey): Boolean =
+        database.chatRoomDao().findChatRoomById(confederationId) != null
+
+    override suspend fun profileChangeProblem(chatRoomId: String, userPublicKey: HexKey, confederationId: HexKey): ProfileChangeProblem? {
+        val membership = ConfederationProfileManager.membership(database, confederationId) ?: return ProfileChangeProblem.NoRecord
+        if (!membership.includes(chatRoomId)) return ProfileChangeProblem.NotMember
+        val room = database.chatRoomDao().findChatRoomById(chatRoomId) ?: return ProfileChangeProblem.NotMember
+        if (room.chatRoom.mlsGroupState == null || room.chatRoom.leftGroupAt != null) return ProfileChangeProblem.CannotSign
+        if (!FrostSigningManager.canSign(database, chatRoomId)) return ProfileChangeProblem.CannotSign
+        if (RoomAdmins.of(database, chatRoomId)?.admins?.contains(userPublicKey) != true) return ProfileChangeProblem.NotAdmin
+        if (ConfederationManager.announcedInboxKey(database, chatRoomId, userPublicKey) == null) return ProfileChangeProblem.NoInbox
+        membership.othersThan(chatRoomId).firstOrNull { !InboxReplies.hasAnnouncedKey(database, it) }?.let {
+            return ProfileChangeProblem.GroupWithoutInbox(ConfederationManager.nameOf(database, it))
+        }
+        return null
+    }
+
+    override suspend fun proposingGroupsFor(userPublicKey: HexKey, confederationId: HexKey): List<HexKey> {
+        val membership = ConfederationProfileManager.membership(database, confederationId) ?: return emptyList()
+        return membership.groups.filter { profileChangeProblem(it, userPublicKey, confederationId) == null }
+    }
+
+    override suspend fun profileBaseOf(changeId: HexKey): UserMetadata? {
+        val change = ConfederationProfileManager.change(database, changeId) ?: return null
+        val profiles = ConfederationProfileManager.profiles(database, change.confederation)
+        val base = change.base?.let { id ->
+            database.confederationDao().getEvent(id)?.toEvent()
+                ?: database.groupSignedEventDao().getById(id)?.toEvent()
+        }
+        return base?.let(ConfederationProfileRefusal::metadataOf) ?: profiles.newestProfile?.metadata?.takeIf { change.base != null }
+    }
+
+    override suspend fun proposeProfileChange(
+        localChatRoom: LocalChatRoom,
+        userPublicKey: HexKey,
+        confederationId: HexKey,
+        tags: Array<Array<String>>,
+        content: String,
+    ): FrostSigningSession = ConfederationProfileManager.proposeChange(database, localChatRoom, userPublicKey, confederationId, tags, content)
+
+    override suspend fun proposeProfileEndorsement(localChatRoom: LocalChatRoom, userPublicKey: HexKey, changeId: HexKey): FrostSigningSession =
+        ConfederationProfileManager.proposeEndorsement(database, localChatRoom, userPublicKey, changeId)
+
+    override suspend fun proposeProfileObjection(localChatRoom: LocalChatRoom, userPublicKey: HexKey, changeId: HexKey, reason: String): FrostSigningSession =
+        ConfederationProfileManager.proposeObjection(database, localChatRoom, userPublicKey, changeId, reason)
+
+    override fun observePendingProfileAnswer(chatRoomId: String, changeId: HexKey): Flow<FrostSigningSession?> =
+        pendingProfileSession(chatRoomId) { rumor -> rumor.kind != ConfederationKinds.PROFILE_CHANGE && ConfederationProfileStatements.changeIdOf(rumor) == changeId }
+
+    override fun observePendingProfileChange(chatRoomId: String, confederationId: HexKey): Flow<FrostSigningSession?> =
+        pendingProfileSession(chatRoomId) { rumor -> rumor.kind == ConfederationKinds.PROFILE_CHANGE && ConfederationProfileStatements.confederationOf(rumor) == confederationId }
+
+    private fun pendingProfileSession(chatRoomId: String, matches: (Event) -> Boolean): Flow<FrostSigningSession?> =
+        database.frostSigningSessionDao().observeSessionsForChatRoom(chatRoomId).map { sessions ->
+            sessions.firstOrNull { local ->
+                local.session.stage != FrostSigningStage.COMPLETE &&
+                    local.session.stage != FrostSigningStage.FAILED &&
+                    ConfederationRefusal.Carried.from(database.confederationDao().getSigning(local.session.id)).rumor
+                        ?.takeIf { it.kind in ConfederationKinds.PROFILE_CHANGE_KINDS }?.let(matches) == true
+            }?.session
         }
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)

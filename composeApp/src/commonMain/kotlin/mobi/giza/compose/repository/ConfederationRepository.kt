@@ -17,6 +17,9 @@ import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
 import mobi.giza.compose.managers.ConfederationManager
 import mobi.giza.compose.nostr.confederation.ConfederationStatus
 import mobi.giza.compose.nostr.confederation.ConfederationProfileChangeStatus
+import mobi.giza.compose.managers.ConfederationProfileManager
+import mobi.giza.compose.nostr.GroupNostrProfile
+import com.vitorpamplona.quartz.nip01Core.metadata.UserMetadata
 
 /**
  * The confederation's events on this device, for the relay layer and the screens
@@ -120,6 +123,55 @@ interface ConfederationRepository {
     /** One change to a confederation's profile, as it changes; null while this device does not hold it. */
     fun observeProfileChange(changeId: HexKey): Flow<ConfederationProfileChangeStatus?> = flowOf(null)
 
+    /** A formed confederation as this device knows it: by its record, or by its charter. docs/confederation-profile.md, D1. */
+    suspend fun membership(confederationId: HexKey): ConfederationProfileManager.Membership? = null
+
+    /** The newest profile the confederation has signed that this device holds, as it changes. */
+    fun observeProfile(confederationId: HexKey): Flow<GroupNostrProfile?> = flowOf(null)
+
+    /** Who holds the confederation's roles, by group: empty on a device that holds no record of it. */
+    suspend fun roleHolders(confederationId: HexKey): Map<HexKey, List<HexKey>> = emptyMap()
+
+    /** The proposal the confederation was formed from, where this device holds it. */
+    suspend fun formingProposalOf(confederationId: HexKey): HexKey? = null
+
+    /** Whether this device holds the confederation's own room. */
+    suspend fun holdsRoomOf(confederationId: HexKey): Boolean = false
+
+    /**
+     * Why [userPublicKey] cannot put a change to [confederationId]'s profile to the group of
+     * [chatRoomId], or null when they can (D2).
+     */
+    suspend fun profileChangeProblem(chatRoomId: String, userPublicKey: HexKey, confederationId: HexKey): ProfileChangeProblem? =
+        ProfileChangeProblem.NoRecord
+
+    /** The member groups of [confederationId] this device is in whose statements [userPublicKey] can put to them. */
+    suspend fun proposingGroupsFor(userPublicKey: HexKey, confederationId: HexKey): List<HexKey> = emptyList()
+
+    /** What the change edits, read where this device holds it: the base, else the newest profile held. */
+    suspend fun profileBaseOf(changeId: HexKey): UserMetadata? = null
+
+    suspend fun proposeProfileChange(
+        localChatRoom: LocalChatRoom,
+        userPublicKey: HexKey,
+        confederationId: HexKey,
+        tags: Array<Array<String>>,
+        content: String,
+    ): FrostSigningSession = throw UnsupportedOperationException("No confederation here")
+
+    suspend fun proposeProfileEndorsement(localChatRoom: LocalChatRoom, userPublicKey: HexKey, changeId: HexKey): FrostSigningSession =
+        throw UnsupportedOperationException("No confederation here")
+
+    /** An objection; from the group that proposed the change, its withdrawal. */
+    suspend fun proposeProfileObjection(localChatRoom: LocalChatRoom, userPublicKey: HexKey, changeId: HexKey, reason: String): FrostSigningSession =
+        throw UnsupportedOperationException("No confederation here")
+
+    /** A session in [chatRoomId]'s group over an answer to [changeId] that has not finished, if any: one at a time. */
+    fun observePendingProfileAnswer(chatRoomId: String, changeId: HexKey): Flow<FrostSigningSession?> = flowOf(null)
+
+    /** A session in [chatRoomId]'s group proposing a change to [confederationId]'s profile that has not finished, if any. */
+    fun observePendingProfileChange(chatRoomId: String, confederationId: HexKey): Flow<FrostSigningSession?> = flowOf(null)
+
     companion object {
         /** Holds nothing and proposes nothing: for screens and tests with no confederation behind them. */
         val NO_OP_CONFEDERATION_REPOSITORY: ConfederationRepository = object : ConfederationRepository {
@@ -164,4 +216,25 @@ interface ConfederationRepository {
             override suspend fun declineSigning(attemptId: String) = Unit
         }
     }
+}
+
+/** Why a member cannot put a change to a confederation's profile to their group (docs/confederation-profile.md, D2). */
+sealed interface ProfileChangeProblem {
+    /** This device knows neither the confederation's record nor its charter. */
+    data object NoRecord : ProfileChangeProblem
+
+    /** This group is not one of the confederation's. */
+    data object NotMember : ProfileChangeProblem
+
+    /** The room is closed, or this device holds no share of the group's key. */
+    data object CannotSign : ProfileChangeProblem
+
+    /** The member is not one of the group's admins. */
+    data object NotAdmin : ProfileChangeProblem
+
+    /** This device does not hold the inbox key the group has announced. */
+    data object NoInbox : ProfileChangeProblem
+
+    /** Another member group has announced no inbox, so it cannot be asked. */
+    data class GroupWithoutInbox(val name: String) : ProfileChangeProblem
 }

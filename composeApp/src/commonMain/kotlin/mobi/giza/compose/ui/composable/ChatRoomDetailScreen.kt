@@ -21,6 +21,7 @@ import mobi.giza.compose.ui.composable.navigation.routes.GroupInboxSettingsRoute
 import mobi.giza.compose.ui.view.state.InboxRowSummary
 import androidx.compose.material.icons.filled.Mail
 import mobi.giza.compose.ui.composable.navigation.routes.ConfederationsRoute
+import mobi.giza.compose.ui.composable.navigation.routes.ConfederationRoute
 import mobi.giza.compose.ui.composable.navigation.routes.GroupDmSetupRoute
 import mobi.giza.compose.ui.view.state.GroupDmRow
 import androidx.compose.material.icons.filled.Mail
@@ -34,6 +35,7 @@ import mobi.giza.compose.resources.only_its_admins_read_them
 import mobi.giza.compose.ExperimentalFeatures
 import androidx.compose.material.icons.filled.Hub
 import mobi.giza.compose.resources.confederations
+import mobi.giza.compose.resources.member_of_confederation
 import mobi.giza.compose.resources.no_confederations_yet
 import mobi.giza.compose.resources.one_confederation_proposal
 import mobi.giza.compose.resources.n_confederation_proposals
@@ -825,6 +827,26 @@ fun ChatRoomDetailScreen(
                                                 }
                                             }
                                         }
+                                    }
+                                }
+
+                                // Each formed confederation this group is in, which opens it: its
+                                // profile, its groups, and the changes to its profile.
+                                // docs/confederation-profile.md, D1.
+                                chatRoomDetailUIState.memberConfederations.forEach { (confederationId, name) ->
+                                    item {
+                                        MemberConfederationRow(
+                                            name = name,
+                                            onClick = {
+                                                onNavigateToRoute.invoke(
+                                                    ConfederationRoute(
+                                                        activeUserPublicKey = activeUserPublicKey,
+                                                        chatRoomId = chatRoomId,
+                                                        confederationId = confederationId,
+                                                    )
+                                                )
+                                            },
+                                        )
                                     }
                                 }
 
@@ -2313,6 +2335,24 @@ private fun GroupInboxRow(
 }
 
 /** The row that opens a group's confederations: how many proposals name it. docs/confederation.md. */
+/** A formed confederation this group is a member of. docs/confederation-profile.md, D1. */
+@Composable
+private fun MemberConfederationRow(
+    name: String,
+    onClick: () -> Unit,
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        onClick = onClick
+    ) {
+        ListItem(
+            leadingContent = { Icon(Icons.Default.Hub, contentDescription = Decorative) },
+            trailingContent = { Icon(Icons.Default.ChevronRight, contentDescription = Decorative) },
+            headlineContent = { Text(text = stringResource(Res.string.member_of_confederation, name), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        )
+    }
+}
+
 @Composable
 private fun ConfederationsRow(
     proposalCount: Int,

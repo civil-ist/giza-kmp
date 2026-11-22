@@ -48,7 +48,7 @@ class ConfederationsViewModel(
             combine(
                 confederationRepository.observeStatusesNaming(chatRoomId),
                 confederationRepository.observeConfederationsOf(chatRoomId),
-            ) { statuses, formed -> statuses to formed.map { it.proposalId }.toSet() }.collect { (statuses, formed) ->
+            ) { statuses, formed -> statuses to formed.associate { it.proposalId to it.id } }.collect { (statuses, formed) ->
                 confederationsUIState = ConfederationsUIState.Loaded(
                     localChatRoom = localChatRoom,
                     proposals = statuses.map { status ->
@@ -56,6 +56,7 @@ class ConfederationsViewModel(
                             status = status,
                             proposerName = confederationRepository.nameOf(status.proposal.proposingGroup, chatRoomId),
                             formed = status.proposal.id in formed,
+                            confederationId = formed[status.proposal.id],
                         )
                     },
                     canPropose = canPropose,
