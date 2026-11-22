@@ -495,6 +495,14 @@ This document and its row in [README.md](./README.md). Then, before code:
 - a ceremony waits on the coordinator's 30383 (Phase 7 flips it);
 - only the coordinator's device makes the confederation's room (Phase 8 flips it).
 
+**Done.** Two of the four were pinned already: `ConfederationNetworkJvmTest`'s "the coordinator's
+device says what forming it would take, and nobody else's says anything" (`outcome` is null on
+every other device) and `ConfederationCeremonyJvmTest`'s "a member's key package missing holds the
+room back, and nobody else's device makes it". The other two are new tests in
+`ConfederationCeremonyJvmTest` rather than a file of their own, since they need its devices:
+"today an opening sent by anyone but the coordinator is refused" and "today every device waits on
+the coordinator's broadcast".
+
 ### Phase 2: the wire, and the storage
 
 `K/nostr/confederation/`:

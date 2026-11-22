@@ -335,6 +335,33 @@ class ConfederationCeremonyJvmTest {
         ceremonies(opened.id).values.forEach { assertEquals(ConfederationCeremonyStage.COMPLETE, it?.stage, it?.failureReason) }
     }
 
+    // ---- pinned before the coordinator goes (docs/confederation-without-coordinator.md, Phase 1)
+
+    @Test
+    fun `today an opening sent by anyone but the coordinator is refused`() {
+        val (host, proposalId) = network(listOf(listOf(11, 12, 13), listOf(21, 22, 23), listOf(31, 32, 33)))
+        val opened = open(host, proposalId)
+        val impostor = npub(secret(21))
+        pump { payload -> if (payload.kind == ConfederationRitualEvents.OPENING) payload.copy(publicKey = impostor) else payload }
+        ceremonies(opened.id).filterKeys { it != host.person && it != impostor }.values.forEach {
+            assertEquals(ConfederationCeremonyStage.FAILED, it?.stage)
+            assertTrue(it!!.failureReason!!.contains("someone other than the proposal's coordinator"), it.failureReason)
+        }
+    }
+
+    @Test
+    fun `today every device waits on the coordinator's broadcast`() {
+        val (host, proposalId) = network(listOf(listOf(11, 12, 13), listOf(21, 22, 23), listOf(31, 32, 33)))
+        val opened = open(host, proposalId)
+        pump()
+        joinAll(opened.id)
+        // The broadcast never arrives: it is turned into a kind nobody reads.
+        pump { payload -> if (payload.kind == ConfederationRitualEvents.BROADCAST) payload.copy(kind = 30386) else payload }
+        ceremonies(opened.id).filterKeys { it != host.person }.values.forEach {
+            assertEquals(ConfederationCeremonyStage.DEALING, it?.stage, "every dealing is in, and still nobody moves")
+        }
+    }
+
     // ---- Phase 13: the confederation's room ----------------------------------------------
 
     private fun formed(): Pair<Device, mobi.giza.compose.database.model.Confederation> {
