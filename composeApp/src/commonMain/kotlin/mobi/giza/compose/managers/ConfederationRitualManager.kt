@@ -1,5 +1,6 @@
 package mobi.giza.compose.managers
 
+import mobi.giza.compose.database.repository.DisappearingSettingsStore
 import co.touchlab.kermit.Logger
 import com.vitorpamplona.crypto.random.RandomInstance
 import com.vitorpamplona.quartz.nip01Core.core.Event
@@ -577,12 +578,15 @@ object ConfederationRitualManager {
     ) {
         val people = plan?.people
             ?: (localChatRoom.localParticipants.map { it.participant.participantPublicKey } + localChatRoom.chatRoom.userPublicKey)
-        val tags = people.filter { it != ceremony.userPublicKey }.sorted().map { arrayOf("p", it) }.toTypedArray() + arrayOf(
+        val baseTags = people.filter { it != ceremony.userPublicKey }.sorted().map { arrayOf("p", it) }.toTypedArray() + arrayOf(
             ConfederationRitualEvents.sessionTag(ceremony.id),
             arrayOf(ConfederationRitualEvents.PROPOSAL_TAG, ceremony.proposalId),
             arrayOf(ConfederationRitualEvents.ATTEMPT_TAG, ceremony.attempt.toString()),
         )
         val createdAt = Clock.System.now().epochSeconds
+        // Expires after at least the ceremony floor, stamped before the id is hashed
+        // (docs/disappearing-messages.md, D2).
+        val tags = DisappearingSettingsStore(database).stamp(localChatRoom.chatRoom.id, ceremony.userPublicKey, kind, createdAt, baseTags)
         val id = EventHasher.hashId(pubKey = ceremony.userPublicKey, createdAt = createdAt, kind = kind, tags = tags, content = content)
         database.giftWrapPayloadDao().upsert(
             GiftWrapPayload(
