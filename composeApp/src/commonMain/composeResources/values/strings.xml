@@ -744,6 +744,10 @@
     <string name="joining_gives_you_a_share">Joining gives you a share of the confederation's key for each group you are an admin of. Everything after joining runs by itself.</string>
     <string name="abandon_the_key_ceremony">Abandon the key ceremony</string>
     <string name="this_device_holds_no_key_ceremony">This device holds no key ceremony for this proposal</string>
+    <string name="the_others_have_started_without_you">The others have started the key ceremony. It cannot go on until you join.</string>
+    <string name="this_room_runs_a_key_ceremony">This room runs a confederation's key ceremony.</string>
+    <string name="this_room_waits_for_you_to_join">This room runs a confederation's key ceremony, and it cannot go on until you join.</string>
+    <string name="open_the_key_ceremony">Open the key ceremony</string>
     <string name="ceremony_step_host_keys">Host keys</string>
     <string name="ceremony_step_contributions">Contributions</string>
     <string name="ceremony_step_authorizations">Authorizations</string>

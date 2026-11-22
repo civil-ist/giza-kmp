@@ -152,6 +152,30 @@ object ConfederationRitualManager {
     fun isAwaitingJoin(ceremony: ConfederationCeremony): Boolean = ceremony.isRunning && ceremony.approvedAt == null
 
     /**
+     * The roster [userPublicKey] would join [proposalId]'s ceremony over, or why they cannot: what
+     * [join] checks before it makes anything. Lets a screen offer the join on a device that holds
+     * no ceremony yet, since nothing is made here until its owner joins.
+     */
+    suspend fun joinable(database: GizaDatabase, proposalId: HexKey, userPublicKey: HexKey): Either<String, Plan> =
+        when (val built = basisFor(database, proposalId)) {
+            is Either.Left -> built
+            is Either.Right -> eligibility(database, built.value, userPublicKey)
+        }
+
+    /**
+     * The proposal whose key ceremony runs in [chatRoomId], or null when it carries none this device
+     * holds the proposal for. Read from the ceremony messages filed there, sent or received: the
+     * room is made by the first one to arrive, so on a device whose owner has not joined, those
+     * messages are all the room has to say what it is for.
+     */
+    suspend fun proposalOfRoom(database: GizaDatabase, chatRoomId: String): HexKey? =
+        database.giftWrapPayloadDao()
+            .getByChatRoomAndKinds(chatRoomId, ConfederationRitualEvents.ALL.toList())
+            .mapNotNull { ConfederationRitualEvents.parseProposalId(it.tags) }
+            .distinct()
+            .lastOrNull { database.confederationDao().getEvent(it) != null }
+
+    /**
      * Joins the key ceremony for [proposalId] as [userPublicKey]: the one thing a member is asked,
      * offered to every admin of every group once every group has accepted (D7). Makes the ceremony
      * and its room here, sends this person's 30381, and replays what others sent first.

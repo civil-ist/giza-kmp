@@ -25,6 +25,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -39,6 +40,8 @@ import mobi.giza.compose.resources.ceremony_step_done
 import mobi.giza.compose.resources.ceremony_step_host_keys
 import mobi.giza.compose.resources.ceremony_step_shares_stored
 import mobi.giza.compose.resources.ceremony_waiting_on
+import mobi.giza.compose.resources.could_not_join_the_key_ceremony
+import mobi.giza.compose.resources.the_others_have_started_without_you
 import mobi.giza.compose.resources.confederation_groups
 import mobi.giza.compose.resources.confederation_groups_to_act
 import mobi.giza.compose.resources.group_signs_with
@@ -56,6 +59,7 @@ import mobi.giza.compose.ui.composable.widgets.LocalCanSign
 import mobi.giza.compose.ui.composable.widgets.LocalSnackbarHostState
 import mobi.giza.compose.ui.composable.widgets.NavigateBackButton
 import mobi.giza.compose.ui.composable.widgets.ScreenStateTransition
+import mobi.giza.compose.ui.composable.widgets.rememberNotifier
 import mobi.giza.compose.ui.theme.readableContent
 import mobi.giza.compose.ui.theme.spacing
 import mobi.giza.compose.ui.view.model.ConfederationRitualViewModel
@@ -91,6 +95,8 @@ fun ConfederationRitualScreen(
     }
     val state by viewModel.uiState.collectAsState()
     val identityCanSign = LocalCanSign.current
+    val notify = rememberNotifier(rememberCoroutineScope())
+    val couldNotJoin = stringResource(Res.string.could_not_join_the_key_ceremony)
 
     Scaffold(
         snackbarHost = { SnackbarHost(LocalSnackbarHostState.current) },
@@ -109,6 +115,35 @@ fun ConfederationRitualScreen(
                     modifier = Modifier.padding(padding),
                     message = stringResource(Res.string.this_device_holds_no_key_ceremony),
                 )
+
+                // A device that heard the others start without it: nothing is made here until its
+                // owner joins, so this is the join, offered where they came looking for it.
+                is ConfederationRitualUIState.Joinable -> Column(
+                    modifier = Modifier.padding(padding).readableContent().fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(MaterialTheme.spacing.screenMargin),
+                    verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.itemGap),
+                ) {
+                    Text(text = current.name, style = MaterialTheme.typography.headlineSmall)
+                    Text(text = stringResource(Res.string.confederation_groups_to_act, current.threshold, current.groups.size))
+                    Text(text = stringResource(Res.string.the_others_have_started_without_you))
+                    if (identityCanSign) {
+                        Text(
+                            text = stringResource(Res.string.joining_gives_you_a_share),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Button(
+                            modifier = Modifier.fillMaxWidth(),
+                            enabled = !current.isActing,
+                            onClick = { viewModel.joinFirst(onFailure = { notify(couldNotJoin) }) },
+                        ) {
+                            Text(stringResource(Res.string.join_the_key_ceremony))
+                        }
+                    }
+                    HorizontalDivider()
+                    GroupRolesList(current.groups)
+                }
 
                 is ConfederationRitualUIState.Loaded -> Column(
                     modifier = Modifier.padding(padding).readableContent().fillMaxSize()
@@ -153,13 +188,7 @@ fun ConfederationRitualScreen(
                     }
 
                     HorizontalDivider()
-                    Text(text = stringResource(Res.string.confederation_groups), style = MaterialTheme.typography.titleSmall)
-                    current.groups.forEach { group ->
-                        ListItem(
-                            headlineContent = { Text(stringResource(Res.string.group_signs_with, group.name, group.threshold, group.admins.size)) },
-                            supportingContent = { Text(group.admins.joinToString()) },
-                        )
-                    }
+                    GroupRolesList(current.groups)
 
                     if (ceremony.isRunning) {
                         HorizontalDivider()
@@ -185,6 +214,18 @@ fun ConfederationRitualScreen(
                 }
             }
         }
+    }
+}
+
+/** Each group, its threshold, and the admins who hold a role for it. */
+@Composable
+private fun GroupRolesList(groups: List<ConfederationRitualUIState.GroupRoles>) {
+    Text(text = stringResource(Res.string.confederation_groups), style = MaterialTheme.typography.titleSmall)
+    groups.forEach { group ->
+        ListItem(
+            headlineContent = { Text(stringResource(Res.string.group_signs_with, group.name, group.threshold, group.admins.size)) },
+            supportingContent = { Text(group.admins.joinToString()) },
+        )
     }
 }
 

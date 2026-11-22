@@ -16,6 +16,7 @@ import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MoreVert
@@ -29,6 +30,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
@@ -50,6 +52,11 @@ import mobi.giza.compose.repository.NostrRepository
 import mobi.giza.compose.ui.composable.navigation.routes.ConfederationSigningRoute
 import mobi.giza.compose.ui.composable.navigation.routes.ChatRoomDetailRoute
 import mobi.giza.compose.ui.composable.navigation.routes.DkgRitualRoute
+import mobi.giza.compose.ui.composable.navigation.routes.ConfederationRitualRoute
+import mobi.giza.compose.ui.view.state.KeyCeremonyLink
+import mobi.giza.compose.resources.open_the_key_ceremony
+import mobi.giza.compose.resources.this_room_runs_a_key_ceremony
+import mobi.giza.compose.resources.this_room_waits_for_you_to_join
 import mobi.giza.compose.ui.composable.navigation.routes.ProposalListRoute
 import mobi.giza.compose.ui.composable.navigation.routes.proposalDestination
 import mobi.giza.compose.ui.composable.navigation.routes.Route
@@ -180,6 +187,20 @@ fun ChatRoomMessagingScreen(
                     Column(
                         modifier = Modifier.padding(innerPadding).readableContent().fillMaxSize()
                     ) {
+                        // A confederation's key ceremony runs in this room. The room is made by the
+                        // first message to arrive, before its owner has joined, and the join is not
+                        // in the transcript, so this is the way from here to it.
+                        chatRoomDetailUIState.keyCeremony?.let { link ->
+                            KeyCeremonyBanner(
+                                link = link,
+                                onOpen = {
+                                    onNavigateToRoute.invoke(
+                                        ConfederationRitualRoute(activeUserPublicKey = activeUserPublicKey, proposalId = link.proposalId)
+                                    )
+                                },
+                            )
+                        }
+
                         Column(
                             modifier = Modifier.weight(1f).fillMaxWidth()
                         ) {
@@ -509,6 +530,30 @@ private fun ChatRoomMessagingScreenPreview() {
                 onNavigateToRoute = {},
                 onNavigateBack = {},
             )
+        }
+    }
+}
+
+/** Where a key ceremony's room leads: to the ceremony, and, until its owner joins, to the join. */
+@Composable
+private fun KeyCeremonyBanner(link: KeyCeremonyLink, onOpen: () -> Unit) {
+    val container = if (link.joined) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.secondaryContainer
+    val content = if (link.joined) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSecondaryContainer
+    Surface(modifier = Modifier.fillMaxWidth(), color = container, contentColor = content) {
+        Row(
+            modifier = Modifier.padding(start = MaterialTheme.spacing.containerPadding, end = MaterialTheme.spacing.compactPadding),
+            horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.itemGap),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Icons.Default.Key, contentDescription = Decorative)
+            Text(
+                modifier = Modifier.weight(1f).padding(vertical = MaterialTheme.spacing.compactPadding),
+                text = stringResource(if (link.joined) Res.string.this_room_runs_a_key_ceremony else Res.string.this_room_waits_for_you_to_join),
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            TextButton(onClick = onOpen) {
+                Text(stringResource(Res.string.open_the_key_ceremony))
+            }
         }
     }
 }

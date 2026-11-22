@@ -391,6 +391,12 @@ class DatabaseChatRepository(
         return proposeAsConfederation(localChatRoom, kind, tags, content)
     }
 
+    override suspend fun keyCeremonyOfRoom(chatRoomId: String): mobi.giza.compose.ui.view.state.KeyCeremonyLink? {
+        val proposalId = ConfederationRitualManager.proposalOfRoom(database, chatRoomId) ?: return null
+        val joined = database.confederationCeremonyDao().getLatestForProposal(proposalId)?.approvedAt != null
+        return mobi.giza.compose.ui.view.state.KeyCeremonyLink(proposalId = proposalId, joined = joined)
+    }
+
     override suspend fun confederationOfRoom(chatRoomId: String): String? =
         database.confederationCeremonyDao().getConfederation(chatRoomId)
             ?.takeIf { ConfederationFormation.verifies(it) }
