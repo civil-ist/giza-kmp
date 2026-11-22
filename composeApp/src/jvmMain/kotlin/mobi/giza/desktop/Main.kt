@@ -38,6 +38,19 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import mobi.giza.compose.GizaApp
 import mobi.giza.compose.GizaGlobal
+import mobi.giza.compose.AppLifecycle
+import mobi.giza.compose.ExperimentalFeatures
+import mobi.giza.compose.notifications.DesktopNotifier
+import mobi.giza.compose.resources.still_running
+import mobi.giza.compose.resources.still_running_detail
+import mobi.giza.compose.resources.tray_open
+import mobi.giza.compose.resources.tray_quit
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.window.Notification
+import androidx.compose.ui.window.Tray
+import androidx.compose.ui.window.rememberTrayState
+import java.awt.SystemTray
+import mobi.giza.compose.GizaRuntime
 import mobi.giza.compose.PlatformContext
 import mobi.giza.compose.defaultGizaDir
 import mobi.giza.compose.resources.Res
@@ -64,9 +77,55 @@ import java.io.File
 fun main() = application {
     val appDir = remember { defaultGizaDir().apply { mkdirs() } }
 
+    // Closed to the tray rather than quit, where there is a tray and syncing while closed is on:
+    // the process is what receives, so the window is only one way of looking at it. Some Linux
+    // sessions have no tray, and there closing quits, as it always did.
+    // docs/notifications-and-background-sync.md, Phase 12.
+    val trayAvailable = remember { ExperimentalFeatures.backgroundSync && SystemTray.isSupported() }
+    val trayState = rememberTrayState()
+    var windowVisible by remember { mutableStateOf(true) }
+    var toldStillRunning by remember { mutableStateOf(false) }
+    val appName = stringResource(Res.string.app_name)
+    val stillRunning = stringResource(Res.string.still_running)
+    val stillRunningDetail = stringResource(Res.string.still_running_detail)
+
+    // A hidden window is nobody looking, whatever its lifecycle says; the policy posts for the
+    // room that was open in it.
+    LaunchedEffect(windowVisible) {
+        if (windowVisible) AppLifecycle.enteredForeground() else AppLifecycle.enteredBackground()
+    }
+
+    if (trayAvailable) {
+        DisposableEffect(trayState) {
+            DesktopNotifier.sink = { title, body -> trayState.sendNotification(Notification(title, body, Notification.Type.None)) }
+            onDispose { DesktopNotifier.sink = null }
+        }
+        Tray(
+            icon = painterResource(Res.drawable.compose_multiplatform),
+            state = trayState,
+            tooltip = appName,
+            onAction = { windowVisible = true },
+            menu = {
+                Item(stringResource(Res.string.tray_open), onClick = { windowVisible = true })
+                Item(stringResource(Res.string.tray_quit), onClick = ::exitApplication)
+            },
+        )
+    }
+
     Window(
-        onCloseRequest = ::exitApplication,
-        title = stringResource(Res.string.app_name),
+        onCloseRequest = {
+            if (trayAvailable) {
+                windowVisible = false
+                if (!toldStillRunning) {
+                    toldStillRunning = true
+                    trayState.sendNotification(Notification(stillRunning, stillRunningDetail, Notification.Type.Info))
+                }
+            } else {
+                exitApplication()
+            }
+        },
+        visible = windowVisible,
+        title = appName,
         // The title bar and taskbar on Windows and X11. It is the in-app logo, the same one
         // the QR codes carry. The installers' icons are the .icns/.ico/.png named in
         // build.gradle.kts; the macOS dock and GNOME on Wayland take theirs from the bundle
@@ -103,12 +162,25 @@ fun main() = application {
         GizaTheme {
             if (unlocked) {
                 val navController = rememberNavController()
+                // After the passphrase, never before: the runtime's database and engines are
+                // the first things that read the key store. docs/notifications-and-background-sync.md, D4.
+                val runtime = remember {
+                    // A minimised window is reported as stopped, which would close every
+                    // subscription; a desktop process is not suspended, so it keeps them for as
+                    // long as it runs. docs/notifications-and-background-sync.md, Phase 8.
+                    AppLifecycle.keepConnected(AppLifecycle.KEEP_DESKTOP)
+                    GizaRuntime.getOrCreate {
+                        GizaRuntime(
+                            gizaGlobal = GizaGlobal(platformContext = PlatformContext(appDir)),
+                            phoenixGlobal = PhoenixGlobal(
+                                ctx = fr.acinq.phoenix.utils.PlatformContext(applicationDir = appDir),
+                            ),
+                        )
+                    }
+                }
                 GizaApp(
                     navController = navController,
-                    gizaGlobal = GizaGlobal(platformContext = PlatformContext(appDir)),
-                    phoenixGlobal = PhoenixGlobal(
-                        ctx = fr.acinq.phoenix.utils.PlatformContext(applicationDir = appDir),
-                    ),
+                    runtime = runtime,
                 )
             } else {
                 PassphraseGate(appDir = appDir, onUnlocked = { unlocked = true })

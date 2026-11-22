@@ -27,6 +27,8 @@ import mobi.giza.compose.database.dao.GroupDmDao
 import mobi.giza.compose.database.dao.GroupKeyStateDao
 import mobi.giza.compose.database.dao.GroupSignedEventDao
 import mobi.giza.compose.database.dao.GroupInboxDao
+import mobi.giza.compose.database.dao.NotificationDao
+import mobi.giza.compose.database.migrations.ReadMarkMigrationSpec
 import mobi.giza.compose.database.dao.InboxKeyDao
 import mobi.giza.compose.database.dao.InReplyToRelationDao
 import mobi.giza.compose.database.dao.KeyShareDao
@@ -115,6 +117,7 @@ import mobi.giza.compose.database.model.NegentropySynchronizeRequest
 import mobi.giza.compose.database.model.NegentropySynchronizeResult
 import mobi.giza.compose.database.model.NostrEvent
 import mobi.giza.compose.database.model.NostrEventRelay
+import mobi.giza.compose.database.model.NotificationLedger
 import mobi.giza.compose.database.model.Participant
 import mobi.giza.compose.database.model.Post
 import mobi.giza.compose.database.model.Profile
@@ -209,6 +212,7 @@ val GENESIS_AT = Instant.fromEpochMilliseconds(1231006505000L)
         NegentropySynchronizeResult::class,
         NostrEvent::class,
         NostrEventRelay::class,
+        NotificationLedger::class,
         Participant::class,
         Post::class,
         Profile::class,
@@ -222,7 +226,7 @@ val GENESIS_AT = Instant.fromEpochMilliseconds(1231006505000L)
         UnsignedNostrEvent::class,
         Zap::class
     ],
-    version = 47,
+    version = 48,
     autoMigrations = [
         // v2 only adds the DkgSession/DkgParticipantMessage tables, so Room can
         // generate the migration itself — nothing existing changes shape.
@@ -506,6 +510,11 @@ val GENESIS_AT = Instant.fromEpochMilliseconds(1231006505000L)
         // Phase 4): GroupEcdhRound, GroupEcdhPartial, GroupConversationKey, GroupDmWrap,
         // GroupDmMessage and GroupDmOutbound. New tables only, so Room generates it.
         AutoMigration(from = 46, to = 47),
+        // v48 adds notifications' storage (docs/notifications-and-background-sync.md, Phase 3):
+        // ChatRoom.lastReadMessageId, ChatRoom.notifications and the NotificationLedger table.
+        // Room generates the shape; ReadMarkMigrationSpec then marks every existing room read up
+        // to its newest line, so an upgrade does not turn the user's whole history unread.
+        AutoMigration(from = 47, to = 48, spec = ReadMarkMigrationSpec::class),
     ]
 )
 @ConstructedBy(GizaDatabaseConstructor::class)
@@ -556,6 +565,8 @@ abstract class GizaDatabase: RoomDatabase() {
     abstract fun inboxKeyDao(): InboxKeyDao
 
     abstract fun groupInboxDao(): GroupInboxDao
+
+    abstract fun notificationDao(): NotificationDao
 
 
 

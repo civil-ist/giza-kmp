@@ -44,6 +44,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 import mobi.giza.compose.database.GENESIS_AT
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.model.ChatMessage
@@ -207,6 +208,18 @@ class DatabaseChatRepository(
 
     override suspend fun observeChatRoomListByPublicKey(publicKey: String): Flow<List<LocalChatRoom>> {
         return database.chatRoomDao().observeChatRoomListByUserPublicKey(publicKey)
+    }
+
+    override suspend fun markChatRoomRead(chatRoomId: String) {
+        database.notificationDao().markAllRead(chatRoomId)
+    }
+
+    override fun observeUnreadCounts(publicKey: String): Flow<Map<String, mobi.giza.compose.database.dao.RoomUnread>> =
+        database.notificationDao().observeUnreadCounts(publicKey)
+            .map { counts -> counts.associateBy { it.chatRoomId } }
+
+    override suspend fun setChatRoomNotifications(chatRoomId: String, notifications: String) {
+        database.notificationDao().setNotifications(chatRoomId, notifications)
     }
 
     override suspend fun getChatRoomListByPublicKey(publicKey: String): List<LocalChatRoom> {

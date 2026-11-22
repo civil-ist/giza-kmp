@@ -13,7 +13,6 @@ import mobi.giza.compose.network.platformHttpClientEngineFactory
 import mobi.giza.compose.ui.composable.navigation.GizaNavHost
 import mobi.giza.compose.ui.composable.widgets.ProvideSnackbarHost
 import mobi.giza.compose.ui.theme.GizaTheme
-import fr.acinq.phoenix.PhoenixGlobal
 
 /**
  * Coil's default ktor fetcher builds a bare `HttpClient()`, whose engine is whichever the
@@ -26,8 +25,7 @@ private val imageHttpClient by lazy { HttpClient(platformHttpClientEngineFactory
 @Composable
 fun GizaApp(
     navController: NavHostController,
-    gizaGlobal: GizaGlobal,
-    phoenixGlobal: PhoenixGlobal
+    runtime: GizaRuntime,
 ) {
     setSingletonImageLoaderFactory { context ->
         ImageLoader.Builder(context)
@@ -48,8 +46,7 @@ fun GizaApp(
             // every composable between it and the Scaffold.
             ProvideSnackbarHost {
                 GizaNavHost(
-                    gizaGlobal = gizaGlobal,
-                    phoenixGlobal = phoenixGlobal,
+                    runtime = runtime,
                     navController = navController
                 )
             }

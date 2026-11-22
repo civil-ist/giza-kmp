@@ -59,7 +59,11 @@ import mobi.giza.compose.database.repository.DatabaseFrostSigningRepository
 import mobi.giza.compose.database.repository.DatabaseMarmotRepository
 import mobi.giza.compose.database.repository.DatabaseNostrRepository
 import mobi.giza.compose.database.repository.DatabaseSearchRepository
-import mobi.giza.compose.managers.AuxDatabaseManager
+import mobi.giza.compose.GizaRuntime
+import mobi.giza.compose.notifications.NotificationTaps
+import mobi.giza.compose.notifications.NotificationSettingsStore
+import mobi.giza.compose.ui.composable.NotificationSettingsScreen
+import mobi.giza.compose.ui.composable.navigation.routes.NotificationSettingsRoute
 import mobi.giza.compose.ui.composable.ActiveProfileScreen
 import mobi.giza.compose.ui.composable.AddMemberToChatRoomConfirmationScreen
 import mobi.giza.compose.ui.composable.ChatRoomCreationScreen
@@ -160,6 +164,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import mobi.giza.compose.ui.composable.navigation.routes.FrostSigningRoute
 import mobi.giza.compose.ui.composable.navigation.routes.ProposalListRoute
@@ -168,95 +174,38 @@ import mobi.giza.compose.ui.composable.ProposalListScreen
 
 @Composable
 fun GizaNavHost(
-    gizaGlobal: GizaGlobal,
-    phoenixGlobal: PhoenixGlobal,
+    runtime: GizaRuntime,
     navController: NavHostController
 ) {
     val logger = Logger.withTag("GizaNavHost")
 
-    val exceptionHandler = remember {
-        CoroutineExceptionHandler { _, throwable ->
-            logger.e("Caught exception: ${throwable.message}", throwable)
-        }
-    }
+    val phoenixGlobal = runtime.phoenixGlobal
 
-    val applicationIOScope = remember { CoroutineScope(Dispatchers.IO + SupervisorJob() + exceptionHandler) }
+    // The process's, not this composition's: a screen's coroutine that outlives the screen is
+    // the point of using it. docs/notifications-and-background-sync.md, Phase 2.
+    val applicationIOScope = runtime.ioScope
     val applicationMainScope = remember { CoroutineScope(Dispatchers.Main) }
 
     val lifecycleOwner = LocalLifecycleOwner.current
 
-    val auxDatabaseManager = remember {
-        AuxDatabaseManager(gizaGlobal)
-    }
-
-    // Before the repositories: the nostr repository stamps every fetch request it queues
-    // with the active identity, and takes the flow at construction.
+    // Before the repositories are read: they all follow the identity this view model writes,
+    // through the flow the runtime owns.
     val sovereignWalletViewModel: SovereignWalletViewModel = viewModel(
         factory = SovereignWalletViewModel.factory(
-            phoenixGlobal = phoenixGlobal
+            phoenixGlobal = phoenixGlobal,
+            activeIdentityState = runtime.activeIdentity,
         )
     )
 
-    val databaseNostrRepository = remember {
-        DatabaseNostrRepository(
-            database = auxDatabaseManager.auxDatabase,
-            applicationIOScope,
-            activeIdentity = sovereignWalletViewModel.activeIdentity,
-        )
-    }
-
-    val databaseChatRepository = remember {
-        DatabaseChatRepository(
-            database = auxDatabaseManager.auxDatabase,
-            applicationIOScope,
-            activeIdentity = sovereignWalletViewModel.activeIdentity,
-        )
-    }
-
-    val databaseDkgRepository = remember {
-        DatabaseDkgRepository(
-            database = auxDatabaseManager.auxDatabase,
-            applicationIOScope
-        )
-    }
-    val databaseFrostSigningRepository = remember {
-        DatabaseFrostSigningRepository(
-            database = auxDatabaseManager.auxDatabase,
-            applicationIOScope
-        )
-    }
-    val databaseConfederationRepository = remember {
-        DatabaseConfederationRepository(
-            database = auxDatabaseManager.auxDatabase,
-            applicationIOScope,
-            activeIdentity = sovereignWalletViewModel.activeIdentity,
-        )
-    }
-    val databaseGroupDmRepository = remember {
-        mobi.giza.compose.database.repository.DatabaseGroupDmRepository(
-            database = auxDatabaseManager.auxDatabase,
-            activeIdentity = sovereignWalletViewModel.activeIdentity,
-        )
-    }
-    val databaseGroupInboxRepository = remember {
-        DatabaseGroupInboxRepository(
-            database = auxDatabaseManager.auxDatabase,
-            applicationIOScope,
-            activeIdentity = sovereignWalletViewModel.activeIdentity,
-        )
-    }
-    val databaseMarmotRepository = remember {
-        DatabaseMarmotRepository(
-            database = auxDatabaseManager.auxDatabase,
-            applicationIOScope
-        )
-    }
-
-    val searchRepository = remember {
-        DatabaseSearchRepository(
-            database = auxDatabaseManager.auxDatabase
-        )
-    }
+    val databaseNostrRepository = runtime.nostrRepository
+    val databaseChatRepository = runtime.chatRepository
+    val databaseDkgRepository = runtime.dkgRepository
+    val databaseFrostSigningRepository = runtime.frostSigningRepository
+    val databaseConfederationRepository = runtime.confederationRepository
+    val databaseGroupDmRepository = runtime.groupDmRepository
+    val databaseGroupInboxRepository = runtime.groupInboxRepository
+    val databaseMarmotRepository = runtime.marmotRepository
+    val searchRepository = runtime.searchRepository
 
     val navigationViewModel: NavigationViewModel =  viewModel (
         factory = NavigationViewModel.factory(
@@ -267,29 +216,10 @@ fun GizaNavHost(
         )
     )
 
-    val notaryViewModel: NotaryViewModel = viewModel(
-        factory = NotaryViewModel.factory(
-            activeIdentityStateFlow = sovereignWalletViewModel.activeIdentity,
-            nostrRepository = databaseNostrRepository,
-            chatRepository = databaseChatRepository,
-            marmotRepository = databaseMarmotRepository,
-            scope = applicationIOScope
-        )
-    )
-
-    // TODO: Produce a notary UI Element...
-    val synchronizationViewModel: SynchronizationViewModel = viewModel(
-        factory = SynchronizationViewModel.factory(
-            activeIdentityStateFlow = sovereignWalletViewModel.activeIdentity,
-            nostrRepository = databaseNostrRepository,
-            chatRepository = databaseChatRepository,
-            relayRepository = databaseNostrRepository,
-            scope = applicationIOScope,
-            confederationRepository = databaseConfederationRepository,
-            groupDmRepository = databaseGroupDmRepository,
-            groupInboxRepository = databaseGroupInboxRepository,
-        )
-    )
+    // One of each per process, started on first read and never cleared.
+    val notaryViewModel: NotaryViewModel = runtime.notary
+    val synchronizationViewModel: SynchronizationViewModel = runtime.synchronization
+    remember(runtime) { runtime.notifications }
 
     // TODO: Produce a synchronization UI element...
 
@@ -299,8 +229,8 @@ fun GizaNavHost(
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_START -> AppLifecycle.enteredForeground()
-                Lifecycle.Event.ON_STOP -> AppLifecycle.enteredBackground()
+                Lifecycle.Event.ON_START -> runtime.enteredForeground()
+                Lifecycle.Event.ON_STOP -> runtime.enteredBackground()
                 else -> Unit
             }
         }
@@ -466,12 +396,35 @@ fun GizaNavHost(
 
     // Once, above every screen: what a read-only identity may not be offered is decided
     // where the control is drawn, and this is how the control finds out.
+    // The rooms with something unread, muted ones left out: a muted room counts on its own row
+    // and stays off the tab. docs/notifications-and-background-sync.md, Phase 4.
+    val unreadConversations by remember(activeUserPublicKey) {
+        activeUserPublicKey
+            ?.let { publicKey -> databaseChatRepository.observeUnreadCounts(publicKey) }
+            ?.map { unread -> unread.values.count { !it.isMuted } }
+            ?: flowOf(0)
+    }.collectAsState(0)
+
+    // A tapped notification's room, opened once the identity it is for is the one running.
+    // One for another profile waits for that profile. docs/notifications-and-background-sync.md, Phase 6.
+    LaunchedEffect(activeUserPublicKey) {
+        val publicKey = activeUserPublicKey ?: return@LaunchedEffect
+        NotificationTaps.pending.collect { tap ->
+            if (tap == null || tap.userPublicKey != publicKey) return@collect
+            NotificationTaps.consumed(tap)
+            navController.navigate(
+                ChatRoomMessagingRoute(activeUserPublicKey = publicKey, chatRoomId = tap.chatRoomId, relayHint = null)
+            )
+        }
+    }
+
     ProvideSigningCapability(sovereignWalletViewModel.activeIdentity) {
     GizaNavigationSuite(
         navController = navController,
         breakpoint = MaterialTheme.breakpoint,
         activeUserPublicKey = activeUserPublicKey,
         activeProfileNostrEventId = activeProfileNostrEventId,
+        unreadConversations = unreadConversations,
     ) {
         NavHost(
             navController = navController,
@@ -964,6 +917,14 @@ fun GizaNavHost(
                     onCreateProfile = {
                         navController.navigate(route = CreateProfileRoute(withWallet = false))
                     },
+                )
+            }
+            composable<NotificationSettingsRoute> { backStackEntry ->
+                val route = backStackEntry.toRoute<NotificationSettingsRoute>()
+                NotificationSettingsScreen(
+                    activeUserPublicKey = route.activeUserPublicKey,
+                    store = remember(runtime) { NotificationSettingsStore(runtime.auxDatabaseManager.auxDatabase) },
+                    onNavigateBack = { navController.popBackStack() },
                 )
             }
             composable<KeyRecoveryRoute> { backStackEntry ->

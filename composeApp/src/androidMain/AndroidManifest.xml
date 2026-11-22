@@ -4,6 +4,16 @@
     <!-- To connect with relays -->
     <uses-permission android:name="android.permission.INTERNET"/>
 
+    <!-- To tell you a message arrived. Asked for when notifications are turned on, not at
+         first launch. docs/notifications-and-background-sync.md, Phase 6. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+
+    <!-- Stay connected: an opt-in service that holds the relay connections while the app is
+         closed. specialUse, because dataSync is capped at six hours a day from Android 15 and
+         nothing else fits. docs/notifications-and-background-sync.md, Phase 0 check 6 and Phase 10. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
+
     <!-- No backups and no device-to-device transfer: aux.db holds FROST shares in
          plaintext, and a copied share cannot be rotated away from. See
          res/xml/data_extraction_rules.xml and docs/frost-share-refresh.md, Phase 5. -->
@@ -18,6 +28,7 @@
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
         <activity
             android:exported="true"
+            android:launchMode="singleTop"
             android:name="mobi.giza.android.MainActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -25,6 +36,18 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <receiver
+            android:name="mobi.giza.compose.notifications.NotificationActionReceiver"
+            android:exported="false" />
+
+        <service
+            android:name="mobi.giza.android.background.StayConnectedService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Holds the connections to the user's Nostr relays open so that end-to-end encrypted messages arrive while the app is closed, at the user's request." />
+        </service>
     </application>
 
 </manifest>
