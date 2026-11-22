@@ -29,11 +29,15 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.vitorpamplona.quartz.nip01Core.metadata.MetadataEvent
 import mobi.giza.compose.database.model.ConfederationSigningStage
 import mobi.giza.compose.managers.ConfederationSigningManager
 import mobi.giza.compose.repository.ConfederationRepository
 import mobi.giza.compose.resources.Res
+import mobi.giza.compose.resources.answer_approved_for
+import mobi.giza.compose.resources.answer_declined_for
 import mobi.giza.compose.resources.answer_no
+import mobi.giza.compose.resources.answer_not_yet_endorsed_by
 import mobi.giza.compose.resources.answer_waiting
 import mobi.giza.compose.resources.answer_yes
 import mobi.giza.compose.resources.approve_for_the_confederation
@@ -55,6 +59,7 @@ import mobi.giza.compose.ui.composable.widgets.ScreenStateTransition
 import mobi.giza.compose.ui.theme.readableContent
 import mobi.giza.compose.ui.theme.spacing
 import mobi.giza.compose.ui.view.model.ConfederationSigningViewModel
+import mobi.giza.compose.ui.view.state.ConfederationSigningAnswer
 import mobi.giza.compose.ui.view.state.ConfederationSigningUIState
 import org.jetbrains.compose.resources.stringResource
 
@@ -136,34 +141,50 @@ fun ConfederationSigningScreen(
                     }
 
                     HorizontalDivider()
-                    current.answers.forEach { (name, answer) ->
-                        ListItem(
-                            leadingContent = {
-                                Icon(
-                                    imageVector = when (answer) {
-                                        true -> Icons.Default.CheckCircle
-                                        false -> Icons.Default.Block
-                                        null -> Icons.Default.HourglassEmpty
-                                    },
-                                    contentDescription = Decorative,
-                                )
-                            },
-                            headlineContent = { Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                            supportingContent = {
-                                Text(
-                                    stringResource(
-                                        when (answer) {
-                                            true -> Res.string.answer_yes
-                                            false -> Res.string.answer_no
-                                            null -> Res.string.answer_waiting
-                                        }
-                                    )
-                                )
-                            },
-                        )
-                    }
+                    val isProfile = current.event.kind == MetadataEvent.KIND
+                    current.answers.forEach { answer -> AnswerItem(answer, isProfile) }
                 }
             }
         }
     }
+}
+
+/**
+ * One role holder's answer. Somebody seated in several groups answers for each, so a yes for one
+ * group and a no for another is said group by group, not folded into either. On a profile the no
+ * is no one's refusal: the seat's group had not endorsed it when the signing began.
+ */
+@Composable
+private fun AnswerItem(answer: ConfederationSigningAnswer, isProfile: Boolean) {
+    val approved = answer.approvedFor.isNotEmpty()
+    val declined = answer.declinedFor.isNotEmpty()
+    ListItem(
+        leadingContent = {
+            Icon(
+                imageVector = when {
+                    !answer.hasSaid -> Icons.Default.HourglassEmpty
+                    approved -> Icons.Default.CheckCircle
+                    else -> Icons.Default.Block
+                },
+                contentDescription = Decorative,
+            )
+        },
+        headlineContent = { Text(answer.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        supportingContent = {
+            when {
+                !answer.hasSaid -> Text(stringResource(Res.string.answer_waiting))
+                !declined -> Text(stringResource(Res.string.answer_yes))
+                !approved && !isProfile -> Text(stringResource(Res.string.answer_no))
+                else -> Column {
+                    if (approved) Text(stringResource(Res.string.answer_approved_for, answer.approvedFor.joinToString()))
+                    Text(
+                        stringResource(
+                            if (isProfile) Res.string.answer_not_yet_endorsed_by else Res.string.answer_declined_for,
+                            answer.declinedFor.joinToString(),
+                        )
+                    )
+                }
+            }
+        },
+    )
 }

@@ -18,6 +18,7 @@ import kotlinx.coroutines.launch
 import mobi.giza.compose.nostr.confederation.ConfederationRitualEvents
 import mobi.giza.compose.nostr.confederation.ConfederationSigningEvents
 import mobi.giza.compose.repository.ConfederationRepository
+import mobi.giza.compose.ui.view.state.ConfederationSigningAnswer
 import mobi.giza.compose.ui.view.state.ConfederationSigningUIState
 
 /** One attempt by a confederation to sign an event, watched as answers arrive (docs/confederation.md, Phase 15). */
@@ -42,10 +43,21 @@ class ConfederationSigningViewModel(
                 }
                 val plan = confederationRepository.confederationPlan(attempt.confederationId)
                 val event = Event.fromJsonOrNull(attempt.signedEventJson ?: attempt.eventJson) ?: return@collect
-                val said = messages.filter { it.kind == ConfederationSigningEvents.AVAILABILITY }.associate { message ->
-                    message.senderPublicKey to (ConfederationRitualEvents.decodeByGroup(message.payload)?.values?.all { it == ConfederationSigningEvents.YES } == true)
+                // Per group, not per person: somebody seated in several groups can say yes for one and
+                // no for another, and is neither simply approving nor simply declining.
+                val said = messages.filter { it.kind == ConfederationSigningEvents.AVAILABILITY }.mapNotNull { message ->
+                    ConfederationRitualEvents.decodeByGroup(message.payload)?.let { message.senderPublicKey to it }
+                }.toMap()
+                val groupNames = plan?.groups.orEmpty().associateWith { confederationRepository.nameOf(it) }
+                val answers = plan?.people.orEmpty().map { person ->
+                    val byGroup = said[person].orEmpty()
+                    val inRosterOrder = plan?.groups.orEmpty().filter { it in byGroup }
+                    ConfederationSigningAnswer(
+                        name = confederationRepository.nameOf(person),
+                        approvedFor = inRosterOrder.filter { byGroup[it] == ConfederationSigningEvents.YES }.map(groupNames::getValue),
+                        declinedFor = inRosterOrder.filter { byGroup[it] != ConfederationSigningEvents.YES }.map(groupNames::getValue),
+                    )
                 }
-                val answers = plan?.people.orEmpty().map { person -> confederationRepository.nameOf(person) to said[person] }
                 val acting = (state.value as? ConfederationSigningUIState.Loaded)?.isActing == true
                 state.value = ConfederationSigningUIState.Loaded(
                     attempt = attempt,
