@@ -14,6 +14,9 @@ import kotlinx.coroutines.delay
 import kotlin.time.Duration
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import mobi.giza.compose.identity.DefaultIdentity
+import mobi.giza.compose.managers.BackgroundSyncPass
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import mobi.giza.compose.notifications.NotificationDispatcher
@@ -159,6 +162,35 @@ class GizaRuntime(
                 notificationDispatcher.run(identity.nostrPublicKey)
             }
         }
+    }
+
+    /**
+     * One bounded sync while off screen, run by the platform's scheduler: WorkManager, a
+     * BGTaskScheduler task. docs/notifications-and-background-sync.md, Phase 9.
+     */
+    val backgroundSync: BackgroundSyncPass by lazy {
+        BackgroundSyncPass(
+            activeIdentity = activeIdentity,
+            loadDefaultIdentity = { DefaultIdentity.load(phoenixGlobal) },
+            startEngines = {
+                synchronization
+                notary
+                notifications
+            },
+            syncPending = { publicKey ->
+                nostrRepository.observePendingNegentropySynchronizeRequests(publicKey).map { it != null }
+            },
+            outboundQueued = { publicKey ->
+                combine(
+                    chatRepository.observeUnsealedGiftWrapPayloads(publicKey).map { it.size },
+                    marmotRepository.observeUnprocessedMarmotInnerEvents(publicKey).map { it.size },
+                    nostrRepository.observeUnsignedNostrEvents(publicKey).map { it.size },
+                    nostrRepository.observePendingBroadcastNostrEventRequests().map { if (it != null) 1 else 0 },
+                ) { seals, inner, unsigned, broadcast -> seals + inner + unsigned + broadcast }
+            },
+            dispatcher = notificationDispatcher,
+            ledger = auxDatabaseManager.auxDatabase.notificationDao(),
+        )
     }
 
     private var graceJob: Job? = null

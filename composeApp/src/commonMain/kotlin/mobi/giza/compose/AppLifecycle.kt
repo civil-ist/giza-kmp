@@ -76,4 +76,5 @@ object AppLifecycle {
     const val KEEP_DESKTOP = "desktop"
     const val KEEP_GRACE = "grace"
     const val KEEP_STAY_CONNECTED = "stayConnected"
+    const val KEEP_BACKGROUND_PASS = "backgroundPass"
 }
