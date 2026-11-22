@@ -107,6 +107,8 @@ object NotificationClassifier {
         Line.TYPE_INBOX_ANNOUNCED,
         Line.TYPE_INBOX_RELAYS_ANNOUNCED,
         Line.TYPE_INBOX_FORGOTTEN,
+        // The same housekeeping for the group's direct messages (docs/group-threshold-ecdh.md, D14).
+        Line.TYPE_GROUP_DM_FORGOTTEN,
         Line.TYPE_MEMBER_INVITED,
         Line.TYPE_MEMBER_INVITE_SENT,
         Line.TYPE_MEMBER_INVITE_FAILED,

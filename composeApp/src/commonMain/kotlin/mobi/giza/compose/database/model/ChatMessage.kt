@@ -47,6 +47,7 @@ import mobi.giza.compose.nostr.dkg.DkgRitualEvents
 import mobi.giza.compose.nostr.frost.GovernanceEvents
 import mobi.giza.compose.nostr.frost.ShareRefreshEvents
 import mobi.giza.compose.nostr.frost.ShareRepairEvents
+import mobi.giza.compose.nostr.groupdm.GroupEcdhEvents
 import mobi.giza.compose.nostr.frost.FrostSigningEvents
 import mobi.giza.compose.nostr.frost.GroupKeyStateEvent
 import mobi.giza.compose.nostr.subgroup.SubgroupBirthCertificateEvent
@@ -526,6 +527,12 @@ data class ChatMessage(
         private const val TYPE_LEGACY_GROUP_RELAYS_SIGNED = "groupRelaysSigned"
 
         /**
+         * This device forgot the group's direct messages on seeing its member removed as an
+         * admin. docs/group-threshold-ecdh.md, D14.
+         */
+        const val TYPE_GROUP_DM_FORGOTTEN = "groupDmForgotten"
+
+        /**
          * Every line the group signed, for the one check the transcript
          * dispatches on. A type missing from here renders as a chat bubble,
          * silently, looking exactly like somebody having said it.
@@ -598,6 +605,7 @@ data class ChatMessage(
             TYPE_GROUP_PROFILE_SIGNED,
             TYPE_LEGACY_GROUP_RELAYS_SIGNED,
             TYPE_GROUP_POST_SIGNED,
+            TYPE_GROUP_DM_FORGOTTEN,
             TYPE_LEGACY_GROUP_SCHEMA_SIGNED,
             TYPE_LEGACY_GROUP_ENTRY_CURATED,
             TYPE_WALLET_NOT_TAKEN_PART_IN,
@@ -1033,6 +1041,7 @@ data class ChatMessage(
                             event.kind in FrostSigningEvents.ALL ||
                             event.kind in ShareRefreshEvents.ALL ||
                             event.kind in ShareRepairEvents.ALL ||
+                            event.kind in GroupEcdhEvents.ALL ||
                             event.kind in GovernanceEvents.ALL ||
                             event.kind in ConfederationSigningEvents.ALL
                     )
@@ -1309,6 +1318,10 @@ data class ChatMessage(
                 in ShareRefreshEvents.ALL -> null
                 in ShareRepairEvents.ALL -> null
 
+                // The admins' partials for the group's mail: one message per pass, and
+                // a line each would bury the room (docs/group-threshold-ecdh.md, D11).
+                in GroupEcdhEvents.ALL -> null
+
                 // The inbox key ceremony's messages (docs/group-inbox.md).
                 // `InboxKeyRitualManager` files them and writes its own lines.
                 in InboxKeyRitualEvents.ALL -> null
@@ -1316,7 +1329,8 @@ data class ChatMessage(
                 // A reply's seals, signed by the group (docs/group-inbox.md, D10). The
                 // signing session's own lines say the group signed something; a line naming
                 // the reply would reach members who are not admins, who must learn nothing of
-                // the inbox (D9).
+                // the inbox (D9). The same for a message the group writes by threshold ECDH
+                // (docs/group-threshold-ecdh.md, D12).
                 com.vitorpamplona.quartz.nip59Giftwrap.seals.SealEvent.KIND -> null
 
                 ChatEvent.KIND -> {

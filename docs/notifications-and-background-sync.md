@@ -25,7 +25,7 @@ restart, which is why the background sync serves one profile (D6).
 2026-11-22, one commit per phase (`5683199c` to the commit that adds this header; Phase 10 is two).
 The background half is behind `ExperimentalFeatures.backgroundSync`, on in development builds and
 off in release; read state and notifications while the app runs are not flagged. jvmTest 1,774, all
-passing; `m3Audit`, `brandAudit` and `walletAudit` at their budgets; `compileDebugKotlinAndroid`
+passing (1,837 after merging `giza`); `m3Audit`, `brandAudit` and `walletAudit` at their budgets; `compileDebugKotlinAndroid`
 builds and the debug manifest merges; `./gradlew check` passes. The phases are kept as written, because they are the
 reasoning. Where the build chose differently:
 
@@ -34,8 +34,8 @@ reasoning. Where the build chose differently:
 | Phase 2: `SyncEngine` and `OutboundEngine` moved out of their view models | **the view models stay, built once by `GizaRuntime`.** Neither ever used `viewModelScope` -- both run on the scope they are given -- so constructing them outside a `ViewModelStore` changed nothing about how they run, and a 950-line move bought nothing. `GizaRuntime.synchronization` and `.notary` are them |
 | (not in the plan) | **`SovereignWalletViewModel` resets the identity to null when it is created.** The flow it writes is the runtime's now and outlives an activity, so an activity recreated over a living process would otherwise start with the last one's identity set and skip the startup that chooses it |
 | Phase 2: `IdentityStore`, extracted from `listIdentities` | `DefaultIdentity.load` (Phase 9), the reading half only: no key-file migration and no credential repair, which belong to a launch somebody is watching. A seed missing its credential is still found by derivation |
-| Phase 3: a manual `Migration(46, 47)` | an `AutoMigration` with `ReadMarkMigrationSpec`, whose `onPostMigrate` runs the `UPDATE`. Room generates the shape |
-| Phase 5: the switches in the identity's `UserPrefs` | **on `NotificationLedger`**, folded into schema 47 (which has not shipped) in Phase 5. `UserPrefs` lives in the wallet library's submodule. Before an identity is armed there is no row, and the settings screen says why there is nothing to set |
+| Phase 3: a manual `Migration(46, 47)` | an `AutoMigration` with `ReadMarkMigrationSpec`, whose `onPostMigrate` runs the `UPDATE`. Room generates the shape. **47 → 48** since the merge: the group's direct messages (docs/group-threshold-ecdh.md) took 47 on `giza` first, as the phase said might happen |
+| Phase 5: the switches in the identity's `UserPrefs` | **on `NotificationLedger`**, folded into the notifications schema (47 when built, 48 since the merge; neither has shipped) in Phase 5. `UserPrefs` lives in the wallet library's submodule. Before an identity is armed there is no row, and the settings screen says why there is nothing to set |
 | D7: approval lines are someone else's | **they are written as the user's own** (`isUserMessage = true`, from `announce`'s actor), so the classifier exempts Needs you from the own-line rule, and the policy never drops one as already read. `NotificationClassifierJvmTest` pins both |
 | D9: hide every line's text when Show message text is off | only a message's. A Needs you or Group activity line is the app's own sentence, never what anybody wrote |
 | D3: armed after the first sync settles | armed once the identity's negentropy queue has been empty for **30 seconds without a break** -- the only signal that a first sync is over. Arming also marks every room read up to its newest line, so a new device starts with nothing unread |
@@ -53,6 +53,7 @@ reasoning. Where the build chose differently:
 | Phase 12: Open Giza, Mute all for an hour, Quit | **Open window** and **Quit**. `m3-title-case.py` reads "Open Giza" as title case; muting everything for an hour is the master switch already |
 | Phase 13: a reply runs the outbound engine | through `BackgroundSyncPass.withProfile`, under the pass's own lock so a reply and a sync never activate and deactivate the profile under each other. A reply for a profile other than the default, or than the one open, is refused, not sent as somebody else |
 | Phase 15 | not built |
+| (not in the plan) | merging `giza` brought `TYPE_GROUP_DM_FORGOTTEN`, which `NotificationClassifierJvmTest` refused until it was placed: silent, as `TYPE_INBOX_FORGOTTEN` is. The test doing what it was written for |
 | (not in the plan) | the worktree's build needed `lightning-kmp-app` and its nested submodules initialised from the main checkout's copies, with their `local.properties` and the prebuilt native secp256k1 |
 
 **Not done:**

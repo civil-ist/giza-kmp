@@ -23,11 +23,11 @@ import mobi.giza.compose.database.builder.getRoomDatabase
 import mobi.giza.compose.database.model.ChatRoom
 
 /**
- * 46 -> 47: the read marks start where the history ends, so an upgrade does not make every line the
+ * 47 -> 48: the read marks start where the history ends, so an upgrade does not make every line the
  * user has ever had unread. docs/notifications-and-background-sync.md, Phase 3.
  *
- * Built from the exported v46 schema, as [ShippedProfileUpgradeJvmTest] builds its v36, so the
- * fixture's tables and identity hash are a v46 install's.
+ * Built from the exported v47 schema, as [ShippedProfileUpgradeJvmTest] builds its v36, so the
+ * fixture's tables and identity hash are a v47 install's.
  */
 class ReadMarkMigrationJvmTest {
 
@@ -53,17 +53,17 @@ class ReadMarkMigrationJvmTest {
     private val alsoTalkedIn = "b".repeat(64)
     private val quiet = "c".repeat(64)
 
-    private fun writeV46() {
+    private fun writeV47() {
         BundledSQLiteDriver().open(file.absolutePath).use { connection ->
-            entities(46).forEach { entity ->
+            entities(47).forEach { entity ->
                 val table = entity["tableName"]!!.jsonPrimitive.content
                 connection.execSQL(entity["createSql"]!!.jsonPrimitive.content.replace("\${TABLE_NAME}", table))
                 entity["indices"]?.jsonArray.orEmpty().forEach { index ->
                     connection.execSQL(index.jsonObject["createSql"]!!.jsonPrimitive.content.replace("\${TABLE_NAME}", table))
                 }
             }
-            schema(46)["setupQueries"]!!.jsonArray.forEach { connection.execSQL(it.jsonPrimitive.content) }
-            connection.execSQL("PRAGMA user_version = 46")
+            schema(47)["setupQueries"]!!.jsonArray.forEach { connection.execSQL(it.jsonPrimitive.content) }
+            connection.execSQL("PRAGMA user_version = 47")
 
             insert(connection, "NostrEvent", mapOf("id" to "e".repeat(64), "pubKey" to user))
             insert(connection, "Profile", mapOf("publicKey" to user, "nostrEventId" to "e".repeat(64)))
@@ -88,7 +88,7 @@ class ReadMarkMigrationJvmTest {
 
     /** A row with [values], every other NOT NULL column without a default given a placeholder. */
     private fun insert(connection: SQLiteConnection, table: String, values: Map<String, Any?>) {
-        val entity = entities(46).single { it["tableName"]!!.jsonPrimitive.content == table }
+        val entity = entities(47).single { it["tableName"]!!.jsonPrimitive.content == table }
         val filled = LinkedHashMap<String, Any?>()
         entity["fields"]!!.jsonArray.map { it.jsonObject }.forEach { field ->
             val column = field["columnName"]!!.jsonPrimitive.content
@@ -121,7 +121,7 @@ class ReadMarkMigrationJvmTest {
 
     @Test
     fun `every room an upgraded install has is read up to its newest line`(): Unit = runBlocking {
-        writeV46()
+        writeV47()
 
         val database = getRoomDatabase(Room.databaseBuilder<GizaDatabase>(name = file.absolutePath))
         try {

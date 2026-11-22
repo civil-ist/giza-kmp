@@ -5,7 +5,7 @@ import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.execSQL
 
 /**
- * v47's data half: every room an upgraded install already has is read up to its newest line.
+ * v48's data half: every room an upgraded install already has is read up to its newest line.
  *
  * Room generates the shape -- `ChatRoom.lastReadMessageId`, `ChatRoom.notifications` and the
  * `NotificationLedger` table -- and runs this after. Without it the column is null for every

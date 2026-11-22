@@ -21,6 +21,16 @@ import mobi.giza.compose.ui.composable.navigation.routes.GroupInboxSettingsRoute
 import mobi.giza.compose.ui.view.state.InboxRowSummary
 import androidx.compose.material.icons.filled.Mail
 import mobi.giza.compose.ui.composable.navigation.routes.ConfederationsRoute
+import mobi.giza.compose.ui.composable.navigation.routes.GroupDmSetupRoute
+import mobi.giza.compose.ui.view.state.GroupDmRow
+import androidx.compose.material.icons.filled.Mail
+import mobi.giza.compose.resources.open_the_groups_messages
+import mobi.giza.compose.resources.group_messages
+import mobi.giza.compose.resources.this_group_receives_direct_messages
+import mobi.giza.compose.resources.nobody_can_write_to_the_group_yet
+import mobi.giza.compose.resources.nothing_unread
+import mobi.giza.compose.resources.n_unread
+import mobi.giza.compose.resources.only_its_admins_read_them
 import mobi.giza.compose.ExperimentalFeatures
 import androidx.compose.material.icons.filled.Hub
 import mobi.giza.compose.resources.confederations
@@ -828,6 +838,32 @@ fun ChatRoomDetailScreen(
                                                         activeUserPublicKey = activeUserPublicKey,
                                                         chatRoomId = chatRoomId,
                                                     )
+                                                )
+                                            }
+                                        )
+                                    }
+                                }
+
+                                // The group's direct messages: the way to open them for an
+                                // admin, the way in once open, and for anyone else only that
+                                // the group receives them. docs/group-threshold-ecdh.md.
+                                chatRoomDetailUIState.groupDmRow?.let { row ->
+                                    item {
+                                        GroupDmRowCard(
+                                            row = row,
+                                            onClick = {
+                                                onNavigateToRoute.invoke(
+                                                    if (row is GroupDmRow.Messages) {
+                                                        mobi.giza.compose.ui.composable.navigation.routes.GroupDmListRoute(
+                                                            activeUserPublicKey = activeUserPublicKey,
+                                                            chatRoomId = chatRoomId,
+                                                        )
+                                                    } else {
+                                                        GroupDmSetupRoute(
+                                                            activeUserPublicKey = activeUserPublicKey,
+                                                            chatRoomId = chatRoomId,
+                                                        )
+                                                    }
                                                 )
                                             }
                                         )
@@ -2306,5 +2342,39 @@ private fun ConfederationsRow(
                 )
             }
         )
+    }
+}
+
+/** A group's direct messages, on its screen (docs/group-threshold-ecdh.md, Phases 6 and 8). */
+@Composable
+private fun GroupDmRowCard(
+    row: GroupDmRow,
+    onClick: () -> Unit,
+) {
+    val headline = when (row) {
+        GroupDmRow.OpenMessages -> stringResource(Res.string.open_the_groups_messages)
+        is GroupDmRow.Messages -> stringResource(Res.string.group_messages)
+        GroupDmRow.ReceivesMessages -> stringResource(Res.string.this_group_receives_direct_messages)
+    }
+    val supporting = when (row) {
+        GroupDmRow.OpenMessages -> stringResource(Res.string.nobody_can_write_to_the_group_yet)
+        is GroupDmRow.Messages ->
+            if (row.unread == 0) stringResource(Res.string.nothing_unread) else stringResource(Res.string.n_unread, row.unread)
+        GroupDmRow.ReceivesMessages -> stringResource(Res.string.only_its_admins_read_them)
+    }
+    val content: @Composable () -> Unit = {
+        ListItem(
+            leadingContent = { Icon(Icons.Default.Mail, contentDescription = Decorative) },
+            trailingContent = if (row == GroupDmRow.ReceivesMessages) null else {
+                { Icon(Icons.Default.ChevronRight, contentDescription = Decorative) }
+            },
+            headlineContent = { Text(text = headline) },
+            supportingContent = { Text(text = supporting) },
+        )
+    }
+    if (row == GroupDmRow.ReceivesMessages) {
+        Card(modifier = Modifier.fillMaxWidth()) { content() }
+    } else {
+        Card(modifier = Modifier.fillMaxWidth(), onClick = onClick) { content() }
     }
 }

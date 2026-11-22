@@ -96,6 +96,13 @@ class GizaRuntime(
         DatabaseConfederationRepository(database = auxDatabaseManager.auxDatabase, ioScope, activeIdentity = activeIdentity)
     }
 
+    val groupDmRepository: mobi.giza.compose.database.repository.DatabaseGroupDmRepository by lazy {
+        mobi.giza.compose.database.repository.DatabaseGroupDmRepository(
+            database = auxDatabaseManager.auxDatabase,
+            activeIdentity = activeIdentity,
+        )
+    }
+
     val groupInboxRepository: DatabaseGroupInboxRepository by lazy {
         DatabaseGroupInboxRepository(database = auxDatabaseManager.auxDatabase, ioScope, activeIdentity = activeIdentity)
     }
@@ -128,6 +135,7 @@ class GizaRuntime(
             relayRepository = nostrRepository,
             scope = ioScope,
             confederationRepository = confederationRepository,
+            groupDmRepository = groupDmRepository,
             groupInboxRepository = groupInboxRepository,
         )
     }

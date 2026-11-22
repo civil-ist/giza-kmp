@@ -95,6 +95,9 @@ import mobi.giza.compose.nostr.inbox.InboxKeyRitualEvents
 import mobi.giza.compose.ExperimentalFeatures
 import mobi.giza.compose.nostr.frost.ShareRefreshEvents
 import mobi.giza.compose.nostr.frost.ShareRepairEvents
+import mobi.giza.compose.nostr.groupdm.GroupEcdhEvents
+import mobi.giza.compose.managers.GroupEcdhManager
+import mobi.giza.compose.managers.GroupDmReceiver
 import mobi.giza.compose.nostr.frost.FrostSigningEvents
 
 @Dao
@@ -236,6 +239,14 @@ abstract class NostrDao(
         level: Int,
         activeKeyPair: KeyPair
     ) {
+        // A wrap to a group whose mail this device reads goes to the group's own pipeline,
+        // and leaves no NostrEvent or GiftWrapMessage row: the personal inbox is built around
+        // one identity (docs/group-threshold-ecdh.md, D9).
+        if (nostrEvent.kind == GiftWrapEvent.KIND && ExperimentalFeatures.groupDirectMessages) {
+            val secret = activeKeyPair.privKey
+            if (secret != null && GroupDmReceiver.receive(database, nostrEvent.toEvent(), activeKeyPair.pubKey.toHex(), secret)) return
+        }
+
         val storedNostrEvent = database.nostrEventDao().getNostrEventById(nostrEvent.id)
 
         if (storedNostrEvent == null) {
@@ -1116,7 +1127,8 @@ abstract class NostrDao(
                                             content = decryptedGiftWrapPayload.content,
                                             sig = ""
                                         ),
-                                        userPublicKey = activeKeyPair.pubKey.toHex()
+                                        userPublicKey = activeKeyPair.pubKey.toHex(),
+                                        nostrPrivateKey = activeKeyPair.privKey,
                                     )
                                 }
                             } else {
@@ -1698,7 +1710,8 @@ abstract class NostrDao(
                                 database = database,
                                 localChatRoom = localChatRoom,
                                 innerEvent = innerEvent,
-                                userPublicKey = activeKeyPair.pubKey.toHex()
+                                userPublicKey = activeKeyPair.pubKey.toHex(),
+                                nostrPrivateKey = activeKeyPair.privKey,
                             )
 
                         DkgRitualEvents.isDkgRitualKind(innerEvent.kind) ->
@@ -1739,6 +1752,18 @@ abstract class NostrDao(
                         // And a repair, in the same room (Phase 10).
                         ShareRepairEvents.isShareRepairKind(innerEvent.kind) ->
                             ShareRepairManager.processRepairPayload(
+                                database = database,
+                                localChatRoom = localChatRoom,
+                                innerEvent = innerEvent,
+                                userPublicKey = activeKeyPair.pubKey.toHex(),
+                                nostrPrivateKey = activeKeyPair.privKey!!
+                            )
+
+                        // The admins opening the group's direct messages together, in the
+                        // room the key derives (docs/group-threshold-ecdh.md, Phase 5).
+                        // Answered unasked, and only while the feature is on.
+                        innerEvent.kind in GroupEcdhEvents.ALL && ExperimentalFeatures.groupDirectMessages ->
+                            GroupEcdhManager.process(
                                 database = database,
                                 localChatRoom = localChatRoom,
                                 innerEvent = innerEvent,
