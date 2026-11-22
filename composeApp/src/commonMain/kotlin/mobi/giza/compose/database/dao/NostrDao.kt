@@ -93,6 +93,7 @@ import mobi.giza.compose.nostr.frost.ShareRefreshEvents
 import mobi.giza.compose.nostr.frost.ShareRepairEvents
 import mobi.giza.compose.nostr.groupdm.GroupEcdhEvents
 import mobi.giza.compose.managers.GroupEcdhManager
+import mobi.giza.compose.managers.GroupDmReceiver
 import mobi.giza.compose.nostr.frost.FrostSigningEvents
 
 @Dao
@@ -234,6 +235,14 @@ abstract class NostrDao(
         level: Int,
         activeKeyPair: KeyPair
     ) {
+        // A wrap to a group whose mail this device reads goes to the group's own pipeline,
+        // and leaves no NostrEvent or GiftWrapMessage row: the personal inbox is built around
+        // one identity (docs/group-threshold-ecdh.md, D9).
+        if (nostrEvent.kind == GiftWrapEvent.KIND && ExperimentalFeatures.groupDirectMessages) {
+            val secret = activeKeyPair.privKey
+            if (secret != null && GroupDmReceiver.receive(database, nostrEvent.toEvent(), activeKeyPair.pubKey.toHex(), secret)) return
+        }
+
         val storedNostrEvent = database.nostrEventDao().getNostrEventById(nostrEvent.id)
 
         if (storedNostrEvent == null) {

@@ -93,6 +93,7 @@ class SynchronizationViewModel(
         chatRepository = chatRepository,
         isForeground = AppLifecycle.isForeground,
         confederationRepository = confederationRepository,
+        groupDmRepository = groupDmRepository,
     )
 
     /** Sends the confederation events this device signed for (docs/confederation.md, D9). */
