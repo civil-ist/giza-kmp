@@ -80,6 +80,36 @@ abstract class ConfederationDao {
     @Query("UPDATE ConfederationEvent SET publishedAt = :at WHERE id = :id")
     abstract suspend fun markPublished(id: HexKey, at: kotlin.time.Instant)
 
+    /** Everything filed about [confederationId]'s profile: changes, answers, vouchers, signed kind:0s. */
+    @Query("SELECT * FROM ConfederationEvent WHERE confederationId = :confederationId ORDER BY eventCreatedAt ASC, id ASC")
+    abstract suspend fun getEventsForConfederation(confederationId: HexKey): List<ConfederationEvent>
+
+    @Query("SELECT * FROM ConfederationEvent WHERE confederationId = :confederationId ORDER BY eventCreatedAt ASC, id ASC")
+    abstract fun observeEventsForConfederation(confederationId: HexKey): Flow<List<ConfederationEvent>>
+
+    @Query("DELETE FROM ConfederationEvent WHERE id = :id")
+    abstract suspend fun deleteEvent(id: HexKey)
+
+    /** Every confederation that has signed a charter this device holds. */
+    @Query("SELECT DISTINCT pubKey FROM ConfederationEvent WHERE kind = ${ConfederationKinds.CHARTER}")
+    abstract fun observeCharterAuthors(): Flow<List<HexKey>>
+
+    /** The charters [confederationId] has signed that this device holds, newest first. */
+    @Query("SELECT * FROM ConfederationEvent WHERE kind = ${ConfederationKinds.CHARTER} AND pubKey = :confederationId ORDER BY eventCreatedAt DESC, id DESC")
+    abstract suspend fun getCharters(confederationId: HexKey): List<ConfederationEvent>
+
+    /** Every charter naming [groupPublicKey] among its groups that this device holds, newest first. */
+    @Query(
+        "SELECT e.* FROM ConfederationEvent e JOIN ConfederationInvitee i ON i.proposalId = e.id " +
+            "WHERE i.groupPublicKey = :groupPublicKey AND e.kind = ${ConfederationKinds.CHARTER} " +
+            "ORDER BY e.eventCreatedAt DESC, e.id DESC"
+    )
+    abstract suspend fun getChartersNaming(groupPublicKey: HexKey): List<ConfederationEvent>
+
+    /** Every profile change this device holds, for the follow-through's sweep. */
+    @Query("SELECT * FROM ConfederationEvent WHERE kind = ${ConfederationKinds.PROFILE_CHANGE} ORDER BY eventCreatedAt DESC, id DESC")
+    abstract suspend fun getProfileChanges(): List<ConfederationEvent>
+
     @Query("SELECT * FROM ConfederationSigning WHERE sessionId = :sessionId")
     abstract suspend fun getSigning(sessionId: String): ConfederationSigning?
 

@@ -208,6 +208,9 @@ class DatabaseChatRepository(
             // A formed confederation's room, made by its coordinator's device.
             // docs/confederation.md, Phase 13.
             launch { ConfederationFollowThrough.observe(database = database, chatRepository = this@DatabaseChatRepository, keyPair = keyPair) }
+            // A change to a formed confederation's profile its groups endorsed, signed by the
+            // confederation with nobody asked. docs/confederation-profile.md, D6.
+            launch { mobi.giza.compose.managers.ConfederationProfileFollowThrough.observe(database = database, keyPair = keyPair) }
             keyPair.privKey?.let { secret ->
                 launch {
                     runCatching { ConfederationRitualManager.resumeRunning(database, keyPair.pubKey.toHex(), secret) }
@@ -367,6 +370,15 @@ class DatabaseChatRepository(
     override suspend fun confederationProposalCount(chatRoomId: String): Int =
         database.confederationDao().getProposalsNaming(chatRoomId).size
 
+    override suspend fun memberConfederations(chatRoomId: String): List<Pair<String, String>> = try {
+        mobi.giza.compose.managers.ConfederationProfileManager.confederationsOf(database, chatRoomId).mapNotNull { id ->
+            mobi.giza.compose.managers.ConfederationProfileManager.membership(database, id)?.let { id to it.name }
+        }
+    } catch (e: Throwable) {
+        logger.e("Error reading the confederations of $chatRoomId", e)
+        emptyList()
+    }
+
     override suspend fun canSignAsConfederation(chatRoomId: String): Boolean {
         if (!ExperimentalFeatures.confederation) return false
         val me = activeIdentity.value?.takeIf { it.canSign }?.nostrPublicKey ?: return false
@@ -395,7 +407,36 @@ class DatabaseChatRepository(
     override suspend fun keyCeremonyOfRoom(chatRoomId: String): mobi.giza.compose.ui.view.state.KeyCeremonyLink? {
         val proposalId = ConfederationRitualManager.proposalOfRoom(database, chatRoomId) ?: return null
         val joined = database.confederationCeremonyDao().getLatestForProposal(proposalId)?.approvedAt != null
-        return mobi.giza.compose.ui.view.state.KeyCeremonyLink(proposalId = proposalId, joined = joined)
+        val formed = database.confederationCeremonyDao().getConfederationForProposal(proposalId)
+            ?.takeIf { ConfederationFormation.verifies(it) }
+            ?.let { confederation ->
+                mobi.giza.compose.ui.view.state.FormedConfederation(confederation.id, confederation.name, homeGroupOf(confederation.id))
+            }
+        return mobi.giza.compose.ui.view.state.KeyCeremonyLink(proposalId = proposalId, joined = joined, formed = formed)
+    }
+
+    /** A member group of [confederationId] this device holds the room of: where its screen is opened from. */
+    private suspend fun homeGroupOf(confederationId: String): String? =
+        mobi.giza.compose.managers.ConfederationProfileManager.membership(database, confederationId)?.groups
+            ?.firstOrNull { database.chatRoomDao().findChatRoomById(it) != null }
+
+    override suspend fun confederationRoomInfo(chatRoomId: String): mobi.giza.compose.ui.view.state.ConfederationRoomInfo? = try {
+        mobi.giza.compose.managers.ConfederationSigningManager.held(database, chatRoomId)?.let { held ->
+            val names = held.plan.groups.associateWith { mobi.giza.compose.managers.ConfederationManager.nameOf(database, it) }
+            val people = held.plan.people.associateWith { mobi.giza.compose.managers.ConfederationManager.nameOf(database, it) }
+            mobi.giza.compose.ui.view.state.ConfederationRoomInfo(
+                confederationId = chatRoomId,
+                name = held.confederation.name,
+                groups = held.plan.groups.map { group ->
+                    names.getValue(group) to held.plan.seats.filter { it.group == group }.map { people.getValue(it.admin) }
+                },
+                groupsOfMember = held.plan.people.associateWith { person -> held.plan.seatsOf(person).map { names.getValue(it.group) } },
+                homeGroupId = homeGroupOf(chatRoomId),
+            )
+        }
+    } catch (e: Throwable) {
+        logger.e("Error reading the confederation of $chatRoomId", e)
+        null
     }
 
     override suspend fun confederationOfRoom(chatRoomId: String): String? =

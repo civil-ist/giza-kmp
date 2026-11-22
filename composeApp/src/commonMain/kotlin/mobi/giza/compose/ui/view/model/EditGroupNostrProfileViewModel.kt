@@ -48,9 +48,11 @@ class EditGroupNostrProfileViewModel(
 
     val isActionPending: MutableState<Boolean> = mutableStateOf(false)
 
-    /** Whether this room is a confederation's, whose statements the confederation signs. Read at load. */
-    var isConfederation: Boolean = false
-        private set
+    /**
+     * Never, now: a confederation's profile is not edited from its room but proposed by one of its
+     * groups (docs/confederation-profile.md, D5). Kept so the screen's routing reads the same.
+     */
+    val isConfederation: Boolean = false
 
     fun initiateEditGroupNostrProfile() {
         viewModelScope.launch(Dispatchers.IO) {
@@ -64,9 +66,11 @@ class EditGroupNostrProfileViewModel(
                     groupNostrProfile = chatRepository.groupNostrProfile(chatRoomId),
                     // The same condition the group detail screen gates the entry
                     // point on.
+                    // Not a confederation's room: its profile changes through its groups, from
+                    // its own screen (docs/confederation-profile.md, D5).
                     canSign = GroupStatementCapability.roomIsOpen(localChatRoom) &&
-                        (frostSigningRepository.canSign(chatRoomId) ||
-                            chatRepository.canSignAsConfederation(chatRoomId).also { isConfederation = it }),
+                        frostSigningRepository.canSign(chatRoomId) &&
+                        !chatRepository.canSignAsConfederation(chatRoomId),
                 )
             }
         }
@@ -113,19 +117,13 @@ class EditGroupNostrProfileViewModel(
 
         viewModelScope.launch(Dispatchers.IO) {
             val session = runCatching {
-                // A confederation's room signs through the confederation, not a FROST
-                // key: docs/confederation.md, Phase 15.
-                if (isConfederation) {
-                    chatRepository.proposeAsConfederation(localChatRoom, template.kind, template.tags, template.content)
-                } else {
-                    frostSigningRepository.proposeSigning(
-                        localChatRoom = localChatRoom,
-                        userPublicKey = activeUserPublicKey,
-                        kind = template.kind,
-                        tags = template.tags,
-                        content = template.content,
-                    )?.id
-                }
+                frostSigningRepository.proposeSigning(
+                    localChatRoom = localChatRoom,
+                    userPublicKey = activeUserPublicKey,
+                    kind = template.kind,
+                    tags = template.tags,
+                    content = template.content,
+                )?.id
             }.onFailure { error ->
                 logger.e("Failed to propose a nostr profile for $chatRoomId", error)
             }.getOrNull()

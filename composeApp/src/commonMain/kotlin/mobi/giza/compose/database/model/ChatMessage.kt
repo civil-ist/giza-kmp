@@ -568,7 +568,26 @@ data class ChatMessage(
         const val TYPE_CONFEDERATION_SIGNING_PROPOSED = "confederationSigningProposed"
         const val TYPE_CONFEDERATION_SIGNING_FAILED = "confederationSigningFailed"
 
-        val CONFEDERATION_TYPES = setOf(
+        /**
+         * A formed confederation's profile, decided by its groups (docs/confederation-profile.md, D8):
+         * a group proposing a change, another endorsing or objecting to it, and the new profile once
+         * the confederation has signed it. Written by each device into its own member groups' rooms.
+         * [frostSigningSessionId] carries the change's id, or for a published profile the
+         * confederation's, so the line opens what it is about.
+         */
+        const val TYPE_CONFEDERATION_PROFILE_PROPOSED = "confederationProfileProposed"
+        const val TYPE_CONFEDERATION_PROFILE_ENDORSED = "confederationProfileEndorsed"
+        const val TYPE_CONFEDERATION_PROFILE_OBJECTED = "confederationProfileObjected"
+        const val TYPE_CONFEDERATION_PROFILE_PUBLISHED = "confederationProfilePublished"
+
+        val CONFEDERATION_PROFILE_TYPES = setOf(
+            TYPE_CONFEDERATION_PROFILE_PROPOSED,
+            TYPE_CONFEDERATION_PROFILE_ENDORSED,
+            TYPE_CONFEDERATION_PROFILE_OBJECTED,
+            TYPE_CONFEDERATION_PROFILE_PUBLISHED,
+        )
+
+        val CONFEDERATION_TYPES = CONFEDERATION_PROFILE_TYPES + setOf(
             TYPE_CONFEDERATION_PROPOSED,
             TYPE_CONFEDERATION_ACCEPTED,
             TYPE_CONFEDERATION_REJECTED,
@@ -1540,6 +1559,9 @@ data class ChatMessage(
                 // well as from a session here, so this arm writes nothing rather than a
                 // raw-JSON bubble (docs/confederation.md, Phase 5).
                 in ConfederationKinds.ALL -> null
+                // A profile change's voucher, signed beside its seals: carried into the
+                // confederation's room, and never a line (docs/confederation-profile.md, D5).
+                ConfederationKinds.VOUCHER -> null
 
                 // Bennu's wallets, which a Bennu member can bring into a room this
                 // device shares. What announces one is a line saying Giza takes no part;

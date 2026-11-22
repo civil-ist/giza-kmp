@@ -4,6 +4,7 @@ import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.core.Kind
 import mobi.giza.compose.nostr.confederation.tags.ConfederationGroupTag
+import mobi.giza.compose.nostr.confederation.tags.ConfederationThresholdTag
 
 /**
  * A confederation saying, with its own key, which groups it is made of (docs/confederation.md,
@@ -16,6 +17,7 @@ import mobi.giza.compose.nostr.confederation.tags.ConfederationGroupTag
  * tags:
  *   ["p", <group npub>, "", "group"]               one per member group
  *   ["name", <the confederation's name>]
+ *   ["threshold", "<T>"]                           how many groups must act; absent on early charters
  *   ["alt", ...]
  * ```
  *
@@ -31,11 +33,17 @@ object ConfederationCharterEvent {
     const val NAME_TAG = "name"
     const val ALT_TAG = "alt"
 
-    data class Charter(val id: HexKey, val confederation: HexKey, val name: String, val groups: List<HexKey>)
+    /**
+     * [threshold] is how many of the groups must act for the confederation to sign: what a device
+     * that holds no record of the confederation needs to tell whether a change to its profile has
+     * been endorsed (docs/confederation-profile.md, D1). Null on a charter signed before it was said.
+     */
+    data class Charter(val id: HexKey, val confederation: HexKey, val name: String, val groups: List<HexKey>, val threshold: Int? = null)
 
-    fun assembleTags(name: String, groups: List<HexKey>): Array<Array<String>> = (
-        groups.sorted().map { ConfederationGroupTag.assemble(it, null) } + listOf(
+    fun assembleTags(name: String, groups: List<HexKey>, threshold: Int? = null): Array<Array<String>> = (
+        groups.sorted().map { ConfederationGroupTag.assemble(it, null) } + listOfNotNull(
             arrayOf(NAME_TAG, name),
+            threshold?.let { ConfederationThresholdTag.assemble(it.toString()) },
             arrayOf(ALT_TAG, ALT),
         )
     ).toTypedArray()
@@ -48,6 +56,11 @@ object ConfederationCharterEvent {
         if (groups.size !in ConfederationKinds.MIN_GROUPS..ConfederationKinds.MAX_GROUPS) return null
         if (groups.any { !ConfederationKinds.isPublicKey(it) } || groups.toSet().size != groups.size) return null
         val name = event.tags.filter { it.size >= 2 && it[0] == NAME_TAG }.singleOrNull()?.get(1)?.takeIf { it.isNotBlank() } ?: return null
-        Charter(event.id, event.pubKey, name, groups)
+        val thresholds = event.tags.filter { it.size >= 2 && it[0] == ConfederationThresholdTag.TAG_NAME }
+        if (thresholds.size > 1) return null
+        val threshold = thresholds.singleOrNull()?.let { tag ->
+            tag[1].toIntOrNull()?.takeIf { it.toString() == tag[1] && it in ConfederationKinds.MIN_GROUPS..groups.size } ?: return null
+        }
+        Charter(event.id, event.pubKey, name, groups, threshold)
     }.getOrNull()
 }

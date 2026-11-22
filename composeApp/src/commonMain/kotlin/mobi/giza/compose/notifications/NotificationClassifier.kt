@@ -57,6 +57,9 @@ object NotificationClassifier {
         Line.TYPE_CONFEDERATION_ACCEPTED,
         Line.TYPE_CONFEDERATION_REJECTED,
         Line.TYPE_CONFEDERATION_FORMED,
+        // Another group asking this one about the confederation's profile, and the profile it ends in.
+        Line.TYPE_CONFEDERATION_PROFILE_PROPOSED,
+        Line.TYPE_CONFEDERATION_PROFILE_PUBLISHED,
         Line.TYPE_INBOX_KEY_COMPLETE,
         Line.TYPE_MEMBER_ADDED,
         Line.TYPE_MEMBER_LEFT,
@@ -102,6 +105,8 @@ object NotificationClassifier {
         Line.TYPE_CONFEDERATION_CEREMONY_FAILED,
         Line.TYPE_CONFEDERATION_SIGNING_PROPOSED,
         Line.TYPE_CONFEDERATION_SIGNING_FAILED,
+        Line.TYPE_CONFEDERATION_PROFILE_ENDORSED,
+        Line.TYPE_CONFEDERATION_PROFILE_OBJECTED,
         Line.TYPE_INBOX_KEY_STARTED,
         Line.TYPE_INBOX_KEY_FAILED,
         Line.TYPE_INBOX_ANNOUNCED,

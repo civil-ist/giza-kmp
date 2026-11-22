@@ -57,6 +57,10 @@ interface ConfederationCeremonyDao {
     @Query("SELECT c.* FROM Confederation c JOIN ConfederationMember m ON m.confederationId = c.id WHERE m.groupPublicKey = :groupPublicKey ORDER BY c.createdAt DESC")
     fun observeConfederationsOf(groupPublicKey: HexKey): Flow<List<mobi.giza.compose.database.model.Confederation>>
 
+    /** The confederations this device holds a record of that [groupPublicKey] is a member of. */
+    @Query("SELECT confederationId FROM ConfederationMember WHERE groupPublicKey = :groupPublicKey")
+    suspend fun getConfederationIdsOfGroup(groupPublicKey: HexKey): List<HexKey>
+
     @Upsert
     suspend fun upsertConfederation(confederation: mobi.giza.compose.database.model.Confederation)
 
@@ -71,6 +75,10 @@ interface ConfederationCeremonyDao {
 
     @Query("SELECT * FROM ConfederationSigningAttempt WHERE confederationId = :confederationId ORDER BY createdAt DESC")
     fun observeAttempts(confederationId: HexKey): Flow<List<mobi.giza.compose.database.model.ConfederationSigningAttempt>>
+
+    /** Every attempt [userPublicKey]'s device holds for [confederationId], oldest first. */
+    @Query("SELECT * FROM ConfederationSigningAttempt WHERE confederationId = :confederationId AND userPublicKey = :userPublicKey ORDER BY createdAt ASC")
+    suspend fun getAttempts(confederationId: HexKey, userPublicKey: HexKey): List<mobi.giza.compose.database.model.ConfederationSigningAttempt>
 
     @Query("SELECT * FROM ConfederationSigningAttempt WHERE userPublicKey = :userPublicKey AND stage NOT IN ('COMPLETE', 'FAILED')")
     suspend fun getRunningAttempts(userPublicKey: HexKey): List<mobi.giza.compose.database.model.ConfederationSigningAttempt>

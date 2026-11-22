@@ -26,4 +26,12 @@ data class KeyCeremonyLink(
     val proposalId: HexKey,
     /** Whether this device's owner has joined the latest attempt. */
     val joined: Boolean,
+    /**
+     * The confederation the ceremony made, once it has: the room has nothing more to do, and the way
+     * from it is to the confederation (docs/confederation-profile.md, D10).
+     */
+    val formed: FormedConfederation? = null,
 )
+
+/** A formed confederation, and the member group this device opens it from. */
+data class FormedConfederation(val confederationId: HexKey, val name: String, val homeGroupId: String?)

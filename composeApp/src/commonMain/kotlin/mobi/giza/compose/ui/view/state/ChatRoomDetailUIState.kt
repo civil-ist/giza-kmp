@@ -77,6 +77,12 @@ sealed interface ChatRoomDetailUIState {
         val confederationProposalCount: Int = 0,
         /** The group's inbox, for its row; null where this device has nothing of it to show. */
         val inbox: InboxRowSummary? = null,
+        /** This room's confederation, by its groups and who holds their roles. docs/confederation-profile.md, D9. */
+        val confederationRoom: ConfederationRoomInfo? = null,
+
+        /** The formed confederations this group is a member of, as (id, name): each opens its own screen. */
+        val memberConfederations: List<Pair<String, String>> = emptyList(),
+
         /** The confederation whose room this is, by name: its membership is fixed until it can sign. */
         val confederationName: String? = null,
         /** What the group's direct messages show here, or nothing. docs/group-threshold-ecdh.md. */
@@ -189,3 +195,15 @@ sealed interface ChatRoomDetailUIState {
     data object Loading: ChatRoomDetailUIState
 }
 
+/**
+ * A confederation's own room, said in its groups (docs/confederation-profile.md, D9): each group with
+ * the people who hold its roles, each person's groups, and the member group this device opens the
+ * confederation's screen from.
+ */
+data class ConfederationRoomInfo(
+    val confederationId: String,
+    val name: String,
+    val groups: List<Pair<String, List<String>>>,
+    val groupsOfMember: Map<String, List<String>>,
+    val homeGroupId: String?,
+)

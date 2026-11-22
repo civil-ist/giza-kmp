@@ -98,6 +98,13 @@ object GroupInboxManager {
             database.groupInboxDao().markOpened(wrap.id, key.generation)
             return null
         }
+        // A formed confederation's groups deciding its profile: the confederation's to file, as
+        // the formation's statements are (docs/confederation-profile.md, D2 and D3).
+        if (rumor.kind in ConfederationKinds.PROFILE_CHANGE_KINDS) {
+            ConfederationProfileManager.recordStatement(database, rumor, opened.seal, roomId)
+            database.groupInboxDao().markOpened(wrap.id, key.generation)
+            return null
+        }
         // NIP-40: a message already past its expiry is not filed; the ledger keeps the wrap's id
         // but not its words (docs/disappearing-messages.md, D6).
         if (DisappearingMessages.expirationOf(rumor.tags, rumor.createdAt)?.let { DisappearingMessages.isExpired(it, Clock.System.now().epochSeconds) } == true) {

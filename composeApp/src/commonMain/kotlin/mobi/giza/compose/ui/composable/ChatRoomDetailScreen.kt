@@ -36,6 +36,7 @@ import mobi.giza.compose.ui.composable.navigation.routes.GroupInboxSettingsRoute
 import mobi.giza.compose.ui.view.state.InboxRowSummary
 import androidx.compose.material.icons.filled.Mail
 import mobi.giza.compose.ui.composable.navigation.routes.ConfederationsRoute
+import mobi.giza.compose.ui.composable.navigation.routes.ConfederationRoute
 import mobi.giza.compose.ui.composable.navigation.routes.GroupDmSetupRoute
 import mobi.giza.compose.ui.view.state.GroupDmRow
 import mobi.giza.compose.resources.open_the_groups_messages
@@ -48,6 +49,10 @@ import mobi.giza.compose.resources.only_its_admins_read_them
 import mobi.giza.compose.ExperimentalFeatures
 import androidx.compose.material.icons.filled.Hub
 import mobi.giza.compose.resources.confederations
+import mobi.giza.compose.resources.member_of_confederation
+import mobi.giza.compose.resources.group_and_its_role_holders
+import mobi.giza.compose.resources.admins_who_joined_later_are_not_here
+import mobi.giza.compose.resources.open_the_confederation
 import mobi.giza.compose.resources.no_confederations_yet
 import mobi.giza.compose.resources.one_confederation_proposal
 import mobi.giza.compose.resources.n_confederation_proposals
@@ -832,6 +837,30 @@ fun ChatRoomDetailScreen(
                                                     text = stringResource(Res.string.this_is_the_confederations_room, name),
                                                     style = MaterialTheme.typography.bodyMedium,
                                                 )
+                                                // Its groups, and who holds each one's roles: the room's
+                                                // members are people, and this says whose. docs/confederation-profile.md, D9.
+                                                chatRoomDetailUIState.confederationRoom?.let { room ->
+                                                    room.groups.forEach { (group, holders) ->
+                                                        Text(
+                                                            text = stringResource(Res.string.group_and_its_role_holders, group, holders.joinToString(", ")),
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                        )
+                                                    }
+                                                    Text(
+                                                        text = stringResource(Res.string.admins_who_joined_later_are_not_here, room.name),
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    )
+                                                    room.homeGroupId?.let { home ->
+                                                        TextButton(onClick = {
+                                                            onNavigateToRoute.invoke(
+                                                                ConfederationRoute(activeUserPublicKey = activeUserPublicKey, chatRoomId = home, confederationId = room.confederationId)
+                                                            )
+                                                        }) {
+                                                            Text(stringResource(Res.string.open_the_confederation))
+                                                        }
+                                                    }
+                                                }
                                                 // Its charter, which it signs itself (Phase 15).
                                                 if (chatRoomDetailUIState.canSignAsConfederation && identityCanSign) {
                                                     Text(
@@ -854,6 +883,26 @@ fun ChatRoomDetailScreen(
                                                 }
                                             }
                                         }
+                                    }
+                                }
+
+                                // Each formed confederation this group is in, which opens it: its
+                                // profile, its groups, and the changes to its profile.
+                                // docs/confederation-profile.md, D1.
+                                chatRoomDetailUIState.memberConfederations.forEach { (confederationId, name) ->
+                                    item {
+                                        MemberConfederationRow(
+                                            name = name,
+                                            onClick = {
+                                                onNavigateToRoute.invoke(
+                                                    ConfederationRoute(
+                                                        activeUserPublicKey = activeUserPublicKey,
+                                                        chatRoomId = chatRoomId,
+                                                        confederationId = confederationId,
+                                                    )
+                                                )
+                                            },
+                                        )
                                     }
                                 }
 
@@ -1450,6 +1499,9 @@ fun ChatRoomDetailScreen(
                                                 adminLabel.takeIf { localParticipant.participant.adminAt != null },
                                                 (if (beingRotatedAway) shareBeingRotatedAwayLabel else shareLabel)
                                                     .takeIf { memberPublicKey in chatRoomDetailUIState.shareHolders },
+                                                // In a confederation's room: the groups this person holds roles for.
+                                                chatRoomDetailUIState.confederationRoom?.groupsOfMember?.get(memberPublicKey)
+                                                    ?.takeIf { it.isNotEmpty() }?.joinToString(", "),
                                             )
                                             Column {
                                                 if (roles.isNotEmpty()) {
@@ -2349,6 +2401,24 @@ private fun GroupInboxRow(
 }
 
 /** The row that opens a group's confederations: how many proposals name it. docs/confederation.md. */
+/** A formed confederation this group is a member of. docs/confederation-profile.md, D1. */
+@Composable
+private fun MemberConfederationRow(
+    name: String,
+    onClick: () -> Unit,
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        onClick = onClick
+    ) {
+        ListItem(
+            leadingContent = { Icon(Icons.Default.Hub, contentDescription = Decorative) },
+            trailingContent = { Icon(Icons.Default.ChevronRight, contentDescription = Decorative) },
+            headlineContent = { Text(text = stringResource(Res.string.member_of_confederation, name), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        )
+    }
+}
+
 @Composable
 private fun ConfederationsRow(
     proposalCount: Int,

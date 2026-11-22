@@ -84,7 +84,18 @@ object ConfederationRefusal {
 
     /** Whether a session over [events], carrying [carried], is this refusal's to judge. */
     fun involves(events: List<Event>, carried: Carried?): Boolean =
-        carried?.rumorJson != null || events.any { ConfederationKinds.isConfederationKind(it.kind) }
+        carried?.rumorJson != null || events.any { isOwnKind(it.kind) }
+
+    /**
+     * A kind only a confederation statement's session signs: the public ones a peer might still ask
+     * for, a profile change's statements asked for bare, and a voucher, which Giza signs only beside
+     * the seals of the change or endorsement it vouches for (docs/confederation-profile.md, D11).
+     */
+    private fun isOwnKind(kind: Int): Boolean =
+        ConfederationKinds.isConfederationKind(kind) || kind in ConfederationKinds.PROFILE_CHANGE_KINDS || kind == ConfederationKinds.VOUCHER
+
+    private fun isSealedKind(kind: Int): Boolean =
+        ConfederationStatements.isStatementKind(kind) || kind in ConfederationKinds.PROFILE_CHANGE_KINDS
 
     /**
      * Why this device, as [userPublicKey], declines to sign [events] for the room [chatRoomId], or
@@ -100,12 +111,16 @@ object ConfederationRefusal {
         now: Long = Clock.System.now().epochSeconds,
     ): String? {
         if (!involves(events, carried)) return null
-        if (events.any { ConfederationKinds.isConfederationKind(it.kind) }) return PUBLIC
-        if (events.isEmpty() || events.any { it.kind != InboxSeal.KIND }) return SHAPE
-        val rumor = carried.rumor?.takeIf { ConfederationStatements.isStatementKind(it.kind) } ?: return SHAPE
+        if (events.any { ConfederationKinds.isConfederationKind(it.kind) || it.kind in ConfederationKinds.PROFILE_CHANGE_KINDS }) return PUBLIC
+        // The seals, then at most what is signed beside them: a profile change's voucher.
+        val seals = events.takeWhile { it.kind == InboxSeal.KIND }
+        val extras = events.drop(seals.size)
+        if (seals.isEmpty() || extras.any { it.kind != ConfederationKinds.VOUCHER }) return SHAPE
+        val rumor = carried.rumor?.takeIf { isSealedKind(it.kind) } ?: return SHAPE
+        if (extras.isNotEmpty() && rumor.kind !in ConfederationKinds.PROFILE_CHANGE_KINDS) return SHAPE
         if (!rumor.pubKey.equals(chatRoomId, ignoreCase = true)) return NOT_LISTED
 
-        val read = when (val result = InboxRefusal.readSealed(database, chatRoomId, userPublicKey, events, manifest, ConfederationStatements::isStatementKind)) {
+        val read = when (val result = InboxRefusal.readSealed(database, chatRoomId, userPublicKey, seals, manifest, ::isSealedKind)) {
             is InboxRefusal.Read.Refused -> return if (result.reason == InboxRefusal.REPLY_NO_KEY) CANNOT_READ else SEALS
             is InboxRefusal.Read.Ok -> result.reply
         }
@@ -113,6 +128,9 @@ object ConfederationRefusal {
         // Every recipient is a group, reached at the key its own 10044 announced.
         if (read.manifest.seals.filterIndexed { index, _ -> index != read.manifest.groupCopy }.any { it.announcement == null }) return NO_INBOX
         if (rumor.createdAt !in (now - STATEMENT_SLACK_SECONDS)..(now + STATEMENT_SLACK_SECONDS)) return TIME
+        if (rumor.kind in ConfederationKinds.PROFILE_CHANGE_KINDS) {
+            return ConfederationProfileRefusal.of(database, chatRoomId, userPublicKey, rumor, extras, carried, now)
+        }
 
         return when (rumor.kind) {
             ConfederationKinds.PROPOSAL -> {
@@ -190,6 +208,7 @@ object ConfederationRefusal {
         val carried = Carried.from(database.confederationDao().getSigning(sessionId))
         if (!involves(events, carried)) return emptyList()
         val rumor = carried.rumor ?: return emptyList()
+        if (rumor.kind in ConfederationKinds.PROFILE_CHANGE_KINDS) return ConfederationProfileRefusal.notes(database, chatRoomId, rumor)
         val proposal = ConfederationStatements.parseProposal(rumor)
             ?: ConfederationStatements.parseAnswer(rumor)?.let { ConfederationManager.proposal(database, it.proposalId) }
             ?: return emptyList()

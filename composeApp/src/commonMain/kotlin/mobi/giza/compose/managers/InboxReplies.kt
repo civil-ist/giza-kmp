@@ -19,6 +19,7 @@ import mobi.giza.compose.database.model.GroupInboxPublication
 import mobi.giza.compose.database.model.InboxKeyState
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
 import mobi.giza.compose.nostr.Relays
+import mobi.giza.compose.nostr.confederation.ConfederationKinds
 import mobi.giza.compose.nostr.confederation.ConfederationStatements
 import mobi.giza.compose.nostr.inbox.InboxAnnouncement
 import mobi.giza.compose.nostr.inbox.InboxConversation
@@ -190,9 +191,13 @@ object InboxReplies {
             return
         }
         val (key, manifest) = opened
-        // In the order the proposal fixed, which is the manifest's.
+        // In the order the proposal fixed, which is the manifest's. Only the seals: a confederation's
+        // profile change signs a voucher in the same batch, after them, which goes nowhere from here
+        // (docs/confederation-profile.md, D5).
         val signedById = seals.associateBy { it.id }
-        val ordered = database.frostSigningSessionDao().getItems(session.id).sortedBy { it.itemIndex }.map { signedById[it.eventId] }
+        val ordered = database.frostSigningSessionDao().getItems(session.id).sortedBy { it.itemIndex }
+            .filter { Event.fromJsonOrNull(it.unsignedEventJson)?.kind == InboxSeal.KIND }
+            .map { signedById[it.eventId] }
         if (ordered.size != manifest.seals.size) return
 
         // The rumor's lifetime, read from the group's own copy: each wrap asks relays to drop it a
@@ -228,7 +233,7 @@ object InboxReplies {
         val rumor = InboxSeal.rumorInside(copy.content, InboxReplyManifest.selfConversationKey(key.secretKey!!.hexToByteArray()), roomId) ?: return
         // A confederation's statement is the confederation's to file, not a conversation in the
         // inbox (docs/confederation-without-coordinator.md, D7).
-        if (ConfederationStatements.isStatementKind(rumor.kind)) return
+        if (ConfederationStatements.isStatementKind(rumor.kind) || rumor.kind in ConfederationKinds.PROFILE_CHANGE_KINDS) return
         val participants = InboxConversation.participantsOf(rumor, roomId)
         database.groupInboxDao().insertMessage(
             GroupInboxMessage(
@@ -250,6 +255,11 @@ object InboxReplies {
     }
 
     /** Where [publicKey] reads private mail: their 10050, as this device last heard it. */
+    /** The inbox relays [publicKey] has announced, as this device has heard them; nothing if none. */
+    internal suspend fun announcedRelaysOf(database: GizaDatabase, publicKey: HexKey): List<NormalizedRelayUrl> =
+        database.nostrEventDao().getNostrEventByPublicKeyAndKind(publicKey, InboxAnnouncement.RELAYS_KIND)
+            ?.toEvent()?.let { InboxAnnouncement.announcedRelaysOf(it) }.orEmpty()
+
     private suspend fun relaysOf(database: GizaDatabase, publicKey: HexKey): List<NormalizedRelayUrl> =
         database.nostrEventDao().getNostrEventByPublicKeyAndKind(publicKey, InboxAnnouncement.RELAYS_KIND)
             ?.toEvent()?.let { InboxAnnouncement.announcedRelaysOf(it) }

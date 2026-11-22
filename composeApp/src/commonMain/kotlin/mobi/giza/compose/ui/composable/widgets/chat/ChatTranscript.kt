@@ -41,6 +41,7 @@ import androidx.compose.material.icons.filled.CallMerge
 import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.FactCheck
 import androidx.compose.material.icons.filled.Draw
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Hub
@@ -127,6 +128,10 @@ fun ChatTranscript(
     onOpenSigning: (sessionId: String?) -> Unit,
     /** Opens a confederation's request to sign: docs/confederation.md, Phase 15. */
     onOpenConfederationSigning: (attemptId: String) -> Unit = {},
+    /** Opens a change to a confederation's profile: docs/confederation-profile.md, D8. */
+    onOpenConfederationProfileChange: (changeId: String) -> Unit = {},
+    /** Opens a confederation, from the line saying it has a new profile. */
+    onOpenConfederation: (confederationId: String) -> Unit = {},
     /** Opens the room's proposals, all of them, whatever their state. */
     onOpenProposals: () -> Unit,
 ) {
@@ -388,6 +393,28 @@ fun ChatTranscript(
                                         isSettled = true,
                                         onClick = {
                                             localChatMessage.chatMessage.frostSigningSessionId?.let(onOpenConfederationSigning)
+                                        },
+                                        opens = null,
+                                    )
+                                    return@items
+                                }
+
+                                // A change to a confederation's profile, or the profile it ended in:
+                                // each opens what it is about. docs/confederation-profile.md, D8.
+                                if (localChatMessage.chatMessage.messageType in ChatMessage.CONFEDERATION_PROFILE_TYPES) {
+                                    val target = localChatMessage.chatMessage.frostSigningSessionId
+                                    RitualNotice(
+                                        localChatMessage = localChatMessage,
+                                        isAnswered = true,
+                                        isSettled = true,
+                                        onClick = target?.let {
+                                            {
+                                                if (localChatMessage.chatMessage.messageType == ChatMessage.TYPE_CONFEDERATION_PROFILE_PUBLISHED) {
+                                                    onOpenConfederation(it)
+                                                } else {
+                                                    onOpenConfederationProfileChange(it)
+                                                }
+                                            }
                                         },
                                         opens = null,
                                     )
@@ -925,6 +952,10 @@ private fun RitualNotice(
         ChatMessage.TYPE_CONFEDERATION_FORMED -> Icons.Default.Hub
         ChatMessage.TYPE_CONFEDERATION_SIGNING_PROPOSED -> Icons.Default.Draw
         ChatMessage.TYPE_CONFEDERATION_SIGNING_FAILED -> Icons.Default.ErrorOutline
+        ChatMessage.TYPE_CONFEDERATION_PROFILE_PROPOSED -> Icons.Default.Edit
+        ChatMessage.TYPE_CONFEDERATION_PROFILE_ENDORSED -> Icons.Default.CheckCircle
+        ChatMessage.TYPE_CONFEDERATION_PROFILE_OBJECTED -> Icons.Default.Block
+        ChatMessage.TYPE_CONFEDERATION_PROFILE_PUBLISHED -> Icons.Default.Hub
 
 
         else -> Icons.Default.PanTool

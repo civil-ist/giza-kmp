@@ -13,7 +13,8 @@ import kotlin.time.Instant
  * A confederation statement this device holds: a proposal, or an answer to one, as a rumor one
  * of its groups' inboxes opened (docs/confederation-without-coordinator.md, D3 and Phase 5); or a
  * confederation's public charter, signed by the confederation's key (docs/confederation.md,
- * Phase 15).
+ * Phase 15); or, for a formed confederation, a proposed change to its profile, an answer to one, a
+ * group's voucher, and the kind:0 it signed (docs/confederation-profile.md).
  *
  * A statement is filed only once the seal that carried it verified as its author's, and the seal
  * is kept beside it as the evidence: a rumor alone is unsigned. A charter is a signed event and
@@ -28,7 +29,7 @@ import kotlin.time.Instant
  * (docs/subgroups.md). And never a `NostrEvent` row: that would put a group's confederation
  * event in the home feed and make it a `Profile` (docs/group-nostr-profile-and-posts.md, D7).
  */
-@Entity(indices = [Index("proposalId"), Index("kind"), Index("publishedAt")])
+@Entity(indices = [Index("proposalId"), Index("kind"), Index("publishedAt"), Index("confederationId")])
 data class ConfederationEvent(
     @PrimaryKey
     val id: HexKey,
@@ -56,6 +57,12 @@ data class ConfederationEvent(
     val sealJson: String? = null,
     /** Which of this device's groups' inboxes opened it, or signed it. Null for a charter. */
     val inboxRoomId: String? = null,
+    /**
+     * The formed confederation a profile change, an answer to one, a voucher or the signed kind:0
+     * is about (docs/confederation-profile.md): what its screen looks them up by. For those,
+     * [proposalId] is the change's rumor id. Null for the formation's statements and the charter.
+     */
+    val confederationId: HexKey? = null,
 ) {
     fun toEvent(): Event = Event.fromJson(eventJson)
 }

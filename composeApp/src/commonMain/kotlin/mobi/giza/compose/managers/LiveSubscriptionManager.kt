@@ -3,6 +3,7 @@ package mobi.giza.compose.managers
 import co.touchlab.kermit.Logger
 import com.vitorpamplona.quartz.marmot.mip03GroupMessages.GroupEvent
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
+import com.vitorpamplona.quartz.nip01Core.metadata.MetadataEvent
 import com.vitorpamplona.quartz.nip01Core.core.toHexKey
 import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
 import com.vitorpamplona.quartz.nip01Core.relay.commands.toRelay.ReqCmd
@@ -234,9 +235,13 @@ class LiveSubscriptionManager(
          * public; what groups say to each other about forming one goes between their inboxes
          * (docs/confederation-without-coordinator.md, D12).
          */
-        internal fun confederationFilters(roomIds: List<HexKey>): List<Filter> =
+        internal fun confederationFilters(roomIds: List<HexKey>, confederationIds: List<HexKey> = emptyList()): List<Filter> =
             roomIds.chunked(MAX_CONFEDERATION_IDS).map { chunk ->
                 Filter(kinds = listOf(ConfederationKinds.CHARTER), tags = mapOf("p" to chunk), limit = INITIAL_GROUP_HISTORY_LIMIT)
+            } + confederationIds.distinct().sorted().chunked(MAX_CONFEDERATION_IDS).map { chunk ->
+                // Each known confederation's own profile: how every member of every member group
+                // hears it changed (docs/confederation-profile.md, D7). Replaceable, so one each.
+                Filter(kinds = listOf(MetadataEvent.KIND), authors = chunk, limit = chunk.size)
             }
 
         /**
@@ -423,8 +428,10 @@ class LiveSubscriptionManager(
      */
     @OptIn(FlowPreview::class)
     private suspend fun followConfederations(publicKey: HexKey, keyPair: KeyPair, repository: ConfederationRepository) {
-        chatRepository.observeChatRoomListByPublicKey(publicKey).map(::confederationRoomIdsFrom).distinctUntilChanged()
-            .map(::confederationFilters)
+        combine(
+            chatRepository.observeChatRoomListByPublicKey(publicKey).map(::confederationRoomIdsFrom).distinctUntilChanged(),
+            repository.observeKnownConfederations(),
+        ) { roomIds, confederationIds -> confederationFilters(roomIds, confederationIds) }
             .distinctUntilChanged()
             .debounce(GROUP_CHANGE_DEBOUNCE)
             .collectLatest { filters ->

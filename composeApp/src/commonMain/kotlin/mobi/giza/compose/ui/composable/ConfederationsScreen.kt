@@ -45,6 +45,7 @@ import mobi.giza.compose.resources.confederations
 import mobi.giza.compose.resources.propose_a_confederation
 import mobi.giza.compose.resources.this_device_holds_no_confederation_proposals_for_this_group
 import mobi.giza.compose.ui.composable.navigation.routes.ConfederationProposalRoute
+import mobi.giza.compose.ui.composable.navigation.routes.ConfederationRoute
 import mobi.giza.compose.ui.composable.navigation.routes.ProposeConfederationRoute
 import mobi.giza.compose.ui.composable.navigation.routes.Route
 import mobi.giza.compose.ui.composable.widgets.Decorative
@@ -147,8 +148,16 @@ fun ConfederationsScreen(
                             ConfederationProposalCard(
                                 item = item,
                                 onClick = {
+                                    // A formed confederation opens itself rather than the vote that
+                                    // made it: docs/confederation-profile.md, D1.
                                     onNavigateToRoute(
-                                        ConfederationProposalRoute(
+                                        item.confederationId?.let { confederationId ->
+                                            ConfederationRoute(
+                                                activeUserPublicKey = activeUserPublicKey,
+                                                chatRoomId = chatRoomId,
+                                                confederationId = confederationId,
+                                            )
+                                        } ?: ConfederationProposalRoute(
                                             activeUserPublicKey = activeUserPublicKey,
                                             chatRoomId = chatRoomId,
                                             proposalId = item.status.proposal.id,

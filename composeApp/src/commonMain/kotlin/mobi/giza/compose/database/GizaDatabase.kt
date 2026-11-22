@@ -232,7 +232,7 @@ val GENESIS_AT = Instant.fromEpochMilliseconds(1231006505000L)
         UnsignedNostrEvent::class,
         Zap::class
     ],
-    version = 50,
+    version = 51,
     autoMigrations = [
         // v2 only adds the DkgSession/DkgParticipantMessage tables, so Room can
         // generate the migration itself — nothing existing changes shape.
@@ -535,6 +535,12 @@ val GENESIS_AT = Instant.fromEpochMilliseconds(1231006505000L)
         // Room generates it. No data moves: an identity with no DisappearingSetting row reads as
         // the one-day default, which is D9's upgrade without a data step.
         AutoMigration(from = 49, to = 50),
+        // v51 adds the nullable ConfederationEvent.confederationId and its index, so a formed
+        // confederation's profile changes, their answers and vouchers, and the kind:0 it signs file
+        // beside the formation's statements (docs/confederation-profile.md, Phase 1; built as v50
+        // beside disappearing messages' v50 and renumbered at the merge). Rows written before it read
+        // back null: none of them is about a formed confederation's profile.
+        AutoMigration(from = 50, to = 51),
     ]
 )
 @ConstructedBy(GizaDatabaseConstructor::class)
