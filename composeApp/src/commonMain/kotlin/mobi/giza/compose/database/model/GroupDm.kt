@@ -1,5 +1,6 @@
 package mobi.giza.compose.database.model
 
+import mobi.giza.compose.nostr.DisappearingMessages
 import androidx.room3.Entity
 import androidx.room3.ForeignKey
 import androidx.room3.Index
@@ -128,7 +129,7 @@ data class GroupDmWrap(
     foreignKeys = [
         ForeignKey(entity = ChatRoom::class, parentColumns = ["id"], childColumns = ["chatRoomId"], onDelete = ForeignKey.CASCADE)
     ],
-    indices = [Index("chatRoomId"), Index("conversationId")],
+    indices = [Index("chatRoomId"), Index("conversationId"), Index("expiresAt")],
 )
 data class GroupDmMessage(
     @PrimaryKey
@@ -145,6 +146,8 @@ data class GroupDmMessage(
     val signingSessionId: String? = null,
     val readAt: Instant? = null,
     val filedAt: Instant = Clock.System.now(),
+    /** The rumor's NIP-40 expiry, read off [rumorJson]; the sweeper deletes the message from then on. */
+    val expiresAt: Instant? = DisappearingMessages.expirationOfRumorJson(rumorJson)?.let { Instant.fromEpochSeconds(it) },
 )
 
 /** One recipient's copy of a message the group signed, owed until a relay takes it (D10). */

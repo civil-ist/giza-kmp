@@ -899,4 +899,37 @@
     <string name="action_mark_read">Mark as read</string>
     <string name="action_reply">Reply</string>
     <string name="action_reply_hint">Message</string>
+    <!-- Disappearing messages (docs/disappearing-messages.md, Phase 6) -->
+    <string name="disappearing_messages">Disappearing messages</string>
+    <string name="disappearing_messages_profile_supporting">How long the messages you send last, in direct messages and in quorum and confederation conversations</string>
+    <string name="disappearing_messages_room_supporting">How long the messages you send here last</string>
+    <string name="disappearing_off">Off</string>
+    <string name="disappearing_custom">Custom…</string>
+    <string name="disappearing_use_default">Use your default (%1$s)</string>
+    <string name="disappearing_default_value">Default (%1$s)</string>
+    <string name="disappearing_explanation">Messages you send are deleted from your devices and from the recipient's Giza after this time, and relays are asked to delete them too. Other apps, screenshots and relays that ignore the request can keep a copy.</string>
+    <string name="disappearing_offline_warning">If someone does not open Giza within this time, they may never receive the message.</string>
+    <string name="disappearing_protocol_note">Signing and key ceremony messages always expire. They are kept for at least a day, or a week for key ceremonies, and are not deleted from this device until the ceremony they belong to has finished.</string>
+    <string name="disappearing_groups_note">A group's own room follows the group's setting, not this one.</string>
+    <string name="disappearing_saved">Disappearing messages set to %1$s</string>
+    <string name="disappearing_custom_title">Custom length</string>
+    <string name="disappearing_custom_amount">Length</string>
+    <string name="disappearing_custom_out_of_range">Choose between 5 minutes and 365 days</string>
+    <string name="disappearing_unit_minutes">Minutes</string>
+    <string name="disappearing_unit_hours">Hours</string>
+    <string name="disappearing_unit_days">Days</string>
+    <string name="disappearing_set">Set</string>
+    <string name="disappears_at">Disappears %1$s</string>
+    <string name="disappearing_timer_description">Messages you send here disappear after %1$s</string>
+    <string name="disappearing_notice">New messages you send here disappear after %1$s.</string>
+    <string name="disappearing_notice_change">Change</string>
+    <string name="disappearing_notice_dismiss">Got it</string>
+    <string name="duration_one_minute">1 minute</string>
+    <string name="duration_minutes">%1$d minutes</string>
+    <string name="duration_one_hour">1 hour</string>
+    <string name="duration_hours">%1$d hours</string>
+    <string name="duration_one_day">1 day</string>
+    <string name="duration_days">%1$d days</string>
+    <string name="duration_one_week">1 week</string>
+    <string name="duration_weeks">%1$d weeks</string>
 </resources>

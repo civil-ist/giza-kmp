@@ -1,5 +1,8 @@
 package mobi.giza.compose.ui.composable
 
+import mobi.giza.compose.ui.composable.navigation.routes.DisappearingMessagesRoute
+import mobi.giza.compose.resources.disappearing_messages
+import androidx.compose.material.icons.filled.HourglassBottom
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -372,6 +375,29 @@ fun ActiveProfileScreen(
                                     )
 
                                     Text(stringResource(Res.string.notifications))
+                                }
+                            }
+
+                            // How long what this profile writes in NIP-17 conversations lasts.
+                            // docs/disappearing-messages.md, Phase 6.
+                            if (canSign) item {
+                                TextButton(
+                                    onClick = {
+                                        onNavigateToRoute.invoke(
+                                            DisappearingMessagesRoute(activeUserPublicKey = activeUserPublicKey)
+                                        )
+                                    }
+                                ) {
+                                    Icon(
+                                        Icons.Default.HourglassBottom,
+                                        contentDescription = Decorative
+                                    )
+
+                                    Spacer(
+                                        modifier = Modifier.width(MaterialTheme.spacing.space125)
+                                    )
+
+                                    Text(stringResource(Res.string.disappearing_messages))
                                 }
                             }
 

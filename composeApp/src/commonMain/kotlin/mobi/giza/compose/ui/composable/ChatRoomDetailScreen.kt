@@ -9,6 +9,12 @@ import mobi.giza.compose.resources.no_groups_have_been_made_in_this_conversation
 import mobi.giza.compose.resources.groups
 import mobi.giza.compose.ui.composable.navigation.routes.DkgRitualRoute
 import mobi.giza.compose.repository.GroupMadeHere
+import mobi.giza.compose.ui.composable.navigation.routes.DisappearingMessagesRoute
+import mobi.giza.compose.resources.disappearing_messages
+import mobi.giza.compose.resources.disappearing_messages_room_supporting
+import androidx.compose.material.icons.filled.HourglassBottom
+import androidx.compose.foundation.clickable
+import androidx.compose.material3.minimumInteractiveComponentSize
 import mobi.giza.compose.ui.composable.widgets.LocalCanSign
 import mobi.giza.compose.resources.propose_event
 import mobi.giza.compose.ui.composable.navigation.routes.ProposeGroupEventRoute
@@ -32,7 +38,6 @@ import androidx.compose.material.icons.filled.Mail
 import mobi.giza.compose.ui.composable.navigation.routes.ConfederationsRoute
 import mobi.giza.compose.ui.composable.navigation.routes.GroupDmSetupRoute
 import mobi.giza.compose.ui.view.state.GroupDmRow
-import androidx.compose.material.icons.filled.Mail
 import mobi.giza.compose.resources.open_the_groups_messages
 import mobi.giza.compose.resources.group_messages
 import mobi.giza.compose.resources.this_group_receives_direct_messages
@@ -228,7 +233,6 @@ import mobi.giza.compose.resources.rotation_proposing_is_taking_part
 import mobi.giza.compose.resources.rotation_taking_part
 import mobi.giza.compose.resources.rotation_no_key
 import mobi.giza.compose.ui.view.state.RotationPreview
-import androidx.compose.runtime.remember
 import mobi.giza.compose.resources.waiting_on_s_since_s
 import mobi.giza.compose.resources.rotation_ended
 import mobi.giza.compose.resources.abandon_rotation_body
@@ -605,6 +609,24 @@ fun ChatRoomDetailScreen(
                                         )
                                     }
                                 }
+                            }
+
+                            // How long what the user writes here lasts. Local, like muting, and only in
+                            // a NIP-17 room: an MLS room follows the group's own retention.
+                            // docs/disappearing-messages.md, D4.
+                            if (chatRoomDetailUIState.localChatRoom.chatRoom.mlsGroupState == null) item(key = "disappearing") {
+                                val room = chatRoomDetailUIState.localChatRoom.chatRoom
+                                ListItem(
+                                    modifier = Modifier.minimumInteractiveComponentSize().clickable {
+                                        onNavigateToRoute.invoke(DisappearingMessagesRoute(activeUserPublicKey, room.id))
+                                    },
+                                    leadingContent = { Icon(Icons.Default.HourglassBottom, contentDescription = Decorative) },
+                                    headlineContent = { Text(stringResource(Res.string.disappearing_messages)) },
+                                    // The fixed description, not the current length: this screen reads the
+                                    // room once, so a length shown here would be stale after a change.
+                                    supportingContent = { Text(stringResource(Res.string.disappearing_messages_room_supporting)) },
+                                    trailingContent = { Icon(Icons.Default.ChevronRight, contentDescription = Decorative) },
+                                )
                             }
 
                             // Directly under the signing key, because between them

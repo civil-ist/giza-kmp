@@ -1,5 +1,7 @@
 package mobi.giza.compose
 
+import mobi.giza.compose.managers.DisappearingMessageSweeper
+import mobi.giza.compose.managers.ProtocolRetention
 import co.touchlab.kermit.Logger
 import fr.acinq.phoenix.PhoenixGlobal
 import kotlin.concurrent.atomics.AtomicReference
@@ -173,6 +175,19 @@ class GizaRuntime(
     }
 
     /**
+     * Deletes what has disappeared, whenever something falls due, for as long as the process
+     * lives, and takes down any notification still showing it. docs/disappearing-messages.md,
+     * Phase 4. Started on first read, beside [notifications].
+     */
+    val disappearing: Job by lazy {
+        ioScope.launch {
+            DisappearingMessageSweeper.run(auxDatabaseManager.auxDatabase, ProtocolRetention) { swept ->
+                notificationDispatcher.withdraw(swept.messageIds)
+            }
+        }
+    }
+
+    /**
      * One bounded sync while off screen, run by the platform's scheduler: WorkManager, a
      * BGTaskScheduler task. docs/notifications-and-background-sync.md, Phase 9.
      */
@@ -184,6 +199,7 @@ class GizaRuntime(
                 synchronization
                 notary
                 notifications
+                disappearing
             },
             syncPending = { publicKey ->
                 nostrRepository.observePendingNegentropySynchronizeRequests(publicKey).map { it != null }
