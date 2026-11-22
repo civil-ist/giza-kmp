@@ -134,6 +134,14 @@ object ProposedEvent {
 
         ConfederationKinds.WITHDRAWAL -> Summary(label = "Withdrawing a confederation proposal", detail = event.content)
 
+        // A message from the group, sealed to one recipient: ciphertext. What it says is
+        // on the signing screen of an admin's device, read from the manifest; to anyone
+        // else this is all there is to say. docs/group-threshold-ecdh.md, D12.
+        com.vitorpamplona.quartz.nip59Giftwrap.seals.SealEvent.KIND -> Summary(
+            label = "A private message from the group",
+            detail = "Sealed to its recipient",
+        )
+
         // Where the group receives direct messages: the group's decision to be written
         // to at all, said as that, with the relays it names. docs/group-threshold-ecdh.md, D8.
         GroupDmRelays.KIND -> Summary(

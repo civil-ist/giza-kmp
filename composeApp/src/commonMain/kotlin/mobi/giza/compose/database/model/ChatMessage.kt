@@ -1397,6 +1397,12 @@ data class ChatMessage(
                     )
                 }
 
+                // A message the group signed to someone: a seal, ciphertext. The session's
+                // own lines already say the group signed, and naming the message here would
+                // tell members who are not admins (docs/group-threshold-ecdh.md, D12).
+                com.vitorpamplona.quartz.nip59Giftwrap.seals.SealEvent.KIND ->
+                    if (event.pubKey.equals(groupId, ignoreCase = true)) null else unsupported()
+
                 // Where the group receives direct messages, signed by the room's own key.
                 // Verified, as a post is: a rumor's pubkey is whatever its sender wrote.
                 // docs/group-threshold-ecdh.md, D8.

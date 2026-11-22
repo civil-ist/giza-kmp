@@ -224,7 +224,10 @@ fun GizaNavHost(
         )
     }
     val databaseGroupDmRepository = remember {
-        mobi.giza.compose.database.repository.DatabaseGroupDmRepository(database = auxDatabaseManager.auxDatabase)
+        mobi.giza.compose.database.repository.DatabaseGroupDmRepository(
+            database = auxDatabaseManager.auxDatabase,
+            activeIdentity = sovereignWalletViewModel.activeIdentity,
+        )
     }
     val databaseMarmotRepository = remember {
         DatabaseMarmotRepository(
@@ -1337,7 +1340,8 @@ fun GizaNavHost(
                     recipients = route.recipients,
                     chatRepository = databaseChatRepository,
                     groupDmRepository = databaseGroupDmRepository,
-                    onNavigateBack = { navController.popBackStack() }
+                    onNavigateBack = { navController.popBackStack() },
+                    onNavigateToRoute = { actionRoute -> navController.navigate(route = actionRoute) },
                 )
             }
             // A group's confederations: docs/confederation.md.
