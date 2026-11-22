@@ -98,6 +98,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import mobi.giza.compose.database.model.ChatRoom
+import kotlinx.coroutines.launch
 import mobi.giza.compose.database.model.GroupKeyState
 import mobi.giza.compose.database.model.GroupSignedEvent
 import mobi.giza.compose.database.model.Participant
@@ -161,6 +162,8 @@ import mobi.giza.compose.ui.composable.navigation.routes.NostrEventDetailRoute
 import mobi.giza.compose.ui.composable.navigation.routes.ChatRoomDetailRoute
 import mobi.giza.compose.managers.SubgroupManager
 import mobi.giza.compose.resources.Res
+import mobi.giza.compose.resources.mute_notifications
+import mobi.giza.compose.resources.mute_notifications_supporting
 import org.jetbrains.compose.resources.stringResource
 import mobi.giza.compose.resources.delete_group
 import mobi.giza.compose.resources.direct_message_detail
@@ -553,6 +556,33 @@ fun ChatRoomDetailScreen(
                                                     overflow = TextOverflow.MiddleEllipsis
                                                 )
                                             }
+                                        )
+                                    }
+                                }
+                            }
+
+                            // Muting is about this device and this person, not about the
+                            // group, so it sits apart from everything the group signed.
+                            // docs/notifications-and-background-sync.md, Phase 7.
+                            item(key = "mute") {
+                                val room = chatRoomDetailUIState.localChatRoom.chatRoom
+                                val muteScope = rememberCoroutineScope()
+                                // Held here as well as stored: this screen reads the room once,
+                                // so the stored value would not come back to the switch.
+                                var isMuted by rememberSaveable(room.id) {
+                                    mutableStateOf(room.notifications == ChatRoom.NOTIFICATIONS_MUTED)
+                                }
+                                SwitchRow(
+                                    headline = stringResource(Res.string.mute_notifications),
+                                    supporting = stringResource(Res.string.mute_notifications_supporting),
+                                    checked = isMuted,
+                                    enabled = true,
+                                ) { muted ->
+                                    isMuted = muted
+                                    muteScope.launch {
+                                        chatRepository.setChatRoomNotifications(
+                                            room.id,
+                                            if (muted) ChatRoom.NOTIFICATIONS_MUTED else ChatRoom.NOTIFICATIONS_ALL,
                                         )
                                     }
                                 }

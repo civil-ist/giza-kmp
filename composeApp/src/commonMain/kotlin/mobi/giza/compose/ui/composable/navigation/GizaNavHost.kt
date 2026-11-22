@@ -61,6 +61,9 @@ import mobi.giza.compose.database.repository.DatabaseNostrRepository
 import mobi.giza.compose.database.repository.DatabaseSearchRepository
 import mobi.giza.compose.GizaRuntime
 import mobi.giza.compose.notifications.NotificationTaps
+import mobi.giza.compose.notifications.NotificationSettingsStore
+import mobi.giza.compose.ui.composable.NotificationSettingsScreen
+import mobi.giza.compose.ui.composable.navigation.routes.NotificationSettingsRoute
 import mobi.giza.compose.ui.composable.ActiveProfileScreen
 import mobi.giza.compose.ui.composable.AddMemberToChatRoomConfirmationScreen
 import mobi.giza.compose.ui.composable.ChatRoomCreationScreen
@@ -913,6 +916,14 @@ fun GizaNavHost(
                     onCreateProfile = {
                         navController.navigate(route = CreateProfileRoute(withWallet = false))
                     },
+                )
+            }
+            composable<NotificationSettingsRoute> { backStackEntry ->
+                val route = backStackEntry.toRoute<NotificationSettingsRoute>()
+                NotificationSettingsScreen(
+                    activeUserPublicKey = route.activeUserPublicKey,
+                    store = remember(runtime) { NotificationSettingsStore(runtime.auxDatabaseManager.auxDatabase) },
+                    onNavigateBack = { navController.popBackStack() },
                 )
             }
             composable<KeyRecoveryRoute> { backStackEntry ->
