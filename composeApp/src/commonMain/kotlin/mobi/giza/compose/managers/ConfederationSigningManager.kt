@@ -110,8 +110,22 @@ object ConfederationSigningManager {
         val roomKey: XonlyPublicKey,
     )
 
-    /** Where this device's messages for an attempt go, and the key they are signed with. */
-    private class Sender(val room: LocalChatRoom, val nostrPrivateKey: ByteArray)
+    /**
+     * The key this device's messages for an attempt are signed with, and the confederation's own room
+     * where this device still holds one: written to beside the seat groups' rooms until Phase 4 makes
+     * those the only channel (docs/confederation-room-removal.md, Phase 3).
+     */
+    private class Sender(val room: LocalChatRoom?, val nostrPrivateKey: ByteArray)
+
+    /**
+     * Where [userPublicKey]'s messages about [confederationId] go (D2): the room of every group they
+     * hold a seat in that this device holds, and the confederation's own room while there is one.
+     */
+    private suspend fun roomsFor(database: GizaDatabase, held: Held, userPublicKey: HexKey, confederationRoom: LocalChatRoom?): List<LocalChatRoom> {
+        val seatRooms = held.plan.seatsOf(userPublicKey).map { it.group }.distinct()
+            .mapNotNull { group -> database.chatRoomDao().findChatRoomById(group)?.takeIf { it.chatRoom.mlsGroupState != null } }
+        return (listOfNotNull(confederationRoom) + seatRooms).distinctBy { it.chatRoom.id }
+    }
 
     internal suspend fun held(database: GizaDatabase, confederationId: HexKey): Held? {
         val confederation = database.confederationCeremonyDao().getConfederation(confederationId)
@@ -264,8 +278,10 @@ object ConfederationSigningManager {
         val parsed = ConfederationProfileStatements.parseVoucher(voucher) ?: return
         val held = held(database, parsed.confederation) ?: return
         if (held.plan.seatsOf(userPublicKey).none { it.group == voucher.pubKey }) return
-        val room = database.chatRoomDao().findChatRoomById(held.confederation.id) ?: return
-        carry(database, room, held.confederation.id, userPublicKey, listOf(voucher))
+        // Into the group's own room, where the group's role holders are (D2), and the confederation's while it lasts.
+        val rooms = listOfNotNull(database.chatRoomDao().findChatRoomById(held.confederation.id), database.chatRoomDao().findChatRoomById(voucher.pubKey))
+            .filter { it.chatRoom.mlsGroupState != null }.distinctBy { it.chatRoom.id }
+        rooms.forEach { carry(database, it, held.confederation.id, userPublicKey, listOf(voucher)) }
     }
 
     // ---- inbound ---------------------------------------------------------------------------
@@ -291,7 +307,7 @@ object ConfederationSigningManager {
             logger.w("Envelope ${innerEvent.id.take(8)} carries nothing readable; dropping")
             return
         }
-        val sender = Sender(localChatRoom, nostrPrivateKey)
+        val sender = Sender(database.chatRoomDao().findChatRoomById(confederationId), nostrPrivateKey)
         carried.forEach { receive(database, sender, confederationId, it, userPublicKey) }
     }
 
@@ -727,12 +743,16 @@ object ConfederationSigningManager {
         val tags = (listOf(ConfederationSigningEvents.sessionTag(attempt.id), ConfederationSigningEvents.confederationTag(attempt.confederationId)) + extraTags).toTypedArray()
         val signed = NostrSignerSync(KeyPair(sender.nostrPrivateKey)).sign<Event>(Clock.System.now().epochSeconds, kind, tags, content)
         check(signed.pubKey == attempt.userPublicKey) { "A signing message has to be signed by the person whose attempt it is" }
-        carry(database, sender.room, attempt.confederationId, attempt.userPublicKey, listOf(signed))
+        val held = held(database, attempt.confederationId) ?: return
+        roomsFor(database, held, attempt.userPublicKey, sender.room)
+            .forEach { carry(database, it, attempt.confederationId, attempt.userPublicKey, listOf(signed)) }
     }
 
-    /** Queues an envelope of [events] for [room], encrypted to the room as a group event. */
+    /** Queues an envelope of [events] for [room], encrypted to the room as a group event: a seat group's room, or the confederation's. */
     private suspend fun carry(database: GizaDatabase, room: LocalChatRoom, confederationId: HexKey, userPublicKey: HexKey, events: List<Event>) {
-        val tags = arrayOf(ConfederationSigningEvents.confederationTag(confederationId))
+        // Names the room, so the same events written into two rooms -- by someone seated in two
+        // groups -- are two envelopes rather than one row overwriting the other.
+        val tags = arrayOf(ConfederationSigningEvents.confederationTag(confederationId), arrayOf(ConfederationSigningEvents.ROOM_TAG, room.chatRoom.id))
         val content = ConfederationSigningEvents.encodeCarried(events)
         val createdAt = Clock.System.now().epochSeconds
         val id = EventHasher.hashId(userPublicKey, createdAt, ConfederationSigningEvents.CARRIED, tags, content)

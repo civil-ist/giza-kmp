@@ -58,6 +58,7 @@ class ConfederationSharedSeatsSigningJvmTest {
             d.db.chatRoomDao().upsert(ChatRoom(id = confederation.id, userPublicKey = d.person, subject = "#Atlas", description = null, mlsGroupState = "00"))
             d.room = d.db.chatRoomDao().findChatRoomById(confederation.id)!!
         }
+        network.withGroupRooms()
     }
 
     @AfterTest
@@ -81,6 +82,23 @@ class ConfederationSharedSeatsSigningJvmTest {
                         ConfederationSigningManager.process(to.db, to.room, Event(q.id, q.publicKey, q.createdAt.epochSeconds, q.kind, q.tags, q.content, ""), to.person, to.nsec)
                     }
             }
+        }
+    }
+
+    @Test
+    fun `someone seated in every group writes each message into every group's room`() {
+        val proposer = devices.getValue(npub(11))
+        runBlocking {
+            ConfederationSigningManager.propose(proposer.db, proposer.room, proposer.person, TextNoteEvent.KIND, emptyArray(), "Words from groups that share admins", proposer.nsec)
+        }
+        groups.forEach { group ->
+            val written = runBlocking { proposer.db.marmotInnerEventDao().getByChatRoomAndKinds(group, listOf(ConfederationSigningEvents.CARRIED)) }
+                .filter { it.publicKey == proposer.person }
+                .flatMap { ConfederationSigningEvents.decodeCarried(it.content).orEmpty() }
+            assertEquals(
+                setOf(ConfederationSigningEvents.PROPOSAL, ConfederationSigningEvents.AVAILABILITY), written.map { it.kind }.toSet(),
+                "the proposal and 11's answer are in ${group.take(6)}'s room",
+            )
         }
     }
 

@@ -83,6 +83,8 @@ class ConfederationSigningJvmTest {
             d.db.chatRoomDao().upsert(ChatRoom(id = confederation.id, userPublicKey = d.person, subject = "#Atlas", description = null, mlsGroupState = "00"))
             d.room = d.db.chatRoomDao().findChatRoomById(confederation.id)!!
         }
+        // And each group's own room on its members' devices (docs/confederation-room-removal.md, Phase 3).
+        network.withGroupRooms()
     }
 
     @AfterTest
@@ -376,6 +378,56 @@ class ConfederationSigningJvmTest {
         }
         assertEquals(null, said(attempt.id, 21, receiver), "an outsider cannot answer for Polis's seat")
         assertTrue(runBlocking { receiver.db.confederationCeremonyDao().getSigningMessages(attempt.id) }.none { it.senderPublicKey == npub(outsider) })
+    }
+
+    // ---- docs/confederation-room-removal.md, Phase 3: each group's room carries its role holders ----
+
+    /** What [d]'s owner has written into [group]'s room for the confederation, out of its envelopes. */
+    private fun writtenInto(d: Device, group: HexKey) = runBlocking {
+        d.db.marmotInnerEventDao().getByChatRoomAndKinds(group, listOf(ConfederationSigningEvents.CARRIED))
+            .filter { it.publicKey == d.person }
+            .flatMap { ConfederationSigningEvents.decodeCarried(it.content).orEmpty() }
+    }
+
+    @Test
+    fun `every role holder's messages are also in their own group's room`() {
+        val attempt = propose()
+        pump()
+        approve(attempt.id, people - 11)
+        pump()
+        attempts(attempt.id).values.forEach { assertEquals(ConfederationSigningStage.COMPLETE, it?.stage, it?.failureReason) }
+        devices.values.forEach { d ->
+            val seatGroups = runBlocking { ConfederationSigningManager.held(d.db, confederation.id)!!.plan.seatsOf(d.person).map { it.group }.distinct() }
+            seatGroups.forEach { group ->
+                val kinds = writtenInto(d, group).filter { it.pubKey == d.person }.map { it.kind }.toSet()
+                assertTrue(ConfederationSigningEvents.AVAILABILITY in kinds, "${d.person.take(6)} answered in ${group.take(6)}'s room: $kinds")
+            }
+            (groups - seatGroups.toSet()).forEach { other -> assertEquals(emptyList(), writtenInto(d, other), "nothing in a room of a group ${d.person.take(6)} has no seat in") }
+        }
+    }
+
+    @Test
+    fun `a member of a group who holds no seat answers nothing`() = runBlocking<Unit> {
+        val attempt = propose()
+        pump()
+        // A member of Polis who was never one of its admins: Polis's room, and no record of the confederation.
+        val member = getRoomDatabase(Room.inMemoryDatabaseBuilder<GizaDatabase>())
+        try {
+            val key = PrivateKey(ByteArray(32).also { it[0] = 0x73; it[31] = 1 })
+            val person = npub(key)
+            member.nostrEventDao().upsert(NostrEvent(id = "9".repeat(64), pubKey = person, kind = 0, tags = emptyArray(), content = "{}", sig = "0".repeat(128)))
+            member.profileDao().upsert(Profile(publicKey = person, nostrEventId = "9".repeat(64), displayName = "member", createdAt = Instant.fromEpochSeconds(1_790_000_000)))
+            member.chatRoomDao().upsert(ChatRoom(id = groups[1], userPublicKey = person, subject = "#Polis", description = null, mlsGroupState = "00"))
+            val room = member.chatRoomDao().findChatRoomById(groups[1])!!
+            val polisAdmin = devices.getValue(npub(secret(21)))
+            polisAdmin.db.marmotInnerEventDao().getByChatRoomAndKinds(groups[1], listOf(ConfederationSigningEvents.CARRIED)).forEach { q ->
+                ConfederationSigningManager.process(member, room, Event(q.id, q.publicKey, q.createdAt.epochSeconds, q.kind, q.tags, q.content, ""), person, key.value.toByteArray())
+            }
+            assertEquals(null, member.confederationCeremonyDao().getAttempt(attempt.id), "no record, no seat, no attempt")
+            assertEquals(emptyList(), member.marmotInnerEventDao().getByChatRoomAndKinds(groups[1], listOf(ConfederationSigningEvents.CARRIED)))
+        } finally {
+            member.close()
+        }
     }
 
     @Test

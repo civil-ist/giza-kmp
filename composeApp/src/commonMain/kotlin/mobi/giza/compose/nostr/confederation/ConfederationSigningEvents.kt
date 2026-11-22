@@ -69,6 +69,9 @@ object ConfederationSigningEvents {
 
     fun confederationTag(confederationId: String): Array<String> = arrayOf(CONFEDERATION_TAG, confederationId)
 
+    /** On an envelope written into a room: which one. Nothing reads it; it keeps one room's envelope from being another's. */
+    const val ROOM_TAG = "room"
+
     fun parseConfederation(tags: Array<Array<String>>): String? =
         tags.firstOrNull { it.size >= 2 && it[0] == CONFEDERATION_TAG }?.get(1)?.takeIf(ConfederationKinds::isHex32)
 
