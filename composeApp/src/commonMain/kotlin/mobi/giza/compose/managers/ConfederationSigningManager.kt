@@ -98,8 +98,7 @@ object ConfederationSigningManager {
         val confederation = database.confederationCeremonyDao().getConfederation(confederationId)
             ?.takeIf(ConfederationFormation::verifies) ?: return null
         val ceremony = database.confederationCeremonyDao().getCeremony(confederation.ceremonyId) ?: return null
-        val plan = ConfederationRitualEvents.Opening.decode(ceremony.openingJson)
-            ?.let { ConfederationRitualManager.planFrom(it) as? Either.Right }?.value ?: return null
+        val plan = ConfederationRitualManager.planOf(ceremony) ?: return null
         val roster = (ConfederationRoster.fromData(ByteVector(confederation.roster)) as? Either.Right)?.value ?: return null
         val keyState = (ConfederationKeyState.fromData(ByteVector(confederation.keyState), roster) as? Either.Right)?.value ?: return null
         val derived = SharedKeyDerivation.derive("02${confederation.publicKey}")

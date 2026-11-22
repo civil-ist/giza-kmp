@@ -36,6 +36,17 @@ object ConfederationKinds {
     /** Most groups upstream's roster can carry. */
     const val MAX_GROUPS = 64
 
+    /**
+     * Most groups a confederation proposed between inboxes can name. Every statement is sealed
+     * once per group and every seal holds a rumor naming every group, so a statement grows with the
+     * square of the groups: 44 KB for 12, 65 KB for 16 (docs/confederation-without-coordinator.md,
+     * Phase 0, check 4).
+     */
+    const val MAX_SUPERGROUP_GROUPS = 12
+
+    /** Most bytes one statement's signing proposal may carry: about a relay's 64 KiB event, less the MLS framing. */
+    const val MAX_STATEMENT_BYTES = 60_000
+
     /** Most roles, across every group, upstream's roster can carry. */
     const val MAX_ROLES = 128
 

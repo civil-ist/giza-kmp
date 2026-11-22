@@ -1,5 +1,7 @@
 package mobi.giza.compose.ui.view.model
 
+import kotlin.time.Duration.Companion.milliseconds
+import kotlinx.coroutines.delay
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -23,7 +25,6 @@ import mobi.giza.compose.database.model.Profile
 import mobi.giza.compose.identity.CredentialParser
 import mobi.giza.compose.nostr.DirectMessagePeerSync
 import mobi.giza.compose.nostr.confederation.ConfederationKinds
-import mobi.giza.compose.nostr.confederation.ConfederationProposalEvent
 import mobi.giza.compose.repository.ChatRepository
 import mobi.giza.compose.repository.ConfederationRepository
 import mobi.giza.compose.repository.NostrRepository
@@ -36,8 +37,10 @@ import mobi.giza.compose.ui.view.state.ProposeConfederationUIState.Lookup
  * Phase 6): the groups, how many must act, a name and how long the proposal stays open.
  *
  * Every group on it -- this one included -- is looked up on the relays as it is added, and only
- * a group whose kind:0 the relays return can take part (D2). A profile this group signed and
- * never sent is not public, so this group is looked up the same way.
+ * a group whose kind:0 and inbox (a 10044) the relays return can take part
+ * (docs/confederation-without-coordinator.md, D5): the proposal is sealed to every group's inbox.
+ * A profile this group signed and never sent is not public, so this group is looked up the same
+ * way; and this group has to have an inbox this device holds the key of, since it is sent from it.
  */
 class ProposeConfederationViewModel(
     val activeUserPublicKey: HexKey,
@@ -81,12 +84,13 @@ class ProposeConfederationViewModel(
                 groupThreshold = disclosure?.threshold?.takeIf { canTakePart },
                 isAdmin = confederationRepository.isAdmin(chatRoomId, activeUserPublicKey),
                 canSign = GroupStatementCapability.roomIsOpen(localChatRoom) && chatRepository.canSign(chatRoomId),
+                hasInbox = confederationRepository.holdsAnnouncedInbox(chatRoomId, activeUserPublicKey),
             )
             lookUp(chatRoomId)
         }
     }
 
-    enum class AddResult { ADDED, NOT_AN_NPUB, ALREADY_ON_IT }
+    enum class AddResult { ADDED, NOT_AN_NPUB, ALREADY_ON_IT, TOO_MANY }
 
     /** Adds the group [raw] names -- an npub, or its 64-character hex -- and asks the relays for its profile. */
     fun addGroup(raw: String): AddResult {
@@ -98,10 +102,12 @@ class ProposeConfederationViewModel(
 
         var result = AddResult.ADDED
         updateLoaded { loaded ->
-            if (publicKey == chatRoomId || loaded.invitees.any { it.publicKey == publicKey } ||
-                loaded.groupCount >= ConfederationKinds.MAX_GROUPS
-            ) {
+            if (publicKey == chatRoomId || loaded.invitees.any { it.publicKey == publicKey }) {
                 result = AddResult.ALREADY_ON_IT
+                loaded
+            } else if (loaded.groupCount >= ConfederationKinds.MAX_SUPERGROUP_GROUPS) {
+                // Every statement is sealed to every group: past this, one no longer fits a message.
+                result = AddResult.TOO_MANY
                 loaded
             } else {
                 result = AddResult.ADDED
@@ -143,7 +149,7 @@ class ProposeConfederationViewModel(
                 confederationRepository.proposeConfederation(
                     localChatRoom = form.localChatRoom,
                     userPublicKey = activeUserPublicKey,
-                    invitees = form.invitees.map { ConfederationProposalEvent.Invitee(it.publicKey) },
+                    invitees = form.invitees.map { it.publicKey },
                     threshold = form.threshold,
                     name = name.trim(),
                     expiresAt = Clock.System.now().epochSeconds + form.expiryDays * SECONDS_PER_DAY,
@@ -157,23 +163,25 @@ class ProposeConfederationViewModel(
         }
     }
 
-    /** Asks the relays for [publicKey]'s kind:0 and waits a while for it to land (D2). */
+    /** Asks the relays for [publicKey]'s kind:0, 10044 and 10050, and waits a while for the profile and the inbox (D5). */
     private fun lookUp(publicKey: HexKey) {
         // Not cancelled when its group is removed: what it settles then names nobody on the
         // form, and is dropped by [settle].
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
-                nostrRepository.queueSynchronizeNostrEvent(DirectMessagePeerSync.profileRequests(publicKey))
+                nostrRepository.queueSynchronizeNostrEvent(DirectMessagePeerSync.profileRequests(publicKey, DirectMessagePeerSync.GROUP_KINDS))
             }.onFailure { logger.w(throwable = it) { "Could not ask the relays about $publicKey" } }
 
             val profile: Profile? = withTimeoutOrNull(lookupTimeout) {
                 nostrRepository.observeProfileWithPublicKey(publicKey).first { it?.isResolved() == true }
             }
+            val inbox = profile != null && (publicKey == chatRoomId || withTimeoutOrNull(lookupTimeout) {
+                while (!confederationRepository.hasInbox(publicKey)) delay(INBOX_POLL)
+                true
+            } == true)
             val lookup = profile?.let {
-                Lookup.Found(
-                    name = it.displayName?.takeIf(String::isNotBlank) ?: it.userName?.takeIf(String::isNotBlank),
-                    picture = it.picture,
-                )
+                val name = it.displayName?.takeIf(String::isNotBlank) ?: it.userName?.takeIf(String::isNotBlank)
+                if (inbox) Lookup.Found(name = name, picture = it.picture) else Lookup.NoInbox(name = name, picture = it.picture)
             } ?: Lookup.NotFound
             settle(publicKey, lookup)
         }
@@ -194,6 +202,9 @@ class ProposeConfederationViewModel(
 
         /** How long to wait on the relays for a group's profile before saying none was found. */
         val RELAY_LOOKUP_TIMEOUT = 20.seconds
+
+        /** How often to look again for a group's inbox announcement while the relays are asked. */
+        private val INBOX_POLL = 250.milliseconds
 
         /** A majority of the groups, never fewer than two: the rule a group's own quorum starts on. */
         fun defaultThreshold(groupCount: Int): Int = maxOf(ConfederationKinds.MIN_GROUPS, groupCount / 2 + 1)

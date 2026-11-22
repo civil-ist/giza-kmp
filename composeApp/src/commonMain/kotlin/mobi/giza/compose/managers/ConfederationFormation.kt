@@ -66,7 +66,7 @@ object ConfederationFormation {
                 if (database.chatRoomDao().findChatRoomById(group) == null) return@forEach
                 database.chatMessageDao().upsert(
                     ChatMessage(
-                        senderPublicKey = ceremony.coordinatorPublicKey,
+                        senderPublicKey = plan.proposal.proposingGroup,
                         isUserMessage = false,
                         giftWrapPayloadId = null,
                         marmotGroupEventId = null,

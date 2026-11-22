@@ -6,7 +6,7 @@ import com.vitorpamplona.quartz.nip01Core.metadata.MetadataEvent
 import com.vitorpamplona.quartz.nip10Notes.TextNoteEvent
 import mobi.giza.compose.nostr.confederation.ConfederationCharterEvent
 import mobi.giza.compose.nostr.confederation.ConfederationKinds
-import mobi.giza.compose.nostr.confederation.ConfederationProposalEvent
+import mobi.giza.compose.nostr.confederation.ConfederationStatements
 import mobi.giza.compose.managers.SharedKeyDerivation
 import mobi.giza.compose.managers.WalletRefusal
 import mobi.giza.compose.nostr.RetiredKinds
@@ -143,10 +143,11 @@ object ProposedEvent {
         TextNoteEvent.KIND -> Summary(label = "Post", detail = event.content)
 
         // The confederation's (docs/confederation.md): what the group would be joining,
-        // with whom and on what terms, rather than a number and a ciphertext. An
-        // acceptance's content is sealed to the coordinator, so its summary says what
-        // the seal discloses instead of showing it.
-        ConfederationKinds.PROPOSAL -> ConfederationProposalEvent.parse(event)?.let { proposal ->
+        // with whom and on what terms, rather than a number. Giza says these to the other
+        // groups' inboxes, sealed, and declines them as public events
+        // (docs/confederation-without-coordinator.md, D6); a peer that proposes one still
+        // reads as what it is.
+        ConfederationKinds.PROPOSAL -> ConfederationStatements.parseProposal(event)?.let { proposal ->
             Summary(
                 label = "A confederation, ${proposal.name}",
                 detail = "Proposed with ${proposal.groups.size} groups · " +
@@ -160,7 +161,7 @@ object ProposedEvent {
 
         ConfederationKinds.ACCEPTANCE -> Summary(
             label = "Accepting a confederation",
-            detail = "Discloses this group's admins and threshold to the coordinator",
+            detail = "Shows this group's admins and threshold to the other groups",
         )
 
         ConfederationKinds.REJECTION -> Summary(label = "Declining a confederation", detail = event.content)

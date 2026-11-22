@@ -321,8 +321,8 @@ object FrostSigningManager {
         key: DkgSession? = null,
         /**
          * Tags the proposal rumor carries beside the events, for what a signer needs to check
-         * them and the signed events must not show: a confederation acceptance's seal secret
-         * (docs/confederation.md, D5). Inside the group's encryption like the rest of it.
+         * them and the signed events must not show: a confederation statement and the inbox manifest
+         * (docs/confederation-without-coordinator.md, D6). Inside the group's encryption like the rest of it.
          */
         proposalTags: Array<Array<String>> = emptyArray()
     ): FrostSigningSession {
@@ -731,17 +731,16 @@ object FrostSigningManager {
             }
         }
 
-        // A confederation event this device can check and finds wrong -- a coordinator who
-        // is not the proposer, a sealed admin list that is not this group's -- is declined
-        // before anybody is asked. What it carries to be checked with is kept either way,
-        // since approval checks again. docs/confederation.md, D6.
-        val confederation = if (ConfederationRefusal.involves(unsignedEvents)) {
-            ConfederationRefusal.Carried.from(innerEvent.tags)
-        } else {
-            null
-        }
+        // A confederation's statement this device can check and finds wrong -- seals that do
+        // not all hold it, an admin list that is not this group's, a proposal already answered
+        // -- is declined before anybody is asked. What it carries to be checked with is kept
+        // either way, since approval checks again.
+        // docs/confederation-without-coordinator.md, D6.
+        val inboxManifest = InboxReplyManifest.sealedIn(innerEvent.tags)
+        val confederation = ConfederationRefusal.Carried.from(innerEvent.tags)
+            .takeIf { ConfederationRefusal.involves(unsignedEvents, it) }
         confederation?.let { carried ->
-            ConfederationRefusal.of(database, localChatRoom.chatRoom.id, innerEvent.pubKey, unsignedEvents, carried)
+            ConfederationRefusal.of(database, localChatRoom.chatRoom.id, userPublicKey, unsignedEvents, carried, inboxManifest)
         }?.let { why ->
             logger.w("Signing proposal $sessionId: $why")
             val declined = newSession(sessionId, localChatRoom, innerEvent, userPublicKey, key, signerId, path, generation ?: 0, participantCount = n)
@@ -757,9 +756,9 @@ object FrostSigningManager {
         // of one since replaced, or relays a stranger could not reach, is declined before
         // anybody is asked. docs/group-inbox.md, D5.
         // A reply from the group's inbox carries its manifest beside the seals (D11), kept so
-        // approval can read the reply again and the signed seals can be sent.
-        val inboxManifest = InboxReplyManifest.sealedIn(innerEvent.tags)
-        if (InboxRefusal.involves(unsignedEvents)) {
+        // approval can read the reply again and the signed seals can be sent. A confederation's
+        // statement carries one too, and is the confederation's refusal's to read, above.
+        if (confederation == null && InboxRefusal.involves(unsignedEvents)) {
             InboxRefusal.of(database, localChatRoom, userPublicKey, unsignedEvents, inboxManifest)?.let { why ->
                 logger.w("Signing proposal $sessionId: $why")
                 val declined = newSession(sessionId, localChatRoom, innerEvent, userPublicKey, key, signerId, path, generation ?: 0, participantCount = n)
@@ -1122,6 +1121,7 @@ object FrostSigningManager {
         if (session.subject != FrostSigningSubject.EVENTS) return null
         val events = items.mapNotNull { Event.fromJsonOrNull(it.unsignedEventJson) }
         if (!InboxRefusal.involves(events)) return null
+        if (ConfederationRefusal.isStatementSession(database, session.id)) return null
         return InboxRefusal.of(database, localChatRoom, session.userPublicKey, events, database.groupInboxDao().getSigning(session.id)?.manifest)
     }
 
@@ -1159,13 +1159,15 @@ object FrostSigningManager {
     ): String? {
         if (session.subject != FrostSigningSubject.EVENTS) return null
         val events = items.mapNotNull { Event.fromJsonOrNull(it.unsignedEventJson) }
-        if (!ConfederationRefusal.involves(events)) return null
+        val carried = ConfederationRefusal.Carried.from(database.confederationDao().getSigning(session.id))
+        if (!ConfederationRefusal.involves(events, carried)) return null
         return ConfederationRefusal.of(
             database = database,
             chatRoomId = localChatRoom.chatRoom.id,
-            proposer = session.coordinatorPublicKey,
+            userPublicKey = session.userPublicKey,
             events = events,
-            carried = ConfederationRefusal.Carried.from(database.confederationDao().getSigning(session.id)),
+            carried = carried,
+            manifest = database.groupInboxDao().getSigning(session.id)?.manifest,
         )
     }
 

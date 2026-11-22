@@ -18,7 +18,7 @@ sealed interface ConfederationRitualUIState {
 
     data class GroupRoles(val name: String, val threshold: Int, val admins: List<String>)
 
-    enum class StepKind { HOST_KEYS, CONTRIBUTIONS, COMBINED, AUTHORIZATIONS, SHARES_STORED }
+    enum class StepKind { HOST_KEYS, CONTRIBUTIONS, AUTHORIZATIONS, SHARES_STORED }
 
     data class Step(val kind: StepKind, val waitingOn: List<String>)
 

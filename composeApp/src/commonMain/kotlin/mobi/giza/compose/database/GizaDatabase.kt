@@ -2,6 +2,7 @@ package mobi.giza.compose.database
 
 import androidx.room3.ColumnTypeConverters
 import androidx.room3.AutoMigration
+import mobi.giza.compose.database.migrations.ConfederationSupergroupMigration
 import androidx.room3.ConstructedBy
 import androidx.room3.Database
 import androidx.room3.RoomDatabase
@@ -226,7 +227,7 @@ val GENESIS_AT = Instant.fromEpochMilliseconds(1231006505000L)
         UnsignedNostrEvent::class,
         Zap::class
     ],
-    version = 48,
+    version = 49,
     autoMigrations = [
         // v2 only adds the DkgSession/DkgParticipantMessage tables, so Room can
         // generate the migration itself — nothing existing changes shape.
@@ -515,6 +516,13 @@ val GENESIS_AT = Instant.fromEpochMilliseconds(1231006505000L)
         // Room generates the shape; ReadMarkMigrationSpec then marks every existing room read up
         // to its newest line, so an upgrade does not turn the user's whole history unread.
         AutoMigration(from = 47, to = 48, spec = ReadMarkMigrationSpec::class),
+        // v49 moves the confederation's statements into the groups' inboxes
+        // (docs/confederation-without-coordinator.md): ConfederationEvent gains the seal that
+        // carried a statement and the inbox that opened it; ConfederationSigning trades the seal
+        // secret and the carried public proposal for the statement and its invitation; version 1
+        // statements, never in a release, are dropped; the ceremony loses its coordinator; and a
+        // confederation records whose MLS group it holds as its room. See ConfederationSupergroupMigration.
+        AutoMigration(from = 48, to = 49, spec = ConfederationSupergroupMigration::class),
     ]
 )
 @ConstructedBy(GizaDatabaseConstructor::class)

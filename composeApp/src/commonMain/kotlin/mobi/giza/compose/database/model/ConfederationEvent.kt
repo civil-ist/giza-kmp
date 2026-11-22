@@ -10,10 +10,16 @@ import kotlin.time.Clock
 import kotlin.time.Instant
 
 /**
- * A confederation event this device holds: a proposal, or an answer to one
- * (docs/confederation.md, Phase 4). Signed by a group's key and verified before it is filed.
+ * A confederation statement this device holds: a proposal, or an answer to one, as a rumor one
+ * of its groups' inboxes opened (docs/confederation-without-coordinator.md, D3 and Phase 5); or a
+ * confederation's public charter, signed by the confederation's key (docs/confederation.md,
+ * Phase 15).
  *
- * One table for all four kinds, because the only question asked of them is "what has been said
+ * A statement is filed only once the seal that carried it verified as its author's, and the seal
+ * is kept beside it as the evidence: a rumor alone is unsigned. A charter is a signed event and
+ * verified as one.
+ *
+ * One table for every kind, because the only question asked of them is "what has been said
  * about this proposal", and a proposal's state is computed from the answer to it rather than
  * stored (D8).
  *
@@ -27,21 +33,29 @@ data class ConfederationEvent(
     @PrimaryKey
     val id: HexKey,
     val kind: Kind,
-    /** The group that signed it. */
+    /** The group that said it: the rumor's author, which its seal's signature vouches for. */
     val pubKey: HexKey,
     /** The proposal it is about: its own id, for a proposal. */
     val proposalId: HexKey,
     val eventCreatedAt: Long,
+    /** The rumor, for a statement; the signed event, for a charter. */
     val eventJson: String,
     val receivedAt: Instant = Clock.System.now(),
     /**
-     * The signing session this device coordinated to make it, if it did: this device is the
-     * one that sends it to relays (D9). Null for everything heard from a relay or signed by
-     * another member's session.
+     * A charter this device's confederation signing proposed: this device is the one that sends
+     * it to relays. Statements are owed through the inbox's publications instead.
      */
     val ownSessionId: String? = null,
     /** When a relay first accepted it from this device. Null while it is still owed. */
     val publishedAt: Instant? = null,
+    /**
+     * The signed seal that carried a statement to this device, opened with [inboxRoomId]'s inbox
+     * key. Null for a charter, and for a statement this device's own group signed, which the
+     * signing session itself vouches for.
+     */
+    val sealJson: String? = null,
+    /** Which of this device's groups' inboxes opened it, or signed it. Null for a charter. */
+    val inboxRoomId: String? = null,
 ) {
     fun toEvent(): Event = Event.fromJson(eventJson)
 }
@@ -57,13 +71,13 @@ data class ConfederationInvitee(
 )
 
 /**
- * What a device needs to remember about a signing session over a confederation event, past
- * the moment its proposal arrived (docs/confederation.md, Phases 3 and 4).
+ * What a device needs to remember about a signing session over a confederation statement, past
+ * the moment its proposal arrived (docs/confederation-without-coordinator.md, D6).
  *
- * - [sealSecret]: the ephemeral secret an acceptance is sealed under. The proposer's device
- *   needs it to resend the proposal; every signer's, to check the seal again at approval.
- * - [proposalJson]: the 9430 an answer answers, carried on the signing proposal, so a signer
- *   does not depend on having heard it from a relay.
+ * - [rumorJson]: the statement the seals carry, in the clear inside the room's encryption, so
+ *   every member sees what the group is being asked to say.
+ * - [invitationJson]: for an answer, the signed seal that brought the proposal to this group, so
+ *   a signer does not depend on its own inbox having opened it.
  * - [refusal]: why this device declined, said in the decline it publishes.
  */
 @Entity(
@@ -79,8 +93,8 @@ data class ConfederationInvitee(
 data class ConfederationSigning(
     @PrimaryKey
     val sessionId: String,
-    val sealSecret: String? = null,
-    val proposalJson: String? = null,
+    val rumorJson: String? = null,
+    val invitationJson: String? = null,
     val refusal: String? = null,
     val createdAt: Instant = Clock.System.now(),
 )

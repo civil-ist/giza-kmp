@@ -70,7 +70,11 @@ import mobi.giza.compose.resources.that_is_not_an_npub
 import mobi.giza.compose.resources.this_group_cannot_take_part_in_a_confederation
 import mobi.giza.compose.resources.this_group_discloses_its_admins
 import mobi.giza.compose.resources.this_group_has_no_public_profile
-import mobi.giza.compose.resources.you_will_coordinate_the_confederation
+import mobi.giza.compose.nostr.confederation.ConfederationKinds
+import mobi.giza.compose.resources.proposing_shows_admins_to_the_groups
+import mobi.giza.compose.resources.too_many_groups_for_a_confederation
+import mobi.giza.compose.resources.this_group_has_no_inbox
+import mobi.giza.compose.resources.no_inbox_announced
 import mobi.giza.compose.ui.composable.navigation.routes.FrostSigningRoute
 import mobi.giza.compose.ui.composable.navigation.routes.Route
 import mobi.giza.compose.ui.composable.widgets.Decorative
@@ -131,6 +135,7 @@ fun ProposeConfederationScreen(
     val couldNotPropose = stringResource(Res.string.could_not_propose_the_confederation)
     val notAnNpub = stringResource(Res.string.that_is_not_an_npub)
     val alreadyOnIt = stringResource(Res.string.that_group_is_already_on_the_proposal)
+    val tooMany = stringResource(Res.string.too_many_groups_for_a_confederation, ConfederationKinds.MAX_SUPERGROUP_GROUPS)
 
     val nameField = rememberTextFieldState()
     val npubField = rememberTextFieldState()
@@ -183,7 +188,7 @@ fun ProposeConfederationScreen(
                     verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.itemGap),
                 ) {
                     Text(
-                        text = stringResource(Res.string.you_will_coordinate_the_confederation),
+                        text = stringResource(Res.string.proposing_shows_admins_to_the_groups),
                         style = MaterialTheme.typography.bodyMedium,
                     )
                     if (!current.isAdmin) {
@@ -217,6 +222,13 @@ fun ProposeConfederationScreen(
 
                     Text(text = stringResource(Res.string.confederation_groups), style = MaterialTheme.typography.titleSmall)
                     GroupLookupRow(group = current.ownGroup, isThisGroup = true, onRemove = null)
+                    if (current.isAdmin && !current.hasInbox) {
+                        Text(
+                            text = stringResource(Res.string.this_group_has_no_inbox),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
                     if (current.ownGroup.lookup is Lookup.NotFound) {
                         Text(
                             text = stringResource(Res.string.this_group_has_no_public_profile),
@@ -241,6 +253,7 @@ fun ProposeConfederationScreen(
                                 ProposeConfederationViewModel.AddResult.ADDED -> npubField.clearText()
                                 ProposeConfederationViewModel.AddResult.NOT_AN_NPUB -> notify(notAnNpub)
                                 ProposeConfederationViewModel.AddResult.ALREADY_ON_IT -> notify(alreadyOnIt)
+                                ProposeConfederationViewModel.AddResult.TOO_MANY -> notify(tooMany)
                             }
                         }
                     ) {
@@ -279,16 +292,18 @@ fun ProposeConfederationScreen(
 @Composable
 private fun GroupLookupRow(group: GroupLookup, isThisGroup: Boolean, onRemove: (() -> Unit)?) {
     val found = group.lookup as? Lookup.Found
+    val noInbox = group.lookup as? Lookup.NoInbox
     val npub = group.publicKey.hexToByteArray().toNpub()
     ListItem(
         leadingContent = {
-            ProfileAvatar(size = MaterialTheme.spacing.space500, publicKey = group.publicKey, picture = found?.picture, name = found?.name)
+            ProfileAvatar(size = MaterialTheme.spacing.space500, publicKey = group.publicKey, picture = found?.picture ?: noInbox?.picture, name = found?.name ?: noInbox?.name)
         },
-        headlineContent = { Text(text = found?.name ?: npub, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        headlineContent = { Text(text = found?.name ?: noInbox?.name ?: npub, maxLines = 1, overflow = TextOverflow.Ellipsis) },
         supportingContent = {
             when (group.lookup) {
                 Lookup.Looking -> Text(stringResource(Res.string.looking_for_its_public_profile))
                 Lookup.NotFound -> Text(stringResource(Res.string.no_public_profile_found), color = MaterialTheme.colorScheme.error)
+                is Lookup.NoInbox -> Text(stringResource(Res.string.no_inbox_announced), color = MaterialTheme.colorScheme.error)
                 is Lookup.Found -> Text(text = npub, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         },

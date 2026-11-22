@@ -20,10 +20,10 @@ interface ConfederationCeremonyDao {
     fun observeCeremony(id: String): Flow<ConfederationCeremony?>
 
     /** The newest ceremony for a proposal on this device: one per proposal is what runs. */
-    @Query("SELECT * FROM ConfederationCeremony WHERE proposalId = :proposalId ORDER BY createdAt DESC LIMIT 1")
+    @Query("SELECT * FROM ConfederationCeremony WHERE proposalId = :proposalId ORDER BY attempt DESC, createdAt DESC LIMIT 1")
     suspend fun getLatestForProposal(proposalId: HexKey): ConfederationCeremony?
 
-    @Query("SELECT * FROM ConfederationCeremony WHERE proposalId = :proposalId ORDER BY createdAt DESC LIMIT 1")
+    @Query("SELECT * FROM ConfederationCeremony WHERE proposalId = :proposalId ORDER BY attempt DESC, createdAt DESC LIMIT 1")
     fun observeLatestForProposal(proposalId: HexKey): Flow<ConfederationCeremony?>
 
     @Query("SELECT * FROM ConfederationCeremony WHERE userPublicKey = :userPublicKey AND stage NOT IN ('COMPLETE', 'FAILED')")

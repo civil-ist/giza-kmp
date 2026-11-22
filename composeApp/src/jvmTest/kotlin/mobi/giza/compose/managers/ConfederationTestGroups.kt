@@ -2,84 +2,140 @@ package mobi.giza.compose.managers
 
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
-import com.vitorpamplona.quartz.nip01Core.core.Kind
-import com.vitorpamplona.quartz.nip01Core.core.hexToByteArray
-import com.vitorpamplona.quartz.nip01Core.crypto.EventHasher
-import com.vitorpamplona.quartz.nip01Core.crypto.Nip01Crypto
-import fr.acinq.bitcoin.PrivateKey
-import mobi.giza.compose.extensions.toHex
-import mobi.giza.compose.nostr.confederation.ConfederationAdminList
-import mobi.giza.compose.nostr.confederation.ConfederationKinds
-import mobi.giza.compose.nostr.confederation.ConfederationProposalAcceptanceEvent
-import mobi.giza.compose.nostr.confederation.ConfederationProposalEvent
-import mobi.giza.compose.nostr.confederation.ConfederationProposalEvent.Invitee
-import mobi.giza.compose.nostr.confederation.ConfederationProposalRejectionEvent
-import mobi.giza.compose.nostr.confederation.ConfederationProposalWithdrawalEvent
-import mobi.giza.compose.nostr.confederation.ConfederationSeal
+import kotlinx.coroutines.flow.first
+import kotlin.time.Clock
+import kotlin.time.Instant
+import mobi.giza.compose.ExperimentalFeatures
+import mobi.giza.compose.database.model.NostrEvent
+import mobi.giza.compose.database.model.Profile
+import mobi.giza.compose.database.model.types.FrostSigningStage
+import mobi.giza.compose.nostr.inbox.InboxAnnouncement
+import kotlin.test.assertEquals
 
 /**
- * Groups that sign confederation events with a single key standing in for a quorum. A FROST
- * signature is an ordinary BIP 340 one, so a reader cannot tell the difference -- which is the
- * point of the tests that use these, and also why docs/confederation.md says a group cannot be
- * told from a person.
+ * Several keyed groups, a device per member, each with an inbox its admins hold
+ * (docs/group-inbox.md), for a confederation proposed between them
+ * (docs/confederation-without-coordinator.md).
+ *
+ * Each group is a [GroupInboxHarness] with its own signing key: real FROST signatures by each
+ * group's quorum, real inbox ceremonies, and the relays stood in for twice over -- every group's
+ * signed 10044 and kind 0 reach every device as the profile sync would bring them, and every wrap a
+ * device owes is handed by [deliver] to every device, which keeps what its inbox opens.
  */
-object ConfederationTestGroups {
-    fun key(n: Int): PrivateKey = PrivateKey(ByteArray(32).also { it[0] = 0x21; it[31] = n.toByte() })
-    fun npub(n: Int): HexKey = key(n).publicKey().xOnly().value.toHex()
-
-    const val CREATED_AT = 1_790_000_000L
-    val EXPIRES_AT = CREATED_AT + ConfederationKinds.DEFAULT_EXPIRY_SECONDS
-
-    fun signed(by: PrivateKey, kind: Kind, tags: Array<Array<String>>, content: String = "", createdAt: Long = CREATED_AT): Event {
-        val pubKey = by.publicKey().xOnly().value.toHex()
-        val id = EventHasher.hashId(pubKey = pubKey, createdAt = createdAt, kind = kind, tags = tags, content = content)
-        val sig = Nip01Crypto.sign(data = id.hexToByteArray(), privKey = by.value.toByteArray()).toHex()
-        return Event(id, pubKey, createdAt, kind, tags, content, sig)
+class ConfederationTestGroups(
+    names: List<String> = listOf("Agora", "Polis", "Ekklesia"),
+    /** How many admins each group has: every one of them holds a share and the inbox key. */
+    admins: Int = 3,
+    threshold: Int = 2,
+    /** Picks the groups' signing keys: two sets of groups in one test need different ones. */
+    keySeries: Int = 0,
+) {
+    inner class Group(val index: Int, val name: String, val memberNames: List<String>, val harness: GroupInboxHarness) {
+        val roomId: HexKey get() = harness.roomId
+        lateinit var devices: List<GroupInboxHarness.Device>
+        val members: List<HexKey> get() = harness.signers
     }
 
-    fun proposal(
-        by: PrivateKey,
-        groups: List<HexKey>,
-        coordinator: HexKey,
-        threshold: Int = 2,
-        name: String = "Atlas",
-        createdAt: Long = CREATED_AT,
-        expiresAt: Long = createdAt + ConfederationKinds.DEFAULT_EXPIRY_SECONDS,
-    ): Event =
-        signed(
-            by, ConfederationKinds.PROPOSAL,
-            ConfederationProposalEvent.assembleTags(
-                groups = groups.map { Invitee(it, "wss://relay.example") },
-                coordinator = coordinator,
-                threshold = threshold,
-                name = name,
-                nonce = "cd".repeat(32),
-                expiresAt = expiresAt,
-            ),
-            ConfederationProposalEvent.content(name, groups.size),
-            createdAt = createdAt,
+    val groups: List<Group> = names.mapIndexed { i, name ->
+        val memberNames = (1..admins).map { "${name.lowercase()}-$it" }
+        val harness = GroupInboxHarness(
+            names = memberNames,
+            threshold = threshold,
+            dealerSecret = ("c" + keySeries + (i + 1).toString().padStart(2, '0')).padEnd(62, '0') + "a1",
+            subject = "#$name",
         )
+        Group(i, name, memberNames, harness)
+    }
 
-    fun acceptance(by: PrivateKey, proposal: Event, admins: List<HexKey>, threshold: Int = 2, secret: ByteArray = ByteArray(32) { 5 }): Event {
-        val parsed = ConfederationProposalEvent.parse(proposal)!!
-        val group = by.publicKey().xOnly().value.toHex()
-        val sealed = ConfederationSeal.seal(secret, parsed.coordinator, ConfederationAdminList.of(parsed.id, group, threshold, admins)!!)
-        return signed(
-            by, ConfederationKinds.ACCEPTANCE,
-            ConfederationProposalAcceptanceEvent.assembleTags(parsed.id, null, parsed.proposingGroup, parsed.coordinator, sealed.ephemeralPublicKey),
-            sealed.content, createdAt = proposal.createdAt + 10,
+    val everyDevice get() = groups.flatMap { it.devices }
+
+    init {
+        ExperimentalFeatures.confederationOverride = true
+    }
+
+    fun close() {
+        groups.forEach { it.harness.close() }
+        RoomAdmins.override = null
+        ExperimentalFeatures.confederationOverride = null
+    }
+
+    /**
+     * Makes every group's devices, runs every group's inbox ceremony and announcement, and hands
+     * each group's signed 10044 and kind 0 to every device. Groups in [withoutInbox] stay without one.
+     */
+    suspend fun setUp(withoutInbox: Set<String> = emptySet()) {
+        groups.forEach { group -> group.devices = group.memberNames.map { group.harness.device(it) } }
+        groups.filter { it.name !in withoutInbox }.forEach { group ->
+            val first = group.devices[0]
+            InboxKeyRitualManager.propose(first.db, first.room(), first.publicKey, first.secret)
+            group.harness.pump()
+            val announcement = first.db.frostSigningSessionDao().getSessionsForChatRoom(group.roomId).single()
+            FrostSigningManager.approve(group.devices[1].db, group.devices[1].room(), announcement.id)
+            group.harness.pump()
+        }
+        groups.forEach { group ->
+            val signed = group.devices[0].db.groupSignedEventDao().getByChatRoomId(group.roomId)
+                .filter { it.kind == InboxAnnouncement.KEY_KIND || it.kind == InboxAnnouncement.RELAYS_KIND }
+                .map { it.toEvent() }
+            everyDevice.forEach { device ->
+                signed.forEach { heard(device, it) }
+                val eventId = "f${group.index}".padEnd(64, '0')
+                device.db.nostrEventDao().upsert(NostrEvent(id = eventId, pubKey = group.roomId, kind = 0, tags = emptyArray(), content = "{}", sig = "0".repeat(128)))
+                device.db.profileDao().upsert(
+                    Profile(publicKey = group.roomId, nostrEventId = eventId, displayName = group.name, createdAt = Instant.fromEpochSeconds(1_790_000_000))
+                )
+            }
+        }
+    }
+
+    /** [event], as a relay would bring it to [device]. */
+    suspend fun heard(device: GroupInboxHarness.Device, event: Event) {
+        device.db.nostrEventDao().upsert(
+            NostrEvent(
+                id = event.id, pubKey = event.pubKey, kind = event.kind, tags = event.tags, content = event.content,
+                sig = event.sig, createdAt = Instant.fromEpochSeconds(event.createdAt),
+            )
         )
     }
 
-    fun rejection(by: PrivateKey, proposal: Event): Event = signed(
-        by, ConfederationKinds.REJECTION,
-        ConfederationProposalRejectionEvent.assembleTags(proposal.id, null, proposal.pubKey), "Not for us",
-        createdAt = proposal.createdAt + 10,
-    )
+    /**
+     * The relays between inboxes: every wrap a device owes goes to every device, which files what
+     * its inbox keys open, and is marked sent. Returns how many wraps moved.
+     */
+    suspend fun deliver(except: Set<GroupInboxHarness.Device> = emptySet()): Int {
+        var moved = 0
+        everyDevice.forEach { from ->
+            from.db.groupInboxDao().observeUnpublished().first().forEach { owed ->
+                val wrap = Event.fromJson(owed.eventJson)
+                everyDevice.filter { it !in except }.forEach { to -> GroupInboxManager.receive(to.db, wrap, to.publicKey) }
+                from.db.groupInboxDao().markPublished(owed.eventId, Clock.System.now())
+                moved++
+            }
+        }
+        return moved
+    }
 
-    fun withdrawal(by: PrivateKey, proposal: Event): Event = signed(
-        by, ConfederationKinds.WITHDRAWAL,
-        ConfederationProposalWithdrawalEvent.assembleTags(proposal.id, null, ConfederationProposalEvent.parse(proposal)!!.groupPublicKeys), "",
-        createdAt = proposal.createdAt + 20,
-    )
+    /**
+     * [group]'s first device proposes with [propose]; its second approves; the quorum signs; the
+     * statement's wraps are delivered. Returns the signing session's id.
+     */
+    suspend fun signed(
+        group: Group,
+        except: Set<GroupInboxHarness.Device> = emptySet(),
+        propose: suspend (GroupInboxHarness.Device) -> String,
+    ): String {
+        val sessionId = propose(group.devices[0])
+        group.harness.pump()
+        val second = group.devices[1]
+        FrostSigningManager.approve(second.db, second.room(), sessionId)
+        group.harness.pump()
+        group.devices.forEach { device ->
+            assertEquals(
+                FrostSigningStage.COMPLETE, device.db.frostSigningSessionDao().getSessionById(sessionId)?.stage,
+                "${group.name} signed on ${device.name}",
+            )
+        }
+        deliver(except)
+        return sessionId
+    }
 }

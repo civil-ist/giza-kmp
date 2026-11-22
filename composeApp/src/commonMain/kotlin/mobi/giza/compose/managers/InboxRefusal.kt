@@ -130,12 +130,29 @@ object InboxRefusal {
         return null
     }
 
-    private sealed interface Read {
+    internal sealed interface Read {
         data class Ok(val reply: ReadReply) : Read
         data class Refused(val reason: String) : Read
     }
 
-    private suspend fun readReply(database: GizaDatabase, roomId: HexKey, userPublicKey: HexKey, events: List<Event>, manifest: String?): Read {
+    private suspend fun readReply(database: GizaDatabase, roomId: HexKey, userPublicKey: HexKey, events: List<Event>, manifest: String?): Read =
+        readSealed(database, roomId, userPublicKey, events, manifest) { it == 14 }
+
+    /**
+     * D12's reading of a batch of seals, for any rumor kind [acceptsKind] takes: the manifest
+     * opened with a key this device holds, every seal sealed from that generation to the key its
+     * recipient announced (or their identity), all of them holding one rumor, written by the group
+     * to exactly the people the manifest names. A reply is a kind 14; a confederation's statement
+     * is one of its own kinds (docs/confederation-without-coordinator.md, D6).
+     */
+    internal suspend fun readSealed(
+        database: GizaDatabase,
+        roomId: HexKey,
+        userPublicKey: HexKey,
+        events: List<Event>,
+        manifest: String?,
+        acceptsKind: (Int) -> Boolean,
+    ): Read {
         val sealed = manifest ?: return Read.Refused(REPLY_UNREADABLE)
         val keys = database.inboxKeyDao().getKeys(roomId, userPublicKey).filter { it.secretKey != null }
         val (key, opened) = keys.firstNotNullOfOrNull { k ->
@@ -167,7 +184,7 @@ object InboxRefusal {
         }
         if (rumors.map { it.id }.distinct().size != 1) return Read.Refused(REPLY_MISMATCH)
         val rumor = rumors.first()
-        if (rumor.kind != 14) return Read.Refused(REPLY_UNREADABLE)
+        if (!acceptsKind(rumor.kind)) return Read.Refused(REPLY_UNREADABLE)
         val named = rumor.tags.filter { it.size >= 2 && it[0] == "p" }.map { it[1].lowercase() }.distinct().sorted()
         val manifestRecipients = opened.seals.filterIndexed { index, _ -> index != opened.groupCopy }.map { it.recipient.lowercase() }.distinct().sorted()
         if (named != manifestRecipients || opened.seals.size != manifestRecipients.size + 1) return Read.Refused(REPLY_MISMATCH)

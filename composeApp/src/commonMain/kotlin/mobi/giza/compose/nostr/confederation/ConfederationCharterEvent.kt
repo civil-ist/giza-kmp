@@ -21,20 +21,22 @@ import mobi.giza.compose.nostr.confederation.tags.ConfederationGroupTag
  *
  * The one public statement that the confederation exists, and the only way a group's members
  * who are not its admins hear of it: the `p` tags reach every member group's devices through the
- * same relay filter that brings them proposals. What it proves is that whoever holds the
+ * relay filter that listens for it. What it proves is that whoever holds the
  * confederation's key named these groups -- a reader cannot check the roster behind the key, any
  * more than it can tell a group's key from a person's.
  */
 object ConfederationCharterEvent {
     val KIND: Kind = ConfederationKinds.CHARTER
     const val ALT = "A confederation of nostr groups, naming its member groups"
+    const val NAME_TAG = "name"
+    const val ALT_TAG = "alt"
 
     data class Charter(val id: HexKey, val confederation: HexKey, val name: String, val groups: List<HexKey>)
 
     fun assembleTags(name: String, groups: List<HexKey>): Array<Array<String>> = (
         groups.sorted().map { ConfederationGroupTag.assemble(it, null) } + listOf(
-            arrayOf(ConfederationProposalEvent.NAME_TAG, name),
-            arrayOf(ConfederationProposalEvent.ALT_TAG, ALT),
+            arrayOf(NAME_TAG, name),
+            arrayOf(ALT_TAG, ALT),
         )
     ).toTypedArray()
 
@@ -45,7 +47,7 @@ object ConfederationCharterEvent {
         val groups = event.tags.mapNotNull(ConfederationGroupTag::parse).map { it.groupPublicKey }
         if (groups.size !in ConfederationKinds.MIN_GROUPS..ConfederationKinds.MAX_GROUPS) return null
         if (groups.any { !ConfederationKinds.isPublicKey(it) } || groups.toSet().size != groups.size) return null
-        val name = ConfederationProposalEvent.single(event.tags, ConfederationProposalEvent.NAME_TAG)?.takeIf { it.isNotBlank() } ?: return null
+        val name = event.tags.filter { it.size >= 2 && it[0] == NAME_TAG }.singleOrNull()?.get(1)?.takeIf { it.isNotBlank() } ?: return null
         Charter(event.id, event.pubKey, name, groups)
     }.getOrNull()
 }

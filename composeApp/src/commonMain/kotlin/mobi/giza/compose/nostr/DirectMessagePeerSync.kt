@@ -83,12 +83,18 @@ object DirectMessagePeerSync {
     }
 
     /**
-     * The kind 0 alone, as a REQ to `SignInSync.bootstrapRelays` -- the indexers plus
+     * What a group has to have published to be part of a confederation: its profile, the inbox
+     * key its admins hold and where its mail goes (docs/confederation-without-coordinator.md, D5).
+     */
+    val GROUP_KINDS = arrayOf(MetadataEvent.KIND, InboxAnnouncement.KEY_KIND, InboxAnnouncement.RELAYS_KIND)
+
+    /**
+     * The kind 0 alone, or [kinds], as a REQ to `SignInSync.bootstrapRelays` -- the indexers plus
      * our own -- which is where a key pasted from elsewhere has lived.
      */
-    fun profileRequests(peerPublicKey: HexKey): List<SynchronizeNostrEventRequest> {
+    fun profileRequests(peerPublicKey: HexKey, kinds: Array<Int> = arrayOf(MetadataEvent.KIND)): List<SynchronizeNostrEventRequest> {
         val synchronizationFilter = SynchronizationFilter(
-            kinds = arrayOf(MetadataEvent.KIND),
+            kinds = kinds,
             authors = arrayOf(peerPublicKey),
         )
 

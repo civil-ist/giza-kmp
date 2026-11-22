@@ -14,7 +14,8 @@ import androidx.compose.ui.test.runDesktopComposeUiTest
 import kotlin.test.Test
 import mobi.giza.compose.database.model.ChatRoom
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
-import mobi.giza.compose.nostr.confederation.ConfederationProposalEvent
+import mobi.giza.compose.nostr.confederation.ConfederationStatements
+import mobi.giza.compose.nostr.confederation.ConfederationAdminList
 import mobi.giza.compose.nostr.confederation.ConfederationStatus
 import mobi.giza.compose.repository.ChatRepository
 import mobi.giza.compose.repository.ConfederationRepository
@@ -36,15 +37,21 @@ import mobi.giza.compose.ui.view.state.ProposeConfederationUIState.Lookup
 /** The confederation's two screens as a member first meets them (docs/confederation.md, Phase 6). */
 @OptIn(ExperimentalTestApi::class)
 class ConfederationScreensJvmTest {
-    private val roomId = "d4c3b2a1".repeat(8)
-    private val polis = "a1b2c3d4".repeat(8)
+    private val roomId = mobi.giza.compose.managers.ConfederationStatementFixture.npub(1)
+    private val polis = mobi.giza.compose.managers.ConfederationStatementFixture.npub(2)
+
+    private fun proposal(expiresAt: Long) = ConfederationStatements.Proposal(
+        id = "p".padEnd(64, '0'), proposingGroup = polis, createdAt = 1, groups = listOf(polis, roomId),
+        threshold = 2, name = "Atlas", nonce = "0".repeat(64), expiresAt = expiresAt,
+        proposerAdmins = ConfederationAdminList.ofV2(null, polis, 2, listOf(polis, roomId))!!.boundTo("p".padEnd(64, '0')),
+    )
 
     private val localChatRoom = LocalChatRoom(
         chatRoom = ChatRoom(id = roomId, userPublicKey = "a".repeat(64), subject = "#Agora", description = null, mlsGroupState = "state")
     )
 
     @Test
-    fun `the form says who coordinates, what is disclosed, and waits for a name`() = render(
+    fun `the form says what is shown to whom, and waits for a name`() = render(
         propose = ProposeConfederationUIState.Loaded(
             localChatRoom = localChatRoom,
             ownGroup = GroupLookup(roomId, Lookup.Found("Agora", null)),
@@ -55,8 +62,9 @@ class ConfederationScreensJvmTest {
             canSign = true,
         )
     ) {
-        onNodeWithText("You will coordinate its key ceremony", substring = true).assertIsDisplayed()
-        onNodeWithText("This group discloses its 3 admins and its threshold of 2 to you").assertIsDisplayed()
+        onNodeWithText("Proposing shows this group's admins to the admins of every group named here", substring = true).assertIsDisplayed()
+        onAllNodesWithText("coordinate", substring = true).assertCountEquals(0)
+        onNodeWithText("This group shows its 3 admins and its threshold of 2 to the groups it names").assertIsDisplayed()
         onNodeWithText("Agora").assertIsDisplayed()
         onNodeWithText("Polis").assertIsDisplayed()
         onNodeWithText("2 of 2 groups must take part for the confederation to sign").assertIsDisplayed()
@@ -79,17 +87,67 @@ class ConfederationScreensJvmTest {
     }
 
     @Test
+    fun `a group with a profile and no inbox is said to be out of reach, and so is this one`() = render(
+        propose = ProposeConfederationUIState.Loaded(
+            localChatRoom = localChatRoom,
+            ownGroup = GroupLookup(roomId, Lookup.Found("Agora", null)),
+            invitees = listOf(GroupLookup(polis, Lookup.NoInbox("Polis", null))),
+            adminCount = 3,
+            groupThreshold = 2,
+            isAdmin = true,
+            canSign = true,
+            hasInbox = false,
+        )
+    ) {
+        onNodeWithText("Polis").assertIsDisplayed()
+        onNodeWithText("Has announced no inbox, so the proposal could not reach it").assertIsDisplayed()
+        onNodeWithText("Set up this group's inbox first", substring = true).assertIsDisplayed()
+        onNodeWithText("Propose confederation").assertIsNotEnabled()
+    }
+
+    @Test
+    fun `once every group has accepted, an admin of any group is offered the join, and nobody opens it`() = renderProposal(
+        ConfederationProposalUIState.Loaded(
+            localChatRoom = localChatRoom,
+            status = accepted(),
+            names = mapOf(polis to "Polis", roomId to "This group"),
+            canSign = true,
+            outcome = mobi.giza.compose.managers.ConfederationManager.Outcome(accepted(), emptyMap(), 4, emptyMap(), emptyList(), emptyList()),
+            holdsRole = true,
+        )
+    ) {
+        onNodeWithText("Join the key ceremony").assertIsDisplayed()
+        onAllNodesWithText("Open the key ceremony").assertCountEquals(0)
+    }
+
+    @Test
+    fun `a member who holds no role is not offered the join`() = renderProposal(
+        ConfederationProposalUIState.Loaded(
+            localChatRoom = localChatRoom,
+            status = accepted(),
+            canSign = true,
+            outcome = mobi.giza.compose.managers.ConfederationManager.Outcome(accepted(), emptyMap(), 4, emptyMap(), emptyList(), emptyList()),
+            holdsRole = false,
+        )
+    ) {
+        onAllNodesWithText("Join the key ceremony").assertCountEquals(0)
+    }
+
+    private fun accepted() = ConfederationStatus(
+        proposal = proposal(expiresAt = 4_000_000_000),
+        state = mobi.giza.compose.nostr.confederation.ConfederationProposalState.ACCEPTED,
+        answers = mapOf(polis to mobi.giza.compose.nostr.confederation.ConfederationAnswer.ACCEPTED, roomId to mobi.giza.compose.nostr.confederation.ConfederationAnswer.ACCEPTED),
+        acceptances = emptyMap(),
+    )
+
+    @Test
     fun `a proposal is listed with where it stands`() = renderList(
         ConfederationsUIState.Loaded(
             localChatRoom = localChatRoom,
             proposals = listOf(
                 ConfederationsUIState.Item(
                     status = ConfederationStatus.of(
-                        ConfederationProposalEvent.Proposal(
-                            id = "p".padEnd(64, '0'), proposingGroup = polis, createdAt = 1, coordinator = polis,
-                            groups = listOf(ConfederationProposalEvent.Invitee(polis), ConfederationProposalEvent.Invitee(roomId)),
-                            threshold = 2, name = "Atlas", nonce = "0".repeat(64), expiresAt = Long.MAX_VALUE,
-                        ),
+                        proposal(expiresAt = Long.MAX_VALUE),
                         emptyList(), now = 2,
                     ),
                     proposerName = "Polis",
@@ -100,7 +158,7 @@ class ConfederationScreensJvmTest {
         onNodeWithText("Atlas").assertIsDisplayed()
         onNodeWithText("Open").assertIsDisplayed()
         onNodeWithText("Proposed by Polis").assertIsDisplayed()
-        onNodeWithText("Waiting on 2 of 2 groups").assertIsDisplayed()
+        onNodeWithText("Waiting on 1 of 2 groups").assertIsDisplayed()
     }
 
     @Test
@@ -154,11 +212,7 @@ class ConfederationScreensJvmTest {
         }
 
     private fun status(answers: List<com.vitorpamplona.quartz.nip01Core.core.Event> = emptyList()) = ConfederationStatus.of(
-        ConfederationProposalEvent.Proposal(
-            id = "p".padEnd(64, '0'), proposingGroup = polis, createdAt = 1, coordinator = polis,
-            groups = listOf(ConfederationProposalEvent.Invitee(polis), ConfederationProposalEvent.Invitee(roomId)),
-            threshold = 2, name = "Atlas", nonce = "0".repeat(64), expiresAt = 4_000_000_000,
-        ),
+        proposal(expiresAt = 4_000_000_000),
         answers, now = 2,
     )
 
@@ -167,8 +221,8 @@ class ConfederationScreensJvmTest {
         ConfederationProposalUIState.Loaded(localChatRoom = localChatRoom, status = status(), names = mapOf(polis to "Polis", roomId to "This group"), canSign = true)
     ) {
         onNodeWithText("Atlas").assertIsDisplayed()
-        onNodeWithText("Coordinated by Polis").assertIsDisplayed()
-        onNodeWithText("Accepting discloses this group's admins", substring = true).assertIsDisplayed()
+        onAllNodesWithText("Coordinated by", substring = true).assertCountEquals(0)
+        onNodeWithText("Accepting shows this group's admins and threshold to the admins of every group", substring = true).assertIsDisplayed()
         onNodeWithText("Propose accepting").assertIsDisplayed()
         onNodeWithText("Propose declining").assertIsDisplayed()
     }
@@ -213,8 +267,8 @@ class ConfederationScreensJvmTest {
         }
 
     private fun ceremony(stage: ConfederationCeremonyStage, approved: Boolean, failure: String? = null) = ConfederationCeremony(
-        id = "s".repeat(64), chatRoomId = roomId, proposalId = "p".padEnd(64, '0'), coordinatorPublicKey = polis,
-        userPublicKey = "a".repeat(64), openingJson = "{}", stage = stage,
+        id = "s".repeat(64), chatRoomId = roomId, proposalId = "p".padEnd(64, '0'),
+        userPublicKey = "a".repeat(64), basisJson = "{}", stage = stage,
         approvedAt = if (approved) kotlin.time.Instant.fromEpochSeconds(1) else null, failureReason = failure,
     )
 
@@ -249,6 +303,7 @@ class ConfederationScreensJvmTest {
     fun `an ended ceremony says why`() = renderRitual(ritual(ConfederationCeremonyStage.FAILED, approved = true, failure = "Abandoned by a participant")) {
         onNodeWithText("The ceremony ended: Abandoned by a participant").assertIsDisplayed()
         onAllNodesWithText("Abandon the key ceremony").assertCountEquals(0)
+        onNodeWithText("Try the key ceremony again").assertIsDisplayed()
     }
 
     private fun renderRitual(state: ConfederationRitualUIState, assertions: ComposeUiTest.() -> Unit) =

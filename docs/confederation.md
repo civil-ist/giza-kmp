@@ -234,6 +234,10 @@ key look the same on the wire (see *What this does not do*).
 
 ### D3. The proposal is signed together with the proposer's own acceptance, in one session
 
+> **Since [confederation-without-coordinator.md](./confederation-without-coordinator.md):** a proposal *is* its proposer's acceptance: its rumor carries the proposing
+> group's own admin list, since two statements, each sealed to every group, would halve how many
+> groups fit in one signing proposal.
+
 The proposing group is a participant like any other, so it has to commit to its own admin
 list too. The proposal's id is known before it is signed, since it is the hash of the
 unsigned fields. So the proposer's device builds both events and proposes them as one batch
@@ -249,6 +253,12 @@ One quorum, one approval, and a proposal never exists without its proposer's acc
 A device refuses a 9430 that arrives without its acceptance in the same batch (Phase 3).
 
 ### D4. The coordinator is the member who proposes, and in practice that member is an admin
+
+> **Since [confederation-without-coordinator.md](./confederation-without-coordinator.md):** there
+> is no coordinator. The proposing group proposes, and nobody is named. The statements travel
+> between the groups' inboxes as rumors sealed by each group's quorum, every admin of every group
+> reads the admin lists, and the ceremony computes the coordinator's steps on every device. D4, D5
+> and D7 below are the reasoning for what was built first, and no longer describe the app.
 
 The proposal names the coordinator in a `coordinator` tag. Every signer checks that this
 pubkey is the signing session's proposer. A member cannot volunteer someone else, and
@@ -268,6 +278,10 @@ admin list. ChillDKG and the confederation DKG both treat a coordinator as untru
 everything else, and D7 makes sure they cannot substitute a roster.
 
 ### D5. Encrypting the admin list: a seal every signer can recompute
+
+> **Since [confederation-without-coordinator.md](./confederation-without-coordinator.md):** no seal. An admin list travels in the clear inside a NIP-17 rumor sealed to
+> every group's inbox key, so the admins of every group read it and nobody else does, and a signer
+> compares it with its own view of the group directly. `ConfederationSeal` is gone.
 
 > **Since [group-inbox.md](./group-inbox.md):** something *can* now be encrypted to a group,
 > through the inbox key its admins make and its quorum announces (NIP-4E), and from one, by
@@ -355,6 +369,9 @@ statement, so a person has to." So the checks split in two:
 | the proposal has expired, or names an expiry more than 30 days away | |
 
 ### D7. The coordinator shows every participant the admin lists they were sent
+
+> **Since [confederation-without-coordinator.md](./confederation-without-coordinator.md):** nothing to show. Every participant has read every list from its own group's
+> inbox before the ceremony starts.
 
 Part A leaves only the coordinator able to read the acceptances. In Part B, every
 participant has to check the roster before contributing to the DKG. Otherwise a coordinator
@@ -777,6 +794,11 @@ identical bytes. An admin in two groups gets two distinct host keys. 129 roles i
 
 ## Phase 11: the ceremony
 
+> **Since [confederation-without-coordinator.md](./confederation-without-coordinator.md):** nobody opens it. Every admin joins from the statements their device holds;
+> the room's id is the set of its people, the ceremony's id comes from the proposal and the attempt,
+> the session seed from a contribution in every person's 30381, and every device computes the
+> broadcast. 30380 and 30383 are not sent. A failed attempt is tried again as the next.
+
 **The room.** The coordinator's device creates a NIP-17 room over the coordinator and every
 admin in the roster: `createNip17ChatRoom`, with id `deriveChatRoomId(members)`, exactly as
 group creation does. An admin who is in two groups is one member of the room and two roles.
@@ -861,6 +883,9 @@ group, rather than "17 of 21".
 
 ## Phase 13: the confederation's room
 
+> **Since [confederation-without-coordinator.md](./confederation-without-coordinator.md):** the first of the roster's people, sorted, makes the room, and the `k`-th
+> after `k` hours with none; a welcome from earlier in the order replaces the room a device holds.
+
 - `MarmotGroupCreation.createForConfederation(confederation)`, beside `createFor`:
   - `groupId = marmotGroupId(02 || X, m/9420/0/0)` (D10);
   - the routing id is random;
@@ -938,9 +963,9 @@ Kinds 30390 to 30399 are reserved for this phase now, so nothing else takes them
   wants to leave cannot.
 - **Every admin of every group must join** (D11). One absent admin stalls the ceremony.
 - **Members of a group who are not admins learn little** until Part C's charter.
-- **The coordinator cannot be replaced** in Part A, because only their key opens the
-  acceptances. If the coordinator is lost, the proposal lapses at expiry and is proposed
-  again. In Part B, any participant can resume, because D7 has disclosed the keys.
+- ~~**The coordinator cannot be replaced**~~ -- there is no coordinator any more
+  ([confederation-without-coordinator.md](./confederation-without-coordinator.md)). A lost
+  phone is one admin's, and the proposal, the ceremony and the room go on without it.
 - **Not for value.** Upstream's warning stands, and the flag stays off in release.
 
 ---

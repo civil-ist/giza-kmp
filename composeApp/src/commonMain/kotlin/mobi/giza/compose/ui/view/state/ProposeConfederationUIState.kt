@@ -21,6 +21,8 @@ sealed interface ProposeConfederationUIState {
         val isAdmin: Boolean = false,
         /** Whether this device holds a share of an open room's key. */
         val canSign: Boolean = false,
+        /** Whether this device holds the inbox key this group has announced: its statements are sent from it (D5). */
+        val hasInbox: Boolean = false,
         val isProposing: Boolean = false,
     ) : ProposeConfederationUIState {
         /** Every group on the proposal, this one first. */
@@ -32,7 +34,7 @@ sealed interface ProposeConfederationUIState {
             get() = ownGroup.lookup is Lookup.Found && invitees.all { it.lookup is Lookup.Found }
 
         fun canPropose(name: String): Boolean =
-            canSign && isAdmin && canTakePart && !isProposing && name.isNotBlank() &&
+            canSign && isAdmin && canTakePart && hasInbox && !isProposing && name.isNotBlank() &&
                 invitees.isNotEmpty() && everyGroupFound && threshold in 2..groupCount
     }
 
@@ -42,6 +44,8 @@ sealed interface ProposeConfederationUIState {
     sealed interface Lookup {
         data object Looking : Lookup
         data class Found(val name: String?, val picture: String?) : Lookup
+        /** A public profile, but no inbox announced: nothing could be sent to it (docs/confederation-without-coordinator.md, D5). */
+        data class NoInbox(val name: String?, val picture: String?) : Lookup
         data object NotFound : Lookup
     }
 

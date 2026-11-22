@@ -10,6 +10,8 @@ import mobi.giza.compose.database.model.ChatMessage
 import mobi.giza.compose.database.model.GroupInboxMessage
 import mobi.giza.compose.database.model.GroupInboxWrap
 import mobi.giza.compose.database.model.InboxKey
+import mobi.giza.compose.nostr.confederation.ConfederationKinds
+import mobi.giza.compose.nostr.confederation.ConfederationStatements
 import mobi.giza.compose.nostr.inbox.InboxAnnouncement
 import mobi.giza.compose.nostr.inbox.InboxConversation
 import mobi.giza.compose.nostr.inbox.InboxSeal
@@ -85,6 +87,16 @@ object GroupInboxManager {
             return null
         }
         val rumor = opened.rumor
+        // A confederation's statement, from one group to the others it names: the confederation's
+        // to file, not a conversation in the inbox (docs/confederation-without-coordinator.md, D7).
+        if (ConfederationStatements.isStatementKind(rumor.kind)) {
+            if (ConfederationManager.recordStatement(database, rumor, opened.seal, roomId) && rumor.kind == ConfederationKinds.PROPOSAL) {
+                runCatching { ConfederationManager.askAboutGroups(database, rumor.id, userPublicKey) }
+                    .onFailure { logger.w(throwable = it) { "Could not ask about the groups of ${rumor.id.take(8)}" } }
+            }
+            database.groupInboxDao().markOpened(wrap.id, key.generation)
+            return null
+        }
         val participants = InboxConversation.participantsOf(rumor, roomId)
         val message = GroupInboxMessage(
             chatRoomId = roomId,

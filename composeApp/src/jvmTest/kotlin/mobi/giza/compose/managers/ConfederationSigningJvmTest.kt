@@ -44,14 +44,15 @@ class ConfederationSigningJvmTest {
     private fun secret(n: Int) = PrivateKey(ByteArray(32).also { it[0] = 0x71; it[31] = n.toByte() })
     private fun npub(key: PrivateKey): HexKey = key.publicKey().xOnly().value.toHex()
 
-    private val groupKeys = (1..3).map { secret(it) }
-    private val groups = groupKeys.map(::npub)
     private val people = listOf(11, 12, 13, 21, 22, 23, 31, 32, 33)
     private val admins = listOf(listOf(11, 12, 13), listOf(21, 22, 23), listOf(31, 32, 33))
+    private val network = ConfederationPeople(admins, tag = 0x71)
+    private val groups get() = network.groups
 
-    private inner class Device(val secret: PrivateKey, val db: GizaDatabase) {
-        val person = npub(secret)
-        lateinit var ceremonyRoom: LocalChatRoom
+    private inner class Device(val ceremonyDevice: ConfederationPeople.Device) {
+        val secret get() = ceremonyDevice.secret
+        val db get() = ceremonyDevice.db
+        val person get() = ceremonyDevice.person
         lateinit var room: LocalChatRoom
         val received = mutableSetOf<String>()
         val nsec get() = secret.value.toByteArray()
@@ -63,33 +64,13 @@ class ConfederationSigningJvmTest {
 
     @BeforeTest
     fun formed() = runBlocking {
-        val coordinator = npub(secret(11))
-        val now = Clock.System.now().epochSeconds
-        val proposal = ConfederationTestGroups.proposal(groupKeys[0], groups, coordinator, createdAt = now - 10, expiresAt = now + 1000)
-        val acceptances = groupKeys.mapIndexed { i, key -> ConfederationTestGroups.acceptance(key, proposal, admins[i].map { npub(secret(it)) }) }
-
-        people.map(::secret).forEach { key ->
-            val db = getRoomDatabase(Room.inMemoryDatabaseBuilder<GizaDatabase>())
-            (people.map { npub(secret(it)) } + groups).forEach { member ->
-                val eventId = Crypto.sha256(member.encodeToByteArray()).toHex()
-                db.nostrEventDao().upsert(NostrEvent(id = eventId, pubKey = member, kind = 0, tags = emptyArray(), content = "{}", sig = "0".repeat(128)))
-                db.profileDao().upsert(Profile(publicKey = member, nostrEventId = eventId, displayName = member.take(6), createdAt = Instant.fromEpochSeconds(1_790_000_000)))
-            }
-            devices[npub(key)] = Device(key, db)
-        }
-        proposer = devices.getValue(coordinator)
-        (listOf(proposal) + acceptances).forEach { ConfederationManager.record(proposer.db, it) }
-
-        // Part B, across the devices: the ceremony, every device joining.
-        val ceremony = ConfederationRitualManager.open(proposer.db, proposal.id, proposer.secret)
-        proposer.ceremonyRoom = proposer.db.chatRoomDao().findChatRoomById(ceremony.chatRoomId)!!
-        devices.values.filter { it !== proposer }.forEach { d ->
-            d.ceremonyRoom = d.db.nostrNip17Dao().createNip17ChatRoom(d.person, devices.keys.filter { it != d.person }, "Atlas")!!
-        }
-        pumpCeremony()
-        devices.values.forEach { ConfederationRitualManager.join(it.db, ceremony.id, it.nsec) }
-        pumpCeremony()
-        confederation = assertNotNull(proposer.db.confederationCeremonyDao().getConfederationForProposal(proposal.id))
+        // Part B, across the devices: every admin holding every statement, and every one of them joining.
+        network.setUp()
+        network.devices.values.forEach { devices[it.person] = Device(it) }
+        proposer = devices.getValue(npub(secret(11)))
+        network.joinAll()
+        network.pump()
+        confederation = assertNotNull(proposer.db.confederationCeremonyDao().getConfederationForProposal(network.proposalId))
 
         // The confederation's room on every device. Its MLS state is not this test's business; a
         // room with group state is what makes signing travel as a group event.
@@ -102,25 +83,7 @@ class ConfederationSigningJvmTest {
     @AfterTest
     fun close() {
         ConfederationSigningManager.forgetSignersForTest()
-        devices.values.forEach { it.db.close() }
-    }
-
-    private suspend fun pumpCeremony() {
-        var moved = true
-        while (moved) {
-            moved = false
-            for (from in devices.values) for (to in devices.values) {
-                if (from === to) continue
-                from.db.giftWrapPayloadDao().getByChatRoomAndKinds(from.ceremonyRoom.chatRoom.id, ConfederationRitualEvents.ALL.toList())
-                    .filter { it.publicKey == from.person }.sortedBy { it.createdAt }
-                    .forEach { q ->
-                        if (!to.received.add(q.id)) return@forEach
-                        moved = true
-                        to.db.giftWrapPayloadDao().upsert(q.copy(chatRoomId = to.ceremonyRoom.chatRoom.id))
-                        ConfederationRitualManager.process(to.db, to.ceremonyRoom, Event(q.id, q.publicKey, q.createdAt.epochSeconds, q.kind, q.tags, q.content, ""), to.person, to.nsec)
-                    }
-            }
-        }
+        network.close()
     }
 
     /** Ferries the room's signing messages between devices until nothing moves; [hold] keeps some back. */
