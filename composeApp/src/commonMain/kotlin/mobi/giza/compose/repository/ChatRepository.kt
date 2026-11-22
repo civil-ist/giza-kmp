@@ -154,6 +154,13 @@ interface ChatRepository {
      */
     suspend fun inboxSummary(localChatRoom: LocalChatRoom): mobi.giza.compose.ui.view.state.InboxRowSummary? = null
 
+    /**
+     * The confederation key ceremony that runs in [chatRoomId], if it is one's room, and whether this
+     * device has joined it. The room is made by the first ceremony message to arrive, before its owner
+     * has joined, and it is where they look for the ceremony.
+     */
+    suspend fun keyCeremonyOfRoom(chatRoomId: String): mobi.giza.compose.ui.view.state.KeyCeremonyLink? = null
+
     /** The confederation whose room [chatRoomId] is, by name, if its record verifies here. docs/confederation.md, Phase 13. */
     suspend fun confederationOfRoom(chatRoomId: String): String? = null
 

@@ -55,6 +55,12 @@ class DatabaseConfederationRepository(
         return ConfederationRitualManager.join(database, proposalId, secret.publicKey().xOnly().value.toHex(), secret.value.toByteArray())
     }
 
+    override suspend fun joinablePlan(proposalId: HexKey): ConfederationRosterBuilder.Plan? {
+        val secret = activeIdentity.value?.nostrPrivateKey ?: return null
+        val joinable = ConfederationRitualManager.joinable(database, proposalId, secret.publicKey().xOnly().value.toHex())
+        return (joinable as? Either.Right)?.value
+    }
+
     override suspend fun abandonCeremony(sessionId: String) = ConfederationRitualManager.abandon(database, sessionId)
 
     override fun observeSigningAttempt(attemptId: String): Flow<ConfederationSigningAttempt?> =

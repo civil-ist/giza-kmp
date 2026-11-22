@@ -22,6 +22,17 @@ sealed interface ConfederationRitualUIState {
 
     data class Step(val kind: StepKind, val waitingOn: List<String>)
 
+    /**
+     * No ceremony on this device yet, and its owner can join one: nothing is made here until they
+     * do, so this is what a device sees that heard the others start without it.
+     */
+    data class Joinable(
+        val name: String,
+        val groups: List<GroupRoles>,
+        val threshold: Int,
+        val isActing: Boolean = false,
+    ) : ConfederationRitualUIState
+
     data object NotHeld : ConfederationRitualUIState
 
     data object Loading : ConfederationRitualUIState

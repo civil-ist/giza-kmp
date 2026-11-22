@@ -87,6 +87,12 @@ interface ConfederationRepository {
      */
     suspend fun joinCeremony(proposalId: HexKey): ConfederationCeremony
 
+    /**
+     * The roster this identity would join [proposalId]'s ceremony over, or null when it cannot join
+     * from here: the same checks [joinCeremony] makes, run without making anything.
+     */
+    suspend fun joinablePlan(proposalId: HexKey): ConfederationRosterBuilder.Plan?
+
     suspend fun abandonCeremony(sessionId: String)
 
     /** One attempt by a confederation to sign an event, as it changes. docs/confederation.md, Phase 14. */
@@ -138,6 +144,7 @@ interface ConfederationRepository {
             override fun ceremonyPlan(ceremony: ConfederationCeremony): ConfederationRosterBuilder.Plan? = null
             override suspend fun joinCeremony(proposalId: HexKey): ConfederationCeremony =
                 throw UnsupportedOperationException("No confederation here")
+            override suspend fun joinablePlan(proposalId: HexKey): ConfederationRosterBuilder.Plan? = null
             override suspend fun abandonCeremony(sessionId: String) = Unit
             override fun observeConfederationsOf(groupPublicKey: HexKey): Flow<List<Confederation>> = flowOf(emptyList())
             override fun observeSigningAttempt(attemptId: String): Flow<ConfederationSigningAttempt?> = flowOf(null)

@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import mobi.giza.compose.nostr.confederation.ConfederationRitualEvents
+import mobi.giza.compose.nostr.confederation.ConfederationRosterBuilder
 import mobi.giza.compose.database.model.ConfederationCeremony
 import mobi.giza.compose.repository.ConfederationRepository
 import mobi.giza.compose.ui.view.state.ConfederationRitualUIState
@@ -51,24 +52,35 @@ class ConfederationRitualViewModel(
                 }
                 .collectLatest { (ceremony, messages) ->
                     if (ceremony == null) {
-                        state.value = ConfederationRitualUIState.NotHeld
+                        // Nothing is made on a device until its owner joins, so a device that heard
+                        // the others start holds no ceremony: offer the join here, where they look.
+                        val joinable = runCatching { confederationRepository.joinablePlan(proposalId) }
+                            .onFailure { logger.e("Could not check whether $proposalId can be joined", it) }
+                            .getOrNull()
+                        state.value = if (joinable == null) {
+                            ConfederationRitualUIState.NotHeld
+                        } else {
+                            val names = namesOf(joinable)
+                            ConfederationRitualUIState.Joinable(
+                                name = joinable.proposal.name,
+                                groups = rolesOf(joinable, names),
+                                threshold = joinable.proposal.threshold,
+                            )
+                        }
                         return@collectLatest
                     }
                     val plan = confederationRepository.ceremonyPlan(ceremony) ?: run {
                         state.value = ConfederationRitualUIState.NotHeld
                         return@collectLatest
                     }
-                    val names = (plan.people + plan.groups).associateWith { confederationRepository.nameOf(it) }
+                    val names = namesOf(plan)
                     val sent = { kind: Int -> messages.filter { it.kind == kind }.map { it.senderPublicKey }.toSet() }
                     val waiting = { kind: Int -> plan.people.filterNot { it in sent(kind) }.map { names.getValue(it) } }
                     val acting = (state.value as? ConfederationRitualUIState.Loaded)?.isActing == true
                     state.value = ConfederationRitualUIState.Loaded(
                         ceremony = ceremony,
                         name = plan.proposal.name,
-                        groups = plan.groups.map { group ->
-                            val list = plan.adminLists.getValue(group)
-                            ConfederationRitualUIState.GroupRoles(names.getValue(group), list.threshold, list.admins.map { names[it] ?: it.take(8) })
-                        },
+                        groups = rolesOf(plan, names),
                         threshold = plan.proposal.threshold,
                         steps = listOf(
                             Step(StepKind.HOST_KEYS, waiting(ConfederationRitualEvents.HOST_KEYS)),
@@ -83,8 +95,33 @@ class ConfederationRitualViewModel(
         }
     }
 
+    private suspend fun namesOf(plan: ConfederationRosterBuilder.Plan): Map<HexKey, String> =
+        (plan.people + plan.groups).associateWith { confederationRepository.nameOf(it) }
+
+    private fun rolesOf(plan: ConfederationRosterBuilder.Plan, names: Map<HexKey, String>) = plan.groups.map { group ->
+        val list = plan.adminLists.getValue(group)
+        ConfederationRitualUIState.GroupRoles(names.getValue(group), list.threshold, list.admins.map { names[it] ?: it.take(8) })
+    }
+
     /** Joins this attempt, or after a failed one joins the next: Try again (docs/confederation-without-coordinator.md, D10). */
     fun join() = act { confederationRepository.joinCeremony(it.proposalId) }
+
+    /**
+     * Joins from a device that holds no ceremony yet. The ceremony it makes arrives through
+     * [initiate]'s flow and replaces this state, so only a failure is reported back.
+     */
+    fun joinFirst(onFailure: () -> Unit) {
+        val joinable = state.value as? ConfederationRitualUIState.Joinable ?: return
+        if (joinable.isActing) return
+        state.update { (it as? ConfederationRitualUIState.Joinable)?.copy(isActing = true) ?: it }
+        viewModelScope.launch(Dispatchers.IO) {
+            val joined = runCatching { confederationRepository.joinCeremony(proposalId) }
+                .onFailure { logger.e("Could not join the key ceremony for $proposalId", it) }
+                .isSuccess
+            state.update { (it as? ConfederationRitualUIState.Joinable)?.copy(isActing = false) ?: it }
+            if (!joined) viewModelScope.launch(Dispatchers.Main) { onFailure() }
+        }
+    }
 
     fun abandon() = act { confederationRepository.abandonCeremony(it.id) }
 

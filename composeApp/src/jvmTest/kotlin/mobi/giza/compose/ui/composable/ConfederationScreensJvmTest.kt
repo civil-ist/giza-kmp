@@ -293,6 +293,23 @@ class ConfederationScreensJvmTest {
     }
 
     @Test
+    fun `a device that holds no ceremony yet is offered the join, and told the others wait on it`() = renderRitual(
+        ConfederationRitualUIState.Joinable(
+            name = "Atlas",
+            groups = listOf(
+                ConfederationRitualUIState.GroupRoles("Polis", 2, listOf("Ana", "Bo", "Cy")),
+                ConfederationRitualUIState.GroupRoles("Agora", 2, listOf("Di", "Ed", "Fi")),
+            ),
+            threshold = 2,
+        )
+    ) {
+        onNodeWithText("The others have started the key ceremony", substring = true).assertIsDisplayed()
+        onNodeWithText("Join the key ceremony").assertIsDisplayed()
+        onNodeWithText("Agora: 2 of 3 admins to sign").assertIsDisplayed()
+        onAllNodesWithText("This device holds no key ceremony for this proposal").assertCountEquals(0)
+    }
+
+    @Test
     fun `a running ceremony names whom each step waits on, and can be abandoned`() = renderRitual(ritual(ConfederationCeremonyStage.COLLECTING_HOST_KEYS, approved = true)) {
         onAllNodesWithText("Join the key ceremony").assertCountEquals(0)
         onNodeWithText("Waiting on Bo").assertIsDisplayed()

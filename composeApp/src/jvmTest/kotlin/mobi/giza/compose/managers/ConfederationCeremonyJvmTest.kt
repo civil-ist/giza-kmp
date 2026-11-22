@@ -199,6 +199,35 @@ class ConfederationCeremonyJvmTest {
     }
 
     @Test
+    fun `a member who has not joined finds the ceremony from the room the others' messages made, and can join from it`() {
+        setUp()
+        val late = network.device(32)
+        joinAll(except = setOf(late.person))
+        pump()
+        runBlocking {
+            assertNull(ceremonies()[late.person], "nothing is made on a device until its owner joins")
+            val link = assertNotNull(repository(late).keyCeremonyOfRoom(late.room.chatRoom.id), "the room says what it is for")
+            assertEquals(network.proposalId, link.proposalId)
+            assertFalse(link.joined)
+            assertNull(repository(late).keyCeremonyOfRoom(groups[0]), "a room with no ceremony messages carries none")
+
+            val plan = assertIs<fr.acinq.bitcoin.utils.Either.Right<ConfederationRosterBuilder.Plan>>(
+                ConfederationRitualManager.joinable(late.db, network.proposalId, late.person)
+            ).value
+            assertTrue(late.person in plan.people)
+            assertIs<fr.acinq.bitcoin.utils.Either.Left<String>>(
+                ConfederationRitualManager.joinable(late.db, network.proposalId, ConfederationStatementFixture.npub(99)),
+                "someone who holds no role is not offered the join",
+            )
+
+            network.join(late)
+            assertTrue(repository(late).keyCeremonyOfRoom(late.room.chatRoom.id)!!.joined)
+        }
+        pump()
+        ceremonies().values.forEach { assertEquals(ConfederationCeremonyStage.COMPLETE, it?.stage, it?.failureReason) }
+    }
+
+    @Test
     fun `an abandoned attempt is tried again as the next, with a new seed, and forms`() {
         setUp()
         joinAll()
