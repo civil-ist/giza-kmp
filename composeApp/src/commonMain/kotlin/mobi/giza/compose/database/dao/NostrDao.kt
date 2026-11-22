@@ -1,5 +1,6 @@
 package mobi.giza.compose.database.dao
 
+import mobi.giza.compose.managers.ConfederationFollowThrough
 import androidx.room3.Dao
 import androidx.room3.Transaction
 import co.touchlab.kermit.Logger
@@ -835,7 +836,14 @@ abstract class NostrDao(
                                     nostrGroupId
                                 )
 
-                                if (localChatRoom == null) {
+                                // A room this device holds already ignores a welcome -- but for a
+                                // confederation's room, where two people may each have made an MLS
+                                // group under the one id, the welcome from whoever is first in the
+                                // order wins on every device (docs/confederation-without-coordinator.md, D11).
+                                val replacesHeldRoom = localChatRoom != null &&
+                                    ConfederationFollowThrough.welcomeReplaces(database, nostrGroupId, decryptedGiftWrapPayload.publicKey)
+
+                                if (localChatRoom == null || replacesHeldRoom) {
                                     logger.d("processWelcome: welcomeBytes=${welcomeBytes.size}B")
                                     logger.d("Marmot state: ${group.currentGroupState()} legacy=${group.currentMarmotData()}")
 
@@ -861,6 +869,7 @@ abstract class NostrDao(
                                             mlsGroupState = group.saveState().encodeTls().toHex(),
                                         )
                                     )
+                                    ConfederationFollowThrough.heldUnder(database, nostrGroupId, decryptedGiftWrapPayload.publicKey)
 
                                     database.marmotRoutingDao().upsert(
                                         MarmotRouting(routingId = routingId, chatRoomId = nostrGroupId)

@@ -37,6 +37,12 @@ data class Confederation(
     /** This device's roles, by group: each one's recovery package. */
     val recoveryPackages: String,
     val createdAt: Instant = Clock.System.now(),
+    /**
+     * Whose MLS group this device holds as the confederation's room: its own, if it made it, or
+     * the one whose welcome it joined. Null while it holds none. A welcome from someone earlier in
+     * the order replaces it (docs/confederation-without-coordinator.md, D11).
+     */
+    val roomCreator: HexKey? = null,
 )
 
 /** A group that is part of a confederation, so a group's screen can find its confederations. */

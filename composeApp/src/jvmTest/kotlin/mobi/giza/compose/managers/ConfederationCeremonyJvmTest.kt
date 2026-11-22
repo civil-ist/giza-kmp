@@ -26,6 +26,8 @@ import fr.acinq.bitcoin.crypto.confederation.ConfederationRoster
 import fr.acinq.bitcoin.crypto.confederation.ConfederationShare
 import fr.acinq.bitcoin.crypto.confederation.ConfederationSignerSelection
 import fr.acinq.bitcoin.crypto.confederation.ConfederationTweak
+import kotlin.time.Duration.Companion.minutes
+import kotlin.test.assertFalse
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -350,6 +352,57 @@ class ConfederationCeremonyJvmTest {
         assertEquals(Quorum.minimumAdmins(2), GovernanceGate.minimumAdmins(group), "born governed: fixed until the confederation can sign")
         assertEquals(emptyList(), created.notAdded)
         assertEquals("Atlas", runBlocking { repository(host).confederationOfRoom(confederation.id) })
+        assertEquals(host.person, runBlocking { host.db.confederationCeremonyDao().getConfederation(confederation.id)!!.roomCreator }, "it holds its own group")
+    }
+
+    // ---- docs/confederation-without-coordinator.md, Phase 8: who makes the room ----------------
+
+    /** The people in the order that makes the room. */
+    private fun order(confederation: mobi.giza.compose.database.model.Confederation): List<ConfederationPeople.Device> = runBlocking {
+        val ceremony = network.device(11).db.confederationCeremonyDao().getCeremony(confederation.ceremonyId)!!
+        ConfederationRitualManager.planOf(ceremony)!!.people.sorted().map { devices.getValue(it) }
+    }
+
+    @Test
+    fun `with the first person away, the second makes the room after an hour, and not before`() {
+        val confederation = formed()
+        val second = order(confederation)[1]
+        val here = runBlocking { second.db.confederationCeremonyDao().getConfederation(confederation.id)!! }
+        keyPackagesOn(second)
+        val keys = KeyPair(privKey = second.nsec)
+
+        val tooSoon = runBlocking {
+            ConfederationFollowThrough.takeNextStep(second.db, repository(second), here, keys, 2_000L, now = here.createdAt + 59.minutes)
+        }
+        assertNull(tooSoon, "the first in the order has the first hour")
+
+        val stepsIn = runBlocking {
+            ConfederationFollowThrough.takeNextStep(second.db, repository(second), here, keys, 2_000L, now = here.createdAt + 61.minutes)
+        }
+        assertIs<MarmotGroupCreation.Outcome.Created>(stepsIn)
+        assertEquals(second.person, runBlocking { second.db.confederationCeremonyDao().getConfederation(confederation.id)!!.roomCreator })
+
+        val third = order(confederation)[2]
+        val thirdHere = runBlocking { third.db.confederationCeremonyDao().getConfederation(confederation.id)!! }
+        assertNull(
+            runBlocking { ConfederationFollowThrough.takeNextStep(third.db, repository(third), thirdHere, KeyPair(privKey = third.nsec), 500L, now = thirdHere.createdAt + 90.minutes) },
+            "the third waits two hours",
+        )
+    }
+
+    @Test
+    fun `a welcome from someone earlier in the order replaces the room, and one from later does not`() {
+        val confederation = formed()
+        val (first, second, third) = order(confederation).take(3)
+        val device = order(confederation).last()
+        runBlocking {
+            // This device joined the second person's group.
+            ConfederationFollowThrough.heldUnder(device.db, confederation.id, second.person)
+            assertTrue(ConfederationFollowThrough.welcomeReplaces(device.db, confederation.id, first.person), "the first's group wins")
+            assertFalse(ConfederationFollowThrough.welcomeReplaces(device.db, confederation.id, third.person), "a later one's does not")
+            assertFalse(ConfederationFollowThrough.welcomeReplaces(device.db, confederation.id, ConfederationStatementFixture.npub(98)), "nor an outsider's")
+            assertFalse(ConfederationFollowThrough.welcomeReplaces(device.db, groups[0], first.person), "nor any room that is not a confederation's")
+        }
     }
 
     @Test

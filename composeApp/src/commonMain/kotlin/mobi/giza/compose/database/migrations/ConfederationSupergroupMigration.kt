@@ -21,6 +21,9 @@ import androidx.sqlite.execSQL
  * `basisJson`), and a ceremony gains its attempt, its attestation and this person's seed. Every
  * ceremony, and everything a ceremony formed, is dropped with the statements it was built from:
  * a basis in the old shape no longer reads, and none of it was ever in a release either.
+ *
+ * A confederation gains `roomCreator`, whose MLS group this device holds as its room (D11); a
+ * nullable column, which Room adds itself.
  */
 @DeleteColumn(tableName = "ConfederationSigning", columnName = "sealSecret")
 @DeleteColumn(tableName = "ConfederationSigning", columnName = "proposalJson")

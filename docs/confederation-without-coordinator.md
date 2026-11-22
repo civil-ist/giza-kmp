@@ -696,6 +696,23 @@ change does not touch, and it did not happen again.
 Tests: the first person makes it; with the first away, the second does after the delay; two creators
 end in one room on every device. The Phase 1 room pin flips.
 
+**Built.** `ConfederationFollowThrough.takeNextStep` takes a clock and lets the person at place `k`
+in the order make the room `k` hours after the confederation formed on their device, with no room
+here; the follow-through looks again every ten minutes as well as on every key package, since a wait
+running out is not an event. A confederation records whose group this device holds as its room
+(`Confederation.roomCreator`, folded into schema 48): its own when it makes it, the welcome's sender
+when it joins. `NostrDao`'s welcome branch now joins a room it already holds when
+`ConfederationFollowThrough.welcomeReplaces` says so: a confederation's room, a welcome from one of
+its people, earlier in the order than the creator it holds. Never any other room.
+`ConfederationCeremonyJvmTest` 15/15: the first person's device makes it and records itself; the
+second makes it after an hour and not before, and the third waits two; a welcome from earlier in the
+order wins, from later or from an outsider does not, and no other room is touched. **Not tested:**
+two welcomes for one id through the real MLS welcome path on one device. The harness makes no
+welcomes a device can open (its key packages keep no private half), so the tie is tested at the
+decision, not through the join.
+Full `jvmTest` 1,786, all passing; `m3Audit`, brand and wallet audits at budget;
+`compileDebugKotlinAndroid` builds.
+
 ### Phase 9: the record, and devices
 
 - Mark this plan built, with a *what the plan said / what it turned out to be* table, and update the

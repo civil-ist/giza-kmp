@@ -511,7 +511,8 @@ val GENESIS_AT = Instant.fromEpochMilliseconds(1231006505000L)
         // (docs/confederation-without-coordinator.md): ConfederationEvent gains the seal that
         // carried a statement and the inbox that opened it; ConfederationSigning trades the seal
         // secret and the carried public proposal for the statement and its invitation; version 1
-        // statements, never in a release, are dropped. See ConfederationSupergroupMigration.
+        // statements, never in a release, are dropped; the ceremony loses its coordinator; and a
+        // confederation records whose MLS group it holds as its room. See ConfederationSupergroupMigration.
         AutoMigration(from = 47, to = 48, spec = ConfederationSupergroupMigration::class),
     ]
 )
