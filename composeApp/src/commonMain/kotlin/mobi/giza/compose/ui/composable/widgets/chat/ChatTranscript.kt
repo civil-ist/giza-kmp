@@ -40,6 +40,7 @@ import androidx.compose.material.icons.filled.CallMerge
 import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.FactCheck
 import androidx.compose.material.icons.filled.Draw
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Hub
@@ -916,6 +917,10 @@ private fun RitualNotice(
         ChatMessage.TYPE_CONFEDERATION_FORMED -> Icons.Default.Hub
         ChatMessage.TYPE_CONFEDERATION_SIGNING_PROPOSED -> Icons.Default.Draw
         ChatMessage.TYPE_CONFEDERATION_SIGNING_FAILED -> Icons.Default.ErrorOutline
+        ChatMessage.TYPE_CONFEDERATION_PROFILE_PROPOSED -> Icons.Default.Edit
+        ChatMessage.TYPE_CONFEDERATION_PROFILE_ENDORSED -> Icons.Default.CheckCircle
+        ChatMessage.TYPE_CONFEDERATION_PROFILE_OBJECTED -> Icons.Default.Block
+        ChatMessage.TYPE_CONFEDERATION_PROFILE_PUBLISHED -> Icons.Default.Hub
 
 
         else -> Icons.Default.PanTool

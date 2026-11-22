@@ -6,7 +6,9 @@ import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.crypto.verify
 import com.vitorpamplona.quartz.nip01Core.metadata.MetadataEvent
 import kotlin.time.Clock
+import kotlin.time.Instant
 import mobi.giza.compose.database.GizaDatabase
+import mobi.giza.compose.database.model.ChatMessage
 import mobi.giza.compose.database.model.ConfederationEvent
 import mobi.giza.compose.database.model.FrostSigningSession
 import mobi.giza.compose.database.model.GroupSignedEvent
@@ -54,7 +56,7 @@ object ConfederationProfileManager {
             logger.w("Profile statement ${rumor.id.take(8)} of kind ${rumor.kind} is not well formed; dropping")
             return false
         }
-        return database.confederationDao().record(
+        val filed = database.confederationDao().record(
             ConfederationEvent(
                 id = rumor.id,
                 kind = rumor.kind,
@@ -67,6 +69,61 @@ object ConfederationProfileManager {
                 confederationId = confederation,
             )
         )
+        // Once per statement, by construction: the row above is written once. An answer filed before
+        // its change had nothing to name, so the change writes their lines now: wraps arrive in any order.
+        if (filed) runCatching {
+            announce(database, rumor, changeId)
+            if (rumor.kind == ConfederationKinds.PROFILE_CHANGE) {
+                database.confederationDao().getEventsForProposal(changeId)
+                    .filter { it.kind == ConfederationKinds.ENDORSEMENT || it.kind == ConfederationKinds.OBJECTION }
+                    .forEach { announce(database, it.toEvent(), changeId) }
+            }
+        }.onFailure { logger.w(throwable = it) { "Filed ${rumor.id.take(8)} but could not write its line" } }
+        return filed
+    }
+
+    /**
+     * A system line in each member group's room this device holds, for [statement] about [changeId]
+     * (D8). Written by each device for itself, sending nothing; the line carries the change's id so
+     * it opens the change.
+     */
+    private suspend fun announce(database: GizaDatabase, statement: Event, changeId: HexKey) {
+        val change = change(database, changeId) ?: return
+        val name = membership(database, change.confederation)?.name ?: "the confederation"
+        change.groups.mapNotNull { database.chatRoomDao().findChatRoomById(it) }.forEach { room ->
+            val roomId = room.chatRoom.id
+            val who = ConfederationManager.nameOf(database, statement.pubKey, roomId)
+            val proposer = ConfederationManager.nameOf(database, change.proposingGroup, roomId).let { if (it == "This group") "this group" else it }
+            val (type, content) = when (statement.kind) {
+                ConfederationKinds.PROFILE_CHANGE -> ChatMessage.TYPE_CONFEDERATION_PROFILE_PROPOSED to
+                    if (statement.pubKey == roomId) "This group proposed a new profile for $name" else "$who proposes a new profile for $name"
+                ConfederationKinds.ENDORSEMENT -> ChatMessage.TYPE_CONFEDERATION_PROFILE_ENDORSED to
+                    "$who endorsed $proposer's change to $name's profile"
+                ConfederationKinds.OBJECTION -> {
+                    val reason = ConfederationProfileStatements.parseAnswer(statement)?.reason?.takeIf { it.isNotBlank() }?.let { ": $it" } ?: ""
+                    ChatMessage.TYPE_CONFEDERATION_PROFILE_OBJECTED to if (statement.pubKey == change.proposingGroup) {
+                        "$who withdrew its change to $name's profile$reason"
+                    } else {
+                        "$who objected to $proposer's change to $name's profile$reason"
+                    }
+                }
+                else -> return@forEach
+            }
+            database.chatMessageDao().upsert(
+                ChatMessage(
+                    senderPublicKey = statement.pubKey,
+                    isUserMessage = false,
+                    giftWrapPayloadId = null,
+                    marmotGroupEventId = null,
+                    marmotInnerEventId = null,
+                    chatRoomId = roomId,
+                    content = content,
+                    messageType = type,
+                    createdAt = Instant.fromEpochSeconds(statement.createdAt),
+                    frostSigningSessionId = changeId,
+                )
+            )
+        }
     }
 
     /**

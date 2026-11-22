@@ -504,6 +504,15 @@ or after it closed). Where it differs from the above:
 Tests: `ConfederationProfileReceiveJvmTest`, covering out-of-order arrival, a seal from a group
 that is not a member (dropped and logged), and a duplicate.
 
+**Built.** `ConfederationProfileReceiveJvmTest` 3/3: a change from another group is one line in each
+of this device's member groups' rooms, carrying the change's id; heard twice, still one; an objection
+that arrives before its change gets its line when the change does; the classifier's two sets. The
+routing itself landed in Phase 2. A seal that is not its rumor's author's is dropped by
+`recordStatement`, tested in Phase 1's storage test. The lines carry the change's id in
+`frostSigningSessionId`, the column the confederation's signing lines already use for an attempt's
+id, so no schema change: Phase 4 makes them open the change. `TYPE_CONFEDERATION_PROFILE_PROPOSED`
+and `…_PUBLISHED` are group activity; `…_ENDORSED` and `…_OBJECTED` are silent.
+
 ### Phase 4: the screens (D1, D2, D3)
 
 - `ConfederationScreen` + `ConfederationViewModel` + `ConfederationUIState` (loading, error,
