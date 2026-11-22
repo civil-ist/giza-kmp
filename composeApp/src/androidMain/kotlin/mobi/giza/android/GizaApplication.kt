@@ -8,6 +8,9 @@ import androidx.datastore.preferences.preferencesDataStore
 import fr.acinq.phoenix.PhoenixGlobal
 import fr.acinq.phoenix.utils.PlatformContext
 import fr.acinq.phoenix.utils.preferences.GlobalPrefs
+import mobi.giza.android.background.BackgroundSyncWorker
+import mobi.giza.compose.AppLifecycle
+import mobi.giza.compose.ExperimentalFeatures
 import mobi.giza.compose.GizaGlobal
 import mobi.giza.compose.GizaRuntime
 
@@ -30,6 +33,10 @@ class GizaApplication: Application() {
     override fun onCreate() {
         super.onCreate()
 
+        // Nobody is looking until an activity says so. A process started for the background sync
+        // has no activity at all, and the pass declines to run while the app is "visible".
+        AppLifecycle.enteredBackground()
+
         phoenixGlobal = PhoenixGlobal(PlatformContext(applicationContext))
         globalPrefs = GlobalPrefs(applicationContext.globalPrefs)
 
@@ -40,6 +47,14 @@ class GizaApplication: Application() {
                 ),
                 phoenixGlobal = phoenixGlobal,
             )
+        }
+
+        // Every launch, so a schedule lost to a cleared app or a reinstall comes back. KEEP leaves
+        // one already there alone. docs/notifications-and-background-sync.md, Phase 10.
+        if (ExperimentalFeatures.backgroundSync) {
+            BackgroundSyncWorker.schedule(this)
+        } else {
+            BackgroundSyncWorker.cancel(this)
         }
     }
 

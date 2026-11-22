@@ -1,0 +1,16 @@
+package mobi.giza.compose.notifications
+
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import mobi.giza.compose.resources.Res
+import mobi.giza.compose.resources.background_android_explanation
+import org.jetbrains.compose.resources.stringResource
+
+@Composable
+actual fun PlatformBackgroundExplanation() {
+    Text(stringResource(Res.string.background_android_explanation), style = MaterialTheme.typography.bodyMedium)
+}
+
+@Composable
+actual fun PlatformBackgroundSettings() = Unit
