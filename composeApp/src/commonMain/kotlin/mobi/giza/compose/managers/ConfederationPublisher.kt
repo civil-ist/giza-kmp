@@ -56,7 +56,7 @@ class ConfederationPublisher(
 
     /** Sends [event] to every relay it should reach. Whether any accepted it. */
     suspend fun publish(event: ConfederationEvent): Boolean {
-        val targets = Relays.eventPublishRelaySet.map { it.url }
+        val targets = (Relays.eventPublishRelaySet.map { it.url } + repository.extraRelaysFor(event))
             .map { it.trim() }
             .filter { it.startsWith("wss://") || it.startsWith("ws://") }
             .distinct()

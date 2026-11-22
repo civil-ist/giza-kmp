@@ -131,6 +131,15 @@ class DatabaseConfederationRepository(
             ConfederationProfileManager.statusesFrom(rows, ConfederationProfileManager.profiles(database, confederationId), Clock.System.now().epochSeconds)
         }
 
+    override fun observeKnownConfederations(): Flow<List<HexKey>> =
+        combine(
+            database.confederationCeremonyDao().observeConfederations(),
+            database.confederationDao().observeCharterAuthors(),
+        ) { recorded, chartered -> (recorded.map { it.id } + chartered).distinct().sorted() }.distinctUntilChanged()
+
+    override suspend fun extraRelaysFor(event: ConfederationEvent): List<String> =
+        if (event.kind == MetadataEvent.KIND) ConfederationProfileManager.publishRelaysFor(database, event.pubKey) else emptyList()
+
     override suspend fun membership(confederationId: HexKey): ConfederationProfileManager.Membership? =
         ConfederationProfileManager.membership(database, confederationId)
 

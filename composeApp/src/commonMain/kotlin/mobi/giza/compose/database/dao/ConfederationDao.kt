@@ -90,6 +90,10 @@ abstract class ConfederationDao {
     @Query("DELETE FROM ConfederationEvent WHERE id = :id")
     abstract suspend fun deleteEvent(id: HexKey)
 
+    /** Every confederation that has signed a charter this device holds. */
+    @Query("SELECT DISTINCT pubKey FROM ConfederationEvent WHERE kind = ${ConfederationKinds.CHARTER}")
+    abstract fun observeCharterAuthors(): Flow<List<HexKey>>
+
     /** The charters [confederationId] has signed that this device holds, newest first. */
     @Query("SELECT * FROM ConfederationEvent WHERE kind = ${ConfederationKinds.CHARTER} AND pubKey = :confederationId ORDER BY eventCreatedAt DESC, id DESC")
     abstract suspend fun getCharters(confederationId: HexKey): List<ConfederationEvent>

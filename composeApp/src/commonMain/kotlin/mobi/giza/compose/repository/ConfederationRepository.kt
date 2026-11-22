@@ -123,6 +123,12 @@ interface ConfederationRepository {
     /** One change to a confederation's profile, as it changes; null while this device does not hold it. */
     fun observeProfileChange(changeId: HexKey): Flow<ConfederationProfileChangeStatus?> = flowOf(null)
 
+    /** Every formed confederation this device knows of, by record or charter: whose kind:0 the relays are asked for (D7). */
+    fun observeKnownConfederations(): Flow<List<HexKey>> = flowOf(emptyList())
+
+    /** Relays an owed event goes to besides the public ones: a confederation's profile, to each member group's inbox relays. */
+    suspend fun extraRelaysFor(event: ConfederationEvent): List<String> = emptyList()
+
     /** A formed confederation as this device knows it: by its record, or by its charter. docs/confederation-profile.md, D1. */
     suspend fun membership(confederationId: HexKey): ConfederationProfileManager.Membership? = null
 

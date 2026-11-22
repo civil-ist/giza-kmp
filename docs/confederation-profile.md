@@ -606,6 +606,21 @@ Tests: `ConfederationProfileRelayTest`, with the relay as a copy, covering that 
 is not an admin and holds no role sees the new profile on the confederation's screen, and that a
 later change published before an earlier one supersedes it.
 
+**Built.** `ConfederationProfileRelayJvmTest` 4/4: a device holding only the charter hears the profile
+off a relay, reads it as the confederation's newest, and writes "Atlas has a new profile, as …" in its
+group's room, opening the confederation; an older profile heard late changes nothing a reader sees;
+a kind:0 from anyone but a known confederation, or one its key did not sign, is not filed; an owed
+profile goes to every member group's announced inbox relays too. `ConfederationRelayTest` gains the
+filter by author. Supersession was already Phase 1's and is tested there. Where it differs from the
+above:
+
+| what the phase said | what it turned out to be |
+|---|---|
+| owed on the starter's device, the others as a fallback after an hour | **owed by every device that signed it.** The same event from several devices is one event to a relay, and a fallback would have needed a way to tell that nobody else's copy got out, which nothing here can see |
+| "the published line on every member's device, from the kind:0 off relays" | from wherever the kind:0 is first filed -- the signing's end on a role holder's device, a relay everywhere else -- and only for the newest profile held |
+| the subscription's confederation ids | `ConfederationRepository.observeKnownConfederations`: every `Confederation` row and every charter's author, so the filter follows a charter as it arrives |
+| a kind:0 off a relay | `ConfederationManager.record` hands it to `ConfederationProfileManager.hearProfile`, which files it only for a confederation this device knows by record or charter |
+
 ### Phase 7: rooms that say what they are (D9, D10)
 
 - The confederation's room: members labelled by group, the **Groups** card, and the sentence about

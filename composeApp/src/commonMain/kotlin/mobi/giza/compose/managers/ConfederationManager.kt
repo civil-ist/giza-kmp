@@ -48,6 +48,8 @@ object ConfederationManager {
      * filed this way: it arrives through an inbox, as [recordStatement].
      */
     suspend fun record(database: GizaDatabase, event: Event): Boolean {
+        // A formed confederation's profile, heard on a relay (docs/confederation-profile.md, D7).
+        if (event.kind == com.vitorpamplona.quartz.nip01Core.metadata.MetadataEvent.KIND) return ConfederationProfileManager.hearProfile(database, event)
         if (event.kind != ConfederationKinds.CHARTER) return false
         if (!GroupKeyStateEvent.isSignedByRoom(event, event.pubKey)) {
             logger.w("Charter ${event.id.take(8)} does not verify as its author's; dropping")

@@ -242,6 +242,11 @@ object InboxReplies {
     }
 
     /** Where [publicKey] reads private mail: their 10050, as this device last heard it. */
+    /** The inbox relays [publicKey] has announced, as this device has heard them; nothing if none. */
+    internal suspend fun announcedRelaysOf(database: GizaDatabase, publicKey: HexKey): List<NormalizedRelayUrl> =
+        database.nostrEventDao().getNostrEventByPublicKeyAndKind(publicKey, InboxAnnouncement.RELAYS_KIND)
+            ?.toEvent()?.let { InboxAnnouncement.announcedRelaysOf(it) }.orEmpty()
+
     private suspend fun relaysOf(database: GizaDatabase, publicKey: HexKey): List<NormalizedRelayUrl> =
         database.nostrEventDao().getNostrEventByPublicKeyAndKind(publicKey, InboxAnnouncement.RELAYS_KIND)
             ?.toEvent()?.let { InboxAnnouncement.announcedRelaysOf(it) }

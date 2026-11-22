@@ -570,7 +570,9 @@ object ConfederationSigningManager {
         if (signed.kind == MetadataEvent.KIND) {
             val changeId = vouchersFor(database, held, signed.id, now = 0).firstNotNullOfOrNull { ConfederationProfileStatements.parseVoucher(it)?.changeId }
             ConfederationProfileManager.recordProfile(database, signed, changeId)
-            if (attempt.proposerPublicKey == attempt.userPublicKey) database.confederationDao().markOwn(signed.id, attempt.id)
+            // Owed by every device that signed it, not only the one that started it: the same event
+            // from several devices is one event to a relay, and nobody waits on one phone (D7, as built).
+            database.confederationDao().markOwn(signed.id, attempt.id)
         }
         logger.i("Confederation ${held.confederation.id.take(12)} signed ${signed.id.take(8)}")
     }

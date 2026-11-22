@@ -165,17 +165,71 @@ object ConfederationProfileManager {
             logger.w("Profile ${signed.id.take(8)} is not a kind:0 its author signed; dropping")
             return false
         }
-        return database.confederationDao().record(
+        val change = changeId ?: database.confederationDao().getEventsForConfederation(signed.pubKey)
+            .firstOrNull { it.kind == ConfederationKinds.PROFILE_CHANGE && ConfederationProfileStatements.parseChange(it.toEvent())?.profileId == signed.id }?.id
+        val filed = database.confederationDao().record(
             ConfederationEvent(
                 id = signed.id,
                 kind = signed.kind,
                 pubKey = signed.pubKey,
-                proposalId = changeId ?: signed.id,
+                proposalId = change ?: signed.id,
                 eventCreatedAt = signed.createdAt,
                 eventJson = signed.toJson(),
                 confederationId = signed.pubKey,
             )
         )
+        if (filed) runCatching { announcePublished(database, signed) }
+            .onFailure { logger.w(throwable = it) { "Filed profile ${signed.id.take(8)} but could not write its line" } }
+        return filed
+    }
+
+    /**
+     * A kind:0 heard on a relay: filed if its author is a confederation this device knows, by record
+     * or charter, and its key signed it (D7). How a member who is not an admin learns of a new profile.
+     */
+    suspend fun hearProfile(database: GizaDatabase, event: Event): Boolean {
+        if (event.kind != MetadataEvent.KIND) return false
+        if (membership(database, event.pubKey) == null) return false
+        return recordProfile(database, event)
+    }
+
+    /**
+     * "Atlas has a new profile", in each member group's room this device holds, once per profile and
+     * only for the newest: an older one arriving late changes nothing a reader sees. The line carries
+     * the confederation's id, so it opens the confederation.
+     */
+    private suspend fun announcePublished(database: GizaDatabase, signed: Event) {
+        val profiles = profiles(database, signed.pubKey)
+        if (profiles.newest?.second != signed.id) return
+        val membership = membership(database, signed.pubKey) ?: return
+        val newName = ConfederationProfileRefusal.metadataOf(signed)?.anyName()?.takeIf { it.isNotBlank() }
+        membership.groups.mapNotNull { database.chatRoomDao().findChatRoomById(it) }.forEach { room ->
+            database.chatMessageDao().upsert(
+                ChatMessage(
+                    senderPublicKey = signed.pubKey,
+                    isUserMessage = false,
+                    giftWrapPayloadId = null,
+                    marmotGroupEventId = null,
+                    marmotInnerEventId = null,
+                    chatRoomId = room.chatRoom.id,
+                    content = if (newName != null && newName != membership.name) "${membership.name} has a new profile, as $newName" else "${membership.name} has a new profile",
+                    messageType = ChatMessage.TYPE_CONFEDERATION_PROFILE_PUBLISHED,
+                    createdAt = Instant.fromEpochSeconds(signed.createdAt),
+                    frostSigningSessionId = signed.pubKey,
+                )
+            )
+        }
+    }
+
+    /**
+     * Where a confederation's signed profile is sent besides the public relays: each member group's
+     * inbox relays, which its members' devices already read (D7).
+     */
+    suspend fun publishRelaysFor(database: GizaDatabase, confederationId: HexKey): List<String> {
+        val membership = membership(database, confederationId) ?: return emptyList()
+        return membership.groups.flatMap { group ->
+            InboxAnnouncements.relaysOf(database, group).ifEmpty { InboxReplies.announcedRelaysOf(database, group) }
+        }.map { it.url }.distinct()
     }
 
     // ---- reading ---------------------------------------------------------------------------------

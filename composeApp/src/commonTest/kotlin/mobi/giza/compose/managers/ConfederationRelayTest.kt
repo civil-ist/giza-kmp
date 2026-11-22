@@ -58,6 +58,15 @@ class ConfederationRelayTest {
         ExperimentalFeatures.confederationOverride = null
     }
 
+    @Test
+    fun `a known confederation adds one filter for its own profile, by its key`() {
+        val atlas = "ab".repeat(32)
+        val filters = LiveSubscriptionManager.confederationFilters(listOf("room-a"), listOf(atlas))
+        assertEquals(2, filters.size)
+        assertEquals(listOf(0), filters[1].kinds, "docs/confederation-profile.md, D7")
+        assertEquals(listOf(atlas), filters[1].authors)
+    }
+
     // --- the subscription
 
     @Test
