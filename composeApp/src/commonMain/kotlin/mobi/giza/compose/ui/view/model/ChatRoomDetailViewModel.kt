@@ -133,6 +133,7 @@ class ChatRoomDetailViewModel(
                     groupNostrProfile = chatRepository.groupNostrProfile(chatRoomId),
                     groupPosts = chatRepository.groupPosts(chatRoomId),
                     confederationProposalCount = chatRepository.confederationProposalCount(chatRoomId),
+                    inbox = chatRepository.inboxSummary(localChatRoom),
                     confederationName = chatRepository.confederationOfRoom(chatRoomId),
                     canProposeAsGroup = canSign && roomIsOpen,
                     subgroupsNeedAWallet = canSign && subgroupsNeedAWallet,

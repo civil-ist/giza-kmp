@@ -74,6 +74,8 @@ sealed interface ChatRoomDetailUIState {
         val groupPosts: List<GroupPost> = emptyList(),
         /** How many confederation proposals naming this group this device holds. docs/confederation.md. */
         val confederationProposalCount: Int = 0,
+        /** The group's inbox, for its row; null where this device has nothing of it to show. */
+        val inbox: InboxRowSummary? = null,
         /** The confederation whose room this is, by name: its membership is fixed until it can sign. */
         val confederationName: String? = null,
         /**

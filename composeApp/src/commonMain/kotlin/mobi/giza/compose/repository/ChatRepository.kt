@@ -135,6 +135,12 @@ interface ChatRepository {
     /** How many confederation proposals naming [chatRoomId] this device holds. docs/confederation.md. */
     suspend fun confederationProposalCount(chatRoomId: String): Int = 0
 
+    /**
+     * The group's inbox as its row on the group's screen shows it, or null where this device
+     * has nothing of it to show (docs/group-inbox.md, D9).
+     */
+    suspend fun inboxSummary(localChatRoom: LocalChatRoom): mobi.giza.compose.ui.view.state.InboxRowSummary? = null
+
     /** The confederation whose room [chatRoomId] is, by name, if its record verifies here. docs/confederation.md, Phase 13. */
     suspend fun confederationOfRoom(chatRoomId: String): String? = null
 

@@ -9,6 +9,17 @@ import mobi.giza.compose.resources.one_post
 import mobi.giza.compose.resources.no_posts_yet
 import mobi.giza.compose.resources.posts
 import mobi.giza.compose.ui.composable.navigation.routes.GroupPostsRoute
+import mobi.giza.compose.resources.inbox
+import mobi.giza.compose.resources.set_up_an_inbox
+import mobi.giza.compose.resources.no_new_messages
+import mobi.giza.compose.resources.one_new_message
+import mobi.giza.compose.resources.n_new_messages
+import mobi.giza.compose.resources.the_admins_are_making_the_inbox_key
+import mobi.giza.compose.resources.let_anyone_on_nostr_write_to_the_group_privately
+import mobi.giza.compose.ui.composable.navigation.routes.GroupInboxRoute
+import mobi.giza.compose.ui.composable.navigation.routes.GroupInboxSettingsRoute
+import mobi.giza.compose.ui.view.state.InboxRowSummary
+import androidx.compose.material.icons.filled.Mail
 import mobi.giza.compose.ui.composable.navigation.routes.ConfederationsRoute
 import mobi.giza.compose.ExperimentalFeatures
 import androidx.compose.material.icons.filled.Hub
@@ -711,6 +722,26 @@ fun ChatRoomDetailScreen(
                                             )
                                         }
                                     )
+                                }
+
+                                // The group's inbox (docs/group-inbox.md, D9): on a device that
+                                // holds its key, or whose identity could set one up. A member
+                                // who is not an admin sees no row at all.
+                                chatRoomDetailUIState.inbox?.let { inbox ->
+                                    item {
+                                        GroupInboxRow(
+                                            inbox = inbox,
+                                            onClick = {
+                                                onNavigateToRoute.invoke(
+                                                    if (inbox.holdsKey) {
+                                                        GroupInboxRoute(activeUserPublicKey = activeUserPublicKey, chatRoomId = chatRoomId, relayHint = relayHint)
+                                                    } else {
+                                                        GroupInboxSettingsRoute(activeUserPublicKey = activeUserPublicKey, chatRoomId = chatRoomId, relayHint = relayHint)
+                                                    }
+                                                )
+                                            }
+                                        )
+                                    }
                                 }
 
                                 // The confederations naming this group, and the way into
@@ -2141,6 +2172,46 @@ private fun GroupPostsRow(
                         0 -> stringResource(Res.string.no_posts_yet)
                         1 -> stringResource(Res.string.one_post)
                         else -> stringResource(Res.string.n_posts, postCount)
+                    }
+                )
+            }
+        )
+    }
+}
+
+/**
+ * The row that opens the group's inbox, with how much is unread; or, where this device holds no
+ * key yet, the way to set one up or the ceremony making it. docs/group-inbox.md.
+ */
+@Composable
+private fun GroupInboxRow(
+    inbox: InboxRowSummary,
+    onClick: () -> Unit,
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        onClick = onClick
+    ) {
+        ListItem(
+            leadingContent = {
+                Icon(Icons.Default.Mail, contentDescription = Decorative)
+            },
+            trailingContent = {
+                Icon(Icons.Default.ChevronRight, contentDescription = Decorative)
+            },
+            headlineContent = {
+                Text(text = stringResource(if (inbox.holdsKey || inbox.ceremonyRunning) Res.string.inbox else Res.string.set_up_an_inbox))
+            },
+            supportingContent = {
+                Text(
+                    text = when {
+                        inbox.holdsKey -> when (inbox.unread) {
+                            0 -> stringResource(Res.string.no_new_messages)
+                            1 -> stringResource(Res.string.one_new_message)
+                            else -> stringResource(Res.string.n_new_messages, inbox.unread)
+                        }
+                        inbox.ceremonyRunning -> stringResource(Res.string.the_admins_are_making_the_inbox_key)
+                        else -> stringResource(Res.string.let_anyone_on_nostr_write_to_the_group_privately)
                     }
                 )
             }
