@@ -87,6 +87,21 @@ abstract class ConfederationDao {
     @Query("SELECT * FROM ConfederationEvent WHERE confederationId = :confederationId ORDER BY eventCreatedAt ASC, id ASC")
     abstract fun observeEventsForConfederation(confederationId: HexKey): Flow<List<ConfederationEvent>>
 
+    @Query("DELETE FROM ConfederationEvent WHERE id = :id")
+    abstract suspend fun deleteEvent(id: HexKey)
+
+    /** The charters [confederationId] has signed that this device holds, newest first. */
+    @Query("SELECT * FROM ConfederationEvent WHERE kind = ${ConfederationKinds.CHARTER} AND pubKey = :confederationId ORDER BY eventCreatedAt DESC, id DESC")
+    abstract suspend fun getCharters(confederationId: HexKey): List<ConfederationEvent>
+
+    /** Every charter naming [groupPublicKey] among its groups that this device holds, newest first. */
+    @Query(
+        "SELECT e.* FROM ConfederationEvent e JOIN ConfederationInvitee i ON i.proposalId = e.id " +
+            "WHERE i.groupPublicKey = :groupPublicKey AND e.kind = ${ConfederationKinds.CHARTER} " +
+            "ORDER BY e.eventCreatedAt DESC, e.id DESC"
+    )
+    abstract suspend fun getChartersNaming(groupPublicKey: HexKey): List<ConfederationEvent>
+
     /** Every profile change this device holds, for the follow-through's sweep. */
     @Query("SELECT * FROM ConfederationEvent WHERE kind = ${ConfederationKinds.PROFILE_CHANGE} ORDER BY eventCreatedAt DESC, id DESC")
     abstract suspend fun getProfileChanges(): List<ConfederationEvent>

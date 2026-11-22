@@ -476,6 +476,23 @@ Tests: `ConfederationProfileDeclineJvmTest`, one case per refusal, on `SigningPr
 `ConfederationProfileProposeJvmTest`: a three-group fixture where A's admin proposes, A's quorum
 signs, and every group's admins' devices hold the 9435.
 
+**Built.** `ConfederationProfileStatementJvmTest` 13/13, on `ConfederationTestGroups`' three real
+groups (FROST and inboxes) with a charter naming them: a change reaches every admin of every group
+with the proposer's voucher on the proposer's devices only; a second group's endorsement makes it
+`ENDORSED` everywhere; objections and a withdrawal; a device that missed the change answers from the
+carried invitation; a profile too long refused before anything is asked; and seven refusals (stale,
+unknown confederation, unreadable, a wrong voucher, no voucher, a voucher on its own, answering twice
+or after it closed). Where it differs from the above:
+
+| what the phase said | what it turned out to be |
+|---|---|
+| two test files | one, since both need the same three groups and charter |
+| the confederation's groups "from the record, else a verified charter" | as said, and the **charter gains `["threshold", "<T>"]`** (`ConfederationCharterEvent.assembleTags`, optional on parse so earlier charters still read). Without it a device holding only the charter cannot know `T`; such a device falls back to the newest change's stated threshold, and proposes nothing if it has neither. A role holder still refuses a charter whose threshold is not the confederation's |
+| `proposeStatement` "gains an optional extra signed event" | `extra` (the voucher, last in the batch) and `tooLarge`, so a profile that will not fit is refused in a profile's words before anything is asked |
+| routing received rumors, in Phase 3 | **here**: the one branch in `GroupInboxManager` that hands 9435–9437 to `ConfederationProfileManager.recordStatement`, which the tests above need. And `InboxReplies` files no outgoing inbox copy of a profile statement, as it files none of the formation's |
+| `ConfederationRefusal`'s routing | the batch is read as the seals and then at most one voucher. Any other non-seal, a voucher with a formation statement, or a profile statement or voucher asked for bare is declined as before (`SHAPE` or `PUBLIC`) |
+| the threshold check (D2, step 3) | only where the device holds the record: against a charter there is nothing to check it with |
+
 ### Phase 3: receiving (D4, D8)
 
 - `GroupInboxManager` routes rumors of `PROFILE_CHANGE_KINDS` to `ConfederationProfileManager.record`

@@ -17,6 +17,7 @@ import mobi.giza.compose.database.model.GroupInboxPublication
 import mobi.giza.compose.database.model.InboxKeyState
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
 import mobi.giza.compose.nostr.Relays
+import mobi.giza.compose.nostr.confederation.ConfederationKinds
 import mobi.giza.compose.nostr.confederation.ConfederationStatements
 import mobi.giza.compose.nostr.inbox.InboxAnnouncement
 import mobi.giza.compose.nostr.inbox.InboxConversation
@@ -184,9 +185,13 @@ object InboxReplies {
             return
         }
         val (key, manifest) = opened
-        // In the order the proposal fixed, which is the manifest's.
+        // In the order the proposal fixed, which is the manifest's. Only the seals: a confederation's
+        // profile change signs a voucher in the same batch, after them, which goes nowhere from here
+        // (docs/confederation-profile.md, D5).
         val signedById = seals.associateBy { it.id }
-        val ordered = database.frostSigningSessionDao().getItems(session.id).sortedBy { it.itemIndex }.map { signedById[it.eventId] }
+        val ordered = database.frostSigningSessionDao().getItems(session.id).sortedBy { it.itemIndex }
+            .filter { Event.fromJsonOrNull(it.unsignedEventJson)?.kind == InboxSeal.KIND }
+            .map { signedById[it.eventId] }
         if (ordered.size != manifest.seals.size) return
 
         manifest.seals.forEachIndexed { index, entry ->
@@ -215,7 +220,7 @@ object InboxReplies {
         val rumor = InboxSeal.rumorInside(copy.content, InboxReplyManifest.selfConversationKey(key.secretKey!!.hexToByteArray()), roomId) ?: return
         // A confederation's statement is the confederation's to file, not a conversation in the
         // inbox (docs/confederation-without-coordinator.md, D7).
-        if (ConfederationStatements.isStatementKind(rumor.kind)) return
+        if (ConfederationStatements.isStatementKind(rumor.kind) || rumor.kind in ConfederationKinds.PROFILE_CHANGE_KINDS) return
         val participants = InboxConversation.participantsOf(rumor, roomId)
         database.groupInboxDao().insertMessage(
             GroupInboxMessage(

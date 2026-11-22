@@ -8,7 +8,10 @@ import com.vitorpamplona.quartz.nip01Core.metadata.MetadataEvent
 import kotlin.time.Clock
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.model.ConfederationEvent
+import mobi.giza.compose.database.model.FrostSigningSession
 import mobi.giza.compose.database.model.GroupSignedEvent
+import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
+import mobi.giza.compose.nostr.confederation.ConfederationCharterEvent
 import mobi.giza.compose.nostr.GroupNostrProfile
 import mobi.giza.compose.nostr.confederation.ConfederationKinds
 import mobi.giza.compose.nostr.confederation.ConfederationProfileChangeStatus
@@ -189,5 +192,133 @@ object ConfederationProfileManager {
             newest = newest?.let { it.signedAt.epochSeconds to it.signedEvent.id },
             newestProfile = newest,
         )
+    }
+    // ---- who the confederation is ----------------------------------------------------------------
+
+    /**
+     * A formed confederation as this device knows it: its groups and how many of them must act, from
+     * its record where this device holds a role in it, else from its charter. [fromRecord] says which,
+     * since only the record is checked against what the groups agreed to (D1).
+     */
+    data class Membership(
+        val confederation: HexKey,
+        val name: String,
+        val groups: List<HexKey>,
+        val threshold: Int,
+        val fromRecord: Boolean,
+    ) {
+        fun includes(group: HexKey): Boolean = group in groups
+
+        fun othersThan(group: HexKey): List<HexKey> = groups.filter { it != group }
+    }
+
+    suspend fun membership(database: GizaDatabase, confederationId: HexKey): Membership? {
+        ConfederationSigningManager.held(database, confederationId)?.let { held ->
+            return Membership(confederationId, held.confederation.name, held.plan.groups, held.plan.proposal.threshold, fromRecord = true)
+        }
+        val charter = database.confederationDao().getCharters(confederationId)
+            .firstNotNullOfOrNull { ConfederationCharterEvent.parse(it.toEvent()) } ?: return null
+        val threshold = charter.threshold
+            ?: statusesOf(database, confederationId).firstOrNull()?.change?.threshold
+            ?: return null
+        return Membership(confederationId, charter.name, charter.groups.sorted(), threshold, fromRecord = false)
+    }
+
+    /** Every formed confederation [group] is a member of, as far as this device knows: by record or charter. */
+    suspend fun confederationsOf(database: GizaDatabase, group: HexKey): List<HexKey> {
+        val recorded = database.confederationCeremonyDao().getConfederationIdsOfGroup(group)
+        val chartered = database.confederationDao().getChartersNaming(group).mapNotNull { row ->
+            ConfederationCharterEvent.parse(row.toEvent())?.takeIf { group in it.groups }?.confederation
+        }
+        return (recorded + chartered).distinct()
+    }
+
+    // ---- proposing -------------------------------------------------------------------------------
+
+    /** What the form says when a profile will not fit one statement to every group (Phase 0, check 3). */
+    fun tooLongFor(groups: Int): String = "This profile is too long to send to $groups groups. Shorten its about."
+
+    /**
+     * Proposes, in [localChatRoom], that its group propose a new profile for [confederationId]: a kind:0
+     * with [tags] and [content], editing the newest one this device holds (D2). The group's quorum signs
+     * one seal per member group and the voucher that makes it the group's endorsement (D5).
+     */
+    suspend fun proposeChange(
+        database: GizaDatabase,
+        localChatRoom: LocalChatRoom,
+        userPublicKey: HexKey,
+        confederationId: HexKey,
+        tags: Array<Array<String>>,
+        content: String,
+        createdAt: Long = Clock.System.now().epochSeconds,
+        expiresAt: Long = createdAt + ConfederationKinds.DEFAULT_CHANGE_EXPIRY_SECONDS,
+    ): FrostSigningSession {
+        val group = localChatRoom.chatRoom.id
+        val membership = membership(database, confederationId)
+            ?: throw IllegalStateException("This device holds no record of that confederation")
+        check(membership.includes(group)) { "This group is not one of ${membership.name}'s" }
+        val base = profiles(database, confederationId).newest?.second
+        val rumor = ConfederationProfileStatements.change(
+            group, membership.othersThan(group), confederationId, membership.threshold, base, tags, content, createdAt, expiresAt,
+        )
+        val change = ConfederationProfileStatements.parseChange(rumor) ?: throw IllegalStateException("That profile cannot be proposed")
+        return ConfederationManager.proposeStatement(
+            database, localChatRoom, userPublicKey, rumor, change.addressees, invitation = null,
+            extra = listOf(ConfederationProfileStatements.voucherTemplate(change, createdAt)),
+            tooLarge = { tooLongFor(change.groups.size) },
+        )
+    }
+
+    /** Proposes that this group endorse [changeId], vouching for its kind:0 (D3, D5). */
+    suspend fun proposeEndorsement(
+        database: GizaDatabase,
+        localChatRoom: LocalChatRoom,
+        userPublicKey: HexKey,
+        changeId: HexKey,
+        createdAt: Long = Clock.System.now().epochSeconds,
+    ): FrostSigningSession {
+        val group = localChatRoom.chatRoom.id
+        val (change, invitation) = heldChange(database, changeId, group)
+        val rumor = ConfederationProfileStatements.endorsement(group, change, createdAt)
+        return ConfederationManager.proposeStatement(
+            database, localChatRoom, userPublicKey, rumor, change.othersThan(group), invitation,
+            extra = listOf(ConfederationProfileStatements.voucherTemplate(change, createdAt)),
+            tooLarge = { tooLongFor(change.groups.size) },
+        )
+    }
+
+    /** Proposes that this group object to [changeId], saying [reason]; from the group that proposed it, a withdrawal. */
+    suspend fun proposeObjection(
+        database: GizaDatabase,
+        localChatRoom: LocalChatRoom,
+        userPublicKey: HexKey,
+        changeId: HexKey,
+        reason: String = "",
+        createdAt: Long = Clock.System.now().epochSeconds,
+    ): FrostSigningSession {
+        val group = localChatRoom.chatRoom.id
+        val (change, invitation) = heldChange(database, changeId, group)
+        val rumor = ConfederationProfileStatements.objection(group, change, reason, createdAt)
+        return ConfederationManager.proposeStatement(database, localChatRoom, userPublicKey, rumor, change.othersThan(group), invitation)
+    }
+
+    /** The change [changeId] and the seal that carried it to [group]: null for a change this group made. */
+    private suspend fun heldChange(database: GizaDatabase, changeId: HexKey, group: HexKey): Pair<ConfederationProfileStatements.Change, String?> {
+        val row = database.confederationDao().getEvent(changeId)?.takeIf { it.kind == ConfederationKinds.PROFILE_CHANGE }
+            ?: throw IllegalStateException("This device does not hold that change")
+        val change = ConfederationProfileStatements.parseChange(row.toEvent()) ?: throw IllegalStateException("That change is not well formed")
+        check(change.names(group)) { "That change is not addressed to this group" }
+        return change to row.sealJson
+    }
+
+    /**
+     * The group signed a session over a profile statement: file the statement, and the voucher it
+     * signed beside the seals, on every device that completes the session. The device that proposed it
+     * wraps and sends the seals (`InboxReplies.onSigned`).
+     */
+    suspend fun onSigned(database: GizaDatabase, session: FrostSigningSession, rumor: Event, signedEvents: List<Event>) {
+        recordStatement(database, rumor, seal = null, inboxRoomId = session.chatRoomId)
+        signedEvents.filter { it.kind == ConfederationKinds.VOUCHER && it.pubKey.equals(session.chatRoomId, ignoreCase = true) }
+            .forEach { recordVoucher(database, it) }
     }
 }

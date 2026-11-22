@@ -168,6 +168,13 @@ object ProposedEvent {
 
         ConfederationKinds.WITHDRAWAL -> Summary(label = "Withdrawing a confederation proposal", detail = event.content)
 
+        // What makes a group's change to its confederation's profile, or its endorsement of
+        // one, something the confederation can act on (docs/confederation-profile.md, D5).
+        ConfederationKinds.VOUCHER -> Summary(
+            label = "Endorsing a new profile for a confederation",
+            detail = "Lets the confederation's admins sign it once enough groups endorse it",
+        )
+
         // A Bennu wallet's: declined on arrival, and said as what it is rather than
         // as a number. docs/giza-wallet-removal.md.
         in RetiredKinds.WALLET, in RetiredKinds.GROUP_LIGHTNING -> WALLET

@@ -97,6 +97,13 @@ object GroupInboxManager {
             database.groupInboxDao().markOpened(wrap.id, key.generation)
             return null
         }
+        // A formed confederation's groups deciding its profile: the same, for the profile's own
+        // statements (docs/confederation-profile.md, D2 and D3).
+        if (rumor.kind in ConfederationKinds.PROFILE_CHANGE_KINDS) {
+            ConfederationProfileManager.recordStatement(database, rumor, opened.seal, roomId)
+            database.groupInboxDao().markOpened(wrap.id, key.generation)
+            return null
+        }
         val participants = InboxConversation.participantsOf(rumor, roomId)
         val message = GroupInboxMessage(
             chatRoomId = roomId,

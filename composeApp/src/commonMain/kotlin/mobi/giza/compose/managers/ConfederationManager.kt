@@ -6,6 +6,7 @@ import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.core.hexToByteArray
 import com.vitorpamplona.quartz.nip01Core.crypto.verify
+import com.vitorpamplona.quartz.nip01Core.signers.EventTemplate
 import kotlin.time.Clock
 import kotlin.time.Instant
 import mobi.giza.compose.database.GizaDatabase
@@ -208,6 +209,10 @@ object ConfederationManager {
     suspend fun onSigned(database: GizaDatabase, session: FrostSigningSession, signedEvents: List<Event>) {
         val rumor = ConfederationRefusal.Carried.from(database.confederationDao().getSigning(session.id)).rumor ?: return
         if (signedEvents.none { it.kind == InboxSeal.KIND && it.pubKey.equals(session.chatRoomId, ignoreCase = true) }) return
+        if (rumor.kind in ConfederationKinds.PROFILE_CHANGE_KINDS) {
+            ConfederationProfileManager.onSigned(database, session, rumor, signedEvents)
+            return
+        }
         recordStatement(database, rumor, seal = null, inboxRoomId = session.chatRoomId)
     }
 
@@ -384,13 +389,20 @@ object ConfederationManager {
      * and once to itself (D1, D6). Throws, with a reason a person can read, when the group has no
      * announced inbox here, a recipient has announced none, or the statement would not fit.
      */
-    private suspend fun proposeStatement(
+    internal suspend fun proposeStatement(
         database: GizaDatabase,
         localChatRoom: LocalChatRoom,
         userPublicKey: HexKey,
         rumor: Event,
         recipients: List<HexKey>,
         invitation: String?,
+        /**
+         * What the group signs beside the seals in the same session: a profile change's voucher
+         * (docs/confederation-profile.md, D5). Last in the batch, after every seal.
+         */
+        extra: List<EventTemplate<Event>> = emptyList(),
+        /** What to say instead when the statement would not fit, in the caller's terms. */
+        tooLarge: ((bytes: Int) -> String)? = null,
     ): FrostSigningSession {
         val group = localChatRoom.chatRoom.id
         val key = announcedInboxKey(database, group, userPublicKey)
@@ -401,7 +413,7 @@ object ConfederationManager {
         }
         val secret = key.secretKey!!.hexToByteArray()
         val built = InboxReplies.sealRumor(group, rumor, resolved, secret, key.generation)
-        return proposeSealed(database, localChatRoom, userPublicKey, rumor, built, secret, invitation)
+        return proposeSealed(database, localChatRoom, userPublicKey, rumor, built, secret, invitation, extra, tooLarge)
     }
 
     /**
@@ -417,22 +429,25 @@ object ConfederationManager {
         built: InboxReplies.Built,
         inboxSecret: ByteArray,
         invitation: String?,
+        extra: List<EventTemplate<Event>> = emptyList(),
+        tooLarge: ((bytes: Int) -> String)? = null,
     ): FrostSigningSession {
         val group = localChatRoom.chatRoom.id
         val sealed = built.manifest.seal(inboxSecret)
         val carried = ConfederationRefusal.Carried(rumorJson = InboxSeal.rumorJson(rumor), invitationJson = invitation)
 
-        val bytes = FrostSigningEvents.encodeProposal(built.seals.map { Event(it.createdAt.toString(), group, it.createdAt, it.kind, it.tags, it.content, "") }).length +
+        val batch: List<EventTemplate<*>> = built.seals + extra
+        val bytes = FrostSigningEvents.encodeProposal(batch.map { Event(it.createdAt.toString(), group, it.createdAt, it.kind, it.tags, it.content, "") }).length +
             sealed.length + carried.toTags().sumOf { it.sumOf { value -> value.length } }
         check(bytes <= ConfederationKinds.MAX_STATEMENT_BYTES) {
-            "This statement would be ${bytes / 1000} KB, more than one message can carry: name fewer groups"
+            tooLarge?.invoke(bytes) ?: "This statement would be ${bytes / 1000} KB, more than one message can carry: name fewer groups"
         }
 
         val session = FrostSigningManager.proposeSigningBatch(
             database = database,
             localChatRoom = localChatRoom,
             userPublicKey = userPublicKey,
-            events = built.seals,
+            events = batch,
             proposalTags = arrayOf(InboxReplyManifest.tag(sealed)) + carried.toTags(),
         )
         ConfederationRefusal.remember(database, session.id, carried, null)

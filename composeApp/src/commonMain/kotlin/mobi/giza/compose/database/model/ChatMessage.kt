@@ -1533,6 +1533,9 @@ data class ChatMessage(
                 // well as from a session here, so this arm writes nothing rather than a
                 // raw-JSON bubble (docs/confederation.md, Phase 5).
                 in ConfederationKinds.ALL -> null
+                // A profile change's voucher, signed beside its seals: carried into the
+                // confederation's room, and never a line (docs/confederation-profile.md, D5).
+                ConfederationKinds.VOUCHER -> null
 
                 // Bennu's wallets, which a Bennu member can bring into a room this
                 // device shares. What announces one is a line saying Giza takes no part;

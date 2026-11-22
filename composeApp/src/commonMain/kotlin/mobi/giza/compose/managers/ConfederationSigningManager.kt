@@ -122,10 +122,11 @@ object ConfederationSigningManager {
         else -> null
     }
 
-    /** A charter names exactly the groups the confederation was formed from, under its name. */
+    /** A charter names exactly the groups the confederation was formed from, under its name, and its threshold if it says one. */
     private fun isTrueCharter(held: Held, event: Event): Boolean {
         val charter = ConfederationCharterEvent.parse(event) ?: return false
-        return charter.groups.toSet() == held.plan.groups.toSet() && charter.name == held.confederation.name
+        return charter.groups.toSet() == held.plan.groups.toSet() && charter.name == held.confederation.name &&
+            (charter.threshold == null || charter.threshold == held.plan.proposal.threshold)
     }
 
     /** The charter [held]'s confederation would sign: its groups, under its name. */
@@ -133,7 +134,7 @@ object ConfederationSigningManager {
         val held = held(database, confederationId) ?: return null
         return Triple(
             ConfederationCharterEvent.KIND,
-            ConfederationCharterEvent.assembleTags(held.confederation.name, held.plan.groups),
+            ConfederationCharterEvent.assembleTags(held.confederation.name, held.plan.groups, held.plan.proposal.threshold),
             ConfederationCharterEvent.content(held.confederation.name, held.plan.groups.size),
         )
     }

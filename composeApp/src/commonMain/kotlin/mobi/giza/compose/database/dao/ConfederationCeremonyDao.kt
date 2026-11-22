@@ -57,6 +57,10 @@ interface ConfederationCeremonyDao {
     @Query("SELECT c.* FROM Confederation c JOIN ConfederationMember m ON m.confederationId = c.id WHERE m.groupPublicKey = :groupPublicKey ORDER BY c.createdAt DESC")
     fun observeConfederationsOf(groupPublicKey: HexKey): Flow<List<mobi.giza.compose.database.model.Confederation>>
 
+    /** The confederations this device holds a record of that [groupPublicKey] is a member of. */
+    @Query("SELECT confederationId FROM ConfederationMember WHERE groupPublicKey = :groupPublicKey")
+    suspend fun getConfederationIdsOfGroup(groupPublicKey: HexKey): List<HexKey>
+
     @Upsert
     suspend fun upsertConfederation(confederation: mobi.giza.compose.database.model.Confederation)
 
