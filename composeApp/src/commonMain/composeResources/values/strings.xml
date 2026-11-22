@@ -547,6 +547,10 @@
     <string name="how_many_of_you_have_to_agree">How many of you have to agree to a change?</string>
     <string name="fewer_approvals">Fewer approvals</string>
     <string name="more_approvals">More approvals</string>
+    <string name="you_already_have_a_group_with_these_people">You already have a group with these people: %1$s.</string>
+    <string name="you_already_have_groups_with_these_people">You already have groups with these people: %1$s.</string>
+    <string name="this_will_be_a_separate_group_with_the_same_name">This will be a separate group with the same name, with a key and room of its own.</string>
+    <string name="an_unnamed_group">an unnamed group</string>
     <string name="creating_the_group_starts_a_key_ceremony">Nothing is signed for the group without a quorum of you, and the group outlives any one of you. Creating it starts a key ceremony every member takes part in.</string>
     <string name="a_group_needs_at_least_people">A group needs at least %1$s people, you included. Go back and pick more.</string>
     <string name="pick_at_least_more">Pick at least %1$s people</string>

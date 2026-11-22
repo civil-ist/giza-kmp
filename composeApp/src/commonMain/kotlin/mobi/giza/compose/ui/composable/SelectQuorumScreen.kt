@@ -48,6 +48,10 @@ import mobi.giza.compose.repository.ChatRepository
 import mobi.giza.compose.repository.DkgRepository
 import mobi.giza.compose.repository.NostrRepository
 import mobi.giza.compose.resources.Res
+import mobi.giza.compose.resources.you_already_have_a_group_with_these_people
+import mobi.giza.compose.resources.you_already_have_groups_with_these_people
+import mobi.giza.compose.resources.this_will_be_a_separate_group_with_the_same_name
+import mobi.giza.compose.resources.an_unnamed_group
 import mobi.giza.compose.resources.create_group
 import mobi.giza.compose.resources.creating_the_group_starts_a_key_ceremony
 import mobi.giza.compose.resources.all_of_you_administer_this_group_together
@@ -224,6 +228,13 @@ fun SelectQuorumScreen(
                             }
                         }
 
+                        if (selectQuorumUIState.existingGroups.isNotEmpty()) {
+                            ExistingGroupsCard(
+                                existingGroups = selectQuorumUIState.existingGroups,
+                                sharesName = selectQuorumUIState.sharesNameWith(name),
+                            )
+                        }
+
                         Text(
                             text = stringResource(Res.string.all_of_you_administer_this_group_together, adminCount),
                             style = MaterialTheme.typography.bodyLarge
@@ -283,6 +294,49 @@ fun SelectQuorumScreen(
     LaunchedEffect(true) {
         if (initialSelectQuorumUIState == SelectQuorumUIState.Loading) {
             selectQuorumViewModel.initiate()
+        }
+    }
+}
+
+/**
+ * The groups these same people already have together. Information, not a gate: they
+ * may make as many as they like, and each is a key and a room of its own. It is for
+ * the member who meant to open one of these. docs/nip17-multiple-ceremonies.md, Phase 2.
+ */
+@Composable
+private fun ExistingGroupsCard(
+    existingGroups: List<SelectQuorumUIState.ExistingGroup>,
+    sharesName: Boolean,
+) {
+    val unnamed = stringResource(Res.string.an_unnamed_group)
+    val names = existingGroups.joinToString(", ") { it.name?.takeIf(String::isNotBlank) ?: unnamed }
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+            contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+        )
+    ) {
+        Column(
+            modifier = Modifier.padding(MaterialTheme.spacing.containerPadding),
+            verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.relatedGap)
+        ) {
+            Text(
+                text = if (existingGroups.size == 1) {
+                    stringResource(Res.string.you_already_have_a_group_with_these_people, names)
+                } else {
+                    stringResource(Res.string.you_already_have_groups_with_these_people, names)
+                },
+                style = MaterialTheme.typography.bodyMedium
+            )
+
+            if (sharesName) {
+                Text(
+                    text = stringResource(Res.string.this_will_be_a_separate_group_with_the_same_name),
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            }
         }
     }
 }

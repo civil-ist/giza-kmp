@@ -1,6 +1,7 @@
 package mobi.giza.compose.database.repository
 
 import mobi.giza.compose.database.GizaDatabase
+import mobi.giza.compose.database.model.ChatRoom
 import mobi.giza.compose.database.model.DkgParticipantMessage
 import mobi.giza.compose.database.model.DkgSession
 import mobi.giza.compose.database.model.types.DkgRitualStage
@@ -56,6 +57,21 @@ class DatabaseDkgRepository(
 
     override suspend fun getLatestSessionForChatRoom(chatRoomId: String): DkgSession? =
         database.dkgSessionDao().getLatestSessionForChatRoom(chatRoomId)
+
+    override fun observeOwnSessionsForChatRoom(chatRoomId: String): Flow<List<DkgSession>> =
+        database.dkgSessionDao().observeOwnSessionsForChatRoom(chatRoomId)
+            .map { sessions -> sessions.filter { it.stage != DkgRitualStage.FAILED } }
+
+    override suspend fun getOwnSessionsAmong(memberPublicKeys: Set<HexKey>): List<DkgSession> = try {
+        // The id `NostrNip17Dao.createNip17ChatRoom` gives these people's room,
+        // derived without making it.
+        database.dkgSessionDao()
+            .getOwnSessionsForChatRoom(ChatRoom.deriveChatRoomId(memberPublicKeys))
+            .filter { it.stage != DkgRitualStage.FAILED }
+    } catch (e: Throwable) {
+        logger.e("Error reading the groups ${memberPublicKeys.size} people already share", e)
+        emptyList()
+    }
 
     override suspend fun proposeRitual(
         localChatRoom: LocalChatRoom,
