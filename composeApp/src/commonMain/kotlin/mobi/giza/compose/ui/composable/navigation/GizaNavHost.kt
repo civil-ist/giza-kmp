@@ -60,6 +60,7 @@ import mobi.giza.compose.database.repository.DatabaseMarmotRepository
 import mobi.giza.compose.database.repository.DatabaseNostrRepository
 import mobi.giza.compose.database.repository.DatabaseSearchRepository
 import mobi.giza.compose.GizaRuntime
+import mobi.giza.compose.notifications.NotificationTaps
 import mobi.giza.compose.ui.composable.ActiveProfileScreen
 import mobi.giza.compose.ui.composable.AddMemberToChatRoomConfirmationScreen
 import mobi.giza.compose.ui.composable.ChatRoomCreationScreen
@@ -214,6 +215,7 @@ fun GizaNavHost(
     // One of each per process, started on first read and never cleared.
     val notaryViewModel: NotaryViewModel = runtime.notary
     val synchronizationViewModel: SynchronizationViewModel = runtime.synchronization
+    remember(runtime) { runtime.notifications }
 
     // TODO: Produce a synchronization UI element...
 
@@ -398,6 +400,19 @@ fun GizaNavHost(
             ?.map { unread -> unread.values.count { !it.isMuted } }
             ?: flowOf(0)
     }.collectAsState(0)
+
+    // A tapped notification's room, opened once the identity it is for is the one running.
+    // One for another profile waits for that profile. docs/notifications-and-background-sync.md, Phase 6.
+    LaunchedEffect(activeUserPublicKey) {
+        val publicKey = activeUserPublicKey ?: return@LaunchedEffect
+        NotificationTaps.pending.collect { tap ->
+            if (tap == null || tap.userPublicKey != publicKey) return@collect
+            NotificationTaps.consumed(tap)
+            navController.navigate(
+                ChatRoomMessagingRoute(activeUserPublicKey = publicKey, chatRoomId = tap.chatRoomId, relayHint = null)
+            )
+        }
+    }
 
     ProvideSigningCapability(sovereignWalletViewModel.activeIdentity) {
     GizaNavigationSuite(

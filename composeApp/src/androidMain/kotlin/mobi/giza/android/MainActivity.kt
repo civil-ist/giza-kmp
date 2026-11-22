@@ -1,11 +1,13 @@
 package mobi.giza.android
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.navigation.compose.rememberNavController
 import mobi.giza.compose.GizaApp
+import mobi.giza.compose.notifications.NotificationTaps
 
 class MainActivity : ComponentActivity() {
 
@@ -17,6 +19,8 @@ class MainActivity : ComponentActivity() {
         // process used to build a second set of repositories and a second PhoenixGlobal here.
         val runtime = (application as GizaApplication).runtime
 
+        tapped(intent)
+
         setContent {
             val navController = rememberNavController()
 
@@ -25,5 +29,18 @@ class MainActivity : ComponentActivity() {
                 runtime = runtime,
             )
         }
+    }
+
+    /** A notification tapped while this activity was already up (it is `singleTop`). */
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        tapped(intent)
+    }
+
+    /** Hands a tapped notification's room to the navigation host. Phase 6. */
+    private fun tapped(intent: Intent?) {
+        val userPublicKey = intent?.getStringExtra(NotificationTaps.EXTRA_USER_PUBLIC_KEY) ?: return
+        val chatRoomId = intent.getStringExtra(NotificationTaps.EXTRA_CHAT_ROOM_ID) ?: return
+        NotificationTaps.opened(userPublicKey, chatRoomId)
     }
 }

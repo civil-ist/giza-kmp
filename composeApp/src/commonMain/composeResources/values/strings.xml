@@ -797,4 +797,15 @@
     <!-- Notifications and read state (docs/notifications-and-background-sync.md) -->
     <string name="unread_count">Unread: %1$d</string>
     <string name="unread_conversations">Conversations with unread messages: %1$d</string>
+    <string name="notification_new_message">New message</string>
+    <string name="notification_note_to_self">Note to self</string>
+    <string name="notification_someone">Someone</string>
+    <string name="notification_you">You</string>
+    <string name="notification_more">%1$d more</string>
+    <string name="notification_channel_messages">Messages</string>
+    <string name="notification_channel_messages_description">What people say to you, in direct messages and groups</string>
+    <string name="notification_channel_needs_you">Needs you</string>
+    <string name="notification_channel_needs_you_description">A key ceremony or a signing session waiting for your approval</string>
+    <string name="notification_channel_group_activity">Group activity</string>
+    <string name="notification_channel_group_activity_description">Members joining and leaving, and ceremonies finishing</string>
 </resources>

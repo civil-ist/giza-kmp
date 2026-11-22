@@ -4,6 +4,10 @@
     <!-- To connect with relays -->
     <uses-permission android:name="android.permission.INTERNET"/>
 
+    <!-- To tell you a message arrived. Asked for when notifications are turned on, not at
+         first launch. docs/notifications-and-background-sync.md, Phase 6. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+
     <!-- No backups and no device-to-device transfer: aux.db holds FROST shares in
          plaintext, and a copied share cannot be rotated away from. See
          res/xml/data_extraction_rules.xml and docs/frost-share-refresh.md, Phase 5. -->
@@ -18,6 +22,7 @@
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
         <activity
             android:exported="true"
+            android:launchMode="singleTop"
             android:name="mobi.giza.android.MainActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
