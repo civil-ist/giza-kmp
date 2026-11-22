@@ -83,6 +83,7 @@ import mobi.giza.compose.ui.view.state.ChatMessageListUIState
 import mobi.giza.compose.ui.theme.spacing
 import mobi.giza.compose.ui.composable.widgets.Decorative
 import mobi.giza.compose.resources.Res
+import mobi.giza.compose.resources.the_key_ceremony_for_needs_you
 import org.jetbrains.compose.resources.stringResource
 import mobi.giza.compose.resources.currently_no_messages_have_been_shared
 import mobi.giza.compose.resources.loading
@@ -639,14 +640,17 @@ fun ChatTranscript(
  * room exists.
  */
 @Composable
-private fun CeremoniesAwaitingYouNotice(
+internal fun CeremoniesAwaitingYouNotice(
     ceremonies: List<ChatMessageListViewModel.AwaitingCeremony>,
     onClick: (ChatMessageListViewModel.AwaitingCeremony) -> Unit,
 ) {
     val single = ceremonies.singleOrNull()
 
+    // Each named by the group it makes: the same people may run more than one
+    // ceremony in a room (docs/nip17-multiple-ceremonies.md).
     val headline = when {
         single == null -> stringResource(Res.string.ceremonies_need_you, ceremonies.size)
+        single.subject != null -> stringResource(Res.string.the_key_ceremony_for_needs_you, single.subject)
         single.isSubgroup -> stringResource(Res.string.the_subgroups_key_ceremony_needs_you)
         else -> stringResource(Res.string.the_key_ceremony_needs_you)
     }
@@ -658,7 +662,10 @@ private fun CeremoniesAwaitingYouNotice(
     //
     // Joining is the only gate a ceremony has (docs/automatic-key-ceremony.md).
     // The two rounds after it are never asked for, so they say nothing here.
-    val detail = single?.let {
+    val detail = if (single == null) {
+        // Several: which ones, so a member knows what the count is of.
+        ceremonies.mapNotNull { it.subject }.takeIf { it.isNotEmpty() }?.joinToString(", ")
+    } else single.let {
         when (val ask = it.ask) {
             is ChatMessageListViewModel.Ask.SharedKeyStep -> when (ask.step) {
                 DkgApprovalStep.HOST_KEY -> stringResource(Res.string.join_the_ceremony_by_publishing_your_key)
