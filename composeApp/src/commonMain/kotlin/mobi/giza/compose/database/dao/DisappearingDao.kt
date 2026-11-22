@@ -4,11 +4,13 @@ import androidx.room3.Dao
 import androidx.room3.Insert
 import androidx.room3.OnConflictStrategy
 import androidx.room3.Query
+import androidx.room3.Transaction
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import kotlin.time.Instant
 import kotlinx.coroutines.flow.Flow
 import mobi.giza.compose.database.model.DisappearingSetting
 import mobi.giza.compose.database.model.ExpiredGiftWrap
+import mobi.giza.compose.database.model.GiftWrapPayload
 
 /** The settings and the tombstones of docs/disappearing-messages.md. */
 @Dao
@@ -57,4 +59,91 @@ abstract class DisappearingDao {
 
     @Query("DELETE FROM ExpiredGiftWrap WHERE dropAfter <= :now")
     abstract suspend fun pruneTombstones(now: Instant): Int
+
+    // -- the sweep (D6, Phase 4) -------------------------------------------------------------
+    //
+    // The cascade runs NostrEvent -> GiftWrapMessage -> GiftWrapSeal -> GiftWrapPayload ->
+    // ChatMessage, and GiftWrapPayload -> ChatRoom through `initialGiftWrapPayloadId`. So a wrap is
+    // only ever deleted together with its payload, never before it, and the room is let go of the
+    // payload first.
+
+    /** Payloads whose expiry has come. Whether each may go yet is the sweeper's question. */
+    @Query("SELECT * FROM GiftWrapPayload WHERE expiresAt IS NOT NULL AND expiresAt <= :now")
+    abstract suspend fun duePayloads(now: Instant): List<GiftWrapPayload>
+
+    /** The soonest expiry still on this device, which is when the sweeper next has work. */
+    @Query("SELECT MIN(expiresAt) FROM GiftWrapPayload WHERE expiresAt IS NOT NULL")
+    abstract fun observeNextPayloadExpiry(): Flow<Instant?>
+
+    @Query("SELECT id FROM ChatMessage WHERE giftWrapPayloadId = :payloadId")
+    abstract suspend fun linesOf(payloadId: HexKey): List<Long>
+
+    @Query("UPDATE ChatRoom SET initialGiftWrapPayloadId = NULL WHERE initialGiftWrapPayloadId = :payloadId")
+    abstract suspend fun releaseRoomsFrom(payloadId: HexKey): Int
+
+    /** Every wrap this device sealed or opened for [payloadId]: one per recipient when it sent it. */
+    @Query("DELETE FROM NostrEvent WHERE id IN (SELECT nostrEventId FROM GiftWrapMessage WHERE giftWrapPayloadId = :payloadId)")
+    abstract suspend fun deleteWrapsOf(payloadId: HexKey): Int
+
+    /** The wrap around [sealId], for a payload filed before wraps carried their payload's id. */
+    @Query(
+        "DELETE FROM NostrEvent WHERE id IN (SELECT GiftWrapMessage.nostrEventId FROM GiftWrapMessage " +
+            "JOIN GiftWrapSeal ON GiftWrapSeal.giftWrapMessageId = GiftWrapMessage.id WHERE GiftWrapSeal.id = :sealId)"
+    )
+    abstract suspend fun deleteWrapOfSeal(sealId: HexKey): Int
+
+    @Query("DELETE FROM GiftWrapPayload WHERE id = :payloadId")
+    abstract suspend fun deletePayload(payloadId: HexKey): Int
+
+    /**
+     * Wraps with no payload here -- addressed to somebody else, or never opened -- whose own expiry
+     * has come. Nothing hangs off them: a wrap that was opened carries its payload's id.
+     */
+    @Query(
+        "DELETE FROM NostrEvent WHERE id IN (SELECT nostrEventId FROM GiftWrapMessage " +
+            "WHERE giftWrapPayloadId IS NULL AND expiresAt IS NOT NULL AND expiresAt <= :now)"
+    )
+    abstract suspend fun deleteDueUnlinkedWraps(now: Instant): Int
+
+    /** Ties an opened wrap to what it carried, and to that payload's expiry. */
+    @Query("UPDATE GiftWrapMessage SET giftWrapPayloadId = :payloadId, expiresAt = :expiresAt WHERE id = :wrapId")
+    abstract suspend fun linkWrap(wrapId: HexKey, payloadId: HexKey, expiresAt: Instant?): Int
+
+    @Query("DELETE FROM GiftWrapSeal WHERE giftWrapMessageId = :wrapId")
+    abstract suspend fun deleteSealsOf(wrapId: HexKey): Int
+
+    @Query("UPDATE NostrEvent SET content = '' WHERE id = :wrapId")
+    abstract suspend fun blankEvent(wrapId: HexKey): Int
+
+    @Query("UPDATE GiftWrapMessage SET content = '', giftWrapPayloadId = NULL, expiresAt = :dropAfter WHERE id = :wrapId")
+    abstract suspend fun blankWrap(wrapId: HexKey, dropAfter: Instant): Int
+
+    /**
+     * A wrap whose message arrived already expired: the seal that this device could read goes at
+     * once, and the wrap stays as an empty row until [dropAfter], when the sweep's unlinked-wrap
+     * rule deletes it. Kept rather than deleted now because the sync that delivered it records the
+     * event's id next, against a foreign key; and while the row is there a re-sync finds it already
+     * stored and opens nothing. The tombstone covers a relay that serves it after that.
+     */
+    @Transaction
+    open suspend fun dropOnArrival(wrapId: HexKey, dropAfter: Instant, tombstoneUntil: Instant) {
+        deleteSealsOf(wrapId)
+        blankEvent(wrapId)
+        blankWrap(wrapId, dropAfter)
+        tombstone(ExpiredGiftWrap(wrapId, tombstoneUntil))
+    }
+
+    /**
+     * Deletes [payload] and everything holding its words: its wraps, their seals, its chat lines.
+     * Returns the ids of the chat lines that went, so a notification showing one can be withdrawn.
+     */
+    @Transaction
+    open suspend fun sweepPayload(payload: GiftWrapPayload): List<Long> {
+        val lines = linesOf(payload.id)
+        releaseRoomsFrom(payload.id)
+        deleteWrapsOf(payload.id)
+        payload.giftWrapSealId?.let { deleteWrapOfSeal(it) }
+        deletePayload(payload.id)
+        return lines
+    }
 }
