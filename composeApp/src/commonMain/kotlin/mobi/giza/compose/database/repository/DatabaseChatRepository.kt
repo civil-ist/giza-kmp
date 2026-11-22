@@ -1,5 +1,7 @@
 package mobi.giza.compose.database.repository
 
+import mobi.giza.compose.repository.GroupMadeHere
+import mobi.giza.compose.repository.AdminRoom
 import mobi.giza.compose.nostr.GroupPost
 import mobi.giza.compose.nostr.GroupNostrProfile
 import com.vitorpamplona.quartz.nip10Notes.TextNoteEvent
@@ -148,17 +150,47 @@ class DatabaseChatRepository(
         emptySet()
     }
 
-    override suspend fun adminRoomOf(chatRoomId: String): String? = try {
-        // The room's own ceremony, not a subgroup's it hosted: a subgroup's key
-        // makes the subgroup's room, which is not this group's admin room.
-        database.dkgSessionDao().getLatestSessionFor(chatRoomId, parentChatRoomId = null)
-            ?.takeIf { it.stage == DkgRitualStage.COMPLETE }
-            ?.thresholdPublicKey
-            ?.let { SharedKeyDerivation.marmotGroupId(it) }
-            ?.takeIf { it != chatRoomId && database.chatRoomDao().findChatRoomById(it) != null }
+    override suspend fun adminRoomsOf(chatRoomId: String): List<AdminRoom> = try {
+        // The room's own ceremonies, not a subgroup's it hosted: a subgroup's key
+        // makes the subgroup's room, which is not one of this room's groups. Every
+        // one that finished, since the same people may have made several groups here.
+        database.dkgSessionDao().getOwnSessionsForChatRoom(chatRoomId)
+            .filter { it.stage == DkgRitualStage.COMPLETE }
+            .mapNotNull { ceremony ->
+                val roomId = ceremony.thresholdPublicKey
+                    ?.let { SharedKeyDerivation.marmotGroupId(it) }
+                    ?.takeIf { it != chatRoomId }
+                    ?: return@mapNotNull null
+                val room = database.chatRoomDao().findChatRoomById(roomId) ?: return@mapNotNull null
+                AdminRoom(name = room.chatRoom.subject ?: ceremony.subject, chatRoomId = roomId)
+            }
+            .distinctBy { it.chatRoomId }
     } catch (e: Throwable) {
-        logger.e("Error finding the admin room of $chatRoomId", e)
-        null
+        logger.e("Error finding the admin rooms of $chatRoomId", e)
+        emptyList()
+    }
+
+    override suspend fun groupsMadeIn(chatRoomId: String): List<GroupMadeHere> = try {
+        val roomSubject = database.chatRoomDao().findChatRoomById(chatRoomId)?.chatRoom?.subject
+        database.dkgSessionDao().getOwnSessionsForChatRoom(chatRoomId)
+            .filter { it.stage != DkgRitualStage.FAILED }
+            .map { ceremony ->
+                val roomId = ceremony.thresholdPublicKey
+                    ?.takeIf { ceremony.stage == DkgRitualStage.COMPLETE }
+                    ?.let { SharedKeyDerivation.marmotGroupId(it) }
+                GroupMadeHere(
+                    dkgSessionId = ceremony.id,
+                    name = ceremony.subject ?: roomSubject,
+                    status = when {
+                        roomId == null -> GroupMadeHere.Status.KeyCeremonyRunning
+                        database.chatRoomDao().findChatRoomById(roomId) == null -> GroupMadeHere.Status.WaitingForRoom
+                        else -> GroupMadeHere.Status.Ready(roomId)
+                    },
+                )
+            }
+    } catch (e: Throwable) {
+        logger.e("Error listing the groups made in $chatRoomId", e)
+        emptyList()
     }
 
     override suspend fun reconcileAdminFlags(): Int = AdminFlags.reconcileAll(database)

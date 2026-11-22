@@ -1,5 +1,6 @@
 package mobi.giza.compose.ui.view.state
 
+import mobi.giza.compose.repository.GroupMadeHere
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import mobi.giza.compose.database.model.GroupKeyState
 import mobi.giza.compose.managers.SubgroupManager
@@ -165,12 +166,13 @@ sealed interface ChatRoomDetailUIState {
          */
         val founderNames: Map<HexKey, String> = emptyMap(),
         /**
-         * The admin room this group's ceremony made, when this is the group's
-         * NIP-17 room and this device holds it. A NIP-17 room has no admins of its
-         * own; this is where its members are admins. docs/robust-group-admins.md,
-         * Phase 5.
+         * The groups this room's members have made in it, when this is a NIP-17
+         * room: each one's ceremony, and the room its key makes once it has one. A
+         * NIP-17 room has no admins of its own; those rooms are where its members
+         * are admins, one per group. docs/robust-group-admins.md, Phase 5, and
+         * docs/nip17-multiple-ceremonies.md, Phase 5.
          */
-        val adminRoomId: String? = null,
+        val groups: List<GroupMadeHere> = emptyList(),
         /**
          * Who runs this group alone, when it is one: a Marmot room with no key
          * behind it, more than two members and one admin -- a group made before

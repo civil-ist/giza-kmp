@@ -1,5 +1,7 @@
 package mobi.giza.compose.ui.view.model
 
+import kotlin.test.assertFalse
+import mobi.giza.compose.database.model.types.DkgRitualStage
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import fr.acinq.bitcoin.ByteVector32
@@ -89,6 +91,9 @@ class GroupCreationJvmTest {
     private class Recorder {
         val nip17Rooms = mutableListOf<List<HexKey>>()
         val thresholds = mutableListOf<Int>()
+        val subjects = mutableListOf<String?>()
+        val askedAmong = mutableListOf<Set<HexKey>>()
+        var existing: List<DkgSession> = emptyList()
         var addMembersCalls = 0
         var keyPackageLookups = 0
 
@@ -140,9 +145,15 @@ class GroupCreationJvmTest {
                 subject: String?,
             ): DkgSession? {
                 thresholds += threshold
+                subjects += subject
                 // No session: the screen then stays put and says the ceremony did
                 // not start, which keeps navigation out of the test.
                 return null
+            }
+
+            override suspend fun getOwnSessionsAmong(memberPublicKeys: Set<HexKey>): List<DkgSession> {
+                askedAmong += memberPublicKeys
+                return existing
             }
         }
 
@@ -194,6 +205,73 @@ class GroupCreationJvmTest {
         assertEquals(listOf(4), recorder.thresholds)
         assertTrue(viewModel.keyCeremonyNotStarted.value)
     }
+
+    /**
+     * The same people making a second group land in the first group's room, which
+     * keeps the first group's name. The group being made is called what was typed,
+     * so the ceremony carries that name rather than leaving it to the room.
+     * docs/nip17-multiple-ceremonies.md, Phase 2.
+     */
+    @Test
+    fun `the ceremony is named after the group, not left to the room`(): Unit = runBlocking {
+        val recorder = Recorder()
+        val viewModel = viewModel(recorder, listOf(bob, cleo, dora))
+
+        viewModel.createGroup(onNavigateToRoute = {})
+        viewModel.awaitSettled()
+
+        assertEquals(listOf<String?>("Checkers"), recorder.subjects)
+    }
+
+    /** Said, not refused: the user may mean to make another, or to open one of these. */
+    @Test
+    fun `the groups these people already have are named before another is made`(): Unit = runBlocking {
+        val recorder = Recorder()
+        recorder.existing = listOf(session("one", subject = "Chess"), session("two", subject = "checkers "))
+        val viewModel = viewModel(recorder, listOf(bob, cleo, dora))
+
+        viewModel.initiate()
+        val loaded = withTimeout(5_000) {
+            while (viewModel.selectQuorumUIState !is SelectQuorumUIState.Loaded) delay(10)
+            viewModel.selectQuorumUIState as SelectQuorumUIState.Loaded
+        }
+
+        assertEquals(listOf(setOf(creator, bob, cleo, dora)), recorder.askedAmong, "asked about everybody, the creator too")
+        assertEquals(
+            listOf(SelectQuorumUIState.ExistingGroup("Chess"), SelectQuorumUIState.ExistingGroup("checkers ")),
+            loaded.existingGroups,
+        )
+        assertTrue(loaded.sharesNameWith("Checkers"), "a namesake is flagged, however it was typed")
+        assertFalse(loaded.sharesNameWith("Draughts"))
+    }
+
+    @Test
+    fun `people who have made nothing together are told nothing`(): Unit = runBlocking {
+        val recorder = Recorder()
+        val viewModel = viewModel(recorder, listOf(bob, cleo, dora))
+
+        viewModel.initiate()
+        val loaded = withTimeout(5_000) {
+            while (viewModel.selectQuorumUIState !is SelectQuorumUIState.Loaded) delay(10)
+            viewModel.selectQuorumUIState as SelectQuorumUIState.Loaded
+        }
+
+        assertEquals(emptyList(), loaded.existingGroups)
+    }
+
+    private fun session(id: String, subject: String?) = DkgSession(
+        id = id,
+        chatRoomId = "a1".repeat(32),
+        coordinatorPublicKey = creator,
+        userPublicKey = creator,
+        threshold = 2,
+        participantCount = 4,
+        subject = subject,
+        hostPublicKey = "02" + "11".repeat(32),
+        round1Random = "22".repeat(32),
+        round2AuxRandom = "33".repeat(32),
+        stage = DkgRitualStage.COMPLETE,
+    )
 
     @Test
     fun `a group below the floor is never created`(): Unit = runBlocking {

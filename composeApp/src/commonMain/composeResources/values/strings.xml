@@ -309,6 +309,7 @@
     <string name="the_ceremony_was_abandoned">The ceremony was abandoned.</string>
     <string name="the_group_can_hold_one_key_together_split_so">The group can hold one key together, split so that no single member holds it. Signing with it takes a quorum.</string>
     <string name="the_group_has_a_shared_key">The group has a shared key.</string>
+    <string name="s_has_a_shared_key">%1$s has a shared key.</string>
     <string name="the_recovery_phrase_sometimes_called_a_seed">The recovery phrase (sometimes called a seed) is a list of 12 English words. It is the only way back to this profile: the key that signs as you is derived from it.\n\nOnly you have this phrase. Keep it private — nobody from Giza will ever ask you for it.\n\nDo not lose it. Write it down and keep it somewhere safe that is not this phone. If you lose both the phone and the phrase, this profile is gone for good.</string>
     <string name="these_are_your_keys_keep_them_safe_so_they">These are your keys. Keep them safe so they can keep unlocking this profile, even when you lose or change your phone.</string>
     <string name="this_device_holds_no_phrase_for_the_profile">This device holds no phrase for the profile that is signed in.</string>
@@ -436,6 +437,8 @@
     <string name="ask_the_parent_group_to_certify">Ask the parent group to certify this subgroup</string>
     <string name="create_the_subgroup">Create the subgroup</string>
     <string name="the_key_ceremony_needs_you">The key ceremony needs you</string>
+    <string name="you_already_share_with_these_people_this_makes_a_separate_group">You already share %1$s with these people. This makes a separate group, with a key of its own.</string>
+    <string name="the_key_ceremony_for_needs_you">The key ceremony for %1$s needs you</string>
     <string name="the_subgroups_key_ceremony_needs_you">The subgroup's key ceremony needs you</string>
     <string name="ceremonies_need_you">%1$s key ceremonies need you</string>
     <string name="join_the_ceremony_by_publishing_your_key">Join it by publishing your device's key</string>
@@ -547,6 +550,17 @@
     <string name="how_many_of_you_have_to_agree">How many of you have to agree to a change?</string>
     <string name="fewer_approvals">Fewer approvals</string>
     <string name="more_approvals">More approvals</string>
+    <string name="you_already_have_a_group_with_these_people">You already have a group with these people: %1$s.</string>
+    <string name="you_already_have_groups_with_these_people">You already have groups with these people: %1$s.</string>
+    <string name="this_will_be_a_separate_group_with_the_same_name">This will be a separate group with the same name, with a key and room of its own.</string>
+    <string name="an_unnamed_group">an unnamed group</string>
+    <string name="open_room_named">Open %1$s</string>
+    <string name="groups">Groups</string>
+    <string name="no_groups_have_been_made_in_this_conversation_yet">No groups have been made in this conversation yet.</string>
+    <string name="key_ceremony_in_progress">Key ceremony in progress</string>
+    <string name="waiting_for_its_room">Has its key, and is waiting for its room</string>
+    <string name="new_group_with_these_members">New group with these members</string>
+    <string name="the_new_group_and_its_room_are_called_this">The new group and its room are called this.</string>
     <string name="creating_the_group_starts_a_key_ceremony">Nothing is signed for the group without a quorum of you, and the group outlives any one of you. Creating it starts a key ceremony every member takes part in.</string>
     <string name="a_group_needs_at_least_people">A group needs at least %1$s people, you included. Go back and pick more.</string>
     <string name="pick_at_least_more">Pick at least %1$s people</string>

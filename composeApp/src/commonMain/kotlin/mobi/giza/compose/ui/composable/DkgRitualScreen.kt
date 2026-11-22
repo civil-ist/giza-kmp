@@ -115,6 +115,7 @@ import mobi.giza.compose.resources.each_member_s_device_checks_the_combined_resu
 import mobi.giza.compose.resources.shared_key
 import mobi.giza.compose.resources.the_ceremony_was_abandoned
 import mobi.giza.compose.resources.the_group_has_a_shared_key
+import mobi.giza.compose.resources.s_has_a_shared_key
 import mobi.giza.compose.resources.the_group_has_agreed_what_the_admin_room
 import mobi.giza.compose.resources.the_group_could_not_agree_what_the_admin
 import mobi.giza.compose.resources.the_group_is_agreeing_what_the_admin_room
@@ -387,7 +388,9 @@ fun DkgRitualScreen(
 /**
  * Where a failed ceremony is tried again: the screen that starts that kind.
  *
- * A group's own goes back to `CreateSharedKeyScreen`. A subgroup's goes back to
+ * A group's own goes back to `CreateSharedKeyScreen`, filled in from the one that
+ * failed -- its name above all, since the room may hold other groups and its own
+ * name is the first one's (docs/nip17-multiple-ceremonies.md). A subgroup's goes back to
  * the picker, filled in from the ceremony that failed, because trying again is a
  * new ceremony over choices the member may want to change -- an admin who never
  * showed up, say.
@@ -401,7 +404,7 @@ internal fun retryRoute(activeUserPublicKey: HexKey, chatRoomId: String, session
                 retrying = session.id,
             )
         }
-        ?: CreateSharedKeyRoute(activeUserPublicKey = activeUserPublicKey, chatRoomId = chatRoomId)
+        ?: CreateSharedKeyRoute(activeUserPublicKey = activeUserPublicKey, chatRoomId = chatRoomId, retrying = session.id)
 
 /** The ladder, and the members it is climbing. */
 /**
@@ -471,7 +474,7 @@ private fun StalledCeremonyCard(
 }
 
 @Composable
-private fun RitualProgress(
+internal fun RitualProgress(
     session: DkgSession,
     participantCount: Int,
     activeUserPublicKey: HexKey,
@@ -597,7 +600,14 @@ private fun RitualProgress(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(Icons.Default.CheckCircle, contentDescription = Decorative)
-                    Text(stringResource(Res.string.the_group_has_a_shared_key), style = MaterialTheme.typography.titleSmall)
+                    // Named, as the transcript's line is: the same people may have made
+                    // more than one group in this room (docs/nip17-multiple-ceremonies.md).
+                    Text(
+                        text = session.subject
+                            ?.let { stringResource(Res.string.s_has_a_shared_key, it) }
+                            ?: stringResource(Res.string.the_group_has_a_shared_key),
+                        style = MaterialTheme.typography.titleSmall
+                    )
                 }
 
                 session.thresholdPublicKey?.let { thresholdPublicKey ->

@@ -35,6 +35,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import mobi.giza.compose.resources.Res
+import mobi.giza.compose.resources.open_room_named
 import mobi.giza.compose.resources.also_in_the_way
 import mobi.giza.compose.resources.back_to_the_group
 import mobi.giza.compose.resources.make_admin
@@ -175,20 +176,31 @@ fun MemberActionUnavailableScreen(
                         titleStyle = MaterialTheme.typography.headlineSmall,
                     )
 
-                    // The one reason with something to do about it from here.
-                    if (lead == MemberActionBlocker.NoAdminsInThisRoom && state.adminRoomId != null) {
-                        Button(
-                            onClick = {
-                                onNavigateToRoute(
-                                    ChatRoomDetailRoute(
-                                        activeUserPublicKey = activeUserPublicKey,
-                                        chatRoomId = state.adminRoomId,
-                                        relayHint = null,
+                    // The one reason with something to do about it from here. The same
+                    // people may run several groups from this room, each from a room of
+                    // its own, and which one the member meant is theirs to say, so each
+                    // is offered by name (docs/nip17-multiple-ceremonies.md).
+                    if (lead == MemberActionBlocker.NoAdminsInThisRoom) {
+                        state.adminRooms.forEach { adminRoom ->
+                            Button(
+                                onClick = {
+                                    onNavigateToRoute(
+                                        ChatRoomDetailRoute(
+                                            activeUserPublicKey = activeUserPublicKey,
+                                            chatRoomId = adminRoom.chatRoomId,
+                                            relayHint = null,
+                                        )
                                     )
+                                },
+                            ) {
+                                Text(
+                                    if (state.adminRooms.size == 1 || adminRoom.name == null) {
+                                        stringResource(Res.string.open_the_admin_room)
+                                    } else {
+                                        stringResource(Res.string.open_room_named, adminRoom.name)
+                                    }
                                 )
-                            },
-                        ) {
-                            Text(stringResource(Res.string.open_the_admin_room))
+                            }
                         }
                     }
 
