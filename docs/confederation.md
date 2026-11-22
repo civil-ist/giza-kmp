@@ -250,6 +250,11 @@ A device refuses a 9430 that arrives without its acceptance in the same batch (P
 
 ### D4. The coordinator is the member who proposes, and in practice that member is an admin
 
+> **Planned in** [confederation-without-coordinator.md](./confederation-without-coordinator.md):
+> no coordinator. The statements travel between the groups' inboxes, every admin of every group
+> reads the admin lists, and the ceremony computes the coordinator's steps on every device. Not
+> built; D4, D5 and D7 stand until it is.
+
 The proposal names the coordinator in a `coordinator` tag. Every signer checks that this
 pubkey is the signing session's proposer. A member cannot volunteer someone else, and
 cannot be volunteered.
