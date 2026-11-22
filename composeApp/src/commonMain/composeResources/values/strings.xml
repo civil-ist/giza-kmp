@@ -554,6 +554,10 @@
     <string name="this_will_be_a_separate_group_with_the_same_name">This will be a separate group with the same name, with a key and room of its own.</string>
     <string name="an_unnamed_group">an unnamed group</string>
     <string name="open_room_named">Open %1$s</string>
+    <string name="groups">Groups</string>
+    <string name="no_groups_have_been_made_in_this_conversation_yet">No groups have been made in this conversation yet.</string>
+    <string name="key_ceremony_in_progress">Key ceremony in progress</string>
+    <string name="waiting_for_its_room">Has its key, and is waiting for its room</string>
     <string name="new_group_with_these_members">New group with these members</string>
     <string name="the_new_group_and_its_room_are_called_this">The new group and its room are called this.</string>
     <string name="creating_the_group_starts_a_key_ceremony">Nothing is signed for the group without a quorum of you, and the group outlives any one of you. Creating it starts a key ceremony every member takes part in.</string>
