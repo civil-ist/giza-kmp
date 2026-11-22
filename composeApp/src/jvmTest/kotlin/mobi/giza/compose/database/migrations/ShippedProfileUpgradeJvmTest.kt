@@ -70,10 +70,11 @@ class ShippedProfileUpgradeJvmTest {
      * (Phase 14), 46 for the group's inbox (docs/group-inbox.md, Phase 3), 47 for a group's
      * direct messages by threshold ECDH (docs/group-threshold-ecdh.md, Phase 4), 48 for
      * notifications' read marks and ledger (docs/notifications-and-background-sync.md, Phase 3) and
-     * 49 for the confederation's statements between inboxes (docs/confederation-without-coordinator.md), so
-     * the upgrade crosses thirteen generated migrations and the file has to come out at the last.
+     * 49 for the confederation's statements between inboxes (docs/confederation-without-coordinator.md) and
+     * 50 for disappearing messages (docs/disappearing-messages.md, Phase 2), so the upgrade crosses
+     * fourteen generated migrations and the file has to come out at the last.
      */
-    private val current = 49
+    private val current = 50
 
     private val directory: File = Files.createTempDirectory("giza-shipped-profile").toFile()
     private val file: File = File(directory, "aux.db")

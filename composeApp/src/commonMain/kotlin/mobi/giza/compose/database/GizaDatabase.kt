@@ -12,6 +12,7 @@ import mobi.giza.compose.database.converters.GizaConverters
 import mobi.giza.compose.database.dao.BroadcastNostrEventReceiptDao
 import mobi.giza.compose.database.dao.ConfederationCeremonyDao
 import mobi.giza.compose.database.dao.ConfederationDao
+import mobi.giza.compose.database.dao.DisappearingDao
 import mobi.giza.compose.database.dao.BroadcastNostrEventRequestDao
 import mobi.giza.compose.database.dao.ChatMessageBroadcastNostrEventReceiptRelationDao
 import mobi.giza.compose.database.dao.ChatMessageBroadcastNostrEventRequestRelationDao
@@ -73,6 +74,8 @@ import mobi.giza.compose.database.model.ChatMessageBroadcastNostrEventRequestRel
 import mobi.giza.compose.database.model.ChatMessageNostrEventRelation
 import mobi.giza.compose.database.model.ChatRoom
 import mobi.giza.compose.database.model.Confederation
+import mobi.giza.compose.database.model.DisappearingSetting
+import mobi.giza.compose.database.model.ExpiredGiftWrap
 import mobi.giza.compose.database.model.GroupConversationKey
 import mobi.giza.compose.database.model.GroupDmMessage
 import mobi.giza.compose.database.model.GroupDmOutbound
@@ -158,6 +161,8 @@ val GENESIS_AT = Instant.fromEpochMilliseconds(1231006505000L)
         ChatMessageNostrEventRelation::class,
         ChatRoom::class,
         Confederation::class,
+        DisappearingSetting::class,
+        ExpiredGiftWrap::class,
         ConfederationCeremony::class,
         ConfederationMember::class,
         ConfederationSigningAttempt::class,
@@ -227,7 +232,7 @@ val GENESIS_AT = Instant.fromEpochMilliseconds(1231006505000L)
         UnsignedNostrEvent::class,
         Zap::class
     ],
-    version = 49,
+    version = 50,
     autoMigrations = [
         // v2 only adds the DkgSession/DkgParticipantMessage tables, so Room can
         // generate the migration itself — nothing existing changes shape.
@@ -523,6 +528,13 @@ val GENESIS_AT = Instant.fromEpochMilliseconds(1231006505000L)
         // statements, never in a release, are dropped; the ceremony loses its coordinator; and a
         // confederation records whose MLS group it holds as its room. See ConfederationSupergroupMigration.
         AutoMigration(from = 48, to = 49, spec = ConfederationSupergroupMigration::class),
+        // v50 adds disappearing messages' storage (docs/disappearing-messages.md, Phase 2): the
+        // nullable ChatRoom.disappearingMessageSecs and disappearingNoticeShownAt, the nullable
+        // ChatMessage.expiresAt and GiftWrapPayload.expiresAt with an index each, and the
+        // DisappearingSetting and ExpiredGiftWrap tables. Nullable columns and new tables only, so
+        // Room generates it. No data moves: an identity with no DisappearingSetting row reads as
+        // the one-day default, which is D9's upgrade without a data step.
+        AutoMigration(from = 49, to = 50),
     ]
 )
 @ConstructedBy(GizaDatabaseConstructor::class)
@@ -550,6 +562,8 @@ abstract class GizaDatabase: RoomDatabase() {
     abstract fun chatRoomDao(): ChatRoomDao
 
     abstract fun confederationDao(): ConfederationDao
+
+    abstract fun disappearingDao(): DisappearingDao
 
     abstract fun confederationCeremonyDao(): ConfederationCeremonyDao
 
