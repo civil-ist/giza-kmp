@@ -84,10 +84,14 @@ import mobi.giza.compose.managers.ConfederationRitualManager
 import mobi.giza.compose.managers.ConfederationSigningManager
 import mobi.giza.compose.managers.ConfederationFormation
 import mobi.giza.compose.managers.ConfederationFollowThrough
+import mobi.giza.compose.managers.GroupEcdhManager
 import mobi.giza.compose.managers.GroupKeyStateManager
 import mobi.giza.compose.managers.MarmotGroupCreation
 import mobi.giza.compose.managers.SubgroupManager
 import mobi.giza.compose.nostr.MarmotProfile
+
+/** How often the group's direct-message rounds are swept while the app runs (docs/group-threshold-ecdh.md, Phase 5). */
+private val GROUP_DM_SWEEP_INTERVAL = kotlin.time.Duration.parse("20s")
 
 /**
  * @param activeIdentity the identity the app runs as. Read by the one write here that
@@ -180,6 +184,24 @@ class DatabaseChatRepository(
                 }
             }
         }
+        // The rounds that open and write a group's direct messages: restarted where a
+        // refresh overtook them, owed partials sent, ready ones combined. Messages move
+        // them as they arrive; this catches what a dead app or a missed message left.
+        // docs/group-threshold-ecdh.md, Phase 5.
+        if (ExperimentalFeatures.groupDirectMessages) {
+            keyPair.privKey?.let { secret ->
+                launch {
+                    while (true) {
+                        runCatching { GroupEcdhManager.sweep(database, keyPair.pubKey.toHex(), secret) }
+                            .onFailure {
+                                if (it is kotlinx.coroutines.CancellationException) throw it
+                                logger.e("Could not sweep the group's direct messages", it)
+                            }
+                        kotlinx.coroutines.delay(GROUP_DM_SWEEP_INTERVAL)
+                    }
+                }
+            }
+        }
         Unit
     }
 
@@ -265,6 +287,22 @@ class DatabaseChatRepository(
     } catch (e: Throwable) {
         logger.e("Error reading the parent of $chatRoomId", e)
         null
+    }
+
+    override suspend fun groupDmRow(chatRoomId: String, userPublicKey: HexKey): mobi.giza.compose.ui.view.state.GroupDmRow? {
+        if (!ExperimentalFeatures.groupDirectMessages) return null
+        val key = FrostSigningManager.completedKey(database, chatRoomId) ?: return null
+        val receives = mobi.giza.compose.managers.GroupDmRelays.relaysOf(database, chatRoomId) != null
+        val admin = RoomAdmins.of(database, chatRoomId)?.admins?.contains(userPublicKey) == true &&
+            ShareGenerations.active(database, key).signerIds.containsKey(userPublicKey)
+        return when {
+            admin && receives -> mobi.giza.compose.ui.view.state.GroupDmRow.Messages(
+                unread = database.groupDmDao().countUnread(chatRoomId)
+            )
+            admin -> mobi.giza.compose.ui.view.state.GroupDmRow.OpenMessages
+            receives -> mobi.giza.compose.ui.view.state.GroupDmRow.ReceivesMessages
+            else -> null
+        }
     }
 
     override suspend fun inboxSummary(localChatRoom: LocalChatRoom): mobi.giza.compose.ui.view.state.InboxRowSummary? {

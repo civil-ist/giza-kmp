@@ -232,6 +232,12 @@ fun GizaNavHost(
             activeIdentity = sovereignWalletViewModel.activeIdentity,
         )
     }
+    val databaseGroupDmRepository = remember {
+        mobi.giza.compose.database.repository.DatabaseGroupDmRepository(
+            database = auxDatabaseManager.auxDatabase,
+            activeIdentity = sovereignWalletViewModel.activeIdentity,
+        )
+    }
     val databaseGroupInboxRepository = remember {
         DatabaseGroupInboxRepository(
             database = auxDatabaseManager.auxDatabase,
@@ -280,6 +286,7 @@ fun GizaNavHost(
             relayRepository = databaseNostrRepository,
             scope = applicationIOScope,
             confederationRepository = databaseConfederationRepository,
+            groupDmRepository = databaseGroupDmRepository,
             groupInboxRepository = databaseGroupInboxRepository,
         )
     )
@@ -1308,6 +1315,50 @@ fun GizaNavHost(
                     onNavigateBack = {
                         navController.popBackStack()
                     }
+                )
+            }
+            // Where a group receives direct messages: docs/group-threshold-ecdh.md, D8.
+            composable<mobi.giza.compose.ui.composable.navigation.routes.GroupDmSetupRoute> { backStackEntry ->
+                val route = backStackEntry.toRoute<mobi.giza.compose.ui.composable.navigation.routes.GroupDmSetupRoute>()
+
+                mobi.giza.compose.ui.composable.GroupDmSetupScreen(
+                    activeUserPublicKey = route.activeUserPublicKey,
+                    chatRoomId = route.chatRoomId,
+                    chatRepository = databaseChatRepository,
+                    groupDmRepository = databaseGroupDmRepository,
+                    onNavigateToRouteAndPopUpInclusive = { signingRoute ->
+                        navController.navigate(route = signingRoute) {
+                            popUpTo(route) { inclusive = true }
+                        }
+                    },
+                    onNavigateBack = { navController.popBackStack() }
+                )
+            }
+            // A group's direct messages: docs/group-threshold-ecdh.md, Phase 8.
+            composable<mobi.giza.compose.ui.composable.navigation.routes.GroupDmListRoute> { backStackEntry ->
+                val route = backStackEntry.toRoute<mobi.giza.compose.ui.composable.navigation.routes.GroupDmListRoute>()
+
+                mobi.giza.compose.ui.composable.GroupDmListScreen(
+                    activeUserPublicKey = route.activeUserPublicKey,
+                    chatRoomId = route.chatRoomId,
+                    chatRepository = databaseChatRepository,
+                    groupDmRepository = databaseGroupDmRepository,
+                    onNavigateToRoute = { actionRoute -> navController.navigate(route = actionRoute) },
+                    onNavigateBack = { navController.popBackStack() }
+                )
+            }
+            composable<mobi.giza.compose.ui.composable.navigation.routes.GroupDmConversationRoute> { backStackEntry ->
+                val route = backStackEntry.toRoute<mobi.giza.compose.ui.composable.navigation.routes.GroupDmConversationRoute>()
+
+                mobi.giza.compose.ui.composable.GroupDmConversationScreen(
+                    activeUserPublicKey = route.activeUserPublicKey,
+                    chatRoomId = route.chatRoomId,
+                    conversationId = route.conversationId,
+                    recipients = route.recipients,
+                    chatRepository = databaseChatRepository,
+                    groupDmRepository = databaseGroupDmRepository,
+                    onNavigateBack = { navController.popBackStack() },
+                    onNavigateToRoute = { actionRoute -> navController.navigate(route = actionRoute) },
                 )
             }
             // A group's confederations: docs/confederation.md.

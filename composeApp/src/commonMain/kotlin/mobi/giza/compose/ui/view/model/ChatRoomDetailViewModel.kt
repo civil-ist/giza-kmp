@@ -135,6 +135,9 @@ class ChatRoomDetailViewModel(
                     confederationProposalCount = chatRepository.confederationProposalCount(chatRoomId),
                     inbox = chatRepository.inboxSummary(localChatRoom),
                     confederationName = chatRepository.confederationOfRoom(chatRoomId),
+                    groupDmRow = runCatching { chatRepository.groupDmRow(chatRoomId, localChatRoom.chatRoom.userPublicKey) }
+                        .onFailure { if (it is CancellationException) throw it else logger.w(throwable = it) { "Couldn't read $chatRoomId's messages row" } }
+                        .getOrNull(),
                     canSignAsConfederation = chatRepository.canSignAsConfederation(chatRoomId),
                     canProposeAsGroup = canSign && roomIsOpen,
                     subgroupsNeedAWallet = canSign && subgroupsNeedAWallet,
