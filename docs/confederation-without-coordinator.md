@@ -535,6 +535,16 @@ list's bytes are the same in any input order; `attestation_ref` is the same for 
 in any order and different for any one rumor id changed; the seed changes with any contribution and
 any attempt; the migration leaves no v1 row.
 
+**Built, as the wire alone.** `ConfederationStatements` (the four rumors, built and parsed all or
+nothing, with `Proposal` and `Answer`), `ConfederationAttestation` (D8's reference and ceremony id,
+D9's seed) and `ConfederationAdminList` version 2 (a proposal's own list carries no `proposal` and is
+bound to the rumor's id when parsed) sit **beside** version 1, so every commit between here and the
+switch builds and passes. `ConfederationSupergroup` was not needed: a statement's recipients are
+`Proposal.othersThan`, and the conversation is filed under the proposal's id.
+`ConfederationKinds.MAX_SUPERGROUP_GROUPS` (12) and `MAX_STATEMENT_BYTES` (60,000) carry Phase 0's
+check 4. `ConfederationStatementsTest` 10/10. **Storage moved to Phases 3 to 5**, with the code that
+writes it: dropping version 1's rows makes sense only once nothing writes them.
+
 ### Phase 3: sending into the supergroup
 
 - Lift `InboxReplies.build` into `InboxMessages.build(roomId, rumor, recipients, inboxSecret,

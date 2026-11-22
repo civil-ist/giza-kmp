@@ -8,30 +8,47 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.int
 
 /**
- * What a group discloses to the coordinator when it accepts a proposal: its admins, and how many
- * of them it will sign with inside the confederation (docs/confederation.md, D5).
+ * What a group discloses when it accepts a proposal: its admins, and how many of them it will
+ * sign with inside the confederation.
  *
  * The bytes matter as much as the values. Every member who signs off on an acceptance rebuilds
- * this from their own view of the group and reseals it, and the seal has to come out identical,
- * so there is exactly one encoding:
+ * this from their own view of the group and compares, so there is exactly one encoding:
  *
  * ```
  * {"v":1,"proposal":"<id>","group":"<npub hex>","threshold":<t>,"admins":["<hex>",...]}
+ * {"v":2,"proposal":"<id>","group":"<npub hex>","threshold":<t>,"admins":["<hex>",...]}   an acceptance
+ * {"v":2,"group":"<npub hex>","threshold":<t>,"admins":["<hex>",...]}                   a proposer's own
  * ```
  *
- * no whitespace, keys in that order, admins lowercase, sorted and distinct. [of] is the only way
- * to make one, and [decode] accepts only text that [encode] would have written: it decodes and
- * then re-encodes, and refuses anything that does not come back byte for byte.
+ * Version 1 was sealed to a coordinator (docs/confederation.md, D5). Version 2 travels in the
+ * clear inside the groups' NIP-17 conversation (docs/confederation-without-coordinator.md, D4),
+ * and a proposal carries its proposer's own list with no `proposal` in it, since a rumor's content
+ * cannot hold the rumor's own id: [boundTo] binds it once the id is known.
+ *
+ * no whitespace, keys in that order, admins lowercase, sorted and distinct. [of] and [ofV2] are
+ * the only ways to make one, and [decode] accepts only text that [encode] would have written: it
+ * decodes and then re-encodes, and refuses anything that does not come back byte for byte.
  */
 class ConfederationAdminList private constructor(
-    val proposalId: HexKey,
+    /** The proposal this list answers; null only in a version 2 proposal's own list, before [boundTo]. */
+    private val boundProposalId: HexKey?,
     val group: HexKey,
     val threshold: Int,
     val admins: List<HexKey>,
+    val version: Int = VERSION,
+    /** Whether [encode] writes the proposal: false for a proposal's own list, even once bound. */
+    private val writesProposal: Boolean = true,
 ) {
+    /** The proposal this list answers. A version 2 proposal's own list has one only once [boundTo] has run. */
+    val proposalId: HexKey get() = boundProposalId ?: ""
+
+    /** This list, knowing the proposal it is part of: what a proposal's own list is once its rumor id is known. */
+    fun boundTo(proposalId: HexKey): ConfederationAdminList =
+        ConfederationAdminList(proposalId.lowercase(), group, threshold, admins, version, writesProposal)
+
     fun encode(): String = buildString {
-        append("{\"v\":").append(VERSION)
-        append(",\"proposal\":\"").append(proposalId).append('"')
+        append("{\"v\":").append(version)
+        if (writesProposal) append(",\"proposal\":\"").append(proposalId).append('"')
         append(",\"group\":\"").append(group).append('"')
         append(",\"threshold\":").append(threshold)
         append(",\"admins\":[")
@@ -50,6 +67,7 @@ class ConfederationAdminList private constructor(
 
     companion object {
         const val VERSION = 1
+        const val VERSION_2 = 2
 
         /**
          * The list for [group]'s answer to [proposalId], or null if it could not be a roster
@@ -65,16 +83,28 @@ class ConfederationAdminList private constructor(
             return ConfederationAdminList(proposalId.lowercase(), group.lowercase(), threshold, sorted)
         }
 
+        /**
+         * A version 2 list: an acceptance's, answering [proposalId], or with [proposalId] null a
+         * proposal's own. The same rules as [of].
+         */
+        fun ofV2(proposalId: HexKey?, group: HexKey, threshold: Int, admins: Collection<HexKey>): ConfederationAdminList? {
+            val checked = of(proposalId ?: "0".repeat(64), group, threshold, admins) ?: return null
+            return ConfederationAdminList(proposalId?.lowercase(), checked.group, checked.threshold, checked.admins, VERSION_2, writesProposal = proposalId != null)
+        }
+
         fun decode(text: String): ConfederationAdminList? = runCatching {
             val json = Json.parseToJsonElement(text) as? JsonObject ?: return null
-            if ((json["v"] as? JsonPrimitive)?.int != VERSION) return null
-            val proposal = (json["proposal"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return null
+            val version = (json["v"] as? JsonPrimitive)?.takeIf { !it.isString }?.int
+            if (version != VERSION && version != VERSION_2) return null
+            val proposal = (json["proposal"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+            if (proposal == null && version == VERSION) return null
             val group = (json["group"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return null
             val threshold = (json["threshold"] as? JsonPrimitive)?.takeIf { !it.isString }?.int ?: return null
             val admins = (json["admins"] as? JsonArray)?.map {
                 (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content ?: return null
             } ?: return null
-            of(proposal, group, threshold, admins)?.takeIf { it.encode() == text }
+            val list = if (version == VERSION) of(proposal!!, group, threshold, admins) else ofV2(proposal, group, threshold, admins)
+            list?.takeIf { it.encode() == text }
         }.getOrNull()
     }
 }

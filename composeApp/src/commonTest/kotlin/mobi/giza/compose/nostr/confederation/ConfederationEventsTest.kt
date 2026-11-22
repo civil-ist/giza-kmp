@@ -121,7 +121,7 @@ class ConfederationEventsTest {
     fun `an admin list decodes only from its own encoding`() {
         val text = ConfederationAdminList.of(proposal.id, polis, 2, admins)!!.encode()
         assertNull(ConfederationAdminList.decode(text.replace(",", ", ")))
-        assertNull(ConfederationAdminList.decode(text.replace("\"v\":1", "\"v\":2")))
+        assertNull(ConfederationAdminList.decode(text.replace("\"v\":1", "\"v\":3")))
         val unsorted = text.replace("${admins.sorted()[0]}\",\"${admins.sorted()[1]}", "${admins.sorted()[1]}\",\"${admins.sorted()[0]}")
         assertNull(ConfederationAdminList.decode(unsorted))
     }
