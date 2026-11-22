@@ -835,4 +835,7 @@
     <string name="tray_quit">Quit</string>
     <string name="still_running">Giza is still running</string>
     <string name="still_running_detail">It keeps checking for messages until you quit it from the tray.</string>
+    <string name="action_mark_read">Mark as read</string>
+    <string name="action_reply">Reply</string>
+    <string name="action_reply_hint">Message</string>
 </resources>

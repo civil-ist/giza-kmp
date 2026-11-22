@@ -31,8 +31,24 @@ class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDele
         didReceive response: UNNotificationResponse,
         withCompletionHandler completionHandler: @escaping () -> Void
     ) {
-        PlatformNotifier_iosKt.notificationTapped(userInfo: response.notification.request.content.userInfo)
-        completionHandler()
+        let userInfo = response.notification.request.content.userInfo
+        switch response.actionIdentifier {
+        case UNNotificationDefaultActionIdentifier:
+            PlatformNotifier_iosKt.notificationTapped(userInfo: userInfo)
+            completionHandler()
+        case UNNotificationDismissActionIdentifier:
+            completionHandler()
+        default:
+            // Mark as read, or Reply with what was typed. Phase 13.
+            let text = (response as? UNTextInputNotificationResponse)?.userText
+            PlatformNotifier_iosKt.notificationAction(
+                actionIdentifier: response.actionIdentifier,
+                userInfo: userInfo,
+                text: text
+            ) {
+                completionHandler()
+            }
+        }
     }
 }
 
