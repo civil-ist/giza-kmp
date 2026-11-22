@@ -1302,6 +1302,12 @@ data class ChatMessage(
                 // `InboxKeyRitualManager` files them and writes its own lines.
                 in InboxKeyRitualEvents.ALL -> null
 
+                // A reply's seals, signed by the group (docs/group-inbox.md, D10). The
+                // signing session's own lines say the group signed something; a line naming
+                // the reply would reach members who are not admins, who must learn nothing of
+                // the inbox (D9).
+                com.vitorpamplona.quartz.nip59Giftwrap.seals.SealEvent.KIND -> null
+
                 ChatEvent.KIND -> {
                     ChatMessage(
                         giftWrapPayloadId = null,

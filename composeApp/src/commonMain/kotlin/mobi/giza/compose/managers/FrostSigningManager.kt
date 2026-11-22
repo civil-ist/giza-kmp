@@ -45,6 +45,7 @@ import mobi.giza.compose.database.model.types.ShareGenerationState
 import mobi.giza.compose.extensions.toHex
 import mobi.giza.compose.nostr.dkg.DkgRitualEvents
 import mobi.giza.compose.nostr.frost.FrostSigningEvents
+import mobi.giza.compose.nostr.inbox.InboxReplyManifest
 import mobi.giza.compose.nostr.frost.GovernanceStatementEvent
 import mobi.giza.compose.nostr.frost.GroupKeyStateEvent
 
@@ -723,14 +724,17 @@ object FrostSigningManager {
         // The group's inbox: an announcement of a key its admins did not make together, or
         // of one since replaced, or relays a stranger could not reach, is declined before
         // anybody is asked. docs/group-inbox.md, D5.
+        // A reply from the group's inbox carries its manifest beside the seals (D11), kept so
+        // approval can read the reply again and the signed seals can be sent.
+        val inboxManifest = InboxReplyManifest.sealedIn(innerEvent.tags)
         if (InboxRefusal.involves(unsignedEvents)) {
-            InboxRefusal.of(database, localChatRoom, userPublicKey, unsignedEvents)?.let { why ->
+            InboxRefusal.of(database, localChatRoom, userPublicKey, unsignedEvents, inboxManifest)?.let { why ->
                 logger.w("Signing proposal $sessionId: $why")
                 val declined = newSession(sessionId, localChatRoom, innerEvent, userPublicKey, key, signerId, path, generation ?: 0, participantCount = n)
                     .copy(signDeclinedAt = Clock.System.now())
                 database.frostSigningSessionDao().upsert(declined)
                 database.frostSigningSessionDao().upsertItems(itemsOver(sessionId, unsignedEvents))
-                InboxRefusal.remember(database, sessionId, localChatRoom.chatRoom.id, why)
+                InboxRefusal.remember(database, sessionId, localChatRoom.chatRoom.id, why, inboxManifest)
                 announceStarted(database, declined)
                 return declined
             }
@@ -779,6 +783,9 @@ object FrostSigningManager {
         database.frostSigningSessionDao().upsert(session)
         database.frostSigningSessionDao().upsertItems(itemsOver(sessionId, unsignedEvents))
         confederation?.let { ConfederationRefusal.remember(database, sessionId, it, null) }
+        if (inboxManifest != null && InboxRefusal.involves(unsignedEvents)) {
+            InboxRefusal.remember(database, sessionId, localChatRoom.chatRoom.id, null, inboxManifest)
+        }
         announceStarted(database, session)
 
         logger.i(
@@ -1081,7 +1088,7 @@ object FrostSigningManager {
         if (session.subject != FrostSigningSubject.EVENTS) return null
         val events = items.mapNotNull { Event.fromJsonOrNull(it.unsignedEventJson) }
         if (!InboxRefusal.involves(events)) return null
-        return InboxRefusal.of(database, localChatRoom, session.userPublicKey, events)
+        return InboxRefusal.of(database, localChatRoom, session.userPublicKey, events, database.groupInboxDao().getSigning(session.id)?.manifest)
     }
 
     /** Whether [session] is waiting on this device and is a wallet's to sign. */
@@ -1464,6 +1471,7 @@ object FrostSigningManager {
         // proposed the announcement owes it to relays. docs/group-inbox.md, D7.
         try {
             InboxAnnouncements.onSigned(database, session, signedEvents)
+            InboxReplies.onSigned(database, session, signedEvents)
         } catch (e: Throwable) {
             logger.e("Signed session ${session.id} but could not file its inbox announcement", e)
         }
@@ -2526,7 +2534,9 @@ object FrostSigningManager {
                     FrostSigningEvents.PROPOSAL,
                     FrostSigningEvents.encodeProposal(unsigned),
                     // What a confederation event is checked with goes again with it.
-                    ConfederationRefusal.carriedTagsFor(database, sessionId)
+                    ConfederationRefusal.carriedTagsFor(database, sessionId) +
+                        // And a reply's manifest (docs/group-inbox.md, D11).
+                        InboxRefusal.carriedTagsFor(database, sessionId)
                 )
             }
 

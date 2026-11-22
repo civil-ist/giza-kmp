@@ -82,7 +82,12 @@ interface FrostSigningRepository {
     suspend fun canSign(chatRoomId: String): Boolean
 
     /** What to read before approving a confederation event in [sessionId] (docs/confederation.md, D6). */
-    suspend fun confederationNotes(chatRoomId: String, sessionId: String, events: List<Event>): List<String> = emptyList()
+    /**
+     * What the signing screen says beside a proposal: for a confederation event, what it names
+     * and discloses (docs/confederation.md, D6); for a reply from the group's inbox, its words,
+     * who it goes to and what could not be checked (docs/group-inbox.md, D12).
+     */
+    suspend fun proposalNotes(chatRoomId: String, sessionId: String, events: List<Event>): List<String> = emptyList()
 
     /**
      * Opens a session asking the group to sign an event with these fields. The

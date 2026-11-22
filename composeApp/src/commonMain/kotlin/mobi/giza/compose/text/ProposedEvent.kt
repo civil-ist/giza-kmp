@@ -11,6 +11,7 @@ import mobi.giza.compose.managers.WalletRefusal
 import mobi.giza.compose.nostr.RetiredKinds
 import mobi.giza.compose.nostr.frost.GovernanceStatementEvent
 import mobi.giza.compose.nostr.inbox.InboxAnnouncement
+import mobi.giza.compose.nostr.inbox.InboxSeal
 import mobi.giza.compose.nostr.frost.GroupKeyStateEvent
 import mobi.giza.compose.nostr.subgroup.SubgroupBirthCertificateEvent
 
@@ -100,6 +101,13 @@ object ProposedEvent {
             label = "The group's inbox key",
             detail = InboxAnnouncement.announcedKeyOf(event)?.let { "Key ${it.take(8)}…${it.takeLast(8)}" }
                 ?: "Names no key",
+        )
+        // A reply from the group's inbox: sealed, so said for what it is. The signing screen
+        // reads it out for a device that holds the inbox key (docs/group-inbox.md, D12), and a
+        // member without one sees only that it exists (D11).
+        InboxSeal.KIND -> Summary(
+            label = "A private reply from the group's inbox",
+            detail = "Sealed: only the group's inbox key opens it",
         )
         InboxAnnouncement.RELAYS_KIND -> Summary(
             label = "Where the group receives private messages",

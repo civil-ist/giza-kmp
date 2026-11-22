@@ -9,6 +9,13 @@ import mobi.giza.compose.database.model.InboxKeyCeremony
 import mobi.giza.compose.database.model.InboxSigning
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
 import mobi.giza.compose.nostr.inbox.InboxAnnouncement
+import mobi.giza.compose.nostr.inbox.InboxReplyManifest
+import mobi.giza.compose.nostr.inbox.InboxSeal
+import mobi.giza.compose.nostr.inbox.InboxWire
+import mobi.giza.compose.database.model.InboxKey
+import com.vitorpamplona.quartz.nip01Core.core.hexToByteArray
+import com.vitorpamplona.quartz.nip01Core.crypto.verify
+import kotlin.time.Clock
 
 /**
  * What a device declines, out loud, when the group is asked to sign something about its inbox
@@ -31,9 +38,20 @@ object InboxRefusal {
     const val KEY_SHAPE = "Giza doesn't sign an inbox key announcement it would not write"
     const val RELAYS_SHAPE = "Giza doesn't sign a list of inbox relays a stranger could not reach"
 
+    // A reply (D12): every signer reads it before signing it.
+    const val REPLY_UNREADABLE = "Giza doesn't sign a sealed message it can't read"
+    const val REPLY_NO_KEY = "This device holds no inbox key for this group"
+    const val REPLY_MISMATCH = "Giza doesn't sign a reply whose copies don't all say the same thing to the people it names"
+    const val REPLY_WRONG_KEY = "Giza doesn't sign a reply sealed to a key its recipient didn't announce"
+    const val REPLY_BLANK = "Giza doesn't sign a reply with nothing in it"
+    const val REPLY_TIME = "Giza doesn't sign a reply dated outside the last two days"
+
+    private const val TWO_DAYS = 2 * 24 * 60 * 60L
+    private const val CLOCK_SLACK = 10 * 60L
+
     /** Whether any of [events] is one this refusal is about. */
     fun involves(events: List<Event>): Boolean =
-        events.any { it.kind == InboxAnnouncement.KEY_KIND || it.kind == InboxAnnouncement.RELAYS_KIND }
+        events.any { it.kind == InboxAnnouncement.KEY_KIND || it.kind == InboxAnnouncement.RELAYS_KIND || it.kind == InboxSeal.KIND }
 
     /**
      * Why this device declines to sign [events] in [localChatRoom] as [userPublicKey] sees it, or
@@ -44,7 +62,13 @@ object InboxRefusal {
         localChatRoom: LocalChatRoom,
         userPublicKey: HexKey,
         events: List<Event>,
+        /** A reply's sealed manifest, as its proposal carried it (D11). */
+        manifest: String? = null,
+        now: Long = Clock.System.now().epochSeconds,
     ): String? {
+        if (events.any { it.kind == InboxSeal.KIND }) {
+            return replyRefusal(database, localChatRoom.chatRoom.id, userPublicKey, events, manifest, now)
+        }
         for (event in events) {
             when (event.kind) {
                 InboxAnnouncement.RELAYS_KIND ->
@@ -79,6 +103,96 @@ object InboxRefusal {
         if (admins != maker.participants().toSet()) return KEY_NOT_ADMINS
         return null
     }
+
+    /** What a signer reads a reply with: the key that opened its manifest, the manifest, and the one rumor. */
+    data class ReadReply(val key: InboxKey, val manifest: InboxReplyManifest, val rumor: Event)
+
+    /**
+     * D12's checks on a batch of seals. A signer reads the reply before signing it: it opens
+     * the manifest, checks every seal is sealed from the announced generation to the key its
+     * recipient announced (or their identity), opens every one, and refuses unless they all hold
+     * the same rumor, written by the group to exactly the people the manifest names.
+     */
+    private suspend fun replyRefusal(database: GizaDatabase, roomId: HexKey, userPublicKey: HexKey, events: List<Event>, manifest: String?, now: Long): String? {
+        if (events.any { it.kind != InboxSeal.KIND }) return REPLY_UNREADABLE
+        val read = when (val result = readReply(database, roomId, userPublicKey, events, manifest)) {
+            is Read.Refused -> return result.reason
+            is Read.Ok -> result.reply
+        }
+        if (read.rumor.content.isBlank()) return REPLY_BLANK
+        if (events.any { it.createdAt < now - TWO_DAYS - CLOCK_SLACK || it.createdAt > now + CLOCK_SLACK }) return REPLY_TIME
+        return null
+    }
+
+    private sealed interface Read {
+        data class Ok(val reply: ReadReply) : Read
+        data class Refused(val reason: String) : Read
+    }
+
+    private suspend fun readReply(database: GizaDatabase, roomId: HexKey, userPublicKey: HexKey, events: List<Event>, manifest: String?): Read {
+        val sealed = manifest ?: return Read.Refused(REPLY_UNREADABLE)
+        val keys = database.inboxKeyDao().getKeys(roomId, userPublicKey).filter { it.secretKey != null }
+        val (key, opened) = keys.firstNotNullOfOrNull { k ->
+            InboxReplyManifest.open(sealed, k.secretKey!!.hexToByteArray())?.let { k to it }
+        } ?: return Read.Refused(REPLY_NO_KEY)
+        if (opened.generation != key.generation || opened.seals.size != events.size) return Read.Refused(REPLY_UNREADABLE)
+        events.forEach { seal ->
+            if (!seal.pubKey.equals(roomId, ignoreCase = true) || seal.tags.size != 1 || InboxSeal.encryptionKeyOf(seal.tags) != key.publicKey) {
+                return Read.Refused(REPLY_UNREADABLE)
+            }
+        }
+        opened.seals.forEachIndexed { index, entry ->
+            val keyIsRight = if (index == opened.groupCopy) {
+                entry.recipient.equals(roomId, ignoreCase = true) && entry.key == key.publicKey && entry.announcement == null
+            } else {
+                !entry.recipient.equals(roomId, ignoreCase = true) && when (val json = entry.announcement) {
+                    null -> entry.key == entry.recipient
+                    else -> Event.fromJsonOrNull(json)?.let { announcement ->
+                        announcement.verify() && announcement.pubKey == entry.recipient && InboxAnnouncement.announcedKeyOf(announcement) == entry.key
+                    } == true
+                }
+            }
+            if (!keyIsRight) return Read.Refused(REPLY_WRONG_KEY)
+        }
+        val secret = key.secretKey!!.hexToByteArray()
+        val rumors = events.mapIndexed { index, seal ->
+            InboxSeal.rumorInside(seal.content, InboxWire.conversationKey(secret, opened.seals[index].key), roomId)
+                ?: return Read.Refused(REPLY_MISMATCH)
+        }
+        if (rumors.map { it.id }.distinct().size != 1) return Read.Refused(REPLY_MISMATCH)
+        val rumor = rumors.first()
+        if (rumor.kind != 14) return Read.Refused(REPLY_UNREADABLE)
+        val named = rumor.tags.filter { it.size >= 2 && it[0] == "p" }.map { it[1].lowercase() }.distinct().sorted()
+        val manifestRecipients = opened.seals.filterIndexed { index, _ -> index != opened.groupCopy }.map { it.recipient.lowercase() }.distinct().sorted()
+        if (named != manifestRecipients || opened.seals.size != manifestRecipients.size + 1) return Read.Refused(REPLY_MISMATCH)
+        return Read.Ok(ReadReply(key, opened, rumor))
+    }
+
+    /**
+     * What the approval screen says about a reply (D12): its words, who it goes to, and what this
+     * device could not check -- a recipient who has announced no key may have an app that cannot
+     * open a message from a group (D13).
+     */
+    suspend fun notes(database: GizaDatabase, chatRoomId: String, userPublicKey: HexKey, sessionId: String, events: List<Event>): List<String> {
+        if (events.none { it.kind == InboxSeal.KIND }) return emptyList()
+        val manifest = database.groupInboxDao().getSigning(sessionId)?.manifest
+        val reply = (readReply(database, chatRoomId, userPublicKey, events, manifest) as? Read.Ok)?.reply
+            ?: return listOf("A private reply from the group's inbox, which this device cannot read")
+        val recipients = reply.manifest.seals.filterIndexed { index, _ -> index != reply.manifest.groupCopy }
+        val names = database.profileDao().getProfileByPublicKeys(recipients.map { it.recipient })
+            .associate { it.publicKey to it.humanReadableNameOrPubkey() }
+        return buildList {
+            add("The group would say: " + reply.rumor.content)
+            add("To " + recipients.joinToString(", ") { names[it.recipient] ?: it.recipient.take(8) })
+            recipients.filter { it.announcement == null }.forEach {
+                add((names[it.recipient] ?: it.recipient.take(8)) + " has announced no inbox key, so their app may not be able to open a message from a group")
+            }
+        }
+    }
+
+    /** The manifest a resent proposal has to carry again, as it came. */
+    suspend fun carriedTagsFor(database: GizaDatabase, sessionId: String): Array<Array<String>> =
+        database.groupInboxDao().getSigning(sessionId)?.manifest?.let { arrayOf(InboxReplyManifest.tag(it)) } ?: emptyArray()
 
     /** The key [ceremony] made, recomputing it on a watcher's device that missed it at the time. */
     private suspend fun keyOf(database: GizaDatabase, ceremony: InboxKeyCeremony): HexKey? =
