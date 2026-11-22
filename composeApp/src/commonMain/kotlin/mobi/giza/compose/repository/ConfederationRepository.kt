@@ -39,6 +39,12 @@ interface ConfederationRepository {
     /** Whether [userPublicKey] is one of [chatRoomId]'s current admins, and so may propose its statements. */
     suspend fun isAdmin(chatRoomId: String, userPublicKey: HexKey): Boolean
 
+    /** Whether this device has heard [groupPublicKey] announce an inbox: a signed 10044 (docs/confederation-without-coordinator.md, D5). */
+    suspend fun hasInbox(groupPublicKey: HexKey): Boolean
+
+    /** Whether [userPublicKey] holds the inbox key [chatRoomId] has announced: what its statements are sealed from. */
+    suspend fun holdsAnnouncedInbox(chatRoomId: String, userPublicKey: HexKey): Boolean
+
     /** What an acceptance by [chatRoomId] would disclose, read as its signers will read it. Null when it could not take part. */
     suspend fun disclosure(chatRoomId: String): ConfederationManager.Disclosure?
 
@@ -107,6 +113,8 @@ interface ConfederationRepository {
             override fun observeStatusesNaming(groupPublicKey: HexKey): Flow<List<ConfederationStatus>> = flowOf(emptyList())
             override fun observeStatus(proposalId: HexKey): Flow<ConfederationStatus?> = flowOf(null)
             override suspend fun isAdmin(chatRoomId: String, userPublicKey: HexKey): Boolean = false
+            override suspend fun hasInbox(groupPublicKey: HexKey): Boolean = false
+            override suspend fun holdsAnnouncedInbox(chatRoomId: String, userPublicKey: HexKey): Boolean = false
             override suspend fun disclosure(chatRoomId: String): ConfederationManager.Disclosure? = null
             override suspend fun nameOf(groupPublicKey: HexKey, inRoom: String?): String = groupPublicKey.take(8)
             override suspend fun proposeConfederation(

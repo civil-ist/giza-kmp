@@ -107,6 +107,12 @@ class DatabaseConfederationRepository(
     override suspend fun isAdmin(chatRoomId: String, userPublicKey: HexKey): Boolean =
         RoomAdmins.of(database, chatRoomId)?.admins?.contains(userPublicKey) == true
 
+    override suspend fun hasInbox(groupPublicKey: HexKey): Boolean =
+        mobi.giza.compose.managers.InboxReplies.hasAnnouncedKey(database, groupPublicKey)
+
+    override suspend fun holdsAnnouncedInbox(chatRoomId: String, userPublicKey: HexKey): Boolean =
+        ConfederationManager.announcedInboxKey(database, chatRoomId, userPublicKey) != null
+
     override suspend fun disclosure(chatRoomId: String): ConfederationManager.Disclosure? =
         ConfederationManager.disclosureFor(database, chatRoomId)
 

@@ -22,6 +22,7 @@ import mobi.giza.compose.nostr.confederation.ConfederationKinds
 import mobi.giza.compose.nostr.confederation.ConfederationProposalState
 import mobi.giza.compose.nostr.confederation.ConfederationStatements
 import mobi.giza.compose.nostr.confederation.ConfederationStatus
+import mobi.giza.compose.nostr.DirectMessagePeerSync
 import mobi.giza.compose.nostr.frost.FrostSigningEvents
 import mobi.giza.compose.nostr.frost.GroupKeyStateEvent
 import mobi.giza.compose.nostr.inbox.InboxReplyManifest
@@ -269,6 +270,22 @@ object ConfederationManager {
     /** The inbox key [roomId] has announced and this device holds: what its statements are sealed from (D5). */
     suspend fun announcedInboxKey(database: GizaDatabase, roomId: HexKey, userPublicKey: HexKey) =
         database.inboxKeyDao().getKeys(roomId, userPublicKey).firstOrNull { it.state == InboxKeyState.ANNOUNCED && it.secretKey != null }
+
+    /**
+     * Asks the relays, for [ownerPublicKey], about every group [proposalId] names whose inbox this
+     * device has not heard announced: its profile, its 10044 and its 10050 (D5). A group answering
+     * seals its statement to every other group's announced key, so the device of every admin who
+     * may propose an answer has to have heard them.
+     */
+    suspend fun askAboutGroups(database: GizaDatabase, proposalId: HexKey, ownerPublicKey: HexKey?) {
+        val proposal = proposal(database, proposalId) ?: return
+        val unheard = proposal.groupPublicKeys.filterNot { InboxReplies.hasAnnouncedKey(database, it) }
+        if (unheard.isEmpty()) return
+        database.synchronizeNostrEventRequestDao().insert(
+            unheard.flatMap { DirectMessagePeerSync.profileRequests(it, DirectMessagePeerSync.GROUP_KINDS) }
+                .map { it.copy(ownerPublicKey = it.ownerPublicKey ?: ownerPublicKey) }
+        )
+    }
 
     /** Why [group] cannot be sent a statement from this device, or null when it can: it has to have announced an inbox (D5). */
     suspend fun inboxProblem(database: GizaDatabase, group: HexKey): String? =

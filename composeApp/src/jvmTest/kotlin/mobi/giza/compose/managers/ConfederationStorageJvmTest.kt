@@ -145,6 +145,19 @@ class ConfederationStorageJvmTest {
     }
 
     @Test
+    fun `a proposal heard from an inbox asks the relays about every group's inbox it has not heard`() = runBlocking {
+        file(agora, proposal)
+        ConfederationManager.askAboutGroups(db, proposal.id, npub(9))
+        val asked = db.synchronizeNostrEventRequestDao().getAll()
+        val authors = asked.flatMap { it.synchronizationFilters.flatMap { f -> f.authors.orEmpty().toList() } }.toSet()
+        assertEquals(groups.toSet(), authors)
+        asked.forEach { request ->
+            assertEquals(listOf(0, 10044, 10050), request.synchronizationFilters.single().kinds!!.toList())
+            assertEquals(npub(9), request.ownerPublicKey)
+        }
+    }
+
+    @Test
     fun `an admin of two groups is counted twice, and said so, on any device`() = runBlocking {
         val shared = npub(21)
         file(agora, proposal)

@@ -701,6 +701,10 @@
     <string name="shorter">Shorter</string>
     <string name="longer">Longer</string>
     <string name="proposing_shows_admins_to_the_groups">Proposing shows this group's admins to the admins of every group named here, and each group that accepts shows its own. Once every group has accepted, every admin of every group can join the key ceremony.</string>
+    <string name="no_inbox_announced">Has announced no inbox, so the proposal could not reach it</string>
+    <string name="this_group_has_no_inbox">Set up this group's inbox first: a confederation's proposal and every answer are sent from it.</string>
+    <string name="too_many_groups_for_a_confederation">A confederation can name at most %1$d groups</string>
+    <string name="try_the_key_ceremony_again">Try the key ceremony again</string>
     <string name="this_group_discloses_its_admins">This group shows its %1$d admins and its threshold of %2$d to the groups it names</string>
     <string name="only_an_admin_can_propose_a_confederation">Only one of the group's admins can propose a confederation</string>
     <string name="this_group_cannot_take_part_in_a_confederation">This group cannot take part: it needs at least as many admins as its threshold, and a threshold of two or more</string>

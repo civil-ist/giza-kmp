@@ -43,6 +43,7 @@ import mobi.giza.compose.resources.confederation_groups
 import mobi.giza.compose.resources.confederation_groups_to_act
 import mobi.giza.compose.resources.group_signs_with
 import mobi.giza.compose.resources.join_the_key_ceremony
+import mobi.giza.compose.resources.try_the_key_ceremony_again
 import mobi.giza.compose.resources.joining_gives_you_a_share
 import mobi.giza.compose.resources.key_ceremony
 import mobi.giza.compose.resources.the_ceremony_ended
@@ -65,7 +66,8 @@ import org.jetbrains.compose.resources.stringResource
 /**
  * A confederation's key ceremony (docs/confederation.md, Phase 11): the groups and who holds a role
  * for each, the one thing a member is asked -- to join -- and then each step, naming whom it is
- * still waiting on. Any participant can abandon a running ceremony; it ends for everybody.
+ * still waiting on. Any participant can abandon a running ceremony; it ends for everybody, and any
+ * participant can then try it again (docs/confederation-without-coordinator.md, D10).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -123,10 +125,19 @@ fun ConfederationRitualScreen(
                             text = stringResource(Res.string.the_confederations_key_is_made),
                             style = MaterialTheme.typography.titleMedium,
                         )
-                        ConfederationCeremonyStage.FAILED -> Text(
-                            text = stringResource(Res.string.the_ceremony_ended, ceremony.failureReason.orEmpty()),
-                            color = MaterialTheme.colorScheme.error,
-                        )
+                        ConfederationCeremonyStage.FAILED -> {
+                            Text(
+                                text = stringResource(Res.string.the_ceremony_ended, ceremony.failureReason.orEmpty()),
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                            // Anyone may try again: their join is the next attempt's first message
+                            // (docs/confederation-without-coordinator.md, D10).
+                            if (identityCanSign) {
+                                OutlinedButton(modifier = Modifier.fillMaxWidth(), enabled = !current.isActing, onClick = viewModel::join) {
+                                    Text(stringResource(Res.string.try_the_key_ceremony_again))
+                                }
+                            }
+                        }
                         else -> Unit
                     }
 

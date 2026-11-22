@@ -87,6 +87,60 @@ class ConfederationScreensJvmTest {
     }
 
     @Test
+    fun `a group with a profile and no inbox is said to be out of reach, and so is this one`() = render(
+        propose = ProposeConfederationUIState.Loaded(
+            localChatRoom = localChatRoom,
+            ownGroup = GroupLookup(roomId, Lookup.Found("Agora", null)),
+            invitees = listOf(GroupLookup(polis, Lookup.NoInbox("Polis", null))),
+            adminCount = 3,
+            groupThreshold = 2,
+            isAdmin = true,
+            canSign = true,
+            hasInbox = false,
+        )
+    ) {
+        onNodeWithText("Polis").assertIsDisplayed()
+        onNodeWithText("Has announced no inbox, so the proposal could not reach it").assertIsDisplayed()
+        onNodeWithText("Set up this group's inbox first", substring = true).assertIsDisplayed()
+        onNodeWithText("Propose confederation").assertIsNotEnabled()
+    }
+
+    @Test
+    fun `once every group has accepted, an admin of any group is offered the join, and nobody opens it`() = renderProposal(
+        ConfederationProposalUIState.Loaded(
+            localChatRoom = localChatRoom,
+            status = accepted(),
+            names = mapOf(polis to "Polis", roomId to "This group"),
+            canSign = true,
+            outcome = mobi.giza.compose.managers.ConfederationManager.Outcome(accepted(), emptyMap(), 4, emptyMap(), emptyList(), emptyList()),
+            holdsRole = true,
+        )
+    ) {
+        onNodeWithText("Join the key ceremony").assertIsDisplayed()
+        onAllNodesWithText("Open the key ceremony").assertCountEquals(0)
+    }
+
+    @Test
+    fun `a member who holds no role is not offered the join`() = renderProposal(
+        ConfederationProposalUIState.Loaded(
+            localChatRoom = localChatRoom,
+            status = accepted(),
+            canSign = true,
+            outcome = mobi.giza.compose.managers.ConfederationManager.Outcome(accepted(), emptyMap(), 4, emptyMap(), emptyList(), emptyList()),
+            holdsRole = false,
+        )
+    ) {
+        onAllNodesWithText("Join the key ceremony").assertCountEquals(0)
+    }
+
+    private fun accepted() = ConfederationStatus(
+        proposal = proposal(expiresAt = 4_000_000_000),
+        state = mobi.giza.compose.nostr.confederation.ConfederationProposalState.ACCEPTED,
+        answers = mapOf(polis to mobi.giza.compose.nostr.confederation.ConfederationAnswer.ACCEPTED, roomId to mobi.giza.compose.nostr.confederation.ConfederationAnswer.ACCEPTED),
+        acceptances = emptyMap(),
+    )
+
+    @Test
     fun `a proposal is listed with where it stands`() = renderList(
         ConfederationsUIState.Loaded(
             localChatRoom = localChatRoom,
@@ -249,6 +303,7 @@ class ConfederationScreensJvmTest {
     fun `an ended ceremony says why`() = renderRitual(ritual(ConfederationCeremonyStage.FAILED, approved = true, failure = "Abandoned by a participant")) {
         onNodeWithText("The ceremony ended: Abandoned by a participant").assertIsDisplayed()
         onAllNodesWithText("Abandon the key ceremony").assertCountEquals(0)
+        onNodeWithText("Try the key ceremony again").assertIsDisplayed()
     }
 
     private fun renderRitual(state: ConfederationRitualUIState, assertions: ComposeUiTest.() -> Unit) =

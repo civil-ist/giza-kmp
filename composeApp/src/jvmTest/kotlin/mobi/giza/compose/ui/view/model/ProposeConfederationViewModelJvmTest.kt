@@ -37,13 +37,15 @@ import mobi.giza.compose.nostr.confederation.ConfederationStatus
 import mobi.giza.compose.repository.ChatRepository
 import mobi.giza.compose.repository.ConfederationRepository
 import mobi.giza.compose.repository.NostrRepository
+import mobi.giza.compose.nostr.confederation.ConfederationKinds
 import mobi.giza.compose.ui.view.state.ProposeConfederationUIState
 import mobi.giza.compose.ui.view.state.ProposeConfederationUIState.Lookup
 
 /**
- * The form for proposing a confederation (docs/confederation.md, Phase 6): every group, this one
- * included, is looked up on the relays and only one with a public profile can be proposed with;
- * the button waits on an admin, a share, a name and every group found.
+ * The form for proposing a confederation (docs/confederation.md, Phase 6, and
+ * docs/confederation-without-coordinator.md, Phase 6): every group, this one included, is looked up
+ * on the relays and only one with a public profile and an inbox can be proposed with; the button
+ * waits on an admin, a share, this group's own inbox, a name and every group found.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class ProposeConfederationViewModelJvmTest {
@@ -72,9 +74,20 @@ class ProposeConfederationViewModelJvmTest {
 
     private val asked = mutableListOf<HexKey>()
 
+    /** The kinds the relays were asked for, by key. */
+    private val askedKinds = mutableMapOf<HexKey, List<Int>>()
+
+    /** Groups whose inbox this device has heard announced. A key absent here has announced none. */
+    private val inboxes = mutableSetOf(polis, ekklesia)
+
+    /** Whether this device holds this group's announced inbox key. */
+    private var holdsInbox = true
+
     private val nostr = object : NostrRepository by NostrRepository.NO_OP_NOSTR_REPOSITORY {
         override suspend fun queueSynchronizeNostrEvent(synchronizeNostrEventRequests: List<SynchronizeNostrEventRequest>) {
-            synchronizeNostrEventRequests.firstOrNull()?.synchronizationFilters?.firstOrNull()?.authors?.firstOrNull()?.let { asked += it }
+            synchronizeNostrEventRequests.firstOrNull()?.synchronizationFilters?.firstOrNull()?.let { filter ->
+                filter.authors?.firstOrNull()?.let { asked += it; askedKinds[it] = filter.kinds?.toList().orEmpty() }
+            }
         }
 
         override suspend fun observeProfileWithPublicKey(publicKey: HexKey): Flow<Profile?> = MutableStateFlow(relays[publicKey])
@@ -95,6 +108,8 @@ class ProposeConfederationViewModelJvmTest {
         override suspend fun isAdmin(chatRoomId: String, userPublicKey: HexKey) = userPublicKey in admins
         override suspend fun disclosure(chatRoomId: String) = ConfederationManager.Disclosure(chatRoomId, admins, 2)
         override suspend fun nameOf(groupPublicKey: HexKey, inRoom: String?) = groupPublicKey.take(8)
+        override suspend fun hasInbox(groupPublicKey: HexKey) = groupPublicKey in inboxes
+        override suspend fun holdsAnnouncedInbox(chatRoomId: String, userPublicKey: HexKey) = holdsInbox
         override suspend fun proposeConfederation(
             localChatRoom: LocalChatRoom, userPublicKey: HexKey, invitees: List<HexKey>,
             threshold: Int, name: String, expiresAt: Long,
@@ -176,6 +191,50 @@ class ProposeConfederationViewModelJvmTest {
         vm.addGroup(nowhere)
         eventually { vm.loaded().invitees.last().lookup == Lookup.NotFound }
         assertFalse(vm.loaded().canPropose("Atlas"), "a group without a public profile cannot take part")
+    }
+
+    @Test
+    fun `each group's profile, inbox key and inbox relays are asked for`() {
+        val vm = viewModel()
+        eventually { vm.proposeConfederationUIState is ProposeConfederationUIState.Loaded }
+        vm.addGroup(polis)
+        eventually { vm.loaded().everyGroupFound }
+        assertEquals(listOf(0, 10044, 10050), askedKinds[polis])
+    }
+
+    @Test
+    fun `a group that has announced no inbox cannot take part`() {
+        inboxes -= ekklesia
+        val vm = viewModel()
+        eventually { vm.proposeConfederationUIState is ProposeConfederationUIState.Loaded }
+        vm.addGroup(polis)
+        vm.addGroup(ekklesia)
+        eventually { vm.loaded().invitees.last().lookup is Lookup.NoInbox }
+        assertEquals("Ekklesia", (vm.loaded().invitees.last().lookup as Lookup.NoInbox).name)
+        assertFalse(vm.loaded().everyGroupFound)
+        assertFalse(vm.loaded().canPropose("Atlas"))
+    }
+
+    @Test
+    fun `without this group's own inbox the button waits`() {
+        holdsInbox = false
+        val vm = viewModel()
+        eventually { (vm.proposeConfederationUIState as? ProposeConfederationUIState.Loaded)?.ownGroup?.lookup is Lookup.Found }
+        vm.addGroup(polis)
+        eventually { vm.loaded().everyGroupFound }
+        assertFalse(vm.loaded().hasInbox)
+        assertFalse(vm.loaded().canPropose("Atlas"))
+    }
+
+    @Test
+    fun `no more groups than one statement can carry`() {
+        val vm = viewModel()
+        eventually { vm.proposeConfederationUIState is ProposeConfederationUIState.Loaded }
+        (10 until 10 + ConfederationKinds.MAX_SUPERGROUP_GROUPS - 1).forEach {
+            assertEquals(ProposeConfederationViewModel.AddResult.ADDED, vm.addGroup(npub(it)))
+        }
+        assertEquals(ProposeConfederationViewModel.AddResult.TOO_MANY, vm.addGroup(npub(40)))
+        assertEquals(ConfederationKinds.MAX_SUPERGROUP_GROUPS, vm.loaded().groupCount)
     }
 
     @Test

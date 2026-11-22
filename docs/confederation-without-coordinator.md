@@ -612,6 +612,19 @@ flips.
 Tests (`ConfederationScreensJvmTest`): the join offered on every admin's device once accepted; the
 propose button's reasons; no coordinator line anywhere.
 
+**Built.** The form asks the relays for each group's kind:0, 10044 and 10050 in one request
+(`DirectMessagePeerSync.GROUP_KINDS`) and shows a group with a profile and no inbox as out of reach
+(`Lookup.NoInbox`); **Propose** waits on this group's own announced inbox key; a thirteenth group is
+refused (`MAX_SUPERGROUP_GROUPS`). Two things the phase did not list: a device that hears a proposal
+in its inbox asks the relays about every named group whose inbox it has not heard
+(`ConfederationManager.askAboutGroups`), since answering seals to every group's announced key; and
+**Try again** sits on the ceremony screen under a failed attempt, calling the same join. The admin
+lists already received are not listed on the proposal screen: the outcome's role count and overlaps
+say what matters, and the ceremony screen lists every group's admins. The join and the coordinator's
+removal from every screen landed with Phases 3 to 5 and 7, since the code would not compile without
+them. `ConfederationScreensJvmTest` 15/15, `ProposeConfederationViewModelJvmTest` 12/12,
+`ConfederationStorageJvmTest` 10/10. Full `jvmTest` 1,784, all passing; `m3Audit`, brand and wallet audits at budget.
+
 ### Phase 7: the ceremony without a coordinator (D8, D9, D10)
 
 `ConfederationRitualManager`:
