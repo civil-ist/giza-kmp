@@ -40,6 +40,8 @@ import mobi.giza.compose.database.model.MarmotInnerEvent
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
 import mobi.giza.compose.extensions.toHex
 import mobi.giza.compose.nostr.confederation.ConfederationCharterEvent
+import mobi.giza.compose.nostr.confederation.ConfederationKinds
+import mobi.giza.compose.nostr.confederation.ConfederationProfileStatements
 import mobi.giza.compose.nostr.confederation.ConfederationRitualEvents
 import mobi.giza.compose.nostr.confederation.ConfederationRosterBuilder
 import mobi.giza.compose.nostr.confederation.ConfederationRosterBuilder.Plan
@@ -82,6 +84,15 @@ object ConfederationSigningManager {
 
     const val RESTARTED = "A device restarted while signing, so this attempt cannot finish. Propose it again"
 
+    /** A kind:0 asked for without enough of its groups' vouchers (docs/confederation-profile.md, D5). */
+    const val THROUGH_GROUPS = "A confederation's profile changes through its groups, and not enough of them have endorsed this one"
+
+    /** A kind:0 older than one the confederation has already signed: relays would keep the newer. */
+    const val SUPERSEDED = "The confederation has signed a newer profile since"
+
+    /** Two attempts over the same kind:0: the one whose id sorts first goes on (D6). */
+    const val CROSSED = "Another attempt is signing this change"
+
     // ---- what a confederation is on this device ------------------------------------------------
 
     /** Everything this device holds about one confederation, read back from storage. */
@@ -111,7 +122,36 @@ object ConfederationSigningManager {
         held(database, confederationId)?.plan?.seatsOf(userPublicKey)?.isNotEmpty() == true
 
     /** Why this device would not sign [event] for [held]'s confederation, or null. */
-    private fun refusalOf(held: Held, event: Event): String? = when {
+    private suspend fun refusalOf(database: GizaDatabase, held: Held, event: Event): String? =
+        basicRefusalOf(held, event) ?: if (event.kind == MetadataEvent.KIND) profileRefusalOf(database, held, event) else null
+
+    /**
+     * A kind:0 is signed only on its groups' word: vouchers from at least `T` member groups, each for
+     * exactly this kind:0 and not expired, and no newer profile signed since (docs/confederation-profile.md, D5).
+     */
+    private suspend fun profileRefusalOf(database: GizaDatabase, held: Held, event: Event): String? {
+        if (vouchedGroups(database, held, event.id).size < held.plan.proposal.threshold) return THROUGH_GROUPS
+        val newest = ConfederationProfileManager.profiles(database, held.confederation.id).newest
+        if (newest != null && newest.second != event.id && (newest.first > event.createdAt || (newest.first == event.createdAt && newest.second < event.id))) return SUPERSEDED
+        return null
+    }
+
+    /** The member groups whose unexpired voucher for [profileId] this device holds. */
+    internal suspend fun vouchedGroups(database: GizaDatabase, held: Held, profileId: HexKey, now: Long = Clock.System.now().epochSeconds): Set<HexKey> =
+        vouchersFor(database, held, profileId, now).map { it.pubKey }.toSet()
+
+    /** The vouchers for [profileId] this device holds, one per member group, unexpired. */
+    internal suspend fun vouchersFor(database: GizaDatabase, held: Held, profileId: HexKey, now: Long = Clock.System.now().epochSeconds): List<Event> =
+        database.confederationDao().getEventsForConfederation(held.confederation.id)
+            .filter { it.kind == ConfederationKinds.VOUCHER }
+            .map { it.toEvent() }
+            .filter { voucher ->
+                val parsed = ConfederationProfileStatements.parseVoucher(voucher)
+                parsed != null && parsed.profileId == profileId && parsed.expiresAt >= now && voucher.pubKey in held.plan.groups
+            }
+            .distinctBy { it.pubKey }
+
+    private fun basicRefusalOf(held: Held, event: Event): String? = when {
         event.pubKey != held.confederation.id -> "The event is not authored by the confederation"
         event.kind !in SIGNABLE_KINDS -> "A confederation signs only its profile, its posts and its charter here"
         event.kind == ConfederationCharterEvent.KIND && !isTrueCharter(held, event) ->
@@ -151,13 +191,16 @@ object ConfederationSigningManager {
         content: String,
         nostrPrivateKey: ByteArray,
         createdAt: Long = Clock.System.now().epochSeconds,
+        /** For a kind:0: the groups' vouchers it is signed on, carried on the proposal (D5). */
+        vouchers: List<Event> = emptyList(),
     ): ConfederationSigningAttempt = mutex.withLock {
         val roomId = localChatRoom.chatRoom.id
         val held = held(database, roomId) ?: throw IllegalStateException("This device holds no confederation for this room")
         check(held.plan.seatsOf(userPublicKey).isNotEmpty()) { "Only someone who holds a role in the confederation can propose for it" }
         val id = EventHasher.hashId(roomId, createdAt, kind, tags, content)
         val event = Event(id, roomId, createdAt, kind, tags, content, "")
-        refusalOf(held, event)?.let { throw IllegalArgumentException(it) }
+        vouchers.forEach { ConfederationProfileManager.recordVoucher(database, it) }
+        refusalOf(database, held, event)?.let { throw IllegalArgumentException(it) }
 
         val attempt = ConfederationSigningAttempt(
             id = RandomInstance.bytes(32).toHex(),
@@ -169,11 +212,64 @@ object ConfederationSigningManager {
             stage = ConfederationSigningStage.SELECTING,
         )
         database.confederationCeremonyDao().upsertAttempt(attempt)
-        announce(database, attempt, ChatMessage.TYPE_CONFEDERATION_SIGNING_PROPOSED, "A proposal for the confederation to sign: ${describe(event)}")
-        broadcast(database, localChatRoom, attempt, ConfederationSigningEvents.PROPOSAL, event.toJson())
-        publishAvailability(database, localChatRoom, attempt, held, available = true)
+        if (event.kind == MetadataEvent.KIND) {
+            val carried = vouchersFor(database, held, event.id)
+            announce(database, attempt, ChatMessage.TYPE_CONFEDERATION_SIGNING_PROPOSED, profileLine(database, carried))
+            broadcast(database, localChatRoom, attempt, ConfederationSigningEvents.PROPOSAL, event.toJson(), carried.map { arrayOf(ConfederationSigningEvents.VOUCHER_TAG, it.toJson()) })
+            publishAvailabilityByGroup(database, localChatRoom, attempt, held, carried.map { it.pubKey }.toSet())
+            settleCrossing(database, localChatRoom, held, attempt, event.id)
+        } else {
+            announce(database, attempt, ChatMessage.TYPE_CONFEDERATION_SIGNING_PROPOSED, "A proposal for the confederation to sign: ${describe(event)}")
+            broadcast(database, localChatRoom, attempt, ConfederationSigningEvents.PROPOSAL, event.toJson())
+            publishAvailability(database, localChatRoom, attempt, held, available = true)
+        }
         advance(database, localChatRoom, attempt.id, nostrPrivateKey)
         database.confederationCeremonyDao().getAttempt(attempt.id)!!
+    }
+
+    /** The line a profile's signing writes in the confederation's room: whose word it is signed on. */
+    private suspend fun profileLine(database: GizaDatabase, vouchers: List<Event>): String =
+        "Signing the profile endorsed by " + vouchers.map { ConfederationManager.nameOf(database, it.pubKey) }.joinToString()
+
+    /**
+     * Two attempts over one kind:0 -- two people in the order who both thought it their turn -- end in
+     * the one whose id sorts first, on every device; the others are ended out loud (D6).
+     */
+    private suspend fun settleCrossing(database: GizaDatabase, room: LocalChatRoom, held: Held, attempt: ConfederationSigningAttempt, eventId: HexKey) {
+        val running = database.confederationCeremonyDao().getAttempts(held.confederation.id, attempt.userPublicKey)
+            .filter { it.isRunning && runCatching { Event.fromJson(it.eventJson).id }.getOrNull() == eventId }
+        if (running.size < 2) return
+        val keep = running.minBy { it.id }
+        running.filter { it.id != keep.id }.forEach { failOut(database, room, it, CROSSED) }
+    }
+
+    // ---- vouchers --------------------------------------------------------------------------------
+
+    /**
+     * Carries [voucher], which this device's group just signed, into the confederation's room for
+     * [userPublicKey], who holds a seat in that group: what the other role holders act on (D5).
+     * Several of the group's role holders send the same one; receivers keep one.
+     */
+    suspend fun postVoucher(database: GizaDatabase, userPublicKey: HexKey, voucher: Event) {
+        val parsed = ConfederationProfileStatements.parseVoucher(voucher) ?: return
+        val held = held(database, parsed.confederation) ?: return
+        if (held.plan.seatsOf(userPublicKey).none { it.group == voucher.pubKey }) return
+        val room = database.chatRoomDao().findChatRoomById(held.confederation.id) ?: return
+        val createdAt = Clock.System.now().epochSeconds
+        val content = voucher.toJson()
+        val tags = emptyArray<Array<String>>()
+        val id = EventHasher.hashId(userPublicKey, createdAt, ConfederationSigningEvents.VOUCHER, tags, content)
+        database.marmotInnerEventDao().upsert(
+            MarmotInnerEvent(
+                id = id,
+                publicKey = userPublicKey,
+                kind = ConfederationSigningEvents.VOUCHER,
+                createdAt = Instant.fromEpochSeconds(createdAt),
+                tags = tags,
+                content = content,
+                chatRoomId = room.chatRoom.id,
+            )
+        )
     }
 
     // ---- inbound ---------------------------------------------------------------------------
@@ -185,6 +281,15 @@ object ConfederationSigningManager {
         userPublicKey: HexKey,
         nostrPrivateKey: ByteArray,
     ) = mutex.withLock {
+        if (innerEvent.kind == ConfederationSigningEvents.VOUCHER) {
+            // From a role holder of the group that signed it; kept if it is that group's own.
+            val held = held(database, localChatRoom.chatRoom.id) ?: return@withLock
+            val voucher = Event.fromJsonOrNull(innerEvent.content) ?: return@withLock
+            if (held.plan.seatsOf(innerEvent.pubKey).none { it.group == voucher.pubKey }) return@withLock
+            if (ConfederationProfileStatements.parseVoucher(voucher)?.confederation != held.confederation.id) return@withLock
+            ConfederationProfileManager.recordVoucher(database, voucher)
+            return@withLock
+        }
         val attemptId = ConfederationSigningEvents.parseSessionId(innerEvent.tags) ?: return@withLock
         val held = held(database, localChatRoom.chatRoom.id) ?: run {
             logger.i("Signing message for ${localChatRoom.chatRoom.id.take(12)}, which is no confederation here; leaving it stored")
@@ -222,7 +327,8 @@ object ConfederationSigningManager {
             userPublicKey = userPublicKey,
             eventJson = event.toJson(),
         )
-        val refusal = refusalOf(held, event)
+        ConfederationSigningEvents.parseVouchers(innerEvent.tags).forEach { ConfederationProfileManager.recordVoucher(database, it) }
+        val refusal = refusalOf(database, held, event)
         if (refusal != null) {
             // Declined out loud, as a FROST member declines what it cannot check: this person's
             // roles will not sign, and the group can tell that from a phone in a pocket.
@@ -232,9 +338,33 @@ object ConfederationSigningManager {
             return database.confederationCeremonyDao().getAttempt(attemptId)
         }
         database.confederationCeremonyDao().upsertAttempt(attempt)
+        if (event.kind == MetadataEvent.KIND) {
+            // Nobody is asked: each seat's group has already said, by its voucher or by not giving
+            // one (docs/confederation-profile.md, D5).
+            val vouchers = vouchersFor(database, held, event.id)
+            announce(database, attempt, ChatMessage.TYPE_CONFEDERATION_SIGNING_PROPOSED, profileLine(database, vouchers))
+            publishAvailabilityByGroup(database, localChatRoom, attempt, held, vouchers.map { it.pubKey }.toSet())
+            replayStoredMessages(database, held, attempt)
+            settleCrossing(database, localChatRoom, held, attempt, event.id)
+            return database.confederationCeremonyDao().getAttempt(attemptId)
+        }
         announce(database, attempt, ChatMessage.TYPE_CONFEDERATION_SIGNING_PROPOSED, "A proposal for the confederation to sign: ${describe(event)}")
         replayStoredMessages(database, held, attempt)
         return database.confederationCeremonyDao().getAttempt(attemptId)
+    }
+
+    /**
+     * This person's answer for each of their seats, from what their groups said: yes where the seat's
+     * group vouched for the event, no where it did not. Says it as approved or declined, so nobody
+     * is asked.
+     */
+    private suspend fun publishAvailabilityByGroup(database: GizaDatabase, room: LocalChatRoom, attempt: ConfederationSigningAttempt, held: Held, vouched: Set<HexKey>) {
+        if (own(database, attempt, ConfederationSigningEvents.AVAILABILITY) != null) return
+        val seats = held.plan.seatsOf(attempt.userPublicKey)
+        val answers = seats.associate { it.group to if (it.group in vouched) ConfederationSigningEvents.YES else ConfederationSigningEvents.NO }
+        val now = Clock.System.now()
+        update(database, attempt) { if (answers.values.any { it == ConfederationSigningEvents.YES }) it.copy(approvedAt = now) else it.copy(declinedAt = now) }
+        publishOwn(database, room, attempt, ConfederationSigningEvents.AVAILABILITY, ConfederationRitualEvents.encodeByGroup(answers))
     }
 
     /**
@@ -274,7 +404,7 @@ object ConfederationSigningManager {
         val room = database.chatRoomDao().findChatRoomById(attempt.confederationId) ?: return@withLock
         val held = held(database, attempt.confederationId) ?: return@withLock
         // Checked again: what is signed has to be what this device would sign now.
-        refusalOf(held, Event.fromJson(attempt.eventJson))?.let { why ->
+        refusalOf(database, held, Event.fromJson(attempt.eventJson))?.let { why ->
             update(database, attempt) { it.copy(declinedAt = Clock.System.now(), failureReason = why) }
             publishAvailability(database, room, attempt, held, available = false)
             return@withLock
@@ -435,6 +565,13 @@ object ConfederationSigningManager {
             ConfederationManager.record(database, signed)
             if (attempt.proposerPublicKey == attempt.userPublicKey) database.confederationDao().markOwn(signed.id, attempt.id)
         }
+        // A profile its groups decided: filed under the confederation beside the change it came from,
+        // and owed to relays by the device that started the signing (docs/confederation-profile.md, D7).
+        if (signed.kind == MetadataEvent.KIND) {
+            val changeId = vouchersFor(database, held, signed.id, now = 0).firstNotNullOfOrNull { ConfederationProfileStatements.parseVoucher(it)?.changeId }
+            ConfederationProfileManager.recordProfile(database, signed, changeId)
+            if (attempt.proposerPublicKey == attempt.userPublicKey) database.confederationDao().markOwn(signed.id, attempt.id)
+        }
         logger.i("Confederation ${held.confederation.id.take(12)} signed ${signed.id.take(8)}")
     }
 
@@ -505,8 +642,15 @@ object ConfederationSigningManager {
     }
 
     /** Queues a rumor for the confederation's Marmot room, encrypted to the room as a group event. */
-    private suspend fun broadcast(database: GizaDatabase, room: LocalChatRoom, attempt: ConfederationSigningAttempt, kind: Kind, content: String) {
-        val tags = arrayOf(ConfederationSigningEvents.sessionTag(attempt.id))
+    private suspend fun broadcast(
+        database: GizaDatabase,
+        room: LocalChatRoom,
+        attempt: ConfederationSigningAttempt,
+        kind: Kind,
+        content: String,
+        extraTags: List<Array<String>> = emptyList(),
+    ) {
+        val tags = (listOf(ConfederationSigningEvents.sessionTag(attempt.id)) + extraTags).toTypedArray()
         val createdAt = Clock.System.now().epochSeconds
         val id = EventHasher.hashId(attempt.userPublicKey, createdAt, kind, tags, content)
         database.marmotInnerEventDao().upsert(

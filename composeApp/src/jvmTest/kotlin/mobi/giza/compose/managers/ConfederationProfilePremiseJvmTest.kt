@@ -115,11 +115,15 @@ class ConfederationProfilePremiseJvmTest {
         groups.setUp()
         val agora = groups.groups[0]
         val now = kotlin.time.Clock.System.now().epochSeconds
-        val tags = arrayOf(arrayOf("confederation", "aa".repeat(32)), arrayOf("profile", "bb".repeat(32)), arrayOf("e", "cc".repeat(32)))
+        // Signed the way Giza signs one: beside the seals of a change, in the same session
+        // (Phase 2 declines a voucher asked for on its own). The charter names the two groups.
+        val atlasKey = ByteArray(32).also { it[0] = 0x4b; it[31] = 1 }
+        val atlas = InboxWire.publicKeyOf(atlasKey)
+        val charter = signed(atlasKey, EventTemplate(now - 60, ConfederationKinds.CHARTER,
+            mobi.giza.compose.nostr.confederation.ConfederationCharterEvent.assembleTags("Atlas", groups.groups.map { it.roomId }, threshold = 2), ""))
+        groups.everyDevice.forEach { ConfederationManager.record(it.db, charter) }
         val sessionId = groups.signed(agora) { device ->
-            FrostSigningManager.proposeSigningBatch(
-                device.db, device.room(), device.publicKey, listOf(EventTemplate<Event>(now, 9438, tags, "")),
-            ).id
+            ConfederationProfileManager.proposeChange(device.db, device.room(), device.publicKey, atlas, emptyArray(), """{"name":"Atlas"}""").id
         }
         val voucher = agora.devices[2].db.groupSignedEventDao().getByChatRoomIdAndKind(agora.roomId, 9438)
             .single { it.frostSigningSessionId == sessionId }.toEvent()

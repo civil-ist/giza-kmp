@@ -21,6 +21,7 @@ import kotlinx.serialization.json.put
  * | 30393 | each selected | per role: its public nonce                                           |
  * | 30394 | each selected | per role: its confirmation of the transcript and the event           |
  * | 30395 | each selected | per role: its member partial                                         |
+ * | 30396 | a role holder | a group's signed voucher for a kind:0 (docs/confederation-profile.md) |
  * | 30399 | anyone        | failure, with a reason                                               |
  *
  * Only the selection needs a coordinator: approvals arrive in a different order on every device,
@@ -38,7 +39,21 @@ object ConfederationSigningEvents {
     const val PARTIALS: Kind = 30395
     const val FAILURE: Kind = 30399
 
-    val ALL: Set<Kind> = setOf(PROPOSAL, AVAILABILITY, SESSION, NONCES, CONFIRMATIONS, PARTIALS, FAILURE)
+    /**
+     * A group's voucher for a kind:0 its confederation is to sign, carried into the confederation's
+     * room by the group's role holders once the group has signed it (docs/confederation-profile.md,
+     * D5). No attempt yet, so no session tag: it is what an attempt is started from.
+     */
+    const val VOUCHER: Kind = 30396
+
+    /** On a 30390 over a kind:0: one signed 9438 per group that vouched for it. */
+    const val VOUCHER_TAG = "voucher"
+
+    val ALL: Set<Kind> = setOf(PROPOSAL, AVAILABILITY, SESSION, NONCES, CONFIRMATIONS, PARTIALS, VOUCHER, FAILURE)
+
+    /** The vouchers a 30390 carries, as the events they are. */
+    fun parseVouchers(tags: Array<Array<String>>): List<com.vitorpamplona.quartz.nip01Core.core.Event> =
+        tags.filter { it.size >= 2 && it[0] == VOUCHER_TAG }.mapNotNull { com.vitorpamplona.quartz.nip01Core.core.Event.fromJsonOrNull(it[1]) }
 
     /** Sent once per person, a value per role. */
     val PER_PERSON: Set<Kind> = setOf(AVAILABILITY, NONCES, CONFIRMATIONS, PARTIALS)

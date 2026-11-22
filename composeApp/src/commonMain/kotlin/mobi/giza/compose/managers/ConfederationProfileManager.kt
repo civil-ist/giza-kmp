@@ -376,6 +376,11 @@ object ConfederationProfileManager {
     suspend fun onSigned(database: GizaDatabase, session: FrostSigningSession, rumor: Event, signedEvents: List<Event>) {
         recordStatement(database, rumor, seal = null, inboxRoomId = session.chatRoomId)
         signedEvents.filter { it.kind == ConfederationKinds.VOUCHER && it.pubKey.equals(session.chatRoomId, ignoreCase = true) }
-            .forEach { recordVoucher(database, it) }
+            .forEach { voucher ->
+                recordVoucher(database, voucher)
+                // Into the confederation's room, where its role holders act on it (D5): from this
+                // device, if its owner holds one of the group's seats.
+                ConfederationSigningManager.postVoucher(database, session.userPublicKey, voucher)
+            }
     }
 }

@@ -573,6 +573,25 @@ Tests: extend `ConfederationSigningJvmTest`, three groups of three on nine devic
 - a kind:0 proposed directly in the room, which is refused;
 - a role holder who is no longer an admin of B still signs for B's seat on B's voucher.
 
+**Built.** `ConfederationSigningJvmTest` 13/13 (from 7): two groups' vouchers and the profile is signed
+on all nine devices with nobody asked, Ekklesia's seats saying no and every device reading the change
+as `PUBLISHED`; one group's voucher and nothing starts; the first in the order away and the second
+starting ten minutes later; a restart between nonces and confirmations, then the backoff, then a
+second attempt that signs; two attempts at once ending in the one whose id sorts first; and Phase 0's
+pin flipped (a kind:0 proposed in the room is refused with `THROUGH_GROUPS`). The direct-path cases
+now sign a post. Where it differs from the above:
+
+| what the phase said | what it turned out to be |
+|---|---|
+| the vouchers a 30390 carries, checked on arrival | checked, and **filed** (`recordVoucher`), so `refusalOf` reads them back from the table on approval and at the end: an attempt needs no new column |
+| `acceptProposal` sends 30391 "without asking anyone" | and marks the attempt approved, or declined where none of the person's seats vouched, so `isAwaitingApproval` is false and the signing screen asks nothing |
+| crossing attempts | settled the moment a device holds two running attempts over one kind:0, on proposing and on arrival: every device fails the same one out loud with `CROSSED` |
+| a role holder who is no longer an admin of B | holds by construction: the automatic answer reads only the seat's group's voucher and never the group's admins, so no case was added |
+| `ConfederationSigningManager.refusalOf` | also refuses a kind:0 older than one the confederation has already signed (`SUPERSEDED`), which the follow-through would otherwise sign for nothing |
+| 30396 | in `ConfederationSigningEvents.ALL`, so it travels as the signing's other messages do; `process` takes it before looking for a session tag, and keeps it only from a role holder of the group that signed it |
+| the confederation's room opens `ConfederationScreen` for its profile | its profile screen no longer offers an edit (`GroupNostrProfileViewModel`, `EditGroupNostrProfileViewModel`); the way from that room to the confederation's screen is Phase 7's |
+| the voucher premise (Phase 0, check 5) | now signs its voucher beside a real change's seals, since a voucher asked for on its own is declined |
+
 ### Phase 6: publishing and hearing (D7)
 
 - The kind:0 owed on the starter's device, sent by `ConfederationPublisher` to the publish set

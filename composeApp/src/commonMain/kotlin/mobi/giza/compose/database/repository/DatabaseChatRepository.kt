@@ -175,6 +175,9 @@ class DatabaseChatRepository(
             // A formed confederation's room, made by its coordinator's device.
             // docs/confederation.md, Phase 13.
             launch { ConfederationFollowThrough.observe(database = database, chatRepository = this@DatabaseChatRepository, keyPair = keyPair) }
+            // A change to a formed confederation's profile its groups endorsed, signed by the
+            // confederation with nobody asked. docs/confederation-profile.md, D6.
+            launch { mobi.giza.compose.managers.ConfederationProfileFollowThrough.observe(database = database, keyPair = keyPair) }
             keyPair.privKey?.let { secret ->
                 launch {
                     runCatching { ConfederationRitualManager.resumeRunning(database, keyPair.pubKey.toHex(), secret) }

@@ -33,6 +33,11 @@ import mobi.giza.compose.nostr.confederation.ConfederationCharterEvent
 import mobi.giza.compose.nostr.confederation.ConfederationRitualEvents
 import mobi.giza.compose.nostr.confederation.ConfederationSigningEvents
 import mobi.giza.compose.nostr.frost.GroupKeyStateEvent
+import mobi.giza.compose.nostr.confederation.ConfederationProfileChangeState
+import mobi.giza.compose.nostr.confederation.ConfederationProfileStatements
+import com.vitorpamplona.quartz.nip01Core.core.hexToByteArray
+import kotlin.time.Duration.Companion.hours
+import kotlin.time.Duration.Companion.minutes
 
 /**
  * A confederation signing as itself, one person per device (docs/confederation.md, Phase 14): a
@@ -105,7 +110,7 @@ class ConfederationSigningJvmTest {
         }
     }
 
-    private fun propose(kind: Int = MetadataEvent.KIND, content: String = """{"name":"Atlas","about":"A group of groups"}""") = runBlocking {
+    private fun propose(kind: Int = TextNoteEvent.KIND, content: String = "The first words of a group of groups") = runBlocking {
         ConfederationSigningManager.propose(proposer.db, proposer.room, proposer.person, kind, emptyArray(), content, proposer.nsec)
     }
 
@@ -116,7 +121,7 @@ class ConfederationSigningJvmTest {
     private fun attempts(attemptId: String) = runBlocking { devices.values.associate { it.person to it.db.confederationCeremonyDao().getAttempt(attemptId) } }
 
     @Test
-    fun `the confederation signs its profile, and every device holds it signed as the room`() {
+    fun `the confederation signs a post, and every device holds it signed as the room`() {
         val attempt = propose()
         pump()
         approve(attempt.id, people - 11)
@@ -129,8 +134,156 @@ class ConfederationSigningJvmTest {
 
         runBlocking {
             devices.values.forEach { d ->
-                val rows = d.db.groupSignedEventDao().getByChatRoomIdAndKind(confederation.id, MetadataEvent.KIND)
-                assertEquals("Atlas", assertNotNull(GroupNostrProfile.newestAmong(rows, confederation.id)).name())
+                assertEquals(listOf(signed.first().id), d.db.groupSignedEventDao().getByChatRoomIdAndKind(confederation.id, TextNoteEvent.KIND).map { it.id })
+            }
+        }
+    }
+
+    // ---- docs/confederation-profile.md, Phase 5: a profile on its groups' word ------------------
+
+    @Test
+    fun `a profile proposed in the room directly is refused, since it changes through its groups`() {
+        val failure = assertFailsWith<IllegalArgumentException> { propose(kind = MetadataEvent.KIND, content = """{"name":"Atlas"}""") }
+        assertEquals(ConfederationSigningManager.THROUGH_GROUPS, failure.message)
+    }
+
+    private val now get() = Clock.System.now().epochSeconds
+
+    /** Agora proposes a profile and Polis endorses it, every device holding both, as their inboxes would. */
+    private fun endorsedChange(content: String = """{"name":"Atlas","about":"A group of groups"}""", endorsers: List<Int> = listOf(1)): ConfederationProfileStatements.Change = runBlocking {
+        val rumor = ConfederationProfileStatements.change(
+            groups[0], groups.drop(1), confederation.id, 2, null, emptyArray(), content, now - 5, now + 1000,
+        )
+        val change = ConfederationProfileStatements.parseChange(rumor)!!
+        val answers = endorsers.map { i -> network.groupKeys[i] to ConfederationProfileStatements.endorsement(groups[i], change, now - 4) }
+        devices.values.forEach { d ->
+            ConfederationProfileManager.recordStatement(d.db, rumor, ConfederationStatementFixture.seal(network.groupKeys[0], rumor), null)
+            answers.forEach { (key, answer) -> ConfederationProfileManager.recordStatement(d.db, answer, ConfederationStatementFixture.seal(key, answer), null) }
+        }
+        change
+    }
+
+    /** [group]'s voucher for [change], as its quorum signs it, posted into the room by its role holder [poster]. */
+    private fun vouch(change: ConfederationProfileStatements.Change, group: Int, poster: Int) = runBlocking {
+        val template = ConfederationProfileStatements.voucherTemplate(change, now - 3)
+        val key = network.groupKeys[group]
+        val id = com.vitorpamplona.quartz.nip01Core.crypto.EventHasher.hashId(groups[group], template.createdAt, template.kind, template.tags, template.content)
+        val voucher = Event(id, groups[group], template.createdAt, template.kind, template.tags, template.content,
+            com.vitorpamplona.quartz.nip01Core.crypto.Nip01Crypto.sign(id.hexToByteArray(), key.value.toByteArray()).toHex())
+        val device = devices.getValue(npub(secret(poster)))
+        ConfederationProfileManager.recordVoucher(device.db, voucher)
+        ConfederationSigningManager.postVoucher(device.db, device.person, voucher)
+    }
+
+    /** The role holders in the follow-through's order: the roster's people, sorted. */
+    private val order get() = devices.values.sortedBy { it.person }
+
+    private fun sweep(at: Instant = Clock.System.now(), who: List<Device> = order) = runBlocking {
+        who.flatMap { ConfederationProfileFollowThrough.sweep(it.db, it.person, it.nsec, at) }
+    }
+
+    private fun profileAttempts(change: ConfederationProfileStatements.Change) = runBlocking {
+        devices.values.associate { d ->
+            d.person to d.db.confederationCeremonyDao().getAttempts(confederation.id, d.person)
+                .filter { Event.fromJson(it.eventJson).id == change.profileId }
+        }
+    }
+
+    @Test
+    fun `two groups' vouchers, and the profile is signed with nobody asked`() {
+        val change = endorsedChange()
+        vouch(change, group = 0, poster = 11)
+        vouch(change, group = 1, poster = 21)
+        pump()
+
+        val started = sweep()
+        assertEquals(1, started.size, "the first in the order starts it, and only they do")
+        pump()
+
+        profileAttempts(change).forEach { (person, list) ->
+            val attempt = list.single()
+            assertEquals(ConfederationSigningStage.COMPLETE, attempt.stage, "${person.take(6)}: ${attempt.failureReason}")
+            assertTrue(!ConfederationSigningManager.isAwaitingApproval(attempt), "nobody is asked")
+        }
+        runBlocking {
+            // Ekklesia did not vouch, so its admins' seats said no.
+            listOf(31, 32, 33).forEach { n ->
+                val said = devices.getValue(npub(secret(n))).db.confederationCeremonyDao()
+                    .getSigningMessage(profileAttempts(change).values.first().single().id, npub(secret(n)), ConfederationSigningEvents.AVAILABILITY)
+                assertEquals(mapOf(groups[2] to ConfederationSigningEvents.NO), ConfederationRitualEvents.decodeByGroup(said!!.payload))
+            }
+            devices.values.forEach { d ->
+                assertEquals(ConfederationProfileChangeState.PUBLISHED, ConfederationProfileManager.status(d.db, change.id)?.state, "on ${d.person.take(6)}")
+                assertEquals("Atlas", ConfederationProfileManager.profiles(d.db, confederation.id).newestProfile?.name())
+            }
+            assertEquals(1, started.single().let { a -> devices.values.first { it.person == a.userPublicKey } }.db.confederationDao().observeUnpublished().first()
+                .count { it.kind == MetadataEvent.KIND }, "the device that started it owes it to relays")
+        }
+    }
+
+    @Test
+    fun `with only one group's voucher there is nothing to start`() {
+        val change = endorsedChange(endorsers = emptyList())
+        vouch(change, group = 0, poster = 11)
+        pump()
+        assertEquals(emptyList(), sweep(Clock.System.now() + 1.hours))
+    }
+
+    @Test
+    fun `with the first in the order away, the second starts it ten minutes later`() {
+        val change = endorsedChange()
+        vouch(change, group = 0, poster = 11)
+        vouch(change, group = 1, poster = 21)
+        pump()
+        val rest = order.drop(1)
+        assertEquals(emptyList(), sweep(Clock.System.now() + 5.minutes, rest), "not yet")
+        val started = sweep(Clock.System.now() + 11.minutes, rest)
+        assertEquals(listOf(order[1].person), started.map { it.userPublicKey })
+    }
+
+    @Test
+    fun `an attempt lost to a restart is started again after the backoff, and signs`() {
+        val change = endorsedChange()
+        vouch(change, group = 0, poster = 11)
+        vouch(change, group = 1, poster = 21)
+        pump()
+        sweep()
+        pump(hold = { it.kind == ConfederationSigningEvents.NONCES })
+        ConfederationSigningManager.forgetSignersForTest()
+        pump()
+        profileAttempts(change).values.forEach { assertEquals(ConfederationSigningStage.FAILED, it.single().stage) }
+
+        assertEquals(emptyList(), sweep(Clock.System.now() + 5.minutes), "the backoff first")
+        assertEquals(1, sweep(Clock.System.now() + 11.minutes).size)
+        pump()
+        profileAttempts(change).forEach { (person, list) ->
+            assertEquals(ConfederationSigningStage.COMPLETE, list.last().stage, "${person.take(6)}: ${list.last().failureReason}")
+        }
+    }
+
+    @Test
+    fun `two attempts over one change end in the one whose id sorts first`() {
+        val change = endorsedChange()
+        vouch(change, group = 0, poster = 11)
+        vouch(change, group = 1, poster = 21)
+        pump()
+        val vouchers = runBlocking { ConfederationSigningManager.vouchersFor(proposer.db, ConfederationSigningManager.held(proposer.db, confederation.id)!!, change.profileId) }
+        val a = order[0]
+        val b = order[1]
+        val attempts = listOf(a, b).map { d ->
+            runBlocking {
+                ConfederationSigningManager.propose(d.db, d.room, d.person, 0, change.profile.tags, change.profile.content, d.nsec, change.profile.createdAt, vouchers)
+            }
+        }
+        pump()
+        val keep = attempts.minBy { it.id }.id
+        profileAttempts(change).forEach { (person, list) ->
+            list.forEach { attempt ->
+                if (attempt.id == keep) {
+                    assertEquals(ConfederationSigningStage.COMPLETE, attempt.stage, "${person.take(6)}: ${attempt.failureReason}")
+                } else {
+                    assertEquals(ConfederationSigningStage.FAILED, attempt.stage)
+                }
             }
         }
     }
