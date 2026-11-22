@@ -11,15 +11,17 @@ sealed interface ConfederationProposalUIState {
     data class Loaded(
         val localChatRoom: LocalChatRoom,
         val status: ConfederationStatus,
-        /** How to name each group on it, and the coordinator. */
+        /** How to name each group on it. */
         val names: Map<HexKey, String> = emptyMap(),
         /** A signing session this group has open over an answer, if any: one at a time. */
         val pendingSessionId: String? = null,
         /** Whether this device can put an answer to the group: an open room and a share. */
         val canSign: Boolean = false,
         val isActing: Boolean = false,
-        /** On the coordinator's device once every group has accepted: what it can say about forming it. */
+        /** Once every group has accepted, on every device: what it can say about forming it. */
         val outcome: ConfederationManager.Outcome? = null,
+        /** Whether this device's owner is an admin of one of the groups, and so holds a role (D8). */
+        val holdsRole: Boolean = false,
         /** The key ceremony this device holds for the proposal, once one is open. */
         val ceremony: ConfederationCeremony? = null,
     ) : ConfederationProposalUIState {

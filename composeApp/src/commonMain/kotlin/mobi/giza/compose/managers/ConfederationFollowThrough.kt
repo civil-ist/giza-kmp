@@ -3,7 +3,6 @@ package mobi.giza.compose.managers
 import co.touchlab.kermit.Logger
 import com.vitorpamplona.quartz.nip01Core.core.toHexKey
 import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
-import fr.acinq.bitcoin.utils.Either
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
@@ -11,12 +10,14 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.model.Confederation
-import mobi.giza.compose.nostr.confederation.ConfederationRitualEvents
+import com.vitorpamplona.quartz.nip01Core.core.HexKey
+import mobi.giza.compose.nostr.confederation.ConfederationRosterBuilder
 import mobi.giza.compose.repository.ChatRepository
 
 /**
- * The confederation's room, made by the coordinator's device once the key exists
- * (docs/confederation.md, Phase 13), in the shape of `CeremonyFollowThrough`.
+ * The confederation's room, made once the key exists by the device of the first of its people
+ * (docs/confederation.md, Phase 13, and docs/confederation-without-coordinator.md, D11), in the
+ * shape of `CeremonyFollowThrough`.
  *
  * The room is an ordinary keyed Marmot room: its id is derived from the confederation's key the way
  * every keyed room's is (D10), its routing address is random, and every role holder is a member and
@@ -48,7 +49,12 @@ object ConfederationFollowThrough {
             }
     }
 
-    /** Makes [confederation]'s room if this device coordinated it and the room is not here yet. */
+    /**
+     * Makes [confederation]'s room if this device's owner is the one who makes it and the room is
+     * not here yet: the first of the roster's people, sorted bytewise
+     * (docs/confederation-without-coordinator.md, D11). Nobody coordinated the ceremony, so the
+     * order is the only thing that can say who.
+     */
     suspend fun takeNextStep(
         database: GizaDatabase,
         chatRepository: ChatRepository,
@@ -58,12 +64,16 @@ object ConfederationFollowThrough {
     ): MarmotGroupCreation.Outcome? = mutex.withLock {
         if (database.chatRoomDao().findChatRoomById(confederation.id) != null) return@withLock null
         val ceremony = database.confederationCeremonyDao().getCeremony(confederation.ceremonyId) ?: return@withLock null
-        if (ceremony.coordinatorPublicKey != keyPair.pubKey.toHexKey()) return@withLock null
+        val plan = ConfederationRitualManager.planOf(ceremony) ?: return@withLock null
+        if (creatorOf(plan) != keyPair.pubKey.toHexKey()) return@withLock null
         createRoom(database, chatRepository, confederation, keyPair, keyPackageLookupTimeout)
     }
 
+    /** Who makes the room for [plan]'s confederation: the first of its people, sorted bytewise (D11). */
+    fun creatorOf(plan: ConfederationRosterBuilder.Plan): HexKey = plan.people.min()
+
     /**
-     * Creates [confederation]'s room. Any role holder may -- the coordinator's device does it on its
+     * Creates [confederation]'s room. Any role holder may -- [creatorOf]'s device does it on its
      * own -- and anybody else is refused: listing themselves as the creator would put a member into
      * a room the confederation never chose.
      */
@@ -79,8 +89,7 @@ object ConfederationFollowThrough {
         }
         val ceremony = database.confederationCeremonyDao().getCeremony(confederation.ceremonyId)
             ?: return MarmotGroupCreation.Outcome.Failed("This device holds no ceremony for this confederation.")
-        val plan = ConfederationRitualEvents.Opening.decode(ceremony.openingJson)
-            ?.let { ConfederationRitualManager.planFrom(it) as? Either.Right }?.value
+        val plan = ConfederationRitualManager.planOf(ceremony)
             ?: return MarmotGroupCreation.Outcome.Failed("This confederation's roster no longer reads.")
         val me = keyPair.pubKey.toHexKey()
         if (me !in plan.people) {

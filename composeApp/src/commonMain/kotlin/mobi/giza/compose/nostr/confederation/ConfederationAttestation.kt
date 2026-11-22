@@ -13,12 +13,15 @@ import mobi.giza.compose.extensions.toHex
  * ```
  * attestation_ref = TaggedHash(ATTESTATION_TAG, proposal id ‖ each group's acceptance id, in groupId order)
  *                   the proposal's own id standing for the proposing group's acceptance
- * ceremony id     = TaggedHash(CEREMONY_TAG, attestation_ref ‖ attempt as u32)
+ * ceremony id     = TaggedHash(CEREMONY_TAG, proposal id ‖ attempt as u32)
  * session seed    = TaggedHash(SEED_TAG, attestation_ref ‖ attempt as u32 ‖ every person's seed, in roster order)
  * ```
  *
  * Two devices holding the same statements compute the same three values; a group that told two
- * groups different things gives them different ones, which is how that is caught (D3).
+ * groups different things gives them different attestations, which is how that is caught (D3).
+ * The ceremony's id is the one value not made from the statements, on purpose: two devices that
+ * hold different ones still meet in the same ceremony, where the first message names the
+ * difference, rather than each waiting in a ceremony of its own for people who never come.
  *
  * The tags are hash inputs, spelled the house way for protocol tags (CLAUDE.md), and new: version
  * 1 of the attestation hashed public event ids, and these are rumor ids.
@@ -38,9 +41,9 @@ object ConfederationAttestation {
             ATTESTATION_TAG,
         )
 
-    /** The id of attempt [attempt] at the ceremony over [attestationRef]: the same on every device. */
-    fun ceremonyId(attestationRef: ByteVector32, attempt: Int): HexKey =
-        Crypto.taggedHash(attestationRef.toByteArray() + u32(attempt), CEREMONY_TAG).toByteArray().toHex()
+    /** The id of attempt [attempt] at the ceremony for [proposalId]: the same on every device. */
+    fun ceremonyId(proposalId: HexKey, attempt: Int): HexKey =
+        Crypto.taggedHash(proposalId.hexToByteArray() + u32(attempt), CEREMONY_TAG).toByteArray().toHex()
 
     /**
      * The session seed of attempt [attempt]: fresh as long as one person's [contributions] was,

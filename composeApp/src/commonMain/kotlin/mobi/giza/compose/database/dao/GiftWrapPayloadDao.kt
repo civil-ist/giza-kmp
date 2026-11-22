@@ -50,6 +50,15 @@ interface GiftWrapPayloadDao {
     )
     suspend fun getByChatRoomAndKinds(chatRoomId: String, kinds: List<Kind>): List<GiftWrapPayload>
 
+    /**
+     * Every payload of [kinds], in whichever room it was filed: a confederation's ceremony looks
+     * here for what was sent to it before its owner joined, since a sender whose statements differ
+     * from this device's names other people, and so another room
+     * (docs/confederation-without-coordinator.md, D3 and D8).
+     */
+    @Query("SELECT * FROM GiftWrapPayload WHERE kind IN (:kinds) ORDER BY createdAt ASC")
+    suspend fun getByKinds(kinds: List<Kind>): List<GiftWrapPayload>
+
     @Upsert
     suspend fun upsert(giftWrapPayload: GiftWrapPayload)
 

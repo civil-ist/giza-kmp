@@ -228,19 +228,14 @@ class LiveSubscriptionManager(
                 .sorted()
 
         /**
-         * What the confederation subscription asks for: every confederation event that names one
-         * of our keyed rooms -- a proposal inviting it, an answer addressed to it -- and every
-         * answer to a proposal still open on this device, whoever it is addressed to, so a
-         * proposal's progress is seen by every group on it (docs/confederation.md, Phase 5).
-         *
-         * Signed by groups and public, so nothing here is ours to decrypt and nothing is
-         * p-tagged to a person.
+         * What the confederation subscription asks for: every charter that names one of our keyed
+         * rooms (docs/confederation.md, Phase 15). It is the one confederation event still
+         * public; what groups say to each other about forming one goes between their inboxes
+         * (docs/confederation-without-coordinator.md, D12).
          */
-        internal fun confederationFilters(roomIds: List<HexKey>, openProposalIds: List<HexKey>): List<Filter> =
+        internal fun confederationFilters(roomIds: List<HexKey>): List<Filter> =
             roomIds.chunked(MAX_CONFEDERATION_IDS).map { chunk ->
-                Filter(kinds = ConfederationKinds.ALL.toList(), tags = mapOf("p" to chunk), limit = INITIAL_GROUP_HISTORY_LIMIT)
-            } + openProposalIds.chunked(MAX_CONFEDERATION_IDS).map { chunk ->
-                Filter(kinds = ConfederationKinds.ANSWERS.toList(), tags = mapOf("e" to chunk), limit = INITIAL_GROUP_HISTORY_LIMIT)
+                Filter(kinds = listOf(ConfederationKinds.CHARTER), tags = mapOf("p" to chunk), limit = INITIAL_GROUP_HISTORY_LIMIT)
             }
 
         /**
@@ -422,15 +417,13 @@ class LiveSubscriptionManager(
 
     /**
      * Keeps one subscription per public relay open on [confederationFilters], re-sent whenever
-     * the rooms or the open proposals change. Events go to [repository], never to the
+     * the rooms change. Events go to [repository], never to the
      * `NostrEvent` table (docs/confederation.md, Phase 5).
      */
     @OptIn(FlowPreview::class)
     private suspend fun followConfederations(publicKey: HexKey, keyPair: KeyPair, repository: ConfederationRepository) {
-        combine(
-            chatRepository.observeChatRoomListByPublicKey(publicKey).map(::confederationRoomIdsFrom).distinctUntilChanged(),
-            repository.observeOpenProposalIds(),
-        ) { roomIds, proposalIds -> confederationFilters(roomIds, proposalIds) }
+        chatRepository.observeChatRoomListByPublicKey(publicKey).map(::confederationRoomIdsFrom).distinctUntilChanged()
+            .map(::confederationFilters)
             .distinctUntilChanged()
             .debounce(GROUP_CHANGE_DEBOUNCE)
             .collectLatest { filters ->

@@ -57,7 +57,7 @@ class ConfederationProposalViewModel(
                     state.value = ConfederationProposalUIState.NotHeld
                     return@collect
                 }
-                val keys = status.proposal.groupPublicKeys + status.proposal.coordinator
+                val keys = status.proposal.groupPublicKeys
                 val names = keys.associateWith { confederationRepository.nameOf(it, chatRoomId) }
                 val acting = (state.value as? ConfederationProposalUIState.Loaded)?.isActing == true
                 state.value = ConfederationProposalUIState.Loaded(
@@ -72,6 +72,7 @@ class ConfederationProposalViewModel(
                     } else {
                         null
                     },
+                    holdsRole = status.adminLists.values.any { activeUserPublicKey in it.admins },
                     ceremony = ceremony,
                 )
             }
@@ -86,14 +87,17 @@ class ConfederationProposalViewModel(
         confederationRepository.proposeRejection(loaded.localChatRoom, activeUserPublicKey, proposalId, reason.trim())
     }
 
-    /** Opens the key ceremony, on the coordinator's device. docs/confederation.md, Phase 11. */
-    fun openCeremony(onSuccess: () -> Unit, onFailure: () -> Unit) {
+    /**
+     * Joins the key ceremony, as every admin of every group is offered once every group has
+     * accepted (docs/confederation-without-coordinator.md, D8).
+     */
+    fun joinCeremony(onSuccess: () -> Unit, onFailure: () -> Unit) {
         val loaded = state.value as? ConfederationProposalUIState.Loaded ?: return
         if (loaded.isActing) return
         state.update { (it as? ConfederationProposalUIState.Loaded)?.copy(isActing = true) ?: it }
         viewModelScope.launch(Dispatchers.IO) {
-            val opened = runCatching { confederationRepository.openCeremony(proposalId) }
-                .onFailure { logger.e("Could not open the key ceremony for $proposalId", it) }
+            val opened = runCatching { confederationRepository.joinCeremony(proposalId) }
+                .onFailure { logger.e("Could not join the key ceremony for $proposalId", it) }
                 .isSuccess
             state.update { (it as? ConfederationProposalUIState.Loaded)?.copy(isActing = false) ?: it }
             viewModelScope.launch(Dispatchers.Main) { if (opened) onSuccess() else onFailure() }

@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import mobi.giza.compose.nostr.confederation.ConfederationRitualEvents
+import mobi.giza.compose.database.model.ConfederationCeremony
 import mobi.giza.compose.repository.ConfederationRepository
 import mobi.giza.compose.ui.view.state.ConfederationRitualUIState
 import mobi.giza.compose.ui.view.state.ConfederationRitualUIState.Step
@@ -60,7 +61,6 @@ class ConfederationRitualViewModel(
                     val names = (plan.people + plan.groups).associateWith { confederationRepository.nameOf(it) }
                     val sent = { kind: Int -> messages.filter { it.kind == kind }.map { it.senderPublicKey }.toSet() }
                     val waiting = { kind: Int -> plan.people.filterNot { it in sent(kind) }.map { names.getValue(it) } }
-                    val combined = messages.any { it.kind == ConfederationRitualEvents.BROADCAST }
                     val acting = (state.value as? ConfederationRitualUIState.Loaded)?.isActing == true
                     state.value = ConfederationRitualUIState.Loaded(
                         ceremony = ceremony,
@@ -73,7 +73,6 @@ class ConfederationRitualViewModel(
                         steps = listOf(
                             Step(StepKind.HOST_KEYS, waiting(ConfederationRitualEvents.HOST_KEYS)),
                             Step(StepKind.CONTRIBUTIONS, waiting(ConfederationRitualEvents.DEALINGS)),
-                            Step(StepKind.COMBINED, if (combined) emptyList() else listOf(names[ceremony.coordinatorPublicKey] ?: ceremony.coordinatorPublicKey.take(8))),
                             Step(StepKind.AUTHORIZATIONS, waiting(ConfederationRitualEvents.AUTHORIZATIONS)),
                             Step(StepKind.SHARES_STORED, waiting(ConfederationRitualEvents.ACKNOWLEDGMENTS)),
                         ),
@@ -84,16 +83,17 @@ class ConfederationRitualViewModel(
         }
     }
 
-    fun join() = act { confederationRepository.joinCeremony(it) }
+    /** Joins this attempt, or after a failed one joins the next: Try again (docs/confederation-without-coordinator.md, D10). */
+    fun join() = act { confederationRepository.joinCeremony(it.proposalId) }
 
-    fun abandon() = act { confederationRepository.abandonCeremony(it) }
+    fun abandon() = act { confederationRepository.abandonCeremony(it.id) }
 
-    private fun act(action: suspend (String) -> Unit) {
+    private fun act(action: suspend (ConfederationCeremony) -> Unit) {
         val loaded = state.value as? ConfederationRitualUIState.Loaded ?: return
         if (loaded.isActing) return
         state.update { (it as? ConfederationRitualUIState.Loaded)?.copy(isActing = true) ?: it }
         viewModelScope.launch(Dispatchers.IO) {
-            runCatching { action(loaded.ceremony.id) }.onFailure { logger.e("Ceremony action failed", it) }
+            runCatching { action(loaded.ceremony) }.onFailure { logger.e("Ceremony action failed", it) }
             state.update { (it as? ConfederationRitualUIState.Loaded)?.copy(isActing = false) ?: it }
         }
     }

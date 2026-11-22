@@ -70,7 +70,7 @@ import mobi.giza.compose.resources.that_is_not_an_npub
 import mobi.giza.compose.resources.this_group_cannot_take_part_in_a_confederation
 import mobi.giza.compose.resources.this_group_discloses_its_admins
 import mobi.giza.compose.resources.this_group_has_no_public_profile
-import mobi.giza.compose.resources.you_will_coordinate_the_confederation
+import mobi.giza.compose.resources.proposing_shows_admins_to_the_groups
 import mobi.giza.compose.ui.composable.navigation.routes.FrostSigningRoute
 import mobi.giza.compose.ui.composable.navigation.routes.Route
 import mobi.giza.compose.ui.composable.widgets.Decorative
@@ -183,7 +183,7 @@ fun ProposeConfederationScreen(
                     verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.itemGap),
                 ) {
                     Text(
-                        text = stringResource(Res.string.you_will_coordinate_the_confederation),
+                        text = stringResource(Res.string.proposing_shows_admins_to_the_groups),
                         style = MaterialTheme.typography.bodyMedium,
                     )
                     if (!current.isAdmin) {

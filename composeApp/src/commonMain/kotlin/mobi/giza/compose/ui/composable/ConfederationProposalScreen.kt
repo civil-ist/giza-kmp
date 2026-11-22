@@ -50,11 +50,10 @@ import mobi.giza.compose.resources.confederation_groups
 import mobi.giza.compose.resources.confederation_groups_to_act
 import mobi.giza.compose.resources.confederation_proposal
 import mobi.giza.compose.resources.confederation_proposed_by
-import mobi.giza.compose.resources.coordinated_by
 import mobi.giza.compose.resources.every_group_accepted_admins_across_groups
 import mobi.giza.compose.resources.key_ceremony
-import mobi.giza.compose.resources.open_the_key_ceremony
-import mobi.giza.compose.resources.could_not_open_the_key_ceremony
+import mobi.giza.compose.resources.join_the_key_ceremony
+import mobi.giza.compose.resources.could_not_join_the_key_ceremony
 import mobi.giza.compose.resources.could_not_ask_the_group_to_answer
 import mobi.giza.compose.resources.open_the_signing_session
 import mobi.giza.compose.resources.open_until
@@ -117,7 +116,7 @@ fun ConfederationProposalScreen(
 
     val notify = rememberNotifier(rememberCoroutineScope())
     val couldNotAnswer = stringResource(Res.string.could_not_ask_the_group_to_answer)
-    val couldNotOpenCeremony = stringResource(Res.string.could_not_open_the_key_ceremony)
+    val couldNotJoinCeremony = stringResource(Res.string.could_not_join_the_key_ceremony)
     val identityCanSign = LocalCanSign.current
     val reasonField = rememberTextFieldState()
     val state by viewModel.uiState.collectAsState()
@@ -158,7 +157,6 @@ fun ConfederationProposalScreen(
                     Text(text = proposal.name, style = MaterialTheme.typography.headlineSmall)
                     Text(text = stateLabel(current.status.state), style = MaterialTheme.typography.labelLarge)
                     Text(text = stringResource(Res.string.confederation_proposed_by, nameOf(proposal.proposingGroup)))
-                    Text(text = stringResource(Res.string.coordinated_by, nameOf(proposal.coordinator)))
                     Text(text = stringResource(Res.string.confederation_groups_to_act, proposal.threshold, proposal.groups.size))
                     Text(
                         text = stringResource(Res.string.open_until, Instant.fromEpochSeconds(proposal.expiresAt).toFormattedTimeAndDateString()),
@@ -196,8 +194,9 @@ fun ConfederationProposalScreen(
                         )
                     }
 
-                    // The coordinator's end of Part A: each group's admins opened, and
-                    // what stands between them and a key ceremony. docs/confederation.md, Phase 8.
+                    // Once every group has accepted: what every admin's device can say about
+                    // forming it, and the join each of them is offered, nobody opening it first.
+                    // docs/confederation-without-coordinator.md, D7 and D8.
                     current.outcome?.let { outcome ->
                         HorizontalDivider()
                         Text(
@@ -210,17 +209,17 @@ fun ConfederationProposalScreen(
                         outcome.notes.forEach { note ->
                             Text(text = note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        if (outcome.ready && current.ceremony == null && identityCanSign) {
+                        if (outcome.ready && current.holdsRole && current.ceremony == null && identityCanSign) {
                             Button(
                                 modifier = Modifier.fillMaxWidth(),
                                 enabled = !current.isActing,
                                 onClick = {
-                                    viewModel.openCeremony(
+                                    viewModel.joinCeremony(
                                         onSuccess = { onNavigateToRoute(ConfederationRitualRoute(activeUserPublicKey, proposalId)) },
-                                        onFailure = { notify(couldNotOpenCeremony) },
+                                        onFailure = { notify(couldNotJoinCeremony) },
                                     )
                                 },
-                            ) { Text(stringResource(Res.string.open_the_key_ceremony)) }
+                            ) { Text(stringResource(Res.string.join_the_key_ceremony)) }
                         }
                     }
 

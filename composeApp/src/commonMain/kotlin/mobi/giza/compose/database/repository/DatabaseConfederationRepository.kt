@@ -30,7 +30,9 @@ import mobi.giza.compose.managers.RoomAdmins
 import mobi.giza.compose.nostr.confederation.ConfederationKinds
 import mobi.giza.compose.nostr.confederation.ConfederationStatus
 import mobi.giza.compose.managers.ConfederationManager
-import mobi.giza.compose.nostr.confederation.ConfederationProposalEvent
+import mobi.giza.compose.nostr.confederation.ConfederationStatements
+import mobi.giza.compose.managers.ConfederationRefusal
+import mobi.giza.compose.extensions.toHex
 import mobi.giza.compose.repository.ConfederationRepository
 
 class DatabaseConfederationRepository(
@@ -46,18 +48,11 @@ class DatabaseConfederationRepository(
         database.confederationCeremonyDao().observeMessages(sessionId)
 
     override fun ceremonyPlan(ceremony: ConfederationCeremony): ConfederationRosterBuilder.Plan? =
-        ConfederationRitualEvents.Opening.decode(ceremony.openingJson)
-            ?.let { ConfederationRitualManager.planFrom(it) as? Either.Right }
-            ?.value
+        ConfederationRitualManager.planOf(ceremony)
 
-    override suspend fun openCeremony(proposalId: HexKey): ConfederationCeremony {
-        val secret = activeIdentity.value?.nostrPrivateKey ?: throw IllegalStateException("This identity cannot sign")
-        return ConfederationRitualManager.open(database, proposalId, secret)
-    }
-
-    override suspend fun joinCeremony(sessionId: String) {
-        val secret = activeIdentity.value?.nostrPrivateKey ?: return
-        ConfederationRitualManager.join(database, sessionId, secret.value.toByteArray())
+    override suspend fun joinCeremony(proposalId: HexKey): ConfederationCeremony {
+        val secret = activeIdentity.value?.nostrPrivateKey ?: throw IllegalStateException("This identity cannot take part")
+        return ConfederationRitualManager.join(database, proposalId, secret.publicKey().xOnly().value.toHex(), secret.value.toByteArray())
     }
 
     override suspend fun abandonCeremony(sessionId: String) = ConfederationRitualManager.abandon(database, sessionId)
@@ -81,10 +76,8 @@ class DatabaseConfederationRepository(
     override fun observeConfederationsOf(groupPublicKey: HexKey): Flow<List<Confederation>> =
         database.confederationCeremonyDao().observeConfederationsOf(groupPublicKey)
 
-    override suspend fun outcome(proposalId: HexKey): ConfederationManager.Outcome? {
-        val secret = activeIdentity.value?.nostrPrivateKey ?: return null
-        return ConfederationManager.outcome(database, proposalId, secret)
-    }
+    override suspend fun outcome(proposalId: HexKey): ConfederationManager.Outcome? =
+        ConfederationManager.outcome(database, proposalId)
 
     override suspend fun record(event: Event): Boolean = ConfederationManager.record(database, event)
 
@@ -94,26 +87,12 @@ class DatabaseConfederationRepository(
     override suspend fun markPublished(eventId: HexKey, at: Instant) =
         database.confederationDao().markPublished(eventId, at)
 
-    override fun observeOpenProposalIds(): Flow<List<HexKey>> =
-        database.confederationDao().observeProposals()
-            .map { rows ->
-                val now = Clock.System.now().epochSeconds
-                rows.mapNotNull { ConfederationProposalEvent.parse(it.toEvent()) }
-                    .filterNot { it.isExpiredAt(now) }
-                    .map { it.id }
-                    .sorted()
-            }
-            .distinctUntilChanged()
-
-    override suspend fun relayHintsFor(proposalId: HexKey): List<String> =
-        ConfederationManager.proposal(database, proposalId)?.groups?.mapNotNull { it.relayHint }?.distinct().orEmpty()
-
     override fun observeStatusesNaming(groupPublicKey: HexKey): Flow<List<ConfederationStatus>> =
         database.confederationDao().observeEventsNaming(groupPublicKey).map { rows ->
             val now = Clock.System.now().epochSeconds
             rows.groupBy { it.proposalId }.values.mapNotNull { events ->
                 val proposal = events.firstOrNull { it.kind == ConfederationKinds.PROPOSAL && it.id == it.proposalId }
-                    ?.let { ConfederationProposalEvent.parse(it.toEvent()) } ?: return@mapNotNull null
+                    ?.let { ConfederationStatements.parseProposal(it.toEvent()) } ?: return@mapNotNull null
                 ConfederationManager.statusOf(proposal, events, now)
             }.sortedWith(compareByDescending<ConfederationStatus> { it.proposal.createdAt }.thenBy { it.proposal.id })
         }
@@ -121,7 +100,7 @@ class DatabaseConfederationRepository(
     override fun observeStatus(proposalId: HexKey): Flow<ConfederationStatus?> =
         database.confederationDao().observeEventsForProposal(proposalId).map { rows ->
             val proposal = rows.firstOrNull { it.kind == ConfederationKinds.PROPOSAL && it.id == proposalId }
-                ?.let { ConfederationProposalEvent.parse(it.toEvent()) } ?: return@map null
+                ?.let { ConfederationStatements.parseProposal(it.toEvent()) } ?: return@map null
             ConfederationManager.statusOf(proposal, rows)
         }
 
@@ -137,7 +116,7 @@ class DatabaseConfederationRepository(
     override suspend fun proposeConfederation(
         localChatRoom: LocalChatRoom,
         userPublicKey: HexKey,
-        invitees: List<ConfederationProposalEvent.Invitee>,
+        invitees: List<HexKey>,
         threshold: Int,
         name: String,
         expiresAt: Long,
@@ -154,17 +133,14 @@ class DatabaseConfederationRepository(
     override suspend fun proposeWithdrawal(localChatRoom: LocalChatRoom, userPublicKey: HexKey, proposalId: HexKey) =
         ConfederationManager.proposeWithdrawal(database, localChatRoom, userPublicKey, proposalId)
 
+    /** A session still signing a statement about [proposalId] in [chatRoomId]: its statement rides beside it. */
     override fun observePendingAnswer(chatRoomId: String, proposalId: HexKey): Flow<FrostSigningSession?> =
         database.frostSigningSessionDao().observeSessionsForChatRoom(chatRoomId).map { sessions ->
             sessions.firstOrNull { local ->
                 local.session.stage != FrostSigningStage.COMPLETE &&
                     local.session.stage != FrostSigningStage.FAILED &&
-                    local.items.any { item ->
-                        Event.fromJsonOrNull(item.unsignedEventJson)?.let { event ->
-                            event.kind in ConfederationKinds.ALL &&
-                                (event.id == proposalId || event.tags.any { it.size > 1 && it[0] == "e" && it[1] == proposalId })
-                        } == true
-                    }
+                    ConfederationRefusal.Carried.from(database.confederationDao().getSigning(local.session.id)).rumor
+                        ?.let { ConfederationStatements.proposalIdOf(it) } == proposalId
             }?.session
         }
 }

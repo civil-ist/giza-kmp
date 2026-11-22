@@ -34,7 +34,6 @@ import mobi.giza.compose.repository.ConfederationRepository
 import mobi.giza.compose.resources.Res
 import mobi.giza.compose.resources.abandon_the_key_ceremony
 import mobi.giza.compose.resources.ceremony_step_authorizations
-import mobi.giza.compose.resources.ceremony_step_combined
 import mobi.giza.compose.resources.ceremony_step_contributions
 import mobi.giza.compose.resources.ceremony_step_done
 import mobi.giza.compose.resources.ceremony_step_host_keys
@@ -183,7 +182,6 @@ private fun stepLabel(kind: StepKind): String = stringResource(
     when (kind) {
         StepKind.HOST_KEYS -> Res.string.ceremony_step_host_keys
         StepKind.CONTRIBUTIONS -> Res.string.ceremony_step_contributions
-        StepKind.COMBINED -> Res.string.ceremony_step_combined
         StepKind.AUTHORIZATIONS -> Res.string.ceremony_step_authorizations
         StepKind.SHARES_STORED -> Res.string.ceremony_step_shares_stored
     }

@@ -637,6 +637,43 @@ dealer who sent different dealings to two people fails at the 30384, naming them
 abandon, then **Try again** reaching a key in attempt 2 with a different seed; admins changed; a
 restart mid-round. The Phase 1 pins on the opening and the broadcast flip.
 
+**Phases 3, 4, 5 and 7 built, in one commit**, with schema 48 from Phase 2. They could not be split:
+a statement is an unsigned rumor, so a coordinator's opening that carried statements would have held
+nothing a participant could check, and the ceremony had to stop being opened in the same change that
+stopped Part A being public. Where the build chose differently from the phases above:
+
+| what the plan said | what it turned out to be |
+|---|---|
+| D8: ceremony id from `attestation_ref` and the attempt | **from the proposal's id and the attempt.** Built as planned, a group that told two groups different things gave their admins different ceremony ids, so each side waited in a ceremony of its own for people who never came, and the attestation check in the 30381 never ran. With the id from the proposal, every device meets in one ceremony and the first message names the group |
+| D8: the room every device derives | as planned; and a device replays a ceremony's waiting messages from **any** room (`GiftWrapPayloadDao.getByKinds`), since a sender whose statements differ names other people, and so another room |
+| Phase 7: `planFor(proposalId)` | `basisFor`, `planFrom(basis)` and `planOf(ceremony)`. The basis (the proposal and every acceptance, as rumors) is kept on the ceremony as `basisJson`, the renamed `openingJson` |
+| Phase 7: `join` makes the room if it is not here | and the ceremony row itself: nothing is made on a device until its owner joins. Messages that came before are replayed; a missed abandonment ends a late joiner's attempt at once |
+| D10: **Try again** | `join` after a failed or abandoned attempt joins the next one, so the screen needs no second button |
+| Phase 2: `ConfederationEvent` loses `publishedAt` and `ownSessionId` | kept: the charter is still owed to public relays by `ConfederationPublisher`. A statement's wraps are owed through `GroupInboxPublication`, by `InboxReplies.onSigned` as for a reply |
+| Phase 2: a manual migration | an `AutoMigration(47, 48)` with a spec: `@DeleteColumn` and `@RenameColumn`, and `onPostMigrate` dropping version 1's statements and every ceremony and confederation built on them |
+| Phase 3: `InboxMessages.build` | `InboxReplies.sealRumor`, which `InboxReplies.build` now calls; and `InboxRefusal.readSealed`, the reply's checks for any rumor kind, which the confederation's refusal calls |
+| D6: a statement's `confederation_invitation` | the seal that brought the proposal to this group, from the store; none for the proposing group's own statements |
+| D6: a 9433 withdrawal | built with any group as its author, so a group that tries to withdraw another's proposal is declined by its own signers (`NOT_PROPOSER`) rather than refused by the builder |
+| Phase 8: Phase 13's room | made, for now, by the first of the roster's people, sorted (`ConfederationFollowThrough.creatorOf`). The fallback and the tie are Phase 8 |
+| outcome: a group with no profile on this device stops the ceremony | a note, not a problem: every device computes it now, and a lookup that has not come back on one device would have stopped only that device's join |
+
+Tests, all passing: `ConfederationNetworkJvmTest` 7/7 on a harness of three groups of three, each
+with a real inbox ceremony (`ConfederationTestGroups`, now a harness, over a `GroupInboxHarness` that
+takes its dealer key and room name); `ConfederationDeclineJvmTest` 15/15 on the same;
+`ConfederationCeremonyJvmTest` 13/13 and `ConfederationSigningJvmTest` 7/7 on `ConfederationPeople`
+(every admin of every group with every statement filed beside its seal, from
+`ConfederationStatementFixture`); `ConfederationStorageJvmTest` 9/9; `ConfederationStatusTest` 11/11
+in place of the version 1 `ConfederationEventsTest`; `ConfederationRelayTest` 6/6, now only charters.
+`ConfederationSealPremiseJvmTest` went with the seal. **Not tested:** a member who is not an admin
+filing nothing from the supergroup is the inbox's own test (`GroupInboxReadJvmTest`), not repeated
+here; and a restart mid-round is covered only by every step being a function of stored messages,
+as before.
+
+Full `jvmTest` 1,776, all passing; `m3Audit`, `brandAudit` and `walletAudit` at their budgets;
+`compileDebugKotlinAndroid` builds. One earlier run of the suite ended in a segfault inside the
+bundled SQLite driver, during an `UnsignedNostrEvent` upsert on a background coroutine -- code this
+change does not touch, and it did not happen again.
+
 ### Phase 8: the room (D11)
 
 - `ConfederationFollowThrough.takeNextStep` creates the room on the device whose owner is first in the

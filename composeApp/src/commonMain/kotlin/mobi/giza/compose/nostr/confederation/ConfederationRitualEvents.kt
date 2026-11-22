@@ -10,39 +10,42 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
 /**
- * The confederation's key ceremony on the wire (docs/confederation.md, Phase 11): rumors in the
- * NIP-17 room the coordinator opens over every admin of every group, gift-wrapped per member
- * like the group's own ChillDKG ceremony (docs/shared-key-ceremony.md).
+ * The confederation's key ceremony on the wire (docs/confederation.md, Phase 11, as
+ * docs/confederation-without-coordinator.md, D8, took its coordinator out): rumors in the NIP-17
+ * room over every admin of every group, gift-wrapped per member like the group's own ChillDKG
+ * ceremony (docs/shared-key-ceremony.md). Nobody opens it and nobody relays it: every device
+ * builds the same room and the same roster from the statements it holds.
  *
  * A person who is an admin of two groups holds two roles and sends one message per step,
  * carrying a value for each of their roles keyed by group. Every receiver checks the sender is
  * that group's admin in the roster before it reads a value.
  *
- * | kind  | from        | carries                                                              |
- * |-------|-------------|----------------------------------------------------------------------|
- * | 30380 | coordinator | the opening: the 9430, every 9431, D7's conversation keys, the seed  |
- * | 30381 | each person | a host public key per role                                           |
- * | 30382 | each person | a dealer record and ciphertext vector per role                       |
- * | 30383 | coordinator | the roster as the coordinator built it, and the broadcast            |
- * | 30384 | each person | an authorization of the genesis per role                             |
- * | 30385 | each person | an acknowledgment per role: its share can be recovered from storage  |
- * | 30387 | anyone      | failure or abandonment, with a reason                                |
+ * | kind  | from        | carries                                                                          |
+ * |-------|-------------|----------------------------------------------------------------------------------|
+ * | 30381 | each person | a host public key per role, a seed contribution, and the attestation it built     |
+ * | 30382 | each person | a dealer record and ciphertext vector per role                                   |
+ * | 30384 | each person | an authorization of the genesis per role, and the hash of the broadcast it made  |
+ * | 30385 | each person | an acknowledgment per role: its share can be recovered from storage              |
+ * | 30387 | anyone      | failure or abandonment, with a reason                                            |
  *
- * There is no certificate message. Every device assembles the certified genesis itself from
- * the authorizations and acknowledgments it already holds: it needs no secret to do it, and a
- * device that builds its own cannot be handed someone else's. 30386 is left unused for that
- * reason, and 30388 for the investigation a decryption fault would start, which is not built.
+ * 30380 (a coordinator's opening) and 30383 (a coordinator's broadcast) are not sent any more:
+ * every device builds the opening from what its groups' inboxes hold, and computes the
+ * broadcast from the dealings, which needs no secret. 30386 is unused, since every device
+ * assembles the certified genesis itself, and 30388 for the investigation a decryption fault
+ * would start, which is not built.
+ *
+ * Every message names the ceremony (its id, derived from the statements and the attempt), the
+ * proposal and the attempt, so a device that does not hold every statement yet keeps it until it
+ * does.
  */
 object ConfederationRitualEvents {
-    const val OPENING: Kind = 30380
     const val HOST_KEYS: Kind = 30381
     const val DEALINGS: Kind = 30382
-    const val BROADCAST: Kind = 30383
     const val AUTHORIZATIONS: Kind = 30384
     const val ACKNOWLEDGMENTS: Kind = 30385
     const val FAILURE: Kind = 30387
 
-    val ALL: Set<Kind> = setOf(OPENING, HOST_KEYS, DEALINGS, BROADCAST, AUTHORIZATIONS, ACKNOWLEDGMENTS, FAILURE)
+    val ALL: Set<Kind> = setOf(HOST_KEYS, DEALINGS, AUTHORIZATIONS, ACKNOWLEDGMENTS, FAILURE)
 
     /** The messages each person sends once, one value per role. */
     val PER_PERSON: Set<Kind> = setOf(HOST_KEYS, DEALINGS, AUTHORIZATIONS, ACKNOWLEDGMENTS)
@@ -51,48 +54,100 @@ object ConfederationRitualEvents {
 
     const val SESSION_TAG = "confederation_ceremony"
     const val PROPOSAL_TAG = "confederation_proposal_id"
+    const val ATTEMPT_TAG = "confederation_attempt"
 
     fun sessionTag(sessionId: String): Array<String> = arrayOf(SESSION_TAG, sessionId)
 
     fun parseSessionId(tags: Array<Array<String>>): String? =
         tags.firstOrNull { it.size >= 2 && it[0] == SESSION_TAG }?.get(1)?.takeIf(ConfederationKinds::isHex32)
 
+    fun parseProposalId(tags: Array<Array<String>>): String? =
+        tags.firstOrNull { it.size >= 2 && it[0] == PROPOSAL_TAG }?.get(1)?.takeIf(ConfederationKinds::isHex32)
+
+    fun parseAttempt(tags: Array<Array<String>>): Int? =
+        tags.firstOrNull { it.size >= 2 && it[0] == ATTEMPT_TAG }?.get(1)?.toIntOrNull()?.takeIf { it >= 1 }
+
     private val json = Json { ignoreUnknownKeys = false }
 
     /**
-     * What the coordinator opens the ceremony with: the signed proposal and acceptances, a key that
-     * opens each acceptance (D7), and the session seed every role's steps take.
+     * What a ceremony is built from, on one device: the proposal and every other group's acceptance,
+     * as the statements this device's inboxes opened (D8). Kept on the ceremony, since every step
+     * rebuilds the roster's plan from it.
      */
-    data class Opening(
-        val proposalJson: String,
-        val acceptanceJsons: List<String>,
-        /** By acceptance event id: the NIP-44 conversation key that opens it, and nothing else. */
-        val conversationKeys: Map<HexKey, HexKey>,
-        val sessionSeed: HexKey,
-    ) {
+    data class Basis(val proposalJson: String, val acceptanceJsons: List<String>) {
         fun encode(): String = buildJsonObject {
-            put("v", 1)
+            put("v", 2)
             put("proposal", proposalJson)
             put("acceptances", JsonArray(acceptanceJsons.map(::JsonPrimitive)))
-            put("keys", JsonObject(conversationKeys.toSortedMap().mapValues { JsonPrimitive(it.value) }))
-            put("seed", sessionSeed)
         }.toString()
 
         companion object {
-            fun decode(content: String): Opening? = runCatching {
+            fun decode(content: String): Basis? = runCatching {
                 val obj = json.parseToJsonElement(content) as JsonObject
-                require((obj["v"] as JsonPrimitive).content == "1")
-                Opening(
+                require((obj["v"] as JsonPrimitive).content == "2")
+                Basis(
                     proposalJson = (obj["proposal"] as JsonPrimitive).content,
                     acceptanceJsons = (obj["acceptances"] as JsonArray).map { (it as JsonPrimitive).content },
-                    conversationKeys = (obj["keys"] as JsonObject).mapValues { (it.value as JsonPrimitive).content },
-                    sessionSeed = (obj["seed"] as JsonPrimitive).content.also { require(ConfederationKinds.isHex32(it)) },
                 )
             }.getOrNull()
         }
     }
 
-    /** One value per role, keyed by the role's group: a host key, an authorization, an acknowledgment. */
+    /**
+     * One person's 30381: a host key per role, keyed by group; their contribution to the session
+     * seed (D9); and the attestation they built, with the statement each group's admins came from,
+     * so a device that built another names the group whose statement differs (D3).
+     */
+    data class HostKeys(
+        val keys: Map<HexKey, HexKey>,
+        val seed: HexKey,
+        val attestation: HexKey,
+        val statements: Map<HexKey, HexKey>,
+    ) {
+        fun encode(): String = buildJsonObject {
+            put("keys", JsonObject(keys.toSortedMap().mapValues { JsonPrimitive(it.value) }))
+            put("seed", seed)
+            put("attestation", attestation)
+            put("statements", JsonObject(statements.toSortedMap().mapValues { JsonPrimitive(it.value) }))
+        }.toString()
+
+        companion object {
+            fun decode(content: String): HostKeys? = runCatching {
+                val obj = json.parseToJsonElement(content) as JsonObject
+                require(obj.keys == setOf("keys", "seed", "attestation", "statements"))
+                HostKeys(
+                    keys = (obj["keys"] as JsonObject).mapValues { (it.value as JsonPrimitive).content },
+                    seed = (obj["seed"] as JsonPrimitive).content.also { require(ConfederationKinds.isHex32(it)) },
+                    attestation = (obj["attestation"] as JsonPrimitive).content.also { require(ConfederationKinds.isHex32(it)) },
+                    statements = (obj["statements"] as JsonObject).mapValues { (it.value as JsonPrimitive).content },
+                )
+            }.getOrNull()
+        }
+    }
+
+    /**
+     * One person's 30384: an authorization per role, keyed by group, and the hash of the broadcast
+     * their device computed, so two devices that were dealt different things find out by name (D8).
+     */
+    data class Authorizations(val values: Map<HexKey, String>, val broadcast: HexKey) {
+        fun encode(): String = buildJsonObject {
+            put("authorizations", JsonObject(values.toSortedMap().mapValues { JsonPrimitive(it.value) }))
+            put("broadcast", broadcast)
+        }.toString()
+
+        companion object {
+            fun decode(content: String): Authorizations? = runCatching {
+                val obj = json.parseToJsonElement(content) as JsonObject
+                require(obj.keys == setOf("authorizations", "broadcast"))
+                Authorizations(
+                    values = (obj["authorizations"] as JsonObject).mapValues { (it.value as JsonPrimitive).content },
+                    broadcast = (obj["broadcast"] as JsonPrimitive).content.also { require(ConfederationKinds.isHex32(it)) },
+                )
+            }.getOrNull()
+        }
+    }
+
+    /** One value per role, keyed by the role's group: an acknowledgment, or a recovery package. */
     fun encodeByGroup(values: Map<HexKey, String>): String =
         JsonObject(values.toSortedMap().mapValues { JsonPrimitive(it.value) }).toString()
 
@@ -118,19 +173,4 @@ object ConfederationRitualEvents {
             Dealing((obj["record"] as JsonPrimitive).content, (obj["ciphertexts"] as JsonPrimitive).content)
         }
     }.getOrNull()
-
-    /** The coordinator's broadcast, with the roster it was made over so every device can compare its own. */
-    data class Broadcast(val roster: String, val broadcast: String) {
-        fun encode(): String = buildJsonObject {
-            put("roster", roster)
-            put("broadcast", broadcast)
-        }.toString()
-
-        companion object {
-            fun decode(content: String): Broadcast? = runCatching {
-                val obj = json.parseToJsonElement(content) as JsonObject
-                Broadcast((obj["roster"] as JsonPrimitive).content, (obj["broadcast"] as JsonPrimitive).content)
-            }.getOrNull()
-        }
-    }
 }

@@ -1,0 +1,133 @@
+package mobi.giza.compose.managers
+
+import androidx.room3.Room
+import com.vitorpamplona.quartz.nip01Core.core.Event
+import com.vitorpamplona.quartz.nip01Core.core.HexKey
+import fr.acinq.bitcoin.Crypto
+import fr.acinq.bitcoin.PrivateKey
+import kotlin.time.Clock
+import kotlin.time.Instant
+import mobi.giza.compose.database.GizaDatabase
+import mobi.giza.compose.database.builder.getRoomDatabase
+import mobi.giza.compose.database.model.ConfederationCeremony
+import mobi.giza.compose.database.model.GiftWrapPayload
+import mobi.giza.compose.database.model.NostrEvent
+import mobi.giza.compose.database.model.Profile
+import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
+import mobi.giza.compose.extensions.toHex
+import mobi.giza.compose.nostr.confederation.ConfederationRitualEvents
+
+/**
+ * Every admin of every group a confederation names, one person to a device, each holding every
+ * group's statement as their inboxes would have opened them, for the key ceremony
+ * (docs/confederation-without-coordinator.md, D8). The statements come from
+ * [ConfederationStatementFixture]; the inboxes themselves are [ConfederationTestGroups]'s business.
+ *
+ * Each device makes the ceremony's NIP-17 room up front, as the inbound path would on the first
+ * message, and [pump] ferries gift wraps between them, stored first.
+ */
+class ConfederationPeople(
+    /** Each group's admins, by the number [secret] makes a person's key from. A number in two groups is one person. */
+    val adminsByGroup: List<List<Int>>,
+    tag: Int = 0x61,
+    val names: List<String> = listOf("Agora", "Polis", "Ekklesia").take(adminsByGroup.size),
+) {
+    private val tagByte = tag.toByte()
+    fun secret(n: Int) = PrivateKey(ByteArray(32).also { it[0] = tagByte; it[31] = n.toByte() })
+    fun npub(n: Int): HexKey = npub(secret(n))
+    fun npub(key: PrivateKey): HexKey = key.publicKey().xOnly().value.toHex()
+
+    val groupKeys = adminsByGroup.indices.map { secret(it + 1) }
+    val groups = groupKeys.map(::npub)
+
+    inner class Device(val secret: PrivateKey, val db: GizaDatabase) {
+        val person = npub(secret)
+        lateinit var room: LocalChatRoom
+        val received = mutableSetOf<String>()
+        val nsec: ByteArray get() = secret.value.toByteArray()
+    }
+
+    val devices = linkedMapOf<HexKey, Device>()
+    lateinit var proposal: Event
+    lateinit var acceptances: List<Event>
+    val proposalId: HexKey get() = proposal.id
+
+    fun device(n: Int): Device = devices.getValue(npub(n))
+
+    /**
+     * The statements, and a device per person holding them. [statementsFor] chooses which a device
+     * holds; every one, by default.
+     */
+    suspend fun setUp(statementsFor: (Device) -> List<Pair<PrivateKey, Event>> = { everyStatement() }) {
+        val now = Clock.System.now().epochSeconds
+        proposal = ConfederationStatementFixture.proposal(
+            groupKeys[0], groups, adminsByGroup[0].map(::npub), createdAt = now - 10, expiresAt = now + 1000,
+        )
+        acceptances = groupKeys.drop(1).mapIndexed { i, key ->
+            ConfederationStatementFixture.acceptance(key, proposal, adminsByGroup[i + 1].map(::npub), createdAt = now - 5)
+        }
+        val people = adminsByGroup.flatten().distinct()
+        people.map(::secret).forEach { key ->
+            val db = getRoomDatabase(Room.inMemoryDatabaseBuilder<GizaDatabase>())
+            (people.map(::npub)).forEach { member -> profile(db, member, member.take(6)) }
+            groups.forEachIndexed { i, group -> profile(db, group, names[i]) }
+            val device = Device(key, db)
+            devices[device.person] = device
+            statementsFor(device).forEach { (by, rumor) -> ConfederationStatementFixture.file(db, by, rumor) }
+            device.room = db.nostrNip17Dao().createNip17ChatRoom(device.person, people.map(::npub).filter { it != device.person }, "Atlas")!!
+        }
+    }
+
+    fun everyStatement(): List<Pair<PrivateKey, Event>> = listOf(groupKeys[0] to proposal) + groupKeys.drop(1).zip(acceptances)
+
+    private suspend fun profile(db: GizaDatabase, key: HexKey, name: String) {
+        val eventId = Crypto.sha256(key.encodeToByteArray()).toHex()
+        db.nostrEventDao().upsert(NostrEvent(id = eventId, pubKey = key, kind = 0, tags = emptyArray(), content = "{}", sig = "0".repeat(128)))
+        db.profileDao().upsert(Profile(publicKey = key, nostrEventId = eventId, displayName = name, createdAt = Instant.fromEpochSeconds(1_790_000_000)))
+    }
+
+    /**
+     * Ferries every queued ceremony message to every other device, until nothing moves. [tamper]
+     * may change or drop (null) what one device receives from another.
+     */
+    suspend fun pump(tamper: (from: Device, to: Device, payload: GiftWrapPayload) -> GiftWrapPayload? = { _, _, it -> it }) {
+        var moved = true
+        while (moved) {
+            moved = false
+            for (from in devices.values) for (to in devices.values) {
+                if (from === to) continue
+                from.db.giftWrapPayloadDao().getByChatRoomAndKinds(from.room.chatRoom.id, ConfederationRitualEvents.ALL.toList())
+                    .filter { it.publicKey == from.person }
+                    .sortedBy { it.createdAt }
+                    .forEach { original ->
+                        if (!to.received.add(original.id)) return@forEach
+                        moved = true
+                        val queued = tamper(from, to, original) ?: return@forEach
+                        to.db.giftWrapPayloadDao().upsert(queued.copy(chatRoomId = to.room.chatRoom.id))
+                        ConfederationRitualManager.process(
+                            to.db, to.room,
+                            Event(queued.id, queued.publicKey, queued.createdAt.epochSeconds, queued.kind, queued.tags, queued.content, ""),
+                            to.person, to.nsec,
+                        )
+                    }
+            }
+        }
+    }
+
+    /** Every device but [except] joins: what each admin is offered, nobody opening it first. */
+    suspend fun joinAll(except: Set<HexKey> = emptySet()) {
+        devices.values.filter { it.person !in except }.forEach { join(it) }
+    }
+
+    suspend fun join(device: Device): ConfederationCeremony =
+        ConfederationRitualManager.join(device.db, proposalId, device.person, device.nsec)
+
+    /** Each device's latest ceremony for the proposal, or null where its owner never joined. */
+    suspend fun ceremonies(): Map<HexKey, ConfederationCeremony?> =
+        devices.values.associate { it.person to it.db.confederationCeremonyDao().getLatestForProposal(proposalId) }
+
+    fun close() {
+        RoomAdmins.override = null
+        devices.values.forEach { it.db.close() }
+    }
+}

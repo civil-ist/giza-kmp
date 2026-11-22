@@ -42,6 +42,10 @@ class GroupInboxHarness(
     /** Members of the room who are not admins and hold no share. */
     watchers: List<String> = emptyList(),
     val threshold: Int = 2,
+    /** The group's signing key, as a trusted dealer's: different groups in one test need different ones. */
+    dealerSecret: String = "1c0ffee0000000000000000000000000000000000000000000000000000000a1",
+    /** The room's name on every device. */
+    val subject: String = "#Ekklesia",
 ) {
     val secrets: Map<String, ByteArray> = (names + watchers).associateWith { Crypto.sha256("giza inbox $it".encodeToByteArray()) }
     val keyOf: Map<String, HexKey> = secrets.mapValues { KeyPair(it.value).pubKey.toHexKey() }
@@ -49,7 +53,7 @@ class GroupInboxHarness(
     val everyone: List<HexKey> = (names + watchers).map { keyOf.getValue(it) }
 
     val keyMaterial: KeyMaterial = Frost.trustedDealerKeygen(
-        thresholdSecretKey = PrivateKey(ByteVector32("1c0ffee0000000000000000000000000000000000000000000000000000000a1")),
+        thresholdSecretKey = PrivateKey(ByteVector32(dealerSecret)),
         nParticipants = names.size,
         threshold = threshold,
     )
@@ -66,7 +70,9 @@ class GroupInboxHarness(
 
     init {
         ExperimentalFeatures.groupInboxOverride = true
-        RoomAdmins.override = { id -> if (id == roomId) RoomAdmins(admins, governed = false) else null }
+        // Beside any other harness's room: several groups can share one test.
+        val previous = RoomAdmins.override
+        RoomAdmins.override = { id -> if (id == roomId) RoomAdmins(admins, governed = false) else previous?.invoke(id) }
     }
 
     fun close() {
@@ -102,7 +108,7 @@ class GroupInboxHarness(
             ChatRoom(
                 id = roomId,
                 userPublicKey = publicKey,
-                subject = "#Ekklesia",
+                subject = subject,
                 description = SharedKeyDerivation.describe("Admins of the group."),
                 mlsGroupState = "00",
             )

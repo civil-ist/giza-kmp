@@ -43,9 +43,10 @@ import mobi.giza.compose.repository.ConfederationRepository
 import mobi.giza.compose.repository.NostrRepository
 
 /**
- * The confederation on the wire (docs/confederation.md, Phase 5): what the live subscription
- * asks for, where what arrives goes, and the publisher that keeps at an owed event until a
- * relay takes it.
+ * The confederation on the public wire (docs/confederation.md, Phase 5, narrowed by
+ * docs/confederation-without-coordinator.md, D12): the live subscription asks only for charters,
+ * what arrives goes to the confederation, and the publisher keeps at an owed charter until a relay
+ * takes it. A group's statements go between inboxes and are not here.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class ConfederationRelayTest {
@@ -60,37 +61,44 @@ class ConfederationRelayTest {
     // --- the subscription
 
     @Test
-    fun `it asks every public relay for what names our rooms and what answers open proposals`() = runTest {
+    fun `it asks every public relay for the charters that name our rooms, and nothing else`() = runTest {
         ExperimentalFeatures.confederationOverride = true
         val transport = ConfederationLiveTransport()
-        val repository = FakeConfederationRepository(openIds = listOf("p1"))
+        val repository = FakeConfederationRepository()
         val running = start(transport, listOf(room("room-a"), room("dm", mlsGroupState = null)), repository)
         settle()
 
         val opened = transport.opened.filter { it.reqCommand.subId == CONFEDERATION_SUB_ID }
         assertEquals(Relays.eventPublishRelaySet.map { it.url }.toSet(), opened.map { it.relayUrl }.toSet())
         val filters = opened.first().reqCommand.filters
+        assertEquals(1, filters.size, "no filter for a proposal's answers: they arrive in the inbox")
         assertEquals(mapOf("p" to listOf("room-a")), filters[0].tags, "a NIP-17 room is never named")
-        assertEquals(ConfederationKinds.ALL.toList(), filters[0].kinds)
-        assertEquals(mapOf("e" to listOf("p1")), filters[1].tags)
-        assertEquals(ConfederationKinds.ANSWERS.toList(), filters[1].kinds)
+        assertEquals(listOf(ConfederationKinds.CHARTER), filters[0].kinds)
 
         running.cancelAndJoin()
     }
 
     @Test
-    fun `a new proposal widens what it asks for`() = runTest {
+    fun `a new room widens what it asks for`() = runTest {
         ExperimentalFeatures.confederationOverride = true
         val transport = ConfederationLiveTransport()
-        val repository = FakeConfederationRepository(openIds = emptyList())
-        val running = start(transport, listOf(room("room-a")), repository)
+        val rooms = MutableStateFlow(listOf(room("room-a")))
+        val running = launch {
+            LiveSubscriptionManager(
+                relaysSocketManager = transport,
+                nostrRepository = ConfederationRecordingNostr(),
+                chatRepository = ConfederationRooms(rooms),
+                isForeground = MutableStateFlow(true),
+                confederationRepository = FakeConfederationRepository(),
+            ).observe(keyPair)
+        }
         settle()
 
-        repository.openIds.value = listOf("p2")
+        rooms.value = listOf(room("room-a"), room("room-b"))
         settle()
 
         val latest = transport.opened.last { it.reqCommand.subId == CONFEDERATION_SUB_ID }
-        assertEquals(mapOf("e" to listOf("p2")), latest.reqCommand.filters[1].tags)
+        assertEquals(mapOf("p" to listOf("room-a", "room-b")), latest.reqCommand.filters[0].tags)
 
         running.cancelAndJoin()
     }
@@ -99,7 +107,7 @@ class ConfederationRelayTest {
     fun `what arrives is filed as the confederation's, never as a nostr event`() = runTest {
         ExperimentalFeatures.confederationOverride = true
         val transport = ConfederationLiveTransport()
-        val repository = FakeConfederationRepository(openIds = emptyList())
+        val repository = FakeConfederationRepository()
         val nostr = ConfederationRecordingNostr()
         val running = start(transport, listOf(room("room-a")), repository, nostr)
         settle()
@@ -120,7 +128,7 @@ class ConfederationRelayTest {
     fun `with the feature off it asks for nothing`() = runTest {
         ExperimentalFeatures.confederationOverride = false
         val transport = ConfederationLiveTransport()
-        val running = start(transport, listOf(room("room-a")), FakeConfederationRepository(openIds = listOf("p1")))
+        val running = start(transport, listOf(room("room-a")), FakeConfederationRepository())
         settle()
 
         assertTrue(transport.opened.none { it.reqCommand.subId == CONFEDERATION_SUB_ID })
@@ -131,8 +139,8 @@ class ConfederationRelayTest {
     // --- the publisher
 
     @Test
-    fun `an owed event goes to the publish set and the proposal's hints, and is marked once a relay takes it`() = runTest {
-        val repository = FakeConfederationRepository(openIds = emptyList(), hints = listOf("wss://hint.example"))
+    fun `an owed charter goes to the publish set, and is marked once a relay takes it`() = runTest {
+        val repository = FakeConfederationRepository()
         repository.owed.value = listOf(owed("ev-1"))
         val transport = ConfederationFakePublisher(accept = true)
 
@@ -140,7 +148,6 @@ class ConfederationRelayTest {
         settle()
 
         val asked = transport.asked.single()
-        assertTrue("wss://hint.example" in asked.second)
         assertTrue(Relays.eventPublishRelaySet.map { it.url }.all { it in asked.second })
         assertEquals(listOf("ev-1"), repository.published)
 
@@ -149,7 +156,7 @@ class ConfederationRelayTest {
 
     @Test
     fun `an event no relay takes is tried again, later`() = runTest {
-        val repository = FakeConfederationRepository(openIds = emptyList())
+        val repository = FakeConfederationRepository()
         repository.owed.value = listOf(owed("ev-1"))
         val transport = ConfederationFakePublisher(accept = false)
 
@@ -196,13 +203,13 @@ class ConfederationRelayTest {
 
     private fun wire(id: String) = NostrEvent(
         id = id, pubKey = "a".repeat(64), createdAt = Instant.fromEpochSeconds(1_000),
-        kind = ConfederationKinds.PROPOSAL, tags = emptyArray(), content = "", sig = "",
+        kind = ConfederationKinds.CHARTER, tags = emptyArray(), content = "", sig = "",
     )
 
     private fun owed(id: String) = ConfederationEvent(
-        id = id, kind = ConfederationKinds.ACCEPTANCE, pubKey = "a".repeat(64), proposalId = "p1",
+        id = id, kind = ConfederationKinds.CHARTER, pubKey = "a".repeat(64), proposalId = id,
         eventCreatedAt = 1_000,
-        eventJson = Event(id, "a".repeat(64), 1_000, ConfederationKinds.ACCEPTANCE, emptyArray(), "", "").toJson(),
+        eventJson = Event(id, "a".repeat(64), 1_000, ConfederationKinds.CHARTER, emptyArray(), "", "").toJson(),
         ownSessionId = "s1",
     )
 }
@@ -242,11 +249,7 @@ private class ConfederationFakePublisher(var accept: Boolean) : EventPublishTran
     }
 }
 
-private class FakeConfederationRepository(
-    openIds: List<HexKey>,
-    private val hints: List<String> = emptyList(),
-) : ConfederationRepository by ConfederationRepository.NO_OP_CONFEDERATION_REPOSITORY {
-    val openIds = MutableStateFlow(openIds)
+private class FakeConfederationRepository : ConfederationRepository by ConfederationRepository.NO_OP_CONFEDERATION_REPOSITORY {
     val owed = MutableStateFlow<List<ConfederationEvent>>(emptyList())
     val recorded = mutableListOf<Event>()
     val published = mutableListOf<HexKey>()
@@ -261,9 +264,6 @@ private class FakeConfederationRepository(
         published += eventId
         owed.value = owed.value.filterNot { it.id == eventId }
     }
-
-    override fun observeOpenProposalIds(): Flow<List<HexKey>> = openIds
-    override suspend fun relayHintsFor(proposalId: HexKey): List<String> = hints
 }
 
 private class ConfederationRooms(private val rooms: StateFlow<List<LocalChatRoom>>) : ChatRepository by ChatRepository.NO_OP_CHAT_REPOSITORY {

@@ -21,8 +21,10 @@ import mobi.giza.compose.nostr.Relays
 import mobi.giza.compose.repository.ConfederationRepository
 
 /**
- * Sends the confederation events this device signed for to relays, and keeps trying until one
- * takes each (docs/confederation.md, D9).
+ * Sends the charters this device's confederation signing proposed to relays, and keeps trying
+ * until one takes each (docs/confederation.md, Phase 15). A group's statements about a
+ * confederation are not sent here: they go to the other groups' inboxes, owed by the inbox's
+ * publisher (docs/confederation-without-coordinator.md, D12).
  *
  * Not through the `BroadcastNostrEventRequest` queue: that hangs off a `NostrEvent` row, and a
  * row for a group's event would put it in the home feed and make the group a `Profile`
@@ -54,7 +56,7 @@ class ConfederationPublisher(
 
     /** Sends [event] to every relay it should reach. Whether any accepted it. */
     suspend fun publish(event: ConfederationEvent): Boolean {
-        val targets = (Relays.eventPublishRelaySet.map { it.url } + repository.relayHintsFor(event.proposalId))
+        val targets = Relays.eventPublishRelaySet.map { it.url }
             .map { it.trim() }
             .filter { it.startsWith("wss://") || it.startsWith("ws://") }
             .distinct()

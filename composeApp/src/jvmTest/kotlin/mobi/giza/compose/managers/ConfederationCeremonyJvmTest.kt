@@ -40,7 +40,6 @@ import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.builder.getRoomDatabase
 import mobi.giza.compose.database.model.ConfederationCeremony
 import mobi.giza.compose.database.model.ConfederationCeremonyStage
-import mobi.giza.compose.database.model.GiftWrapPayload
 import mobi.giza.compose.database.model.NostrEvent
 import mobi.giza.compose.database.model.Profile
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
@@ -49,121 +48,56 @@ import mobi.giza.compose.nostr.confederation.ConfederationRitualEvents
 import mobi.giza.compose.nostr.confederation.ConfederationRosterBuilder
 
 /**
- * A confederation's key ceremony across devices, one person to a device (docs/confederation.md,
- * Phase 11): gift wraps ferried between devices, every round run by `ConfederationDkg` on the
- * device of the role it belongs to, and at the end the same key on every device -- a key that
- * signs as the confederation's room, once each device's recovery package is opened back into its
- * share.
+ * A confederation's key ceremony across devices, one person to a device, with nobody coordinating
+ * it (docs/confederation.md, Phase 11, and docs/confederation-without-coordinator.md, Phase 7):
+ * every admin joins on their own once their device holds every group's statement, gift wraps are
+ * ferried between devices, every round is run by `ConfederationDkg` on the device of the role it
+ * belongs to -- the broadcast included -- and at the end the same key on every device, a key that
+ * signs as the confederation's room once each device's recovery package is opened into its share.
  */
 class ConfederationCeremonyJvmTest {
-    private fun secret(n: Int) = PrivateKey(ByteArray(32).also { it[0] = 0x61; it[31] = n.toByte() })
-    private fun npub(key: PrivateKey): HexKey = key.publicKey().xOnly().value.toHex()
-
-    private val groupKeys = (1..3).map { secret(it) }
-    private val groups = groupKeys.map(::npub)
-
-    private inner class Device(val secret: PrivateKey, val db: GizaDatabase) {
-        val person = npub(secret)
-        lateinit var room: LocalChatRoom
-        val received = mutableSetOf<String>()
-    }
-
-    private val devices = mutableMapOf<HexKey, Device>()
+    private var people: ConfederationPeople? = null
+    private val network get() = people!!
 
     @AfterTest
     fun close() {
-        RoomAdmins.override = null
-        devices.values.forEach { it.db.close() }
+        people?.close()
     }
 
-    /** Sets up the three groups' admins, a device each, and the signed proposal with every acceptance. */
-    private fun network(adminsByGroup: List<List<Int>>, coordinatorIndex: Int = adminsByGroup[0][0]): Pair<Device, HexKey> = runBlocking {
-        val people = adminsByGroup.flatten().distinct().map(::secret)
-        val coordinator = npub(secret(coordinatorIndex))
-        val now = Clock.System.now().epochSeconds
-        val proposal = ConfederationTestGroups.proposal(groupKeys[0], groups, coordinator, createdAt = now - 10, expiresAt = now + 1000)
-        val acceptances = groupKeys.mapIndexed { i, key ->
-            ConfederationTestGroups.acceptance(key, proposal, adminsByGroup[i].map { npub(secret(it)) }, threshold = 2)
-        }
+    private fun secret(n: Int) = network.secret(n)
+    private fun npub(n: Int) = network.npub(n)
+    private val groups get() = network.groups
+    private val devices get() = network.devices
 
-        people.forEach { key ->
-            val db = getRoomDatabase(Room.inMemoryDatabaseBuilder<GizaDatabase>())
-            (people.map(::npub) + groups).forEach { member ->
-                val eventId = Crypto.sha256(member.encodeToByteArray()).toHex()
-                db.nostrEventDao().upsert(NostrEvent(id = eventId, pubKey = member, kind = 0, tags = emptyArray(), content = "{}", sig = "0".repeat(128)))
-                // Every profile resolved: D2's check at the coordinator is Part A's, not this test's.
-                db.profileDao().upsert(Profile(publicKey = member, nostrEventId = eventId, displayName = member.take(6), createdAt = Instant.fromEpochSeconds(1_790_000_000)))
-            }
-            devices[npub(key)] = Device(key, db)
-        }
-
-        val host = devices.getValue(coordinator)
-        (listOf(proposal) + acceptances).forEach { ConfederationManager.record(host.db, it) }
-        host to proposal.id
+    private fun setUp(
+        adminsByGroup: List<List<Int>> = listOf(listOf(11, 12, 13), listOf(21, 22, 23), listOf(31, 32, 33)),
+        statementsFor: ((ConfederationPeople.Device) -> List<Pair<PrivateKey, Event>>)? = null,
+    ) = runBlocking {
+        people = ConfederationPeople(adminsByGroup)
+        if (statementsFor == null) network.setUp() else network.setUp(statementsFor)
     }
 
-    /** The coordinator opens; every other device gets the room the opening's p-tags name. */
-    private fun open(host: Device, proposalId: HexKey): ConfederationCeremony = runBlocking {
-        val ceremony = ConfederationRitualManager.open(host.db, proposalId, host.secret)
-        host.room = host.db.chatRoomDao().findChatRoomById(ceremony.chatRoomId)!!
-        devices.values.filter { it !== host }.forEach { device ->
-            device.room = device.db.nostrNip17Dao().createNip17ChatRoom(
-                userPublicKey = device.person,
-                participantPublicKeys = devices.keys.filter { it != device.person },
-                subject = "Atlas",
-            )!!
-            assertEquals(ceremony.chatRoomId, device.room.chatRoom.id, "every device lands in the same room")
-        }
-        ceremony
-    }
+    private fun pump(tamper: (ConfederationPeople.Device, ConfederationPeople.Device, mobi.giza.compose.database.model.GiftWrapPayload) -> mobi.giza.compose.database.model.GiftWrapPayload? = { _, _, it -> it }) =
+        runBlocking { network.pump(tamper) }
 
-    /** Ferries every queued ceremony message to every device it is addressed to, until nothing moves. */
-    private fun pump(tamper: (GiftWrapPayload) -> GiftWrapPayload = { it }) = runBlocking {
-        var moved = true
-        while (moved) {
-            moved = false
-            for (from in devices.values) for (to in devices.values) {
-                if (from === to) continue
-                from.db.giftWrapPayloadDao().getByChatRoomAndKinds(from.room.chatRoom.id, ConfederationRitualEvents.ALL.toList())
-                    .filter { it.publicKey == from.person }
-                    .sortedBy { it.createdAt }
-                    .forEach { original ->
-                        if (!to.received.add(original.id)) return@forEach
-                        moved = true
-                        val queued = tamper(original)
-                        to.db.giftWrapPayloadDao().upsert(queued.copy(chatRoomId = to.room.chatRoom.id))
-                        ConfederationRitualManager.process(
-                            to.db, to.room,
-                            Event(queued.id, queued.publicKey, queued.createdAt.epochSeconds, queued.kind, queued.tags, queued.content, ""),
-                            to.person, to.secret.value.toByteArray(),
-                        )
-                    }
-            }
-        }
-    }
+    private fun joinAll(except: Set<HexKey> = emptySet()) = runBlocking { network.joinAll(except) }
 
-    private fun joinAll(sessionId: String, except: Set<HexKey> = emptySet()) = runBlocking {
-        devices.values.filter { it.person !in except }.forEach { ConfederationRitualManager.join(it.db, sessionId, it.secret.value.toByteArray()) }
-    }
-
-    private fun ceremonies(sessionId: String) = runBlocking {
-        devices.values.associate { it.person to it.db.confederationCeremonyDao().getCeremony(sessionId) }
-    }
+    private fun ceremonies() = runBlocking { network.ceremonies() }
 
     /** Every role's share, opened from the recovery package its device kept. */
-    private fun shares(sessionId: String): Pair<ConfederationKeyState, Map<ConfederationRoleId, Pair<ConfederationShare, PrivateKey>>> = runBlocking {
-        val any = devices.values.first().db.confederationCeremonyDao().getCeremony(sessionId)!!
-        val plan = (ConfederationRitualManager.planFrom(ConfederationRitualEvents.Opening.decode(any.openingJson)!!) as fr.acinq.bitcoin.utils.Either.Right).value
+    private fun shares(): Pair<ConfederationKeyState, Map<ConfederationRoleId, Pair<ConfederationShare, PrivateKey>>> = runBlocking {
+        val any = ceremonies().values.first()!!
+        val plan = assertNotNull(ConfederationRitualManager.planOf(any))
         val hostKeys = plan.seats.associate { seat ->
-            seat.roleId to ConfederationRosterBuilder.hostPublicKey(devices.getValue(seat.admin).secret.value.toByteArray(), seat.group, plan.proposal.id)
+            seat.roleId to ConfederationRosterBuilder.hostPublicKey(devices.getValue(seat.admin).nsec, seat.group, plan.proposal.id)
         }
         val roster: ConfederationRoster = plan.roster(hostKeys).right!!
         val keyState = ConfederationKeyState.fromData(ByteVector(any.keyState!!), roster).right!!
         keyState to plan.seats.associate { seat ->
             val device = devices.getValue(seat.admin)
-            val ceremony = device.db.confederationCeremonyDao().getCeremony(sessionId)!!
+            val ceremony = device.db.confederationCeremonyDao().getLatestForProposal(plan.proposal.id)!!
             val hex = ConfederationRitualEvents.decodeByGroup(ceremony.recoveryPackages!!)!!.getValue(seat.group)
-            val host = ConfederationRosterBuilder.hostSecretKey(device.secret.value.toByteArray(), seat.group, plan.proposal.id)
+            val host = ConfederationRosterBuilder.hostSecretKey(device.nsec, seat.group, plan.proposal.id)
             val recovery = ConfederationRecoveryPackage.fromData(ByteVector(hex), host).right!!
             seat.roleId to (recovery.open(host, keyState).right!! to host)
         }
@@ -171,27 +105,27 @@ class ConfederationCeremonyJvmTest {
 
     @Test
     fun `three groups of three make one key, the same on every device, that signs as the room`() {
-        val (host, proposalId) = network(listOf(listOf(11, 12, 13), listOf(21, 22, 23), listOf(31, 32, 33)))
-        val agoraAdmin = devices.getValue(npub(secret(12)))
+        setUp()
+        val agoraAdmin = network.device(12)
         runBlocking {
             agoraAdmin.db.chatRoomDao().upsert(
                 mobi.giza.compose.database.model.ChatRoom(id = groups[0], userPublicKey = agoraAdmin.person, subject = "#Agora", description = null, mlsGroupState = "00")
             )
         }
-        val opened = open(host, proposalId)
-        pump()
-        joinAll(opened.id)
+        joinAll()
         pump()
 
-        val all = ceremonies(opened.id)
+        val all = ceremonies()
         all.forEach { (person, ceremony) -> assertEquals(ConfederationCeremonyStage.COMPLETE, ceremony?.stage, "${person.take(6)}: ${ceremony?.failureReason}") }
+        assertEquals(1, all.values.map { it!!.id }.toSet().size, "one ceremony id, derived on every device")
+        assertEquals(1, all.values.map { it!!.chatRoomId }.toSet().size, "one room, whoever made it")
         assertEquals(1, all.values.map { it!!.confederationPublicKey }.toSet().size, "one key, everywhere")
         assertEquals(1, all.values.map { it!!.genesis }.toSet().size, "one certified genesis, assembled on each device")
         all.values.forEach { assertNull(it!!.dealerSeeds, "dealer seeds erased once dealt") }
 
         // Phase 12: every device files the same confederation, certified, under the room its key derives.
         runBlocking {
-            val formed = devices.values.map { assertNotNull(it.db.confederationCeremonyDao().getConfederationForProposal(proposalId)) }
+            val formed = devices.values.map { assertNotNull(it.db.confederationCeremonyDao().getConfederationForProposal(network.proposalId)) }
             assertEquals(1, formed.map { it.id }.toSet().size)
             formed.forEach { assertTrue(ConfederationFormation.verifies(it)) }
             assertEquals(ConfederationFormation.roomIdOf(all.values.first()!!.confederationPublicKey!!), formed.first().id)
@@ -203,7 +137,7 @@ class ConfederationCeremonyJvmTest {
             )
         }
 
-        val (keyState, held) = shares(opened.id)
+        val (keyState, held) = shares()
         val threshold = "02" + keyState.publicKey.value.toHex()
         val derived = SharedKeyDerivation.derive(threshold)
         val selection = ConfederationSignerSelection(mapOf(0u to setOf(0u, 1u), 1u to setOf(0u, 2u)))
@@ -218,165 +152,167 @@ class ConfederationCeremonyJvmTest {
     }
 
     @Test
-    fun `a person who is an admin of two groups takes part once, with two roles`() {
-        val (host, proposalId) = network(listOf(listOf(11, 12, 13), listOf(11, 22, 23), listOf(31, 32, 33)))
-        val opened = open(host, proposalId)
-        assertEquals(8, devices.size)
+    fun `nobody opens it and nobody relays a broadcast, so no 30380 or 30383 is ever sent`() {
+        setUp()
+        joinAll()
         pump()
-        joinAll(opened.id)
+        runBlocking {
+            devices.values.forEach { device ->
+                val kinds = device.db.giftWrapPayloadDao().getByChatRoomAndKinds(device.room.chatRoom.id, listOf(30380, 30383))
+                assertEquals(emptyList(), kinds.map { it.kind }, "on ${device.person.take(6)}")
+            }
+        }
+        ceremonies().values.forEach { assertEquals(ConfederationCeremonyStage.COMPLETE, it?.stage, it?.failureReason) }
+    }
+
+    @Test
+    fun `a person who is an admin of two groups takes part once, with two roles`() {
+        setUp(listOf(listOf(11, 12, 13), listOf(11, 22, 23), listOf(31, 32, 33)))
+        assertEquals(8, devices.size)
+        joinAll()
         pump()
 
-        ceremonies(opened.id).values.forEach { assertEquals(ConfederationCeremonyStage.COMPLETE, it?.stage, it?.failureReason) }
-        val packages = ConfederationRitualEvents.decodeByGroup(ceremonies(opened.id).getValue(npub(secret(11)))!!.recoveryPackages!!)!!
+        ceremonies().values.forEach { assertEquals(ConfederationCeremonyStage.COMPLETE, it?.stage, it?.failureReason) }
+        val packages = ConfederationRitualEvents.decodeByGroup(ceremonies().getValue(npub(11))!!.recoveryPackages!!)!!
         assertEquals(setOf(groups[0], groups[1]), packages.keys)
     }
 
     @Test
-    fun `nobody moves until they join, and an admin who never joins stalls it until somebody abandons`() {
-        val (host, proposalId) = network(listOf(listOf(11, 12, 13), listOf(21, 22, 23), listOf(31, 32, 33)))
-        val opened = open(host, proposalId)
+    fun `an admin who never joins stalls it until somebody abandons, and joining late ends it there too`() {
+        setUp()
+        val holdout = npub(33)
+        joinAll(except = setOf(holdout))
         pump()
-        val holdout = npub(secret(33))
-        ceremonies(opened.id).filterKeys { it != host.person }.values.forEach { assertTrue(ConfederationRitualManager.isAwaitingJoin(it!!)) }
-
-        joinAll(opened.id, except = setOf(holdout))
-        pump()
-        ceremonies(opened.id).filterKeys { it != holdout }.values.forEach {
+        ceremonies().filterKeys { it != holdout }.values.forEach {
             assertEquals(ConfederationCeremonyStage.COLLECTING_HOST_KEYS, it?.stage)
         }
+        assertNull(ceremonies()[holdout], "nothing is made on a device until its owner joins")
 
-        runBlocking { ConfederationRitualManager.abandon(devices.getValue(npub(secret(21))).db, opened.id) }
+        runBlocking { ConfederationRitualManager.abandon(network.device(21).db, ceremonies().getValue(npub(21))!!.id) }
         pump()
-        ceremonies(opened.id).values.forEach { assertEquals(ConfederationCeremonyStage.FAILED, it?.stage) }
+        ceremonies().filterKeys { it != holdout }.values.forEach { assertEquals(ConfederationCeremonyStage.FAILED, it?.stage) }
+
+        runBlocking { network.join(network.device(33)) }
+        assertEquals(ConfederationCeremonyStage.FAILED, ceremonies()[holdout]?.stage, "the abandonment it missed is replayed")
     }
 
     @Test
-    fun `a key that does not open an acceptance is refused before anybody joins`() {
-        val (host, proposalId) = network(listOf(listOf(11, 12, 13), listOf(21, 22, 23), listOf(31, 32, 33)))
-        val opened = open(host, proposalId)
-        pump { payload ->
-            if (payload.kind != ConfederationRitualEvents.OPENING) return@pump payload
-            val opening = ConfederationRitualEvents.Opening.decode(payload.content)!!
-            val wrongKeys = opening.conversationKeys.mapValues { "11".repeat(32) }
-            payload.copy(content = opening.copy(conversationKeys = wrongKeys).encode())
-        }
-        ceremonies(opened.id).filterKeys { it != host.person }.values.forEach {
-            assertNotNull(it)
-            assertEquals(ConfederationCeremonyStage.FAILED, it.stage)
-            assertTrue(it.failureReason!!.contains("does not open"), it.failureReason)
-            assertNull(it.approvedAt, "nobody was asked")
-        }
-        assertEquals(ConfederationCeremonyStage.FAILED, ceremonies(opened.id).getValue(host.person)?.stage, "the coordinator hears why")
-    }
-
-    @Test
-    fun `a coordinator's roster that is not the one every device built ends it`() {
-        val (host, proposalId) = network(listOf(listOf(11, 12, 13), listOf(21, 22, 23), listOf(31, 32, 33)))
-        val opened = open(host, proposalId)
+    fun `an abandoned attempt is tried again as the next, with a new seed, and forms`() {
+        setUp()
+        joinAll()
+        runBlocking { ConfederationRitualManager.abandon(network.device(11).db, ceremonies().getValue(npub(11))!!.id) }
         pump()
-        joinAll(opened.id)
-        pump { payload ->
-            if (payload.kind != ConfederationRitualEvents.BROADCAST) return@pump payload
-            val sent = ConfederationRitualEvents.Broadcast.decode(payload.content)!!
-            payload.copy(content = sent.copy(roster = sent.roster.dropLast(2) + "00").encode())
+        val first = ceremonies().values.map { it!! }
+        first.forEach { assertEquals(ConfederationCeremonyStage.FAILED, it.stage) }
+
+        joinAll()
+        pump()
+        val second = ceremonies().values.map { it!! }
+        second.forEach {
+            assertEquals(2, it.attempt)
+            assertEquals(ConfederationCeremonyStage.COMPLETE, it.stage, it.failureReason)
         }
-        ceremonies(opened.id).filterKeys { it != host.person }.values.forEach {
-            assertEquals(ConfederationCeremonyStage.FAILED, it?.stage)
-        }
+        assertTrue(second.first().id != first.first().id, "another ceremony id for another attempt")
     }
 
     @Test
-    fun `a device whose group's admins changed since it accepted refuses to join`() {
-        val (host, proposalId) = network(listOf(listOf(11, 12, 13), listOf(21, 22, 23), listOf(31, 32, 33)))
-        // Device 22 holds Polis's room, and sees a fourth admin there now.
-        val polisMember = devices.getValue(npub(secret(22)))
+    fun `a group that told two groups different things is named at the first message`() {
+        // Ekklesia's quorum signs two acceptances; Polis's admins hold one, everybody else the other.
+        val polisAdmins = setOf(21, 22, 23)
+        setUp(statementsFor = { device ->
+            val sees = network.everyStatement()
+            if (device.person in polisAdmins.map(network::npub)) {
+                val other = ConfederationStatementFixture.acceptance(
+                    network.groupKeys[2], network.proposal, listOf(31, 32, 33).map(network::npub), createdAt = network.acceptances[1].createdAt + 1,
+                )
+                sees.filter { it.second.id != network.acceptances[1].id } + (network.groupKeys[2] to other)
+            } else {
+                sees
+            }
+        })
+        joinAll()
+        pump()
+        val ended = ceremonies().values.filterNotNull()
+        assertTrue(ended.isNotEmpty())
+        ended.forEach { assertEquals(ConfederationCeremonyStage.FAILED, it.stage) }
+        assertTrue(ended.any { it.failureReason!!.contains("different statement from Ekklesia") }, ended.map { it.failureReason }.toString())
+        ended.forEach { assertNull(it.recoveryPackages) }
+    }
+
+    @Test
+    fun `two devices that were dealt different things are named at the authorizations`() {
+        setUp()
+        joinAll()
+        val liar = npub(22)
+        pump { from, _, payload ->
+            if (from.person != liar || payload.kind != ConfederationRitualEvents.AUTHORIZATIONS) return@pump payload
+            val sent = ConfederationRitualEvents.Authorizations.decode(payload.content)!!
+            payload.copy(content = sent.copy(broadcast = "00".repeat(32)).encode())
+        }
+        val others = ceremonies().filterKeys { it != liar }.values.map { it!! }
+        others.forEach { assertEquals(ConfederationCeremonyStage.FAILED, it.stage) }
+        assertTrue(others.any { it.failureReason!!.contains("received different dealings than this device did") }, others.map { it.failureReason }.toString())
+    }
+
+    @Test
+    fun `a device whose group's admins changed since it accepted cannot join`() {
+        setUp()
+        val polisMember = network.device(22)
         runBlocking {
             polisMember.db.chatRoomDao().upsert(
                 mobi.giza.compose.database.model.ChatRoom(id = groups[1], userPublicKey = polisMember.person, subject = "#Polis", description = null, mlsGroupState = "00")
             )
-            polisMember.db.dkgSessionDao().upsert(
-                mobi.giza.compose.database.model.DkgSession(
-                    id = "k".repeat(64), chatRoomId = groups[1], coordinatorPublicKey = polisMember.person, userPublicKey = polisMember.person,
-                    threshold = 2, participantCount = 4, stage = mobi.giza.compose.database.model.types.DkgRitualStage.COMPLETE,
-                    hostPublicKey = "02".padEnd(66, '0'), round1Random = "1".repeat(64), round2AuxRandom = "2".repeat(64),
-                )
-            )
         }
         RoomAdmins.override = { id ->
-            if (id == groups[1]) RoomAdmins(setOf(21, 22, 23, 24).map { npub(secret(it)) }.toSet(), governed = false) else null
+            if (id == groups[1]) RoomAdmins(setOf(21, 22, 23, 24).map { npub(it) }.toSet(), governed = false) else null
         }
-        val opened = open(host, proposalId)
-        pump()
-        val refused = ceremonies(opened.id).getValue(polisMember.person)
-        assertEquals(ConfederationCeremonyStage.FAILED, refused?.stage, "refused")
-        assertTrue(refused!!.failureReason!!.contains("have changed since it accepted"), refused.failureReason)
+        val refused = kotlin.test.assertFailsWith<IllegalStateException> { runBlocking { network.join(polisMember) } }
+        assertTrue(refused.message!!.contains("have changed since it accepted"), refused.message)
     }
 
     @Test
-    fun `messages that arrive before the opening are replayed when it comes`() {
-        val (host, proposalId) = network(listOf(listOf(11, 12, 13), listOf(21, 22, 23), listOf(31, 32, 33)))
-        val opened = open(host, proposalId)
-        val late = devices.getValue(npub(secret(32)))
-        // Everybody else hears the opening and joins; the late device hears nothing yet.
-        val others = devices.values.filter { it !== late }
-        runBlocking {
-            others.filter { it !== host }.forEach { to ->
-                host.db.giftWrapPayloadDao().getByChatRoomAndKinds(host.room.chatRoom.id, listOf(ConfederationRitualEvents.OPENING)).forEach { q ->
-                    to.received += q.id
-                    ConfederationRitualManager.process(to.db, to.room, Event(q.id, q.publicKey, q.createdAt.epochSeconds, q.kind, q.tags, q.content, ""), to.person, to.secret.value.toByteArray())
-                }
-            }
-        }
-        joinAll(opened.id, except = setOf(late.person))
-        // Then everything, the opening last of all for the late device.
-        pump { it }
-        runBlocking { ConfederationRitualManager.join(late.db, opened.id, late.secret.value.toByteArray()) }
-        pump()
-        ceremonies(opened.id).values.forEach { assertEquals(ConfederationCeremonyStage.COMPLETE, it?.stage, it?.failureReason) }
-    }
-
-    // ---- pinned before the coordinator goes (docs/confederation-without-coordinator.md, Phase 1)
-
-    @Test
-    fun `today an opening sent by anyone but the coordinator is refused`() {
-        val (host, proposalId) = network(listOf(listOf(11, 12, 13), listOf(21, 22, 23), listOf(31, 32, 33)))
-        val opened = open(host, proposalId)
-        val impostor = npub(secret(21))
-        pump { payload -> if (payload.kind == ConfederationRitualEvents.OPENING) payload.copy(publicKey = impostor) else payload }
-        ceremonies(opened.id).filterKeys { it != host.person && it != impostor }.values.forEach {
-            assertEquals(ConfederationCeremonyStage.FAILED, it?.stage)
-            assertTrue(it!!.failureReason!!.contains("someone other than the proposal's coordinator"), it.failureReason)
-        }
+    fun `a device that does not hold every acceptance yet cannot join`() {
+        val late = 32
+        setUp(statementsFor = { device -> if (device.person == network.npub(late)) network.everyStatement().take(2) else network.everyStatement() })
+        val refused = kotlin.test.assertFailsWith<IllegalStateException> { runBlocking { network.join(network.device(late)) } }
+        assertTrue(refused.message!!.contains("Not every group has accepted"), refused.message)
     }
 
     @Test
-    fun `today every device waits on the coordinator's broadcast`() {
-        val (host, proposalId) = network(listOf(listOf(11, 12, 13), listOf(21, 22, 23), listOf(31, 32, 33)))
-        val opened = open(host, proposalId)
+    fun `messages that arrive before a member joins are replayed when they do`() {
+        setUp()
+        val late = npub(32)
+        joinAll(except = setOf(late))
         pump()
-        joinAll(opened.id)
-        // The broadcast never arrives: it is turned into a kind nobody reads.
-        pump { payload -> if (payload.kind == ConfederationRitualEvents.BROADCAST) payload.copy(kind = 30386) else payload }
-        ceremonies(opened.id).filterKeys { it != host.person }.values.forEach {
-            assertEquals(ConfederationCeremonyStage.DEALING, it?.stage, "every dealing is in, and still nobody moves")
+        runBlocking { network.join(network.device(32)) }
+        pump()
+        ceremonies().values.forEach { assertEquals(ConfederationCeremonyStage.COMPLETE, it?.stage, it?.failureReason) }
+    }
+
+    @Test
+    fun `a message from someone outside the roster is not read`() {
+        setUp()
+        joinAll()
+        val outsider = ConfederationStatementFixture.npub(99)
+        pump { _, to, payload ->
+            if (to.person == npub(12) && payload.kind == ConfederationRitualEvents.FAILURE) payload.copy(publicKey = outsider) else payload
         }
+        ceremonies().values.forEach { assertEquals(ConfederationCeremonyStage.COMPLETE, it?.stage, it?.failureReason) }
     }
 
     // ---- Phase 13: the confederation's room ----------------------------------------------
 
-    private fun formed(): Pair<Device, mobi.giza.compose.database.model.Confederation> {
-        val (host, proposalId) = network(listOf(listOf(11, 12, 13), listOf(21, 22, 23), listOf(31, 32, 33)))
-        val opened = open(host, proposalId)
+    private fun formed(): mobi.giza.compose.database.model.Confederation {
+        setUp()
+        joinAll()
         pump()
-        joinAll(opened.id)
-        pump()
-        return host to runBlocking { assertNotNull(host.db.confederationCeremonyDao().getConfederationForProposal(proposalId)) }
+        return runBlocking { assertNotNull(network.device(11).db.confederationCeremonyDao().getConfederationForProposal(network.proposalId)) }
     }
 
     /** Every member's key package on [device], as it would have synced them, but for [except]. */
-    private fun keyPackagesOn(device: Device, except: Set<HexKey> = emptySet()) = runBlocking {
+    private fun keyPackagesOn(device: ConfederationPeople.Device, except: Set<HexKey> = emptySet()) = runBlocking {
         devices.values.filter { it !== device && it.person !in except }.forEach { peer ->
-            val bundle = CurrentProfileGroupFactory.createKeyPackage(NostrSignerInternal(KeyPair(privKey = peer.secret.value.toByteArray())))
+            val bundle = CurrentProfileGroupFactory.createKeyPackage(NostrSignerInternal(KeyPair(privKey = peer.nsec)))
             device.db.marmotKeyPackageDao().upsert(
                 MarmotKeyPackage(
                     id = peer.person.take(60) + "0000",
@@ -388,15 +324,23 @@ class ConfederationCeremonyJvmTest {
         }
     }
 
-    private fun repository(device: Device) = DatabaseChatRepository(device.db, CoroutineScope(Dispatchers.IO))
+    private fun repository(device: ConfederationPeople.Device) = DatabaseChatRepository(device.db, CoroutineScope(Dispatchers.IO))
+
+    /** The person whose device makes the room: the first of the roster's people, sorted (D11). */
+    private fun creator(confederation: mobi.giza.compose.database.model.Confederation): ConfederationPeople.Device = runBlocking {
+        val ceremony = network.device(11).db.confederationCeremonyDao().getCeremony(confederation.ceremonyId)!!
+        devices.getValue(ConfederationFollowThrough.creatorOf(ConfederationRitualManager.planOf(ceremony)!!))
+    }
 
     @Test
-    fun `the coordinator's device makes the room the key derives, with every role holder its admin`() {
-        val (host, confederation) = formed()
+    fun `the first person's device makes the room the key derives, with every role holder its admin`() {
+        val confederation = formed()
+        val host = creator(confederation)
+        val confederationHere = runBlocking { host.db.confederationCeremonyDao().getConfederation(confederation.id)!! }
         keyPackagesOn(host)
 
         val outcome = runBlocking {
-            ConfederationFollowThrough.takeNextStep(host.db, repository(host), confederation, KeyPair(privKey = host.secret.value.toByteArray()), keyPackageLookupTimeout = 2_000L)
+            ConfederationFollowThrough.takeNextStep(host.db, repository(host), confederationHere, KeyPair(privKey = host.nsec), keyPackageLookupTimeout = 2_000L)
         }
         val created = assertIs<MarmotGroupCreation.Outcome.Created>(outcome)
         assertEquals(confederation.id, created.room.chatRoom.id, "the room is the one the confederation's key derives")
@@ -410,17 +354,17 @@ class ConfederationCeremonyJvmTest {
 
     @Test
     fun `a member's key package missing holds the room back, and nobody else's device makes it`() {
-        val (host, confederation) = formed()
-        val missing = npub(secret(23))
+        val confederation = formed()
+        val host = creator(confederation)
+        val missing = devices.keys.first { it != host.person }
         keyPackagesOn(host, except = setOf(missing))
-        val hostKeys = KeyPair(privKey = host.secret.value.toByteArray())
 
-        val blocked = runBlocking { ConfederationFollowThrough.takeNextStep(host.db, repository(host), confederation, hostKeys, keyPackageLookupTimeout = 500L) }
+        val blocked = runBlocking { ConfederationFollowThrough.takeNextStep(host.db, repository(host), confederation, KeyPair(privKey = host.nsec), keyPackageLookupTimeout = 500L) }
         assertEquals(listOf(missing), assertIs<MarmotGroupCreation.Outcome.BlockedOn>(blocked).missing)
 
-        val member = devices.getValue(npub(secret(22)))
+        val member = devices.values.first { it !== host }
         val memberCopy = runBlocking { assertNotNull(member.db.confederationCeremonyDao().getConfederation(confederation.id)) }
-        assertNull(runBlocking { ConfederationFollowThrough.takeNextStep(member.db, repository(member), memberCopy, KeyPair(privKey = member.secret.value.toByteArray())) })
+        assertNull(runBlocking { ConfederationFollowThrough.takeNextStep(member.db, repository(member), memberCopy, KeyPair(privKey = member.nsec)) })
 
         val outsider = runBlocking { ConfederationFollowThrough.createRoom(host.db, repository(host), confederation, KeyPair(), keyPackageLookupTimeout = 500L) }
         assertIs<MarmotGroupCreation.Outcome.Failed>(outsider)

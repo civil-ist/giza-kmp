@@ -33,7 +33,6 @@ import mobi.giza.compose.database.model.types.FrostSigningSubject
 import mobi.giza.compose.extensions.toHex
 import mobi.giza.compose.extensions.toNpub
 import mobi.giza.compose.managers.ConfederationManager
-import mobi.giza.compose.nostr.confederation.ConfederationProposalEvent
 import mobi.giza.compose.nostr.confederation.ConfederationStatus
 import mobi.giza.compose.repository.ChatRepository
 import mobi.giza.compose.repository.ConfederationRepository
@@ -88,7 +87,7 @@ class ProposeConfederationViewModelJvmTest {
         override suspend fun canSign(chatRoomId: String): Boolean = true
     }
 
-    private var proposed: List<ConfederationProposalEvent.Invitee>? = null
+    private var proposed: List<HexKey>? = null
     private var proposedThreshold: Int? = null
     private var admins = setOf(me, npub(10), npub(11))
 
@@ -97,7 +96,7 @@ class ProposeConfederationViewModelJvmTest {
         override suspend fun disclosure(chatRoomId: String) = ConfederationManager.Disclosure(chatRoomId, admins, 2)
         override suspend fun nameOf(groupPublicKey: HexKey, inRoom: String?) = groupPublicKey.take(8)
         override suspend fun proposeConfederation(
-            localChatRoom: LocalChatRoom, userPublicKey: HexKey, invitees: List<ConfederationProposalEvent.Invitee>,
+            localChatRoom: LocalChatRoom, userPublicKey: HexKey, invitees: List<HexKey>,
             threshold: Int, name: String, expiresAt: Long,
         ): FrostSigningSession {
             proposed = invitees
@@ -219,7 +218,7 @@ class ProposeConfederationViewModelJvmTest {
         vm.propose("Atlas", onSuccess = { session = it }, onFailure = {})
         eventually { session != null }
 
-        assertEquals(listOf(polis, ekklesia), proposed?.map { it.groupPublicKey })
+        assertEquals(listOf(polis, ekklesia), proposed)
         assertEquals(3, proposedThreshold)
     }
 }

@@ -128,8 +128,9 @@ object ConfederationStatements {
     fun rejection(group: HexKey, proposal: Proposal, reason: String, createdAt: Long): Event =
         answer(group, ConfederationKinds.REJECTION, proposal, reason, createdAt)
 
-    fun withdrawal(proposal: Proposal, reason: String, createdAt: Long): Event =
-        answer(proposal.proposingGroup, ConfederationKinds.WITHDRAWAL, proposal, reason, createdAt)
+    /** [group] taking [proposal] back: only the proposing group's counts, and only its signers sign one. */
+    fun withdrawal(group: HexKey, proposal: Proposal, reason: String, createdAt: Long): Event =
+        answer(group, ConfederationKinds.WITHDRAWAL, proposal, reason, createdAt)
 
     private fun answer(group: HexKey, kind: Kind, proposal: Proposal, content: String, createdAt: Long): Event {
         val tags = proposal.othersThan(group).map { arrayOf("p", it) } + listOf(arrayOf("e", proposal.id))

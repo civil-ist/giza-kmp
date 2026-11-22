@@ -142,7 +142,7 @@ class ConfederationWithoutCoordinatorPremiseJvmTest {
     // ---- check 5: one group writing to another, as the inbox has it today ------------------
 
     @Test
-    fun `a seal from one group's inbox key to another's is filed today as an inbox message`() = runBlocking<Unit> {
+    fun `a seal from one group's inbox key to another's is filed as the confederation's, not the inbox's`() = runBlocking<Unit> {
         val b = GroupInboxHarness().also { harness = it }
         val devices = listOf("alice", "bob", "carol").map { b.device(it) }
         val alice = devices[0]
@@ -158,15 +158,19 @@ class ConfederationWithoutCoordinatorPremiseJvmTest {
         val aGroup: HexKey = InboxWire.publicKeyOf(aSigner)
         val aInbox = ByteArray(32).also { it[0] = 0x62; it[31] = 1 }
         val now = kotlin.time.Clock.System.now().epochSeconds
-        val rumor = RumorAssembler.assembleRumor<Event>(
-            aGroup,
-            EventTemplate(now, ConfederationKinds.PROPOSAL, arrayOf(arrayOf("p", b.roomId)), "{\"v\":2}"),
+        val admins = (1..2).map { InboxWire.publicKeyOf(ByteArray(32).also { b -> b[0] = 0x63; b[31] = it.toByte() }) }
+        val rumor = mobi.giza.compose.nostr.confederation.ConfederationStatements.proposal(
+            aGroup, listOf(b.roomId), 2, "Atlas", "ab".repeat(32), now + 1000,
+            mobi.giza.compose.nostr.confederation.ConfederationAdminList.ofV2(null, aGroup, 2, admins)!!, now,
         )
         val seal = signed(aSigner, InboxSeal.template(rumor, aInbox, bInbox, now - 60))
         val wrap = InboxWrap.wrap(seal, b.roomId, bInbox)
 
-        val filed = assertNotNull(GroupInboxManager.receive(alice.db, wrap, alice.publicKey), "B's admin opens A's seal with the n tag")
-        assertEquals(aGroup, filed.senderPublicKey, "and the seal is A's")
-        assertEquals(ConfederationKinds.PROPOSAL, filed.kind, "filed as an inbox message of a kind the inbox cannot show (Phase 5 flips this)")
+        // Phase 5 flipped this: until then it was filed as an inbox message of a kind the inbox cannot show.
+        assertEquals(null, GroupInboxManager.receive(alice.db, wrap, alice.publicKey), "not an inbox message")
+        assertEquals(emptyList(), alice.db.groupInboxDao().getMessages(b.roomId))
+        val filed = assertNotNull(alice.db.confederationDao().getEvent(rumor.id), "B's admin opened A's seal with its n tag and filed the statement")
+        assertEquals(aGroup, filed.pubKey, "as A's")
+        assertEquals(b.roomId, filed.inboxRoomId)
     }
 }

@@ -13,7 +13,8 @@ import fr.acinq.bitcoin.utils.Either
 
 /**
  * The confederation's roster (upstream's RPD), derived the same way on every device from what the
- * groups signed in Part A (docs/confederation.md, Phase 10).
+ * groups said to each other in their inboxes (docs/confederation.md, Phase 10, and
+ * docs/confederation-without-coordinator.md, D8).
  *
  * A roster is hashed into every step of the DKG, so two devices that order it differently do not
  * get a weaker key -- they get no key, the same rule ChillDKG's host-key ordering follows
@@ -24,11 +25,12 @@ import fr.acinq.bitcoin.utils.Either
  * outer threshold  = the proposal's T
  * groups           = the proposal's group npubs, sorted bytewise; groupId = index
  *   share_epoch    = 1
- *   threshold      = the group's sealed threshold
- *   roles          = the group's sealed admins, sorted bytewise; adminId = index
+ *   threshold      = the group's threshold, from its acceptance (the proposer's, from its proposal)
+ *   roles          = the group's admins, the same way, sorted bytewise; adminId = index
  *     entity_id    = the admin's nostr pubkey
  *     host key     = this role's, from the ceremony
- * attestation_ref  = TaggedHash(ATTESTATION_TAG, proposal id ‖ acceptance ids in groupId order)
+ * attestation_ref  = ConfederationAttestation.attestationRef: the proposal's id, then each group's
+ *                    acceptance id in groupId order, the proposal's own id for the proposer
  * ```
  *
  * Upstream offers no builder, only [ConfederationRoster.fromData] over canonical bytes, so this
@@ -37,7 +39,6 @@ import fr.acinq.bitcoin.utils.Either
  */
 object ConfederationRosterBuilder {
     /** Protocol tags, spelled the house way: hash inputs, not brand strings. */
-    const val ATTESTATION_TAG = "mantra/confederation/attestation/v1"
     const val HOST_KEY_TAG = "mantra/confederation/host-key/v1"
 
     private val MAGIC = "CRPD".encodeToByteArray()
@@ -49,10 +50,10 @@ object ConfederationRosterBuilder {
 
     /**
      * Everything about the roster but the host keys, which only the ceremony brings. Built by
-     * [plan] from the proposal and the opened acceptances, by every participant on their own.
+     * [plan] from the proposal and the acceptances, by every participant on their own.
      */
     class Plan internal constructor(
-        val proposal: ConfederationProposalEvent.Proposal,
+        val proposal: ConfederationStatements.Proposal,
         /** The groups in roster order: sorted bytewise, so groupId is the index. */
         val groups: List<HexKey>,
         val adminLists: Map<HexKey, ConfederationAdminList>,
@@ -115,16 +116,16 @@ object ConfederationRosterBuilder {
             )
     }
 
-    /** Why a roster cannot be planned: something the coordinator or a group got wrong. */
+    /** Why a roster cannot be planned: something a group got wrong. */
     class Refused(val reason: String)
 
     /**
-     * The roster's plan from [proposal], each group's opened [adminLists] and the ids of the
-     * [acceptanceIds] they came from. Refused rather than repaired: every participant runs this
+     * The roster's plan from [proposal], each group's [adminLists] and the ids of the
+     * [acceptanceIds] they came from (the proposal's own, for the proposer). Refused rather than repaired: every participant runs this
      * on their own, and one that quietly fixed something would disagree with one that did not.
      */
     fun plan(
-        proposal: ConfederationProposalEvent.Proposal,
+        proposal: ConfederationStatements.Proposal,
         adminLists: Map<HexKey, ConfederationAdminList>,
         acceptanceIds: Map<HexKey, HexKey>,
     ): Either<Refused, Plan> {
@@ -147,17 +148,10 @@ object ConfederationRosterBuilder {
                 groups = groups,
                 adminLists = adminLists,
                 acceptanceIds = acceptanceIds.filterKeys { it in groups },
-                attestationRef = attestationRef(proposal.id, groups.map { acceptanceIds.getValue(it) }),
+                attestationRef = ConfederationAttestation.attestationRef(proposal.id, groups.map { acceptanceIds.getValue(it) }),
             )
         )
     }
-
-    /** What the roster says it was made from: the proposal and every acceptance, in groupId order. */
-    fun attestationRef(proposalId: HexKey, acceptanceIdsInGroupOrder: List<HexKey>): ByteVector32 =
-        Crypto.taggedHash(
-            (listOf(proposalId) + acceptanceIdsInGroupOrder).fold(ByteArray(0)) { acc, id -> acc + id.hexToByteArray() },
-            ATTESTATION_TAG,
-        )
 
     /**
      * The host secret key for one role: derived from the member's own nostr secret, so a role's

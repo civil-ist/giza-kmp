@@ -23,7 +23,6 @@ import mobi.giza.compose.database.model.Profile
 import mobi.giza.compose.identity.CredentialParser
 import mobi.giza.compose.nostr.DirectMessagePeerSync
 import mobi.giza.compose.nostr.confederation.ConfederationKinds
-import mobi.giza.compose.nostr.confederation.ConfederationProposalEvent
 import mobi.giza.compose.repository.ChatRepository
 import mobi.giza.compose.repository.ConfederationRepository
 import mobi.giza.compose.repository.NostrRepository
@@ -143,7 +142,7 @@ class ProposeConfederationViewModel(
                 confederationRepository.proposeConfederation(
                     localChatRoom = form.localChatRoom,
                     userPublicKey = activeUserPublicKey,
-                    invitees = form.invitees.map { ConfederationProposalEvent.Invitee(it.publicKey) },
+                    invitees = form.invitees.map { it.publicKey },
                     threshold = form.threshold,
                     name = name.trim(),
                     expiresAt = Clock.System.now().epochSeconds + form.expiryDays * SECONDS_PER_DAY,

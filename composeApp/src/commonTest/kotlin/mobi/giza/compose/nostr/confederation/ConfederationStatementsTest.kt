@@ -113,7 +113,7 @@ class ConfederationStatementsTest {
     @Test
     fun `a withdrawal is the proposer's, to everybody`() {
         val proposal = proposal()
-        val answer = assertNotNull(ConfederationStatements.parseAnswer(ConfederationStatements.withdrawal(proposal, "", createdAt + 20)))
+        val answer = assertNotNull(ConfederationStatements.parseAnswer(ConfederationStatements.withdrawal(agora, proposal, "", createdAt + 20)))
         assertEquals(agora, answer.group)
         assertEquals(setOf(polis, ekklesia), answer.addressees.toSet())
     }
@@ -136,14 +136,13 @@ class ConfederationStatementsTest {
         assertEquals(ref, ConfederationAttestation.attestationRef("aa".repeat(32), ids))
         assertNotEquals(ref, ConfederationAttestation.attestationRef("aa".repeat(32), listOf("11".repeat(32), "23".repeat(32))))
         assertNotEquals(ref, ConfederationAttestation.attestationRef("aa".repeat(32), ids.reversed()), "groupId order matters")
-        assertNotEquals(ref, ConfederationRosterBuilder.attestationRef("aa".repeat(32), ids), "version 1 hashed public event ids")
     }
 
     @Test
     fun `the ceremony's id and seed change with the attempt, and the seed with any contribution`() {
         val ref = ConfederationAttestation.attestationRef("aa".repeat(32), listOf("11".repeat(32)))
-        assertNotEquals(ConfederationAttestation.ceremonyId(ref, 1), ConfederationAttestation.ceremonyId(ref, 2))
-        assertEquals(ConfederationAttestation.ceremonyId(ref, 1), ConfederationAttestation.ceremonyId(ref, 1))
+        assertNotEquals(ConfederationAttestation.ceremonyId("aa".repeat(32), 1), ConfederationAttestation.ceremonyId("aa".repeat(32), 2))
+        assertEquals(ConfederationAttestation.ceremonyId("aa".repeat(32), 1), ConfederationAttestation.ceremonyId("aa".repeat(32), 1))
         val seeds = listOf("01".repeat(32), "02".repeat(32))
         val seed = ConfederationAttestation.sessionSeed(ref, 1, seeds)
         assertEquals(seed, ConfederationAttestation.sessionSeed(ref, 1, seeds))

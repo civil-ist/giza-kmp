@@ -15,7 +15,6 @@ import mobi.giza.compose.nostr.confederation.ConfederationRosterBuilder
 import mobi.giza.compose.database.model.FrostSigningSession
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
 import mobi.giza.compose.managers.ConfederationManager
-import mobi.giza.compose.nostr.confederation.ConfederationProposalEvent
 import mobi.giza.compose.nostr.confederation.ConfederationStatus
 
 /**
@@ -23,19 +22,13 @@ import mobi.giza.compose.nostr.confederation.ConfederationStatus
  * (docs/confederation.md).
  */
 interface ConfederationRepository {
-    /** Files [event] if it is a confederation event its author signed. Whether it was new. */
+    /** Files [event] if it is a confederation's charter its author signed: the one confederation event heard on relays. Whether it was new. */
     suspend fun record(event: Event): Boolean
 
-    /** Events this device signed for and still owes to relays (D9). */
+    /** Charters this device's confederation signing proposed and still owes to relays. */
     fun observeUnpublished(): Flow<List<ConfederationEvent>>
 
     suspend fun markPublished(eventId: HexKey, at: Instant)
-
-    /** The proposals not yet past their expiry, by id: what the relay filter asks for answers to. */
-    fun observeOpenProposalIds(): Flow<List<HexKey>>
-
-    /** Where to send an event about [proposalId]: the relays the proposal hints at for its groups. */
-    suspend fun relayHintsFor(proposalId: HexKey): List<String>
 
     /** Every proposal naming the group [groupPublicKey], newest first, with where each stands. */
     fun observeStatusesNaming(groupPublicKey: HexKey): Flow<List<ConfederationStatus>>
@@ -43,7 +36,7 @@ interface ConfederationRepository {
     /** Where [proposalId] stands, as it changes. Null while this device does not hold it. */
     fun observeStatus(proposalId: HexKey): Flow<ConfederationStatus?>
 
-    /** Whether [userPublicKey] is one of [chatRoomId]'s current admins, and so may coordinate (D4). */
+    /** Whether [userPublicKey] is one of [chatRoomId]'s current admins, and so may propose its statements. */
     suspend fun isAdmin(chatRoomId: String, userPublicKey: HexKey): Boolean
 
     /** What an acceptance by [chatRoomId] would disclose, read as its signers will read it. Null when it could not take part. */
@@ -55,7 +48,7 @@ interface ConfederationRepository {
     suspend fun proposeConfederation(
         localChatRoom: LocalChatRoom,
         userPublicKey: HexKey,
-        invitees: List<ConfederationProposalEvent.Invitee>,
+        invitees: List<HexKey>,
         threshold: Int,
         name: String,
         expiresAt: Long,
@@ -67,7 +60,7 @@ interface ConfederationRepository {
 
     suspend fun proposeWithdrawal(localChatRoom: LocalChatRoom, userPublicKey: HexKey, proposalId: HexKey): FrostSigningSession
 
-    /** What the coordinator's device can say once every group has accepted, or null on any other device. */
+    /** What every admin's device can say once every group has accepted (docs/confederation-without-coordinator.md, D7). */
     suspend fun outcome(proposalId: HexKey): ConfederationManager.Outcome?
 
     /** A signing session this room has open over an answer to [proposalId], if any: one at a time. */
@@ -78,13 +71,15 @@ interface ConfederationRepository {
 
     fun observeCeremonyMessages(sessionId: String): Flow<List<ConfederationCeremonyMessage>>
 
-    /** The roster's plan a ceremony runs over, or null if its opening no longer reads. */
+    /** The roster's plan a ceremony runs over, or null if its basis no longer reads. */
     fun ceremonyPlan(ceremony: ConfederationCeremony): ConfederationRosterBuilder.Plan?
 
-    /** Opens the key ceremony, on the coordinator's device, once every group has accepted. */
-    suspend fun openCeremony(proposalId: HexKey): ConfederationCeremony
-
-    suspend fun joinCeremony(sessionId: String)
+    /**
+     * Joins the key ceremony for [proposalId], once every group has accepted: what every admin of
+     * every group is offered, nobody opening it first. After a failed attempt it joins the next
+     * (docs/confederation-without-coordinator.md, D8 and D10).
+     */
+    suspend fun joinCeremony(proposalId: HexKey): ConfederationCeremony
 
     suspend fun abandonCeremony(sessionId: String)
 
@@ -109,8 +104,6 @@ interface ConfederationRepository {
             override suspend fun record(event: Event): Boolean = false
             override fun observeUnpublished(): Flow<List<ConfederationEvent>> = flowOf(emptyList())
             override suspend fun markPublished(eventId: HexKey, at: Instant) = Unit
-            override fun observeOpenProposalIds(): Flow<List<HexKey>> = flowOf(emptyList())
-            override suspend fun relayHintsFor(proposalId: HexKey): List<String> = emptyList()
             override fun observeStatusesNaming(groupPublicKey: HexKey): Flow<List<ConfederationStatus>> = flowOf(emptyList())
             override fun observeStatus(proposalId: HexKey): Flow<ConfederationStatus?> = flowOf(null)
             override suspend fun isAdmin(chatRoomId: String, userPublicKey: HexKey): Boolean = false
@@ -119,7 +112,7 @@ interface ConfederationRepository {
             override suspend fun proposeConfederation(
                 localChatRoom: LocalChatRoom,
                 userPublicKey: HexKey,
-                invitees: List<ConfederationProposalEvent.Invitee>,
+                invitees: List<HexKey>,
                 threshold: Int,
                 name: String,
                 expiresAt: Long,
@@ -135,9 +128,8 @@ interface ConfederationRepository {
             override fun observeCeremony(proposalId: HexKey): Flow<ConfederationCeremony?> = flowOf(null)
             override fun observeCeremonyMessages(sessionId: String): Flow<List<ConfederationCeremonyMessage>> = flowOf(emptyList())
             override fun ceremonyPlan(ceremony: ConfederationCeremony): ConfederationRosterBuilder.Plan? = null
-            override suspend fun openCeremony(proposalId: HexKey): ConfederationCeremony =
+            override suspend fun joinCeremony(proposalId: HexKey): ConfederationCeremony =
                 throw UnsupportedOperationException("No confederation here")
-            override suspend fun joinCeremony(sessionId: String) = Unit
             override suspend fun abandonCeremony(sessionId: String) = Unit
             override fun observeConfederationsOf(groupPublicKey: HexKey): Flow<List<Confederation>> = flowOf(emptyList())
             override fun observeSigningAttempt(attemptId: String): Flow<ConfederationSigningAttempt?> = flowOf(null)

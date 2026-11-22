@@ -1,5 +1,6 @@
 package mobi.giza.compose.database.model
 
+import androidx.room3.ColumnInfo
 import androidx.room3.Entity
 import androidx.room3.ForeignKey
 import androidx.room3.Index
@@ -10,7 +11,8 @@ import kotlin.time.Clock
 import kotlin.time.Instant
 
 /**
- * One device's part in a confederation's key ceremony (docs/confederation.md, Phase 11).
+ * One device's part in a confederation's key ceremony (docs/confederation.md, Phase 11), made when
+ * its owner joins (docs/confederation-without-coordinator.md, D8).
  *
  * Inputs, never protocol state, as `DkgSession` keeps them: every step of the DKG is a pure
  * function of what is stored here and in [ConfederationCeremonyMessage], so a device that dies
@@ -33,10 +35,20 @@ data class ConfederationCeremony(
     /** The NIP-17 room the ceremony runs in, over every admin of every group. */
     val chatRoomId: String,
     val proposalId: HexKey,
-    val coordinatorPublicKey: HexKey,
     val userPublicKey: HexKey,
-    /** The coordinator's 30380, as sent: the roster's plan is rebuilt from it on every step. */
-    val openingJson: String,
+    /**
+     * What the ceremony is built from on this device: the proposal and every acceptance, as its
+     * inboxes opened them (`ConfederationRitualEvents.Basis`). The roster's plan is rebuilt from it
+     * on every step. Nobody sent it: there is no coordinator (docs/confederation-without-coordinator.md, D8).
+     */
+    val basisJson: String,
+    /** Which try at this roster it is: a failed or abandoned one is tried again as the next (D10). */
+    @ColumnInfo(defaultValue = "1")
+    val attempt: Int = 1,
+    /** The roster's attestation, as this device built it: what every 30381 has to match (D3). */
+    val attestationRef: HexKey? = null,
+    /** This person's part of the session seed, sent in its 30381 (D9). Fresh per attempt. */
+    val seedContribution: HexKey? = null,
     val stage: ConfederationCeremonyStage = ConfederationCeremonyStage.WAITING_TO_JOIN,
     /** When this device's owner joined: the only thing they are asked. */
     val approvedAt: Instant? = null,

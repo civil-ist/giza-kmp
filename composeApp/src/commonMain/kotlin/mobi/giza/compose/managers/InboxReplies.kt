@@ -17,6 +17,7 @@ import mobi.giza.compose.database.model.GroupInboxPublication
 import mobi.giza.compose.database.model.InboxKeyState
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
 import mobi.giza.compose.nostr.Relays
+import mobi.giza.compose.nostr.confederation.ConfederationStatements
 import mobi.giza.compose.nostr.inbox.InboxAnnouncement
 import mobi.giza.compose.nostr.inbox.InboxConversation
 import mobi.giza.compose.nostr.inbox.InboxReplyManifest
@@ -64,9 +65,25 @@ object InboxReplies {
             replyTo?.let { add(arrayOf("e", it, "", "reply")) }
         }.toTypedArray()
         val rumor = RumorAssembler.assembleRumor<Event>(pubKey = roomId, ev = EventTemplate(now, 14, tags, text))
+        return sealRumor(roomId, rumor, ordered, inboxSecret, generation, sealTime)
+    }
 
+    /**
+     * [rumor], from the group of [roomId], sealed once to each of [recipients] and once to the
+     * group itself, from the inbox key [inboxSecret] of [generation]: a reply's seals, or a
+     * confederation statement's (docs/confederation-without-coordinator.md, D1). The group's
+     * copy is last, and the recipients are in the order given.
+     */
+    fun sealRumor(
+        roomId: HexKey,
+        rumor: Event,
+        recipients: List<Recipient>,
+        inboxSecret: ByteArray,
+        generation: Int,
+        sealTime: () -> Long = { TimeUtils.randomWithTwoDays() },
+    ): Built {
         val inboxKey = InboxWire.publicKeyOf(inboxSecret)
-        val entries = ordered.map { InboxReplyManifest.Entry(it.publicKey, it.encryptionKey, it.announcement?.toJson()) } +
+        val entries = recipients.map { InboxReplyManifest.Entry(it.publicKey, it.encryptionKey, it.announcement?.toJson()) } +
             InboxReplyManifest.Entry(roomId, inboxKey, null)
         val seals = entries.map { InboxSeal.template(rumor, inboxSecret, it.key, sealTime()) }
         return Built(rumor, seals, InboxReplyManifest(generation, entries, groupCopy = entries.lastIndex))
@@ -196,6 +213,9 @@ object InboxReplies {
         // The group's copy, filed now so the reply is in the conversation before it comes back.
         val copy = ordered[manifest.groupCopy] ?: return
         val rumor = InboxSeal.rumorInside(copy.content, InboxReplyManifest.selfConversationKey(key.secretKey!!.hexToByteArray()), roomId) ?: return
+        // A confederation's statement is the confederation's to file, not a conversation in the
+        // inbox (docs/confederation-without-coordinator.md, D7).
+        if (ConfederationStatements.isStatementKind(rumor.kind)) return
         val participants = InboxConversation.participantsOf(rumor, roomId)
         database.groupInboxDao().insertMessage(
             GroupInboxMessage(

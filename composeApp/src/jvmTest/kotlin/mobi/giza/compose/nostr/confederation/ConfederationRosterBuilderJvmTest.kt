@@ -16,7 +16,6 @@ import kotlin.test.assertTrue
 import mobi.giza.compose.ConfederationFixture
 import mobi.giza.compose.extensions.toHex
 import mobi.giza.compose.managers.SharedKeyDerivation
-import mobi.giza.compose.nostr.confederation.ConfederationProposalEvent.Invitee
 
 /**
  * The roster every participant derives on its own (docs/confederation.md, Phase 10): it parses as
@@ -28,10 +27,7 @@ class ConfederationRosterBuilderJvmTest {
     private fun npub(n: Int): HexKey = secret(n).publicKey().xOnly().value.toHex()
 
     private val groups = listOf(npub(1), npub(2), npub(3))
-    private val proposal = ConfederationProposalEvent.Proposal(
-        id = "a1".repeat(32), proposingGroup = groups[0], createdAt = 1, coordinator = npub(11),
-        groups = groups.map { Invitee(it) }, threshold = 2, name = "Atlas", nonce = "00".repeat(32), expiresAt = 2,
-    )
+    private val proposalId = "a1".repeat(32)
 
     /** Admins by group: three each, the person 11 in both of the first two groups. */
     private val admins = mapOf(
@@ -40,7 +36,12 @@ class ConfederationRosterBuilderJvmTest {
         groups[2] to listOf(31, 32, 33),
     )
 
-    private val lists = admins.mapValues { (group, people) -> ConfederationAdminList.of(proposal.id, group, 2, people.map(::npub))!! }
+    private val lists = admins.mapValues { (group, people) -> ConfederationAdminList.ofV2(proposalId, group, 2, people.map(::npub))!! }
+
+    private val proposal = ConfederationStatements.Proposal(
+        id = proposalId, proposingGroup = groups[0], createdAt = 1, groups = groups, threshold = 2,
+        name = "Atlas", nonce = "00".repeat(32), expiresAt = 2, proposerAdmins = lists.getValue(groups[0]),
+    )
     private val acceptanceIds = groups.withIndex().associate { (i, g) -> g to (i + 1).toString().repeat(64).take(64) }
 
     private val plan = ConfederationRosterBuilder.plan(proposal, lists, acceptanceIds).right!!
