@@ -1742,6 +1742,20 @@ abstract class NostrDao(
                             }
                         }
 
+                        // A confederation's key ceremony, written into a seat group's room or
+                        // carried in by its admin. docs/confederation-dkg-inboxes.md, Phase 4.
+                        ConfederationRitualEvents.isRitualKind(innerEvent.kind) -> {
+                            if (ExperimentalFeatures.confederation) {
+                                ConfederationRitualManager.processFromRoom(
+                                    database = database,
+                                    groupRoom = localChatRoom,
+                                    envelope = innerEvent,
+                                    userPublicKey = activeKeyPair.pubKey.toHex(),
+                                    nostrPrivateKey = activeKeyPair.privKey!!,
+                                )
+                            }
+                        }
+
                         FrostSigningEvents.isFrostSigningKind(innerEvent.kind) ->
                             FrostSigningManager.processSigningPayload(
                                 database = database,

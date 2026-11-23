@@ -330,6 +330,10 @@ unchanged, which shows the signatures cost the protocol nothing. Three new cases
   `T/managers/ConfederationPeople.kt` as `pumpGroups(at, away, hold)`, taking the envelope kinds to
   ferry. The signing test calls it unchanged, and the ceremony tests use it from here on.
 
+**Done.** As planned, with three differences. The byte split is checked in `ConfederationCeremonyJvmTest` (forty 2.4 KB signing events go as four envelopes, every wrap under 64 KiB, every event once and in order), not in a new `ConfederationBridgeJvmTest`. `GroupSealRoutingJvmTest` gains nothing: it routes FROST seal batches, and a ceremony envelope is a rumor the inbox opens, routed in `GroupInboxManager.open`. And `processFromRoom` reads an envelope only on the device of one of the group's admins, which every seated person is, so a member who is not an admin files nothing. Every ceremony message received by any path goes through one `receive`, which fails out on the ceremony's NIP-17 room while that is still the channel a failure goes back on. `ConfederationPeople.pumpGroups` is the signing test's pump, ferrying both envelope kinds, and `ConfederationSigningJvmTest` calls it. `ConfederationCeremonyJvmTest` 23/23, including the groups' rooms and inboxes forming the key with no NIP-17 pump at all, each group's part carried by its first admin and nobody else. `ConfederationSigningJvmTest` 25/25, `ConfederationSharedSeatsSigningJvmTest` 3/3, `ConfederationProfileNetworkJvmTest` 3/3. Full `jvmTest` 2,030, all passing; `m3Audit` at budget; `compileDebugKotlinAndroid` builds.
+
+One thing outside the plan: the first clean compile of the test source set in this worktree left `ConfederationTestGroups.Group`, an inner class, without the Compose `$stable` field the classes that hold one read in their static initializers, and `ConfederationDeclineJvmTest` and `ConfederationNetworkJvmTest` failed to load. Earlier runs had used test classes from the build cache. `Group` needs nothing of its outer instance, so it is a nested class now, which Compose handles.
+
 ### Phase 5: the switch (report D5, D8, D10)
 
 **No room.** In `K/managers/ConfederationRitualManager.kt`:

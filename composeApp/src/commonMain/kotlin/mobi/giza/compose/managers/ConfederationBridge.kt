@@ -25,6 +25,9 @@ import mobi.giza.compose.database.model.MarmotInnerEvent
 import mobi.giza.compose.database.repository.DisappearingSettingsStore
 import mobi.giza.compose.nostr.DisappearingMessages
 import mobi.giza.compose.nostr.Relays
+import mobi.giza.compose.nostr.confederation.ConfederationKinds
+import mobi.giza.compose.nostr.confederation.ConfederationRitualEvents
+import mobi.giza.compose.nostr.confederation.ConfederationRosterBuilder
 import mobi.giza.compose.nostr.confederation.ConfederationSigningEvents
 import mobi.giza.compose.nostr.inbox.InboxAnnouncement
 import mobi.giza.compose.nostr.inbox.InboxSeal
@@ -52,12 +55,57 @@ import mobi.giza.compose.nostr.inbox.InboxWrap
  * Nothing here decides anything. Every event carried is signed by its author and checked by whoever
  * receives it (D3), so a carrier can delay or withhold, which an admin could always do, and nothing
  * more.
+ *
+ * **Two scopes** (docs/confederation-dkg-inboxes.md, Phase 4). A formed confederation's signing,
+ * by its id, in 30398 envelopes; and a running key ceremony, by its proposal's id, in 30379
+ * envelopes. A ceremony's carriers need not have joined it: the groups and seats come from the
+ * statements every admin of every group holds once the proposal is accepted. Every rule after the
+ * scope is the same.
+ *
+ * **Envelopes split by bytes.** One carries what is due up to [ConfederationKinds.MAX_CARRIED_BYTES]
+ * of content, or [ConfederationSigningEvents.MAX_CARRIED] events, and the rest go in the next: a
+ * round of dealings is far larger than a relay takes in one wrap.
  */
 object ConfederationBridge {
     private val logger = Logger.withTag("ConfederationBridge")
     private val mutex = Mutex()
 
     val WAIT_PER_PLACE: Duration = 20.seconds
+
+    /** What a carry is for: a formed confederation's signing, or a running key ceremony. */
+    sealed interface CarryScope {
+        /** The confederation's id for [Signing]; the proposal's id for [Ceremony]. */
+        val id: HexKey
+        val name: String
+        /** The kind of envelope it travels in. */
+        val envelopeKind: Int
+
+        data class Signing(override val id: HexKey) : CarryScope {
+            override val name get() = ConfederationCarry.SIGNING
+            override val envelopeKind get() = ConfederationSigningEvents.CARRIED
+        }
+
+        data class Ceremony(override val id: HexKey) : CarryScope {
+            override val name get() = ConfederationCarry.CEREMONY
+            override val envelopeKind get() = ConfederationRitualEvents.CARRIED
+        }
+
+        companion object {
+            fun of(name: String, id: HexKey): CarryScope = if (name == ConfederationCarry.CEREMONY) Ceremony(id) else Signing(id)
+        }
+    }
+
+    /** The groups and seats [scope] is carried between, or null when this device cannot tell yet. */
+    private suspend fun planOf(database: GizaDatabase, scope: CarryScope): ConfederationRosterBuilder.Plan? = when (scope) {
+        is CarryScope.Signing -> ConfederationSigningManager.held(database, scope.id)?.plan
+        is CarryScope.Ceremony -> ConfederationRitualManager.carryPlan(database, scope.id)
+    }
+
+    /** The tag an envelope of [scope] names it by. */
+    private fun scopeTag(scope: CarryScope): Array<String> = when (scope) {
+        is CarryScope.Signing -> ConfederationSigningEvents.confederationTag(scope.id)
+        is CarryScope.Ceremony -> arrayOf(ConfederationRitualEvents.PROPOSAL_TAG, scope.id)
+    }
     private val LOOK_AGAIN: Duration = 5.seconds
 
     /** Sweeps every [LOOK_AGAIN] for as long as it runs. */
@@ -74,47 +122,47 @@ object ConfederationBridge {
     }
 
     /**
-     * [events] about [confederationId] appeared in the room of [groupRoomId] on this device -- heard
-     * from another member, or written by this device's owner. Owed out, by this device's turn, when its
-     * owner is one of the group's admins holding its inbox key.
+     * [events] of [scope] appeared in the room of [groupRoomId] on this device -- heard from another
+     * member, or written by this device's owner. Owed out, by this device's turn, when its owner is one
+     * of the group's admins holding its inbox key.
      */
-    suspend fun heardInRoom(database: GizaDatabase, groupRoomId: String, confederationId: HexKey, events: List<Event>, userPublicKey: HexKey, now: Instant = Clock.System.now()) {
+    suspend fun heardInRoom(database: GizaDatabase, groupRoomId: String, scope: CarryScope, events: List<Event>, userPublicKey: HexKey, now: Instant = Clock.System.now()) {
         val dao = database.confederationCeremonyDao()
         events.forEach { markCarried(database, it.id, groupRoomId, ConfederationCarry.IN, now) }
         val place = placeOf(database, groupRoomId, userPublicKey) ?: return
         if (ConfederationManager.announcedInboxKey(database, groupRoomId, userPublicKey) == null) return
         // Only the group's own word goes out from its room: its seated people's messages and its
         // voucher. What an admin carried in from the other groups is already where it needs to be.
-        val held = ConfederationSigningManager.held(database, confederationId) ?: return
-        val seated = held.plan.seats.filter { it.group == groupRoomId }.map { it.admin }.toSet()
+        val plan = planOf(database, scope) ?: return
+        val seated = plan.seats.filter { it.group == groupRoomId }.map { it.admin }.toSet()
         events.filter { it.pubKey in seated || it.pubKey == groupRoomId }.forEach { event ->
             dao.insertCarry(
                 ConfederationCarry(
                     eventId = event.id, groupRoomId = groupRoomId, direction = ConfederationCarry.OUT,
-                    confederationId = confederationId, eventJson = event.toJson(), dueAt = now + WAIT_PER_PLACE * place,
+                    confederationId = scope.id, eventJson = event.toJson(), dueAt = now + WAIT_PER_PLACE * place, scope = scope.name,
                 )
             )
         }
     }
 
     /**
-     * [events] about [confederationId] came in through [groupRoomId]'s inbox: they have crossed, and
-     * nobody of the group need carry them out. Owed into the room, by this device's turn, when the
-     * group has a seated member who is not one of its admins.
+     * [events] of [scope] came in through [groupRoomId]'s inbox: they have crossed, and nobody of the
+     * group need carry them out. Owed into the room, by this device's turn, when the group has a seated
+     * member who is not one of its admins.
      */
-    suspend fun heardInInbox(database: GizaDatabase, groupRoomId: String, confederationId: HexKey, events: List<Event>, userPublicKey: HexKey, now: Instant = Clock.System.now()) {
+    suspend fun heardInInbox(database: GizaDatabase, groupRoomId: String, scope: CarryScope, events: List<Event>, userPublicKey: HexKey, now: Instant = Clock.System.now()) {
         val dao = database.confederationCeremonyDao()
         events.forEach { markCarried(database, it.id, groupRoomId, ConfederationCarry.OUT, now) }
         val place = placeOf(database, groupRoomId, userPublicKey) ?: return
-        val held = ConfederationSigningManager.held(database, confederationId) ?: return
+        val plan = planOf(database, scope) ?: return
         val admins = RoomAdmins.of(database, groupRoomId)?.admins ?: return
-        val seated = held.plan.seats.filter { it.group == groupRoomId }.map { it.admin }.toSet()
+        val seated = plan.seats.filter { it.group == groupRoomId }.map { it.admin }.toSet()
         if (seated.all { it in admins }) return
         events.forEach { event ->
             dao.insertCarry(
                 ConfederationCarry(
                     eventId = event.id, groupRoomId = groupRoomId, direction = ConfederationCarry.IN,
-                    confederationId = confederationId, eventJson = event.toJson(), dueAt = now + WAIT_PER_PLACE * place,
+                    confederationId = scope.id, eventJson = event.toJson(), dueAt = now + WAIT_PER_PLACE * place, scope = scope.name,
                 )
             )
         }
@@ -134,45 +182,74 @@ object ConfederationBridge {
     private suspend fun placeOf(database: GizaDatabase, groupRoomId: String, userPublicKey: HexKey): Int? =
         RoomAdmins.of(database, groupRoomId)?.admins?.sorted()?.indexOf(userPublicKey)?.takeIf { it >= 0 }
 
-    /** Carries everything due, in one envelope per group, confederation and direction. Returns how many envelopes went. */
+    /**
+     * Carries everything due, in envelopes per group, scope and direction, each up to the byte budget.
+     * Returns how many envelopes went.
+     */
     suspend fun sweep(database: GizaDatabase, userPublicKey: HexKey, nostrPrivateKey: ByteArray, now: Instant = Clock.System.now()): Int = mutex.withLock {
         val dao = database.confederationCeremonyDao()
         val due = dao.getDueCarries(now)
-        due.groupBy { Triple(it.groupRoomId, it.confederationId, it.direction) }.count { (key, rows) ->
-            val (groupRoomId, confederationId, direction) = key
-            val events = rows.mapNotNull { Event.fromJsonOrNull(it.eventJson) }.take(ConfederationSigningEvents.MAX_CARRIED)
-            val sent = runCatching {
-                if (direction == ConfederationCarry.OUT) carryOut(database, groupRoomId, confederationId, events, userPublicKey, nostrPrivateKey)
-                else carryIn(database, groupRoomId, confederationId, events, userPublicKey)
-            }.onFailure { if (it is CancellationException) throw it; logger.w(throwable = it) { "Could not carry ${events.size} event(s) for ${groupRoomId.take(8)}" } }
-                .getOrDefault(false)
-            if (sent) events.forEach { markCarried(database, it.id, groupRoomId, direction, now) }
-            sent
+        var sent = 0
+        due.groupBy { Triple(it.groupRoomId, CarryScope.of(it.scope, it.confederationId), it.direction) }.forEach { (key, rows) ->
+            val (groupRoomId, scope, direction) = key
+            envelopes(rows.mapNotNull { Event.fromJsonOrNull(it.eventJson) }).forEach { events ->
+                val carried = runCatching {
+                    if (direction == ConfederationCarry.OUT) carryOut(database, groupRoomId, scope, events, userPublicKey, nostrPrivateKey)
+                    else carryIn(database, groupRoomId, scope, events, userPublicKey)
+                }.onFailure { if (it is CancellationException) throw it; logger.w(throwable = it) { "Could not carry ${events.size} event(s) for ${groupRoomId.take(8)}" } }
+                    .getOrDefault(false)
+                if (carried) {
+                    events.forEach { markCarried(database, it.id, groupRoomId, direction, now) }
+                    sent++
+                }
+            }
         }
+        sent
+    }
+
+    /**
+     * [events] in envelopes, in order, each at most [ConfederationKinds.MAX_CARRIED_BYTES] of content and
+     * [ConfederationSigningEvents.MAX_CARRIED] events. An event over the budget on its own goes alone:
+     * a roster that makes one is refused before anyone deals, and signing never makes one.
+     */
+    internal fun envelopes(events: List<Event>): List<List<Event>> {
+        val out = mutableListOf<List<Event>>()
+        var current = mutableListOf<Event>()
+        var bytes = 2
+        events.forEach { event ->
+            val size = event.toJson().encodeToByteArray().size + 1
+            if (current.isNotEmpty() && (bytes + size > ConfederationKinds.MAX_CARRIED_BYTES || current.size >= ConfederationSigningEvents.MAX_CARRIED)) {
+                out += current
+                current = mutableListOf()
+                bytes = 2
+            }
+            if (size + 2 > ConfederationKinds.MAX_CARRIED_BYTES) logger.w("A carried event ${event.id.take(8)} is ${size} bytes, over the budget on its own; it goes alone")
+            current += event
+            bytes += size
+        }
+        if (current.isNotEmpty()) out += current
+        return out
     }
 
     /** One envelope from this person to every member group's inbox, owed under [groupRoomId]. */
     private suspend fun carryOut(
         database: GizaDatabase,
         groupRoomId: String,
-        confederationId: HexKey,
+        scope: CarryScope,
         events: List<Event>,
         userPublicKey: HexKey,
         nostrPrivateKey: ByteArray,
     ): Boolean {
-        val held = ConfederationSigningManager.held(database, confederationId) ?: return false
+        val plan = planOf(database, scope) ?: return false
         val createdAt = TimeUtils.now()
-        val tags = DisappearingSettingsStore(database).stamp(
-            groupRoomId, userPublicKey, ConfederationSigningEvents.CARRIED, createdAt,
-            arrayOf(ConfederationSigningEvents.confederationTag(confederationId)),
-        )
+        val tags = DisappearingSettingsStore(database).stamp(groupRoomId, userPublicKey, scope.envelopeKind, createdAt, arrayOf(scopeTag(scope)))
         val content = ConfederationSigningEvents.encodeCarried(events)
-        val id = EventHasher.hashId(userPublicKey, createdAt, ConfederationSigningEvents.CARRIED, tags, content)
-        val rumor = Event(id, userPublicKey, createdAt, ConfederationSigningEvents.CARRIED, tags, content, "")
+        val id = EventHasher.hashId(userPublicKey, createdAt, scope.envelopeKind, tags, content)
+        val rumor = Event(id, userPublicKey, createdAt, scope.envelopeKind, tags, content, "")
         val rumorExpiry = DisappearingMessages.expirationOf(tags, createdAt)
         val signer = NostrSignerSync(KeyPair(nostrPrivateKey))
         var owed = 0
-        held.plan.groups.forEach { group ->
+        plan.groups.forEach { group ->
             val key = inboxKeyOf(database, group) ?: run {
                 logger.w("${group.take(8)} has announced no inbox here; its admins will not hear this envelope from ${groupRoomId.take(8)}")
                 return@forEach
@@ -198,15 +275,18 @@ object ConfederationBridge {
             )
             owed++
         }
-        if (owed > 0) logger.i("Carried ${events.size} event(s) for ${confederationId.take(8)} out of ${groupRoomId.take(8)} to $owed inbox(es)")
+        if (owed > 0) logger.i("Carried ${events.size} event(s) of ${scope.name.lowercase()} ${scope.id.take(8)} out of ${groupRoomId.take(8)} to $owed inbox(es)")
         return owed > 0
     }
 
     /** One envelope into [groupRoomId]'s room, from this person, for its seated members who read no inbox. */
-    private suspend fun carryIn(database: GizaDatabase, groupRoomId: String, confederationId: HexKey, events: List<Event>, userPublicKey: HexKey): Boolean {
+    private suspend fun carryIn(database: GizaDatabase, groupRoomId: String, scope: CarryScope, events: List<Event>, userPublicKey: HexKey): Boolean {
         database.chatRoomDao().findChatRoomById(groupRoomId)?.takeIf { it.chatRoom.mlsGroupState != null } ?: return false
-        ConfederationSigningManager.queueEnvelope(database, groupRoomId, confederationId, userPublicKey, events)
-        logger.i("Carried ${events.size} event(s) for ${confederationId.take(8)} into ${groupRoomId.take(8)}'s room")
+        when (scope) {
+            is CarryScope.Signing -> ConfederationSigningManager.queueEnvelope(database, groupRoomId, scope.id, userPublicKey, events)
+            is CarryScope.Ceremony -> ConfederationRitualManager.queueEnvelope(database, groupRoomId, scope.id, userPublicKey, events)
+        }
+        logger.i("Carried ${events.size} event(s) of ${scope.name.lowercase()} ${scope.id.take(8)} into ${groupRoomId.take(8)}'s room")
         return true
     }
 

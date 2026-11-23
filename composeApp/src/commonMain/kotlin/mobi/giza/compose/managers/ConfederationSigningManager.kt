@@ -280,7 +280,7 @@ object ConfederationSigningManager {
         // Into the group's own room, where the group's role holders are (D2); its admins carry it on (D4).
         val room = database.chatRoomDao().findChatRoomById(voucher.pubKey)?.takeIf { it.chatRoom.mlsGroupState != null } ?: return
         carry(database, room, held.confederation.id, userPublicKey, listOf(voucher))
-        ConfederationBridge.heardInRoom(database, room.chatRoom.id, held.confederation.id, listOf(voucher), userPublicKey)
+        ConfederationBridge.heardInRoom(database, room.chatRoom.id, ConfederationBridge.CarryScope.Signing(held.confederation.id), listOf(voucher), userPublicKey)
     }
 
     // ---- inbound ---------------------------------------------------------------------------
@@ -311,7 +311,7 @@ object ConfederationSigningManager {
         }
         val verified = carried.filter { it.verify() }
         // What the group's admins owe the other groups' inboxes (D4).
-        ConfederationBridge.heardInRoom(database, localChatRoom.chatRoom.id, confederationId, verified, userPublicKey)
+        ConfederationBridge.heardInRoom(database, localChatRoom.chatRoom.id, ConfederationBridge.CarryScope.Signing(confederationId), verified, userPublicKey)
         val sender = Sender(nostrPrivateKey)
         carried.forEach { receive(database, sender, confederationId, it, userPublicKey) }
     }
@@ -325,7 +325,7 @@ object ConfederationSigningManager {
     suspend fun receiveFromInbox(database: GizaDatabase, inboxRoomId: String, rumor: Event, userPublicKey: HexKey, nostrPrivateKey: ByteArray?) {
         val confederationId = ConfederationSigningEvents.parseConfederation(rumor.tags) ?: return
         val carried = ConfederationSigningEvents.decodeCarried(rumor.content)?.filter { it.verify() } ?: return
-        ConfederationBridge.heardInInbox(database, inboxRoomId, confederationId, carried, userPublicKey)
+        ConfederationBridge.heardInInbox(database, inboxRoomId, ConfederationBridge.CarryScope.Signing(confederationId), carried, userPublicKey)
         if (nostrPrivateKey == null) {
             carried.forEach { hear(database, confederationId, it) }
             return
@@ -757,7 +757,7 @@ object ConfederationSigningManager {
         rooms.forEach { room ->
             carry(database, room, attempt.confederationId, attempt.userPublicKey, listOf(signed))
             // This device's owner may be one of the group's admins, who carry it on (D4).
-            ConfederationBridge.heardInRoom(database, room.chatRoom.id, attempt.confederationId, listOf(signed), attempt.userPublicKey)
+            ConfederationBridge.heardInRoom(database, room.chatRoom.id, ConfederationBridge.CarryScope.Signing(attempt.confederationId), listOf(signed), attempt.userPublicKey)
         }
     }
 

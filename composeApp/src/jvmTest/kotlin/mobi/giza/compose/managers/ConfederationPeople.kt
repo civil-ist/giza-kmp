@@ -22,6 +22,9 @@ import mobi.giza.compose.database.model.InboxKey
 import mobi.giza.compose.database.model.InboxKeyState
 import mobi.giza.compose.nostr.inbox.InboxAnnouncement
 import mobi.giza.compose.nostr.inbox.InboxWire
+import mobi.giza.compose.nostr.inbox.InboxSeal
+import mobi.giza.compose.nostr.inbox.InboxWrap
+import kotlinx.coroutines.flow.first
 import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
 import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerSync
 
@@ -34,6 +37,9 @@ import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerSync
  * Each device makes the ceremony's NIP-17 room up front, as the inbound path would on the first
  * message, and [pump] ferries gift wraps between them, stored first.
  */
+/** The envelopes a group's room and its inbox carry: the ceremony's (30379) and signing's (30398). */
+private val ENVELOPES = setOf(ConfederationRitualEvents.CARRIED, mobi.giza.compose.nostr.confederation.ConfederationSigningEvents.CARRIED)
+
 class ConfederationPeople(
     /** Each group's admins, by the number [secret] makes a person's key from. A number in two groups is one person. */
     val adminsByGroup: List<List<Int>>,
@@ -191,6 +197,58 @@ class ConfederationPeople(
                         recoveryData = null, ceremonyId = "fixture-$i", state = InboxKeyState.ANNOUNCED,
                     )
                 )
+            }
+        }
+    }
+
+    /** The signed events an envelope's content carries, of either scope. */
+    fun carriedIn(content: String): List<Event> = ConfederationRitualEvents.decodeCarried(content).orEmpty()
+
+    /** The signed events a wrap to one of the groups' inboxes carries, opened with the fixture's inbox secrets. */
+    fun carriedIn(wrap: Event): List<Event> {
+        val secrets = inboxSecrets.map { it.value.toByteArray() }
+        val (index, seal) = InboxWrap.open(wrap, secrets) ?: return emptyList()
+        val rumor = InboxSeal.open(seal, secrets[index])?.rumor ?: return emptyList()
+        return if (rumor.kind in ENVELOPES) carriedIn(rumor.content) else emptyList()
+    }
+
+    /**
+     * Until nothing moves: each group's room between its members' devices, every admin's turn at
+     * carrying at [at], and every wrap owed to an inbox to every device -- the confederation's signing
+     * and, since docs/confederation-dkg-inboxes.md Phase 4, its key ceremony. [hold] keeps back an
+     * envelope or a wrap carrying any event it names; [away] devices neither send nor receive.
+     * Lifted from `ConfederationSigningJvmTest`, which calls it unchanged.
+     */
+    suspend fun pumpGroups(at: Instant? = null, away: Set<Device> = emptySet(), hold: (Event) -> Boolean = { false }) {
+        val online = devices.values.filter { it !in away }
+        var moved = true
+        while (moved) {
+            moved = false
+            for (from in online) for (group in groups) {
+                from.db.marmotInnerEventDao().getByChatRoomAndKinds(group, ENVELOPES.toList())
+                    .filter { it.publicKey == from.person }.sortedWith(compareBy({ it.createdAt }, { it.id }))
+                    .forEach { q ->
+                        if (carriedIn(q.content).any(hold)) return@forEach
+                        online.filter { it !== from }.forEach { to ->
+                            val room = to.db.chatRoomDao().findChatRoomById(group) ?: return@forEach
+                            if (!to.received.add(group + q.id)) return@forEach
+                            moved = true
+                            to.db.marmotInnerEventDao().upsert(q)
+                            val envelope = Event(q.id, q.publicKey, q.createdAt.epochSeconds, q.kind, q.tags, q.content, "")
+                            if (q.kind == ConfederationRitualEvents.CARRIED) ConfederationRitualManager.processFromRoom(to.db, room, envelope, to.person, to.nsec)
+                            else ConfederationSigningManager.process(to.db, room, envelope, to.person, to.nsec)
+                        }
+                    }
+            }
+            online.forEach { d -> if (ConfederationBridge.sweep(d.db, d.person, d.nsec, at ?: Clock.System.now()) > 0) moved = true }
+            online.forEach { from ->
+                from.db.groupInboxDao().observeUnpublished().first().forEach { owed ->
+                    val wrap = Event.fromJson(owed.eventJson)
+                    if (carriedIn(wrap).any(hold)) return@forEach
+                    online.forEach { to -> GroupInboxManager.receive(to.db, wrap, to.person, to.nsec) }
+                    from.db.groupInboxDao().markPublished(owed.eventId, Clock.System.now())
+                    moved = true
+                }
             }
         }
     }

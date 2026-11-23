@@ -36,6 +36,7 @@ import mobi.giza.compose.database.model.ConfederationCeremonyHeard
 import mobi.giza.compose.database.model.ConfederationCeremonyMessage
 import mobi.giza.compose.database.model.ConfederationCeremonyStage
 import mobi.giza.compose.database.model.GiftWrapPayload
+import mobi.giza.compose.database.model.MarmotInnerEvent
 import mobi.giza.compose.database.model.NostrEvent
 import mobi.giza.compose.database.model.Profile
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
@@ -47,6 +48,7 @@ import mobi.giza.compose.nostr.confederation.ConfederationRitualEvents
 import mobi.giza.compose.nostr.confederation.ConfederationRitualEvents.Basis
 import mobi.giza.compose.nostr.confederation.ConfederationRosterBuilder
 import mobi.giza.compose.nostr.confederation.ConfederationRosterBuilder.Plan
+import mobi.giza.compose.nostr.confederation.ConfederationSigningEvents
 import mobi.giza.compose.nostr.confederation.ConfederationStatements
 import mobi.giza.compose.nostr.confederation.ConfederationStatus
 
@@ -120,6 +122,22 @@ object ConfederationRitualManager {
     /** The plan [ceremony] runs over, or null if its basis no longer reads. */
     fun planOf(ceremony: ConfederationCeremony): Plan? =
         Basis.decode(ceremony.basisJson)?.let { planFrom(it) as? Either.Right }?.value
+
+    /**
+     * The groups and seats [proposalId]'s ceremony is carried between (docs/confederation-dkg-inboxes.md,
+     * Phase 4), from the statements alone: what a group's admin carries by, whether or not they have
+     * joined. Null until every group has accepted on this device.
+     */
+    internal suspend fun carryPlan(database: GizaDatabase, proposalId: HexKey): Plan? =
+        (basisFor(database, proposalId) as? Either.Right)?.value?.let { planFrom(it) as? Either.Right }?.value
+
+    /**
+     * Where [userPublicKey]'s ceremony messages go besides the NIP-17 room: the room of every group they
+     * hold a seat in, that this device holds as a Marmot room. Each group's admins carry them on (Phase 4).
+     */
+    private suspend fun roomsFor(database: GizaDatabase, plan: Plan, userPublicKey: HexKey): List<LocalChatRoom> =
+        plan.seatsOf(userPublicKey).map { it.group }.distinct()
+            .mapNotNull { group -> database.chatRoomDao().findChatRoomById(group)?.takeIf { it.chatRoom.mlsGroupState != null } }
 
     /**
      * Everything a person checks before they would join, as a reason or the roster's plan: the
@@ -287,14 +305,68 @@ object ConfederationRitualManager {
             return
         }
         val events = verifiedEvents(innerEvent) ?: return
+        receive(database, events, userPublicKey, nostrPrivateKey)
+    }
+
+    /**
+     * An envelope heard in [groupRoom], a group's own Marmot room (docs/confederation-dkg-inboxes.md,
+     * Phase 4): written there by a seated person, or carried in by an admin. What the group's admins owe
+     * the other groups' inboxes, and read like any other. A member who is not one of the group's admins
+     * has nothing to do with the ceremony, and files nothing.
+     */
+    suspend fun processFromRoom(
+        database: GizaDatabase,
+        groupRoom: LocalChatRoom,
+        envelope: Event,
+        userPublicKey: HexKey,
+        nostrPrivateKey: ByteArray,
+    ) {
+        if (envelope.kind != ConfederationRitualEvents.CARRIED) return
+        val roomId = groupRoom.chatRoom.id
+        if (RoomAdmins.of(database, roomId)?.admins?.contains(userPublicKey) != true) return
+        val proposalId = ConfederationRitualEvents.parseProposalId(envelope.tags) ?: return
+        val events = verifiedEvents(envelope) ?: return
+        ConfederationBridge.heardInRoom(database, roomId, ConfederationBridge.CarryScope.Ceremony(proposalId), events, userPublicKey)
+        receive(database, events, userPublicKey, nostrPrivateKey)
+    }
+
+    /**
+     * An envelope that came in through [inboxRoomId]'s inbox from another group's admin (Phase 4): it
+     * has crossed, so nobody of this group need carry it out. With [nostrPrivateKey] it is acted on at
+     * once; without, it is only filed, and replayed when its owner joins or the next message comes.
+     */
+    suspend fun receiveFromInbox(database: GizaDatabase, inboxRoomId: String, envelope: Event, userPublicKey: HexKey, nostrPrivateKey: ByteArray?) {
+        val proposalId = ConfederationRitualEvents.parseProposalId(envelope.tags) ?: return
+        val events = verifiedEvents(envelope) ?: return
+        ConfederationBridge.heardInInbox(database, inboxRoomId, ConfederationBridge.CarryScope.Ceremony(proposalId), events, userPublicKey)
+        if (nostrPrivateKey == null) {
+            events.forEach { event -> ConfederationRitualEvents.parseSessionId(event.tags)?.let { hear(database, it, event) } }
+            return
+        }
+        receive(database, events, userPublicKey, nostrPrivateKey)
+    }
+
+    /** Queues [events] for [groupRoomId]'s room as one envelope from [userPublicKey]: a carrier's, carrying in. */
+    internal suspend fun queueEnvelope(database: GizaDatabase, groupRoomId: String, proposalId: HexKey, userPublicKey: HexKey, events: List<Event>): Boolean {
+        val room = database.chatRoomDao().findChatRoomById(groupRoomId)?.takeIf { it.chatRoom.mlsGroupState != null } ?: return false
+        writeIntoRoom(database, room, proposalId, userPublicKey, events)
+        return true
+    }
+
+    /**
+     * Each of [events], verified already, filed as heard and read by the ceremony this device's owner has
+     * joined, if any, through the ceremony's NIP-17 room while it is still the channel a failure goes back on.
+     */
+    private suspend fun receive(database: GizaDatabase, events: List<Event>, userPublicKey: HexKey, nostrPrivateKey: ByteArray) {
         events.forEach { event ->
             val sessionId = ConfederationRitualEvents.parseSessionId(event.tags) ?: return@forEach
             hear(database, sessionId, event)
             val ceremony = database.confederationCeremonyDao().getCeremony(sessionId)?.takeIf { it.userPublicKey == userPublicKey }
                 ?: return@forEach
             if (!ceremony.isRunning) return@forEach
-            if (!record(database, localChatRoom, ceremony, event, nostrPrivateKey)) return@forEach
-            advance(database, localChatRoom, ceremony.id, nostrPrivateKey)
+            val room = database.chatRoomDao().findChatRoomById(ceremony.chatRoomId) ?: return@forEach
+            if (!record(database, room, ceremony, event, nostrPrivateKey)) return@forEach
+            advance(database, room, ceremony.id, nostrPrivateKey)
         }
     }
 
@@ -711,6 +783,35 @@ object ConfederationRitualManager {
                 tags = tags,
                 content = envelope,
                 createdAt = Instant.fromEpochSeconds(createdAt),
+            )
+        )
+
+        // And into the room of every group the person holds a seat in, whose admins carry it to every
+        // group's inbox (Phase 4). This device's owner is one of those admins.
+        val seatPlan = plan ?: return
+        roomsFor(database, seatPlan, ceremony.userPublicKey).forEach { room ->
+            writeIntoRoom(database, room, ceremony.proposalId, ceremony.userPublicKey, listOf(signed))
+            ConfederationBridge.heardInRoom(database, room.chatRoom.id, ConfederationBridge.CarryScope.Ceremony(ceremony.proposalId), listOf(signed), ceremony.userPublicKey)
+        }
+    }
+
+    /** Queues an envelope of [events] for a group's Marmot [room], encrypted to the room as a group event. */
+    private suspend fun writeIntoRoom(database: GizaDatabase, room: LocalChatRoom, proposalId: HexKey, userPublicKey: HexKey, events: List<Event>) {
+        // Names the room, so the same events written into two rooms -- by someone seated in two
+        // groups -- are two envelopes rather than one row overwriting the other.
+        val tags = arrayOf(arrayOf(ConfederationRitualEvents.PROPOSAL_TAG, proposalId), arrayOf(ConfederationSigningEvents.ROOM_TAG, room.chatRoom.id))
+        val content = ConfederationRitualEvents.encodeCarried(events)
+        val createdAt = Clock.System.now().epochSeconds
+        val id = EventHasher.hashId(userPublicKey, createdAt, ConfederationRitualEvents.CARRIED, tags, content)
+        database.marmotInnerEventDao().upsert(
+            MarmotInnerEvent(
+                id = id,
+                publicKey = userPublicKey,
+                kind = ConfederationRitualEvents.CARRIED,
+                createdAt = Instant.fromEpochSeconds(createdAt),
+                tags = tags,
+                content = content,
+                chatRoomId = room.chatRoom.id,
             )
         )
     }

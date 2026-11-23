@@ -461,9 +461,11 @@ class ConfederationCeremonyJvmTest {
         }
     }
 
-    /** Flipped by Phase 4: the bridge carries a running ceremony's messages, by its proposal. */
+    // ---- docs/confederation-dkg-inboxes.md, Phase 4: the groups' rooms and inboxes -----------------
+
+    /** Phase 1 pinned the opposite: the bridge carried nothing for a proposal. */
     @Test
-    fun `today the bridge carries nothing for a proposal that is not yet a confederation`() {
+    fun `the bridge carries a running ceremony's messages, by its proposal, before anyone joins`() {
         setUp()
         runBlocking {
             network.withGroupRooms()
@@ -472,15 +474,19 @@ class ConfederationCeremonyJvmTest {
                 Clock.System.now().epochSeconds, ConfederationRitualEvents.HOST_KEYS,
                 arrayOf(arrayOf(ConfederationRitualEvents.PROPOSAL_TAG, network.proposalId)), "{}",
             )
-            ConfederationBridge.heardInRoom(admin.db, groups[0], network.proposalId, listOf(signed), admin.person)
-            assertEquals(0, ConfederationBridge.sweep(admin.db, admin.person, admin.nsec, Clock.System.now() + 10.minutes))
-            assertEquals(emptyList(), admin.db.groupInboxDao().observeUnpublished().first())
+            ConfederationBridge.heardInRoom(admin.db, groups[0], ConfederationBridge.CarryScope.Ceremony(network.proposalId), listOf(signed), admin.person)
+            assertEquals(1, ConfederationBridge.sweep(admin.db, admin.person, admin.nsec, Clock.System.now() + 10.minutes))
+            val wraps = admin.db.groupInboxDao().observeUnpublished().first()
+            assertEquals(groups.size, wraps.size, "a wrap to each member group's inbox")
+            assertEquals(groups.toSet(), wraps.map { it.recipientPublicKey }.toSet())
+            assertTrue(wraps.all { network.carriedIn(Event.fromJson(it.eventJson)).single().id == signed.id })
+            assertNull(ceremonies().getValue(admin.person), "nobody joined: the carrier needs only the statements")
         }
     }
 
-    /** Flipped by Phase 4: an envelope is filled to a byte budget, and a large round is several. */
+    /** Phase 1 pinned the opposite: one envelope a group, whatever its bytes. */
     @Test
-    fun `today the bridge puts every due event into one envelope a group, whatever its bytes`() {
+    fun `the bridge fills envelopes to the byte budget, and a large round goes in several`() {
         val confederation = formed()
         runBlocking {
             network.withGroupRooms()
@@ -491,10 +497,59 @@ class ConfederationCeremonyJvmTest {
                     arrayOf(mobi.giza.compose.nostr.confederation.ConfederationSigningEvents.confederationTag(confederation.id)), "x".repeat(2_000),
                 )
             }
-            ConfederationBridge.heardInRoom(admin.db, groups[0], confederation.id, events, admin.person)
-            assertEquals(1, ConfederationBridge.sweep(admin.db, admin.person, admin.nsec, Clock.System.now() + 10.minutes), "one envelope")
-            assertEquals(groups.size, admin.db.groupInboxDao().observeUnpublished().first().size, "one wrap for each member group, holding all forty")
+            ConfederationBridge.heardInRoom(admin.db, groups[0], ConfederationBridge.CarryScope.Signing(confederation.id), events, admin.person)
+            val envelopes = ConfederationBridge.sweep(admin.db, admin.person, admin.nsec, Clock.System.now() + 10.minutes)
+            assertEquals(4, envelopes, "forty events of 2.4 KB in envelopes of at most 26,000 bytes")
+            val wraps = admin.db.groupInboxDao().observeUnpublished().first().map { Event.fromJson(it.eventJson) }
+            assertEquals(envelopes * groups.size, wraps.size)
+            wraps.forEach { assertTrue(it.toJson().length <= 65_536, "every wrap under a relay's 64 KiB: ${it.toJson().length}") }
+            val crossed = wraps.filter { it.tags.any { t -> t[0] == "p" && t[1] == groups[1] } }.flatMap { network.carriedIn(it) }
+            assertEquals(events.map { it.id }, crossed.map { it.id }, "every event once, in order")
         }
+    }
+
+    @Test
+    fun `the groups' rooms and inboxes alone form the key, each group's part carried by its first admin`() {
+        setUp()
+        runBlocking {
+            network.withGroupRooms()
+            network.joinAll()
+            // Each person's message is in their own group's room, on their device.
+            val first = network.device(11)
+            assertTrue(
+                first.db.marmotInnerEventDao().getByChatRoomAndKinds(groups[0], listOf(ConfederationRitualEvents.CARRIED))
+                    .any { e -> network.carriedIn(e.content).any { it.kind == ConfederationRitualEvents.HOST_KEYS && it.pubKey == first.person } },
+            )
+            // No NIP-17 pump: only the groups' rooms, the admins' turns and the inboxes.
+            network.pumpGroups()
+        }
+        val all = ceremonies()
+        all.forEach { (person, ceremony) -> assertEquals(ConfederationCeremonyStage.COMPLETE, ceremony?.stage, "${person.take(6)}: ${ceremony?.failureReason}") }
+        assertEquals(1, all.values.map { it!!.confederationPublicKey }.toSet().size, "one key, everywhere")
+        runBlocking {
+            groups.forEachIndexed { i, group ->
+                val firstAdmin = network.admins(i).map(network::npub).minOf { it }
+                network.admins(i).map(network::device).forEach { device ->
+                    val carried = device.db.groupInboxDao().getPublicationsForRoom(group)
+                    if (device.person == firstAdmin) assertTrue(carried.isNotEmpty(), "${network.names[i]}'s first admin carried its part")
+                    else assertEquals(emptyList(), carried, "${network.names[i]}'s other admins carried nothing")
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `a ceremony's messages come twice, by NIP-17 and by the inboxes, and form one key`() {
+        setUp()
+        runBlocking {
+            network.withGroupRooms()
+            network.joinAll()
+            network.pump()
+            network.pumpGroups()
+        }
+        val all = ceremonies()
+        all.forEach { (person, ceremony) -> assertEquals(ConfederationCeremonyStage.COMPLETE, ceremony?.stage, "${person.take(6)}: ${ceremony?.failureReason}") }
+        assertEquals(1, all.values.map { it!!.genesis }.toSet().size)
     }
 
     /** Flipped by Phase 5: the column, and its key onto a room, go. */

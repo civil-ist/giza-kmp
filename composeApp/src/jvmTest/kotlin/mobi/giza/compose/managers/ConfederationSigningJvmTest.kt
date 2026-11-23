@@ -107,35 +107,7 @@ class ConfederationSigningJvmTest {
      * or a wrap carrying any event it names; [away] devices neither send nor receive.
      */
     private fun pump(at: Instant? = null, away: Set<Device> = emptySet(), hold: (Event) -> Boolean = { false }) = runBlocking {
-        val online = devices.values.filter { it !in away }
-        var moved = true
-        while (moved) {
-            moved = false
-            for (from in online) for (group in groups) {
-                from.db.marmotInnerEventDao().getByChatRoomAndKinds(group, listOf(ConfederationSigningEvents.CARRIED))
-                    .filter { it.publicKey == from.person }.sortedWith(compareBy({ it.createdAt }, { it.id }))
-                    .forEach { q ->
-                        if (carriedIn(q.content).any(hold)) return@forEach
-                        online.filter { it !== from }.forEach { to ->
-                            val room = to.db.chatRoomDao().findChatRoomById(group) ?: return@forEach
-                            if (!to.received.add(group + q.id)) return@forEach
-                            moved = true
-                            to.db.marmotInnerEventDao().upsert(q)
-                            ConfederationSigningManager.process(to.db, room, Event(q.id, q.publicKey, q.createdAt.epochSeconds, q.kind, q.tags, q.content, ""), to.person, to.nsec)
-                        }
-                    }
-            }
-            online.forEach { d -> if (ConfederationBridge.sweep(d.db, d.person, d.nsec, at ?: Clock.System.now()) > 0) moved = true }
-            online.forEach { from ->
-                from.db.groupInboxDao().observeUnpublished().first().forEach { owed ->
-                    val wrap = Event.fromJson(owed.eventJson)
-                    if (carriedIn(wrap).any(hold)) return@forEach
-                    online.forEach { to -> GroupInboxManager.receive(to.db, wrap, to.person, to.nsec) }
-                    from.db.groupInboxDao().markPublished(owed.eventId, Clock.System.now())
-                    moved = true
-                }
-            }
-        }
+        network.pumpGroups(at, away.map { it.ceremonyDevice }.toSet(), hold)
     }
 
     /**
