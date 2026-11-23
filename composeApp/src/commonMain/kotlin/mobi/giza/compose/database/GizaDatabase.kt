@@ -87,6 +87,7 @@ import mobi.giza.compose.database.model.ConfederationCeremony
 import mobi.giza.compose.database.model.ConfederationMember
 import mobi.giza.compose.database.model.ConfederationSigningAttempt
 import mobi.giza.compose.database.model.ConfederationSigningHeard
+import mobi.giza.compose.database.model.ConfederationCarry
 import mobi.giza.compose.database.model.ConfederationSigningMessage
 import mobi.giza.compose.database.model.ConfederationCeremonyMessage
 import mobi.giza.compose.database.model.ConfederationEvent
@@ -169,6 +170,7 @@ val GENESIS_AT = Instant.fromEpochMilliseconds(1231006505000L)
         ConfederationMember::class,
         ConfederationSigningAttempt::class,
         ConfederationSigningHeard::class,
+        ConfederationCarry::class,
         ConfederationSigningMessage::class,
         ConfederationCeremonyMessage::class,
         ConfederationEvent::class,
@@ -546,8 +548,9 @@ val GENESIS_AT = Instant.fromEpochMilliseconds(1231006505000L)
         AutoMigration(from = 50, to = 51),
         // v52: a confederation's storage stops hanging off its room (docs/confederation-room-removal.md,
         // Phase 1). ConfederationSigningAttempt's key moves to Confederation, ConfederationSigningHeard
-        // arrives, and the events a confederation signed are copied from GroupSignedEvent into
-        // ConfederationEvent. See ConfederationRoomRemovalMigration.
+        // and ConfederationCarry (Phase 4, folded in: nothing at 52 has shipped) arrive, and the events
+        // a confederation signed are copied from GroupSignedEvent into ConfederationEvent. See
+        // ConfederationRoomRemovalMigration.
         AutoMigration(from = 51, to = 52, spec = ConfederationRoomRemovalMigration::class),
     ]
 )

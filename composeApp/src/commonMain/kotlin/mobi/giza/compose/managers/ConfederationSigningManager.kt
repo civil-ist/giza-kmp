@@ -110,22 +110,17 @@ object ConfederationSigningManager {
         val roomKey: XonlyPublicKey,
     )
 
-    /**
-     * The key this device's messages for an attempt are signed with, and the confederation's own room
-     * where this device still holds one: written to beside the seat groups' rooms until Phase 4 makes
-     * those the only channel (docs/confederation-room-removal.md, Phase 3).
-     */
-    private class Sender(val room: LocalChatRoom?, val nostrPrivateKey: ByteArray)
+    /** The key this device's messages for an attempt are signed with. */
+    private class Sender(val nostrPrivateKey: ByteArray)
 
     /**
-     * Where [userPublicKey]'s messages about [confederationId] go (D2): the room of every group they
-     * hold a seat in that this device holds, and the confederation's own room while there is one.
+     * Where [userPublicKey]'s messages about a confederation go (docs/confederation-room-removal.md,
+     * D2): the room of every group they hold a seat in that this device holds. Each group's admins
+     * carry them on to the other groups (D4).
      */
-    private suspend fun roomsFor(database: GizaDatabase, held: Held, userPublicKey: HexKey, confederationRoom: LocalChatRoom?): List<LocalChatRoom> {
-        val seatRooms = held.plan.seatsOf(userPublicKey).map { it.group }.distinct()
+    private suspend fun roomsFor(database: GizaDatabase, held: Held, userPublicKey: HexKey): List<LocalChatRoom> =
+        held.plan.seatsOf(userPublicKey).map { it.group }.distinct()
             .mapNotNull { group -> database.chatRoomDao().findChatRoomById(group)?.takeIf { it.chatRoom.mlsGroupState != null } }
-        return (listOfNotNull(confederationRoom) + seatRooms).distinctBy { it.chatRoom.id }
-    }
 
     internal suspend fun held(database: GizaDatabase, confederationId: HexKey): Held? {
         val confederation = database.confederationCeremonyDao().getConfederation(confederationId)
@@ -203,10 +198,10 @@ object ConfederationSigningManager {
 
     // ---- proposing -------------------------------------------------------------------------
 
-    /** Proposes that the confederation whose room is [localChatRoom] sign one event. Proposing is the proposer's approval. */
+    /** Proposes that [confederationId] sign one event. Proposing is the proposer's approval. */
     suspend fun propose(
         database: GizaDatabase,
-        localChatRoom: LocalChatRoom,
+        confederationId: HexKey,
         userPublicKey: HexKey,
         kind: Kind,
         tags: Array<Array<String>>,
@@ -216,10 +211,11 @@ object ConfederationSigningManager {
         /** For a kind:0: the groups' vouchers it is signed on, carried on the proposal (D5). */
         vouchers: List<Event> = emptyList(),
     ): ConfederationSigningAttempt = mutex.withLock {
-        val roomId = localChatRoom.chatRoom.id
-        val held = held(database, roomId) ?: throw IllegalStateException("This device holds no confederation for this room")
-        val sender = Sender(localChatRoom, nostrPrivateKey)
+        val roomId = confederationId
+        val held = held(database, roomId) ?: throw IllegalStateException("This device holds no record of this confederation")
+        val sender = Sender(nostrPrivateKey)
         check(held.plan.seatsOf(userPublicKey).isNotEmpty()) { "Only someone who holds a role in the confederation can propose for it" }
+        check(roomsFor(database, held, userPublicKey).isNotEmpty()) { "This device holds none of your groups' rooms, so nobody would hear the proposal" }
         val id = EventHasher.hashId(roomId, createdAt, kind, tags, content)
         val event = Event(id, roomId, createdAt, kind, tags, content, "")
         vouchers.forEach { ConfederationProfileManager.recordVoucher(database, it) }
@@ -278,10 +274,10 @@ object ConfederationSigningManager {
         val parsed = ConfederationProfileStatements.parseVoucher(voucher) ?: return
         val held = held(database, parsed.confederation) ?: return
         if (held.plan.seatsOf(userPublicKey).none { it.group == voucher.pubKey }) return
-        // Into the group's own room, where the group's role holders are (D2), and the confederation's while it lasts.
-        val rooms = listOfNotNull(database.chatRoomDao().findChatRoomById(held.confederation.id), database.chatRoomDao().findChatRoomById(voucher.pubKey))
-            .filter { it.chatRoom.mlsGroupState != null }.distinctBy { it.chatRoom.id }
-        rooms.forEach { carry(database, it, held.confederation.id, userPublicKey, listOf(voucher)) }
+        // Into the group's own room, where the group's role holders are (D2); its admins carry it on (D4).
+        val room = database.chatRoomDao().findChatRoomById(voucher.pubKey)?.takeIf { it.chatRoom.mlsGroupState != null } ?: return
+        carry(database, room, held.confederation.id, userPublicKey, listOf(voucher))
+        ConfederationBridge.heardInRoom(database, room.chatRoom.id, held.confederation.id, listOf(voucher), userPublicKey)
     }
 
     // ---- inbound ---------------------------------------------------------------------------
@@ -302,13 +298,56 @@ object ConfederationSigningManager {
             logger.w("Signing message kind ${innerEvent.kind} from ${innerEvent.pubKey.take(8)} is not a carried, signed one; dropping")
             return
         }
-        val confederationId = ConfederationSigningEvents.parseConfederation(innerEvent.tags) ?: localChatRoom.chatRoom.id
+        val confederationId = ConfederationSigningEvents.parseConfederation(innerEvent.tags) ?: run {
+            logger.w("Envelope ${innerEvent.id.take(8)} names no confederation; dropping")
+            return
+        }
         val carried = ConfederationSigningEvents.decodeCarried(innerEvent.content) ?: run {
             logger.w("Envelope ${innerEvent.id.take(8)} carries nothing readable; dropping")
             return
         }
-        val sender = Sender(database.chatRoomDao().findChatRoomById(confederationId), nostrPrivateKey)
+        val verified = carried.filter { it.verify() }
+        // What the group's admins owe the other groups' inboxes (D4).
+        ConfederationBridge.heardInRoom(database, localChatRoom.chatRoom.id, confederationId, verified, userPublicKey)
+        val sender = Sender(nostrPrivateKey)
         carried.forEach { receive(database, sender, confederationId, it, userPublicKey) }
+    }
+
+    /**
+     * An envelope that came in through [inboxRoomId]'s inbox from another group's admin (D4): it has
+     * crossed, so nobody of this group need carry it out, and where the group has seated members who
+     * read no inbox it is owed into its room. With [nostrPrivateKey] it is acted on at once; without,
+     * it is only filed, and acted on when its proposal, or the next message, arrives with a key.
+     */
+    suspend fun receiveFromInbox(database: GizaDatabase, inboxRoomId: String, rumor: Event, userPublicKey: HexKey, nostrPrivateKey: ByteArray?) {
+        val confederationId = ConfederationSigningEvents.parseConfederation(rumor.tags) ?: return
+        val carried = ConfederationSigningEvents.decodeCarried(rumor.content)?.filter { it.verify() } ?: return
+        ConfederationBridge.heardInInbox(database, inboxRoomId, confederationId, carried, userPublicKey)
+        if (nostrPrivateKey == null) {
+            carried.forEach { hear(database, confederationId, it) }
+            return
+        }
+        val sender = Sender(nostrPrivateKey)
+        carried.forEach { receive(database, sender, confederationId, it, userPublicKey) }
+    }
+
+    /** Files [signed] as heard, and nothing more: for a path that holds no key to act with. */
+    private suspend fun hear(database: GizaDatabase, confederationId: HexKey, signed: Event) {
+        if (signed.kind !in ConfederationSigningEvents.SIGNED) return
+        if (ConfederationSigningEvents.parseConfederation(signed.tags) != confederationId) return
+        val attemptId = ConfederationSigningEvents.parseSessionId(signed.tags) ?: return
+        val held = held(database, confederationId) ?: return
+        if (held.plan.seatsOf(signed.pubKey).isEmpty()) return
+        database.confederationCeremonyDao().insertHeard(
+            ConfederationSigningHeard(signed.id, held.confederation.id, attemptId, signed.kind, signed.pubKey, signed.toJson())
+        )
+    }
+
+    /** Queues [events] for [groupRoomId]'s room as one envelope from [userPublicKey]: a carrier's, carrying in (D4). */
+    internal suspend fun queueEnvelope(database: GizaDatabase, groupRoomId: String, confederationId: HexKey, userPublicKey: HexKey, events: List<Event>): Boolean {
+        val room = database.chatRoomDao().findChatRoomById(groupRoomId)?.takeIf { it.chatRoom.mlsGroupState != null } ?: return false
+        carry(database, room, confederationId, userPublicKey, events)
+        return true
     }
 
     /**
@@ -468,8 +507,7 @@ object ConfederationSigningManager {
 
     suspend fun approve(database: GizaDatabase, attemptId: String, nostrPrivateKey: ByteArray) = mutex.withLock {
         val attempt = database.confederationCeremonyDao().getAttempt(attemptId)?.takeIf(::isAwaitingApproval) ?: return@withLock
-        val room = database.chatRoomDao().findChatRoomById(attempt.confederationId) ?: return@withLock
-        val sender = Sender(room, nostrPrivateKey)
+        val sender = Sender(nostrPrivateKey)
         val held = held(database, attempt.confederationId) ?: return@withLock
         // Checked again: what is signed has to be what this device would sign now.
         refusalOf(database, held, Event.fromJson(attempt.eventJson))?.let { why ->
@@ -484,8 +522,7 @@ object ConfederationSigningManager {
 
     suspend fun decline(database: GizaDatabase, attemptId: String, nostrPrivateKey: ByteArray) = mutex.withLock {
         val attempt = database.confederationCeremonyDao().getAttempt(attemptId)?.takeIf(::isAwaitingApproval) ?: return@withLock
-        val room = database.chatRoomDao().findChatRoomById(attempt.confederationId) ?: return@withLock
-        val sender = Sender(room, nostrPrivateKey)
+        val sender = Sender(nostrPrivateKey)
         val held = held(database, attempt.confederationId) ?: return@withLock
         update(database, attempt) { it.copy(declinedAt = Clock.System.now()) }
         publishAvailability(database, sender, attempt, held, available = false)
@@ -499,8 +536,7 @@ object ConfederationSigningManager {
     suspend fun resumeRunning(database: GizaDatabase, userPublicKey: HexKey, nostrPrivateKey: ByteArray): Int = mutex.withLock {
         val running = database.confederationCeremonyDao().getRunningAttempts(userPublicKey)
         running.forEach { attempt ->
-            val room = database.chatRoomDao().findChatRoomById(attempt.confederationId) ?: return@forEach
-            runCatching { advance(database, Sender(room, nostrPrivateKey), attempt.id) }
+            runCatching { advance(database, Sender(nostrPrivateKey), attempt.id) }
                 .onFailure { logger.e("Could not resume signing attempt ${attempt.id}", it) }
         }
         running.size
@@ -619,7 +655,6 @@ object ConfederationSigningManager {
         }
         val signed = Event(event.id, event.pubKey, event.createdAt, event.kind, event.tags, event.content, signature.toHex())
         update(database, attempt) { it.copy(stage = ConfederationSigningStage.COMPLETE, signedEventJson = signed.toJson()) }
-        database.groupSignedEventDao().record(GroupSignedEvent.fromEvent(signed, chatRoomId = held.confederation.id))
         announce(
             database, attempt,
             when (signed.kind) {
@@ -744,8 +779,13 @@ object ConfederationSigningManager {
         val signed = NostrSignerSync(KeyPair(sender.nostrPrivateKey)).sign<Event>(Clock.System.now().epochSeconds, kind, tags, content)
         check(signed.pubKey == attempt.userPublicKey) { "A signing message has to be signed by the person whose attempt it is" }
         val held = held(database, attempt.confederationId) ?: return
-        roomsFor(database, held, attempt.userPublicKey, sender.room)
-            .forEach { carry(database, it, attempt.confederationId, attempt.userPublicKey, listOf(signed)) }
+        val rooms = roomsFor(database, held, attempt.userPublicKey)
+        if (rooms.isEmpty()) logger.w("Signing message kind $kind for ${attempt.id.take(8)}: this device holds none of its owner's groups' rooms, so it goes nowhere")
+        rooms.forEach { room ->
+            carry(database, room, attempt.confederationId, attempt.userPublicKey, listOf(signed))
+            // This device's owner may be one of the group's admins, who carry it on (D4).
+            ConfederationBridge.heardInRoom(database, room.chatRoom.id, attempt.confederationId, listOf(signed), attempt.userPublicKey)
+        }
     }
 
     /** Queues an envelope of [events] for [room], encrypted to the room as a group event: a seat group's room, or the confederation's. */
@@ -821,22 +861,30 @@ object ConfederationSigningManager {
         else -> "an event of kind ${event.kind}"
     }
 
+    /**
+     * A line about [attempt] in the room of every group its person holds a seat in that this device
+     * holds, written by this device for itself and sent nowhere (docs/confederation-room-removal.md,
+     * D9): where a role holder looks, now that the confederation has no room.
+     */
     private suspend fun announce(database: GizaDatabase, attempt: ConfederationSigningAttempt, type: String, content: String) {
-        database.chatMessageDao().upsert(
-            ChatMessage(
-                // The attempt, so the line opens it. Not a FROST session: the column has no key
-                // onto one, and the transcript reads it by the line's type.
-                frostSigningSessionId = attempt.id,
-                senderPublicKey = attempt.proposerPublicKey,
-                isUserMessage = false,
-                giftWrapPayloadId = null,
-                marmotGroupEventId = null,
-                marmotInnerEventId = null,
-                chatRoomId = attempt.confederationId,
-                content = content,
-                messageType = type,
+        val held = held(database, attempt.confederationId) ?: return
+        roomsFor(database, held, attempt.userPublicKey).forEach { room ->
+            database.chatMessageDao().upsert(
+                ChatMessage(
+                    // The attempt, so the line opens it. Not a FROST session: the column has no key
+                    // onto one, and the transcript reads it by the line's type.
+                    frostSigningSessionId = attempt.id,
+                    senderPublicKey = attempt.proposerPublicKey,
+                    isUserMessage = false,
+                    giftWrapPayloadId = null,
+                    marmotGroupEventId = null,
+                    marmotInnerEventId = null,
+                    chatRoomId = room.chatRoom.id,
+                    content = content,
+                    messageType = type,
+                )
             )
-        )
+        }
     }
 
     /** For tests: forget every live signer, as a restart would. */

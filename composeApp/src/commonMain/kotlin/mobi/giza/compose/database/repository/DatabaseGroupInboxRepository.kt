@@ -44,8 +44,8 @@ class DatabaseGroupInboxRepository(
             .distinctUntilChanged()
             .map { byRoom -> byRoom.map { (room, keys) -> GroupInboxRepository.Route(room, keys, InboxAnnouncements.relaysOf(database, room)) } }
 
-    override suspend fun receive(wrap: Event, userPublicKey: HexKey): GroupInboxMessage? =
-        GroupInboxManager.receive(database, wrap, userPublicKey)
+    override suspend fun receive(wrap: Event, userPublicKey: HexKey, nostrPrivateKey: ByteArray?): GroupInboxMessage? =
+        GroupInboxManager.receive(database, wrap, userPublicKey, nostrPrivateKey)
 
     override fun observeConversations(chatRoomId: String): Flow<List<GroupInboxRepository.ConversationSummary>> =
         database.groupInboxDao().observeMessages(chatRoomId).map { messages ->

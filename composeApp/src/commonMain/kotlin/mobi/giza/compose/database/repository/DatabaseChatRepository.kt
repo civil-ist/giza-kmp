@@ -211,6 +211,9 @@ class DatabaseChatRepository(
             // A change to a formed confederation's profile its groups endorsed, signed by the
             // confederation with nobody asked. docs/confederation-profile.md, D6.
             launch { mobi.giza.compose.managers.ConfederationProfileFollowThrough.observe(database = database, keyPair = keyPair) }
+            // Each group's admins carrying the confederation's signing between the group's room and
+            // the other groups' inboxes. docs/confederation-room-removal.md, D4.
+            launch { mobi.giza.compose.managers.ConfederationBridge.observe(database = database, keyPair = keyPair) }
             keyPair.privKey?.let { secret ->
                 launch {
                     runCatching { ConfederationRitualManager.resumeRunning(database, keyPair.pubKey.toHex(), secret) }
@@ -394,7 +397,7 @@ class DatabaseChatRepository(
         val identity = activeIdentity.value ?: throw IllegalStateException("No identity is signed in")
         val secret = identity.nostrPrivateKey ?: throw IllegalStateException("This identity cannot sign")
         return ConfederationSigningManager.propose(
-            database, localChatRoom, identity.nostrPublicKey, kind, tags, content, secret.value.toByteArray(),
+            database, localChatRoom.chatRoom.id, identity.nostrPublicKey, kind, tags, content, secret.value.toByteArray(),
         ).id
     }
 

@@ -411,7 +411,7 @@ class LiveSubscriptionManager(
                                 filters = { filters },
                                 keyPair = keyPair,
                                 onEvent = { nostrEvent, _ ->
-                                    runCatching { repository.receive(nostrEvent.toEvent(), publicKey) }
+                                    runCatching { repository.receive(nostrEvent.toEvent(), publicKey, keyPair.privKey) }
                                         .onFailure { logger.w(throwable = it) { "Could not file inbox wrap ${nostrEvent.id}" } }
                                 },
                             )

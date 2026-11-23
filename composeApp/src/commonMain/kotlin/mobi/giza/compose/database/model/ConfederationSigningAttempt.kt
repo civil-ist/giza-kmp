@@ -96,3 +96,30 @@ data class ConfederationSigningHeard(
     val eventJson: String,
     val heardAt: Instant = Clock.System.now(),
 )
+
+/**
+ * One signed event a group's admin's device owes, or has done, carrying between the group's room and
+ * the inboxes (docs/confederation-room-removal.md, D4): [OUT] from the room to every member group's
+ * inbox, [IN] from the inbox into the room. [doneAt] is set when this device carried it, or saw that
+ * somebody had: its copy back through the group's own inbox for [OUT], in the room for [IN].
+ *
+ * No foreign key: what is carried is a confederation's, and the room it is carried for is one a
+ * device can leave.
+ */
+@Entity(primaryKeys = ["eventId", "groupRoomId", "direction"], indices = [Index("dueAt"), Index("confederationId")])
+data class ConfederationCarry(
+    val eventId: HexKey,
+    val groupRoomId: String,
+    /** [OUT] or [IN]. */
+    val direction: String,
+    val confederationId: HexKey,
+    val eventJson: String,
+    /** When this device's turn comes: now, plus twenty seconds for each admin before it in the order. */
+    val dueAt: Instant,
+    val doneAt: Instant? = null,
+) {
+    companion object {
+        const val OUT = "OUT"
+        const val IN = "IN"
+    }
+}

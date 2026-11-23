@@ -2,7 +2,7 @@
   "formatVersion": 1,
   "database": {
     "version": 52,
-    "identityHash": "b172d71c63036968e2b675a6bd4b3abe",
+    "identityHash": "b3f72554089ef6005312cac7d5835dcf",
     "entities": [
       {
         "tableName": "BroadcastNostrEventReceipt",
@@ -1360,6 +1360,81 @@
             ],
             "orders": [],
             "createSql": "CREATE INDEX IF NOT EXISTS `index_ConfederationSigningHeard_heardAt` ON `${TABLE_NAME}` (`heardAt`)"
+          }
+        ]
+      },
+      {
+        "tableName": "ConfederationCarry",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`eventId` TEXT NOT NULL, `groupRoomId` TEXT NOT NULL, `direction` TEXT NOT NULL, `confederationId` TEXT NOT NULL, `eventJson` TEXT NOT NULL, `dueAt` INTEGER NOT NULL, `doneAt` INTEGER, PRIMARY KEY(`eventId`, `groupRoomId`, `direction`))",
+        "fields": [
+          {
+            "fieldPath": "eventId",
+            "columnName": "eventId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "groupRoomId",
+            "columnName": "groupRoomId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "direction",
+            "columnName": "direction",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "confederationId",
+            "columnName": "confederationId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "eventJson",
+            "columnName": "eventJson",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "dueAt",
+            "columnName": "dueAt",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "doneAt",
+            "columnName": "doneAt",
+            "affinity": "INTEGER"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "eventId",
+            "groupRoomId",
+            "direction"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_ConfederationCarry_dueAt",
+            "unique": false,
+            "columnNames": [
+              "dueAt"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_ConfederationCarry_dueAt` ON `${TABLE_NAME}` (`dueAt`)"
+          },
+          {
+            "name": "index_ConfederationCarry_confederationId",
+            "unique": false,
+            "columnNames": [
+              "confederationId"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_ConfederationCarry_confederationId` ON `${TABLE_NAME}` (`confederationId`)"
           }
         ]
       },
@@ -7577,7 +7652,7 @@
     ],
     "setupQueries": [
       "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'b172d71c63036968e2b675a6bd4b3abe')"
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'b3f72554089ef6005312cac7d5835dcf')"
     ]
   }
 }

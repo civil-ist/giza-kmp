@@ -74,7 +74,6 @@ object ConfederationProfileFollowThrough {
         val change = ConfederationProfileManager.change(database, changeId) ?: return@withLock null
         val held = ConfederationSigningManager.held(database, change.confederation) ?: return@withLock null
         val place = held.plan.people.sorted().indexOf(userPublicKey).takeIf { it >= 0 } ?: return@withLock null
-        val room = database.chatRoomDao().findChatRoomById(held.confederation.id) ?: return@withLock null
         val status = ConfederationProfileManager.status(database, changeId, now.epochSeconds) ?: return@withLock null
         if (status.state != ConfederationProfileChangeState.ENDORSED) return@withLock null
 
@@ -95,7 +94,7 @@ object ConfederationProfileFollowThrough {
 
         logger.i("Starting the confederation's signing of change ${changeId.take(8)}, place $place, after ${failures.size} failed attempt(s)")
         ConfederationSigningManager.propose(
-            database, room, userPublicKey, change.profile.kind, change.profile.tags, change.profile.content, nostrPrivateKey,
+            database, held.confederation.id, userPublicKey, change.profile.kind, change.profile.tags, change.profile.content, nostrPrivateKey,
             createdAt = change.profile.createdAt, vouchers = vouchers,
         )
     }

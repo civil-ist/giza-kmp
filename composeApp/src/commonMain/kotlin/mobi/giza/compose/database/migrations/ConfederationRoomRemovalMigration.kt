@@ -9,7 +9,8 @@ import androidx.sqlite.execSQL
  * Phase 1).
  *
  * `ConfederationSigningAttempt`'s foreign key moves from `ChatRoom` to `Confederation`, which Room
- * does by rebuilding the table, and `ConfederationSigningHeard` arrives empty.
+ * does by rebuilding the table, and `ConfederationSigningHeard` and `ConfederationCarry` (Phase 4,
+ * folded in) arrive empty.
  *
  * Every event a confederation signed that sits in `GroupSignedEvent` under its id is copied into
  * `ConfederationEvent`, beside its charter and profiles (D8): a post existed nowhere else, and the

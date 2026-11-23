@@ -115,4 +115,20 @@ interface ConfederationCeremonyDao {
             "OR (heardAt < :cutoff AND (sessionId IS NULL OR sessionId NOT IN (SELECT id FROM ConfederationSigningAttempt)))"
     )
     suspend fun sweepHeard(cutoff: kotlin.time.Instant): Int
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertCarry(carry: mobi.giza.compose.database.model.ConfederationCarry): Long
+
+    @Query("UPDATE ConfederationCarry SET doneAt = :at WHERE eventId = :eventId AND groupRoomId = :groupRoomId AND direction = :direction AND doneAt IS NULL")
+    suspend fun finishCarry(eventId: HexKey, groupRoomId: String, direction: String, at: kotlin.time.Instant): Int
+
+    @Query("SELECT * FROM ConfederationCarry WHERE doneAt IS NULL AND dueAt <= :now ORDER BY dueAt ASC")
+    suspend fun getDueCarries(now: kotlin.time.Instant): List<mobi.giza.compose.database.model.ConfederationCarry>
+
+    @Query("SELECT * FROM ConfederationCarry WHERE groupRoomId = :groupRoomId")
+    suspend fun getCarries(groupRoomId: String): List<mobi.giza.compose.database.model.ConfederationCarry>
+
+    /** Forgets what was carried, or seen carried, before [cutoff]. */
+    @Query("DELETE FROM ConfederationCarry WHERE doneAt IS NOT NULL AND doneAt < :cutoff")
+    suspend fun sweepCarries(cutoff: kotlin.time.Instant): Int
 }
