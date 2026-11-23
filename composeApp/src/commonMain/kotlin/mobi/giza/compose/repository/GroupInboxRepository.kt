@@ -30,7 +30,7 @@ interface GroupInboxRepository {
     fun observeRoutes(userPublicKey: HexKey): Flow<List<Route>>
 
     /** Files a gift wrap heard on a relay for one of [userPublicKey]'s groups. */
-    suspend fun receive(wrap: Event, userPublicKey: HexKey): GroupInboxMessage?
+    suspend fun receive(wrap: Event, userPublicKey: HexKey, nostrPrivateKey: ByteArray? = null): GroupInboxMessage?
 
     // ---- the screens (Phase 7) ----------------------------------------------------------------
 
@@ -103,7 +103,7 @@ interface GroupInboxRepository {
             override fun observeUnpublished(): Flow<List<GroupInboxPublication>> = flowOf(emptyList())
             override suspend fun markPublished(eventId: HexKey, at: Instant) = Unit
             override fun observeRoutes(userPublicKey: HexKey): Flow<List<Route>> = flowOf(emptyList())
-            override suspend fun receive(wrap: Event, userPublicKey: HexKey): GroupInboxMessage? = null
+            override suspend fun receive(wrap: Event, userPublicKey: HexKey, nostrPrivateKey: ByteArray?): GroupInboxMessage? = null
         }
     }
 }

@@ -72,11 +72,12 @@ class ShippedProfileUpgradeJvmTest {
      * notifications' read marks and ledger (docs/notifications-and-background-sync.md, Phase 3) and
      * 49 for the confederation's statements between inboxes (docs/confederation-without-coordinator.md) and
      * 50 for disappearing messages (docs/disappearing-messages.md, Phase 2), 51 for a formed
-     * confederation's profile changes (docs/confederation-profile.md) and 52 for renaming the
-     * Marmot rooms already on a device (docs/group-name-prefix.md, Phase 3), so the upgrade
-     * crosses sixteen generated migrations and the file has to come out at the last.
+     * confederation's profile changes (docs/confederation-profile.md), 52 for a confederation
+     * without a room of its own (docs/confederation-room-removal.md, Phase 1) and 53 for renaming
+     * the Marmot rooms already on a device (docs/group-name-prefix.md, Phase 3), so the upgrade
+     * crosses seventeen generated migrations and the file has to come out at the last.
      */
-    private val current = 52
+    private val current = 53
 
     private val directory: File = Files.createTempDirectory("giza-shipped-profile").toFile()
     private val file: File = File(directory, "aux.db")

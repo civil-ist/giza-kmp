@@ -11,7 +11,10 @@ The build followed the plan, with these notes:
 - Phase 2 also changed `CurrentProfileKeyPackageJvmTest`. A room from another client that
   had no mark is now joined as `&made elsewhere`, which is D4.
 - Phase 3's `AutoMigration(51, 52)` with a spec worked. Room generated it although the
-  schema did not change, and `52.json` matches `51.json` apart from the version.
+  schema did not change, and `52.json` matched `51.json` apart from the version. At the merge
+  into `giza`, v52 had gone to docs/confederation-room-removal.md, so the rename moved to
+  `AutoMigration(52, 53)`; `ChatRoom` is the same at both, and `53.json` matches `52.json`
+  apart from the version.
 - Phase 4's line test writes the `TYPE_SUBGROUP_CERTIFIED` line through
   `ChatMessage.fromGroupEventResult`, in `SubgroupManagerJvmTest`.
 
@@ -244,7 +247,7 @@ show `#` until Phase 3. That is the intended in-between state, and it fixes itse
   client) is joined as `&Ekklesia`; one created as `&Ekklesia` is unchanged; one with no
   name is joined with `subject == null`.
 
-### Phase 3. Rooms already on the device (schema v52)
+### Phase 3. Rooms already on the device (schema v52, v53 as merged)
 
 - `GizaDatabase` version 51 → 52. The schema does not change, so register
   `AutoMigration(from = 51, to = 52, spec = MarmotGroupNameMigration::class)`, following

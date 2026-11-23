@@ -2,6 +2,7 @@ package mobi.giza.compose.database
 
 import androidx.room3.ColumnTypeConverters
 import androidx.room3.AutoMigration
+import mobi.giza.compose.database.migrations.ConfederationRoomRemovalMigration
 import mobi.giza.compose.database.migrations.ConfederationSupergroupMigration
 import androidx.room3.ConstructedBy
 import androidx.room3.Database
@@ -86,6 +87,8 @@ import mobi.giza.compose.database.model.GroupEcdhRound
 import mobi.giza.compose.database.model.ConfederationCeremony
 import mobi.giza.compose.database.model.ConfederationMember
 import mobi.giza.compose.database.model.ConfederationSigningAttempt
+import mobi.giza.compose.database.model.ConfederationSigningHeard
+import mobi.giza.compose.database.model.ConfederationCarry
 import mobi.giza.compose.database.model.ConfederationSigningMessage
 import mobi.giza.compose.database.model.ConfederationCeremonyMessage
 import mobi.giza.compose.database.model.ConfederationEvent
@@ -167,6 +170,8 @@ val GENESIS_AT = Instant.fromEpochMilliseconds(1231006505000L)
         ConfederationCeremony::class,
         ConfederationMember::class,
         ConfederationSigningAttempt::class,
+        ConfederationSigningHeard::class,
+        ConfederationCarry::class,
         ConfederationSigningMessage::class,
         ConfederationCeremonyMessage::class,
         ConfederationEvent::class,
@@ -233,7 +238,7 @@ val GENESIS_AT = Instant.fromEpochMilliseconds(1231006505000L)
         UnsignedNostrEvent::class,
         Zap::class
     ],
-    version = 52,
+    version = 53,
     autoMigrations = [
         // v2 only adds the DkgSession/DkgParticipantMessage tables, so Room can
         // generate the migration itself — nothing existing changes shape.
@@ -542,10 +547,16 @@ val GENESIS_AT = Instant.fromEpochMilliseconds(1231006505000L)
         // beside disappearing messages' v50 and renumbered at the merge). Rows written before it read
         // back null: none of them is about a formed confederation's profile.
         AutoMigration(from = 50, to = 51),
-        // v52 changes no shape. MarmotGroupNameMigrationSpec renames every Marmot room already
+        // v52: a confederation's storage stops hanging off its room (docs/confederation-room-removal.md,
+        // Phase 1). ConfederationSigningAttempt's key moves to Confederation, ConfederationSigningHeard
+        // and ConfederationCarry (Phase 4, folded in: nothing at 52 has shipped) arrive, and the events
+        // a confederation signed are copied from GroupSignedEvent into ConfederationEvent. See
+        // ConfederationRoomRemovalMigration.
+        AutoMigration(from = 51, to = 52, spec = ConfederationRoomRemovalMigration::class),
+        // v53 changes no shape. MarmotGroupNameMigrationSpec renames every Marmot room already
         // on the device from `#name` to `&name` (docs/group-name-prefix.md, Phase 3); the
         // group's own MLS state keeps what its creator wrote.
-        AutoMigration(from = 51, to = 52, spec = MarmotGroupNameMigrationSpec::class),
+        AutoMigration(from = 52, to = 53, spec = MarmotGroupNameMigrationSpec::class),
     ]
 )
 @ConstructedBy(GizaDatabaseConstructor::class)

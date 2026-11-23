@@ -758,7 +758,6 @@
     <string name="the_ceremony_ended">The ceremony ended: %1$s</string>
     <string name="group_signs_with">%1$s: %2$d of %3$d admins to sign</string>
     <string name="confederation_formed">Formed</string>
-    <string name="this_is_the_confederations_room">This is the room of the confederation %1$s. Its key is held by the admins of its groups together. Until the confederation can sign, who is in this room cannot change.</string>
     <string name="confederation_signing">The confederation's signature</string>
     <string name="approve_for_the_confederation">Approve</string>
     <string name="decline_for_the_confederation">Decline</string>
@@ -784,7 +783,6 @@
     <string name="no_profile_changes_yet">No changes to its profile have been proposed</string>
     <string name="edit_the_confederations_profile">Edit profile</string>
     <string name="how_it_was_formed">How it was formed</string>
-    <string name="open_the_confederations_room">Open the confederation's room</string>
     <string name="this_device_knows_nothing_of_that_confederation">This device knows nothing of that confederation</string>
     <string name="profile_problem_no_record">This device holds no record of the confederation</string>
     <string name="profile_problem_not_member">This group is not one of the confederation's</string>
@@ -820,10 +818,20 @@
     <string name="profile_field_empty">Nothing</string>
     <string name="no_field_changes">This change edits no field shown here</string>
     <string name="being_signed_waiting_on">Being signed. Waiting on %1$s</string>
-    <string name="group_and_its_role_holders">%1$s: %2$s</string>
-    <string name="admins_who_joined_later_are_not_here">Admins who joined a group after %1$s formed are not here.</string>
     <string name="open_the_confederation">Open the confederation</string>
-    <string name="the_key_ceremony_for_is_complete">The key ceremony for %1$s is complete. The confederation works in its own room now.</string>
+    <!-- The confederation's screen, with no room of its own: docs/confederation-room-removal.md -->
+    <string name="confederation_has_posted_nothing">The confederation has posted nothing yet</string>
+    <string name="confederation_charter">Charter</string>
+    <string name="confederation_charter_signed">The confederation has signed its charter, naming its groups</string>
+    <string name="confederation_charter_none">The confederation has no charter yet</string>
+    <string name="confederation_signing_attempts">Signing</string>
+    <string name="nothing_is_being_signed">Nothing is being signed</string>
+    <string name="waiting_for_your_answer">Waiting for your answer</string>
+    <string name="signing_in_progress">Being signed</string>
+    <string name="signing_complete">Signed</string>
+    <string name="signing_failed">Not signed</string>
+    <string name="could_not_propose_the_charter">Couldn't propose the charter</string>
+    <string name="the_key_ceremony_for_is_complete">The key ceremony for %1$s is complete. Its groups open it from their own screens.</string>
     <!-- The group's inbox: docs/group-inbox.md -->
     <string name="inbox">Inbox</string>
     <string name="inbox_settings">Inbox settings</string>

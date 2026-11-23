@@ -1,5 +1,8 @@
 package mobi.giza.compose.ui.view.model
 
+import com.vitorpamplona.quartz.nip01Core.core.Event
+import mobi.giza.compose.managers.ConfederationSigningManager
+import mobi.giza.compose.database.model.ConfederationSigningAttempt
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -51,13 +54,19 @@ class ConfederationViewModel(
             val readsChanges = confederationRepository.isAdmin(chatRoomId, activeUserPublicKey)
             val problem = confederationRepository.profileChangeProblem(chatRoomId, activeUserPublicKey, confederationId)
             val formingProposalId = confederationRepository.formingProposalOf(confederationId)
-            val holdsRoom = confederationRepository.holdsRoomOf(confederationId)
+            val holdsSeat = confederationRepository.holdsSeat(confederationId, activeUserPublicKey)
 
             combine(
-                confederationRepository.observeProfile(confederationId),
-                confederationRepository.observeProfileChanges(confederationId),
-                confederationRepository.observePendingProfileChange(chatRoomId, confederationId),
-            ) { profile, changes, pending -> Triple(profile, changes, pending) }.collect { (profile, changes, pending) ->
+                combine(
+                    confederationRepository.observeProfile(confederationId),
+                    confederationRepository.observeProfileChanges(confederationId),
+                    confederationRepository.observePendingProfileChange(chatRoomId, confederationId),
+                ) { profile, changes, pending -> Triple(profile, changes, pending) },
+                confederationRepository.observePosts(confederationId),
+                confederationRepository.observeCharterSigned(confederationId),
+                confederationRepository.observeSigningAttempts(confederationId, activeUserPublicKey),
+            ) { profileAndChanges, posts, charterSigned, attempts -> Quad(profileAndChanges, posts, charterSigned, attempts) }.collect { (profileAndChanges, posts, charterSigned, attempts) ->
+                val (profile, changes, pending) = profileAndChanges
                 state.value = ConfederationUIState.Loaded(
                     localChatRoom = localChatRoom,
                     confederationId = confederationId,
@@ -70,14 +79,45 @@ class ConfederationViewModel(
                     problem = problem,
                     pendingSessionId = pending?.id,
                     formingProposalId = formingProposalId,
-                    holdsRoom = holdsRoom,
+                    posts = posts,
+                    holdsSeat = holdsSeat,
+                    charterSigned = charterSigned,
+                    attempts = attemptsToShow(attempts),
                     names = names,
                 )
             }
         }
     }
 
+    /** Proposes that the confederation sign its charter; the attempt's id to [onSuccess]. */
+    fun proposeCharter(onSuccess: (attemptId: String) -> Unit, onFailure: () -> Unit) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val attemptId = runCatching { confederationRepository.proposeCharter(confederationId) }.getOrNull()
+            launch(Dispatchers.Main) { if (attemptId != null) onSuccess(attemptId) else onFailure() }
+        }
+    }
+
+    private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
+
     companion object {
+        /** How many ended attempts the screen keeps under the running ones. */
+        const val ENDED_SHOWN = 5
+
+        /** Running first, the ones waiting on this person before the rest; then the newest few that ended. */
+        internal fun attemptsToShow(attempts: List<ConfederationSigningAttempt>): List<ConfederationUIState.Attempt> {
+            val items = attempts.map { attempt ->
+                ConfederationUIState.Attempt(
+                    id = attempt.id,
+                    event = Event.fromJsonOrNull(attempt.eventJson),
+                    stage = attempt.stage,
+                    awaitingYou = ConfederationSigningManager.isAwaitingApproval(attempt),
+                ) to attempt
+            }
+            val running = items.filter { it.second.isRunning }.sortedWith(compareBy({ !it.first.awaitingYou }, { -it.second.createdAt.epochSeconds }))
+            val ended = items.filter { !it.second.isRunning }.sortedByDescending { it.second.updatedAt }.take(ENDED_SHOWN)
+            return (running + ended).map { it.first }
+        }
+
         fun factory(
             activeUserPublicKey: HexKey,
             chatRoomId: String,

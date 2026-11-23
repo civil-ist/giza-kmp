@@ -97,4 +97,38 @@ interface ConfederationCeremonyDao {
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertSigningMessage(message: mobi.giza.compose.database.model.ConfederationSigningMessage): Long
+
+    /** Files a signing message heard by any path; a repeat changes nothing. */
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertHeard(heard: mobi.giza.compose.database.model.ConfederationSigningHeard): Long
+
+    @Query("SELECT * FROM ConfederationSigningHeard WHERE sessionId = :sessionId ORDER BY heardAt ASC, kind ASC")
+    suspend fun getHeardForSession(sessionId: String): List<mobi.giza.compose.database.model.ConfederationSigningHeard>
+
+    /**
+     * Forgets what was heard for attempts that have ended here, and, heard before [cutoff], what
+     * belongs to no attempt this device holds. Returns how many went.
+     */
+    @Query(
+        "DELETE FROM ConfederationSigningHeard WHERE " +
+            "sessionId IN (SELECT id FROM ConfederationSigningAttempt WHERE stage IN ('COMPLETE', 'FAILED')) " +
+            "OR (heardAt < :cutoff AND (sessionId IS NULL OR sessionId NOT IN (SELECT id FROM ConfederationSigningAttempt)))"
+    )
+    suspend fun sweepHeard(cutoff: kotlin.time.Instant): Int
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertCarry(carry: mobi.giza.compose.database.model.ConfederationCarry): Long
+
+    @Query("UPDATE ConfederationCarry SET doneAt = :at WHERE eventId = :eventId AND groupRoomId = :groupRoomId AND direction = :direction AND doneAt IS NULL")
+    suspend fun finishCarry(eventId: HexKey, groupRoomId: String, direction: String, at: kotlin.time.Instant): Int
+
+    @Query("SELECT * FROM ConfederationCarry WHERE doneAt IS NULL AND dueAt <= :now ORDER BY dueAt ASC")
+    suspend fun getDueCarries(now: kotlin.time.Instant): List<mobi.giza.compose.database.model.ConfederationCarry>
+
+    @Query("SELECT * FROM ConfederationCarry WHERE groupRoomId = :groupRoomId")
+    suspend fun getCarries(groupRoomId: String): List<mobi.giza.compose.database.model.ConfederationCarry>
+
+    /** Forgets what was carried, or seen carried, before [cutoff]. */
+    @Query("DELETE FROM ConfederationCarry WHERE doneAt IS NOT NULL AND doneAt < :cutoff")
+    suspend fun sweepCarries(cutoff: kotlin.time.Instant): Int
 }

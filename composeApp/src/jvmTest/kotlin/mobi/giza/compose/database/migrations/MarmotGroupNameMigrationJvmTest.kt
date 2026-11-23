@@ -9,14 +9,14 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 
 /**
- * The v51 -> v52 rename, against rows a device made under the old mark.
+ * The v52 -> v53 rename, against rows a device made under the old mark.
  *
  * The `#` subjects here are on purpose: they are what every Marmot room made before
  * docs/group-name-prefix.md was called, and what this migration exists to rename.
  *
  * Run against the spec on a bare connection, the way `ChronicleRenameMigrationJvmTest` is:
  * the schema does not change, so Room's half of the migration is empty and this covers the
- * whole of what v52 does. The `ChatRoom` table is v51's, verbatim from `schemas/51.json`,
+ * whole of what v53 does. The `ChatRoom` table is v52's, verbatim from `schemas/52.json`,
  * minus the two foreign keys, which nothing here can violate and which would need the
  * `Profile` and `GiftWrapPayload` tables to exist.
  */
@@ -27,7 +27,7 @@ class MarmotGroupNameMigrationJvmTest {
     @AfterTest
     fun close() = connection.close()
 
-    private fun createV51() = connection.execSQL(
+    private fun createV52() = connection.execSQL(
         "CREATE TABLE IF NOT EXISTS `ChatRoom` (`id` TEXT NOT NULL, `userPublicKey` TEXT NOT NULL, " +
             "`subject` TEXT, `description` TEXT, `mlsGroupState` TEXT, `initialGiftWrapPayloadId` TEXT, " +
             "`leftGroupAt` INTEGER, `joinedGroupAt` INTEGER, `chronicleRequestedAt` INTEGER, " +
@@ -61,7 +61,7 @@ class MarmotGroupNameMigrationJvmTest {
 
     @Test
     fun `a group made under the old mark is renamed`() {
-        createV51()
+        createV52()
         insertRoom("ekklesia", "#Ekklesia", marmot = true)
 
         migrate()
@@ -71,7 +71,7 @@ class MarmotGroupNameMigrationJvmTest {
 
     @Test
     fun `a group another client named without a mark gets one`() {
-        createV51()
+        createV52()
         insertRoom("polis", "Polis", marmot = true)
 
         migrate()
@@ -81,7 +81,7 @@ class MarmotGroupNameMigrationJvmTest {
 
     @Test
     fun `a group already under the mark is left as it is`() {
-        createV51()
+        createV52()
         insertRoom("atlas", "&Atlas", marmot = true)
 
         migrate()
@@ -91,7 +91,7 @@ class MarmotGroupNameMigrationJvmTest {
 
     @Test
     fun `a group the user has left is renamed too`() {
-        createV51()
+        createV52()
         insertRoom("agora", "#Agora", marmot = true, leftGroupAt = 2000)
 
         migrate()
@@ -101,7 +101,7 @@ class MarmotGroupNameMigrationJvmTest {
 
     @Test
     fun `a conversation keeps whatever its people called it`() {
-        createV51()
+        createV52()
         insertRoom("topic", "#topic", marmot = false)
 
         migrate()
@@ -111,7 +111,7 @@ class MarmotGroupNameMigrationJvmTest {
 
     @Test
     fun `a group with no name is not given one`() {
-        createV51()
+        createV52()
         insertRoom("unnamed", null, marmot = true)
 
         migrate()
@@ -121,7 +121,7 @@ class MarmotGroupNameMigrationJvmTest {
 
     @Test
     fun `running it twice changes nothing the first run did not`() {
-        createV51()
+        createV52()
         insertRoom("ekklesia", "#Ekklesia", marmot = true)
         insertRoom("topic", "#topic", marmot = false)
 

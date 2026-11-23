@@ -288,13 +288,13 @@ object ConfederationProfileManager {
 
     /**
      * The kind:0s [confederationId] has signed that this device holds: those filed under it by
-     * [recordProfile], and those its room holds where this device is in it.
+     * [recordProfile], from its signing or off a relay. Never a room's: a confederation has none
+     * (docs/confederation-room-removal.md, D8).
      */
     suspend fun profiles(database: GizaDatabase, confederationId: HexKey): Profiles {
-        val filed = database.confederationDao().getEventsForConfederation(confederationId)
+        val rows = database.confederationDao().getEventsForConfederation(confederationId)
             .filter { it.kind == MetadataEvent.KIND }
             .map { GroupSignedEvent.fromEvent(it.toEvent(), chatRoomId = confederationId) }
-        val rows = (filed + database.groupSignedEventDao().getByChatRoomIdAndKind(confederationId, MetadataEvent.KIND))
             .distinctBy { it.id }
             .filter { it.publicKey == confederationId && it.verifies() }
         val newest = GroupNostrProfile.newestAmong(rows, confederationId)

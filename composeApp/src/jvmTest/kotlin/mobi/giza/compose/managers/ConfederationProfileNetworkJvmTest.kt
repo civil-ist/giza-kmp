@@ -13,6 +13,7 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
 import kotlin.time.Instant
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.builder.getRoomDatabase
@@ -46,7 +47,6 @@ class ConfederationProfileNetworkJvmTest {
 
     private lateinit var confederation: Confederation
     private val ceremonyRooms = mutableMapOf<HexKey, LocalChatRoom>()
-    private val confederationRooms = mutableMapOf<HexKey, LocalChatRoom>()
     private val received = mutableMapOf<HexKey, MutableSet<String>>()
 
     @BeforeTest
@@ -75,12 +75,8 @@ class ConfederationProfileNetworkJvmTest {
         pumpCeremony()
         confederation = assertNotNull(agora.devices[0].db.confederationCeremonyDao().getConfederationForProposal(proposalId), "formed")
 
-        // The confederation's room on every device: its MLS state is not this test's business.
-        network.everyDevice.forEach { device ->
-            device.db.chatRoomDao().upsert(ChatRoom(id = confederation.id, userPublicKey = device.publicKey, subject = "&Atlas", description = null, mlsGroupState = "00"))
-            confederationRooms[device.publicKey] = device.db.chatRoomDao().findChatRoomById(confederation.id)!!
-            received[device.publicKey] = mutableSetOf()
-        }
+        // No room of the confederation's: its signing goes through each group's own room and the
+        // groups' inboxes (docs/confederation-room-removal.md, Phase 4).
     }
 
     @AfterTest
@@ -122,27 +118,8 @@ class ConfederationProfileNetworkJvmTest {
         }
     }
 
-    /** The confederation's room: vouchers and the signing, from every device to every other. */
-    private suspend fun pumpConfederationRoom() {
-        var moved = true
-        while (moved) {
-            moved = false
-            for (from in network.everyDevice) for (to in network.everyDevice) {
-                if (from === to) continue
-                from.db.marmotInnerEventDao().getByChatRoomAndKinds(confederation.id, ConfederationSigningEvents.ALL.toList())
-                    .filter { it.publicKey == from.publicKey }.sortedWith(compareBy({ it.createdAt }, { it.kind }))
-                    .forEach { q ->
-                        if (!received.getValue(to.publicKey).add(q.id)) return@forEach
-                        moved = true
-                        to.db.marmotInnerEventDao().upsert(q)
-                        ConfederationSigningManager.process(
-                            to.db, confederationRooms.getValue(to.publicKey),
-                            Event(q.id, q.publicKey, q.createdAt.epochSeconds, q.kind, q.tags, q.content, ""), to.publicKey, to.secret,
-                        )
-                    }
-            }
-        }
-    }
+    /** The confederation's signing: each group's room, the admins carrying, and the inboxes. */
+    private suspend fun pumpConfederationRoom() = network.pumpConfederation()
 
     private suspend fun sweepEverywhere() =
         network.everyDevice.flatMap { ConfederationProfileFollowThrough.sweep(it.db, it.publicKey, it.secret) }
@@ -216,11 +193,43 @@ class ConfederationProfileNetworkJvmTest {
         network.everyDevice.forEach { assertEquals(null, ConfederationProfileManager.profiles(it.db, confederation.id).newestProfile) }
     }
 
-    /** The confederation's charter, signed the direct way its charter still is: proposed and approved in its room. */
+    // ---- docs/confederation-room-removal.md, Phase 8: a post, end to end, with no room anywhere ----------
+
+    @Test
+    fun `a post proposed by one role holder is asked of the others in their groups' rooms, signed, and owed to relays`() = runBlocking<Unit> {
+        val proposer = agora.devices[0]
+        val attempt = ConfederationSigningManager.propose(
+            proposer.db, confederation.id, proposer.publicKey, com.vitorpamplona.quartz.nip10Notes.TextNoteEvent.KIND, emptyArray(),
+            "Three groups, one voice", proposer.secret,
+        )
+        pumpConfederationRoom()
+
+        // Every other role holder is asked, in their own group's room, by a line that is theirs.
+        network.groups.forEach { group ->
+            group.devices.filter { it !== proposer }.forEach { device ->
+                val asked = device.db.chatMessageDao().getChatMessagesByChatRoomId(group.roomId).map { it.chatMessage }
+                    .filter { it.messageType == ChatMessage.TYPE_CONFEDERATION_SIGNING_ASKED && it.frostSigningSessionId == attempt.id }
+                assertEquals(1, asked.size, "${device.name} is asked in ${group.name}'s room")
+                ConfederationSigningManager.approve(device.db, attempt.id, device.secret)
+            }
+        }
+        pumpConfederationRoom()
+
+        network.everyDevice.forEach { device ->
+            assertEquals(null, device.db.chatRoomDao().findChatRoomById(confederation.id), "${device.name} holds no room of the confederation's")
+            val done = device.db.confederationCeremonyDao().getAttempt(attempt.id)
+            assertEquals(ConfederationSigningStage.COMPLETE, done?.stage, "${device.name}: ${done?.failureReason}")
+            val signed = Event.fromJson(done!!.signedEventJson!!)
+            assertEquals("Three groups, one voice", device.db.confederationDao().getEvent(signed.id)?.toEvent()?.content, "filed as the confederation's post")
+            assertTrue(device.db.confederationDao().observeUnpublished().first().any { it.id == signed.id }, "${device.name} owes it to relays")
+        }
+    }
+
+    /** The confederation's charter, signed the direct way its charter still is: proposed by one role holder, approved by the rest. */
     private suspend fun signCharter(): Event {
         val proposer = agora.devices[0]
         val (kind, tags, content) = assertNotNull(ConfederationSigningManager.charterTemplate(proposer.db, confederation.id))
-        val attempt = ConfederationSigningManager.propose(proposer.db, confederationRooms.getValue(proposer.publicKey), proposer.publicKey, kind, tags, content, proposer.secret)
+        val attempt = ConfederationSigningManager.propose(proposer.db, confederation.id, proposer.publicKey, kind, tags, content, proposer.secret)
         pumpConfederationRoom()
         network.everyDevice.filter { it !== proposer }.forEach { ConfederationSigningManager.approve(it.db, attempt.id, it.secret) }
         pumpConfederationRoom()

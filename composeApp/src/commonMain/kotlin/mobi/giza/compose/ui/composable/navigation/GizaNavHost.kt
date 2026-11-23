@@ -1514,6 +1514,7 @@ fun GizaNavHost(
                     activeUserPublicKey = route.activeUserPublicKey,
                     chatRoomId = route.chatRoomId,
                     relayHint = route.relayHint,
+                    confederationId = route.confederationId,
                     chatRepository = databaseChatRepository,
                     frostSigningRepository = databaseFrostSigningRepository,
                     onNavigateToRouteAndPopUpInclusive = { signingRoute ->

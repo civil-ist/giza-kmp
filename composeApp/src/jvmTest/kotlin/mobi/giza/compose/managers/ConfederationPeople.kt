@@ -16,6 +16,14 @@ import mobi.giza.compose.database.model.Profile
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
 import mobi.giza.compose.extensions.toHex
 import mobi.giza.compose.nostr.confederation.ConfederationRitualEvents
+import mobi.giza.compose.database.model.ChatRoom
+import mobi.giza.compose.database.model.GroupSignedEvent
+import mobi.giza.compose.database.model.InboxKey
+import mobi.giza.compose.database.model.InboxKeyState
+import mobi.giza.compose.nostr.inbox.InboxAnnouncement
+import mobi.giza.compose.nostr.inbox.InboxWire
+import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
+import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerSync
 
 /**
  * Every admin of every group a confederation names, one person to a device, each holding every
@@ -125,6 +133,67 @@ class ConfederationPeople(
     /** Each device's latest ceremony for the proposal, or null where its owner never joined. */
     suspend fun ceremonies(): Map<HexKey, ConfederationCeremony?> =
         devices.values.associate { it.person to it.db.confederationCeremonyDao().getLatestForProposal(proposalId) }
+
+    // ---- the groups' own rooms and inboxes (docs/confederation-room-removal.md) -----------------
+
+    /** Each group's inbox secret, the same on every one of its admins' devices, as its inbox ceremony leaves it. */
+    val inboxSecrets: List<PrivateKey> = groupKeys.indices.map { i -> PrivateKey(ByteArray(32).also { it[0] = (tagByte + 1).toByte(); it[1] = 0x1b; it[31] = (i + 1).toByte() }) }
+
+    fun inboxKey(group: Int): HexKey = InboxWire.publicKeyOf(inboxSecrets[group].value.toByteArray())
+
+    /** People a group has demoted since formation: still members of its room, no longer its admins. */
+    val demoted = mutableMapOf<Int, Set<Int>>()
+
+    /** People a group has removed since formation: in neither its room nor its admins. */
+    val removed = mutableMapOf<Int, Set<Int>>()
+
+    fun members(group: Int): List<Int> = adminsByGroup[group] - removed[group].orEmpty()
+
+    fun admins(group: Int): List<Int> = members(group) - demoted[group].orEmpty()
+
+    /** The group a device's person is in, by index, as [members] has it now. */
+    fun groupsOf(device: Device): List<Int> = groups.indices.filter { i -> members(i).any { npub(it) == device.person } }
+
+    /**
+     * Every group's own room on each of its members' devices, its inbox key on each of its admins', and
+     * every group's signed 10044 on every device, as the profile sync would bring them. Call again after
+     * changing [demoted] or [removed]: a removed member's device loses the room, a demoted one the key.
+     */
+    suspend fun withGroupRooms() {
+        RoomAdmins.override = { id -> groups.indexOf(id).takeIf { it >= 0 }?.let { i -> RoomAdmins(admins(i).map(::npub).toSet(), governed = false) } }
+        val announcements = groups.indices.map { i ->
+            val template = InboxAnnouncement.keyTemplate(inboxKey(i), 1_790_000_000)
+            NostrSignerSync(KeyPair(groupKeys[i].value.toByteArray())).sign<Event>(template.createdAt, template.kind, template.tags, template.content)
+        }
+        devices.values.forEach { device ->
+            groups.forEachIndexed { i, group ->
+                val announcement = announcements[i]
+                device.db.nostrEventDao().upsert(
+                    NostrEvent(
+                        id = announcement.id, pubKey = announcement.pubKey, kind = announcement.kind, tags = announcement.tags,
+                        content = announcement.content, sig = announcement.sig, createdAt = Instant.fromEpochSeconds(announcement.createdAt),
+                    )
+                )
+                val member = members(i).any { npub(it) == device.person }
+                if (!member) {
+                    device.db.chatRoomDao().findChatRoomById(group)?.let { device.db.chatRoomDao().delete(it.chatRoom) }
+                    return@forEachIndexed
+                }
+                if (device.db.chatRoomDao().findChatRoomById(group) == null) {
+                    device.db.chatRoomDao().upsert(ChatRoom(id = group, userPublicKey = device.person, subject = "&${names[i]}", description = null, mlsGroupState = "00"))
+                }
+                device.db.groupSignedEventDao().record(GroupSignedEvent.fromEvent(announcement, chatRoomId = group))
+                val admin = admins(i).any { npub(it) == device.person }
+                device.db.inboxKeyDao().upsertKey(
+                    InboxKey(
+                        chatRoomId = group, userPublicKey = device.person, generation = 1, publicKey = inboxKey(i),
+                        secretKey = if (admin) inboxSecrets[i].value.toByteArray().toHex() else null,
+                        recoveryData = null, ceremonyId = "fixture-$i", state = InboxKeyState.ANNOUNCED,
+                    )
+                )
+            }
+        }
+    }
 
     fun close() {
         RoomAdmins.override = null

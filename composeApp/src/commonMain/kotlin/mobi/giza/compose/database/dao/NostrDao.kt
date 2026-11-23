@@ -1,7 +1,7 @@
 package mobi.giza.compose.database.dao
 
 import mobi.giza.compose.managers.DisappearingMessageSweeper
-import mobi.giza.compose.managers.ConfederationFollowThrough
+import mobi.giza.compose.managers.ConfederationFormation
 import androidx.room3.Dao
 import androidx.room3.Transaction
 import co.touchlab.kermit.Logger
@@ -857,14 +857,16 @@ abstract class NostrDao(
                                     nostrGroupId
                                 )
 
-                                // A room this device holds already ignores a welcome -- but for a
-                                // confederation's room, where two people may each have made an MLS
-                                // group under the one id, the welcome from whoever is first in the
-                                // order wins on every device (docs/confederation-without-coordinator.md, D11).
-                                val replacesHeldRoom = localChatRoom != null &&
-                                    ConfederationFollowThrough.welcomeReplaces(database, nostrGroupId, decryptedGiftWrapPayload.publicKey)
+                                // A confederation has no room of its own (docs/confederation-room-removal.md,
+                                // D11): a welcome under its id, from a build that still makes one, is
+                                // refused and never joined. Runs with the flag off, as every refusal does.
+                                val confederationsId = ConfederationFormation.isConfederation(database, nostrGroupId)
+                                if (confederationsId) {
+                                    logger.w("Refusing a welcome to ${nostrGroupId.take(12)}: it is a confederation's id, and a confederation has no room")
+                                }
 
-                                if (localChatRoom == null || replacesHeldRoom) {
+                                // A room this device holds already ignores a welcome.
+                                if (localChatRoom == null && !confederationsId) {
                                     logger.d("processWelcome: welcomeBytes=${welcomeBytes.size}B")
                                     logger.d("Marmot state: ${group.currentGroupState()} legacy=${group.currentMarmotData()}")
 
@@ -895,7 +897,6 @@ abstract class NostrDao(
                                             mlsGroupState = group.saveState().encodeTls().toHex(),
                                         )
                                     )
-                                    ConfederationFollowThrough.heldUnder(database, nostrGroupId, decryptedGiftWrapPayload.publicKey)
 
                                     database.marmotRoutingDao().upsert(
                                         MarmotRouting(routingId = routingId, chatRoomId = nostrGroupId)

@@ -5,7 +5,7 @@ import androidx.sqlite.SQLiteConnection
 import mobi.giza.compose.managers.MarmotGroupName
 
 /**
- * v52, data only: every Marmot room already on the device is called by the current rule.
+ * v53, data only: every Marmot room already on the device is called by the current rule.
  *
  * A room made before docs/group-name-prefix.md is `#name` in its MLS state, and that is what
  * its Welcome wrote to `ChatRoom.subject`. Renaming it for everyone would be a commit, which

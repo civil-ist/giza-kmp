@@ -90,6 +90,7 @@ fun AddGroupPostScreen(
     activeUserPublicKey: HexKey,
     chatRoomId: String,
     relayHint: String?,
+    confederationId: HexKey? = null,
     initialAddGroupPostUIState: AddGroupPostUIState = AddGroupPostUIState.Loading,
     chatRepository: ChatRepository,
     frostSigningRepository: FrostSigningRepository,
@@ -100,6 +101,7 @@ fun AddGroupPostScreen(
         factory = AddGroupPostViewModel.factory(
             chatRoomId = chatRoomId,
             relayHint = relayHint,
+            confederationId = confederationId,
             initialAddGroupPostUIState = initialAddGroupPostUIState,
             activeUserPublicKey = activeUserPublicKey,
             chatRepository = chatRepository,
@@ -209,6 +211,7 @@ fun AddGroupPostScreen(
 
                             Text(
                                 text = addGroupPostUIState.groupNostrProfile?.name()
+                                    ?: addGroupPostUIState.postingAs
                                     ?: addGroupPostUIState.localChatRoom.chatRoom.subject
                                     ?: chatRoomId.take(16),
                                 style = MaterialTheme.typography.titleSmall,
