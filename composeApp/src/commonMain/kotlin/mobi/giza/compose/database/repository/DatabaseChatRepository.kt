@@ -211,6 +211,12 @@ class DatabaseChatRepository(
             // the other groups' inboxes. docs/confederation-room-removal.md, D4.
             launch { mobi.giza.compose.managers.ConfederationBridge.observe(database = database, keyPair = keyPair) }
             keyPair.privKey?.let { secret ->
+                // The key ceremony of a proposal every group accepted, joined with nobody asked:
+                // each group's signed acceptance already named its admins.
+                // docs/confederation-auto-join.md.
+                if (ExperimentalFeatures.groupInbox) {
+                    launch { ConfederationRitualManager.observeAndJoin(database, keyPair.pubKey.toHex(), secret) }
+                }
                 launch {
                     runCatching { ConfederationRitualManager.resumeRunning(database, keyPair.pubKey.toHex(), secret) }
                         .onFailure { logger.e("Could not resume confederation ceremonies", it) }

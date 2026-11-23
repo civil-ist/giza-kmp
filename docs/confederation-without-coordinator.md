@@ -368,6 +368,8 @@ the room          = createNip17ChatRoom over the roster's people: id deriveChatR
 attestation tag moves to `v2` because its inputs are rumor ids now. The `mantra/…` spelling is the
 house rule for protocol tags (CLAUDE.md).
 
+> **Since [confederation-auto-join.md](./confederation-auto-join.md):** nobody is asked to join. Each admin's device joins once every group has accepted, since the group's signed acceptance already named its admins, and a tap could only say yes or stall everyone.
+
 **Joining is still the only approval.** Each admin is asked once, on the proposal's screen. Joining
 sends this person's 30381. A message that arrives before this device has every statement, or before
 its owner joins, is stored and replayed, as `replayStoredMessages` does today for messages that beat
@@ -464,8 +466,8 @@ build declines a peer's confederation seal batch out loud rather than signing it
 | A signs | A's quorum | that A proposes this, with these admins | wrapping and sending to every group's 10050 (proposer's device) |
 | invitation arrives | nobody | — | every admin's device in every invited group files it and writes a line |
 | B answers | one admin of B, then B's quorum | accept or reject | wrapping and sending |
-| all accepted | nobody | — | every admin's device shows **Join** |
-| ceremony | each admin of each group | **to join** | every round after the join; the seed; the broadcast |
+| all accepted | nobody | — | every admin's device joins on its own ([confederation-auto-join.md](./confederation-auto-join.md)) |
+| ceremony | nobody | — | the join; every round after it; the seed; the broadcast |
 | a retry | any person in the roster | **to try again**, which is their join | as above |
 | room | nobody | — | made by the first person in the order who can, with the fallback |
 

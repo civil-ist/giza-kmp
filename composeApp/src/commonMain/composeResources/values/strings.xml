@@ -714,7 +714,7 @@
     <string name="open_for_days">Open for %1$d days</string>
     <string name="shorter">Shorter</string>
     <string name="longer">Longer</string>
-    <string name="proposing_shows_admins_to_the_groups">Proposing shows this group's admins to the admins of every group named here, and each group that accepts shows its own. Once every group has accepted, every admin of every group can join the key ceremony.</string>
+    <string name="proposing_shows_admins_to_the_groups">Proposing shows this group's admins to the admins of every group named here, and each group that accepts shows its own. Once every group has accepted, every admin's device joins the key ceremony on its own.</string>
     <string name="no_inbox_announced">Has announced no inbox, so the proposal could not reach it</string>
     <string name="this_group_has_no_inbox">Set up this group's inbox first: a confederation's proposal and every answer are sent from it.</string>
     <string name="too_many_groups_for_a_confederation">A confederation can name at most %1$d groups</string>
@@ -735,7 +735,7 @@
     <string name="reason_optional">Reason (optional)</string>
     <string name="waiting_for_the_group_to_sign_its_answer">Waiting for the group to sign its answer</string>
     <string name="open_the_signing_session">Open the signing session</string>
-    <string name="accepting_discloses_admins">Accepting shows this group's admins and threshold to the admins of every group the proposal names.</string>
+    <string name="accepting_discloses_admins">Accepting shows this group's admins and threshold to the admins of every group the proposal names. Once every group has accepted, each of this group's admins joins the key ceremony and holds a share of the confederation's key.</string>
     <string name="this_device_does_not_hold_that_proposal">This device does not hold that proposal</string>
     <string name="could_not_ask_the_group_to_answer">Couldn't ask the group to answer</string>
     <string name="every_group_accepted_admins_across_groups">Every group accepted. %1$d admins across %2$d groups would hold the confederation's key.</string>

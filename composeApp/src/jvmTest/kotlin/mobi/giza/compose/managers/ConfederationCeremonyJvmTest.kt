@@ -1,5 +1,7 @@
 package mobi.giza.compose.managers
 
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.async
 import androidx.room3.Room
 import mobi.giza.compose.nostr.MarmotProfile
 import mobi.giza.compose.database.repository.DatabaseChatRepository
@@ -699,5 +701,84 @@ class ConfederationCeremonyJvmTest {
         assertNull(runBlocking { host.db.chatRoomDao().findChatRoomById(confederation.id) })
         assertTrue(runBlocking { ConfederationFormation.isConfederation(host.db, confederation.id) }, "by its record: what a welcome to it is refused on")
         assertFalse(runBlocking { ConfederationFormation.isConfederation(host.db, groups[0]) }, "a member group is no confederation")
+    }
+    // ---- joining on its own (docs/confederation-auto-join.md) ------------------------------
+
+    /** What [ConfederationRitualManager.observeAndJoin] does on each pass, on [device]: the proposals it joined. */
+    private fun joinOnItsOwn(device: ConfederationPeople.Device): List<HexKey> = runBlocking {
+        ConfederationRitualManager.joinOnItsOwn(device.db, device.person, device.nsec).map { it.proposalId }
+    }
+
+    @Test
+    fun `every admin's device joins on its own once every group has accepted, and the key forms`() {
+        setUp()
+        devices.values.forEach { assertEquals(listOf(network.proposalId), joinOnItsOwn(it), "on ${it.person.take(6)}") }
+        pump()
+        ceremonies().values.forEach {
+            assertEquals(ConfederationCeremonyStage.COMPLETE, it?.stage, it?.failureReason)
+            assertEquals(1, it?.attempt)
+        }
+        devices.values.forEach { assertEquals(emptyList(), joinOnItsOwn(it), "a finished ceremony is not joined again") }
+    }
+
+    @Test
+    fun `a device joins on its own only once it holds every acceptance`() {
+        val late = 32
+        setUp(statementsFor = { device -> if (device.person == network.npub(late)) network.everyStatement().take(2) else network.everyStatement() })
+        assertEquals(emptyList(), joinOnItsOwn(network.device(late)))
+        assertNull(ceremonies()[npub(late)], "nothing is made")
+    }
+
+    @Test
+    fun `a device does not join on its own where it cannot join at all`() {
+        setUp()
+        val polisMember = network.device(22)
+        RoomAdmins.override = { id ->
+            if (id == groups[1]) RoomAdmins(setOf(21, 22, 23, 24).map { npub(it) }.toSet(), governed = false) else null
+        }
+        assertEquals(emptyList(), joinOnItsOwn(polisMember))
+        assertNull(ceremonies()[polisMember.person])
+    }
+
+    @Test
+    fun `a failed attempt is never tried again on its own, but a retry somebody starts is followed`() {
+        setUp()
+        devices.values.forEach { joinOnItsOwn(it) }
+        runBlocking { ConfederationRitualManager.abandon(network.device(11).db, ceremonies().getValue(npub(11))!!.id, network.device(11).nsec) }
+        pump()
+        ceremonies().values.forEach { assertEquals(ConfederationCeremonyStage.FAILED, it?.stage) }
+
+        devices.values.forEach { assertEquals(emptyList(), joinOnItsOwn(it), "nobody pressed Try again, so nothing starts on ${it.person.take(6)}") }
+
+        // One person presses Try again; everybody else's device follows once their 30381 arrives.
+        val retrier = network.device(21)
+        runBlocking { network.join(retrier) }
+        pump()
+        devices.values.filter { it != retrier }.forEach { assertEquals(listOf(network.proposalId), joinOnItsOwn(it), "on ${it.person.take(6)}") }
+        pump()
+        ceremonies().values.forEach {
+            assertEquals(2, it?.attempt)
+            assertEquals(ConfederationCeremonyStage.COMPLETE, it?.stage, it?.failureReason)
+        }
+    }
+
+    @Test
+    fun `a tap and the device's own join at the same moment send one host-key message, and the key forms`() {
+        setUp()
+        val both = network.device(11)
+        runBlocking {
+            listOf(
+                async(Dispatchers.Default) { network.join(both) },
+                async(Dispatchers.Default) { ConfederationRitualManager.joinOnItsOwn(both.db, both.person, both.nsec) },
+            ).awaitAll()
+        }
+        assertEquals(
+            1,
+            runBlocking { both.db.confederationCeremonyDao().getCeremonyHeardForProposal(network.proposalId) }
+                .count { it.pubKey == both.person && it.kind == ConfederationRitualEvents.HOST_KEYS },
+        )
+        devices.values.filter { it != both }.forEach { joinOnItsOwn(it) }
+        pump()
+        ceremonies().values.forEach { assertEquals(ConfederationCeremonyStage.COMPLETE, it?.stage, it?.failureReason) }
     }
 }
