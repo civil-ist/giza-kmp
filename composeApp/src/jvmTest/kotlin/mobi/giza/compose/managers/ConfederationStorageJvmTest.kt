@@ -180,12 +180,8 @@ class ConfederationStorageJvmTest {
     @Test
     fun `a ceremony's heard messages stay while it runs, and go once it ends or is long unclaimed`() = runBlocking<Unit> {
         val dao = db.confederationCeremonyDao()
-        // A ceremony row still hangs off a room until Phase 5.
-        db.nostrEventDao().upsert(NostrEvent(id = "e".repeat(64), pubKey = npub(21), kind = 0, tags = emptyArray(), content = "{}", sig = "0".repeat(128)))
-        db.profileDao().upsert(Profile(publicKey = npub(21), nostrEventId = "e".repeat(64), displayName = "x", createdAt = kotlin.time.Instant.fromEpochSeconds(1_790_000_000)))
-        db.chatRoomDao().upsert(ChatRoom(id = "r".repeat(64), userPublicKey = npub(21), subject = "Atlas", description = null, mlsGroupState = null))
         fun ceremony(id: Char, stage: mobi.giza.compose.database.model.ConfederationCeremonyStage) = mobi.giza.compose.database.model.ConfederationCeremony(
-            id = id.toString().repeat(64), chatRoomId = "r".repeat(64), proposalId = proposal.id, userPublicKey = npub(21), basisJson = "{}", stage = stage,
+            id = id.toString().repeat(64), proposalId = proposal.id, userPublicKey = npub(21), basisJson = "{}", stage = stage,
         )
         dao.upsert(ceremony('1', mobi.giza.compose.database.model.ConfederationCeremonyStage.DEALING))
         dao.upsert(ceremony('2', mobi.giza.compose.database.model.ConfederationCeremonyStage.FAILED))

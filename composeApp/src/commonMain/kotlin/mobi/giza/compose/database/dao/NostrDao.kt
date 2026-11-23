@@ -1093,37 +1093,11 @@ abstract class NostrDao(
                                     )
                                 }
                             } else if (ConfederationRitualEvents.isRitualKind(decryptedGiftWrapPayload.kind)) {
-                                // A confederation's key ceremony, in the NIP-17 room over
-                                // every admin of every group (docs/confederation.md, Phase 11),
-                                // as envelopes of signed events (docs/confederation-dkg-inboxes.md,
-                                // Phase 3): the manager reads only those, and drops a bare
-                                // ritual rumor. The room is made on demand from the p-tags, as
-                                // for a group's own ceremony, and the manager is idempotent.
-                                if (ExperimentalFeatures.confederation) {
-                                    val localChatRoom = getOrCreateNip17ChatRoom(
-                                        decryptedGiftWrapPayload = decryptedGiftWrapPayload,
-                                        activeKeyPair = activeKeyPair,
-                                        nostrEventId = nostrEvent.id,
-                                        relayURL = relayURL
-                                    )
-                                    if (localChatRoom != null) {
-                                        ConfederationRitualManager.process(
-                                            database = database,
-                                            localChatRoom = localChatRoom,
-                                            innerEvent = Event(
-                                                id = decryptedGiftWrapPayload.id,
-                                                pubKey = decryptedGiftWrapPayload.publicKey,
-                                                createdAt = decryptedGiftWrapPayload.createdAt.epochSeconds,
-                                                kind = decryptedGiftWrapPayload.kind,
-                                                tags = decryptedGiftWrapPayload.tags,
-                                                content = decryptedGiftWrapPayload.content,
-                                                sig = ""
-                                            ),
-                                            userPublicKey = activeKeyPair.pubKey.toHex(),
-                                            nostrPrivateKey = activeKeyPair.privKey!!
-                                        )
-                                    }
-                                }
+                                // A confederation's key ceremony runs in no NIP-17 room any more: its
+                                // rounds travel through the groups' own rooms and inboxes
+                                // (docs/confederation-dkg-inboxes.md, Phase 5). Nothing that speaks
+                                // for anyone sends one as a gift wrap, so no room is made for it.
+                                logger.w("A key ceremony message came as a gift wrap; ceremonies run in the groups' rooms now, so it is dropped")
                             } else if (FrostSigningEvents.isFrostSigningKind(decryptedGiftWrapPayload.kind)) {
                                 // A FROST signing message for one of our NIP-17
                                 // groups, which is where a group makes its first

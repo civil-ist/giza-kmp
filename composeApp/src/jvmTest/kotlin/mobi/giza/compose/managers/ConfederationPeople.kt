@@ -34,8 +34,9 @@ import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerSync
  * (docs/confederation-without-coordinator.md, D8). The statements come from
  * [ConfederationStatementFixture]; the inboxes themselves are [ConfederationTestGroups]'s business.
  *
- * Each device makes the ceremony's NIP-17 room up front, as the inbound path would on the first
- * message, and [pump] ferries gift wraps between them, stored first.
+ * Each device holds its groups' own rooms and inbox keys from the start, which the ceremony is read
+ * and written through (docs/confederation-dkg-inboxes.md, Phase 5), and [pumpGroups] ferries the rooms,
+ * runs the admins' turns at carrying and delivers the inboxes' wraps.
  */
 /** The envelopes a group's room and its inbox carry: the ceremony's (30379) and signing's (30398). */
 private val ENVELOPES = setOf(ConfederationRitualEvents.CARRIED, mobi.giza.compose.nostr.confederation.ConfederationSigningEvents.CARRIED)
@@ -56,7 +57,6 @@ class ConfederationPeople(
 
     inner class Device(val secret: PrivateKey, val db: GizaDatabase) {
         val person = npub(secret)
-        lateinit var room: LocalChatRoom
         val received = mutableSetOf<String>()
         val nsec: ByteArray get() = secret.value.toByteArray()
     }
@@ -88,8 +88,8 @@ class ConfederationPeople(
             val device = Device(key, db)
             devices[device.person] = device
             statementsFor(device).forEach { (by, rumor) -> ConfederationStatementFixture.file(db, by, rumor) }
-            device.room = db.nostrNip17Dao().createNip17ChatRoom(device.person, people.map(::npub).filter { it != device.person }, "Atlas")!!
         }
+        withGroupRooms()
     }
 
     fun everyStatement(): List<Pair<PrivateKey, Event>> = listOf(groupKeys[0] to proposal) + groupKeys.drop(1).zip(acceptances)
@@ -100,33 +100,8 @@ class ConfederationPeople(
         db.profileDao().upsert(Profile(publicKey = key, nostrEventId = eventId, displayName = name, createdAt = Instant.fromEpochSeconds(1_790_000_000)))
     }
 
-    /**
-     * Ferries every queued ceremony message to every other device, until nothing moves. [tamper]
-     * may change or drop (null) what one device receives from another.
-     */
-    suspend fun pump(tamper: (from: Device, to: Device, payload: GiftWrapPayload) -> GiftWrapPayload? = { _, _, it -> it }) {
-        var moved = true
-        while (moved) {
-            moved = false
-            for (from in devices.values) for (to in devices.values) {
-                if (from === to) continue
-                from.db.giftWrapPayloadDao().getByChatRoomAndKinds(from.room.chatRoom.id, ConfederationRitualEvents.ALL.toList())
-                    .filter { it.publicKey == from.person }
-                    .sortedBy { it.createdAt }
-                    .forEach { original ->
-                        if (!to.received.add(original.id)) return@forEach
-                        moved = true
-                        val queued = tamper(from, to, original) ?: return@forEach
-                        to.db.giftWrapPayloadDao().upsert(queued.copy(chatRoomId = to.room.chatRoom.id))
-                        ConfederationRitualManager.process(
-                            to.db, to.room,
-                            Event(queued.id, queued.publicKey, queued.createdAt.epochSeconds, queued.kind, queued.tags, queued.content, ""),
-                            to.person, to.nsec,
-                        )
-                    }
-            }
-        }
-    }
+    /** The ceremony and anything else in the groups' rooms and inboxes, until nothing moves: [pumpGroups] at now. */
+    suspend fun pump() = pumpGroups()
 
     /** Every device but [except] joins: what each admin is offered, nobody opening it first. */
     suspend fun joinAll(except: Set<HexKey> = emptySet()) {
@@ -219,7 +194,13 @@ class ConfederationPeople(
      * envelope or a wrap carrying any event it names; [away] devices neither send nor receive.
      * Lifted from `ConfederationSigningJvmTest`, which calls it unchanged.
      */
-    suspend fun pumpGroups(at: Instant? = null, away: Set<Device> = emptySet(), hold: (Event) -> Boolean = { false }) {
+    suspend fun pumpGroups(
+        at: Instant? = null,
+        away: Set<Device> = emptySet(),
+        hold: (Event) -> Boolean = { false },
+        /** Devices that take part but never take a turn at carrying: an admin whose app is not running its sweep. */
+        noCarry: Set<Device> = emptySet(),
+    ) {
         val online = devices.values.filter { it !in away }
         var moved = true
         while (moved) {
@@ -240,7 +221,7 @@ class ConfederationPeople(
                         }
                     }
             }
-            online.forEach { d -> if (ConfederationBridge.sweep(d.db, d.person, d.nsec, at ?: Clock.System.now()) > 0) moved = true }
+            online.filter { it !in noCarry }.forEach { d -> if (ConfederationBridge.sweep(d.db, d.person, d.nsec, at ?: Clock.System.now()) > 0) moved = true }
             online.forEach { from ->
                 from.db.groupInboxDao().observeUnpublished().first().forEach { owed ->
                     val wrap = Event.fromJson(owed.eventJson)

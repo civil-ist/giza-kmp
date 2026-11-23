@@ -76,7 +76,7 @@ class ConfederationSigningJvmTest {
         network.devices.values.forEach { devices[it.person] = Device(it) }
         proposer = devices.getValue(npub(secret(11)))
         network.joinAll()
-        network.pump()
+        network.pumpGroups()
         confederation = assertNotNull(proposer.db.confederationCeremonyDao().getConfederationForProposal(network.proposalId))
 
         // No room of the confederation's anywhere: each group's own room on its members' devices, and
@@ -445,8 +445,15 @@ class ConfederationSigningJvmTest {
     // ---- docs/confederation-room-removal.md, Phase 4: the bridge, and no room ---------------------
 
     /** The groups' admins who carried something out of [group]'s room to the inboxes. */
+    /**
+     * Who carried this group's signing out: the devices owing a wrap under its room that holds a signing
+     * envelope. The key ceremony that formed the confederation was carried the same way
+     * (docs/confederation-dkg-inboxes.md), and is not counted.
+     */
     private fun carriersOutOf(group: HexKey) = runBlocking {
-        devices.values.filter { d -> d.db.groupInboxDao().getPublicationsForRoom(group).isNotEmpty() }.map { it.person }
+        devices.values.filter { d ->
+            d.db.groupInboxDao().getPublicationsForRoom(group).any { owed -> carriedIn(Event.fromJson(owed.eventJson)).isNotEmpty() }
+        }.map { it.person }
     }
 
     private fun stagesOf(attemptId: String, who: Collection<Device> = devices.values) = runBlocking {
@@ -554,16 +561,6 @@ class ConfederationSigningJvmTest {
         devices.values.forEach { d ->
             assertTrue(d.db.confederationDao().observeUnpublished().first().any { it.id == signed.id }, "${d.person.take(6)} owes it")
         }
-    }
-
-    @Test
-    fun `once formed, the key ceremony's room leads to the confederation`() = runBlocking<Unit> {
-        val device = devices.getValue(npub(secret(11)))
-        val repository = mobi.giza.compose.database.repository.DatabaseChatRepository(device.db, kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined))
-        val link = assertNotNull(repository.keyCeremonyOfRoom(device.ceremonyDevice.room.chatRoom.id))
-        val formed = assertNotNull(link.formed, "the ceremony made the confederation")
-        assertEquals(confederation.id, formed.confederationId)
-        assertEquals("Atlas", formed.name)
     }
 
     // ---- Phase 15: the charter ------------------------------------------------------------

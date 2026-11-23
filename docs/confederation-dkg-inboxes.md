@@ -396,6 +396,15 @@ release, so no peer sends one (report D9).
 `ConfederationTestGroups.pumpConfederation`, over real inboxes, instead of its own NIP-17 pump. Its
 three cases pass.
 
+**Done.** As planned, with four differences:
+
+- **The lines moved here from Phase 6.** `announce` wrote into the ceremony's room, which no longer exists, so it writes into each seat group's room now, carrying the proposal's id in `frostSigningSessionId`. Phase 6 keeps the transcript's handling of those lines.
+- **The form does not check size.** `ProposeConfederationViewModel` knows each group's admin count but not who sits in several groups, which only the acceptances say. So the roster is refused at join, from `largestMessageBytes`, which `joinable` reports to the proposal screen before anyone is asked.
+- **The large round is 3 groups of 10.** The case is a 30-role roster, whose dealings round of about 33 KB a group splits into two envelopes, rather than one near `MAX_ROLES`: 120 devices are more than a unit test should start. The 120-role refusal is checked on one device's statements alone.
+- **The fallback is two cases.** One runs with a group's first admin not carrying; the other with two of its three not carrying, where the last carries everything at its turn. In the second, those two are the other authors, which is the plan's "every admin away but the author".
+
+`ConfederationPeople` gives every device its groups' rooms and inbox keys in `setUp`, and `pump` is `pumpGroups`. `GroupInboxHarness` ferries 30379. `ConfederationProfileNetworkJvmTest` forms its confederation over real MLS group rooms and real inboxes, with no NIP-17 room. The signing test's "the key ceremony's room leads to the confederation" went with the room, and its count of who carried looks only at signing envelopes, since the ceremony is carried the same way now. Schema 54's export loses `ConfederationCeremony.chatRoomId`. `ConfederationCeremonyJvmTest` 27/27. Full `jvmTest` 2,033, all passing; `m3Audit` at budget; `compileDebugKotlinAndroid` builds.
+
 ### Phase 6: the screens and the lines (report D6)
 
 **Lines.** `ConfederationRitualManager.announce` writes into each seat group's room, by this device

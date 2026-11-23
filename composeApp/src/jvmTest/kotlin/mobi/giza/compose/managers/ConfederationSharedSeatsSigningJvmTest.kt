@@ -52,7 +52,7 @@ class ConfederationSharedSeatsSigningJvmTest {
         network.setUp()
         network.devices.values.forEach { devices[it.person] = Device(it) }
         network.joinAll()
-        network.pump()
+        network.pumpGroups()
         confederation = assertNotNull(devices.getValue(npub(11)).db.confederationCeremonyDao().getConfederationForProposal(network.proposalId))
         // No room of the confederation's: each group's own room, and its inbox key on its admins' devices.
         network.withGroupRooms()

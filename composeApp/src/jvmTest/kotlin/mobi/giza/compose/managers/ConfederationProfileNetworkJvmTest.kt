@@ -48,8 +48,6 @@ class ConfederationProfileNetworkJvmTest {
     private val databases = mutableListOf<GizaDatabase>()
 
     private lateinit var confederation: Confederation
-    private val ceremonyRooms = mutableMapOf<HexKey, LocalChatRoom>()
-    private val received = mutableMapOf<HexKey, MutableSet<String>>()
 
     @BeforeTest
     fun formed() = runBlocking {
@@ -68,13 +66,10 @@ class ConfederationProfileNetworkJvmTest {
         network.signed(polis) { ConfederationManager.proposeAcceptance(it.db, it.room(), it.publicKey, proposalId).id }
         network.signed(ekklesia) { ConfederationManager.proposeAcceptance(it.db, it.room(), it.publicKey, proposalId).id }
 
-        // The key ceremony, every admin joining, in the NIP-17 room every device derives.
-        network.everyDevice.forEach { device ->
-            ceremonyRooms[device.publicKey] = device.db.nostrNip17Dao().createNip17ChatRoom(device.publicKey, people - device.publicKey, "Atlas")!!
-            received[device.publicKey] = mutableSetOf()
-        }
+        // The key ceremony, every admin joining, through the groups' own rooms and inboxes
+        // (docs/confederation-dkg-inboxes.md, Phase 5): no NIP-17 room anywhere.
         network.everyDevice.forEach { ConfederationRitualManager.join(it.db, proposalId, it.publicKey, it.secret) }
-        pumpCeremony()
+        network.pumpConfederation()
         confederation = assertNotNull(agora.devices[0].db.confederationCeremonyDao().getConfederationForProposal(proposalId), "formed")
 
         // No room of the confederation's: its signing goes through each group's own room and the
@@ -93,31 +88,6 @@ class ConfederationProfileNetworkJvmTest {
         val eventId = Crypto.sha256(("p" + key).encodeToByteArray()).toHex()
         db.nostrEventDao().upsert(NostrEvent(id = eventId, pubKey = key, kind = 0, tags = emptyArray(), content = "{}", sig = "0".repeat(128)))
         db.profileDao().upsert(Profile(publicKey = key, nostrEventId = eventId, displayName = key.take(6), createdAt = Instant.fromEpochSeconds(1_790_000_000)))
-    }
-
-    /** The ceremony's gift wraps, from every device to every other, until nothing moves. */
-    private suspend fun pumpCeremony() {
-        var moved = true
-        while (moved) {
-            moved = false
-            for (from in network.everyDevice) for (to in network.everyDevice) {
-                if (from === to) continue
-                val fromRoom = ceremonyRooms.getValue(from.publicKey)
-                val toRoom = ceremonyRooms.getValue(to.publicKey)
-                from.db.giftWrapPayloadDao().getByChatRoomAndKinds(fromRoom.chatRoom.id, ConfederationRitualEvents.ALL.toList())
-                    .filter { it.publicKey == from.publicKey }.sortedBy { it.createdAt }
-                    .forEach { original ->
-                        if (!received.getValue(to.publicKey).add(original.id)) return@forEach
-                        moved = true
-                        to.db.giftWrapPayloadDao().upsert(original.copy(chatRoomId = toRoom.chatRoom.id))
-                        ConfederationRitualManager.process(
-                            to.db, toRoom,
-                            Event(original.id, original.publicKey, original.createdAt.epochSeconds, original.kind, original.tags, original.content, ""),
-                            to.publicKey, to.secret,
-                        )
-                    }
-            }
-        }
     }
 
     /** The confederation's signing: each group's room, the admins carrying, and the inboxes. */

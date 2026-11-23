@@ -145,7 +145,8 @@ class GroupInboxHarness(
     }
 
     /** The kinds [pump] carries between devices. */
-    var carried: Set<Int> = FrostSigningEvents.ALL + InboxKeyRitualEvents.ALL + ConfederationSigningEvents.CARRIED
+    var carried: Set<Int> = FrostSigningEvents.ALL + InboxKeyRitualEvents.ALL + ConfederationSigningEvents.CARRIED +
+        mobi.giza.compose.nostr.confederation.ConfederationRitualEvents.CARRIED
 
     private suspend fun outbox(device: Device): List<MarmotInnerEvent> =
         device.db.marmotInnerEventDao()
@@ -178,6 +179,9 @@ class GroupInboxHarness(
                         // A confederation's signing in the group's own room (docs/confederation-room-removal.md, D2).
                         row.kind == ConfederationSigningEvents.CARRIED ->
                             ConfederationSigningManager.process(to.db, room, event, to.publicKey, to.secret)
+                        // And its key ceremony (docs/confederation-dkg-inboxes.md, Phase 5).
+                        row.kind == mobi.giza.compose.nostr.confederation.ConfederationRitualEvents.CARRIED ->
+                            ConfederationRitualManager.processFromRoom(to.db, room, event, to.publicKey, to.secret)
                     }
                 }
             }

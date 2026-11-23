@@ -264,7 +264,7 @@ class ConfederationScreensJvmTest {
         }
 
     private fun ceremony(stage: ConfederationCeremonyStage, approved: Boolean, failure: String? = null) = ConfederationCeremony(
-        id = "s".repeat(64), chatRoomId = roomId, proposalId = "p".padEnd(64, '0'),
+        id = "s".repeat(64), proposalId = "p".padEnd(64, '0'),
         userPublicKey = "a".repeat(64), basisJson = "{}", stage = stage,
         approvedAt = if (approved) kotlin.time.Instant.fromEpochSeconds(1) else null, failureReason = failure,
     )

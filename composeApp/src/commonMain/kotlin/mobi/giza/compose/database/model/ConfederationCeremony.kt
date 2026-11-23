@@ -23,17 +23,12 @@ import kotlin.time.Instant
  * go of it, is followed column by column: the dealer seeds are erased once this device's dealings
  * are stored, and the key state is written before the acknowledgment that promises it is kept.
  */
-@Entity(
-    foreignKeys = [
-        ForeignKey(entity = ChatRoom::class, parentColumns = ["id"], childColumns = ["chatRoomId"], onDelete = ForeignKey.CASCADE)
-    ],
-    indices = [Index("chatRoomId"), Index("proposalId")],
-)
+@Entity(indices = [Index("proposalId")])
 data class ConfederationCeremony(
     @PrimaryKey
     val id: String,
-    /** The NIP-17 room the ceremony runs in, over every admin of every group. */
-    val chatRoomId: String,
+    // No room: the rounds travel through the groups' own rooms and inboxes
+    // (docs/confederation-dkg-inboxes.md, Phase 5), so nothing about a ceremony hangs off one.
     val proposalId: HexKey,
     val userPublicKey: HexKey,
     /**
