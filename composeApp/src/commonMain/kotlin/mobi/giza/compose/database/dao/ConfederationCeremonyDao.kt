@@ -123,6 +123,16 @@ interface ConfederationCeremonyDao {
     @Query("SELECT * FROM ConfederationCeremonyHeard WHERE sessionId = :sessionId ORDER BY heardAt ASC, kind ASC")
     suspend fun getCeremonyHeardForSession(sessionId: String): List<mobi.giza.compose.database.model.ConfederationCeremonyHeard>
 
+    /**
+     * Changes whenever a ceremony message is heard or a ceremony ends: what the device's own join
+     * looks again on, for a retry somebody else started (docs/confederation-auto-join.md).
+     */
+    @Query(
+        "SELECT (SELECT COUNT(*) FROM ConfederationCeremonyHeard) + " +
+            "(SELECT COUNT(*) FROM ConfederationCeremony WHERE stage IN ('COMPLETE', 'FAILED'))"
+    )
+    fun observeCeremonyActivity(): Flow<Int>
+
     @Query("SELECT * FROM ConfederationCeremonyHeard WHERE proposalId = :proposalId ORDER BY heardAt ASC, kind ASC")
     suspend fun getCeremonyHeardForProposal(proposalId: HexKey): List<mobi.giza.compose.database.model.ConfederationCeremonyHeard>
 

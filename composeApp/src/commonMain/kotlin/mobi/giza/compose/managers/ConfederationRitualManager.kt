@@ -26,8 +26,18 @@ import fr.acinq.bitcoin.crypto.confederation.ConfederationRoleId
 import fr.acinq.bitcoin.crypto.confederation.ConfederationRoster
 import fr.acinq.bitcoin.crypto.confederation.ConfederationTransition
 import fr.acinq.bitcoin.utils.Either
+import kotlin.coroutines.cancellation.CancellationException
 import kotlin.time.Clock
 import kotlin.time.Instant
+import kotlin.time.Duration.Companion.minutes
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import mobi.giza.compose.database.GENESIS_AT
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.model.ChatMessage
@@ -61,8 +71,10 @@ import mobi.giza.compose.nostr.confederation.ConfederationStatus
  * The shape is `ChillDkgRitualManager`'s and for its reasons. Every step is a pure function of what
  * this device has stored, so [advance] decides what to do next from which messages exist, never
  * from the stage, and a device that dies between rounds picks up on the next message or the next
- * [resumeRunning]. Joining is the only thing a member is asked; the rounds after it run by
- * themselves (docs/automatic-key-ceremony.md).
+ * [resumeRunning]. Nobody is asked anything: a member's device joins on its own once every group has
+ * accepted, since their group's signed acceptance already named them ([joinOnItsOwn],
+ * docs/confederation-auto-join.md), and the rounds after it run by themselves
+ * (docs/automatic-key-ceremony.md).
  *
  * What a coordinator did is done on every device:
  *
@@ -86,6 +98,13 @@ object ConfederationRitualManager {
     private val logger = Logger.withTag("ConfederationRitualManager")
 
     const val ABANDONED = "Abandoned by a participant"
+
+    /**
+     * One join at a time on a device, whoever asked: the device on its own or a person's tap. Two at
+     * once would each make the ceremony with its own random seed and send a 30381 for it, and two
+     * different signed host-key messages from one person fail the ceremony as an equivocation.
+     */
+    private val joining = Mutex()
 
     // ---- what a ceremony is built from ------------------------------------------------------
 
@@ -229,7 +248,10 @@ object ConfederationRitualManager {
      * running or finished ceremony is returned as it is. Throws, with a reason a person can read,
      * when this device cannot take part.
      */
-    suspend fun join(database: GizaDatabase, proposalId: HexKey, userPublicKey: HexKey, nostrPrivateKey: ByteArray): ConfederationCeremony {
+    suspend fun join(database: GizaDatabase, proposalId: HexKey, userPublicKey: HexKey, nostrPrivateKey: ByteArray): ConfederationCeremony =
+        joining.withLock { joinLocked(database, proposalId, userPublicKey, nostrPrivateKey) }
+
+    private suspend fun joinLocked(database: GizaDatabase, proposalId: HexKey, userPublicKey: HexKey, nostrPrivateKey: ByteArray): ConfederationCeremony {
         val latest = database.confederationCeremonyDao().getLatestForProposal(proposalId)?.takeIf { it.userPublicKey == userPublicKey }
         if (latest != null && latest.stage == ConfederationCeremonyStage.COMPLETE) return latest
         if (latest != null && latest.isRunning) {
@@ -260,6 +282,81 @@ object ConfederationRitualManager {
             advance(database, it.id, nostrPrivateKey)
         }
         return database.confederationCeremonyDao().getCeremony(ceremony.id)!!
+    }
+
+    /** How often [observeAndJoin] looks again with nothing new: what lets a device join once it can, such as when its inbox key is announced. */
+    private val LOOK_AGAIN = 1.minutes
+
+    /**
+     * Joins on its own for as long as it runs (docs/confederation-auto-join.md): whenever a statement
+     * is filed, a ceremony message is heard or a ceremony ends, and every [LOOK_AGAIN] besides.
+     */
+    suspend fun observeAndJoin(database: GizaDatabase, userPublicKey: HexKey, nostrPrivateKey: ByteArray) {
+        val ticks: Flow<Unit> = flow { while (true) { emit(Unit); delay(LOOK_AGAIN) } }
+        merge(
+            ticks,
+            database.confederationDao().observeProposals().map { },
+            database.confederationCeremonyDao().observeCeremonyActivity().map { },
+        ).conflate().collect {
+            try {
+                joinOnItsOwn(database, userPublicKey, nostrPrivateKey)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                logger.e("Could not look for key ceremonies to join", e)
+            }
+        }
+    }
+
+    /**
+     * Joins, as [userPublicKey], every ceremony this device should join without asking anyone
+     * (docs/confederation-auto-join.md), and returns the ceremonies it joined. See [shouldJoinOnItsOwn]
+     * for which. A join that fails is logged and left for the next pass or the button.
+     */
+    suspend fun joinOnItsOwn(database: GizaDatabase, userPublicKey: HexKey, nostrPrivateKey: ByteArray): List<ConfederationCeremony> =
+        database.confederationDao().getProposals().mapNotNull { row ->
+            try {
+                if (!shouldJoinOnItsOwn(database, row.id, userPublicKey)) return@mapNotNull null
+                join(database, row.id, userPublicKey, nostrPrivateKey).also {
+                    logger.i { "Joined the key ceremony for ${row.id.take(8)} on its own, as attempt ${it.attempt}" }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                logger.e("Could not join the key ceremony for ${row.id.take(8)} on its own", e)
+                null
+            }
+        }
+
+    /**
+     * Whether [userPublicKey]'s device joins [proposalId]'s ceremony now, with nobody asked:
+     *
+     * - **the first attempt**, once every group has accepted and [joinable] passes. Their group's
+     *   quorum signed an acceptance that names them as one of its admins, and every admin must
+     *   join for the ceremony to finish, so a tap could only ever say yes or stall everybody. The
+     *   way to say no is the group's answer, or **Abandon** once it runs;
+     * - **a ceremony made by an older build** that is still waiting on its member's tap;
+     * - **a retry somebody else started**: after this device's attempt `k` failed or was abandoned,
+     *   once it holds a message for attempt `k + 1` signed by another person in the roster.
+     *   It never starts `k + 1` itself. A failure that repeats -- a group that told two groups
+     *   different things -- would otherwise go round on every device for good; a person pressing
+     *   **Try again** is the decision, and everybody else follows it.
+     */
+    suspend fun shouldJoinOnItsOwn(database: GizaDatabase, proposalId: HexKey, userPublicKey: HexKey): Boolean {
+        if (ConfederationManager.status(database, proposalId)?.state != ConfederationProposalState.ACCEPTED) return false
+        val latest = database.confederationCeremonyDao().getLatestForProposal(proposalId)?.takeIf { it.userPublicKey == userPublicKey }
+        return when {
+            latest == null -> joinable(database, proposalId, userPublicKey) is Either.Right
+            latest.stage == ConfederationCeremonyStage.COMPLETE -> false
+            latest.isRunning -> latest.approvedAt == null
+            else -> {
+                val people = planOf(latest)?.people ?: return false
+                val next = ConfederationAttestation.ceremonyId(proposalId, latest.attempt + 1)
+                val started = database.confederationCeremonyDao().getCeremonyHeardForSession(next)
+                    .any { it.pubKey != userPublicKey && it.pubKey in people }
+                started && joinable(database, proposalId, userPublicKey) is Either.Right
+            }
+        }
     }
 
     private fun newCeremony(user: HexKey, basis: Basis, plan: Plan, attempt: Int): ConfederationCeremony {
