@@ -40,6 +40,7 @@ import mobi.giza.compose.extensions.toHex
 import mobi.giza.compose.managers.ChronicleManager
 import mobi.giza.compose.managers.GroupKeyStateManager
 import mobi.giza.compose.managers.SubgroupManager
+import mobi.giza.compose.managers.MarmotGroupName
 import mobi.giza.compose.nostr.MarmotDirectMessage
 import mobi.giza.compose.nostr.chronicle.ChronicleEvent
 import mobi.giza.compose.nostr.chronicle.ChronicleRequestEvent
@@ -1416,7 +1417,9 @@ data class ChatMessage(
                 // The name is the one the parent certified, which is the only one
                 // that was ever put to this room -- the child may since have been
                 // renamed, and this line is a record of what was agreed rather
-                // than a view of what is.
+                // than a view of what is. It is written under today's mark,
+                // though: a certificate signed as `#name` before
+                // docs/group-name-prefix.md certified the name, not the `#`.
                 SubgroupBirthCertificateEvent.KIND -> {
                     SubgroupManager.record(
                         database = database,
@@ -1424,7 +1427,7 @@ data class ChatMessage(
                         innerEvent = event
                     ) ?: return null
 
-                    val name = SubgroupBirthCertificateEvent.parseName(event.tags)
+                    val name = SubgroupBirthCertificateEvent.parseName(event.tags)?.let(MarmotGroupName::of)
                     val admins = SubgroupBirthCertificateEvent.parseAdminPublicKeys(event.tags).size
 
                     ChatMessage(

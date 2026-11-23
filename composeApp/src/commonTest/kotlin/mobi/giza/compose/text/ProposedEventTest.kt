@@ -31,6 +31,11 @@ class ProposedEventTest {
         assertEquals("An article", summary.detail)
     }
 
+    /**
+     * `#Translation` on purpose: a certificate proposed before docs/group-name-prefix.md. The
+     * summary is of what the signer approves, so it shows the name as signed, `#` and all,
+     * where the rest of the app would show `&Translation` (D5).
+     */
     @Test
     fun `a birth certificate says who and what, and nothing of a wallet`() {
         val parent = "1".repeat(64)

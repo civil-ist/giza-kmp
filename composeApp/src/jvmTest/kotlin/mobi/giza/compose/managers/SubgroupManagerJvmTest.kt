@@ -2,10 +2,12 @@ package mobi.giza.compose.managers
 
 import androidx.room3.Room
 import com.vitorpamplona.crypto.curve25519.Ed25519
+import com.vitorpamplona.marmot.GroupEventResult
 import com.vitorpamplona.marmot.groups.MarmotGroupPolicy
 import com.vitorpamplona.marmot.groups.currentMarmotData
 import com.vitorpamplona.marmot.mip01Groups.MarmotGroupData
 import com.vitorpamplona.mls.group.MlsGroup
+import com.vitorpamplona.quartz.marmot.mip03GroupMessages.GroupEvent
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.hexToByteArray
 import com.vitorpamplona.quartz.nip01Core.core.toHexKey
@@ -31,11 +33,13 @@ import kotlin.time.Instant
 import kotlinx.coroutines.runBlocking
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.builder.getRoomDatabase
+import mobi.giza.compose.database.model.ChatMessage
 import mobi.giza.compose.database.model.ChatRoom
 import mobi.giza.compose.database.model.DkgParticipantMessage
 import mobi.giza.compose.database.model.DkgSession
 import mobi.giza.compose.database.model.GroupKeyState
 import mobi.giza.compose.database.model.GroupSignedEvent
+import mobi.giza.compose.database.model.MarmotGroupEvent
 import mobi.giza.compose.database.model.NostrEvent
 import mobi.giza.compose.database.model.Participant
 import mobi.giza.compose.database.model.Profile
@@ -122,7 +126,7 @@ class SubgroupManagerJvmTest {
 
         assertEquals(childRoomId, subgroup.chatRoomId)
         assertEquals(parentRoomId, subgroup.parentChatRoomId)
-        assertEquals("Translation team", subgroup.name)
+        assertEquals("&Translation team", subgroup.name)
         assertEquals(listOf(user, alice, bob), subgroup.adminPublicKeys)
 
         // The whole point of reading certificates rather than rooms: this device
@@ -131,6 +135,70 @@ class SubgroupManagerJvmTest {
         assertNull(subgroup.room)
         assertFalse(subgroup.isJoined)
         assertNull(subgroup.keyState)
+    }
+
+    /**
+     * A certificate signed before docs/group-name-prefix.md says `#name`, and can never say
+     * anything else. Where the app says what the subgroup is called -- the parent's list and
+     * the line in its room -- that is the room's name under today's mark. `#` on purpose.
+     */
+    @Test
+    fun `a certificate signed under the old mark is listed and announced under the new one`(): Unit = runBlocking {
+        seedRoom(parentRoomId)
+        val signed = certificate(name = "#Translation team")
+        record(signed)
+
+        assertEquals("&Translation team", SubgroupManager.subgroupsOf(db, parentRoomId).single().name)
+
+        // The kind:445 it arrived in, stored as sync stores one, so the inner event the line
+        // is written from has a group event to hang off.
+        val groupEventId = "ab".repeat(32)
+        db.nostrEventDao().upsert(
+            NostrEvent(
+                id = groupEventId,
+                pubKey = alice,
+                kind = GroupEvent.KIND,
+                tags = arrayOf(arrayOf("h", parentRoomId)),
+                content = "ciphertext",
+                sig = "0".repeat(128),
+            )
+        )
+        db.marmotGroupEventDao().upsert(
+            MarmotGroupEvent(
+                id = groupEventId,
+                userPublicKey = user,
+                publicKey = alice,
+                chatRoomId = parentRoomId,
+                signature = "0".repeat(128),
+                encryptedContent = "ciphertext",
+                expiresAt = null,
+                createdAt = Instant.fromEpochSeconds(signed.createdAt),
+            )
+        )
+
+        val line = assertNotNull(
+            ChatMessage.fromGroupEventResult(
+                database = db,
+                activeKeyPair = KeyPair(),
+                groupEvent = GroupEvent(
+                    id = groupEventId,
+                    pubKey = alice,
+                    createdAt = signed.createdAt,
+                    tags = arrayOf(arrayOf("h", parentRoomId)),
+                    content = "ciphertext",
+                    sig = "0".repeat(128),
+                ),
+                groupEventResult = GroupEventResult.ApplicationMessage(
+                    groupId = parentRoomId,
+                    innerEventJson = signed.toJson(),
+                    senderLeafIndex = 1,
+                    epoch = 1,
+                ),
+                senderIdentity = alice,
+            )
+        )
+        assertEquals(ChatMessage.TYPE_SUBGROUP_CERTIFIED, line.messageType)
+        assertEquals("The group made &Translation team a subgroup, run by 3 of its members", line.content)
     }
 
     @Test
@@ -200,7 +268,7 @@ class SubgroupManagerJvmTest {
         val subgroups = SubgroupManager.subgroupsOf(db, parentRoomId)
 
         assertEquals(1, subgroups.size)
-        assertEquals("Second name", subgroups.single().name)
+        assertEquals("&Second name", subgroups.single().name)
         assertEquals(
             "Second name",
             SubgroupBirthCertificateEvent.parseName(
