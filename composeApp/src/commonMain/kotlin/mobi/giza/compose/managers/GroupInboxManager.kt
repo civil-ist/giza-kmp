@@ -121,7 +121,7 @@ object GroupInboxManager {
         }
         // A formed confederation's groups deciding its profile: the confederation's to file, as
         // the formation's statements are (docs/confederation-profile.md, D2 and D3).
-        if (rumor.kind in ConfederationKinds.PROFILE_CHANGE_KINDS) {
+        if (rumor.kind in ConfederationKinds.CHANGE_KINDS) {
             ConfederationProfileManager.recordStatement(database, rumor, opened.seal, roomId)
             database.groupInboxDao().markOpened(wrap.id, key.generation)
             return null

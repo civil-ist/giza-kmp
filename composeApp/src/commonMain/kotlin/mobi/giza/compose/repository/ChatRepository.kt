@@ -171,11 +171,18 @@ interface ChatRepository {
     /** What [chatRoomId]'s screen says about its direct messages, to [userPublicKey]. docs/group-threshold-ecdh.md. */
     suspend fun groupDmRow(chatRoomId: String, userPublicKey: HexKey): mobi.giza.compose.ui.view.state.GroupDmRow? = null
 
-    /** Whether this device holds a seat in [confederationId], and so can propose what it signs. docs/confederation.md, Phase 15. */
-    suspend fun canSignAsConfederation(confederationId: HexKey): Boolean = false
+    /**
+     * Whether the signed-in identity can put a proposal for [confederationId] to sign something to
+     * [chatRoomId]'s group: an admin of a member group, holding its inbox key. docs/confederation-proposals.md.
+     */
+    suspend fun canSignAsConfederation(chatRoomId: String, confederationId: HexKey): Boolean = false
 
-    /** Proposes that [confederationId] sign one event. The attempt's id. docs/confederation-room-removal.md, D9. */
-    suspend fun proposeAsConfederation(confederationId: HexKey, kind: Kind, tags: Array<Array<String>>, content: String): String =
+    /**
+     * Proposes, in [localChatRoom], that its group propose that [confederationId] sign one event: the
+     * group's quorum signs it to every member group, which endorse or object (docs/confederation-proposals.md).
+     * The group's signing session's id.
+     */
+    suspend fun proposeAsConfederation(localChatRoom: LocalChatRoom, confederationId: HexKey, kind: Kind, tags: Array<Array<String>>, content: String): String =
         throw UnsupportedOperationException("No confederation here")
 
     /** Who [confederationId] says it is, and its name: the byline over a post the confederation is to sign. */

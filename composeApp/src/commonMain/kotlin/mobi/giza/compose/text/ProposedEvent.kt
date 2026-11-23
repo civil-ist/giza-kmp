@@ -173,11 +173,12 @@ object ProposedEvent {
 
         ConfederationKinds.WITHDRAWAL -> Summary(label = "Withdrawing a confederation proposal", detail = event.content)
 
-        // What makes a group's change to its confederation's profile, or its endorsement of
-        // one, something the confederation can act on (docs/confederation-profile.md, D5).
+        // What makes a group's proposal for its confederation to sign something -- a profile, a
+        // post, its charter -- or its endorsement of one, something the confederation can act on
+        // (docs/confederation-profile.md, D5; docs/confederation-proposals.md).
         ConfederationKinds.VOUCHER -> Summary(
-            label = "Endorsing a new profile for a confederation",
-            detail = "Lets the confederation's admins sign it once enough groups endorse it",
+            label = "Endorsing a proposal for a confederation to sign",
+            detail = "Lets the confederation sign it once enough groups endorse it",
         )
 
         // A Bennu wallet's: declined on arrival, and said as what it is rather than

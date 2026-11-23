@@ -54,7 +54,6 @@ import mobi.giza.compose.resources.open_the_confederation
 import mobi.giza.compose.resources.no_confederations_yet
 import mobi.giza.compose.resources.one_confederation_proposal
 import mobi.giza.compose.resources.n_confederation_proposals
-import mobi.giza.compose.ui.composable.navigation.routes.ConfederationSigningRoute
 import androidx.compose.material.icons.filled.Campaign
 import mobi.giza.compose.resources.not_described_yet
 import mobi.giza.compose.resources.no_name_on_this_profile

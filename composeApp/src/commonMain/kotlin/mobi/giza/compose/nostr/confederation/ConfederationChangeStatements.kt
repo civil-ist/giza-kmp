@@ -10,36 +10,44 @@ import com.vitorpamplona.quartz.nip59Giftwrap.rumors.RumorAssembler
 import mobi.giza.compose.nostr.confederation.tags.ConfederationThresholdTag
 
 /**
- * What a formed confederation's groups say to each other about its profile
- * (docs/confederation-profile.md, D2, D3 and D5).
+ * What a formed confederation's groups say to each other about something it would sign
+ * (docs/confederation-profile.md, D2, D3 and D5; docs/confederation-proposals.md): a new profile,
+ * a post, or its charter. Whatever it is, it goes the same way -- one group proposes it, the others
+ * endorse or object, each by its own quorum, and the confederation signs it once `T` have vouched.
  *
  * ```
- * 9435 rumor   a group proposing a new profile
- *              content: the unsigned kind:0, as JSON, its id included and its signature empty
+ * 9435 rumor   a group proposing that the confederation sign an event
+ *              content: the unsigned event, as JSON, its id included and its signature empty:
+ *                       a kind:0, a kind:1 or a 9434, authored by the confederation
  *              tags: ["p", <each other member group>] …, ["confederation", <id>],
- *                    ["threshold", "<T>"], ["base", <the kind:0 it edits>] (absent when none),
- *                    ["expiration", "<unix seconds>"]
+ *                    ["threshold", "<T>"], ["base", <the kind:0 it edits>] (a kind:0's only, and
+ *                    absent when there is none), ["expiration", "<unix seconds>"]
  * 9436 rumor   a group endorsing it          content: empty
  * 9437 rumor   a group objecting to it, or   content: a reason, or nothing
  *              the proposing group withdrawing it
  *              tags (both): ["p", <each other member group>] …, ["confederation", <id>],
- *                           ["e", <the 9435's rumor id>], ["profile", <the kind:0's id>]
- * 9438 signed  a group vouching for the kind:0, signed by its quorum in the same session as its
+ *                           ["e", <the 9435's rumor id>], ["profile", <the event's id>]
+ * 9438 signed  a group vouching for the event, signed by its quorum in the same session as its
  *              9435 or 9436 and never published
- *              tags: ["confederation", <id>], ["profile", <the kind:0's id>], ["e", <the 9435>],
+ *              tags: ["confederation", <id>], ["profile", <the event's id>], ["e", <the 9435>],
  *                    ["expiration", "<unix seconds>"]
  * ```
  *
- * The kind:0 is dated when it is proposed and its `created_at` is the 9435's own, so its id is
- * fixed before anyone answers, and every answer, voucher and signing attempt names that id.
+ * The `profile` tag names the proposed event whatever its kind: it was named when only profiles
+ * went this way, and a voucher is a signed event, so renaming it would leave older devices unable
+ * to read newer vouchers.
+ *
+ * The event is dated when it is proposed and its `created_at` is the 9435's own, so its id is fixed
+ * before anyone answers, and every answer, voucher and signing attempt names that id.
  *
  * Parsing is all or nothing, as for the formation's statements: whether the groups agree is
- * [ConfederationProfileChangeStatus]'s to compute and whether a device signs is the refusal's.
+ * [ConfederationChangeStatus]'s to compute and whether a device signs is the refusal's.
  */
-object ConfederationProfileStatements {
+object ConfederationChangeStatements {
     const val CONFEDERATION_TAG = "confederation"
     const val BASE_TAG = "base"
-    const val PROFILE_TAG = "profile"
+    /** Names the proposed event, of whatever kind; see the note above on why it says `profile`. */
+    const val EVENT_TAG = "profile"
     const val EXPIRATION_TAG = "expiration"
 
     /** A proposed change, as [parseChange] reads it from its rumor. */
@@ -53,16 +61,20 @@ object ConfederationProfileStatements {
         val addressees: List<HexKey>,
         /** How many groups must endorse it: the confederation's outer threshold, as the proposer states it. */
         val threshold: Int,
-        /** The kind:0 this edits, or null for the confederation's first. */
+        /** The kind:0 this edits, or null for the confederation's first, and for anything but a kind:0. */
         val base: HexKey?,
         val expiresAt: Long,
-        /** The kind:0 the confederation would sign: unsigned, its id computed. */
-        val profile: Event,
+        /** The event the confederation would sign: unsigned, its id computed. */
+        val event: Event,
     ) {
         /** Every member group, the proposer first. */
         val groups: List<HexKey> get() = listOf(proposingGroup) + addressees
 
-        val profileId: HexKey get() = profile.id
+        val eventId: HexKey get() = event.id
+
+        val kind: Kind get() = event.kind
+
+        val isProfile: Boolean get() = event.kind == MetadataEvent.KIND
 
         fun names(group: HexKey): Boolean = group in groups
 
@@ -79,7 +91,7 @@ object ConfederationProfileStatements {
         val createdAt: Long,
         val changeId: HexKey,
         val confederation: HexKey,
-        val profileId: HexKey,
+        val eventId: HexKey,
         val addressees: List<HexKey>,
         /** An objection's or a withdrawal's reason; empty for an endorsement. */
         val reason: String,
@@ -88,7 +100,7 @@ object ConfederationProfileStatements {
 
         /** Whether this answers [change], addressed to every other group it names. */
         fun answers(change: Change): Boolean =
-            changeId == change.id && profileId == change.profileId && confederation == change.confederation &&
+            changeId == change.id && eventId == change.eventId && confederation == change.confederation &&
                 change.names(group) && addressees.toSet() == change.othersThan(group).toSet()
     }
 
@@ -98,25 +110,26 @@ object ConfederationProfileStatements {
         val group: HexKey,
         val createdAt: Long,
         val confederation: HexKey,
-        val profileId: HexKey,
+        val eventId: HexKey,
         val changeId: HexKey,
         val expiresAt: Long,
     ) {
-        /** Whether this vouches for exactly [change]'s kind:0. */
+        /** Whether this vouches for exactly [change]'s event. */
         fun vouchesFor(change: Change): Boolean =
-            changeId == change.id && profileId == change.profileId && confederation == change.confederation &&
+            changeId == change.id && eventId == change.eventId && confederation == change.confederation &&
                 expiresAt == change.expiresAt && change.names(group)
     }
 
     // ---- building --------------------------------------------------------------------------------
 
-    /** The unsigned kind:0 [confederation] would sign, with its id. */
-    fun unsignedProfile(confederation: HexKey, createdAt: Long, tags: Array<Array<String>>, content: String): Event =
-        Event(EventHasher.hashId(confederation, createdAt, MetadataEvent.KIND, tags, content), confederation, createdAt, MetadataEvent.KIND, tags, content, "")
+    /** The unsigned event of [kind] that [confederation] would sign, with its id. */
+    fun unsigned(confederation: HexKey, createdAt: Long, kind: Kind, tags: Array<Array<String>>, content: String): Event =
+        Event(EventHasher.hashId(confederation, createdAt, kind, tags, content), confederation, createdAt, kind, tags, content, "")
 
     /**
-     * The 9435 [group] would send to [others], proposing that [confederation] sign a kind:0 with
-     * [profileTags] and [profileContent], dated [createdAt] like the rumor itself.
+     * The 9435 [group] would send to [others], proposing that [confederation] sign an event of
+     * [kind] with [eventTags] and [eventContent], dated [createdAt] like the rumor itself. [base]
+     * is for a kind:0 only.
      */
     fun change(
         group: HexKey,
@@ -124,19 +137,22 @@ object ConfederationProfileStatements {
         confederation: HexKey,
         threshold: Int,
         base: HexKey?,
-        profileTags: Array<Array<String>>,
-        profileContent: String,
+        eventTags: Array<Array<String>>,
+        eventContent: String,
         createdAt: Long,
         expiresAt: Long,
+        kind: Kind = MetadataEvent.KIND,
     ): Event {
-        val profile = unsignedProfile(confederation, createdAt, profileTags, profileContent)
+        require(kind in ConfederationKinds.SIGNABLE) { "A confederation does not sign events of kind $kind" }
+        require(base == null || kind == MetadataEvent.KIND) { "Only a profile edits a base" }
+        val event = unsigned(confederation, createdAt, kind, eventTags, eventContent)
         val tags = others.filter { it != group }.distinct().map { arrayOf("p", it) } + listOfNotNull(
             arrayOf(CONFEDERATION_TAG, confederation),
             ConfederationThresholdTag.assemble(threshold.toString()),
             base?.let { arrayOf(BASE_TAG, it) },
             arrayOf(EXPIRATION_TAG, expiresAt.toString()),
         )
-        return rumor(group, ConfederationKinds.PROFILE_CHANGE, tags.toTypedArray(), profile.toJson(), createdAt)
+        return rumor(group, ConfederationKinds.CHANGE, tags.toTypedArray(), event.toJson(), createdAt)
     }
 
     fun endorsement(group: HexKey, change: Change, createdAt: Long): Event =
@@ -150,18 +166,18 @@ object ConfederationProfileStatements {
         val tags = change.othersThan(group).map { arrayOf("p", it) } + listOf(
             arrayOf(CONFEDERATION_TAG, change.confederation),
             arrayOf("e", change.id),
-            arrayOf(PROFILE_TAG, change.profileId),
+            arrayOf(EVENT_TAG, change.eventId),
         )
         return rumor(group, kind, tags.toTypedArray(), content, createdAt)
     }
 
-    /** What a group signs beside its seals to vouch for [change]'s kind:0. The signer sets the author. */
+    /** What a group signs beside its seals to vouch for [change]'s event. The signer sets the author. */
     fun voucherTemplate(change: Change, createdAt: Long): EventTemplate<Event> = EventTemplate(
         createdAt,
         ConfederationKinds.VOUCHER,
         arrayOf(
             arrayOf(CONFEDERATION_TAG, change.confederation),
-            arrayOf(PROFILE_TAG, change.profileId),
+            arrayOf(EVENT_TAG, change.eventId),
             arrayOf("e", change.id),
             arrayOf(EXPIRATION_TAG, change.expiresAt.toString()),
         ),
@@ -175,7 +191,7 @@ object ConfederationProfileStatements {
 
     /** The change in [rumor], or null if it is not a well-formed one. */
     fun parseChange(rumor: Event): Change? = runCatching {
-        if (rumor.kind != ConfederationKinds.PROFILE_CHANGE) return null
+        if (rumor.kind != ConfederationKinds.CHANGE) return null
         if (!ConfederationKinds.isPublicKey(rumor.pubKey)) return null
         val addressees = addresseesOf(rumor.tags) ?: return null
         if (rumor.pubKey in addressees) return null
@@ -194,10 +210,11 @@ object ConfederationProfileStatements {
         if (expiresAt <= rumor.createdAt) return null
         if (rumor.tags.any { it.isNotEmpty() && it[0] == "e" }) return null
 
-        val profile = Event.fromJsonOrNull(rumor.content) ?: return null
-        if (profile.kind != MetadataEvent.KIND || profile.pubKey != confederation) return null
-        if (profile.createdAt != rumor.createdAt || profile.sig.isNotEmpty()) return null
-        if (profile.id != EventHasher.hashId(profile.pubKey, profile.createdAt, profile.kind, profile.tags, profile.content)) return null
+        val event = Event.fromJsonOrNull(rumor.content) ?: return null
+        if (event.kind !in ConfederationKinds.SIGNABLE || event.pubKey != confederation) return null
+        if (base != null && event.kind != MetadataEvent.KIND) return null
+        if (event.createdAt != rumor.createdAt || event.sig.isNotEmpty()) return null
+        if (event.id != EventHasher.hashId(event.pubKey, event.createdAt, event.kind, event.tags, event.content)) return null
 
         Change(
             id = rumor.id,
@@ -208,7 +225,7 @@ object ConfederationProfileStatements {
             threshold = threshold,
             base = base,
             expiresAt = expiresAt,
-            profile = profile,
+            event = event,
         )
     }.getOrNull()
 
@@ -220,7 +237,7 @@ object ConfederationProfileStatements {
         if (rumor.pubKey in addressees) return null
         val confederation = single(rumor.tags, CONFEDERATION_TAG)?.takeIf(ConfederationKinds::isPublicKey) ?: return null
         val changeId = single(rumor.tags, "e")?.takeIf(ConfederationKinds::isHex32) ?: return null
-        val profileId = single(rumor.tags, PROFILE_TAG)?.takeIf(ConfederationKinds::isHex32) ?: return null
+        val eventId = single(rumor.tags, EVENT_TAG)?.takeIf(ConfederationKinds::isHex32) ?: return null
         if (rumor.kind == ConfederationKinds.ENDORSEMENT && rumor.content.isNotEmpty()) return null
         Answer(
             id = rumor.id,
@@ -229,7 +246,7 @@ object ConfederationProfileStatements {
             createdAt = rumor.createdAt,
             changeId = changeId,
             confederation = confederation,
-            profileId = profileId,
+            eventId = eventId,
             addressees = addressees,
             reason = rumor.content,
         )
@@ -244,15 +261,15 @@ object ConfederationProfileStatements {
         if (!ConfederationKinds.isPublicKey(event.pubKey)) return null
         if (event.tags.size != 4) return null
         val confederation = single(event.tags, CONFEDERATION_TAG)?.takeIf(ConfederationKinds::isPublicKey) ?: return null
-        val profileId = single(event.tags, PROFILE_TAG)?.takeIf(ConfederationKinds::isHex32) ?: return null
+        val eventId = single(event.tags, EVENT_TAG)?.takeIf(ConfederationKinds::isHex32) ?: return null
         val changeId = single(event.tags, "e")?.takeIf(ConfederationKinds::isHex32) ?: return null
         val expiresAt = single(event.tags, EXPIRATION_TAG)?.toLongOrNull() ?: return null
-        Voucher(event.id, event.pubKey, event.createdAt, confederation, profileId, changeId, expiresAt)
+        Voucher(event.id, event.pubKey, event.createdAt, confederation, eventId, changeId, expiresAt)
     }.getOrNull()
 
     /** The change a statement is about: its own id for a change, its `e` for an answer. */
     fun changeIdOf(rumor: Event): HexKey? = when (rumor.kind) {
-        ConfederationKinds.PROFILE_CHANGE -> parseChange(rumor)?.id
+        ConfederationKinds.CHANGE -> parseChange(rumor)?.id
         else -> parseAnswer(rumor)?.changeId
     }
 

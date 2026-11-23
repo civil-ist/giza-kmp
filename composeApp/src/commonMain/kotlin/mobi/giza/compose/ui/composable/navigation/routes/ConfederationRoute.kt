@@ -24,7 +24,7 @@ data class EditConfederationProfileRoute(
 
 /** One proposed change to a confederation's profile, and this group's answer to it (D3). */
 @Serializable
-data class ConfederationProfileChangeRoute(
+data class ConfederationChangeRoute(
     val activeUserPublicKey: String,
     val chatRoomId: String,
     val changeId: String,

@@ -740,7 +740,7 @@ and the one-minute sweep are guesses until a device run says otherwise.
 
 ## Out of scope
 
-- Moving posts (kind:1) and the charter (9434) onto group statements.
+- Moving posts (kind:1) and the charter (9434) onto group statements. **Since done:** [confederation-proposals.md](./confederation-proposals.md).
 - Governance of the confederation's room and roster: admins added later, admins removed.
 - A role holder's per-confederation setting to be asked each time (appendix).
 - Threshold-ECDH member groups, as in the coordinator-free plan.

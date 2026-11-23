@@ -573,18 +573,19 @@ data class ChatMessage(
         const val TYPE_CONFEDERATION_SIGNING_FAILED = "confederationSigningFailed"
 
         /**
-         * The confederation asking this person to sign, for their seats: a post or its charter, where
-         * every role holder answers as a person. Written by their own device, so it is theirs, and a
-         * notification asks for them (docs/confederation-room-removal.md, D9).
+         * The confederation asking this person to sign, for their seats: a post or its charter, when
+         * every role holder answered as a person. No longer written -- what a confederation signs its
+         * groups decide (docs/confederation-proposals.md) -- but kept, since a device may hold such lines.
          */
         const val TYPE_CONFEDERATION_SIGNING_ASKED = "confederationSigningAsked"
 
         /**
-         * A formed confederation's profile, decided by its groups (docs/confederation-profile.md, D8):
-         * a group proposing a change, another endorsing or objecting to it, and the new profile once
-         * the confederation has signed it. Written by each device into its own member groups' rooms.
-         * [frostSigningSessionId] carries the change's id, or for a published profile the
-         * confederation's, so the line opens what it is about.
+         * What a formed confederation signs, decided by its groups (docs/confederation-profile.md, D8;
+         * docs/confederation-proposals.md): a group proposing a profile, a post or its charter, another
+         * endorsing or objecting to it, and the new profile once the confederation has signed it.
+         * Named for profiles, which went this way first; the values are stored, so they stay. Written
+         * by each device into its own member groups' rooms. [frostSigningSessionId] carries the
+         * proposal's id, or for a published profile the confederation's, so the line opens what it is about.
          */
         const val TYPE_CONFEDERATION_PROFILE_PROPOSED = "confederationProfileProposed"
         const val TYPE_CONFEDERATION_PROFILE_ENDORSED = "confederationProfileEndorsed"

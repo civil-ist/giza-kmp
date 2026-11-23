@@ -118,8 +118,8 @@ abstract class ConfederationDao {
     abstract suspend fun getChartersNaming(groupPublicKey: HexKey): List<ConfederationEvent>
 
     /** Every profile change this device holds, for the follow-through's sweep. */
-    @Query("SELECT * FROM ConfederationEvent WHERE kind = ${ConfederationKinds.PROFILE_CHANGE} ORDER BY eventCreatedAt DESC, id DESC")
-    abstract suspend fun getProfileChanges(): List<ConfederationEvent>
+    @Query("SELECT * FROM ConfederationEvent WHERE kind = ${ConfederationKinds.CHANGE} ORDER BY eventCreatedAt DESC, id DESC")
+    abstract suspend fun getChanges(): List<ConfederationEvent>
 
     @Query("SELECT * FROM ConfederationSigning WHERE sessionId = :sessionId")
     abstract suspend fun getSigning(sessionId: String): ConfederationSigning?

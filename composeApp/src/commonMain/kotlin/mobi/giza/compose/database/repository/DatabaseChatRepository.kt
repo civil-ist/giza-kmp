@@ -206,7 +206,7 @@ class DatabaseChatRepository(
         if (ExperimentalFeatures.confederation) {
             // A change to a formed confederation's profile its groups endorsed, signed by the
             // confederation with nobody asked. docs/confederation-profile.md, D6.
-            launch { mobi.giza.compose.managers.ConfederationProfileFollowThrough.observe(database = database, keyPair = keyPair) }
+            launch { mobi.giza.compose.managers.ConfederationChangeFollowThrough.observe(database = database, keyPair = keyPair) }
             // Each group's admins carrying the confederation's signing between the group's room and
             // the other groups' inboxes. docs/confederation-room-removal.md, D4.
             launch { mobi.giza.compose.managers.ConfederationBridge.observe(database = database, keyPair = keyPair) }
@@ -378,22 +378,22 @@ class DatabaseChatRepository(
         emptyList()
     }
 
-    override suspend fun canSignAsConfederation(confederationId: HexKey): Boolean {
+    override suspend fun canSignAsConfederation(chatRoomId: String, confederationId: HexKey): Boolean {
         if (!ExperimentalFeatures.confederation) return false
         val me = activeIdentity.value?.takeIf { it.canSign }?.nostrPublicKey ?: return false
-        return ConfederationSigningManager.canSign(database, confederationId, me)
+        return mobi.giza.compose.managers.ConfederationProfileManager.changeProblem(database, chatRoomId, me, confederationId) == null
     }
 
     override suspend fun proposeAsConfederation(
+        localChatRoom: LocalChatRoom,
         confederationId: HexKey,
         kind: Kind,
         tags: Array<Array<String>>,
         content: String,
     ): String {
         val identity = activeIdentity.value ?: throw IllegalStateException("No identity is signed in")
-        val secret = identity.nostrPrivateKey ?: throw IllegalStateException("This identity cannot sign")
-        return ConfederationSigningManager.propose(
-            database, confederationId, identity.nostrPublicKey, kind, tags, content, secret.value.toByteArray(),
+        return mobi.giza.compose.managers.ConfederationProfileManager.proposeChange(
+            database, localChatRoom, identity.nostrPublicKey, confederationId, tags, content, kind = kind,
         ).id
     }
 

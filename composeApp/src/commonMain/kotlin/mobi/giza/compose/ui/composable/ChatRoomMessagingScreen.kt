@@ -53,8 +53,7 @@ import mobi.giza.compose.repository.ChatRepository
 import mobi.giza.compose.repository.DkgRepository
 import mobi.giza.compose.repository.FrostSigningRepository
 import mobi.giza.compose.repository.NostrRepository
-import mobi.giza.compose.ui.composable.navigation.routes.ConfederationSigningRoute
-import mobi.giza.compose.ui.composable.navigation.routes.ConfederationProfileChangeRoute
+import mobi.giza.compose.ui.composable.navigation.routes.ConfederationChangeRoute
 import mobi.giza.compose.ui.composable.navigation.routes.ConfederationRoute
 import mobi.giza.compose.ui.composable.navigation.routes.ChatRoomDetailRoute
 import mobi.giza.compose.ui.composable.navigation.routes.DkgRitualRoute
@@ -247,14 +246,9 @@ fun ChatRoomMessagingScreen(
                                             )
                                         )
                                     },
-                                    onOpenConfederationSigning = { attemptId ->
+                                    onOpenConfederationChange = { changeId ->
                                         onNavigateToRoute.invoke(
-                                            ConfederationSigningRoute(activeUserPublicKey = activeUserPublicKey, attemptId = attemptId)
-                                        )
-                                    },
-                                    onOpenConfederationProfileChange = { changeId ->
-                                        onNavigateToRoute.invoke(
-                                            ConfederationProfileChangeRoute(activeUserPublicKey = activeUserPublicKey, chatRoomId = chatRoomId, changeId = changeId)
+                                            ConfederationChangeRoute(activeUserPublicKey = activeUserPublicKey, chatRoomId = chatRoomId, changeId = changeId)
                                         )
                                     },
                                     onOpenConfederation = { confederationId ->

@@ -39,7 +39,11 @@ class AddGroupPostViewModel(
     val chatRoomId: String,
     val activeUserPublicKey: HexKey,
     val relayHint: String?,
-    /** A confederation the group is in, to sign the post instead of the group (docs/confederation-room-removal.md, D9). */
+    /**
+     * A confederation the group is in, to propose the post to instead of the group signing it
+     * (docs/confederation-proposals.md): the group's quorum proposes it, and the confederation signs
+     * once enough of its groups have endorsed it.
+     */
     val confederationId: HexKey? = null,
     initialAddGroupPostUIState: AddGroupPostUIState,
     val chatRepository: ChatRepository,
@@ -70,7 +74,7 @@ class AddGroupPostViewModel(
                     // The same condition the group detail screen, or the confederation's, gates
                     // the entry point on.
                     canSign = GroupStatementCapability.roomIsOpen(localChatRoom) &&
-                        if (confederationId != null) chatRepository.canSignAsConfederation(confederationId) else frostSigningRepository.canSign(chatRoomId),
+                        if (confederationId != null) chatRepository.canSignAsConfederation(chatRoomId, confederationId) else frostSigningRepository.canSign(chatRoomId),
                     postingAs = byline?.second,
                 )
             }
@@ -114,10 +118,10 @@ class AddGroupPostViewModel(
 
         viewModelScope.launch(Dispatchers.IO) {
             val session = runCatching {
-                // A confederation signs through its own signing, not the group's FROST
-                // key: docs/confederation.md, Phase 15.
+                // A confederation's post is this group's proposal to every member group,
+                // signed by its quorum like any statement: docs/confederation-proposals.md.
                 if (confederationId != null) {
-                    chatRepository.proposeAsConfederation(confederationId, template.kind, template.tags, template.content)
+                    chatRepository.proposeAsConfederation(localChatRoom, confederationId, template.kind, template.tags, template.content)
                 } else {
                     frostSigningRepository.proposeSigning(
                         localChatRoom = localChatRoom,

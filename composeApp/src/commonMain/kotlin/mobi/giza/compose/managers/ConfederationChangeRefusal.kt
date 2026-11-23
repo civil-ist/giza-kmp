@@ -8,29 +8,36 @@ import com.vitorpamplona.quartz.nip01Core.metadata.MetadataEvent
 import com.vitorpamplona.quartz.nip01Core.metadata.UserMetadata
 import kotlin.time.Clock
 import mobi.giza.compose.database.GizaDatabase
+import com.vitorpamplona.quartz.nip10Notes.TextNoteEvent
+import mobi.giza.compose.nostr.confederation.ConfederationCharterEvent
 import mobi.giza.compose.nostr.confederation.ConfederationKinds
-import mobi.giza.compose.nostr.confederation.ConfederationProfileChangeState
-import mobi.giza.compose.nostr.confederation.ConfederationProfileStatements
-import mobi.giza.compose.nostr.confederation.ConfederationProfileStatements.Change
+import mobi.giza.compose.nostr.confederation.ConfederationChangeState
+import mobi.giza.compose.nostr.confederation.ConfederationChangeStatements
+import mobi.giza.compose.nostr.confederation.ConfederationChangeStatements.Change
 import mobi.giza.compose.nostr.inbox.InboxSeal
 
 /**
- * What a member's device refuses to sign for its group about a confederation's profile, out loud
- * (docs/confederation-profile.md, Phase 2). `ConfederationRefusal` routes a session here when the
- * statement it carries is a change, an endorsement or an objection.
+ * What a member's device refuses to sign for its group about what a confederation would sign, out
+ * loud (docs/confederation-profile.md, Phase 2; docs/confederation-proposals.md).
+ * `ConfederationRefusal` routes a session here when the statement it carries is a proposal, an
+ * endorsement or an objection.
  *
  * A signer reads what it signs, as for the formation's statements: it holds the group's inbox key,
  * every seal holds the carried statement, to exactly the confederation's other groups. Then the
- * statement itself: a change is this group's, to a profile that can be read, editing the newest
- * profile this device holds; an answer answers a change this device can read and that is still
- * open; and a change or an endorsement comes with one voucher for exactly its kind:0, which is what
- * the confederation's role holders will act on (D5). An objection carries none.
+ * statement itself: a proposal is this group's, of something that can be shown -- a profile that
+ * can be read and edits the newest one this device holds, a post with words in it, or a charter that
+ * names exactly the confederation's groups; an answer answers a proposal this device can read and
+ * that is still open; and a proposal or an endorsement comes with one voucher for exactly its event,
+ * which is what the confederation's role holders will act on (D5). An objection carries none.
  */
-object ConfederationProfileRefusal {
+object ConfederationChangeRefusal {
     const val UNKNOWN_CONFEDERATION = "Declined: this device holds no record of that confederation"
     const val NOT_MEMBER = "Declined: the statement is not addressed to exactly the confederation's groups"
     const val THRESHOLD = "Declined: the change states a threshold the confederation was not formed with"
     const val UNREADABLE = "Declined: the proposed profile is one nothing could show"
+    const val BLANK_POST = "Declined: the proposed post has nothing in it"
+    const val UNTRUE_CHARTER = "Declined: the proposed charter does not name exactly the confederation's groups, under its name"
+    const val CHARTERED = "Declined: the confederation has already signed its charter"
     const val STALE = "Declined: the confederation's profile has changed since this was written"
     const val EXPIRY = "Declined: the change has expired, or stays open longer than seven days"
     const val UNKNOWN_CHANGE = "Declined: this device has not seen the change being answered"
@@ -56,37 +63,37 @@ object ConfederationProfileRefusal {
         carried: ConfederationRefusal.Carried,
         now: Long = Clock.System.now().epochSeconds,
     ): String? {
-        val confederation = ConfederationProfileStatements.confederationOf(rumor) ?: return ConfederationRefusal.SHAPE
+        val confederation = ConfederationChangeStatements.confederationOf(rumor) ?: return ConfederationRefusal.SHAPE
         val membership = ConfederationProfileManager.membership(database, confederation) ?: return UNKNOWN_CONFEDERATION
         if (!membership.includes(chatRoomId)) return NOT_MEMBER
         val addressees = rumor.tags.filter { it.size >= 2 && it[0] == "p" }.map { it[1] }.toSet()
         if (addressees != membership.othersThan(chatRoomId).toSet()) return NOT_MEMBER
 
         return when (rumor.kind) {
-            ConfederationKinds.PROFILE_CHANGE -> {
-                val change = ConfederationProfileStatements.parseChange(rumor) ?: return ConfederationRefusal.SHAPE
+            ConfederationKinds.CHANGE -> {
+                val change = ConfederationChangeStatements.parseChange(rumor) ?: return ConfederationRefusal.SHAPE
                 changeRefusal(database, chatRoomId, membership, change, now) ?: voucherRefusal(chatRoomId, change, extras)
             }
             else -> {
-                val answer = ConfederationProfileStatements.parseAnswer(rumor) ?: return ConfederationRefusal.SHAPE
+                val answer = ConfederationChangeStatements.parseAnswer(rumor) ?: return ConfederationRefusal.SHAPE
                 val change = changeFor(database, chatRoomId, userPublicKey, answer.changeId, carried) ?: return UNKNOWN_CHANGE
                 if (!answer.answers(change)) return ConfederationRefusal.SHAPE
                 val status = ConfederationProfileManager.status(database, change.id, now) ?: return UNKNOWN_CHANGE
                 when {
                     answer.isEndorsement -> when {
                         change.proposingGroup == chatRoomId || status.hasAnswered(chatRoomId) -> ANSWERED
-                        status.state != ConfederationProfileChangeState.OPEN && status.state != ConfederationProfileChangeState.ENDORSED -> CLOSED
+                        status.state != ConfederationChangeState.OPEN && status.state != ConfederationChangeState.ENDORSED -> CLOSED
                         else -> voucherRefusal(chatRoomId, change, extras)
                     }
                     change.proposingGroup == chatRoomId -> when {
                         extras.isNotEmpty() -> ConfederationRefusal.SHAPE
-                        status.state != ConfederationProfileChangeState.OPEN && status.state != ConfederationProfileChangeState.ENDORSED -> CLOSED
+                        status.state != ConfederationChangeState.OPEN && status.state != ConfederationChangeState.ENDORSED -> CLOSED
                         else -> null
                     }
                     else -> when {
                         extras.isNotEmpty() -> ConfederationRefusal.SHAPE
                         status.hasAnswered(chatRoomId) -> ANSWERED
-                        status.state != ConfederationProfileChangeState.OPEN && status.state != ConfederationProfileChangeState.ENDORSED -> CLOSED
+                        status.state != ConfederationChangeState.OPEN && status.state != ConfederationChangeState.ENDORSED -> CLOSED
                         else -> null
                     }
                 }
@@ -94,7 +101,7 @@ object ConfederationProfileRefusal {
         }
     }
 
-    /** D2's rules for a change this group proposes. */
+    /** D2's rules for a proposal this group makes, by what it would have the confederation sign. */
     private suspend fun changeRefusal(
         database: GizaDatabase,
         chatRoomId: String,
@@ -106,19 +113,29 @@ object ConfederationProfileRefusal {
         if (membership.fromRecord && change.threshold != membership.threshold) return THRESHOLD
         if (change.expiresAt <= now) return EXPIRY
         if (change.expiresAt > now + ConfederationKinds.MAX_CHANGE_EXPIRY_SECONDS + CLOCK_SLACK_SECONDS) return EXPIRY
-        if (GroupStatementRefusal.isUnreadableProfile(change.profile.tags, change.profile.content)) return UNREADABLE
-        // An edit of anything but the newest profile this device holds would undo it. An unknown base
-        // is only a warning: this device may not have heard the newest profile yet.
-        val newest = ConfederationProfileManager.profiles(database, change.confederation).newest?.second
-        if (newest != null && newest != change.base) return STALE
-        return null
+        return when (change.kind) {
+            MetadataEvent.KIND -> {
+                if (GroupStatementRefusal.isUnreadableProfile(change.event.tags, change.event.content)) return UNREADABLE
+                // An edit of anything but the newest profile this device holds would undo it. An unknown
+                // base is only a warning: this device may not have heard the newest profile yet.
+                val newest = ConfederationProfileManager.profiles(database, change.confederation).newest?.second
+                if (newest != null && newest != change.base) STALE else null
+            }
+            TextNoteEvent.KIND -> if (GroupStatementRefusal.isBlankPost(change.event.content)) BLANK_POST else null
+            ConfederationKinds.CHARTER -> {
+                val charter = ConfederationCharterEvent.parse(change.event) ?: return UNTRUE_CHARTER
+                if (charter.groups.toSet() != membership.groups.toSet() || charter.name != membership.name || charter.threshold != membership.threshold) return UNTRUE_CHARTER
+                if (ConfederationProfileManager.signed(database, change.confederation).charter != null) CHARTERED else null
+            }
+            else -> ConfederationRefusal.SHAPE
+        }
     }
 
-    /** Exactly one voucher, last, from this group, for exactly [change]'s kind:0 and expiry. */
+    /** Exactly one voucher, last, from this group, for exactly [change]'s event and expiry. */
     private fun voucherRefusal(chatRoomId: String, change: Change, extras: List<Event>): String? {
         val voucher = extras.singleOrNull() ?: return VOUCHER
         if (!voucher.pubKey.equals(chatRoomId, ignoreCase = true)) return VOUCHER
-        val parsed = ConfederationProfileStatements.parseVoucher(voucher) ?: return VOUCHER
+        val parsed = ConfederationChangeStatements.parseVoucher(voucher) ?: return VOUCHER
         return if (parsed.vouchesFor(change)) null else VOUCHER
     }
 
@@ -132,24 +149,33 @@ object ConfederationProfileRefusal {
         val seal = carried.invitationJson?.let { Event.fromJsonOrNull(it) }?.takeIf { it.kind == InboxSeal.KIND && it.verify() } ?: return null
         val keys = database.inboxKeyDao().getKeys(roomId, userPublicKey).mapNotNull { it.secretKey }
         val opened = keys.firstNotNullOfOrNull { InboxSeal.open(seal, it.hexToByteArray()) } ?: return null
-        val change = ConfederationProfileStatements.parseChange(opened.rumor)?.takeIf { it.id == changeId && it.names(roomId) } ?: return null
+        val change = ConfederationChangeStatements.parseChange(opened.rumor)?.takeIf { it.id == changeId && it.names(roomId) } ?: return null
         ConfederationProfileManager.recordStatement(database, opened.rumor, seal, roomId)
         return change
     }
 
     /**
-     * What a member should read before approving a session over a profile statement: what would
-     * change, field by field, and who has endorsed it so far.
+     * What a member should read before approving a session over a proposal's statement: what the
+     * confederation would sign -- a profile field by field, a post's words, a charter's groups -- and
+     * who has endorsed it so far.
      */
     suspend fun notes(database: GizaDatabase, chatRoomId: String, rumor: Event): List<String> {
-        val change = ConfederationProfileStatements.parseChange(rumor)
-            ?: ConfederationProfileStatements.parseAnswer(rumor)?.let { ConfederationProfileManager.change(database, it.changeId) }
+        val change = ConfederationChangeStatements.parseChange(rumor)
+            ?: ConfederationChangeStatements.parseAnswer(rumor)?.let { ConfederationProfileManager.change(database, it.changeId) }
             ?: return emptyList()
         val name = ConfederationProfileManager.membership(database, change.confederation)?.name ?: "the confederation"
-        val base = ConfederationProfileManager.profiles(database, change.confederation).newestProfile?.metadata
-        val notes = mutableListOf("A new profile for $name")
-        notes += differences(base, metadataOf(change.profile)).map { (field, before, after) -> "$field: ${before ?: "(none)"} → ${after ?: "(cleared)"}" }
-            .ifEmpty { listOf("No field changes") }
+        val notes = mutableListOf(ConfederationProfileManager.whatIsProposed(change.event, name).replaceFirstChar { it.uppercase() })
+        when (change.kind) {
+            MetadataEvent.KIND -> {
+                val base = ConfederationProfileManager.profiles(database, change.confederation).newestProfile?.metadata
+                notes += differences(base, metadataOf(change.event)).map { (field, before, after) -> "$field: ${before ?: "(none)"} → ${after ?: "(cleared)"}" }
+                    .ifEmpty { listOf("No field changes") }
+            }
+            ConfederationKinds.CHARTER -> ConfederationCharterEvent.parse(change.event)?.let { charter ->
+                notes += "Naming " + charter.groups.map { ConfederationManager.nameOf(database, it, chatRoomId) }.joinToString()
+            }
+            else -> notes += change.event.content
+        }
         notes += "${change.threshold} of ${change.groups.size} groups must endorse it"
         ConfederationProfileManager.status(database, change.id)?.let { status ->
             notes += "Endorsed so far by " + status.endorsers.map { ConfederationManager.nameOf(database, it, chatRoomId) }.joinToString()

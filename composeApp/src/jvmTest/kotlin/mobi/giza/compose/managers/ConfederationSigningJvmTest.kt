@@ -35,8 +35,8 @@ import mobi.giza.compose.nostr.confederation.ConfederationCharterEvent
 import mobi.giza.compose.nostr.confederation.ConfederationRitualEvents
 import mobi.giza.compose.nostr.confederation.ConfederationSigningEvents
 import mobi.giza.compose.nostr.frost.GroupKeyStateEvent
-import mobi.giza.compose.nostr.confederation.ConfederationProfileChangeState
-import mobi.giza.compose.nostr.confederation.ConfederationProfileStatements
+import mobi.giza.compose.nostr.confederation.ConfederationChangeState
+import mobi.giza.compose.nostr.confederation.ConfederationChangeStatements
 import com.vitorpamplona.quartz.nip01Core.core.hexToByteArray
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.minutes
@@ -44,9 +44,9 @@ import kotlin.time.Duration.Companion.seconds
 
 /**
  * A confederation signing as itself, one person per device (docs/confederation.md, Phase 14): a
- * confederation formed across nine devices, then a proposal in its room, approvals, and Option A
- * signing with every signer's nonce held in memory -- ending, on every device, in the same event,
- * signed as the room's id.
+ * confederation formed across nine devices, then something its groups endorsed -- vouched for, each
+ * by its quorum (docs/confederation-proposals.md) -- and Option A signing with every signer's nonce
+ * held in memory, nobody asked, ending on every device in the same event, signed as its id.
  */
 class ConfederationSigningJvmTest {
     private fun secret(n: Int) = PrivateKey(ByteArray(32).also { it[0] = 0x71; it[31] = n.toByte() })
@@ -138,21 +138,29 @@ class ConfederationSigningJvmTest {
         }
     }
 
-    private fun propose(kind: Int = TextNoteEvent.KIND, content: String = "The first words of a group of groups") = runBlocking {
-        ConfederationSigningManager.propose(proposer.db, confederation.id, proposer.person, kind, emptyArray(), content, proposer.nsec)
-    }
-
-    private fun approve(attemptId: String, who: List<Int>) = runBlocking {
-        who.map { devices.getValue(npub(secret(it))) }.forEach { ConfederationSigningManager.approve(it.db, attemptId, it.nsec) }
+    /**
+     * Agora proposes that the confederation sign an event of [kind], the groups in [vouching] vouch
+     * for it -- their vouchers held on every device, as their inboxes and rooms would carry them --
+     * and [by] starts the signing on their word, as the follow-through would.
+     */
+    private fun propose(
+        kind: Int = TextNoteEvent.KIND,
+        content: String = "The first words of a group of groups",
+        tags: Array<Array<String>> = emptyArray(),
+        vouching: List<Int> = listOf(0, 1, 2),
+        by: Device = proposer,
+    ) = runBlocking {
+        val change = endorsedChange(content, endorsers = vouching.filter { it != 0 }, kind = kind, tags = tags)
+        val vouchers = vouching.map { voucher(change, it) }
+        devices.values.forEach { d -> vouchers.forEach { ConfederationProfileManager.recordVoucher(d.db, it) } }
+        ConfederationSigningManager.propose(by.db, confederation.id, by.person, kind, tags, content, by.nsec, change.event.createdAt, vouchers)
     }
 
     private fun attempts(attemptId: String) = runBlocking { devices.values.associate { it.person to it.db.confederationCeremonyDao().getAttempt(attemptId) } }
 
     @Test
-    fun `the confederation signs a post, and every device holds it signed as the room`() {
+    fun `the confederation signs a post its groups endorsed, and every device holds it signed as itself`() {
         val attempt = propose()
-        pump()
-        approve(attempt.id, people - 11)
         pump()
 
         attempts(attempt.id).forEach { (person, a) -> assertEquals(ConfederationSigningStage.COMPLETE, a?.stage, "${person.take(6)}: ${a?.failureReason}") }
@@ -167,23 +175,38 @@ class ConfederationSigningJvmTest {
         }
     }
 
-    // ---- docs/confederation-profile.md, Phase 5: a profile on its groups' word ------------------
+    // ---- docs/confederation-profile.md, Phase 5, and docs/confederation-proposals.md: on its groups' word ----
 
     @Test
-    fun `a profile proposed in the room directly is refused, since it changes through its groups`() {
-        val failure = assertFailsWith<IllegalArgumentException> { propose(kind = MetadataEvent.KIND, content = """{"name":"Atlas"}""") }
+    fun `anything asked for without its groups' vouchers is refused, whatever its kind`() {
+        listOf(MetadataEvent.KIND to """{"name":"Atlas"}""", TextNoteEvent.KIND to "Straight to the signers").forEach { (kind, content) ->
+            val failure = assertFailsWith<IllegalArgumentException> {
+                runBlocking { ConfederationSigningManager.propose(proposer.db, confederation.id, proposer.person, kind, emptyArray(), content, proposer.nsec, vouchers = emptyList()) }
+            }
+            assertEquals(ConfederationSigningManager.THROUGH_GROUPS, failure.message)
+        }
+    }
+
+    @Test
+    fun `one group's voucher is not enough for a post`() {
+        val failure = assertFailsWith<IllegalArgumentException> { propose(vouching = listOf(0)) }
         assertEquals(ConfederationSigningManager.THROUGH_GROUPS, failure.message)
     }
 
     private val now get() = Clock.System.now().epochSeconds
 
-    /** Agora proposes a profile and Polis endorses it, every device holding both, as their inboxes would. */
-    private fun endorsedChange(content: String = """{"name":"Atlas","about":"A group of groups"}""", endorsers: List<Int> = listOf(1)): ConfederationProfileStatements.Change = runBlocking {
-        val rumor = ConfederationProfileStatements.change(
-            groups[0], groups.drop(1), confederation.id, 2, null, emptyArray(), content, now - 5, now + 1000,
+    /** Agora proposes an event -- a profile unless [kind] says otherwise -- and [endorsers] endorse it, every device holding all of it, as their inboxes would. */
+    private fun endorsedChange(
+        content: String = """{"name":"Atlas","about":"A group of groups"}""",
+        endorsers: List<Int> = listOf(1),
+        kind: Int = MetadataEvent.KIND,
+        tags: Array<Array<String>> = emptyArray(),
+    ): ConfederationChangeStatements.Change = runBlocking {
+        val rumor = ConfederationChangeStatements.change(
+            groups[0], groups.drop(1), confederation.id, 2, null, tags, content, now - 5, now + 1000, kind,
         )
-        val change = ConfederationProfileStatements.parseChange(rumor)!!
-        val answers = endorsers.map { i -> network.groupKeys[i] to ConfederationProfileStatements.endorsement(groups[i], change, now - 4) }
+        val change = ConfederationChangeStatements.parseChange(rumor)!!
+        val answers = endorsers.map { i -> network.groupKeys[i] to ConfederationChangeStatements.endorsement(groups[i], change, now - 4) }
         devices.values.forEach { d ->
             ConfederationProfileManager.recordStatement(d.db, rumor, ConfederationStatementFixture.seal(network.groupKeys[0], rumor), null)
             answers.forEach { (key, answer) -> ConfederationProfileManager.recordStatement(d.db, answer, ConfederationStatementFixture.seal(key, answer), null) }
@@ -191,13 +214,18 @@ class ConfederationSigningJvmTest {
         change
     }
 
-    /** [group]'s voucher for [change], as its quorum signs it, posted into the room by its role holder [poster]. */
-    private fun vouch(change: ConfederationProfileStatements.Change, group: Int, poster: Int) = runBlocking {
-        val template = ConfederationProfileStatements.voucherTemplate(change, now - 3)
+    /** [group]'s voucher for [change], as its quorum signs it. */
+    private fun voucher(change: ConfederationChangeStatements.Change, group: Int): Event {
+        val template = ConfederationChangeStatements.voucherTemplate(change, now - 3)
         val key = network.groupKeys[group]
         val id = com.vitorpamplona.quartz.nip01Core.crypto.EventHasher.hashId(groups[group], template.createdAt, template.kind, template.tags, template.content)
-        val voucher = Event(id, groups[group], template.createdAt, template.kind, template.tags, template.content,
+        return Event(id, groups[group], template.createdAt, template.kind, template.tags, template.content,
             com.vitorpamplona.quartz.nip01Core.crypto.Nip01Crypto.sign(id.hexToByteArray(), key.value.toByteArray()).toHex())
+    }
+
+    /** [group]'s voucher for [change], posted into the room by its role holder [poster]. */
+    private fun vouch(change: ConfederationChangeStatements.Change, group: Int, poster: Int) = runBlocking {
+        val voucher = voucher(change, group)
         val device = devices.getValue(npub(secret(poster)))
         ConfederationProfileManager.recordVoucher(device.db, voucher)
         ConfederationSigningManager.postVoucher(device.db, device.person, voucher)
@@ -207,13 +235,13 @@ class ConfederationSigningJvmTest {
     private val order get() = devices.values.sortedBy { it.person }
 
     private fun sweep(at: Instant = Clock.System.now(), who: List<Device> = order) = runBlocking {
-        who.flatMap { ConfederationProfileFollowThrough.sweep(it.db, it.person, it.nsec, at) }
+        who.flatMap { ConfederationChangeFollowThrough.sweep(it.db, it.person, it.nsec, at) }
     }
 
-    private fun profileAttempts(change: ConfederationProfileStatements.Change) = runBlocking {
+    private fun profileAttempts(change: ConfederationChangeStatements.Change) = runBlocking {
         devices.values.associate { d ->
             d.person to d.db.confederationCeremonyDao().getAttempts(confederation.id, d.person)
-                .filter { Event.fromJson(it.eventJson).id == change.profileId }
+                .filter { Event.fromJson(it.eventJson).id == change.eventId }
         }
     }
 
@@ -231,7 +259,7 @@ class ConfederationSigningJvmTest {
         profileAttempts(change).forEach { (person, list) ->
             val attempt = list.single()
             assertEquals(ConfederationSigningStage.COMPLETE, attempt.stage, "${person.take(6)}: ${attempt.failureReason}")
-            assertTrue(!ConfederationSigningManager.isAwaitingApproval(attempt), "nobody is asked")
+            assertTrue(attempt.approvedAt != null || attempt.declinedAt != null, "nobody is asked: each device answered for its seats")
         }
         runBlocking {
             // Ekklesia did not vouch, so its admins' seats said no.
@@ -241,7 +269,7 @@ class ConfederationSigningJvmTest {
                 assertEquals(mapOf(groups[2] to ConfederationSigningEvents.NO), ConfederationRitualEvents.decodeByGroup(said!!.payload))
             }
             devices.values.forEach { d ->
-                assertEquals(ConfederationProfileChangeState.PUBLISHED, ConfederationProfileManager.status(d.db, change.id)?.state, "on ${d.person.take(6)}")
+                assertEquals(ConfederationChangeState.PUBLISHED, ConfederationProfileManager.status(d.db, change.id)?.state, "on ${d.person.take(6)}")
                 assertEquals("Atlas", ConfederationProfileManager.profiles(d.db, confederation.id).newestProfile?.name())
             }
             assertEquals(1, started.single().let { a -> devices.values.first { it.person == a.userPublicKey } }.db.confederationDao().observeUnpublished().first()
@@ -295,12 +323,12 @@ class ConfederationSigningJvmTest {
         vouch(change, group = 0, poster = 11)
         vouch(change, group = 1, poster = 21)
         pump()
-        val vouchers = runBlocking { ConfederationSigningManager.vouchersFor(proposer.db, ConfederationSigningManager.held(proposer.db, confederation.id)!!, change.profileId) }
+        val vouchers = runBlocking { ConfederationSigningManager.vouchersFor(proposer.db, ConfederationSigningManager.held(proposer.db, confederation.id)!!, change.eventId) }
         val a = order[0]
         val b = order[1]
         val attempts = listOf(a, b).map { d ->
             runBlocking {
-                ConfederationSigningManager.propose(d.db, confederation.id, d.person, 0, change.profile.tags, change.profile.content, d.nsec, change.profile.createdAt, vouchers)
+                ConfederationSigningManager.propose(d.db, confederation.id, d.person, 0, change.event.tags, change.event.content, d.nsec, change.event.createdAt, vouchers)
             }
         }
         pump()
@@ -317,22 +345,21 @@ class ConfederationSigningJvmTest {
     }
 
     @Test
-    fun `enough willing admins in enough groups is all it takes`() {
-        val attempt = propose(TextNoteEvent.KIND, "The first words of a group of groups")
+    fun `two groups' vouchers sign a post, and the third group's seats say no`() {
+        val attempt = propose(vouching = listOf(0, 1))
         pump()
-        // Two groups of three, two admins in each: Agora (11, 12) and Polis (21, 22). Nobody else answers.
-        approve(attempt.id, listOf(12, 21, 22))
-        pump()
-        listOf(11, 12, 21, 22, 33).forEach { n ->
-            assertEquals(ConfederationSigningStage.COMPLETE, attempts(attempt.id).getValue(npub(secret(n)))?.stage)
+        attempts(attempt.id).forEach { (person, a) -> assertEquals(ConfederationSigningStage.COMPLETE, a?.stage, "${person.take(6)}: ${a?.failureReason}") }
+        runBlocking {
+            listOf(31, 32, 33).forEach { n ->
+                val said = proposer.db.confederationCeremonyDao().getSigningMessage(attempt.id, npub(secret(n)), ConfederationSigningEvents.AVAILABILITY)
+                assertEquals(mapOf(groups[2] to ConfederationSigningEvents.NO), ConfederationRitualEvents.decodeByGroup(said!!.payload))
+            }
         }
     }
 
     @Test
     fun `a device that loses its nonces mid-attempt ends it for everybody`() {
         val attempt = propose()
-        pump()
-        approve(attempt.id, people - 11)
         pump(hold = { it.kind == ConfederationSigningEvents.NONCES })
         ConfederationSigningManager.forgetSignersForTest()   // every device restarts
         pump()
@@ -340,19 +367,6 @@ class ConfederationSigningJvmTest {
             assertEquals(ConfederationSigningStage.FAILED, it?.stage)
             assertTrue(it!!.failureReason!!.contains("restarted while signing"), it.failureReason)
         }
-    }
-
-    @Test
-    fun `when too many decline, the proposer says so and it ends`() {
-        val attempt = propose()
-        pump()
-        runBlocking {
-            listOf(21, 22, 31, 32).map { devices.getValue(npub(secret(it))) }.forEach { ConfederationSigningManager.decline(it.db, attempt.id, it.nsec) }
-        }
-        pump()
-        val ended = attempts(attempt.id).getValue(proposer.person)
-        assertEquals(ConfederationSigningStage.FAILED, ended?.stage)
-        assertTrue(ended!!.failureReason!!.startsWith("Not enough admins"), ended.failureReason)
     }
 
     // ---- docs/confederation-room-removal.md, Phase 2: every message signed by its author ----------
@@ -376,10 +390,16 @@ class ConfederationSigningJvmTest {
         on.db.confederationCeremonyDao().getSigningMessage(attemptId, npub(secret(by)), ConfederationSigningEvents.AVAILABILITY)
     }
 
+    /** Polis's 21, never online: whatever answer of theirs a test hands over is the only one. */
+    private val quiet get() = devices.getValue(npub(secret(21)))
+
+    /** The proposer's session held back: the attempt stays running, so an answer is still filed when it comes. */
+    private val running: (Event) -> Boolean = { it.kind == ConfederationSigningEvents.SESSION }
+
     @Test
     fun `a message changed after it was signed is dropped by whoever receives it`() {
         val attempt = propose()
-        pump()
+        pump(away = setOf(quiet), hold = running)
         val receiver = devices.getValue(npub(secret(31)))
         val changed = envelope(attempt.id, 21) { Event(it.id, it.pubKey, it.createdAt, it.kind, it.tags, it.content.replace("yes", "no"), it.sig) }
         runBlocking { ConfederationSigningManager.process(receiver.db, receiver.db.chatRoomDao().findChatRoomById(groups[2])!!, changed, receiver.person, receiver.nsec) }
@@ -392,7 +412,7 @@ class ConfederationSigningJvmTest {
     @Test
     fun `a message signed by someone who holds no seat is dropped, and so is one signed for someone else`() {
         val attempt = propose()
-        pump()
+        pump(away = setOf(quiet), hold = running)
         val receiver = devices.getValue(npub(secret(31)))
         val outsider = PrivateKey(ByteArray(32).also { it[0] = 0x72; it[31] = 9 })
         runBlocking {
@@ -414,8 +434,6 @@ class ConfederationSigningJvmTest {
     @Test
     fun `every role holder's messages are also in their own group's room`() {
         val attempt = propose()
-        pump()
-        approve(attempt.id, people - 11)
         pump()
         attempts(attempt.id).values.forEach { assertEquals(ConfederationSigningStage.COMPLETE, it?.stage, it?.failureReason) }
         devices.values.forEach { d ->
@@ -467,8 +485,6 @@ class ConfederationSigningJvmTest {
     fun `no device holds a room of the confederation's, and the post is still signed everywhere`() {
         val attempt = propose()
         pump()
-        approve(attempt.id, people - 11)
-        pump()
         attempts(attempt.id).forEach { (person, a) -> assertEquals(ConfederationSigningStage.COMPLETE, a?.stage, "${person.take(6)}: ${a?.failureReason}") }
         devices.values.forEach { d -> assertEquals(null, runBlocking { d.db.chatRoomDao().findChatRoomById(confederation.id) }) }
     }
@@ -476,8 +492,6 @@ class ConfederationSigningJvmTest {
     @Test
     fun `each group's messages cross once, carried by its first admin`() {
         val attempt = propose()
-        pump()
-        approve(attempt.id, people - 11)
         pump()
         attempts(attempt.id).values.forEach { assertEquals(ConfederationSigningStage.COMPLETE, it?.stage, it?.failureReason) }
         admins.forEachIndexed { i, members ->
@@ -490,9 +504,7 @@ class ConfederationSigningJvmTest {
     fun `with a group's first admin away, the next one carries twenty seconds later`() {
         val agoraFirst = devices.getValue(admins[0].map { npub(secret(it)) }.min())
         val proposerHere = if (agoraFirst === proposer) devices.getValue(npub(secret(21))) else proposer
-        val attempt = runBlocking { ConfederationSigningManager.propose(proposerHere.db, confederation.id, proposerHere.person, TextNoteEvent.KIND, emptyArray(), "Said while one admin is away", proposerHere.nsec) }
-        pump(away = setOf(agoraFirst))
-        approve(attempt.id, people.filter { npub(secret(it)) != agoraFirst.person && npub(secret(it)) != proposerHere.person })
+        val attempt = propose(content = "Said while one admin is away", by = proposerHere)
         pump(away = setOf(agoraFirst))
         // Two groups are enough to sign, so the post is signed; but Agora's answers have not left Agora.
         val agoraRest = admins[0].map { devices.getValue(npub(secret(it))) }.filter { it !== agoraFirst }
@@ -518,13 +530,11 @@ class ConfederationSigningJvmTest {
         val demoted = devices.getValue(npub(secret(13)))
         assertTrue(runBlocking { demoted.db.inboxKeyDao().getKeys(groups[0], demoted.person) }.none { it.secretKey != null }, "no inbox key for a demoted founder")
 
+        // Agora's yes is 11's and 13's: 12 is away, so 13's seat is chosen.
+        val away = devices.getValue(npub(secret(12)))
         val attempt = propose()
-        pump()
-        // Agora's yes is 11's and 13's: 12 says no, so 13's seat is chosen.
-        runBlocking { ConfederationSigningManager.decline(devices.getValue(npub(secret(12))).db, attempt.id, devices.getValue(npub(secret(12))).nsec) }
-        approve(attempt.id, listOf(13, 21, 22, 23, 31, 32, 33))
-        pump()
-        stagesOf(attempt.id).forEach { (who, said) -> assertEquals(ConfederationSigningStage.COMPLETE, said?.first, "$who: ${said?.second}") }
+        pump(away = setOf(away))
+        stagesOf(attempt.id, devices.values.filter { it !== away }).forEach { (who, said) -> assertEquals(ConfederationSigningStage.COMPLETE, said?.first, "$who: ${said?.second}") }
         val session = runBlocking { proposer.db.confederationCeremonyDao().getSigningMessage(attempt.id, proposer.person, ConfederationSigningEvents.SESSION) }
         assertNotNull(runBlocking { proposer.db.confederationCeremonyDao().getSigningMessage(attempt.id, demoted.person, ConfederationSigningEvents.PARTIALS) }, "13's partial reached the proposer: ${session?.payload}")
     }
@@ -536,14 +546,12 @@ class ConfederationSigningJvmTest {
         val removed = devices.getValue(npub(secret(13)))
         val attempt = propose()
         pump()
-        approve(attempt.id, people - 11 - 13)
-        pump()
         assertEquals(null, runBlocking { removed.db.confederationCeremonyDao().getAttempt(attempt.id) }, "out of Agora's room, out of the confederation's signing")
         stagesOf(attempt.id, devices.values.filter { it !== removed }).forEach { (who, said) -> assertEquals(ConfederationSigningStage.COMPLETE, said?.first, "$who: ${said?.second}") }
     }
 
     @Test
-    fun `a confederation signs only its profile and its posts`() {
+    fun `a confederation signs only its profile, its posts and its charter`() {
         assertFailsWith<IllegalArgumentException> { propose(kind = 30023, content = "long form") }
         assertFailsWith<IllegalArgumentException> { propose(kind = TextNoteEvent.KIND, content = "  ") }
     }
@@ -553,49 +561,27 @@ class ConfederationSigningJvmTest {
     // ---- docs/confederation-room-removal.md, Phase 6: the confederation's screen takes over ----------
 
     @Test
-    fun `a post is asked of each role holder in their own group's room, and the ask is theirs`() = runBlocking<Unit> {
+    fun `a post is asked of nobody, and each role holder's room says whose word it is signed on`() = runBlocking<Unit> {
         val attempt = propose()
         pump()
-        val polis = devices.getValue(npub(secret(21)))
-        val asked = polis.db.chatMessageDao().getChatMessagesByChatRoomId(groups[1]).map { it.chatMessage }
-            .single { it.messageType == mobi.giza.compose.database.model.ChatMessage.TYPE_CONFEDERATION_SIGNING_ASKED }
-        assertEquals(attempt.id, asked.frostSigningSessionId, "the line opens the attempt")
-        assertTrue(asked.isUserMessage, "an ask is to this device's owner")
-        assertEquals(polis.person, asked.senderPublicKey)
-        assertTrue(mobi.giza.compose.database.model.ChatMessage.TYPE_CONFEDERATION_SIGNING_ASKED in mobi.giza.compose.notifications.NotificationClassifier.NEEDS_YOU)
-        val proposerLines = proposer.db.chatMessageDao().getChatMessagesByChatRoomId(groups[0]).map { it.chatMessage.messageType }
-        assertTrue(mobi.giza.compose.database.model.ChatMessage.TYPE_CONFEDERATION_SIGNING_PROPOSED in proposerLines, "the proposer is told, not asked: $proposerLines")
-        assertTrue(mobi.giza.compose.database.model.ChatMessage.TYPE_CONFEDERATION_SIGNING_ASKED !in proposerLines)
+        devices.values.forEach { d ->
+            val group = groups[admins.indexOfFirst { members -> members.any { npub(secret(it)) == d.person } }]
+            val lines = d.db.chatMessageDao().getChatMessagesByChatRoomId(group).map { it.chatMessage }
+            assertTrue(lines.none { it.messageType == mobi.giza.compose.database.model.ChatMessage.TYPE_CONFEDERATION_SIGNING_ASKED }, "${d.person.take(6)} was not asked")
+            val signing = lines.single { it.messageType == mobi.giza.compose.database.model.ChatMessage.TYPE_CONFEDERATION_SIGNING_PROPOSED && it.frostSigningSessionId == attempt.id }
+            assertTrue(signing.content.startsWith("Signing a post, endorsed by"), signing.content)
+            assertTrue(!signing.isUserMessage)
+        }
     }
 
     @Test
     fun `a signed post is owed to relays by every device that signed it`() = runBlocking<Unit> {
         val attempt = propose()
         pump()
-        approve(attempt.id, people - 11)
-        pump()
         val signed = Event.fromJson(attempts(attempt.id).getValue(proposer.person)!!.signedEventJson!!)
         devices.values.forEach { d ->
             assertTrue(d.db.confederationDao().observeUnpublished().first().any { it.id == signed.id }, "${d.person.take(6)} owes it")
         }
-    }
-
-    @Test
-    fun `the confederation's screen lists what is waiting on you first, then what is running, then the last few ended`() {
-        fun attempt(id: Char, stage: ConfederationSigningStage, approved: Boolean, at: Long) = mobi.giza.compose.database.model.ConfederationSigningAttempt(
-            id = id.toString().repeat(64), confederationId = confederation.id, proposerPublicKey = proposer.person, userPublicKey = proposer.person,
-            eventJson = "{}", stage = stage, approvedAt = if (approved) Instant.fromEpochSeconds(at) else null,
-            createdAt = Instant.fromEpochSeconds(at), updatedAt = Instant.fromEpochSeconds(at),
-        )
-        val shown = mobi.giza.compose.ui.view.model.ConfederationViewModel.attemptsToShow(
-            listOf(attempt('a', ConfederationSigningStage.NONCES, approved = true, at = 30)) +
-                attempt('b', ConfederationSigningStage.SELECTING, approved = false, at = 10) +
-                (0 until 7).map { attempt('c' + it, ConfederationSigningStage.COMPLETE, approved = true, at = 100L + it) }
-        )
-        assertEquals(listOf('b', 'a'), shown.take(2).map { it.id.first() }, "waiting on you, then running")
-        assertTrue(shown[0].awaitingYou)
-        assertEquals(2 + mobi.giza.compose.ui.view.model.ConfederationViewModel.ENDED_SHOWN, shown.size)
-        assertEquals('c' + 6, shown[2].id.first(), "the newest ended first")
     }
 
     @Test
@@ -616,10 +602,8 @@ class ConfederationSigningJvmTest {
         runBlocking {
             polisMember.db.chatRoomDao().upsert(ChatRoom(id = groups[1], userPublicKey = polisMember.person, subject = "&Polis", description = null, mlsGroupState = "00"))
         }
-        val (kind, tags, content) = runBlocking { assertNotNull(ConfederationSigningManager.charterTemplate(proposer.db, confederation.id)) }
-        val attempt = runBlocking { ConfederationSigningManager.propose(proposer.db, confederation.id, proposer.person, kind, tags, content, proposer.nsec) }
-        pump()
-        approve(attempt.id, people - 11)
+        val (tags, content) = runBlocking { assertNotNull(ConfederationProfileManager.charterTemplate(proposer.db, confederation.id)) }
+        val attempt = propose(kind = ConfederationCharterEvent.KIND, content = content, tags = tags)
         pump()
 
         attempts(attempt.id).values.forEach { assertEquals(ConfederationSigningStage.COMPLETE, it?.stage, it?.failureReason) }
@@ -643,7 +627,7 @@ class ConfederationSigningJvmTest {
         val wrong = ConfederationCharterEvent.assembleTags(confederation.name, groups.take(2))
         assertFailsWith<IllegalArgumentException> {
             runBlocking {
-                ConfederationSigningManager.propose(proposer.db, confederation.id, proposer.person, ConfederationCharterEvent.KIND, wrong, "x", proposer.nsec)
+                ConfederationSigningManager.propose(proposer.db, confederation.id, proposer.person, ConfederationCharterEvent.KIND, wrong, "x", proposer.nsec, vouchers = emptyList())
             }
         }
     }

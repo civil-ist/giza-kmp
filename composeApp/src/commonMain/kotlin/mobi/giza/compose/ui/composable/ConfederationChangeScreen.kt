@@ -39,8 +39,8 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import kotlin.time.Instant
 import mobi.giza.compose.extensions.toFormattedTimeAndDateString
-import mobi.giza.compose.nostr.confederation.ConfederationProfileAnswer
-import mobi.giza.compose.nostr.confederation.ConfederationProfileChangeState
+import mobi.giza.compose.nostr.confederation.ConfederationChangeAnswer
+import mobi.giza.compose.nostr.confederation.ConfederationChangeState
 import mobi.giza.compose.repository.ChatRepository
 import mobi.giza.compose.repository.ConfederationRepository
 import mobi.giza.compose.resources.Res
@@ -63,15 +63,19 @@ import mobi.giza.compose.resources.object_to_the_change
 import mobi.giza.compose.resources.open_the_signing_session
 import mobi.giza.compose.resources.open_until
 import mobi.giza.compose.resources.picture_url
-import mobi.giza.compose.resources.profile_change
+import mobi.giza.compose.resources.proposal
+import mobi.giza.compose.resources.proposal_overline
+import mobi.giza.compose.resources.proposal_charter_explained
+import mobi.giza.compose.resources.what_it_would_sign
+import mobi.giza.compose.nostr.confederation.ConfederationKinds
 import mobi.giza.compose.resources.profile_field_becomes
 import mobi.giza.compose.resources.profile_field_empty
 import mobi.giza.compose.resources.profile_field_was
 import mobi.giza.compose.resources.reason_optional
-import mobi.giza.compose.resources.this_device_does_not_hold_that_change
+import mobi.giza.compose.resources.this_device_does_not_hold_that_proposal
 import mobi.giza.compose.resources.waiting_for_the_group_to_sign_its_answer
 import mobi.giza.compose.resources.website
-import mobi.giza.compose.resources.withdraw_the_change
+import mobi.giza.compose.resources.withdraw_the_proposal
 import mobi.giza.compose.ui.composable.navigation.routes.FrostSigningRoute
 import mobi.giza.compose.ui.composable.navigation.routes.Route
 import mobi.giza.compose.ui.composable.widgets.Decorative
@@ -85,31 +89,32 @@ import mobi.giza.compose.ui.composable.widgets.ScreenStateTransition
 import mobi.giza.compose.ui.composable.widgets.rememberNotifier
 import mobi.giza.compose.ui.theme.readableContent
 import mobi.giza.compose.ui.theme.spacing
-import mobi.giza.compose.ui.view.model.ConfederationProfileChangeViewModel
-import mobi.giza.compose.ui.view.state.ConfederationProfileChangeUIState
-import mobi.giza.compose.ui.view.state.ConfederationProfileChangeUIState.FieldName
+import mobi.giza.compose.ui.view.model.ConfederationChangeViewModel
+import mobi.giza.compose.ui.view.state.ConfederationChangeUIState
+import mobi.giza.compose.ui.view.state.ConfederationChangeUIState.FieldName
 import org.jetbrains.compose.resources.stringResource
 
 /**
- * One proposed change to a confederation's profile, seen from one of its groups
- * (docs/confederation-profile.md, D3): what it would change, field by field, how every group has
- * answered, and this group's answer. Answering is a group signature, so each button opens a signing
- * session and the screen goes to it.
+ * One proposal for a confederation to sign something, seen from one of its groups
+ * (docs/confederation-profile.md, D3; docs/confederation-proposals.md): what it would sign -- a
+ * profile field by field, a post's words, the charter -- how every group has answered, and this
+ * group's answer. Answering is a group signature, so each button opens a signing session and the
+ * screen goes to it.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ConfederationProfileChangeScreen(
+fun ConfederationChangeScreen(
     activeUserPublicKey: HexKey,
     chatRoomId: String,
     changeId: HexKey,
-    initialUIState: ConfederationProfileChangeUIState = ConfederationProfileChangeUIState.Loading,
+    initialUIState: ConfederationChangeUIState = ConfederationChangeUIState.Loading,
     chatRepository: ChatRepository,
     confederationRepository: ConfederationRepository,
     onNavigateToRoute: (Route) -> Unit,
     onNavigateBack: () -> Unit,
 ) {
-    val viewModel: ConfederationProfileChangeViewModel = viewModel(
-        factory = ConfederationProfileChangeViewModel.factory(
+    val viewModel: ConfederationChangeViewModel = viewModel(
+        factory = ConfederationChangeViewModel.factory(
             activeUserPublicKey = activeUserPublicKey,
             chatRoomId = chatRoomId,
             changeId = changeId,
@@ -119,7 +124,7 @@ fun ConfederationProfileChangeScreen(
         )
     )
     LaunchedEffect(true) {
-        if (initialUIState == ConfederationProfileChangeUIState.Loading) viewModel.initiate()
+        if (initialUIState == ConfederationChangeUIState.Loading) viewModel.initiate()
     }
 
     val notify = rememberNotifier(rememberCoroutineScope())
@@ -136,23 +141,23 @@ fun ConfederationProfileChangeScreen(
         modifier = Modifier.imePadding(),
         topBar = {
             TopAppBar(
-                title = { Text(text = stringResource(Res.string.profile_change), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                title = { Text(text = stringResource(Res.string.proposal), maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 navigationIcon = { NavigateBackButton(onNavigateBack) },
             )
         },
     ) { padding ->
         ScreenStateTransition(state) { uiState ->
             when (val current = uiState) {
-                is ConfederationProfileChangeUIState.Error -> ErrorState(modifier = Modifier.padding(padding), message = current.message, onRetry = null)
+                is ConfederationChangeUIState.Error -> ErrorState(modifier = Modifier.padding(padding), message = current.message, onRetry = null)
 
-                ConfederationProfileChangeUIState.Loading -> LoadingDataIndicator(modifier = Modifier.padding(padding))
+                ConfederationChangeUIState.Loading -> LoadingDataIndicator(modifier = Modifier.padding(padding))
 
-                ConfederationProfileChangeUIState.NotHeld -> EmptyState(
+                ConfederationChangeUIState.NotHeld -> EmptyState(
                     modifier = Modifier.padding(padding),
-                    message = stringResource(Res.string.this_device_does_not_hold_that_change),
+                    message = stringResource(Res.string.this_device_does_not_hold_that_proposal),
                 )
 
-                is ConfederationProfileChangeUIState.Loaded -> Column(
+                is ConfederationChangeUIState.Loaded -> Column(
                     modifier = Modifier.padding(padding).readableContent().fillMaxSize()
                         .verticalScroll(rememberScrollState())
                         .padding(MaterialTheme.spacing.screenMargin),
@@ -162,7 +167,10 @@ fun ConfederationProfileChangeScreen(
                     val nameOf = { key: HexKey -> current.names[key] ?: key.take(12) }
 
                     Text(text = current.confederationName, style = MaterialTheme.typography.headlineSmall)
-                    Text(text = changeStateLabel(current.status.state), style = MaterialTheme.typography.labelLarge)
+                    Text(
+                        text = stringResource(Res.string.proposal_overline, proposalKindLabel(change.kind), changeStateLabel(current.status)),
+                        style = MaterialTheme.typography.labelLarge,
+                    )
                     Text(text = stringResource(Res.string.confederation_proposed_by, nameOf(change.proposingGroup)))
                     Text(text = stringResource(Res.string.n_of_m_endorsements, current.status.endorsers.size, change.threshold))
                     Text(
@@ -171,10 +179,21 @@ fun ConfederationProfileChangeScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
 
-                    // What it would change.
+                    // What it would sign: a profile as a difference from the one it edits, anything
+                    // else as itself.
                     HorizontalDivider()
-                    if (current.differences.isEmpty()) {
-                        Text(stringResource(Res.string.no_field_changes))
+                    Text(text = stringResource(Res.string.what_it_would_sign), style = MaterialTheme.typography.titleSmall)
+                    when {
+                        change.isProfile && current.differences.isEmpty() -> Text(stringResource(Res.string.no_field_changes))
+                        change.kind == ConfederationKinds.CHARTER -> ListItem(
+                            leadingContent = { Icon(proposalIcon(change.kind), contentDescription = Decorative) },
+                            headlineContent = { Text(proposalHeadline(change)) },
+                            supportingContent = { Text(stringResource(Res.string.proposal_charter_explained)) },
+                        )
+                        !change.isProfile -> ListItem(
+                            leadingContent = { Icon(proposalIcon(change.kind), contentDescription = Decorative) },
+                            headlineContent = { Text(change.event.content) },
+                        )
                     }
                     current.differences.forEach { field ->
                         val empty = stringResource(Res.string.profile_field_empty)
@@ -203,9 +222,9 @@ fun ConfederationProfileChangeScreen(
                             leadingContent = {
                                 Icon(
                                     imageVector = when (answer) {
-                                        ConfederationProfileAnswer.PROPOSED, ConfederationProfileAnswer.ENDORSED -> Icons.Default.CheckCircle
-                                        ConfederationProfileAnswer.OBJECTED -> Icons.Default.Block
-                                        ConfederationProfileAnswer.WAITING -> Icons.Default.HourglassEmpty
+                                        ConfederationChangeAnswer.PROPOSED, ConfederationChangeAnswer.ENDORSED -> Icons.Default.CheckCircle
+                                        ConfederationChangeAnswer.OBJECTED -> Icons.Default.Block
+                                        ConfederationChangeAnswer.WAITING -> Icons.Default.HourglassEmpty
                                     },
                                     contentDescription = Decorative,
                                 )
@@ -215,10 +234,10 @@ fun ConfederationProfileChangeScreen(
                                 Text(
                                     stringResource(
                                         when (answer) {
-                                            ConfederationProfileAnswer.PROPOSED -> Res.string.answer_proposed
-                                            ConfederationProfileAnswer.ENDORSED -> Res.string.answer_endorsed
-                                            ConfederationProfileAnswer.OBJECTED -> Res.string.answer_objected
-                                            ConfederationProfileAnswer.WAITING -> Res.string.answer_waiting
+                                            ConfederationChangeAnswer.PROPOSED -> Res.string.answer_proposed
+                                            ConfederationChangeAnswer.ENDORSED -> Res.string.answer_endorsed
+                                            ConfederationChangeAnswer.OBJECTED -> Res.string.answer_objected
+                                            ConfederationChangeAnswer.WAITING -> Res.string.answer_waiting
                                         }
                                     ) + (current.status.answers[group]?.reason?.takeIf { it.isNotBlank() }?.let { ": $it" } ?: "")
                                 )
@@ -227,7 +246,7 @@ fun ConfederationProfileChangeScreen(
                     }
 
                     // Once enough groups have endorsed it: who the signing is still waiting on.
-                    if (current.status.state == ConfederationProfileChangeState.ENDORSED) {
+                    if (current.status.state == ConfederationChangeState.ENDORSED) {
                         val unvouched = current.status.endorsers.filter { it !in current.status.vouchers.keys }
                         if (unvouched.isNotEmpty()) {
                             Text(
@@ -275,7 +294,7 @@ fun ConfederationProfileChangeScreen(
                             modifier = Modifier.fillMaxWidth(),
                             enabled = !current.isActing,
                             onClick = { viewModel.objectTo("", onSuccess = toSession, onFailure = { notify(couldNotAnswer) }) },
-                        ) { Text(stringResource(Res.string.withdraw_the_change)) }
+                        ) { Text(stringResource(Res.string.withdraw_the_proposal)) }
                     }
                 }
             }

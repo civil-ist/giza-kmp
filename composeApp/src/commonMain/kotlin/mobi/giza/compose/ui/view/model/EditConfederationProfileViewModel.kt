@@ -53,7 +53,7 @@ class EditConfederationProfileViewModel(
                 profile = confederationRepository.observeProfile(confederationId).first(),
                 proposingGroups = groups,
                 names = membership.groups.associateWith { confederationRepository.nameOf(it) },
-                problem = if (groups.isEmpty()) confederationRepository.profileChangeProblem(chatRoomId, activeUserPublicKey, confederationId) else null,
+                problem = if (groups.isEmpty()) confederationRepository.changeProblem(chatRoomId, activeUserPublicKey, confederationId) else null,
                 selectedGroup = groups.firstOrNull(),
             )
         }

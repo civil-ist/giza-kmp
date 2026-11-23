@@ -9,14 +9,12 @@ import mobi.giza.compose.database.model.Confederation
 import mobi.giza.compose.database.model.ConfederationCeremony
 import mobi.giza.compose.database.model.ConfederationCeremonyMessage
 import mobi.giza.compose.database.model.ConfederationEvent
-import mobi.giza.compose.database.model.ConfederationSigningAttempt
-import mobi.giza.compose.database.model.ConfederationSigningMessage
 import mobi.giza.compose.nostr.confederation.ConfederationRosterBuilder
 import mobi.giza.compose.database.model.FrostSigningSession
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
 import mobi.giza.compose.managers.ConfederationManager
 import mobi.giza.compose.nostr.confederation.ConfederationStatus
-import mobi.giza.compose.nostr.confederation.ConfederationProfileChangeStatus
+import mobi.giza.compose.nostr.confederation.ConfederationChangeStatus
 import mobi.giza.compose.managers.ConfederationProfileManager
 import mobi.giza.compose.nostr.GroupNostrProfile
 import mobi.giza.compose.nostr.GroupPost
@@ -100,29 +98,24 @@ interface ConfederationRepository {
 
     suspend fun abandonCeremony(sessionId: String)
 
-    /** One attempt by a confederation to sign an event, as it changes. docs/confederation.md, Phase 14. */
-    fun observeSigningAttempt(attemptId: String): Flow<ConfederationSigningAttempt?>
-
-    fun observeSigningMessages(attemptId: String): Flow<List<ConfederationSigningMessage>>
-
-    /** The roster's plan for the confederation whose room [confederationId] is, if this device holds it. */
-    suspend fun confederationPlan(confederationId: HexKey): ConfederationRosterBuilder.Plan?
-
-    suspend fun approveSigning(attemptId: String)
-
-    suspend fun declineSigning(attemptId: String)
-
     /** The confederations [groupPublicKey] is part of, on this device. docs/confederation.md, Phase 12. */
     fun observeConfederationsOf(groupPublicKey: HexKey): Flow<List<Confederation>>
 
     /**
-     * Every change to [confederationId]'s profile this device holds, newest first, with where each
-     * stands, as it changes. docs/confederation-profile.md, D4.
+     * Every proposal for [confederationId] to sign something this device holds -- a profile, a post,
+     * its charter -- newest first, with where each stands, as it changes. docs/confederation-profile.md,
+     * D4; docs/confederation-proposals.md.
      */
-    fun observeProfileChanges(confederationId: HexKey): Flow<List<ConfederationProfileChangeStatus>> = flowOf(emptyList())
+    fun observeChanges(confederationId: HexKey): Flow<List<ConfederationChangeStatus>> = flowOf(emptyList())
 
-    /** One change to a confederation's profile, as it changes; null while this device does not hold it. */
-    fun observeProfileChange(changeId: HexKey): Flow<ConfederationProfileChangeStatus?> = flowOf(null)
+    /** One proposal, as it changes; null while this device does not hold it. */
+    fun observeChange(changeId: HexKey): Flow<ConfederationChangeStatus?> = flowOf(null)
+
+    /**
+     * The proposal [id] names: itself, or -- for a signing attempt's id, which a line about a signing
+     * carries -- the proposal the attempt was signing, where this device holds it.
+     */
+    suspend fun proposalIdOf(id: String): HexKey = id
 
     /** Every formed confederation this device knows of, by record or charter: whose kind:0 the relays are asked for (D7). */
     fun observeKnownConfederations(): Flow<List<HexKey>> = flowOf(emptyList())
@@ -145,29 +138,27 @@ interface ConfederationRepository {
     /** The proposal the confederation was formed from, where this device holds it. */
     suspend fun formingProposalOf(confederationId: HexKey): HexKey? = null
 
-    /** Whether [userPublicKey] holds a seat in the confederation, and so can propose what it signs and answer for it. */
-    suspend fun holdsSeat(confederationId: HexKey, userPublicKey: HexKey): Boolean = false
-
-    /** [userPublicKey]'s attempts at the confederation signing something, newest first (docs/confederation-room-removal.md, D9). */
-    fun observeSigningAttempts(confederationId: HexKey, userPublicKey: HexKey): Flow<List<ConfederationSigningAttempt>> = flowOf(emptyList())
-
     /** Whether this device holds a charter the confederation has signed. */
     fun observeCharterSigned(confederationId: HexKey): Flow<Boolean> = flowOf(false)
 
-    /** Proposes that the confederation sign its charter: its groups, under its name. The attempt's id. */
-    suspend fun proposeCharter(confederationId: HexKey): String = throw UnsupportedOperationException("No confederation here")
+    /**
+     * Proposes, in [localChatRoom], that its group propose the confederation's charter: its groups
+     * and threshold, under its name (docs/confederation-proposals.md). The group's signing session.
+     */
+    suspend fun proposeCharter(localChatRoom: LocalChatRoom, userPublicKey: HexKey, confederationId: HexKey): FrostSigningSession =
+        throw UnsupportedOperationException("No confederation here")
 
     /**
-     * Why [userPublicKey] cannot put a change to [confederationId]'s profile to the group of
-     * [chatRoomId], or null when they can (D2).
+     * Why [userPublicKey] cannot put a proposal for [confederationId] -- a profile, a post, its
+     * charter -- to the group of [chatRoomId], or null when they can (D2).
      */
-    suspend fun profileChangeProblem(chatRoomId: String, userPublicKey: HexKey, confederationId: HexKey): ProfileChangeProblem? =
-        ProfileChangeProblem.NoRecord
+    suspend fun changeProblem(chatRoomId: String, userPublicKey: HexKey, confederationId: HexKey): ChangeProblem? =
+        ChangeProblem.NoRecord
 
     /** The member groups of [confederationId] this device is in whose statements [userPublicKey] can put to them. */
     suspend fun proposingGroupsFor(userPublicKey: HexKey, confederationId: HexKey): List<HexKey> = emptyList()
 
-    /** What the change edits, read where this device holds it: the base, else the newest profile held. */
+    /** What a proposed profile edits, read where this device holds it: the base, else the newest profile held. */
     suspend fun profileBaseOf(changeId: HexKey): UserMetadata? = null
 
     suspend fun proposeProfileChange(
@@ -178,18 +169,18 @@ interface ConfederationRepository {
         content: String,
     ): FrostSigningSession = throw UnsupportedOperationException("No confederation here")
 
-    suspend fun proposeProfileEndorsement(localChatRoom: LocalChatRoom, userPublicKey: HexKey, changeId: HexKey): FrostSigningSession =
+    suspend fun proposeEndorsement(localChatRoom: LocalChatRoom, userPublicKey: HexKey, changeId: HexKey): FrostSigningSession =
         throw UnsupportedOperationException("No confederation here")
 
     /** An objection; from the group that proposed the change, its withdrawal. */
-    suspend fun proposeProfileObjection(localChatRoom: LocalChatRoom, userPublicKey: HexKey, changeId: HexKey, reason: String): FrostSigningSession =
+    suspend fun proposeObjection(localChatRoom: LocalChatRoom, userPublicKey: HexKey, changeId: HexKey, reason: String): FrostSigningSession =
         throw UnsupportedOperationException("No confederation here")
 
-    /** A session in [chatRoomId]'s group over an answer to [changeId] that has not finished, if any: one at a time. */
-    fun observePendingProfileAnswer(chatRoomId: String, changeId: HexKey): Flow<FrostSigningSession?> = flowOf(null)
+    /** A session in [chatRoomId]'s group over an answer to proposal [changeId] that has not finished, if any: one at a time. */
+    fun observePendingChangeAnswer(chatRoomId: String, changeId: HexKey): Flow<FrostSigningSession?> = flowOf(null)
 
-    /** A session in [chatRoomId]'s group proposing a change to [confederationId]'s profile that has not finished, if any. */
-    fun observePendingProfileChange(chatRoomId: String, confederationId: HexKey): Flow<FrostSigningSession?> = flowOf(null)
+    /** A session in [chatRoomId]'s group proposing something for [confederationId] to sign that has not finished, if any. */
+    fun observePendingChange(chatRoomId: String, confederationId: HexKey): Flow<FrostSigningSession?> = flowOf(null)
 
     companion object {
         /** Holds nothing and proposes nothing: for screens and tests with no confederation behind them. */
@@ -228,32 +219,27 @@ interface ConfederationRepository {
             override suspend fun joinablePlan(proposalId: HexKey): ConfederationRosterBuilder.Plan? = null
             override suspend fun abandonCeremony(sessionId: String) = Unit
             override fun observeConfederationsOf(groupPublicKey: HexKey): Flow<List<Confederation>> = flowOf(emptyList())
-            override fun observeSigningAttempt(attemptId: String): Flow<ConfederationSigningAttempt?> = flowOf(null)
-            override fun observeSigningMessages(attemptId: String): Flow<List<ConfederationSigningMessage>> = flowOf(emptyList())
-            override suspend fun confederationPlan(confederationId: HexKey): ConfederationRosterBuilder.Plan? = null
-            override suspend fun approveSigning(attemptId: String) = Unit
-            override suspend fun declineSigning(attemptId: String) = Unit
         }
     }
 }
 
-/** Why a member cannot put a change to a confederation's profile to their group (docs/confederation-profile.md, D2). */
-sealed interface ProfileChangeProblem {
+/** Why a member cannot put a proposal for a confederation to their group (docs/confederation-profile.md, D2). */
+sealed interface ChangeProblem {
     /** This device knows neither the confederation's record nor its charter. */
-    data object NoRecord : ProfileChangeProblem
+    data object NoRecord : ChangeProblem
 
     /** This group is not one of the confederation's. */
-    data object NotMember : ProfileChangeProblem
+    data object NotMember : ChangeProblem
 
     /** The room is closed, or this device holds no share of the group's key. */
-    data object CannotSign : ProfileChangeProblem
+    data object CannotSign : ChangeProblem
 
     /** The member is not one of the group's admins. */
-    data object NotAdmin : ProfileChangeProblem
+    data object NotAdmin : ChangeProblem
 
     /** This device does not hold the inbox key the group has announced. */
-    data object NoInbox : ProfileChangeProblem
+    data object NoInbox : ChangeProblem
 
     /** Another member group has announced no inbox, so it cannot be asked. */
-    data class GroupWithoutInbox(val name: String) : ProfileChangeProblem
+    data class GroupWithoutInbox(val name: String) : ChangeProblem
 }
