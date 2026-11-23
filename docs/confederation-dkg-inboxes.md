@@ -258,6 +258,8 @@ unchanged, which shows the signatures cost the protocol nothing. Three new cases
   point of the report: `record` checks a second signed message of a kind it already holds from that
   person and fails out naming them (`ConfederationRitualManager.describeEquivocation`).
 
+**Done.** As planned, but for the equivocation check, which runs in `record` itself: a second message of a step from one person, different from the first and signed by them, fails the ceremony there, naming the person and both event ids (`describeEquivocation`). It needs the honest message first. A changed dealing that arrives first is caught earlier, by the dealer's own record signature, as before. `record`, `replayStoredMessages`, `failOut`, `publishOwn`, `broadcast` and `abandon` take the key, since each may sign a 30387; `DatabaseConfederationRepository.abandonCeremony` passes the identity's. The envelope also carries the session, proposal and attempt, so `ProtocolRetention` releases a stored envelope with its ceremony as it did a bare rumor. Two existing cases had to change. "Two devices that were dealt different things" now has the liar sign the false authorization, since a changed one is dropped. "A message from someone outside the roster" now sends an outsider's own signed failure, since the old one changed only a gift wrap's author, which no longer says who wrote anything. `ConfederationCeremonyJvmTest` 21/21; full `jvmTest` 2,028, all passing; `m3Audit` at budget.
+
 ### Phase 4: the bridge carries ceremonies, and the seat groups' rooms carry them too (report D2, D4)
 
 **The bridge's second scope** (`K/managers/ConfederationBridge.kt`):

@@ -1093,11 +1093,12 @@ abstract class NostrDao(
                                     )
                                 }
                             } else if (ConfederationRitualEvents.isRitualKind(decryptedGiftWrapPayload.kind)) {
-                                // A confederation's key ceremony, in the NIP-17 room its
-                                // coordinator opened over every admin of every group
-                                // (docs/confederation.md, Phase 11). The room is made on
-                                // demand from the p-tags, as for a group's own ceremony,
-                                // and the manager is idempotent.
+                                // A confederation's key ceremony, in the NIP-17 room over
+                                // every admin of every group (docs/confederation.md, Phase 11),
+                                // as envelopes of signed events (docs/confederation-dkg-inboxes.md,
+                                // Phase 3): the manager reads only those, and drops a bare
+                                // ritual rumor. The room is made on demand from the p-tags, as
+                                // for a group's own ceremony, and the manager is idempotent.
                                 if (ExperimentalFeatures.confederation) {
                                     val localChatRoom = getOrCreateNip17ChatRoom(
                                         decryptedGiftWrapPayload = decryptedGiftWrapPayload,

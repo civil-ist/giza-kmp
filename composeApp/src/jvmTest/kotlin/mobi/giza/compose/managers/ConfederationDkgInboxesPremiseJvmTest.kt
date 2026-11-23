@@ -49,10 +49,12 @@ class ConfederationDkgInboxesPremiseJvmTest {
     // ---- check 1: the ceremony envelope's kind is free ------------------------------------
 
     @Test
-    fun `30379 is no kind the app or its retired wallets use`() {
+    fun `30379 is the ceremony's envelope and no other kind the app or its retired wallets use`() {
+        // Since Phase 3 it is ConfederationRitualEvents.CARRIED, and only that.
+        assertEquals(30379, ConfederationRitualEvents.CARRIED)
         val taken = ConfederationKinds.ALL + ConfederationKinds.CHANGE_KINDS + ConfederationKinds.VOUCHER +
             ConfederationSigningEvents.ALL + ConfederationSigningEvents.CARRIED + ConfederationSigningEvents.VOUCHER +
-            ConfederationRitualEvents.ALL + setOf(30380, 30383, 30386, 30388, 30389)
+            (ConfederationRitualEvents.ALL - ConfederationRitualEvents.CARRIED) + setOf(30380, 30383, 30386, 30388, 30389)
         assertTrue(30379 !in taken)
         assertTrue(30379 !in RetiredKinds.WALLET)
     }

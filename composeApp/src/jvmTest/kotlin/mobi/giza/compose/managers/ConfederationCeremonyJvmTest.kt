@@ -86,6 +86,22 @@ class ConfederationCeremonyJvmTest {
 
     private fun joinAll(except: Set<HexKey> = emptySet()) = runBlocking { network.joinAll(except) }
 
+    /** The signed events an envelope carries. */
+    private fun carried(payload: mobi.giza.compose.database.model.GiftWrapPayload): List<Event> =
+        ConfederationRitualEvents.decodeCarried(payload.content).orEmpty()
+
+    /** [payload] carrying [events] instead. */
+    private fun carrying(payload: mobi.giza.compose.database.model.GiftWrapPayload, events: List<Event>) =
+        payload.copy(content = ConfederationRitualEvents.encodeCarried(events))
+
+    /** [event] with [content], signed again by [by]: what its author could send, and no one else. */
+    private fun resigned(event: Event, by: ConfederationPeople.Device, content: String): Event =
+        NostrSignerSync(KeyPair(by.nsec)).sign(event.createdAt, event.kind, event.tags, content)
+
+    /** [payload] as the inbound path hands it over. */
+    private fun asEvent(payload: mobi.giza.compose.database.model.GiftWrapPayload) =
+        Event(payload.id, payload.publicKey, payload.createdAt.epochSeconds, payload.kind, payload.tags, payload.content, "")
+
     private fun ceremonies() = runBlocking { network.ceremonies() }
 
     /** Every role's share, opened from the recovery package its device kept. */
@@ -192,7 +208,7 @@ class ConfederationCeremonyJvmTest {
         }
         assertNull(ceremonies()[holdout], "nothing is made on a device until its owner joins")
 
-        runBlocking { ConfederationRitualManager.abandon(network.device(21).db, ceremonies().getValue(npub(21))!!.id) }
+        runBlocking { ConfederationRitualManager.abandon(network.device(21).db, ceremonies().getValue(npub(21))!!.id, network.device(21).nsec) }
         pump()
         ceremonies().filterKeys { it != holdout }.values.forEach { assertEquals(ConfederationCeremonyStage.FAILED, it?.stage) }
 
@@ -233,7 +249,7 @@ class ConfederationCeremonyJvmTest {
     fun `an abandoned attempt is tried again as the next, with a new seed, and forms`() {
         setUp()
         joinAll()
-        runBlocking { ConfederationRitualManager.abandon(network.device(11).db, ceremonies().getValue(npub(11))!!.id) }
+        runBlocking { ConfederationRitualManager.abandon(network.device(11).db, ceremonies().getValue(npub(11))!!.id, network.device(11).nsec) }
         pump()
         val first = ceremonies().values.map { it!! }
         first.forEach { assertEquals(ConfederationCeremonyStage.FAILED, it.stage) }
@@ -277,10 +293,12 @@ class ConfederationCeremonyJvmTest {
         setUp()
         joinAll()
         val liar = npub(22)
+        // The liar signs, for everybody else, an authorization naming a broadcast nobody computed.
         pump { from, _, payload ->
-            if (from.person != liar || payload.kind != ConfederationRitualEvents.AUTHORIZATIONS) return@pump payload
-            val sent = ConfederationRitualEvents.Authorizations.decode(payload.content)!!
-            payload.copy(content = sent.copy(broadcast = "00".repeat(32)).encode())
+            val event = carried(payload).singleOrNull()
+            if (from.person != liar || event?.kind != ConfederationRitualEvents.AUTHORIZATIONS) return@pump payload
+            val sent = ConfederationRitualEvents.Authorizations.decode(event.content)!!
+            carrying(payload, listOf(resigned(event, from, sent.copy(broadcast = "00".repeat(32)).encode())))
         }
         val others = ceremonies().filterKeys { it != liar }.values.map { it!! }
         others.forEach { assertEquals(ConfederationCeremonyStage.FAILED, it.stage) }
@@ -326,11 +344,103 @@ class ConfederationCeremonyJvmTest {
     fun `a message from someone outside the roster is not read`() {
         setUp()
         joinAll()
-        val outsider = ConfederationStatementFixture.npub(99)
-        pump { _, to, payload ->
-            if (to.person == npub(12) && payload.kind == ConfederationRitualEvents.FAILURE) payload.copy(publicKey = outsider) else payload
+        // An outsider's own signed failure, in an envelope that names the proposal, reaches one device.
+        runBlocking {
+            val target = network.device(12)
+            val ceremony = ceremonies().getValue(target.person)!!
+            val outsider = ConfederationStatementFixture.key(99)
+            val failure = NostrSignerSync(KeyPair(outsider.value.toByteArray())).sign<Event>(
+                Clock.System.now().epochSeconds, ConfederationRitualEvents.FAILURE,
+                arrayOf(
+                    ConfederationRitualEvents.sessionTag(ceremony.id),
+                    arrayOf(ConfederationRitualEvents.PROPOSAL_TAG, network.proposalId),
+                    arrayOf(ConfederationRitualEvents.ATTEMPT_TAG, "1"),
+                ),
+                "Ended by a stranger",
+            )
+            val envelope = Event(
+                "ab".repeat(32), ConfederationStatementFixture.npub(99), failure.createdAt, ConfederationRitualEvents.CARRIED,
+                arrayOf(arrayOf(ConfederationRitualEvents.PROPOSAL_TAG, network.proposalId)), ConfederationRitualEvents.encodeCarried(listOf(failure)), "",
+            )
+            ConfederationRitualManager.process(target.db, target.room, envelope, target.person, target.nsec)
         }
+        pump()
         ceremonies().values.forEach { assertEquals(ConfederationCeremonyStage.COMPLETE, it?.stage, it?.failureReason) }
+    }
+
+    // ---- docs/confederation-dkg-inboxes.md, Phase 3: every message signed --------------------------
+
+    @Test
+    fun `a message whose content was changed after it was signed is dropped, and the ceremony waits on its author`() {
+        setUp()
+        joinAll()
+        val target = network.device(12)
+        val author = network.device(21)
+        pump { from, to, payload ->
+            val event = carried(payload).singleOrNull()
+            if (from !== author || to !== target || event?.kind != ConfederationRitualEvents.HOST_KEYS) return@pump payload
+            val changed = Event(event.id, event.pubKey, event.createdAt, event.kind, event.tags, event.content.replace("\"seed\"", "\"seed\" "), event.sig)
+            carrying(payload, listOf(changed))
+        }
+        runBlocking {
+            val ceremony = ceremonies().getValue(target.person)!!
+            assertEquals(ConfederationCeremonyStage.COLLECTING_HOST_KEYS, ceremony.stage, ceremony.failureReason)
+            assertNull(target.db.confederationCeremonyDao().getMessage(ceremony.id, author.person, ConfederationRitualEvents.HOST_KEYS), "nothing of the author's is read")
+        }
+        ceremonies().values.forEach { assertTrue(it!!.isRunning, "nobody fails it; it waits") }
+    }
+
+    @Test
+    fun `a bare unsigned ritual rumor is dropped, and only signed events in an envelope are read`() {
+        setUp()
+        joinAll(except = setOf(npub(12)))
+        runBlocking {
+            val late = network.device(12)
+            network.join(late)
+            val from = network.device(21)
+            val envelope = from.db.giftWrapPayloadDao().getByChatRoomAndKinds(from.room.chatRoom.id, listOf(ConfederationRitualEvents.CARRIED))
+                .first { it.publicKey == from.person && carried(it).single().kind == ConfederationRitualEvents.HOST_KEYS }
+            val inside = carried(envelope).single()
+            ConfederationRitualManager.process(
+                late.db, late.room, Event(inside.id, inside.pubKey, inside.createdAt, inside.kind, inside.tags, inside.content, ""), late.person, late.nsec,
+            )
+            val ceremony = ceremonies().getValue(late.person)!!
+            assertNull(late.db.confederationCeremonyDao().getMessage(ceremony.id, from.person, ConfederationRitualEvents.HOST_KEYS), "a bare rumor is not read")
+
+            ConfederationRitualManager.process(late.db, late.room, asEvent(envelope), late.person, late.nsec)
+            assertNotNull(late.db.confederationCeremonyDao().getMessage(ceremony.id, from.person, ConfederationRitualEvents.HOST_KEYS), "the signed one in its envelope is")
+        }
+    }
+
+    @Test
+    fun `one person's two different signed dealings are named, with both events`() {
+        setUp()
+        joinAll()
+        val liar = network.device(22)
+        val target = network.device(11)
+        var held: mobi.giza.compose.database.model.GiftWrapPayload? = null
+        pump { from, to, payload ->
+            if (from !== liar || to !== target || carried(payload).singleOrNull()?.kind != ConfederationRitualEvents.DEALINGS) return@pump payload
+            held = payload
+            null
+        }
+        runBlocking {
+            val original = assertNotNull(held)
+            val dealing = carried(original).single()
+            val dealings = ConfederationRitualEvents.decodeDealings(dealing.content)!!
+            val other = dealings.mapValues { (_, d) -> d.copy(ciphertexts = d.ciphertexts.dropLast(1) + if (d.ciphertexts.last() == '0') "1" else "0") }
+            val second = resigned(dealing, liar, ConfederationRitualEvents.encodeDealings(other))
+            // The honest one first: the second, a different dealing under the same signature's author,
+            // arrives while the ceremony runs. Altered first, the dealer's own record signature would
+            // fail it before anything could compare the two.
+            ConfederationRitualManager.process(target.db, target.room, asEvent(original), target.person, target.nsec)
+            ConfederationRitualManager.process(target.db, target.room, asEvent(carrying(original, listOf(second))), target.person, target.nsec)
+            val ceremony = ceremonies().getValue(target.person)!!
+            assertEquals(ConfederationCeremonyStage.FAILED, ceremony.stage)
+            assertEquals(liar.person, ceremony.culprit)
+            assertTrue(ceremony.failureReason!!.contains("sent two different dealings, both signed"), ceremony.failureReason)
+            assertTrue(ceremony.failureReason!!.contains(second.id.take(12)) && ceremony.failureReason!!.contains(dealing.id.take(12)), ceremony.failureReason)
+        }
     }
 
     // ---- docs/confederation-dkg-inboxes.md, Phase 1: today, pinned to be flipped -----------------
@@ -342,32 +452,12 @@ class ConfederationCeremonyJvmTest {
         val first = network.device(11)
         runBlocking { network.join(first) }
         runBlocking {
-            val sent = first.db.giftWrapPayloadDao().getByChatRoomAndKinds(first.room.chatRoom.id, listOf(ConfederationRitualEvents.HOST_KEYS))
-            val hostKeys = sent.single { it.publicKey == first.person }
+            val sent = first.db.giftWrapPayloadDao().getByChatRoomAndKinds(first.room.chatRoom.id, listOf(ConfederationRitualEvents.CARRIED))
+            val hostKeys = sent.single { it.publicKey == first.person && carried(it).single().kind == ConfederationRitualEvents.HOST_KEYS }
             val tagged = hostKeys.tags.filter { it[0] == "p" }.map { it[1] }.toSet()
             assertEquals(devices.keys - first.person, tagged, "every other person in the roster")
             assertEquals(mobi.giza.compose.database.model.ChatRoom.deriveChatRoomId(devices.keys.toSet()), first.room.chatRoom.id)
             assertEquals(first.room.chatRoom.id, ceremonies().getValue(first.person)!!.chatRoomId)
-        }
-    }
-
-    /** Flipped by Phase 3: a bare rumor of a ritual kind is dropped, and only signed events in an envelope are read. */
-    @Test
-    fun `today an unsigned ritual rumor from someone in the roster is recorded`() {
-        setUp()
-        joinAll(except = setOf(npub(12)))
-        runBlocking {
-            val late = network.device(12)
-            network.join(late)
-            val from = network.device(21)
-            val bare = from.db.giftWrapPayloadDao().getByChatRoomAndKinds(from.room.chatRoom.id, listOf(ConfederationRitualEvents.HOST_KEYS))
-                .single { it.publicKey == from.person }
-            assertEquals(null, mobi.giza.compose.nostr.confederation.ConfederationSigningEvents.decodeCarried(bare.content), "a bare value, not an envelope")
-            ConfederationRitualManager.process(
-                late.db, late.room, Event(bare.id, bare.publicKey, bare.createdAt.epochSeconds, bare.kind, bare.tags, bare.content, ""), late.person, late.nsec,
-            )
-            val ceremony = ceremonies().getValue(late.person)!!
-            assertNotNull(late.db.confederationCeremonyDao().getMessage(ceremony.id, from.person, ConfederationRitualEvents.HOST_KEYS), "recorded with no signature")
         }
     }
 

@@ -37,6 +37,13 @@ import kotlinx.serialization.json.put
  * Every message names the ceremony (its id, derived from the statements and the attempt), the
  * proposal and the attempt, so a device that does not hold every statement yet keeps it until it
  * does.
+ *
+ * **Every message is a signed event, carried** (docs/confederation-dkg-inboxes.md, Phase 3), as the
+ * confederation's signing messages are: signed by its author's own nostr key, never published, and
+ * sent inside a [CARRIED] envelope whose content is a JSON array of such events. Whoever carries an
+ * envelope cannot change what is in it, and a receiver checks each event's signature before it
+ * reads anything. The signature is what binds a person's host keys to them, where a NIP-17 seal
+ * used to.
  */
 object ConfederationRitualEvents {
     const val HOST_KEYS: Kind = 30381
@@ -45,10 +52,27 @@ object ConfederationRitualEvents {
     const val ACKNOWLEDGMENTS: Kind = 30385
     const val FAILURE: Kind = 30387
 
-    val ALL: Set<Kind> = setOf(HOST_KEYS, DEALINGS, AUTHORIZATIONS, ACKNOWLEDGMENTS, FAILURE)
+    /**
+     * Signed ceremony messages, carried (docs/confederation-dkg-inboxes.md): the one kind of the
+     * ceremony that travels. The ceremony's sibling of `ConfederationSigningEvents.CARRIED` (30398),
+     * a kind of its own because the two expire on different floors and `DisappearingMessages.classOf`
+     * is a function of the kind: a ceremony waits for every admin, signing for a day.
+     */
+    const val CARRIED: Kind = 30379
+
+    val ALL: Set<Kind> = setOf(HOST_KEYS, DEALINGS, AUTHORIZATIONS, ACKNOWLEDGMENTS, FAILURE, CARRIED)
 
     /** The messages each person sends once, one value per role. */
     val PER_PERSON: Set<Kind> = setOf(HOST_KEYS, DEALINGS, AUTHORIZATIONS, ACKNOWLEDGMENTS)
+
+    /** What a [CARRIED] envelope may hold: every message a person signs. */
+    val SIGNED: Set<Kind> = PER_PERSON + FAILURE
+
+    /** [events] as an envelope's content: the same JSON array of signed events signing's envelopes carry. */
+    fun encodeCarried(events: List<com.vitorpamplona.quartz.nip01Core.core.Event>): String = ConfederationSigningEvents.encodeCarried(events)
+
+    /** The events an envelope carries, unverified; null when it is not an array of events or carries too many. */
+    fun decodeCarried(content: String): List<com.vitorpamplona.quartz.nip01Core.core.Event>? = ConfederationSigningEvents.decodeCarried(content)
 
     fun isRitualKind(kind: Kind): Boolean = kind in ALL
 

@@ -77,7 +77,10 @@ class DatabaseConfederationRepository(
         return (joinable as? Either.Right)?.value
     }
 
-    override suspend fun abandonCeremony(sessionId: String) = ConfederationRitualManager.abandon(database, sessionId)
+    override suspend fun abandonCeremony(sessionId: String) {
+        val secret = activeIdentity.value?.nostrPrivateKey ?: throw IllegalStateException("This identity cannot take part")
+        ConfederationRitualManager.abandon(database, sessionId, secret.value.toByteArray())
+    }
 
     override fun observeConfederationsOf(groupPublicKey: HexKey): Flow<List<Confederation>> =
         database.confederationCeremonyDao().observeConfederationsOf(groupPublicKey)
