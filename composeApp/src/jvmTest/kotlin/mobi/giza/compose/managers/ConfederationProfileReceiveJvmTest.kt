@@ -25,7 +25,7 @@ import mobi.giza.compose.managers.ConfederationStatementFixture.npub
 import mobi.giza.compose.managers.ConfederationStatementFixture.seal
 import mobi.giza.compose.nostr.confederation.ConfederationCharterEvent
 import mobi.giza.compose.nostr.confederation.ConfederationKinds
-import mobi.giza.compose.nostr.confederation.ConfederationProfileStatements
+import mobi.giza.compose.nostr.confederation.ConfederationChangeStatements
 import mobi.giza.compose.notifications.NotificationClassifier
 
 /**
@@ -65,10 +65,10 @@ class ConfederationProfileReceiveJvmTest {
         return Event(id, pubKey, template.createdAt, template.kind, template.tags, template.content, Nip01Crypto.sign(id.hexToByteArray(), by.value.toByteArray()).toHex())
     }
 
-    private val changeRumor: Event = ConfederationProfileStatements.change(
+    private val changeRumor: Event = ConfederationChangeStatements.change(
         npub(agora), listOf(npub(polis), npub(ekklesia)), atlas, 2, null, emptyArray(), """{"name":"Atlas"}""", now, now + 1000,
     )
-    private val change: ConfederationProfileStatements.Change = ConfederationProfileStatements.parseChange(changeRumor)!!
+    private val change: ConfederationChangeStatements.Change = ConfederationChangeStatements.parseChange(changeRumor)!!
 
     private suspend fun lines(room: PrivateKey) = db.chatMessageDao().getChatMessagesByChatRoomId(npub(room))
         .map { it.chatMessage }.filter { it.messageType in ChatMessage.CONFEDERATION_PROFILE_TYPES }
@@ -89,7 +89,7 @@ class ConfederationProfileReceiveJvmTest {
 
     @Test
     fun `an answer that arrives before its change gets its line when the change does`() = runBlocking<Unit> {
-        val objection = ConfederationProfileStatements.objection(npub(ekklesia), change, "Not that name", now + 5)
+        val objection = ConfederationChangeStatements.objection(npub(ekklesia), change, "Not that name", now + 5)
         ConfederationProfileManager.recordStatement(db, objection, seal(ekklesia, objection), npub(polis))
         assertEquals(emptyList(), lines(polis))
 

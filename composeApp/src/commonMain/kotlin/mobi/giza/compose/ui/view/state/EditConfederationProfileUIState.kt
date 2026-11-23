@@ -2,7 +2,7 @@ package mobi.giza.compose.ui.view.state
 
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import mobi.giza.compose.nostr.GroupNostrProfile
-import mobi.giza.compose.repository.ProfileChangeProblem
+import mobi.giza.compose.repository.ChangeProblem
 
 /** The form for a change to a confederation's profile (docs/confederation-profile.md, D2). */
 sealed interface EditConfederationProfileUIState {
@@ -17,7 +17,7 @@ sealed interface EditConfederationProfileUIState {
         val proposingGroups: List<HexKey>,
         val names: Map<HexKey, String>,
         /** Why the group it was opened from cannot propose, when no group can. */
-        val problem: ProfileChangeProblem?,
+        val problem: ChangeProblem?,
         val selectedGroup: HexKey?,
         val isActing: Boolean = false,
     ) : EditConfederationProfileUIState

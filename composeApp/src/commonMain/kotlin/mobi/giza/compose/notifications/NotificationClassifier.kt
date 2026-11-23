@@ -33,8 +33,6 @@ object NotificationClassifier {
      * session's own key), so unlike the other two categories they are not dropped for being ours.
      */
     val NEEDS_YOU: Set<String> = setOf(
-        // The confederation asking for this person's answer, for their seats (docs/confederation-room-removal.md, D9).
-        Line.TYPE_CONFEDERATION_SIGNING_ASKED,
         Line.TYPE_DKG_APPROVAL_NEEDED_HOST_KEY,
         Line.TYPE_DKG_APPROVAL_NEEDED_ROUND_1,
         Line.TYPE_DKG_APPROVAL_NEEDED_ROUND_2,
@@ -106,6 +104,8 @@ object NotificationClassifier {
         Line.TYPE_CONFEDERATION_CEREMONY_COMPLETE,
         Line.TYPE_CONFEDERATION_CEREMONY_FAILED,
         Line.TYPE_CONFEDERATION_SIGNING_PROPOSED,
+        // No longer written: nobody is asked what the groups decide (docs/confederation-proposals.md).
+        Line.TYPE_CONFEDERATION_SIGNING_ASKED,
         Line.TYPE_CONFEDERATION_SIGNING_FAILED,
         Line.TYPE_CONFEDERATION_PROFILE_ENDORSED,
         Line.TYPE_CONFEDERATION_PROFILE_OBJECTED,

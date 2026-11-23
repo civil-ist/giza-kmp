@@ -26,11 +26,12 @@ object ConfederationKinds {
     val ALL: Set<Kind> = setOf(PROPOSAL, ACCEPTANCE, REJECTION, WITHDRAWAL, CHARTER)
 
     /**
-     * A formed confederation's groups deciding its profile (docs/confederation-profile.md): a group
-     * proposing a change, and every other group endorsing or objecting to it. Rumors only, sealed
-     * group to group like the proposal's statements; never on a relay, so never in [ALL].
+     * A formed confederation's groups deciding what it signs (docs/confederation-profile.md,
+     * docs/confederation-proposals.md): a group proposing an event -- a profile, a post, the
+     * charter -- and every other group endorsing or objecting to it. Rumors only, sealed group to
+     * group like the proposal's statements; never on a relay, so never in [ALL].
      */
-    const val PROFILE_CHANGE: Kind = 9435
+    const val CHANGE: Kind = 9435
     const val ENDORSEMENT: Kind = 9436
     const val OBJECTION: Kind = 9437
 
@@ -41,10 +42,16 @@ object ConfederationKinds {
      */
     const val VOUCHER: Kind = 9438
 
-    /** The statements of a profile change. The voucher is not one: it is signed, not sealed. */
-    val PROFILE_CHANGE_KINDS: Set<Kind> = setOf(PROFILE_CHANGE, ENDORSEMENT, OBJECTION)
+    /** The statements of a proposal. The voucher is not one: it is signed, not sealed. */
+    val CHANGE_KINDS: Set<Kind> = setOf(CHANGE, ENDORSEMENT, OBJECTION)
 
-    /** How long a profile change stays open by default, and at most (D2). */
+    /**
+     * What a confederation signs, and so what a 9435 may carry: its profile (kind:0), its posts
+     * (kind:1) and its charter ([CHARTER]).
+     */
+    val SIGNABLE: Set<Kind> = setOf(0, 1, CHARTER)
+
+    /** How long a proposal stays open by default, and at most (D2). */
     const val DEFAULT_CHANGE_EXPIRY_SECONDS: Long = 3L * 24 * 60 * 60
     const val MAX_CHANGE_EXPIRY_SECONDS: Long = 7L * 24 * 60 * 60
 

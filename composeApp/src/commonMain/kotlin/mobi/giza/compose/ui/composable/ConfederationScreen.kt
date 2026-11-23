@@ -34,11 +34,11 @@ import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.core.hexToByteArray
 import mobi.giza.compose.extensions.toFormattedTimeAndDateString
 import mobi.giza.compose.extensions.toNpub
-import mobi.giza.compose.nostr.confederation.ConfederationProfileChangeState
-import mobi.giza.compose.nostr.confederation.ConfederationProfileChangeStatus
+import mobi.giza.compose.nostr.confederation.ConfederationChangeState
+import mobi.giza.compose.nostr.confederation.ConfederationChangeStatus
 import mobi.giza.compose.repository.ChatRepository
 import mobi.giza.compose.repository.ConfederationRepository
-import mobi.giza.compose.repository.ProfileChangeProblem
+import mobi.giza.compose.repository.ChangeProblem
 import mobi.giza.compose.resources.Res
 import mobi.giza.compose.resources.change_declined
 import mobi.giza.compose.resources.change_endorsed
@@ -57,10 +57,7 @@ import mobi.giza.compose.resources.how_it_was_formed
 import mobi.giza.compose.resources.n_admins_hold_its_key
 import mobi.giza.compose.resources.n_of_m_endorsements
 import mobi.giza.compose.resources.no_name_on_this_profile
-import mobi.giza.compose.resources.no_profile_changes_yet
-import mobi.giza.compose.resources.only_admins_see_profile_changes
 import mobi.giza.compose.resources.open_the_signing_session
-import mobi.giza.compose.resources.profile_changes
 import mobi.giza.compose.resources.profile_problem_cannot_sign
 import mobi.giza.compose.resources.profile_problem_group_without_inbox
 import mobi.giza.compose.resources.profile_problem_no_inbox
@@ -69,7 +66,7 @@ import mobi.giza.compose.resources.profile_problem_not_admin
 import mobi.giza.compose.resources.profile_problem_not_member
 import mobi.giza.compose.resources.this_device_knows_nothing_of_that_confederation
 import mobi.giza.compose.resources.waiting_for_the_group_to_sign_its_answer
-import mobi.giza.compose.ui.composable.navigation.routes.ConfederationProfileChangeRoute
+import mobi.giza.compose.ui.composable.navigation.routes.ConfederationChangeRoute
 import mobi.giza.compose.ui.composable.navigation.routes.ConfederationProposalRoute
 import mobi.giza.compose.ui.composable.navigation.routes.EditConfederationProfileRoute
 import mobi.giza.compose.ui.composable.navigation.routes.FrostSigningRoute
@@ -87,20 +84,11 @@ import mobi.giza.compose.ui.theme.readableContent
 import mobi.giza.compose.ui.theme.spacing
 import mobi.giza.compose.ui.view.model.ConfederationViewModel
 import mobi.giza.compose.ui.view.state.ConfederationUIState
-import mobi.giza.compose.database.model.ConfederationSigningStage
-import mobi.giza.compose.text.ProposedEvent
 import mobi.giza.compose.nostr.GroupPost
 import androidx.compose.runtime.rememberCoroutineScope
 import mobi.giza.compose.ui.composable.widgets.rememberNotifier
-import mobi.giza.compose.ui.composable.navigation.routes.ConfederationSigningRoute
 import mobi.giza.compose.ui.composable.navigation.routes.AddGroupPostRoute
 import mobi.giza.compose.resources.could_not_propose_the_charter
-import mobi.giza.compose.resources.signing_failed
-import mobi.giza.compose.resources.signing_complete
-import mobi.giza.compose.resources.signing_in_progress
-import mobi.giza.compose.resources.waiting_for_your_answer
-import mobi.giza.compose.resources.nothing_is_being_signed
-import mobi.giza.compose.resources.confederation_signing_attempts
 import mobi.giza.compose.resources.propose_the_charter
 import mobi.giza.compose.resources.the_charter_names_the_groups
 import mobi.giza.compose.resources.confederation_charter_none
@@ -109,15 +97,38 @@ import mobi.giza.compose.resources.confederation_charter
 import mobi.giza.compose.resources.confederation_has_posted_nothing
 import mobi.giza.compose.resources.add_post
 import mobi.giza.compose.resources.posts
+import mobi.giza.compose.resources.proposals
+import mobi.giza.compose.resources.only_admins_see_proposals
+import mobi.giza.compose.resources.no_proposals_yet
+import mobi.giza.compose.resources.confederation_charter_proposed
+import mobi.giza.compose.resources.change_posted
+import mobi.giza.compose.resources.change_superseded_charter
+import mobi.giza.compose.resources.proposal_kind_profile
+import mobi.giza.compose.resources.proposal_kind_post
+import mobi.giza.compose.resources.proposal_kind_charter
+import mobi.giza.compose.resources.proposal_charter_headline
+import mobi.giza.compose.resources.proposal_overline
+import mobi.giza.compose.nostr.confederation.ConfederationChangeStatements
+import mobi.giza.compose.nostr.confederation.ConfederationKinds
+import com.vitorpamplona.quartz.nip01Core.metadata.MetadataEvent
+import com.vitorpamplona.quartz.nip10Notes.TextNoteEvent
+import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.ui.graphics.vector.ImageVector
 import org.jetbrains.compose.resources.stringResource
 
 /**
- * A formed confederation, seen from one of its member groups (docs/confederation-profile.md, D1):
- * its profile, the groups it is made of, and the changes to its profile, with the way to propose one.
+ * A formed confederation, seen from one of its member groups (docs/confederation-profile.md, D1;
+ * docs/confederation-proposals.md): its profile, the groups it is made of, the proposals for it to
+ * sign something, its posts and its charter.
+ *
+ * Whatever the confederation signs -- a new profile, a post, its charter -- goes one way: an admin
+ * proposes it from their group, the group's quorum signs the proposal to every member group, the
+ * others endorse or object by theirs, and the confederation signs once enough have endorsed. So every
+ * way to propose here is open to the same people, and leads to the group's signing session.
  *
  * Every member of a member group can open it. Members who are not admins hold none of the groups'
- * statements, so for them it shows what is public -- the charter's groups and the signed profile --
- * and says why the changes are missing rather than showing none.
+ * statements, so for them it shows what is public -- the charter's groups, the signed profile and
+ * posts -- and says why the proposals are missing rather than showing none.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -149,6 +160,7 @@ fun ConfederationScreen(
     // Read out here: both are composable and an onClick lambda is not.
     val notify = rememberNotifier(rememberCoroutineScope())
     val couldNotProposeCharter = stringResource(Res.string.could_not_propose_the_charter)
+    val toSession: (String) -> Unit = { sessionId -> onNavigateToRoute(FrostSigningRoute(activeUserPublicKey, chatRoomId, sessionId)) }
 
     Scaffold(
         snackbarHost = { SnackbarHost(LocalSnackbarHostState.current) },
@@ -180,12 +192,6 @@ fun ConfederationScreen(
                     Text(text = stringResource(Res.string.confederation_profile), style = MaterialTheme.typography.titleSmall)
                     ConfederationProfileCard(current)
 
-                    current.pendingSessionId?.let { sessionId ->
-                        Text(text = stringResource(Res.string.waiting_for_the_group_to_sign_its_answer))
-                        TextButton(onClick = { onNavigateToRoute(FrostSigningRoute(activeUserPublicKey, chatRoomId, sessionId)) }) {
-                            Text(stringResource(Res.string.open_the_signing_session))
-                        }
-                    }
                     if (current.readsChanges) {
                         Button(
                             modifier = Modifier.fillMaxWidth(),
@@ -233,29 +239,35 @@ fun ConfederationScreen(
                         )
                     }
 
-                    // The changes to its profile: only the groups' admins hold them.
+                    // What it has been asked to sign, of every kind: only the groups' admins hold them.
                     HorizontalDivider()
-                    Text(text = stringResource(Res.string.profile_changes), style = MaterialTheme.typography.titleSmall)
+                    Text(text = stringResource(Res.string.proposals), style = MaterialTheme.typography.titleSmall)
+                    // A proposal this group is signing now, of whatever kind: one at a time.
+                    current.pendingSessionId?.let { sessionId ->
+                        Text(text = stringResource(Res.string.waiting_for_the_group_to_sign_its_answer))
+                        TextButton(onClick = { toSession(sessionId) }) {
+                            Text(stringResource(Res.string.open_the_signing_session))
+                        }
+                    }
                     when {
-                        !current.readsChanges -> EmptyState(message = stringResource(Res.string.only_admins_see_profile_changes))
-                        current.changes.isEmpty() -> EmptyState(message = stringResource(Res.string.no_profile_changes_yet))
+                        !current.readsChanges -> EmptyState(message = stringResource(Res.string.only_admins_see_proposals))
+                        current.changes.isEmpty() -> EmptyState(message = stringResource(Res.string.no_proposals_yet))
                         else -> current.changes.forEach { change ->
-                            ProfileChangeCard(
+                            ProposalCard(
                                 status = change,
                                 proposer = current.names[change.change.proposingGroup] ?: change.change.proposingGroup.take(12),
-                                onClick = { onNavigateToRoute(ConfederationProfileChangeRoute(activeUserPublicKey, chatRoomId, change.change.id)) },
+                                onClick = { onNavigateToRoute(ConfederationChangeRoute(activeUserPublicKey, chatRoomId, change.change.id)) },
                             )
                         }
                     }
 
-                    // Its posts, and the way to propose one for a member who holds a seat
-                    // (docs/confederation-room-removal.md, D9).
+                    // Its posts, and the way to propose one: a proposal from this group like any other.
                     HorizontalDivider()
                     Text(text = stringResource(Res.string.posts), style = MaterialTheme.typography.titleSmall)
-                    if (current.holdsSeat) {
+                    if (current.readsChanges) {
                         Button(
                             modifier = Modifier.fillMaxWidth(),
-                            enabled = identityCanSign,
+                            enabled = current.canEdit && identityCanSign,
                             onClick = { onNavigateToRoute(AddGroupPostRoute(activeUserPublicKey, chatRoomId, relayHint = null, confederationId = confederationId)) },
                         ) {
                             Icon(Icons.Default.Edit, contentDescription = Decorative)
@@ -268,46 +280,26 @@ fun ConfederationScreen(
                         current.posts.forEach { post -> ConfederationPostCard(post) }
                     }
 
-                    // Its charter: the public statement of the groups it is made of.
+                    // Its charter: the public statement of the groups it is made of, proposed like the rest.
                     HorizontalDivider()
                     Text(text = stringResource(Res.string.confederation_charter), style = MaterialTheme.typography.titleSmall)
                     when {
                         current.charterSigned -> Text(stringResource(Res.string.confederation_charter_signed))
-                        current.holdsSeat -> {
+                        current.charterProposed -> Text(stringResource(Res.string.confederation_charter_proposed))
+                        current.readsChanges -> {
                             Text(
                                 text = stringResource(Res.string.the_charter_names_the_groups),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                             TextButton(
-                                enabled = identityCanSign,
-                                onClick = {
-                                    viewModel.proposeCharter(
-                                        onSuccess = { attemptId -> onNavigateToRoute(ConfederationSigningRoute(activeUserPublicKey = activeUserPublicKey, attemptId = attemptId)) },
-                                        onFailure = { notify(couldNotProposeCharter) },
-                                    )
-                                },
+                                enabled = current.canEdit && identityCanSign,
+                                onClick = { viewModel.proposeCharter(onSuccess = toSession, onFailure = { notify(couldNotProposeCharter) }) },
                             ) {
                                 Text(stringResource(Res.string.propose_the_charter))
                             }
                         }
                         else -> Text(stringResource(Res.string.confederation_charter_none))
-                    }
-
-                    // What it is signing, and what it asked this person: a seat's work.
-                    if (current.holdsSeat) {
-                        HorizontalDivider()
-                        Text(text = stringResource(Res.string.confederation_signing_attempts), style = MaterialTheme.typography.titleSmall)
-                        if (current.attempts.isEmpty()) {
-                            EmptyState(message = stringResource(Res.string.nothing_is_being_signed))
-                        } else {
-                            current.attempts.forEach { attempt ->
-                                SigningAttemptCard(
-                                    attempt = attempt,
-                                    onClick = { onNavigateToRoute(ConfederationSigningRoute(activeUserPublicKey = activeUserPublicKey, attemptId = attempt.id)) },
-                                )
-                            }
-                        }
                     }
 
                     HorizontalDivider()
@@ -334,30 +326,6 @@ private fun ConfederationPostCard(post: GroupPost) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             },
-        )
-    }
-}
-
-@Composable
-private fun SigningAttemptCard(attempt: ConfederationUIState.Attempt, onClick: () -> Unit) {
-    val summary = attempt.event?.let { ProposedEvent.summarize(it) }
-    Card(modifier = Modifier.fillMaxWidth(), onClick = onClick) {
-        ListItem(
-            overlineContent = {
-                Text(
-                    stringResource(
-                        when {
-                            attempt.stage == ConfederationSigningStage.COMPLETE -> Res.string.signing_complete
-                            attempt.stage == ConfederationSigningStage.FAILED -> Res.string.signing_failed
-                            attempt.awaitingYou -> Res.string.waiting_for_your_answer
-                            else -> Res.string.signing_in_progress
-                        }
-                    )
-                )
-            },
-            headlineContent = { Text(text = summary?.label.orEmpty(), maxLines = 1, overflow = TextOverflow.Ellipsis) },
-            supportingContent = summary?.detail?.let { detail -> { Text(text = detail, maxLines = 2, overflow = TextOverflow.Ellipsis) } },
-            trailingContent = { Icon(Icons.Default.ChevronRight, contentDescription = Decorative) },
         )
     }
 }
@@ -397,13 +365,14 @@ private fun ConfederationProfileCard(state: ConfederationUIState.Loaded) {
     }
 }
 
+/** One proposal: what it would have the confederation sign, where it stands, who proposed it and how far it has got. */
 @Composable
-private fun ProfileChangeCard(status: ConfederationProfileChangeStatus, proposer: String, onClick: () -> Unit) {
-    val name = mobi.giza.compose.managers.ConfederationProfileRefusal.metadataOf(status.change.profile)?.anyName()?.takeIf { it.isNotBlank() }
+private fun ProposalCard(status: ConfederationChangeStatus, proposer: String, onClick: () -> Unit) {
     Card(modifier = Modifier.fillMaxWidth(), onClick = onClick) {
         ListItem(
-            headlineContent = { Text(text = name ?: stringResource(Res.string.no_name_on_this_profile), maxLines = 1, overflow = TextOverflow.Ellipsis) },
-            overlineContent = { Text(changeStateLabel(status.state)) },
+            leadingContent = { Icon(proposalIcon(status.change.kind), contentDescription = Decorative) },
+            headlineContent = { Text(text = proposalHeadline(status.change), maxLines = 2, overflow = TextOverflow.Ellipsis) },
+            overlineContent = { Text(stringResource(Res.string.proposal_overline, proposalKindLabel(status.change.kind), changeStateLabel(status))) },
             supportingContent = {
                 Column {
                     Text(stringResource(Res.string.confederation_proposed_by, proposer))
@@ -425,24 +394,50 @@ private fun ProfileChangeCard(status: ConfederationProfileChangeStatus, proposer
 }
 
 @Composable
-internal fun changeStateLabel(state: ConfederationProfileChangeState): String = stringResource(
-    when (state) {
-        ConfederationProfileChangeState.OPEN -> Res.string.change_open
-        ConfederationProfileChangeState.ENDORSED -> Res.string.change_endorsed
-        ConfederationProfileChangeState.PUBLISHED -> Res.string.change_published
-        ConfederationProfileChangeState.SUPERSEDED -> Res.string.change_superseded
-        ConfederationProfileChangeState.DECLINED -> Res.string.change_declined
-        ConfederationProfileChangeState.WITHDRAWN -> Res.string.change_withdrawn
-        ConfederationProfileChangeState.EXPIRED -> Res.string.change_expired
+internal fun changeStateLabel(status: ConfederationChangeStatus): String = stringResource(
+    when (status.state) {
+        ConfederationChangeState.OPEN -> Res.string.change_open
+        ConfederationChangeState.ENDORSED -> Res.string.change_endorsed
+        ConfederationChangeState.PUBLISHED -> if (status.change.kind == TextNoteEvent.KIND) Res.string.change_posted else Res.string.change_published
+        ConfederationChangeState.SUPERSEDED ->
+            if (status.change.kind == ConfederationKinds.CHARTER) Res.string.change_superseded_charter else Res.string.change_superseded
+        ConfederationChangeState.DECLINED -> Res.string.change_declined
+        ConfederationChangeState.WITHDRAWN -> Res.string.change_withdrawn
+        ConfederationChangeState.EXPIRED -> Res.string.change_expired
     }
 )
 
+/** What kind of thing a proposal would have the confederation sign. */
 @Composable
-internal fun problemText(problem: ProfileChangeProblem): String = when (problem) {
-    ProfileChangeProblem.NoRecord -> stringResource(Res.string.profile_problem_no_record)
-    ProfileChangeProblem.NotMember -> stringResource(Res.string.profile_problem_not_member)
-    ProfileChangeProblem.CannotSign -> stringResource(Res.string.profile_problem_cannot_sign)
-    ProfileChangeProblem.NotAdmin -> stringResource(Res.string.profile_problem_not_admin)
-    ProfileChangeProblem.NoInbox -> stringResource(Res.string.profile_problem_no_inbox)
-    is ProfileChangeProblem.GroupWithoutInbox -> stringResource(Res.string.profile_problem_group_without_inbox, problem.name)
+internal fun proposalKindLabel(kind: Int): String = stringResource(
+    when (kind) {
+        MetadataEvent.KIND -> Res.string.proposal_kind_profile
+        ConfederationKinds.CHARTER -> Res.string.proposal_kind_charter
+        else -> Res.string.proposal_kind_post
+    }
+)
+
+internal fun proposalIcon(kind: Int): ImageVector = when (kind) {
+    MetadataEvent.KIND -> Icons.Default.AccountCircle
+    ConfederationKinds.CHARTER -> Icons.Default.Groups
+    else -> Icons.Default.Edit
+}
+
+/** A proposal in a line: a profile by the name it would give, a post by its words, the charter as itself. */
+@Composable
+internal fun proposalHeadline(change: ConfederationChangeStatements.Change): String = when (change.kind) {
+    MetadataEvent.KIND -> mobi.giza.compose.managers.ConfederationChangeRefusal.metadataOf(change.event)?.anyName()?.takeIf { it.isNotBlank() }
+        ?: stringResource(Res.string.no_name_on_this_profile)
+    ConfederationKinds.CHARTER -> stringResource(Res.string.proposal_charter_headline)
+    else -> change.event.content
+}
+
+@Composable
+internal fun problemText(problem: ChangeProblem): String = when (problem) {
+    ChangeProblem.NoRecord -> stringResource(Res.string.profile_problem_no_record)
+    ChangeProblem.NotMember -> stringResource(Res.string.profile_problem_not_member)
+    ChangeProblem.CannotSign -> stringResource(Res.string.profile_problem_cannot_sign)
+    ChangeProblem.NotAdmin -> stringResource(Res.string.profile_problem_not_admin)
+    ChangeProblem.NoInbox -> stringResource(Res.string.profile_problem_no_inbox)
+    is ChangeProblem.GroupWithoutInbox -> stringResource(Res.string.profile_problem_group_without_inbox, problem.name)
 }

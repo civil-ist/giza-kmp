@@ -12,13 +12,11 @@ import mobi.giza.compose.ui.composable.navigation.routes.ConfederationsRoute
 import mobi.giza.compose.ui.composable.navigation.routes.ConfederationProposalRoute
 import mobi.giza.compose.ui.composable.navigation.routes.ConfederationRoute
 import mobi.giza.compose.ui.composable.navigation.routes.EditConfederationProfileRoute
-import mobi.giza.compose.ui.composable.navigation.routes.ConfederationProfileChangeRoute
+import mobi.giza.compose.ui.composable.navigation.routes.ConfederationChangeRoute
 import mobi.giza.compose.ui.composable.ConfederationScreen
 import mobi.giza.compose.ui.composable.EditConfederationProfileScreen
-import mobi.giza.compose.ui.composable.ConfederationProfileChangeScreen
+import mobi.giza.compose.ui.composable.ConfederationChangeScreen
 import mobi.giza.compose.ui.composable.navigation.routes.ConfederationRitualRoute
-import mobi.giza.compose.ui.composable.navigation.routes.ConfederationSigningRoute
-import mobi.giza.compose.ui.composable.ConfederationSigningScreen
 import mobi.giza.compose.ui.composable.ConfederationRitualScreen
 import mobi.giza.compose.ui.composable.ConfederationProposalScreen
 import mobi.giza.compose.ui.composable.navigation.routes.ProposeConfederationRoute
@@ -1401,25 +1399,16 @@ fun GizaNavHost(
                     onNavigateBack = { navController.popBackStack() }
                 )
             }
-            composable<ConfederationProfileChangeRoute> { backStackEntry ->
-                val route = backStackEntry.toRoute<ConfederationProfileChangeRoute>()
+            composable<ConfederationChangeRoute> { backStackEntry ->
+                val route = backStackEntry.toRoute<ConfederationChangeRoute>()
 
-                ConfederationProfileChangeScreen(
+                ConfederationChangeScreen(
                     activeUserPublicKey = route.activeUserPublicKey,
                     chatRoomId = route.chatRoomId,
                     changeId = route.changeId,
                     chatRepository = databaseChatRepository,
                     confederationRepository = databaseConfederationRepository,
                     onNavigateToRoute = { actionRoute -> navController.navigate(route = actionRoute) },
-                    onNavigateBack = { navController.popBackStack() }
-                )
-            }
-            composable<ConfederationSigningRoute> { backStackEntry ->
-                val route = backStackEntry.toRoute<ConfederationSigningRoute>()
-
-                ConfederationSigningScreen(
-                    attemptId = route.attemptId,
-                    confederationRepository = databaseConfederationRepository,
                     onNavigateBack = { navController.popBackStack() }
                 )
             }

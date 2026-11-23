@@ -24,8 +24,8 @@ import mobi.giza.compose.managers.ConfederationStatementFixture.key
 import mobi.giza.compose.managers.ConfederationStatementFixture.npub
 import mobi.giza.compose.managers.ConfederationStatementFixture.seal
 import mobi.giza.compose.nostr.confederation.ConfederationKinds
-import mobi.giza.compose.nostr.confederation.ConfederationProfileChangeState
-import mobi.giza.compose.nostr.confederation.ConfederationProfileStatements
+import mobi.giza.compose.nostr.confederation.ConfederationChangeState
+import mobi.giza.compose.nostr.confederation.ConfederationChangeStatements
 
 /** A confederation's profile changes, filed and read back (docs/confederation-profile.md, Phase 1). */
 class ConfederationProfileStorageJvmTest {
@@ -41,7 +41,7 @@ class ConfederationProfileStorageJvmTest {
     private val atlas = npub(atlasKey)
     private val now = Clock.System.now().epochSeconds
 
-    private fun changeRumor(content: String = """{"name":"Atlas"}""", createdAt: Long = now) = ConfederationProfileStatements.change(
+    private fun changeRumor(content: String = """{"name":"Atlas"}""", createdAt: Long = now) = ConfederationChangeStatements.change(
         npub(agora), listOf(npub(polis), npub(ekklesia)), atlas, 2, null, emptyArray(), content, createdAt,
         createdAt + ConfederationKinds.DEFAULT_CHANGE_EXPIRY_SECONDS,
     )
@@ -59,8 +59,8 @@ class ConfederationProfileStorageJvmTest {
         val rumor = changeRumor()
         assertTrue(file(agora, rumor))
         assertFalse(file(agora, rumor), "a second copy is the same one")
-        val change = ConfederationProfileStatements.parseChange(rumor)!!
-        assertTrue(file(polis, ConfederationProfileStatements.endorsement(npub(polis), change, now + 1)))
+        val change = ConfederationChangeStatements.parseChange(rumor)!!
+        assertTrue(file(polis, ConfederationChangeStatements.endorsement(npub(polis), change, now + 1)))
 
         val row = assertNotNull(db.confederationDao().getEvent(rumor.id))
         assertEquals(atlas, row.confederationId)
@@ -68,7 +68,7 @@ class ConfederationProfileStorageJvmTest {
         assertEquals(2, db.confederationDao().getEventsForConfederation(atlas).size)
         assertEquals(emptyList(), db.confederationDao().getProposals(), "not a formation proposal")
 
-        assertEquals(ConfederationProfileChangeState.ENDORSED, ConfederationProfileManager.status(db, rumor.id)?.state)
+        assertEquals(ConfederationChangeState.ENDORSED, ConfederationProfileManager.status(db, rumor.id)?.state)
     }
 
     @Test
@@ -80,8 +80,8 @@ class ConfederationProfileStorageJvmTest {
 
     @Test
     fun `a voucher is filed only if its group's key signed it`() = runBlocking {
-        val change = ConfederationProfileStatements.parseChange(changeRumor())!!
-        val voucher = signed(polis, ConfederationProfileStatements.voucherTemplate(change, now + 1))
+        val change = ConfederationChangeStatements.parseChange(changeRumor())!!
+        val voucher = signed(polis, ConfederationChangeStatements.voucherTemplate(change, now + 1))
         assertTrue(ConfederationProfileManager.recordVoucher(db, voucher))
 
         val forged = Event(voucher.id, npub(ekklesia), voucher.createdAt, voucher.kind, voucher.tags, voucher.content, voucher.sig)
@@ -98,19 +98,19 @@ class ConfederationProfileStorageJvmTest {
         val newer = changeRumor("""{"name":"Atlas of the Coast"}""", createdAt = now)
         file(agora, older)
         file(agora, newer)
-        val profile = ConfederationProfileStatements.parseChange(newer)!!.profile
+        val profile = ConfederationChangeStatements.parseChange(newer)!!.event
         val signedProfile = signed(atlasKey, EventTemplate(profile.createdAt, profile.kind, profile.tags, profile.content))
         assertEquals(profile.id, signedProfile.id)
         assertTrue(ConfederationProfileManager.recordProfile(db, signedProfile, newer.id), "filed with no room for the confederation")
         assertFalse(ConfederationProfileManager.recordProfile(db, Event(signedProfile.id, atlas, signedProfile.createdAt, 0, signedProfile.tags, signedProfile.content, "00".repeat(64))))
 
         val states = ConfederationProfileManager.statusesOf(db, atlas).associate { it.change.id to it.state }
-        assertEquals(ConfederationProfileChangeState.PUBLISHED, states[newer.id])
-        assertEquals(ConfederationProfileChangeState.SUPERSEDED, states[older.id])
+        assertEquals(ConfederationChangeState.PUBLISHED, states[newer.id])
+        assertEquals(ConfederationChangeState.SUPERSEDED, states[older.id])
         assertEquals(listOf(newer.id, older.id), ConfederationProfileManager.statusesOf(db, atlas).map { it.change.id }, "newest first")
 
         val repository = DatabaseConfederationRepository(db, this)
-        assertEquals(listOf(newer.id, older.id), repository.observeProfileChanges(atlas).first().map { it.change.id })
-        assertEquals(ConfederationProfileChangeState.SUPERSEDED, repository.observeProfileChange(older.id).first()?.state)
+        assertEquals(listOf(newer.id, older.id), repository.observeChanges(atlas).first().map { it.change.id })
+        assertEquals(ConfederationChangeState.SUPERSEDED, repository.observeChange(older.id).first()?.state)
     }
 }

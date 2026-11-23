@@ -21,8 +21,8 @@ import mobi.giza.compose.database.model.FrostSigningSession
 import mobi.giza.compose.extensions.toHex
 import mobi.giza.compose.nostr.confederation.ConfederationCharterEvent
 import mobi.giza.compose.nostr.confederation.ConfederationKinds
-import mobi.giza.compose.nostr.confederation.ConfederationProfileChangeState
-import mobi.giza.compose.nostr.confederation.ConfederationProfileStatements
+import mobi.giza.compose.nostr.confederation.ConfederationChangeState
+import mobi.giza.compose.nostr.confederation.ConfederationChangeStatements
 import mobi.giza.compose.nostr.frost.FrostSigningEvents
 
 /**
@@ -69,7 +69,7 @@ class ConfederationProfileStatementJvmTest {
         network.signed(agora, except) { device ->
             ConfederationProfileManager.proposeChange(device.db, device.room(), device.publicKey, atlas, emptyArray(), content).id
         }
-        return agora.devices[0].db.confederationDao().getEventsForConfederation(atlas).single { it.kind == ConfederationKinds.PROFILE_CHANGE }.id
+        return agora.devices[0].db.confederationDao().getEventsForConfederation(atlas).single { it.kind == ConfederationKinds.CHANGE }.id
     }
 
     private suspend fun states(changeId: HexKey) = network.everyDevice.map { ConfederationProfileManager.status(it.db, changeId)?.state }.toSet()
@@ -79,11 +79,11 @@ class ConfederationProfileStatementJvmTest {
     @Test
     fun `a change reaches every admin of every group, and the proposer's quorum vouches for it`() = runBlocking<Unit> {
         val changeId = proposeChange()
-        assertEquals(setOf(ConfederationProfileChangeState.OPEN), states(changeId))
+        assertEquals(setOf(ConfederationChangeState.OPEN), states(changeId))
         network.everyDevice.forEach { device ->
             val status = assertNotNull(ConfederationProfileManager.status(device.db, changeId), "on ${device.name}")
             assertEquals(listOf(agora.roomId), status.endorsers)
-            assertEquals("Atlas of the Coast", ConfederationProfileRefusal.metadataOf(status.change.profile)?.anyName())
+            assertEquals("Atlas of the Coast", ConfederationChangeRefusal.metadataOf(status.change.event)?.anyName())
         }
         // Agora's voucher, signed in the same session, is on Agora's devices and nobody else's.
         agora.devices.forEach { assertEquals(setOf(agora.roomId), ConfederationProfileManager.status(it.db, changeId)!!.vouchers.keys) }
@@ -96,7 +96,7 @@ class ConfederationProfileStatementJvmTest {
     fun `a second group's endorsement makes it endorsed everywhere`() = runBlocking {
         val changeId = proposeChange()
         network.signed(polis) { ConfederationProfileManager.proposeEndorsement(it.db, it.room(), it.publicKey, changeId).id }
-        assertEquals(setOf(ConfederationProfileChangeState.ENDORSED), states(changeId))
+        assertEquals(setOf(ConfederationChangeState.ENDORSED), states(changeId))
         polis.devices.forEach { assertEquals(setOf(polis.roomId), ConfederationProfileManager.status(it.db, changeId)!!.vouchers.keys) }
     }
 
@@ -104,9 +104,9 @@ class ConfederationProfileStatementJvmTest {
     fun `two objections out of three decline it, and the proposer can withdraw one still open`() = runBlocking {
         val changeId = proposeChange()
         network.signed(polis) { ConfederationProfileManager.proposeObjection(it.db, it.room(), it.publicKey, changeId, "Too long").id }
-        assertEquals(setOf(ConfederationProfileChangeState.OPEN), states(changeId))
+        assertEquals(setOf(ConfederationChangeState.OPEN), states(changeId))
         network.signed(agora) { ConfederationProfileManager.proposeObjection(it.db, it.room(), it.publicKey, changeId).id }
-        assertEquals(setOf(ConfederationProfileChangeState.WITHDRAWN), states(changeId))
+        assertEquals(setOf(ConfederationChangeState.WITHDRAWN), states(changeId))
     }
 
     @Test
@@ -165,56 +165,56 @@ class ConfederationProfileStatementJvmTest {
         val newer = signed(atlasKey, EventTemplate(now - 30, 0, emptyArray(), """{"name":"Atlas"}"""))
         ConfederationProfileManager.recordProfile(signer.db, newer)
         val session = propose { ConfederationProfileManager.proposeChange(it.db, it.room(), it.publicKey, atlas, emptyArray(), profile) }
-        assertDeclined(signer, agora.roomId, session.id, ConfederationProfileRefusal.STALE)
+        assertDeclined(signer, agora.roomId, session.id, ConfederationChangeRefusal.STALE)
     }
 
     @Test
     fun `a device that has never heard of the confederation declines`() = runBlocking {
         signer.db.confederationDao().getCharters(atlas).forEach { signer.db.confederationDao().deleteEvent(it.id) }
         val session = propose { ConfederationProfileManager.proposeChange(it.db, it.room(), it.publicKey, atlas, emptyArray(), profile) }
-        assertDeclined(signer, agora.roomId, session.id, ConfederationProfileRefusal.UNKNOWN_CONFEDERATION)
+        assertDeclined(signer, agora.roomId, session.id, ConfederationChangeRefusal.UNKNOWN_CONFEDERATION)
     }
 
     @Test
     fun `a profile nothing could show is declined`() = runBlocking {
         val session = propose { ConfederationProfileManager.proposeChange(it.db, it.room(), it.publicKey, atlas, emptyArray(), "not a profile") }
-        assertDeclined(signer, agora.roomId, session.id, ConfederationProfileRefusal.UNREADABLE)
+        assertDeclined(signer, agora.roomId, session.id, ConfederationChangeRefusal.UNREADABLE)
     }
 
     @Test
     fun `a voucher for anything but exactly the change is declined`() = runBlocking {
         val session = propose { device ->
-            val rumor = ConfederationProfileStatements.change(
+            val rumor = ConfederationChangeStatements.change(
                 agora.roomId, listOf(polis.roomId, ekklesia.roomId), atlas, 2, null, emptyArray(), profile, now, now + 1000,
             )
-            val other = ConfederationProfileStatements.parseChange(
-                ConfederationProfileStatements.change(agora.roomId, listOf(polis.roomId, ekklesia.roomId), atlas, 2, null, emptyArray(), "{}", now, now + 1000),
+            val other = ConfederationChangeStatements.parseChange(
+                ConfederationChangeStatements.change(agora.roomId, listOf(polis.roomId, ekklesia.roomId), atlas, 2, null, emptyArray(), "{}", now, now + 1000),
             )!!
             ConfederationManager.proposeStatement(
                 device.db, device.room(), device.publicKey, rumor, listOf(polis.roomId, ekklesia.roomId), invitation = null,
-                extra = listOf(ConfederationProfileStatements.voucherTemplate(other, now)),
+                extra = listOf(ConfederationChangeStatements.voucherTemplate(other, now)),
             )
         }
-        assertDeclined(signer, agora.roomId, session.id, ConfederationProfileRefusal.VOUCHER)
+        assertDeclined(signer, agora.roomId, session.id, ConfederationChangeRefusal.VOUCHER)
     }
 
     @Test
     fun `a change with no voucher is declined`() = runBlocking {
         val session = propose { device ->
-            val rumor = ConfederationProfileStatements.change(
+            val rumor = ConfederationChangeStatements.change(
                 agora.roomId, listOf(polis.roomId, ekklesia.roomId), atlas, 2, null, emptyArray(), profile, now, now + 1000,
             )
             ConfederationManager.proposeStatement(device.db, device.room(), device.publicKey, rumor, listOf(polis.roomId, ekklesia.roomId), invitation = null)
         }
-        assertDeclined(signer, agora.roomId, session.id, ConfederationProfileRefusal.VOUCHER)
+        assertDeclined(signer, agora.roomId, session.id, ConfederationChangeRefusal.VOUCHER)
     }
 
     @Test
     fun `a voucher asked for on its own is declined`() = runBlocking {
-        val change = ConfederationProfileStatements.parseChange(
-            ConfederationProfileStatements.change(agora.roomId, listOf(polis.roomId, ekklesia.roomId), atlas, 2, null, emptyArray(), profile, now, now + 1000),
+        val change = ConfederationChangeStatements.parseChange(
+            ConfederationChangeStatements.change(agora.roomId, listOf(polis.roomId, ekklesia.roomId), atlas, 2, null, emptyArray(), profile, now, now + 1000),
         )!!
-        val session = propose { FrostSigningManager.proposeSigningBatch(it.db, it.room(), it.publicKey, listOf(ConfederationProfileStatements.voucherTemplate(change, now))) }
+        val session = propose { FrostSigningManager.proposeSigningBatch(it.db, it.room(), it.publicKey, listOf(ConfederationChangeStatements.voucherTemplate(change, now))) }
         assertDeclined(signer, agora.roomId, session.id, ConfederationRefusal.SHAPE)
     }
 
@@ -224,12 +224,12 @@ class ConfederationProfileStatementJvmTest {
         network.signed(polis) { ConfederationProfileManager.proposeObjection(it.db, it.room(), it.publicKey, changeId).id }
         val again = ConfederationProfileManager.proposeEndorsement(polis.devices[0].db, polis.devices[0].room(), polis.devices[0].publicKey, changeId)
         polis.harness.pump()
-        assertDeclined(polis.devices[1], polis.roomId, again.id, ConfederationProfileRefusal.ANSWERED)
+        assertDeclined(polis.devices[1], polis.roomId, again.id, ConfederationChangeRefusal.ANSWERED)
 
         network.signed(ekklesia) { ConfederationProfileManager.proposeObjection(it.db, it.room(), it.publicKey, changeId).id }
-        assertEquals(setOf(ConfederationProfileChangeState.DECLINED), states(changeId))
+        assertEquals(setOf(ConfederationChangeState.DECLINED), states(changeId))
         val late = ConfederationProfileManager.proposeObjection(agora.devices[0].db, agora.devices[0].room(), agora.devices[0].publicKey, changeId)
         agora.harness.pump()
-        assertDeclined(agora.devices[1], agora.roomId, late.id, ConfederationProfileRefusal.CLOSED)
+        assertDeclined(agora.devices[1], agora.roomId, late.id, ConfederationChangeRefusal.CLOSED)
     }
 }

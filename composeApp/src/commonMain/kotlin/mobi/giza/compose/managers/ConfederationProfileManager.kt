@@ -16,20 +16,23 @@ import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
 import mobi.giza.compose.nostr.confederation.ConfederationCharterEvent
 import mobi.giza.compose.nostr.GroupNostrProfile
 import mobi.giza.compose.nostr.confederation.ConfederationKinds
-import mobi.giza.compose.nostr.confederation.ConfederationProfileChangeStatus
-import mobi.giza.compose.nostr.confederation.ConfederationProfileStatements
+import mobi.giza.compose.nostr.confederation.ConfederationChangeStatus
+import mobi.giza.compose.nostr.confederation.ConfederationChangeStatements
 import mobi.giza.compose.nostr.frost.GroupKeyStateEvent
 import mobi.giza.compose.nostr.inbox.InboxSeal
+import mobi.giza.compose.repository.ChangeProblem
 
 /**
- * A formed confederation's profile, decided by its groups (docs/confederation-profile.md): filing
- * what the groups say about a change, and reading back where each change stands.
+ * What a formed confederation signs, decided by its groups (docs/confederation-profile.md,
+ * docs/confederation-proposals.md): filing what the groups say about a proposal -- a new profile, a
+ * post, its charter -- and reading back where each stands; and the confederation's profile itself.
  *
- * A change, an endorsement and an objection are rumors one group seals to every other through their
- * inboxes, as the formation's statements are; a voucher is the one thing a group signs that can be
- * shown to anyone, and it is what the confederation's role holders act on (D5). All of them are
- * filed in `ConfederationEvent` under the confederation they are about, the change's id standing as
- * their `proposalId`.
+ * A proposal (a "change", as the code has called it since it carried only profiles), an endorsement
+ * and an objection are rumors one group seals to every other through their inboxes, as the
+ * formation's statements are; a voucher is the one thing a group signs that can be shown to anyone,
+ * and it is what the confederation's role holders act on (D5). All of them are filed in
+ * `ConfederationEvent` under the confederation they are about, the proposal's id standing as their
+ * `proposalId`.
  */
 object ConfederationProfileManager {
     private val logger = Logger.withTag("ConfederationProfileManager")
@@ -44,14 +47,14 @@ object ConfederationProfileManager {
      * the group's word. Callers have opened it already; this checks again.
      */
     suspend fun recordStatement(database: GizaDatabase, rumor: Event, seal: Event?, inboxRoomId: String?): Boolean {
-        if (rumor.kind !in ConfederationKinds.PROFILE_CHANGE_KINDS) return false
+        if (rumor.kind !in ConfederationKinds.CHANGE_KINDS) return false
         if (seal != null && (!seal.verify() || !seal.pubKey.equals(rumor.pubKey, ignoreCase = true))) {
             logger.w("Profile statement ${rumor.id.take(8)} came in a seal that is not its author's; dropping")
             return false
         }
         val (changeId, confederation) = when (rumor.kind) {
-            ConfederationKinds.PROFILE_CHANGE -> ConfederationProfileStatements.parseChange(rumor)?.let { it.id to it.confederation }
-            else -> ConfederationProfileStatements.parseAnswer(rumor)?.let { it.changeId to it.confederation }
+            ConfederationKinds.CHANGE -> ConfederationChangeStatements.parseChange(rumor)?.let { it.id to it.confederation }
+            else -> ConfederationChangeStatements.parseAnswer(rumor)?.let { it.changeId to it.confederation }
         } ?: run {
             logger.w("Profile statement ${rumor.id.take(8)} of kind ${rumor.kind} is not well formed; dropping")
             return false
@@ -73,7 +76,7 @@ object ConfederationProfileManager {
         // its change had nothing to name, so the change writes their lines now: wraps arrive in any order.
         if (filed) runCatching {
             announce(database, rumor, changeId)
-            if (rumor.kind == ConfederationKinds.PROFILE_CHANGE) {
+            if (rumor.kind == ConfederationKinds.CHANGE) {
                 database.confederationDao().getEventsForProposal(changeId)
                     .filter { it.kind == ConfederationKinds.ENDORSEMENT || it.kind == ConfederationKinds.OBJECTION }
                     .forEach { announce(database, it.toEvent(), changeId) }
@@ -94,17 +97,23 @@ object ConfederationProfileManager {
             val roomId = room.chatRoom.id
             val who = ConfederationManager.nameOf(database, statement.pubKey, roomId)
             val proposer = ConfederationManager.nameOf(database, change.proposingGroup, roomId).let { if (it == "This group") "this group" else it }
+            val what = whatIsProposed(change.event, name)
+            val proposal = when (change.kind) {
+                MetadataEvent.KIND -> "change to $name's profile"
+                ConfederationKinds.CHARTER -> "proposal of $name's charter"
+                else -> "post for $name"
+            }
             val (type, content) = when (statement.kind) {
-                ConfederationKinds.PROFILE_CHANGE -> ChatMessage.TYPE_CONFEDERATION_PROFILE_PROPOSED to
-                    if (statement.pubKey == roomId) "This group proposed a new profile for $name" else "$who proposes a new profile for $name"
+                ConfederationKinds.CHANGE -> ChatMessage.TYPE_CONFEDERATION_PROFILE_PROPOSED to
+                    if (statement.pubKey == roomId) "This group proposed $what" else "$who proposes $what"
                 ConfederationKinds.ENDORSEMENT -> ChatMessage.TYPE_CONFEDERATION_PROFILE_ENDORSED to
-                    "$who endorsed $proposer's change to $name's profile"
+                    "$who endorsed $proposer's $proposal"
                 ConfederationKinds.OBJECTION -> {
-                    val reason = ConfederationProfileStatements.parseAnswer(statement)?.reason?.takeIf { it.isNotBlank() }?.let { ": $it" } ?: ""
+                    val reason = ConfederationChangeStatements.parseAnswer(statement)?.reason?.takeIf { it.isNotBlank() }?.let { ": $it" } ?: ""
                     ChatMessage.TYPE_CONFEDERATION_PROFILE_OBJECTED to if (statement.pubKey == change.proposingGroup) {
-                        "$who withdrew its change to $name's profile$reason"
+                        "$who withdrew its $proposal$reason"
                     } else {
-                        "$who objected to $proposer's change to $name's profile$reason"
+                        "$who objected to $proposer's $proposal$reason"
                     }
                 }
                 else -> return@forEach
@@ -126,12 +135,19 @@ object ConfederationProfileManager {
         }
     }
 
+    /** What a line calls [event], proposed for [name] to sign: "a new profile for Atlas", "a post for Atlas", "Atlas's charter". */
+    fun whatIsProposed(event: Event, name: String): String = when (event.kind) {
+        MetadataEvent.KIND -> "a new profile for $name"
+        ConfederationKinds.CHARTER -> "$name's charter"
+        else -> "a post for $name"
+    }
+
     /**
      * Files [voucher] if it is well formed and its group's key signed it. Returns whether it was new.
      * Anyone can check one: it needs nothing but the group's npub (Phase 0, check 5).
      */
     suspend fun recordVoucher(database: GizaDatabase, voucher: Event): Boolean {
-        val parsed = ConfederationProfileStatements.parseVoucher(voucher) ?: run {
+        val parsed = ConfederationChangeStatements.parseVoucher(voucher) ?: run {
             logger.w("Voucher ${voucher.id.take(8)} is not well formed; dropping")
             return false
         }
@@ -166,7 +182,7 @@ object ConfederationProfileManager {
             return false
         }
         val change = changeId ?: database.confederationDao().getEventsForConfederation(signed.pubKey)
-            .firstOrNull { it.kind == ConfederationKinds.PROFILE_CHANGE && ConfederationProfileStatements.parseChange(it.toEvent())?.profileId == signed.id }?.id
+            .firstOrNull { it.kind == ConfederationKinds.CHANGE && ConfederationChangeStatements.parseChange(it.toEvent())?.eventId == signed.id }?.id
         val filed = database.confederationDao().record(
             ConfederationEvent(
                 id = signed.id,
@@ -202,7 +218,7 @@ object ConfederationProfileManager {
         val profiles = profiles(database, signed.pubKey)
         if (profiles.newest?.second != signed.id) return
         val membership = membership(database, signed.pubKey) ?: return
-        val newName = ConfederationProfileRefusal.metadataOf(signed)?.anyName()?.takeIf { it.isNotBlank() }
+        val newName = ConfederationChangeRefusal.metadataOf(signed)?.anyName()?.takeIf { it.isNotBlank() }
         membership.groups.mapNotNull { database.chatRoomDao().findChatRoomById(it) }.forEach { room ->
             database.chatMessageDao().upsert(
                 ChatMessage(
@@ -235,48 +251,73 @@ object ConfederationProfileManager {
     // ---- reading ---------------------------------------------------------------------------------
 
     /** The change [changeId], if this device holds it. */
-    suspend fun change(database: GizaDatabase, changeId: HexKey): ConfederationProfileStatements.Change? =
+    suspend fun change(database: GizaDatabase, changeId: HexKey): ConfederationChangeStatements.Change? =
         database.confederationDao().getEvent(changeId)
-            ?.takeIf { it.kind == ConfederationKinds.PROFILE_CHANGE }
-            ?.let { ConfederationProfileStatements.parseChange(it.toEvent()) }
+            ?.takeIf { it.kind == ConfederationKinds.CHANGE }
+            ?.let { ConfederationChangeStatements.parseChange(it.toEvent()) }
 
     /** Where [changeId] stands on this device, or null if it does not hold the change. */
-    suspend fun status(database: GizaDatabase, changeId: HexKey, now: Long = Clock.System.now().epochSeconds): ConfederationProfileChangeStatus? {
+    suspend fun status(database: GizaDatabase, changeId: HexKey, now: Long = Clock.System.now().epochSeconds): ConfederationChangeStatus? {
         val change = change(database, changeId) ?: return null
         val rows = database.confederationDao().getEventsForProposal(changeId)
-        return statusOf(change, rows, profiles(database, change.confederation), now)
+        return statusOf(change, rows, signed(database, change.confederation), now)
     }
 
-    /** Every change to [confederationId]'s profile this device holds, newest first, with where each stands. */
-    suspend fun statusesOf(database: GizaDatabase, confederationId: HexKey, now: Long = Clock.System.now().epochSeconds): List<ConfederationProfileChangeStatus> =
-        statusesFrom(database.confederationDao().getEventsForConfederation(confederationId), profiles(database, confederationId), now)
+    /** Every proposal for [confederationId] this device holds, newest first, with where each stands. */
+    suspend fun statusesOf(database: GizaDatabase, confederationId: HexKey, now: Long = Clock.System.now().epochSeconds): List<ConfederationChangeStatus> =
+        statusesFrom(database.confederationDao().getEventsForConfederation(confederationId), signed(database, confederationId), now)
 
-    /** [statusesOf], from rows and signed kind:0s already read: what a flow's emission is handed. */
-    fun statusesFrom(rows: List<ConfederationEvent>, profiles: Profiles, now: Long): List<ConfederationProfileChangeStatus> {
+    /** [statusesOf], from rows and signed events already read: what a flow's emission is handed. */
+    fun statusesFrom(rows: List<ConfederationEvent>, signed: Signed, now: Long): List<ConfederationChangeStatus> {
         val byChange = rows.groupBy { it.proposalId }
-        return rows.filter { it.kind == ConfederationKinds.PROFILE_CHANGE }
+        return rows.filter { it.kind == ConfederationKinds.CHANGE }
             .mapNotNull { row ->
-                val change = ConfederationProfileStatements.parseChange(row.toEvent()) ?: return@mapNotNull null
-                statusOf(change, byChange[change.id].orEmpty(), profiles, now)
+                val change = ConfederationChangeStatements.parseChange(row.toEvent()) ?: return@mapNotNull null
+                statusOf(change, byChange[change.id].orEmpty(), signed, now)
             }
-            .sortedWith(compareByDescending<ConfederationProfileChangeStatus> { it.change.createdAt }.thenByDescending { it.change.id })
+            .sortedWith(compareByDescending<ConfederationChangeStatus> { it.change.createdAt }.thenByDescending { it.change.id })
     }
 
     private fun statusOf(
-        change: ConfederationProfileStatements.Change,
+        change: ConfederationChangeStatements.Change,
         rows: List<ConfederationEvent>,
-        profiles: Profiles,
+        signed: Signed,
         now: Long,
-    ): ConfederationProfileChangeStatus {
+    ): ConfederationChangeStatus {
         val events = rows.map { it.toEvent() }
-        return ConfederationProfileChangeStatus.of(
+        return ConfederationChangeStatus.of(
             change = change,
-            answers = events.mapNotNull { if (it.kind == ConfederationKinds.PROFILE_CHANGE) null else ConfederationProfileStatements.parseAnswer(it) },
-            vouchers = events.filter { it.kind == ConfederationKinds.VOUCHER }.mapNotNull(ConfederationProfileStatements::parseVoucher),
-            newestProfile = profiles.newest,
-            published = change.profileId in profiles.signedIds,
+            answers = events.mapNotNull { if (it.kind == ConfederationKinds.CHANGE) null else ConfederationChangeStatements.parseAnswer(it) },
+            vouchers = events.filter { it.kind == ConfederationKinds.VOUCHER }.mapNotNull(ConfederationChangeStatements::parseVoucher),
+            newestOfKind = when (change.kind) {
+                MetadataEvent.KIND -> signed.profiles.newest
+                ConfederationKinds.CHARTER -> signed.charter
+                else -> null
+            },
+            published = change.eventId in signed.ids,
             now = now,
         )
+    }
+
+    /**
+     * What the confederation has signed that this device holds, as far as a proposal's state needs
+     * it: every id, of a profile, a post or a charter; its profiles; and its charter, if any.
+     */
+    class Signed(val ids: Set<HexKey>, val profiles: Profiles, val charter: Pair<Long, HexKey>?)
+
+    suspend fun signed(database: GizaDatabase, confederationId: HexKey): Signed = signedFrom(
+        confederationId,
+        database.confederationDao().getEventsForConfederation(confederationId),
+        database.confederationDao().getChartersOf(confederationId),
+        profiles(database, confederationId),
+    )
+
+    /** [signed], from rows already read: the confederation's own, and the charters it authored. */
+    fun signedFrom(confederationId: HexKey, rows: List<ConfederationEvent>, charterRows: List<ConfederationEvent>, profiles: Profiles): Signed {
+        val posts = rows.filter { it.kind == com.vitorpamplona.quartz.nip10Notes.TextNoteEvent.KIND && it.pubKey == confederationId }.map { it.id }
+        val charters = charterRows.map { it.toEvent() }.filter { GroupKeyStateEvent.isSignedByRoom(it, confederationId) }
+        val charter = charters.minWithOrNull(compareBy({ it.createdAt }, { it.id }))?.let { it.createdAt to it.id }
+        return Signed(profiles.signedIds + posts + charters.map { it.id }, profiles, charter)
     }
 
     /** The kind:0s a confederation has signed that this device holds: their ids, and the newest. */
@@ -346,13 +387,55 @@ object ConfederationProfileManager {
 
     // ---- proposing -------------------------------------------------------------------------------
 
-    /** What the form says when a profile will not fit one statement to every group (Phase 0, check 3). */
-    fun tooLongFor(groups: Int): String = "This profile is too long to send to $groups groups. Shorten its about."
+    /**
+     * Why [userPublicKey] cannot put a proposal for [confederationId] to the group of [chatRoomId],
+     * or null when they can (D2): the group is one of the confederation's and can sign, they are its
+     * admin and hold its announced inbox key, and every other group has an inbox to be asked through.
+     */
+    suspend fun changeProblem(database: GizaDatabase, chatRoomId: String, userPublicKey: HexKey, confederationId: HexKey): ChangeProblem? {
+        val membership = membership(database, confederationId) ?: return ChangeProblem.NoRecord
+        if (!membership.includes(chatRoomId)) return ChangeProblem.NotMember
+        val room = database.chatRoomDao().findChatRoomById(chatRoomId) ?: return ChangeProblem.NotMember
+        if (room.chatRoom.mlsGroupState == null || room.chatRoom.leftGroupAt != null) return ChangeProblem.CannotSign
+        if (!FrostSigningManager.canSign(database, chatRoomId)) return ChangeProblem.CannotSign
+        if (RoomAdmins.of(database, chatRoomId)?.admins?.contains(userPublicKey) != true) return ChangeProblem.NotAdmin
+        if (ConfederationManager.announcedInboxKey(database, chatRoomId, userPublicKey) == null) return ChangeProblem.NoInbox
+        membership.othersThan(chatRoomId).firstOrNull { !InboxReplies.hasAnnouncedKey(database, it) }?.let {
+            return ChangeProblem.GroupWithoutInbox(ConfederationManager.nameOf(database, it))
+        }
+        return null
+    }
 
     /**
-     * Proposes, in [localChatRoom], that its group propose a new profile for [confederationId]: a kind:0
-     * with [tags] and [content], editing the newest one this device holds (D2). The group's quorum signs
-     * one seal per member group and the voucher that makes it the group's endorsement (D5).
+     * The proposal a signing attempt was signing, read from the event it names: a line written before
+     * lines named the proposal carries the attempt's id. Null when [attemptId] is no attempt, or its
+     * event came from no proposal this device holds.
+     */
+    suspend fun proposalOfAttempt(database: GizaDatabase, attemptId: String): HexKey? {
+        val attempt = database.confederationCeremonyDao().getAttempt(attemptId) ?: return null
+        val eventId = Event.fromJsonOrNull(attempt.eventJson)?.id ?: return null
+        return proposalOfEvent(database, attempt.confederationId, eventId)
+    }
+
+    /** The proposal of [eventId] for [confederationId] to sign, where this device holds it. */
+    suspend fun proposalOfEvent(database: GizaDatabase, confederationId: HexKey, eventId: HexKey): HexKey? =
+        database.confederationDao().getEventsForConfederation(confederationId)
+            .firstOrNull { it.kind == ConfederationKinds.CHANGE && ConfederationChangeStatements.parseChange(it.toEvent())?.eventId == eventId }?.id
+
+    /**
+     * What a form says when what it proposes will not fit one statement to every group (Phase 0,
+     * check 3): the whole event rides in every group's seal.
+     */
+    fun tooLongFor(groups: Int, kind: Int = MetadataEvent.KIND): String = when (kind) {
+        MetadataEvent.KIND -> "This profile is too long to send to $groups groups. Shorten its about."
+        else -> "This post is too long to send to $groups groups. Shorten it."
+    }
+
+    /**
+     * Proposes, in [localChatRoom], that its group propose that [confederationId] sign an event of
+     * [kind] with [tags] and [content] (D2): a kind:0 edits the newest profile this device holds. The
+     * group's quorum signs one seal per member group and the voucher that makes it the group's
+     * endorsement (D5).
      */
     suspend fun proposeChange(
         database: GizaDatabase,
@@ -363,21 +446,44 @@ object ConfederationProfileManager {
         content: String,
         createdAt: Long = Clock.System.now().epochSeconds,
         expiresAt: Long = createdAt + ConfederationKinds.DEFAULT_CHANGE_EXPIRY_SECONDS,
+        kind: Int = MetadataEvent.KIND,
     ): FrostSigningSession {
         val group = localChatRoom.chatRoom.id
         val membership = membership(database, confederationId)
             ?: throw IllegalStateException("This device holds no record of that confederation")
         check(membership.includes(group)) { "This group is not one of ${membership.name}'s" }
-        val base = profiles(database, confederationId).newest?.second
-        val rumor = ConfederationProfileStatements.change(
-            group, membership.othersThan(group), confederationId, membership.threshold, base, tags, content, createdAt, expiresAt,
+        val base = if (kind == MetadataEvent.KIND) profiles(database, confederationId).newest?.second else null
+        val rumor = ConfederationChangeStatements.change(
+            group, membership.othersThan(group), confederationId, membership.threshold, base, tags, content, createdAt, expiresAt, kind,
         )
-        val change = ConfederationProfileStatements.parseChange(rumor) ?: throw IllegalStateException("That profile cannot be proposed")
+        val change = ConfederationChangeStatements.parseChange(rumor) ?: throw IllegalStateException("That cannot be proposed")
         return ConfederationManager.proposeStatement(
             database, localChatRoom, userPublicKey, rumor, change.addressees, invitation = null,
-            extra = listOf(ConfederationProfileStatements.voucherTemplate(change, createdAt)),
-            tooLarge = { tooLongFor(change.groups.size) },
+            extra = listOf(ConfederationChangeStatements.voucherTemplate(change, createdAt)),
+            tooLarge = { tooLongFor(change.groups.size, kind) },
         )
+    }
+
+    /**
+     * The charter [confederationId] would sign, as [membership] knows it: its groups and threshold,
+     * under its name. What a group proposes when the confederation has none.
+     */
+    suspend fun charterTemplate(database: GizaDatabase, confederationId: HexKey): Pair<Array<Array<String>>, String>? {
+        val membership = membership(database, confederationId) ?: return null
+        return ConfederationCharterEvent.assembleTags(membership.name, membership.groups, membership.threshold) to
+            ConfederationCharterEvent.content(membership.name, membership.groups.size)
+    }
+
+    /** Proposes, in [localChatRoom], that the confederation sign its charter (docs/confederation-proposals.md). */
+    suspend fun proposeCharter(
+        database: GizaDatabase,
+        localChatRoom: LocalChatRoom,
+        userPublicKey: HexKey,
+        confederationId: HexKey,
+        createdAt: Long = Clock.System.now().epochSeconds,
+    ): FrostSigningSession {
+        val (tags, content) = charterTemplate(database, confederationId) ?: throw IllegalStateException("This device holds no record of that confederation")
+        return proposeChange(database, localChatRoom, userPublicKey, confederationId, tags, content, createdAt, kind = ConfederationKinds.CHARTER)
     }
 
     /** Proposes that this group endorse [changeId], vouching for its kind:0 (D3, D5). */
@@ -390,11 +496,11 @@ object ConfederationProfileManager {
     ): FrostSigningSession {
         val group = localChatRoom.chatRoom.id
         val (change, invitation) = heldChange(database, changeId, group)
-        val rumor = ConfederationProfileStatements.endorsement(group, change, createdAt)
+        val rumor = ConfederationChangeStatements.endorsement(group, change, createdAt)
         return ConfederationManager.proposeStatement(
             database, localChatRoom, userPublicKey, rumor, change.othersThan(group), invitation,
-            extra = listOf(ConfederationProfileStatements.voucherTemplate(change, createdAt)),
-            tooLarge = { tooLongFor(change.groups.size) },
+            extra = listOf(ConfederationChangeStatements.voucherTemplate(change, createdAt)),
+            tooLarge = { tooLongFor(change.groups.size, change.kind) },
         )
     }
 
@@ -409,15 +515,15 @@ object ConfederationProfileManager {
     ): FrostSigningSession {
         val group = localChatRoom.chatRoom.id
         val (change, invitation) = heldChange(database, changeId, group)
-        val rumor = ConfederationProfileStatements.objection(group, change, reason, createdAt)
+        val rumor = ConfederationChangeStatements.objection(group, change, reason, createdAt)
         return ConfederationManager.proposeStatement(database, localChatRoom, userPublicKey, rumor, change.othersThan(group), invitation)
     }
 
     /** The change [changeId] and the seal that carried it to [group]: null for a change this group made. */
-    private suspend fun heldChange(database: GizaDatabase, changeId: HexKey, group: HexKey): Pair<ConfederationProfileStatements.Change, String?> {
-        val row = database.confederationDao().getEvent(changeId)?.takeIf { it.kind == ConfederationKinds.PROFILE_CHANGE }
+    private suspend fun heldChange(database: GizaDatabase, changeId: HexKey, group: HexKey): Pair<ConfederationChangeStatements.Change, String?> {
+        val row = database.confederationDao().getEvent(changeId)?.takeIf { it.kind == ConfederationKinds.CHANGE }
             ?: throw IllegalStateException("This device does not hold that change")
-        val change = ConfederationProfileStatements.parseChange(row.toEvent()) ?: throw IllegalStateException("That change is not well formed")
+        val change = ConfederationChangeStatements.parseChange(row.toEvent()) ?: throw IllegalStateException("That change is not well formed")
         check(change.names(group)) { "That change is not addressed to this group" }
         return change to row.sealJson
     }

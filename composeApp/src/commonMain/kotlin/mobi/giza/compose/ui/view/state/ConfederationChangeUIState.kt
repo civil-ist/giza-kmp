@@ -2,14 +2,14 @@ package mobi.giza.compose.ui.view.state
 
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
-import mobi.giza.compose.nostr.confederation.ConfederationProfileChangeState
-import mobi.giza.compose.nostr.confederation.ConfederationProfileChangeStatus
+import mobi.giza.compose.nostr.confederation.ConfederationChangeState
+import mobi.giza.compose.nostr.confederation.ConfederationChangeStatus
 
 /** One change to a confederation's profile, seen from one of its groups (docs/confederation-profile.md, D3). */
-sealed interface ConfederationProfileChangeUIState {
+sealed interface ConfederationChangeUIState {
     data class Loaded(
         val localChatRoom: LocalChatRoom,
-        val status: ConfederationProfileChangeStatus,
+        val status: ConfederationChangeStatus,
         val confederationName: String,
         /** Each field that would change, as (field, before, after). */
         val differences: List<Field>,
@@ -19,9 +19,9 @@ sealed interface ConfederationProfileChangeUIState {
         /** An answer this group is being asked to sign, not yet signed: one at a time. */
         val pendingSessionId: String? = null,
         val isActing: Boolean = false,
-    ) : ConfederationProfileChangeUIState {
+    ) : ConfederationChangeUIState {
         private val roomId get() = localChatRoom.chatRoom.id
-        private val live get() = status.state == ConfederationProfileChangeState.OPEN || status.state == ConfederationProfileChangeState.ENDORSED
+        private val live get() = status.state == ConfederationChangeState.OPEN || status.state == ConfederationChangeState.ENDORSED
 
         /** Another group's change this group has not answered, still open. */
         val canEndorseOrObject: Boolean
@@ -37,9 +37,9 @@ sealed interface ConfederationProfileChangeUIState {
 
     data class Field(val name: FieldName, val before: String?, val after: String?)
 
-    data object NotHeld : ConfederationProfileChangeUIState
+    data object NotHeld : ConfederationChangeUIState
 
-    data class Error(val message: String) : ConfederationProfileChangeUIState
+    data class Error(val message: String) : ConfederationChangeUIState
 
-    data object Loading : ConfederationProfileChangeUIState
+    data object Loading : ConfederationChangeUIState
 }

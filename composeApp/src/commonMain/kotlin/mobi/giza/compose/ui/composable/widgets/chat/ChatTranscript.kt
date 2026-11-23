@@ -127,9 +127,9 @@ fun ChatTranscript(
      */
     onOpenSigning: (sessionId: String?) -> Unit,
     /** Opens a confederation's request to sign: docs/confederation.md, Phase 15. */
-    onOpenConfederationSigning: (attemptId: String) -> Unit = {},
     /** Opens a change to a confederation's profile: docs/confederation-profile.md, D8. */
-    onOpenConfederationProfileChange: (changeId: String) -> Unit = {},
+    /** A confederation's proposal, by its id, or by the id of an attempt at signing it. */
+    onOpenConfederationChange: (changeId: String) -> Unit = {},
     /** Opens a confederation, from the line saying it has a new profile. */
     onOpenConfederation: (confederationId: String) -> Unit = {},
     /** Opens the room's proposals, all of them, whatever their state. */
@@ -384,25 +384,27 @@ fun ChatTranscript(
                                 // settled because it reports rather than asks -- a
                                 // quorum has already signed by the time this line
                                 // exists. It leads nowhere.
-                                // A request for the confederation to sign: it opens, since a
-                                // member answers it there. docs/confederation.md, Phase 15.
+                                // The confederation signing what its groups endorsed: it opens the
+                                // proposal, which says where the signing stands. Nobody is asked
+                                // here; an ask from before that was so opens the same way.
+                                // docs/confederation-proposals.md.
                                 if (localChatMessage.chatMessage.messageType == ChatMessage.TYPE_CONFEDERATION_SIGNING_PROPOSED ||
                                     localChatMessage.chatMessage.messageType == ChatMessage.TYPE_CONFEDERATION_SIGNING_ASKED
                                 ) {
                                     RitualNotice(
                                         localChatMessage = localChatMessage,
-                                        isAnswered = false,
+                                        isAnswered = true,
                                         isSettled = true,
                                         onClick = {
-                                            localChatMessage.chatMessage.frostSigningSessionId?.let(onOpenConfederationSigning)
+                                            localChatMessage.chatMessage.frostSigningSessionId?.let(onOpenConfederationChange)
                                         },
                                         opens = null,
                                     )
                                     return@items
                                 }
 
-                                // A change to a confederation's profile, or the profile it ended in:
-                                // each opens what it is about. docs/confederation-profile.md, D8.
+                                // A proposal for a confederation to sign something, or the profile it
+                                // ended in: each opens what it is about. docs/confederation-profile.md, D8.
                                 if (localChatMessage.chatMessage.messageType in ChatMessage.CONFEDERATION_PROFILE_TYPES) {
                                     val target = localChatMessage.chatMessage.frostSigningSessionId
                                     RitualNotice(
@@ -414,7 +416,7 @@ fun ChatTranscript(
                                                 if (localChatMessage.chatMessage.messageType == ChatMessage.TYPE_CONFEDERATION_PROFILE_PUBLISHED) {
                                                     onOpenConfederation(it)
                                                 } else {
-                                                    onOpenConfederationProfileChange(it)
+                                                    onOpenConfederationChange(it)
                                                 }
                                             }
                                         },

@@ -1,13 +1,13 @@
 package mobi.giza.compose.ui.view.state
 
-import com.vitorpamplona.quartz.nip01Core.core.Event
-import mobi.giza.compose.database.model.ConfederationSigningStage
+import mobi.giza.compose.nostr.confederation.ConfederationChangeState
+import mobi.giza.compose.nostr.confederation.ConfederationKinds
 import mobi.giza.compose.nostr.GroupPost
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
 import mobi.giza.compose.nostr.GroupNostrProfile
-import mobi.giza.compose.nostr.confederation.ConfederationProfileChangeStatus
-import mobi.giza.compose.repository.ProfileChangeProblem
+import mobi.giza.compose.nostr.confederation.ConfederationChangeStatus
+import mobi.giza.compose.repository.ChangeProblem
 
 /** A formed confederation, seen from one of its member groups (docs/confederation-profile.md, D1). */
 sealed interface ConfederationUIState {
@@ -20,32 +20,36 @@ sealed interface ConfederationUIState {
         val groups: List<Group>,
         /** The newest profile the confederation has signed that this device holds. */
         val profile: GroupNostrProfile? = null,
-        /** The changes to its profile this device holds, newest first: an admin's device holds them, nobody else's. */
-        val changes: List<ConfederationProfileChangeStatus> = emptyList(),
+        /**
+         * The proposals for it to sign something -- a profile, a post, its charter -- this device holds,
+         * newest first: an admin's device holds them, nobody else's (docs/confederation-proposals.md).
+         */
+        val changes: List<ConfederationChangeStatus> = emptyList(),
         /** Whether this member reads the groups' statements: one of the group's admins. */
         val readsChanges: Boolean = false,
-        /** Why this member cannot propose a change from this group, or null when they can. */
-        val problem: ProfileChangeProblem? = null,
-        /** A change this group is being asked to propose, not yet signed. */
+        /** Why this member cannot put a proposal to this group, or null when they can. */
+        val problem: ChangeProblem? = null,
+        /** A proposal this group is being asked to make, not yet signed: one at a time. */
         val pendingSessionId: String? = null,
         /** The proposal the confederation was formed from, where this device holds it. */
         val formingProposalId: HexKey? = null,
         /** The posts it has signed that this device holds, newest first. */
         val posts: List<GroupPost> = emptyList(),
-        /** Whether this person holds a seat, and so can propose what it signs (docs/confederation-room-removal.md, D9). */
-        val holdsSeat: Boolean = false,
         /** Whether this device holds the charter it has signed. */
         val charterSigned: Boolean = false,
-        /** This person's attempts at it signing something, running first, then the last few ended. */
-        val attempts: List<Attempt> = emptyList(),
         /** How to name each group. */
         val names: Map<HexKey, String> = emptyMap(),
     ) : ConfederationUIState {
+        /** Whether this member can put a proposal to the group now: nothing stands in the way, and none is being signed. */
         val canEdit: Boolean get() = problem == null && pendingSessionId == null
-    }
 
-    /** One attempt at the confederation signing something: what, how far it is, and whether it waits on this person. */
-    data class Attempt(val id: String, val event: Event?, val stage: ConfederationSigningStage, val awaitingYou: Boolean)
+        /** A charter proposal still open or being signed: a second would only cross it. */
+        val charterProposed: Boolean
+            get() = changes.any {
+                it.change.kind == ConfederationKinds.CHARTER &&
+                    (it.state == ConfederationChangeState.OPEN || it.state == ConfederationChangeState.ENDORSED)
+            }
+    }
 
     /** A member group, with the admins who hold its roles where this device knows them. */
     data class Group(val publicKey: HexKey, val name: String, val roleHolders: List<String>)

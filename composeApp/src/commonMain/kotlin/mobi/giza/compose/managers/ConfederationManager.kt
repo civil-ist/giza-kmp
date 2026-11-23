@@ -211,7 +211,7 @@ object ConfederationManager {
     suspend fun onSigned(database: GizaDatabase, session: FrostSigningSession, signedEvents: List<Event>) {
         val rumor = ConfederationRefusal.Carried.from(database.confederationDao().getSigning(session.id)).rumor ?: return
         if (signedEvents.none { it.kind == InboxSeal.KIND && it.pubKey.equals(session.chatRoomId, ignoreCase = true) }) return
-        if (rumor.kind in ConfederationKinds.PROFILE_CHANGE_KINDS) {
+        if (rumor.kind in ConfederationKinds.CHANGE_KINDS) {
             ConfederationProfileManager.onSigned(database, session, rumor, signedEvents)
             return
         }

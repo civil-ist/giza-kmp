@@ -23,19 +23,22 @@ import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
 import mobi.giza.compose.extensions.toHex
 import mobi.giza.compose.managers.ConfederationStatementFixture
 import mobi.giza.compose.nostr.GroupNostrProfile
-import mobi.giza.compose.nostr.confederation.ConfederationProfileChangeStatus
-import mobi.giza.compose.nostr.confederation.ConfederationProfileStatements
+import mobi.giza.compose.nostr.confederation.ConfederationChangeStatus
+import mobi.giza.compose.nostr.confederation.ConfederationChangeStatements
 import mobi.giza.compose.repository.ChatRepository
 import mobi.giza.compose.repository.ConfederationRepository
-import mobi.giza.compose.repository.ProfileChangeProblem
+import mobi.giza.compose.repository.ChangeProblem
 import mobi.giza.compose.ui.composable.widgets.ProvideSnackbarHost
 import mobi.giza.compose.ui.theme.GizaTheme
-import mobi.giza.compose.ui.view.model.ConfederationProfileChangeViewModel
-import mobi.giza.compose.ui.view.state.ConfederationProfileChangeUIState
+import mobi.giza.compose.ui.view.model.ConfederationChangeViewModel
+import mobi.giza.compose.ui.view.state.ConfederationChangeUIState
 import mobi.giza.compose.ui.view.state.ConfederationUIState
 import mobi.giza.compose.ui.view.state.EditConfederationProfileUIState
 
-/** A confederation's screen, its profile form and a change to its profile, as a member meets them (docs/confederation-profile.md, Phase 4). */
+/**
+ * A confederation's screen, its profile form and a proposal for it to sign something, as a member
+ * meets them (docs/confederation-profile.md, Phase 4; docs/confederation-proposals.md).
+ */
 @OptIn(ExperimentalTestApi::class)
 class ConfederationProfileScreensJvmTest {
     private val agora = ConfederationStatementFixture.npub(1)
@@ -55,22 +58,22 @@ class ConfederationProfileScreensJvmTest {
         GroupNostrProfile.of(GroupSignedEvent.fromEvent(event, chatRoomId = atlas), atlas)!!
     }
 
-    private fun change(by: String, content: String = """{"name":"Atlas of the Coast","about":"Two groups"}""") =
-        ConfederationProfileStatements.parseChange(
-            ConfederationProfileStatements.change(by, listOf(if (by == agora) polis else agora), atlas, 2, signedProfile.signedEvent.id, emptyArray(), content, now, now + 1000)
+    private fun change(by: String, content: String = """{"name":"Atlas of the Coast","about":"Two groups"}""", kind: Int = 0) =
+        ConfederationChangeStatements.parseChange(
+            ConfederationChangeStatements.change(
+                by, listOf(if (by == agora) polis else agora), atlas, 2, signedProfile.signedEvent.id.takeIf { kind == 0 }, emptyArray(), content, now, now + 1000, kind,
+            )
         )!!
 
-    private fun status(change: ConfederationProfileStatements.Change) =
-        ConfederationProfileChangeStatus.of(change, emptyList(), emptyList(), null, published = false, now = now + 1)
+    private fun status(change: ConfederationChangeStatements.Change) =
+        ConfederationChangeStatus.of(change, emptyList(), emptyList(), null, published = false, now = now + 1)
 
     private fun loaded(
         readsChanges: Boolean = true,
-        problem: ProfileChangeProblem? = null,
-        changes: List<ConfederationProfileChangeStatus> = emptyList(),
+        problem: ChangeProblem? = null,
+        changes: List<ConfederationChangeStatus> = emptyList(),
         posts: List<mobi.giza.compose.nostr.GroupPost> = emptyList(),
-        holdsSeat: Boolean = false,
         charterSigned: Boolean = false,
-        attempts: List<ConfederationUIState.Attempt> = emptyList(),
     ) = ConfederationUIState.Loaded(
         localChatRoom = localChatRoom,
         confederationId = atlas,
@@ -86,15 +89,13 @@ class ConfederationProfileScreensJvmTest {
         problem = problem,
         names = mapOf(agora to "This group", polis to "Polis"),
         posts = posts,
-        holdsSeat = holdsSeat,
         charterSigned = charterSigned,
-        attempts = attempts,
     )
 
     // ---- the confederation's screen ----------------------------------------------------------------
 
     @Test
-    fun `an admin sees the profile, the groups with who holds their roles, the changes and the way to edit`() = renderConfederation(
+    fun `an admin sees the profile, the groups with who holds their roles, the proposals and the way to edit`() = renderConfederation(
         loaded(changes = listOf(status(change(by = polis))))
     ) {
         onNodeWithText("Two groups").assertIsDisplayed()
@@ -102,26 +103,30 @@ class ConfederationProfileScreensJvmTest {
         onNodeWithText("2 admins hold its key").assertIsDisplayed()
         onNodeWithText("alice, bob").assertIsDisplayed()
         onNodeWithText("2 of 2 groups to act").assertIsDisplayed()
+        onNodeWithText("Proposals").assertIsDisplayed()
         onNodeWithText("Atlas of the Coast").assertIsDisplayed()
+        onNodeWithText("Profile · Open").assertIsDisplayed()
         onNodeWithText("Proposed by Polis").assertIsDisplayed()
         onNodeWithText("Endorsed by 1 of the 2 groups it needs").assertIsDisplayed()
         onNodeWithText("Edit profile").assertIsEnabled()
     }
 
     @Test
-    fun `a member who is not an admin sees what is public, and why the changes are missing`() = renderConfederation(loaded(readsChanges = false)) {
+    fun `a member who is not an admin sees what is public, and why the proposals are missing`() = renderConfederation(loaded(readsChanges = false)) {
         onNodeWithText("Two groups").assertIsDisplayed()
-        onNodeWithText("Only the group's admins see proposed changes.").assertIsDisplayed()
+        onNodeWithText("Only the group's admins see proposals.").assertIsDisplayed()
         onAllNodesWithText("Edit profile").assertCountEquals(0)
     }
 
     @Test
-    fun `an admin who cannot propose is told why`() = renderConfederation(loaded(problem = ProfileChangeProblem.GroupWithoutInbox("Polis"))) {
+    fun `an admin who cannot propose is told why, and can propose nothing`() = renderConfederation(loaded(problem = ChangeProblem.GroupWithoutInbox("Polis"))) {
         onNodeWithText("Polis has no inbox, so it cannot be asked").assertIsDisplayed()
         onNodeWithText("Edit profile").assertIsNotEnabled()
+        onNodeWithText("Add post").assertIsNotEnabled()
+        onNodeWithText("Propose the charter").assertIsNotEnabled()
     }
 
-    // ---- docs/confederation-room-removal.md, Phase 6: posts, the charter, and signing ------------------
+    // ---- docs/confederation-proposals.md: posts and the charter are proposals too ------------------
 
     private val post = mobi.giza.compose.nostr.GroupPost(
         mobi.giza.compose.database.model.GroupSignedEvent(
@@ -131,25 +136,40 @@ class ConfederationProfileScreensJvmTest {
         )
     )
 
-    private val asked = ConfederationUIState.Attempt(
-        id = "s".repeat(64),
-        event = com.vitorpamplona.quartz.nip01Core.core.Event("e".repeat(64), atlas, 1, 1, emptyArray(), "Words for the record", ""),
-        stage = mobi.giza.compose.database.model.ConfederationSigningStage.SELECTING,
-        awaitingYou = true,
-    )
-
     @Test
-    fun `someone who holds a seat sees the posts, can add one, can propose the charter, and sees what waits on them`() =
-        renderConfederation(loaded(posts = listOf(post), holdsSeat = true, attempts = listOf(asked))) {
+    fun `an admin sees the posts, and proposes one or the charter from the group, with no signing of their own to answer`() =
+        renderConfederation(loaded(posts = listOf(post))) {
             onNodeWithText("The first words of a group of groups").assertIsDisplayed()
             onNodeWithText("Add post").assertIsEnabled()
-            onNodeWithText("Propose the charter").assertIsDisplayed()
-            onNodeWithText("Waiting for your answer").assertIsDisplayed()
+            onNodeWithText("Propose the charter").assertIsEnabled()
+            onAllNodesWithText("Signing").assertCountEquals(0)
+            onAllNodesWithText("Waiting for your answer").assertCountEquals(0)
             onAllNodesWithText("Open the confederation's room").assertCountEquals(0)
         }
 
     @Test
-    fun `a member who holds no seat reads the posts and the charter, and is offered nothing to sign`() =
+    fun `a post and the charter are listed among the proposals, by what they would sign`() = renderConfederation(
+        loaded(changes = listOf(status(change(by = polis, content = "Words for the record", kind = 1)), status(charterChange())))
+    ) {
+        onNodeWithText("Words for the record").assertIsDisplayed()
+        onNodeWithText("Post · Open").assertIsDisplayed()
+        onNodeWithText("The confederation's charter").assertIsDisplayed()
+        onNodeWithText("Charter · Open").assertIsDisplayed()
+        onNodeWithText("The charter has been proposed, and is signed once enough groups endorse it").assertIsDisplayed()
+        onAllNodesWithText("Propose the charter").assertCountEquals(0)
+    }
+
+    private fun charterChange() = ConfederationChangeStatements.parseChange(
+        ConfederationChangeStatements.change(
+            agora, listOf(polis), atlas, 2, null,
+            mobi.giza.compose.nostr.confederation.ConfederationCharterEvent.assembleTags("Atlas", listOf(agora, polis), 2),
+            mobi.giza.compose.nostr.confederation.ConfederationCharterEvent.content("Atlas", 2), now, now + 1000,
+            mobi.giza.compose.nostr.confederation.ConfederationKinds.CHARTER,
+        )
+    )!!
+
+    @Test
+    fun `a member who is not an admin reads the posts and the charter, and is offered nothing to propose`() =
         renderConfederation(loaded(readsChanges = false, charterSigned = true)) {
             onNodeWithText("The confederation has posted nothing yet").assertIsDisplayed()
             onNodeWithText("The confederation has signed its charter, naming its groups").assertIsDisplayed()
@@ -159,19 +179,19 @@ class ConfederationProfileScreensJvmTest {
         }
 
     @Test
-    fun `with no charter and no seat, it says there is none`() = renderConfederation(loaded()) {
+    fun `with no charter, a member who is not an admin is told there is none`() = renderConfederation(loaded(readsChanges = false)) {
         onNodeWithText("The confederation has no charter yet").assertIsDisplayed()
     }
 
-    // ---- a change ----------------------------------------------------------------------------------
+    // ---- a proposal --------------------------------------------------------------------------------
 
-    private fun changeState(change: ConfederationProfileStatements.Change, pending: String? = null) = ConfederationProfileChangeUIState.Loaded(
+    private fun changeState(change: ConfederationChangeStatements.Change, pending: String? = null) = ConfederationChangeUIState.Loaded(
         localChatRoom = localChatRoom,
         status = status(change),
         confederationName = "Atlas",
-        differences = ConfederationProfileChangeViewModel.differences(
+        differences = if (!change.isProfile) emptyList() else ConfederationChangeViewModel.differences(
             signedProfile.metadata,
-            mobi.giza.compose.managers.ConfederationProfileRefusal.metadataOf(change.profile),
+            mobi.giza.compose.managers.ConfederationChangeRefusal.metadataOf(change.event),
         ),
         names = mapOf(agora to "This group", polis to "Polis"),
         canAnswer = true,
@@ -186,12 +206,23 @@ class ConfederationProfileScreensJvmTest {
         onNodeWithText("Proposed it").assertIsDisplayed()
         onNodeWithText("Endorse").assertIsDisplayed()
         onNodeWithText("Object").assertIsDisplayed()
-        onAllNodesWithText("Withdraw the change").assertCountEquals(0)
+        onAllNodesWithText("Withdraw the proposal").assertCountEquals(0)
     }
 
     @Test
-    fun `this group's own change can be withdrawn, not endorsed`() = renderChange(changeState(change(by = agora))) {
-        onNodeWithText("Withdraw the change").assertIsDisplayed()
+    fun `another group's post is shown as its words, and answered the same way`() =
+        renderChange(changeState(change(by = polis, content = "Words for the record", kind = 1))) {
+            onNodeWithText("Proposal").assertIsDisplayed()
+            onNodeWithText("Post · Open").assertIsDisplayed()
+            onNodeWithText("Words for the record").assertIsDisplayed()
+            onAllNodesWithText("Was:", substring = true).assertCountEquals(0)
+            onNodeWithText("Endorse").assertIsDisplayed()
+            onNodeWithText("Object").assertIsDisplayed()
+        }
+
+    @Test
+    fun `this group's own proposal can be withdrawn, not endorsed`() = renderChange(changeState(change(by = agora))) {
+        onNodeWithText("Withdraw the proposal").assertIsDisplayed()
         onAllNodesWithText("Endorse").assertCountEquals(0)
     }
 
@@ -233,8 +264,8 @@ class ConfederationProfileScreensJvmTest {
         )
     }
 
-    private fun renderChange(state: ConfederationProfileChangeUIState, assertions: ComposeUiTest.() -> Unit) = render(assertions) {
-        ConfederationProfileChangeScreen(
+    private fun renderChange(state: ConfederationChangeUIState, assertions: ComposeUiTest.() -> Unit) = render(assertions) {
+        ConfederationChangeScreen(
             activeUserPublicKey = "a".repeat(64), chatRoomId = agora, changeId = "c".repeat(64), initialUIState = state,
             chatRepository = ChatRepository.NO_OP_CHAT_REPOSITORY, confederationRepository = ConfederationRepository.NO_OP_CONFEDERATION_REPOSITORY,
             onNavigateToRoute = {}, onNavigateBack = {},

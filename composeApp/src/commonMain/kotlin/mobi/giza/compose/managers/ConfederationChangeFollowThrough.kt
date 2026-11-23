@@ -18,21 +18,21 @@ import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.model.ConfederationSigningAttempt
 import mobi.giza.compose.database.model.ConfederationSigningStage
 import mobi.giza.compose.nostr.confederation.ConfederationKinds
-import mobi.giza.compose.nostr.confederation.ConfederationProfileChangeState
+import mobi.giza.compose.nostr.confederation.ConfederationChangeState
 
 /**
- * From a change its groups endorsed to the confederation's signature on it, with nobody asked
- * (docs/confederation-profile.md, D6).
+ * From a proposal its groups endorsed -- a profile, a post, the charter -- to the confederation's
+ * signature on it, with nobody asked (docs/confederation-profile.md, D6; docs/confederation-proposals.md).
  *
- * Once a role holder's device holds vouchers from `T` groups for a change, somebody has to start the
+ * Once a role holder's device holds vouchers from `T` groups for a proposal, somebody has to start the
  * signing. Nobody is in charge, so an order says who: the roster's people sorted bytewise, the first
  * at once, the `k`-th once `k` [WAIT_PER_PLACE]s have passed since the `T`-th voucher reached their
  * device with no attempt for it heard. A failed attempt -- a nonce lost to a restart, a selected
  * device gone quiet -- is started again by the same rule, after a delay that doubles from
- * [WAIT_PER_PLACE] up to [MAX_BACKOFF], until the change expires.
+ * [WAIT_PER_PLACE] up to [MAX_BACKOFF], until the proposal expires.
  */
-object ConfederationProfileFollowThrough {
-    private val logger = Logger.withTag("ConfederationProfileFollowThrough")
+object ConfederationChangeFollowThrough {
+    private val logger = Logger.withTag("ConfederationChangeFollowThrough")
     private val mutex = Mutex()
 
     val WAIT_PER_PLACE: Duration = 10.minutes
@@ -46,7 +46,7 @@ object ConfederationProfileFollowThrough {
         while (true) {
             runCatching { sweep(database, me, secret) }.onFailure {
                 if (it is CancellationException) throw it
-                logger.e("Could not follow profile changes through", it)
+                logger.e("Could not follow proposals through", it)
             }
             delay(LOOK_AGAIN)
         }
@@ -54,14 +54,14 @@ object ConfederationProfileFollowThrough {
 
     /** One look at every change this device holds. Returns the attempts it started. */
     suspend fun sweep(database: GizaDatabase, userPublicKey: HexKey, nostrPrivateKey: ByteArray, now: Instant = Clock.System.now()): List<ConfederationSigningAttempt> =
-        database.confederationDao().getProfileChanges().mapNotNull { row ->
+        database.confederationDao().getChanges().mapNotNull { row ->
             runCatching { takeNextStep(database, row.id, userPublicKey, nostrPrivateKey, now) }
                 .onFailure { if (it is CancellationException) throw it; logger.e("Could not follow ${row.id.take(8)} through", it) }
                 .getOrNull()
         }
 
     /**
-     * Starts the confederation's signing of [changeId]'s kind:0 if it is [userPublicKey]'s turn, and
+     * Starts the confederation's signing of [changeId]'s event if it is [userPublicKey]'s turn, and
      * returns the attempt it started; null when there is nothing to do here yet.
      */
     suspend fun takeNextStep(
@@ -75,13 +75,13 @@ object ConfederationProfileFollowThrough {
         val held = ConfederationSigningManager.held(database, change.confederation) ?: return@withLock null
         val place = held.plan.people.sorted().indexOf(userPublicKey).takeIf { it >= 0 } ?: return@withLock null
         val status = ConfederationProfileManager.status(database, changeId, now.epochSeconds) ?: return@withLock null
-        if (status.state != ConfederationProfileChangeState.ENDORSED) return@withLock null
+        if (status.state != ConfederationChangeState.ENDORSED) return@withLock null
 
-        val vouchers = ConfederationSigningManager.vouchersFor(database, held, change.profileId, now.epochSeconds)
+        val vouchers = ConfederationSigningManager.vouchersFor(database, held, change.eventId, now.epochSeconds)
         if (vouchers.size < held.plan.proposal.threshold) return@withLock null
 
         val attempts = database.confederationCeremonyDao().getAttempts(held.confederation.id, userPublicKey)
-            .filter { runCatching { Event.fromJson(it.eventJson).id }.getOrNull() == change.profileId }
+            .filter { runCatching { Event.fromJson(it.eventJson).id }.getOrNull() == change.eventId }
         if (attempts.any { it.isRunning || it.stage == ConfederationSigningStage.COMPLETE }) return@withLock null
 
         val failures = attempts.filter { it.stage == ConfederationSigningStage.FAILED }
@@ -94,8 +94,8 @@ object ConfederationProfileFollowThrough {
 
         logger.i("Starting the confederation's signing of change ${changeId.take(8)}, place $place, after ${failures.size} failed attempt(s)")
         ConfederationSigningManager.propose(
-            database, held.confederation.id, userPublicKey, change.profile.kind, change.profile.tags, change.profile.content, nostrPrivateKey,
-            createdAt = change.profile.createdAt, vouchers = vouchers,
+            database, held.confederation.id, userPublicKey, change.event.kind, change.event.tags, change.event.content, nostrPrivateKey,
+            createdAt = change.event.createdAt, vouchers = vouchers,
         )
     }
 

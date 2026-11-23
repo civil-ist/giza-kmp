@@ -21,7 +21,7 @@ import mobi.giza.compose.database.model.ConfederationSigningStage
 import mobi.giza.compose.database.model.MarmotInnerEvent
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
 import mobi.giza.compose.extensions.toHex
-import mobi.giza.compose.nostr.confederation.ConfederationProfileStatements
+import mobi.giza.compose.nostr.confederation.ConfederationChangeStatements
 import mobi.giza.compose.nostr.confederation.ConfederationRitualEvents
 import mobi.giza.compose.nostr.confederation.ConfederationSigningEvents
 
@@ -94,12 +94,34 @@ class ConfederationSharedSeatsSigningJvmTest {
         }
     }
 
+    /** [group]'s voucher for [change], as its quorum signs it. */
+    private fun voucher(change: ConfederationChangeStatements.Change, group: Int): Event {
+        val template = ConfederationChangeStatements.voucherTemplate(change, now - 3)
+        val id = EventHasher.hashId(groups[group], template.createdAt, template.kind, template.tags, template.content)
+        return Event(id, groups[group], template.createdAt, template.kind, template.tags, template.content,
+            Nip01Crypto.sign(id.hexToByteArray(), network.groupKeys[group].value.toByteArray()).toHex())
+    }
+
+    /**
+     * A post every group endorsed (docs/confederation-proposals.md): Agora's proposal and every
+     * group's voucher on every device, and the signing started by [proposer] on their word.
+     */
+    private fun proposePost(proposer: Device) = runBlocking {
+        val content = "Words from groups that share admins"
+        val rumor = ConfederationChangeStatements.change(groups[0], groups.drop(1), confederation.id, 2, null, emptyArray(), content, now - 5, now + 1000, TextNoteEvent.KIND)
+        val change = ConfederationChangeStatements.parseChange(rumor)!!
+        val vouchers = groups.indices.map { voucher(change, it) }
+        devices.values.forEach { d ->
+            ConfederationProfileManager.recordStatement(d.db, rumor, ConfederationStatementFixture.seal(network.groupKeys[0], rumor), null)
+            vouchers.forEach { ConfederationProfileManager.recordVoucher(d.db, it) }
+        }
+        ConfederationSigningManager.propose(proposer.db, confederation.id, proposer.person, TextNoteEvent.KIND, emptyArray(), content, proposer.nsec, change.event.createdAt, vouchers)
+    }
+
     @Test
     fun `someone seated in every group writes each message into every group's room`() {
         val proposer = devices.getValue(npub(11))
-        runBlocking {
-            ConfederationSigningManager.propose(proposer.db, confederation.id, proposer.person, TextNoteEvent.KIND, emptyArray(), "Words from groups that share admins", proposer.nsec)
-        }
+        proposePost(proposer)
         groups.forEach { group ->
             val written = runBlocking { proposer.db.marmotInnerEventDao().getByChatRoomAndKinds(group, listOf(ConfederationSigningEvents.CARRIED)) }
                 .filter { it.publicKey == proposer.person }
@@ -118,11 +140,7 @@ class ConfederationSharedSeatsSigningJvmTest {
     @Test
     fun `a post is signed when the selection takes only some of a person's seats`() {
         val proposer = devices.getValue(npub(11))
-        val attempt = runBlocking {
-            ConfederationSigningManager.propose(proposer.db, confederation.id, proposer.person, TextNoteEvent.KIND, emptyArray(), "Words from groups that share admins", proposer.nsec)
-        }
-        pump()
-        runBlocking { listOf(12, 13, 14).map { devices.getValue(npub(it)) }.forEach { ConfederationSigningManager.approve(it.db, attempt.id, it.nsec) } }
+        val attempt = proposePost(proposer)
         pump()
 
         stages(attempt.id).forEach { (person, a) -> assertEquals(ConfederationSigningStage.COMPLETE, a?.stage, "${person.take(6)}: ${a?.failureReason}") }
@@ -137,9 +155,9 @@ class ConfederationSharedSeatsSigningJvmTest {
 
     @Test
     fun `a profile two groups vouched for is signed, and the third group's admins answer for each of their groups`() {
-        val rumor = ConfederationProfileStatements.change(groups[0], groups.drop(1), confederation.id, 2, null, emptyArray(), """{"name":"Atlas"}""", now - 5, now + 1000)
-        val change = ConfederationProfileStatements.parseChange(rumor)!!
-        val endorsement = ConfederationProfileStatements.endorsement(groups[1], change, now - 4)
+        val rumor = ConfederationChangeStatements.change(groups[0], groups.drop(1), confederation.id, 2, null, emptyArray(), """{"name":"Atlas"}""", now - 5, now + 1000)
+        val change = ConfederationChangeStatements.parseChange(rumor)!!
+        val endorsement = ConfederationChangeStatements.endorsement(groups[1], change, now - 4)
         runBlocking {
             devices.values.forEach { d ->
                 ConfederationProfileManager.recordStatement(d.db, rumor, ConfederationStatementFixture.seal(network.groupKeys[0], rumor), null)
@@ -147,10 +165,7 @@ class ConfederationSharedSeatsSigningJvmTest {
             }
             // Agora's and Polis's vouchers; Ekklesia's has not come by the time the signing starts.
             listOf(0 to 12, 1 to 14).forEach { (group, poster) ->
-                val template = ConfederationProfileStatements.voucherTemplate(change, now - 3)
-                val id = EventHasher.hashId(groups[group], template.createdAt, template.kind, template.tags, template.content)
-                val voucher = Event(id, groups[group], template.createdAt, template.kind, template.tags, template.content,
-                    Nip01Crypto.sign(id.hexToByteArray(), network.groupKeys[group].value.toByteArray()).toHex())
+                val voucher = voucher(change, group)
                 val device = devices.getValue(npub(poster))
                 ConfederationProfileManager.recordVoucher(device.db, voucher)
                 ConfederationSigningManager.postVoucher(device.db, device.person, voucher)
@@ -158,7 +173,7 @@ class ConfederationSharedSeatsSigningJvmTest {
         }
         pump()
         val started = runBlocking {
-            devices.values.sortedBy { it.person }.flatMap { ConfederationProfileFollowThrough.sweep(it.db, it.person, it.nsec) }
+            devices.values.sortedBy { it.person }.flatMap { ConfederationChangeFollowThrough.sweep(it.db, it.person, it.nsec) }
         }
         assertEquals(1, started.size)
         pump()

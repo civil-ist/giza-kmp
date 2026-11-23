@@ -41,7 +41,6 @@ import mobi.giza.compose.database.model.ChatRoom
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
 import mobi.giza.compose.repository.ChatRepository
 import mobi.giza.compose.repository.FrostSigningRepository
-import mobi.giza.compose.ui.composable.navigation.routes.ConfederationSigningRoute
 import mobi.giza.compose.ui.composable.navigation.routes.FrostSigningRoute
 import mobi.giza.compose.ui.composable.navigation.routes.Route
 import mobi.giza.compose.ui.composable.widgets.ErrorState
@@ -160,19 +159,15 @@ fun AddGroupPostScreen(
                                                 // when a quorum signs -- so landing
                                                 // on the list it is not in would
                                                 // read as a failure.
+                                                // A confederation's post is the group's
+                                                // proposal first, so it is the group's
+                                                // session either way.
                                                 onNavigateToRouteAndPopUpInclusive.invoke(
-                                                    if (addGroupPostViewModel.isConfederation) {
-                                                        ConfederationSigningRoute(
-                                                            activeUserPublicKey = activeUserPublicKey,
-                                                            attemptId = sessionId
-                                                        )
-                                                    } else {
-                                                        FrostSigningRoute(
-                                                            activeUserPublicKey = activeUserPublicKey,
-                                                            chatRoomId = chatRoomId,
-                                                            sessionId = sessionId
-                                                        )
-                                                    }
+                                                    FrostSigningRoute(
+                                                        activeUserPublicKey = activeUserPublicKey,
+                                                        chatRoomId = chatRoomId,
+                                                        sessionId = sessionId
+                                                    )
                                                 )
                                             },
                                             // Both stay on the draft. One is an

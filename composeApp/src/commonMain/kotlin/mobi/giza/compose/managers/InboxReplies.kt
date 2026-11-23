@@ -233,7 +233,7 @@ object InboxReplies {
         val rumor = InboxSeal.rumorInside(copy.content, InboxReplyManifest.selfConversationKey(key.secretKey!!.hexToByteArray()), roomId) ?: return
         // A confederation's statement is the confederation's to file, not a conversation in the
         // inbox (docs/confederation-without-coordinator.md, D7).
-        if (ConfederationStatements.isStatementKind(rumor.kind) || rumor.kind in ConfederationKinds.PROFILE_CHANGE_KINDS) return
+        if (ConfederationStatements.isStatementKind(rumor.kind) || rumor.kind in ConfederationKinds.CHANGE_KINDS) return
         val participants = InboxConversation.participantsOf(rumor, roomId)
         database.groupInboxDao().insertMessage(
             GroupInboxMessage(
