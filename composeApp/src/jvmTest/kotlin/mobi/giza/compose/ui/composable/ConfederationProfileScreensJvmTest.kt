@@ -48,7 +48,7 @@ class ConfederationProfileScreensJvmTest {
     private val now = 1_790_000_000L
 
     private val localChatRoom = LocalChatRoom(
-        chatRoom = ChatRoom(id = agora, userPublicKey = "a".repeat(64), subject = "&Agora", description = null, mlsGroupState = "state")
+        chatRoom = ChatRoom(id = agora, userPublicKey = "a".repeat(64), subject = "Agora", description = null, mlsGroupState = "state")
     )
 
     private val signedProfile: GroupNostrProfile = run {

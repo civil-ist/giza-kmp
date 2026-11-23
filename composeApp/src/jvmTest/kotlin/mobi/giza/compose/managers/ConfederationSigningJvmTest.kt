@@ -441,7 +441,7 @@ class ConfederationSigningJvmTest {
             val person = npub(key)
             member.nostrEventDao().upsert(NostrEvent(id = "9".repeat(64), pubKey = person, kind = 0, tags = emptyArray(), content = "{}", sig = "0".repeat(128)))
             member.profileDao().upsert(Profile(publicKey = person, nostrEventId = "9".repeat(64), displayName = "member", createdAt = Instant.fromEpochSeconds(1_790_000_000)))
-            member.chatRoomDao().upsert(ChatRoom(id = groups[1], userPublicKey = person, subject = "&Polis", description = null, mlsGroupState = "00"))
+            member.chatRoomDao().upsert(ChatRoom(id = groups[1], userPublicKey = person, subject = "Polis", description = null, mlsGroupState = "00"))
             val room = member.chatRoomDao().findChatRoomById(groups[1])!!
             val polisAdmin = devices.getValue(npub(secret(21)))
             polisAdmin.db.marmotInnerEventDao().getByChatRoomAndKinds(groups[1], listOf(ConfederationSigningEvents.CARRIED)).forEach { q ->
@@ -581,7 +581,7 @@ class ConfederationSigningJvmTest {
     fun `a charter naming exactly its groups is signed, filed and owed to relays`() {
         val polisMember = devices.getValue(npub(secret(22)))
         runBlocking {
-            polisMember.db.chatRoomDao().upsert(ChatRoom(id = groups[1], userPublicKey = polisMember.person, subject = "&Polis", description = null, mlsGroupState = "00"))
+            polisMember.db.chatRoomDao().upsert(ChatRoom(id = groups[1], userPublicKey = polisMember.person, subject = "Polis", description = null, mlsGroupState = "00"))
         }
         val (tags, content) = runBlocking { assertNotNull(ConfederationProfileManager.charterTemplate(proposer.db, confederation.id)) }
         val attempt = propose(kind = ConfederationCharterEvent.KIND, content = content, tags = tags)

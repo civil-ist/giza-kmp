@@ -146,7 +146,7 @@ class ConfederationProfileNetworkJvmTest {
         val watcher = getRoomDatabase(Room.inMemoryDatabaseBuilder<GizaDatabase>()).also { databases += it }
         val watcherKey = "f".repeat(63) + "1"
         profile(watcher, watcherKey)
-        watcher.chatRoomDao().upsert(ChatRoom(id = polis.roomId, userPublicKey = watcherKey, subject = "&Polis", description = null, mlsGroupState = "00"))
+        watcher.chatRoomDao().upsert(ChatRoom(id = polis.roomId, userPublicKey = watcherKey, subject = "Polis", description = null, mlsGroupState = "00"))
         assertTrue(ConfederationManager.record(watcher, charter))
         assertTrue(ConfederationManager.record(watcher, signed))
         assertEquals("Atlas of the Coast", ConfederationProfileManager.profiles(watcher, confederation.id).newestProfile?.name())

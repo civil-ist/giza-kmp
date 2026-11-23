@@ -140,7 +140,7 @@ class ProposalAskAgainTest {
             chatRoom = mobi.giza.compose.database.model.ChatRoom(
                 id = roomId,
                 userPublicKey = me,
-                subject = "&Ekklesia",
+                subject = "Ekklesia",
                 description = null,
                 mlsGroupState = null,
             )

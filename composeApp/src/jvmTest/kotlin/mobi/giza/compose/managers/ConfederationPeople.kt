@@ -161,7 +161,7 @@ class ConfederationPeople(
                     return@forEachIndexed
                 }
                 if (device.db.chatRoomDao().findChatRoomById(group) == null) {
-                    device.db.chatRoomDao().upsert(ChatRoom(id = group, userPublicKey = device.person, subject = "&${names[i]}", description = null, mlsGroupState = "00"))
+                    device.db.chatRoomDao().upsert(ChatRoom(id = group, userPublicKey = device.person, subject = names[i], description = null, mlsGroupState = "00"))
                 }
                 device.db.groupSignedEventDao().record(GroupSignedEvent.fromEvent(announcement, chatRoomId = group))
                 val admin = admins(i).any { npub(it) == device.person }

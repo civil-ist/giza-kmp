@@ -111,7 +111,7 @@ internal object GroupFixtures {
         db: GizaDatabase,
         material: KeyMaterial,
         members: List<HexKey>,
-        subject: String = "&Ekklesia",
+        subject: String = "Ekklesia",
         holdsShare: Boolean = true,
     ): LocalChatRoom {
         val roomId = roomOf(material)

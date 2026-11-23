@@ -59,7 +59,7 @@ class SelectChatRoomMembersViewModelJvmTest {
 
     private fun viewModel(vararg stored: HexKey) = SelectChatRoomMembersViewModel(
         activeUserPublicKey = ada,
-        name = "&checkers",
+        name = "checkers",
         description = null,
         initialSelectChatRoomMembersUIState = SelectChatRoomMembersUIState.Loading,
         nostrRepository = Store(stored.map(::profile)),

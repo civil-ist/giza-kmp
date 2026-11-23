@@ -44,7 +44,7 @@ class ConfederationScreensJvmTest {
     )
 
     private val localChatRoom = LocalChatRoom(
-        chatRoom = ChatRoom(id = roomId, userPublicKey = "a".repeat(64), subject = "&Agora", description = null, mlsGroupState = "state")
+        chatRoom = ChatRoom(id = roomId, userPublicKey = "a".repeat(64), subject = "Agora", description = null, mlsGroupState = "state")
     )
 
     @Test

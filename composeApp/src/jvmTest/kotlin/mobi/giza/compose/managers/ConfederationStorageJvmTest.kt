@@ -99,6 +99,8 @@ class ConfederationStorageJvmTest {
         val owner = npub(9)
         db.nostrEventDao().upsert(NostrEvent(id = eventId, pubKey = owner, kind = 0, tags = emptyArray(), content = "{}", sig = "0".repeat(128)))
         db.profileDao().upsert(Profile(publicKey = owner, nostrEventId = eventId))
+        // `&Polis` on purpose: the legacy stored mark, which a room keeps until v55 runs and is
+        // drawn the same as a bare name (docs/group-name-braces.md).
         db.chatRoomDao().upsert(ChatRoom(id = group, userPublicKey = owner, subject = "&Polis", description = null, mlsGroupState = "state"))
     }
 

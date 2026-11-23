@@ -47,7 +47,7 @@ class GroupInboxHarness(
     /** The group's signing key, as a trusted dealer's: different groups in one test need different ones. */
     dealerSecret: String = "1c0ffee0000000000000000000000000000000000000000000000000000000a1",
     /** The room's name on every device. */
-    val subject: String = "&Ekklesia",
+    val subject: String = "Ekklesia",
 ) {
     val secrets: Map<String, ByteArray> = (names + watchers).associateWith { Crypto.sha256("giza inbox $it".encodeToByteArray()) }
     val keyOf: Map<String, HexKey> = secrets.mapValues { KeyPair(it.value).pubKey.toHexKey() }
