@@ -146,6 +146,8 @@ nine devices:
 
 **Done when** all five pass on the current code, each with a KDoc line naming its phase.
 
+**Done.** The five are in `ConfederationCeremonyJvmTest` under a Phase 1 heading, each named "today …" and with a KDoc line naming the phase that flips it. The sweep pin runs on a formed confederation with `withGroupRooms`: forty 2 KB events go out as one envelope, a wrap to each of the three groups. `ConfederationCeremonyJvmTest` 19/19.
+
 ### Phase 2: storage, schema 54
 
 `AutoMigration(53, 54, spec = ConfederationCeremonyInboxMigration::class)`. Phases 5 and 7 add to the
