@@ -14,6 +14,10 @@ import kotlin.test.assertEquals
  * The `#` subjects here are on purpose: they are what every Marmot room made before
  * docs/group-name-prefix.md was called, and what this migration exists to rename.
  *
+ * v53 applies the *current* rule, so since docs/group-name-braces.md it stores the bare
+ * name: a device upgrading from v52 or before goes straight to bare, and v55 then has
+ * nothing to do.
+ *
  * Run against the spec on a bare connection, the way `ChronicleRenameMigrationJvmTest` is:
  * the schema does not change, so Room's half of the migration is empty and this covers the
  * whole of what v53 does. The `ChatRoom` table is v52's, verbatim from `schemas/52.json`,
@@ -66,27 +70,27 @@ class MarmotGroupNameMigrationJvmTest {
 
         migrate()
 
-        assertEquals("&Ekklesia", subjectOf("ekklesia"))
+        assertEquals("Ekklesia", subjectOf("ekklesia"))
     }
 
     @Test
-    fun `a group another client named without a mark gets one`() {
+    fun `a group another client named without a mark is left as it is`() {
         createV52()
         insertRoom("polis", "Polis", marmot = true)
 
         migrate()
 
-        assertEquals("&Polis", subjectOf("polis"))
+        assertEquals("Polis", subjectOf("polis"))
     }
 
     @Test
-    fun `a group already under the mark is left as it is`() {
+    fun `a group under the newer stored mark is made bare too`() {
         createV52()
         insertRoom("atlas", "&Atlas", marmot = true)
 
         migrate()
 
-        assertEquals("&Atlas", subjectOf("atlas"))
+        assertEquals("Atlas", subjectOf("atlas"))
     }
 
     @Test
@@ -96,7 +100,7 @@ class MarmotGroupNameMigrationJvmTest {
 
         migrate()
 
-        assertEquals("&Agora", subjectOf("agora"))
+        assertEquals("Agora", subjectOf("agora"))
     }
 
     @Test
@@ -128,7 +132,7 @@ class MarmotGroupNameMigrationJvmTest {
         migrate()
         migrate()
 
-        assertEquals("&Ekklesia", subjectOf("ekklesia"))
+        assertEquals("Ekklesia", subjectOf("ekklesia"))
         assertEquals("#topic", subjectOf("topic"))
     }
 }
