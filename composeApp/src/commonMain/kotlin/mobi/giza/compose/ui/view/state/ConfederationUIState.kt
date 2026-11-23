@@ -1,5 +1,8 @@
 package mobi.giza.compose.ui.view.state
 
+import com.vitorpamplona.quartz.nip01Core.core.Event
+import mobi.giza.compose.database.model.ConfederationSigningStage
+import mobi.giza.compose.nostr.GroupPost
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
 import mobi.giza.compose.nostr.GroupNostrProfile
@@ -27,13 +30,22 @@ sealed interface ConfederationUIState {
         val pendingSessionId: String? = null,
         /** The proposal the confederation was formed from, where this device holds it. */
         val formingProposalId: HexKey? = null,
-        /** Whether this device holds the confederation's own room. */
-        val holdsRoom: Boolean = false,
+        /** The posts it has signed that this device holds, newest first. */
+        val posts: List<GroupPost> = emptyList(),
+        /** Whether this person holds a seat, and so can propose what it signs (docs/confederation-room-removal.md, D9). */
+        val holdsSeat: Boolean = false,
+        /** Whether this device holds the charter it has signed. */
+        val charterSigned: Boolean = false,
+        /** This person's attempts at it signing something, running first, then the last few ended. */
+        val attempts: List<Attempt> = emptyList(),
         /** How to name each group. */
         val names: Map<HexKey, String> = emptyMap(),
     ) : ConfederationUIState {
         val canEdit: Boolean get() = problem == null && pendingSessionId == null
     }
+
+    /** One attempt at the confederation signing something: what, how far it is, and whether it waits on this person. */
+    data class Attempt(val id: String, val event: Event?, val stage: ConfederationSigningStage, val awaitingYou: Boolean)
 
     /** A member group, with the admins who hold its roles where this device knows them. */
     data class Group(val publicKey: HexKey, val name: String, val roleHolders: List<String>)

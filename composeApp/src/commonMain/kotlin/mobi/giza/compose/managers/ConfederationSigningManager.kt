@@ -446,7 +446,8 @@ object ConfederationSigningManager {
             settleCrossing(database, sender, held, attempt, event.id)
             return database.confederationCeremonyDao().getAttempt(attemptId)
         }
-        announce(database, attempt, ChatMessage.TYPE_CONFEDERATION_SIGNING_PROPOSED, "A proposal for the confederation to sign: ${describe(event)}")
+        // This person answers it, as a person: their line asks them (D9).
+        announce(database, attempt, ChatMessage.TYPE_CONFEDERATION_SIGNING_ASKED, "The confederation asks you to sign ${describe(event)}")
         replayStoredMessages(database, held, attempt)
         return database.confederationCeremonyDao().getAttempt(attemptId)
     }
@@ -684,6 +685,10 @@ object ConfederationSigningManager {
                     confederationId = signed.pubKey,
                 )
             )
+            // Published, by every device that signed it: with no room there is no screen to send it
+            // from, and the same event from several devices is one to a relay
+            // (docs/confederation-room-removal.md, D10).
+            database.confederationDao().markOwn(signed.id, attempt.id)
         }
         // A profile its groups decided: filed under the confederation beside the change it came from,
         // and owed to relays by the device that started the signing (docs/confederation-profile.md, D7).
@@ -874,8 +879,9 @@ object ConfederationSigningManager {
                     // The attempt, so the line opens it. Not a FROST session: the column has no key
                     // onto one, and the transcript reads it by the line's type.
                     frostSigningSessionId = attempt.id,
-                    senderPublicKey = attempt.proposerPublicKey,
-                    isUserMessage = false,
+                    // An ask is to this device's owner, so it is theirs, as a FROST ask is (NotificationClassifier.NEEDS_YOU).
+                    senderPublicKey = if (type == ChatMessage.TYPE_CONFEDERATION_SIGNING_ASKED) attempt.userPublicKey else attempt.proposerPublicKey,
+                    isUserMessage = type == ChatMessage.TYPE_CONFEDERATION_SIGNING_ASKED,
                     giftWrapPayloadId = null,
                     marmotGroupEventId = null,
                     marmotInnerEventId = null,

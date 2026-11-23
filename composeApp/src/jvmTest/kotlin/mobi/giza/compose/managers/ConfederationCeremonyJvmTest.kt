@@ -380,7 +380,6 @@ class ConfederationCeremonyJvmTest {
         assertEquals(devices.keys, group.currentAdminIdentities())
         assertEquals(Quorum.minimumAdmins(2), GovernanceGate.minimumAdmins(group), "born governed: fixed until the confederation can sign")
         assertEquals(emptyList(), created.notAdded)
-        assertEquals("Atlas", runBlocking { repository(host).confederationOfRoom(confederation.id) })
         assertEquals(host.person, runBlocking { host.db.confederationCeremonyDao().getConfederation(confederation.id)!!.roomCreator }, "it holds its own group")
     }
 

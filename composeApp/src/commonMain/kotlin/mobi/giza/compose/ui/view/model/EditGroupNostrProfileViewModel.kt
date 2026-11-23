@@ -48,12 +48,6 @@ class EditGroupNostrProfileViewModel(
 
     val isActionPending: MutableState<Boolean> = mutableStateOf(false)
 
-    /**
-     * Never, now: a confederation's profile is not edited from its room but proposed by one of its
-     * groups (docs/confederation-profile.md, D5). Kept so the screen's routing reads the same.
-     */
-    val isConfederation: Boolean = false
-
     fun initiateEditGroupNostrProfile() {
         viewModelScope.launch(Dispatchers.IO) {
             val localChatRoom = chatRepository.getChatRoomByIdentifier(chatRoomId)
@@ -66,11 +60,8 @@ class EditGroupNostrProfileViewModel(
                     groupNostrProfile = chatRepository.groupNostrProfile(chatRoomId),
                     // The same condition the group detail screen gates the entry
                     // point on.
-                    // Not a confederation's room: its profile changes through its groups, from
-                    // its own screen (docs/confederation-profile.md, D5).
                     canSign = GroupStatementCapability.roomIsOpen(localChatRoom) &&
-                        frostSigningRepository.canSign(chatRoomId) &&
-                        !chatRepository.canSignAsConfederation(chatRoomId),
+                        frostSigningRepository.canSign(chatRoomId),
                 )
             }
         }

@@ -145,8 +145,17 @@ interface ConfederationRepository {
     /** The proposal the confederation was formed from, where this device holds it. */
     suspend fun formingProposalOf(confederationId: HexKey): HexKey? = null
 
-    /** Whether this device holds the confederation's own room. */
-    suspend fun holdsRoomOf(confederationId: HexKey): Boolean = false
+    /** Whether [userPublicKey] holds a seat in the confederation, and so can propose what it signs and answer for it. */
+    suspend fun holdsSeat(confederationId: HexKey, userPublicKey: HexKey): Boolean = false
+
+    /** [userPublicKey]'s attempts at the confederation signing something, newest first (docs/confederation-room-removal.md, D9). */
+    fun observeSigningAttempts(confederationId: HexKey, userPublicKey: HexKey): Flow<List<ConfederationSigningAttempt>> = flowOf(emptyList())
+
+    /** Whether this device holds a charter the confederation has signed. */
+    fun observeCharterSigned(confederationId: HexKey): Flow<Boolean> = flowOf(false)
+
+    /** Proposes that the confederation sign its charter: its groups, under its name. The attempt's id. */
+    suspend fun proposeCharter(confederationId: HexKey): String = throw UnsupportedOperationException("No confederation here")
 
     /**
      * Why [userPublicKey] cannot put a change to [confederationId]'s profile to the group of

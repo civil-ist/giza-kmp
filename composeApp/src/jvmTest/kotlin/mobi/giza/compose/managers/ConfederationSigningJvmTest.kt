@@ -550,19 +550,52 @@ class ConfederationSigningJvmTest {
 
     // ---- docs/confederation-profile.md, Phase 7: rooms that say what they are ------------------
 
-    @Test
-    fun `the confederation's room says which group each of its people holds roles for`() = runBlocking<Unit> {
-        val polisMember = devices.getValue(npub(secret(22)))
-        polisMember.db.chatRoomDao().upsert(ChatRoom(id = groups[1], userPublicKey = polisMember.person, subject = "#Polis", description = null, mlsGroupState = "00"))
-        val repository = mobi.giza.compose.database.repository.DatabaseChatRepository(polisMember.db, kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined))
+    // ---- docs/confederation-room-removal.md, Phase 6: the confederation's screen takes over ----------
 
-        val info = assertNotNull(repository.confederationRoomInfo(confederation.id))
-        assertEquals("Atlas", info.name)
-        assertEquals(listOf("Agora", "Polis", "Ekklesia").sorted(), info.groups.map { it.first }.sorted())
-        info.groups.forEach { (_, holders) -> assertEquals(3, holders.size) }
-        assertEquals(listOf("Polis"), info.groupsOfMember[npub(secret(22))])
-        assertEquals(groups[1], info.homeGroupId, "the confederation's screen opens from the member group this device is in")
-        assertEquals(null, repository.confederationRoomInfo(groups[1]), "a member group's own room is not the confederation's")
+    @Test
+    fun `a post is asked of each role holder in their own group's room, and the ask is theirs`() = runBlocking<Unit> {
+        val attempt = propose()
+        pump()
+        val polis = devices.getValue(npub(secret(21)))
+        val asked = polis.db.chatMessageDao().getChatMessagesByChatRoomId(groups[1]).map { it.chatMessage }
+            .single { it.messageType == mobi.giza.compose.database.model.ChatMessage.TYPE_CONFEDERATION_SIGNING_ASKED }
+        assertEquals(attempt.id, asked.frostSigningSessionId, "the line opens the attempt")
+        assertTrue(asked.isUserMessage, "an ask is to this device's owner")
+        assertEquals(polis.person, asked.senderPublicKey)
+        assertTrue(mobi.giza.compose.database.model.ChatMessage.TYPE_CONFEDERATION_SIGNING_ASKED in mobi.giza.compose.notifications.NotificationClassifier.NEEDS_YOU)
+        val proposerLines = proposer.db.chatMessageDao().getChatMessagesByChatRoomId(groups[0]).map { it.chatMessage.messageType }
+        assertTrue(mobi.giza.compose.database.model.ChatMessage.TYPE_CONFEDERATION_SIGNING_PROPOSED in proposerLines, "the proposer is told, not asked: $proposerLines")
+        assertTrue(mobi.giza.compose.database.model.ChatMessage.TYPE_CONFEDERATION_SIGNING_ASKED !in proposerLines)
+    }
+
+    @Test
+    fun `a signed post is owed to relays by every device that signed it`() = runBlocking<Unit> {
+        val attempt = propose()
+        pump()
+        approve(attempt.id, people - 11)
+        pump()
+        val signed = Event.fromJson(attempts(attempt.id).getValue(proposer.person)!!.signedEventJson!!)
+        devices.values.forEach { d ->
+            assertTrue(d.db.confederationDao().observeUnpublished().first().any { it.id == signed.id }, "${d.person.take(6)} owes it")
+        }
+    }
+
+    @Test
+    fun `the confederation's screen lists what is waiting on you first, then what is running, then the last few ended`() {
+        fun attempt(id: Char, stage: ConfederationSigningStage, approved: Boolean, at: Long) = mobi.giza.compose.database.model.ConfederationSigningAttempt(
+            id = id.toString().repeat(64), confederationId = confederation.id, proposerPublicKey = proposer.person, userPublicKey = proposer.person,
+            eventJson = "{}", stage = stage, approvedAt = if (approved) Instant.fromEpochSeconds(at) else null,
+            createdAt = Instant.fromEpochSeconds(at), updatedAt = Instant.fromEpochSeconds(at),
+        )
+        val shown = mobi.giza.compose.ui.view.model.ConfederationViewModel.attemptsToShow(
+            listOf(attempt('a', ConfederationSigningStage.NONCES, approved = true, at = 30)) +
+                attempt('b', ConfederationSigningStage.SELECTING, approved = false, at = 10) +
+                (0 until 7).map { attempt('c' + it, ConfederationSigningStage.COMPLETE, approved = true, at = 100L + it) }
+        )
+        assertEquals(listOf('b', 'a'), shown.take(2).map { it.id.first() }, "waiting on you, then running")
+        assertTrue(shown[0].awaitingYou)
+        assertEquals(2 + mobi.giza.compose.ui.view.model.ConfederationViewModel.ENDED_SHOWN, shown.size)
+        assertEquals('c' + 6, shown[2].id.first(), "the newest ended first")
     }
 
     @Test

@@ -564,9 +564,19 @@ data class ChatMessage(
         /** A group's room, on its admins' devices: the group is now part of a formed confederation (Phase 12). */
         const val TYPE_CONFEDERATION_FORMED = "confederationFormed"
 
-        /** The confederation's room: a proposal for it to sign, and one that did not finish (Phase 14). */
+        /**
+         * A proposal for the confederation to sign, and one that did not finish (Phase 14), in the room
+         * of each group the person holds a seat in (docs/confederation-room-removal.md, D9).
+         */
         const val TYPE_CONFEDERATION_SIGNING_PROPOSED = "confederationSigningProposed"
         const val TYPE_CONFEDERATION_SIGNING_FAILED = "confederationSigningFailed"
+
+        /**
+         * The confederation asking this person to sign, for their seats: a post or its charter, where
+         * every role holder answers as a person. Written by their own device, so it is theirs, and a
+         * notification asks for them (docs/confederation-room-removal.md, D9).
+         */
+        const val TYPE_CONFEDERATION_SIGNING_ASKED = "confederationSigningAsked"
 
         /**
          * A formed confederation's profile, decided by its groups (docs/confederation-profile.md, D8):
@@ -597,6 +607,7 @@ data class ChatMessage(
             TYPE_CONFEDERATION_CEREMONY_FAILED,
             TYPE_CONFEDERATION_FORMED,
             TYPE_CONFEDERATION_SIGNING_PROPOSED,
+            TYPE_CONFEDERATION_SIGNING_ASKED,
             TYPE_CONFEDERATION_SIGNING_FAILED,
         )
 

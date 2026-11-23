@@ -23,6 +23,8 @@ sealed interface AddGroupPostUIState {
          * share-holder can open the session that would sign it.
          */
         val canSign: Boolean = false,
+        /** Whose name the byline falls back to: a confederation's, when it is the one to sign. Null for the room's. */
+        val postingAs: String? = null,
     ): AddGroupPostUIState
 
     data class Error(

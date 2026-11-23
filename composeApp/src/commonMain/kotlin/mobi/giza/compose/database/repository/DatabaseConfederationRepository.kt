@@ -21,6 +21,7 @@ import mobi.giza.compose.nostr.confederation.ConfederationProfileStatements
 import mobi.giza.compose.nostr.GroupNostrProfile
 import mobi.giza.compose.database.model.GroupSignedEvent
 import mobi.giza.compose.nostr.GroupPost
+import mobi.giza.compose.nostr.frost.GroupKeyStateEvent
 import mobi.giza.compose.managers.ConfederationProfileRefusal
 import mobi.giza.compose.managers.FrostSigningManager
 import mobi.giza.compose.managers.InboxReplies
@@ -166,8 +167,22 @@ class DatabaseConfederationRepository(
     override suspend fun formingProposalOf(confederationId: HexKey): HexKey? =
         database.confederationCeremonyDao().getConfederation(confederationId)?.proposalId
 
-    override suspend fun holdsRoomOf(confederationId: HexKey): Boolean =
-        database.chatRoomDao().findChatRoomById(confederationId) != null
+    override suspend fun holdsSeat(confederationId: HexKey, userPublicKey: HexKey): Boolean =
+        ConfederationSigningManager.canSign(database, confederationId, userPublicKey)
+
+    override fun observeSigningAttempts(confederationId: HexKey, userPublicKey: HexKey): Flow<List<ConfederationSigningAttempt>> =
+        database.confederationCeremonyDao().observeAttempts(confederationId).map { attempts -> attempts.filter { it.userPublicKey == userPublicKey } }
+
+    override fun observeCharterSigned(confederationId: HexKey): Flow<Boolean> =
+        database.confederationDao().observeChartersOf(confederationId).map { rows -> rows.any { GroupKeyStateEvent.isSignedByRoom(it.toEvent(), confederationId) } }
+
+    override suspend fun proposeCharter(confederationId: HexKey): String {
+        val identity = activeIdentity.value ?: throw IllegalStateException("No identity is signed in")
+        val secret = identity.nostrPrivateKey ?: throw IllegalStateException("This identity cannot sign")
+        val (kind, tags, content) = ConfederationSigningManager.charterTemplate(database, confederationId)
+            ?: throw IllegalStateException("This device holds no record of the confederation")
+        return ConfederationSigningManager.propose(database, confederationId, identity.nostrPublicKey, kind, tags, content, secret.value.toByteArray()).id
+    }
 
     override suspend fun profileChangeProblem(chatRoomId: String, userPublicKey: HexKey, confederationId: HexKey): ProfileChangeProblem? {
         val membership = ConfederationProfileManager.membership(database, confederationId) ?: return ProfileChangeProblem.NoRecord
