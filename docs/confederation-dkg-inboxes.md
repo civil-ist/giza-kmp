@@ -491,6 +491,8 @@ It opens at 54 with:
 - every `ConfederationCeremony` row present without `chatRoomId`;
 - the confederation's record untouched.
 
+**Done.** As planned, with one step the plan missed. `ChatRoom.initialGiftWrapPayloadId` is a key onto `GiftWrapPayload`, and a room made by the first ceremony message to arrive names that message. Following the key, deleting the ceremony's payloads would have taken a founders' chat with it, messages and all. So the migration clears that reference first. Removing that one statement makes the new test fail on "the founders' chat stays". `ForeignKeyCascade` is `ConfederationRoomRemovalMigration`'s cascade, lifted out so both migrations use one copy. `ProtocolRetention` loses its rule for ceremony gift wraps. `ConfederationCeremonyInboxMigrationJvmTest` 2/2, `ConfederationRoomRemovalMigrationJvmTest` 2/2. Full `jvmTest` 2,036, all passing; `m3Audit` at budget; `compileDebugKotlinAndroid` builds.
+
 ### Phase 8: the network run, the record, and devices
 
 - **The network run.** In `T/managers/ConfederationNetworkJvmTest`, three groups of three, each with a
