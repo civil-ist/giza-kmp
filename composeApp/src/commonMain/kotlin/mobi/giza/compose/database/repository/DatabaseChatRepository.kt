@@ -402,22 +402,6 @@ class DatabaseChatRepository(
         return mobi.giza.compose.managers.ConfederationProfileManager.profiles(database, confederationId).newestProfile to membership.name
     }
 
-    override suspend fun keyCeremonyOfRoom(chatRoomId: String): mobi.giza.compose.ui.view.state.KeyCeremonyLink? {
-        val proposalId = ConfederationRitualManager.proposalOfRoom(database, chatRoomId) ?: return null
-        val joined = database.confederationCeremonyDao().getLatestForProposal(proposalId)?.approvedAt != null
-        val formed = database.confederationCeremonyDao().getConfederationForProposal(proposalId)
-            ?.takeIf { ConfederationFormation.verifies(it) }
-            ?.let { confederation ->
-                mobi.giza.compose.ui.view.state.FormedConfederation(confederation.id, confederation.name, homeGroupOf(confederation.id))
-            }
-        return mobi.giza.compose.ui.view.state.KeyCeremonyLink(proposalId = proposalId, joined = joined, formed = formed)
-    }
-
-    /** A member group of [confederationId] this device holds the room of: where its screen is opened from. */
-    private suspend fun homeGroupOf(confederationId: String): String? =
-        mobi.giza.compose.managers.ConfederationProfileManager.membership(database, confederationId)?.groups
-            ?.firstOrNull { database.chatRoomDao().findChatRoomById(it) != null }
-
     override suspend fun canSign(chatRoomId: String): Boolean = try {
         FrostSigningManager.canSign(database, chatRoomId)
     } catch (e: Throwable) {

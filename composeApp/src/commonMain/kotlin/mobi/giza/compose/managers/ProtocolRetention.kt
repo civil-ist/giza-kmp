@@ -6,7 +6,6 @@ import mobi.giza.compose.database.model.GiftWrapPayload
 import mobi.giza.compose.database.model.types.DkgRitualStage
 import mobi.giza.compose.database.model.types.FrostSigningStage
 import mobi.giza.compose.nostr.DisappearingMessages
-import mobi.giza.compose.nostr.confederation.ConfederationRitualEvents
 import mobi.giza.compose.nostr.dkg.DkgRitualEvents
 import mobi.giza.compose.nostr.frost.FrostSigningEvents
 
@@ -14,9 +13,10 @@ import mobi.giza.compose.nostr.frost.FrostSigningEvents
  * When an expired NIP-17 payload may leave this device. docs/disappearing-messages.md, D6 and
  * Phase 5.
  *
- * Three managers rebuild an open session from the payloads stored for it -- `ChillDkgRitualManager`,
- * `FrostSigningManager` and `ConfederationRitualManager` -- so a round is kept, past its expiry,
- * until the session it names has completed or failed. What the session produced (the shares, the
+ * Two managers rebuild an open session from the payloads stored for it -- `ChillDkgRitualManager` and
+ * `FrostSigningManager` -- so a round is kept, past its expiry, until the session it names has
+ * completed or failed. A confederation's key ceremony no longer comes as gift wraps: it keeps what it
+ * heard in `ConfederationCeremonyHeard`, swept by its own rule (docs/confederation-dkg-inboxes.md). What the session produced (the shares, the
  * signature, the key) lives on the session's own row and never expires; only the messages that
  * carried it do.
  *
@@ -37,10 +37,6 @@ object ProtocolRetention : PayloadRetention {
         payload.kind in FrostSigningEvents.ALL -> {
             val session = FrostSigningEvents.parseSessionId(payload.tags)?.let { database.frostSigningSessionDao().getSessionById(it) }
             session == null || session.stage == FrostSigningStage.COMPLETE || session.stage == FrostSigningStage.FAILED
-        }
-        payload.kind in ConfederationRitualEvents.ALL -> {
-            val ceremony = ConfederationRitualEvents.parseSessionId(payload.tags)?.let { database.confederationCeremonyDao().getCeremony(it) }
-            ceremony == null || !ceremony.isRunning
         }
         else -> true
     }

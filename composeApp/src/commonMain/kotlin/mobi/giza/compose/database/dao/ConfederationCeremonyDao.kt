@@ -116,6 +116,27 @@ interface ConfederationCeremonyDao {
     )
     suspend fun sweepHeard(cutoff: kotlin.time.Instant): Int
 
+    /** Files a key ceremony message heard by any path; a repeat changes nothing (docs/confederation-dkg-inboxes.md, Phase 2). */
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertCeremonyHeard(heard: mobi.giza.compose.database.model.ConfederationCeremonyHeard): Long
+
+    @Query("SELECT * FROM ConfederationCeremonyHeard WHERE sessionId = :sessionId ORDER BY heardAt ASC, kind ASC")
+    suspend fun getCeremonyHeardForSession(sessionId: String): List<mobi.giza.compose.database.model.ConfederationCeremonyHeard>
+
+    @Query("SELECT * FROM ConfederationCeremonyHeard WHERE proposalId = :proposalId ORDER BY heardAt ASC, kind ASC")
+    suspend fun getCeremonyHeardForProposal(proposalId: HexKey): List<mobi.giza.compose.database.model.ConfederationCeremonyHeard>
+
+    /**
+     * Forgets what was heard for ceremonies that have ended here, and, heard before [cutoff], what
+     * belongs to no ceremony this device holds. Returns how many went.
+     */
+    @Query(
+        "DELETE FROM ConfederationCeremonyHeard WHERE " +
+            "sessionId IN (SELECT id FROM ConfederationCeremony WHERE stage IN ('COMPLETE', 'FAILED')) " +
+            "OR (heardAt < :cutoff AND sessionId NOT IN (SELECT id FROM ConfederationCeremony))"
+    )
+    suspend fun sweepCeremonyHeard(cutoff: kotlin.time.Instant): Int
+
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertCarry(carry: mobi.giza.compose.database.model.ConfederationCarry): Long
 
@@ -124,6 +145,14 @@ interface ConfederationCeremonyDao {
 
     @Query("SELECT * FROM ConfederationCarry WHERE doneAt IS NULL AND dueAt <= :now ORDER BY dueAt ASC")
     suspend fun getDueCarries(now: kotlin.time.Instant): List<mobi.giza.compose.database.model.ConfederationCarry>
+
+    /**
+     * A ceremony's messages that this device's groups owe the other groups' inboxes and that nobody has
+     * been seen carrying yet (docs/confederation-dkg-inboxes.md, Phase 6): what its screen says is
+     * still waiting to cross.
+     */
+    @Query("SELECT * FROM ConfederationCarry WHERE scope = 'CEREMONY' AND confederationId = :proposalId AND direction = 'OUT' AND doneAt IS NULL")
+    fun observeCeremonyCarriesWaiting(proposalId: HexKey): Flow<List<mobi.giza.compose.database.model.ConfederationCarry>>
 
     @Query("SELECT * FROM ConfederationCarry WHERE groupRoomId = :groupRoomId")
     suspend fun getCarries(groupRoomId: String): List<mobi.giza.compose.database.model.ConfederationCarry>

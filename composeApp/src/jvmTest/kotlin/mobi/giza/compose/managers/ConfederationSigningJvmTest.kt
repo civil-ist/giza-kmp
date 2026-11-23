@@ -76,7 +76,7 @@ class ConfederationSigningJvmTest {
         network.devices.values.forEach { devices[it.person] = Device(it) }
         proposer = devices.getValue(npub(secret(11)))
         network.joinAll()
-        network.pump()
+        network.pumpGroups()
         confederation = assertNotNull(proposer.db.confederationCeremonyDao().getConfederationForProposal(network.proposalId))
 
         // No room of the confederation's anywhere: each group's own room on its members' devices, and
@@ -107,35 +107,7 @@ class ConfederationSigningJvmTest {
      * or a wrap carrying any event it names; [away] devices neither send nor receive.
      */
     private fun pump(at: Instant? = null, away: Set<Device> = emptySet(), hold: (Event) -> Boolean = { false }) = runBlocking {
-        val online = devices.values.filter { it !in away }
-        var moved = true
-        while (moved) {
-            moved = false
-            for (from in online) for (group in groups) {
-                from.db.marmotInnerEventDao().getByChatRoomAndKinds(group, listOf(ConfederationSigningEvents.CARRIED))
-                    .filter { it.publicKey == from.person }.sortedWith(compareBy({ it.createdAt }, { it.id }))
-                    .forEach { q ->
-                        if (carriedIn(q.content).any(hold)) return@forEach
-                        online.filter { it !== from }.forEach { to ->
-                            val room = to.db.chatRoomDao().findChatRoomById(group) ?: return@forEach
-                            if (!to.received.add(group + q.id)) return@forEach
-                            moved = true
-                            to.db.marmotInnerEventDao().upsert(q)
-                            ConfederationSigningManager.process(to.db, room, Event(q.id, q.publicKey, q.createdAt.epochSeconds, q.kind, q.tags, q.content, ""), to.person, to.nsec)
-                        }
-                    }
-            }
-            online.forEach { d -> if (ConfederationBridge.sweep(d.db, d.person, d.nsec, at ?: Clock.System.now()) > 0) moved = true }
-            online.forEach { from ->
-                from.db.groupInboxDao().observeUnpublished().first().forEach { owed ->
-                    val wrap = Event.fromJson(owed.eventJson)
-                    if (carriedIn(wrap).any(hold)) return@forEach
-                    online.forEach { to -> GroupInboxManager.receive(to.db, wrap, to.person, to.nsec) }
-                    from.db.groupInboxDao().markPublished(owed.eventId, Clock.System.now())
-                    moved = true
-                }
-            }
-        }
+        network.pumpGroups(at, away.map { it.ceremonyDevice }.toSet(), hold)
     }
 
     /**
@@ -473,8 +445,15 @@ class ConfederationSigningJvmTest {
     // ---- docs/confederation-room-removal.md, Phase 4: the bridge, and no room ---------------------
 
     /** The groups' admins who carried something out of [group]'s room to the inboxes. */
+    /**
+     * Who carried this group's signing out: the devices owing a wrap under its room that holds a signing
+     * envelope. The key ceremony that formed the confederation was carried the same way
+     * (docs/confederation-dkg-inboxes.md), and is not counted.
+     */
     private fun carriersOutOf(group: HexKey) = runBlocking {
-        devices.values.filter { d -> d.db.groupInboxDao().getPublicationsForRoom(group).isNotEmpty() }.map { it.person }
+        devices.values.filter { d ->
+            d.db.groupInboxDao().getPublicationsForRoom(group).any { owed -> carriedIn(Event.fromJson(owed.eventJson)).isNotEmpty() }
+        }.map { it.person }
     }
 
     private fun stagesOf(attemptId: String, who: Collection<Device> = devices.values) = runBlocking {
@@ -582,16 +561,6 @@ class ConfederationSigningJvmTest {
         devices.values.forEach { d ->
             assertTrue(d.db.confederationDao().observeUnpublished().first().any { it.id == signed.id }, "${d.person.take(6)} owes it")
         }
-    }
-
-    @Test
-    fun `once formed, the key ceremony's room leads to the confederation`() = runBlocking<Unit> {
-        val device = devices.getValue(npub(secret(11)))
-        val repository = mobi.giza.compose.database.repository.DatabaseChatRepository(device.db, kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined))
-        val link = assertNotNull(repository.keyCeremonyOfRoom(device.ceremonyDevice.room.chatRoom.id))
-        val formed = assertNotNull(link.formed, "the ceremony made the confederation")
-        assertEquals(confederation.id, formed.confederationId)
-        assertEquals("Atlas", formed.name)
     }
 
     // ---- Phase 15: the charter ------------------------------------------------------------

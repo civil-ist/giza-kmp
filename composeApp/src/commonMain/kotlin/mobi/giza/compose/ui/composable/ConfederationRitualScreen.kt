@@ -40,6 +40,7 @@ import mobi.giza.compose.resources.ceremony_step_done
 import mobi.giza.compose.resources.ceremony_step_host_keys
 import mobi.giza.compose.resources.ceremony_step_shares_stored
 import mobi.giza.compose.resources.ceremony_waiting_on
+import mobi.giza.compose.resources.confederation_ritual_waiting_to_cross
 import mobi.giza.compose.resources.could_not_join_the_key_ceremony
 import mobi.giza.compose.resources.the_others_have_started_without_you
 import mobi.giza.compose.resources.confederation_groups
@@ -200,10 +201,17 @@ fun ConfederationRitualScreen(
                                 },
                                 headlineContent = { Text(stepLabel(step.kind)) },
                                 supportingContent = {
-                                    Text(
-                                        if (done) stringResource(Res.string.ceremony_step_done)
-                                        else stringResource(Res.string.ceremony_waiting_on, step.waitingOn.joinToString())
-                                    )
+                                    Column {
+                                        Text(
+                                            if (done) stringResource(Res.string.ceremony_step_done)
+                                            else stringResource(Res.string.ceremony_waiting_on, step.waitingOn.joinToString())
+                                        )
+                                        // What this device's own groups have yet to carry to the others
+                                        // (docs/confederation-dkg-inboxes.md, Phase 6).
+                                        if (step.waitingToCross.isNotEmpty()) {
+                                            Text(stringResource(Res.string.confederation_ritual_waiting_to_cross, step.waitingToCross.joinToString()))
+                                        }
+                                    }
                                 },
                             )
                         }

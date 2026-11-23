@@ -132,6 +132,8 @@ fun ChatTranscript(
     onOpenConfederationChange: (changeId: String) -> Unit = {},
     /** Opens a confederation, from the line saying it has a new profile. */
     onOpenConfederation: (confederationId: String) -> Unit = {},
+    /** Opens a confederation's key ceremony, by its proposal: docs/confederation-dkg-inboxes.md, Phase 6. */
+    onOpenKeyCeremony: (proposalId: String) -> Unit = {},
     /** Opens the room's proposals, all of them, whatever their state. */
     onOpenProposals: () -> Unit,
 ) {
@@ -405,6 +407,21 @@ fun ChatTranscript(
 
                                 // A proposal for a confederation to sign something, or the profile it
                                 // ended in: each opens what it is about. docs/confederation-profile.md, D8.
+                                // A confederation's key ceremony, said in each seat group's room now that
+                                // it has none of its own: it opens the ceremony, which says where it
+                                // stands. docs/confederation-dkg-inboxes.md, Phase 6.
+                                if (localChatMessage.chatMessage.messageType in ChatMessage.CONFEDERATION_CEREMONY_TYPES) {
+                                    val proposalId = localChatMessage.chatMessage.frostSigningSessionId
+                                    RitualNotice(
+                                        localChatMessage = localChatMessage,
+                                        isAnswered = true,
+                                        isSettled = true,
+                                        onClick = proposalId?.let { { onOpenKeyCeremony(it) } },
+                                        opens = null,
+                                    )
+                                    return@items
+                                }
+
                                 if (localChatMessage.chatMessage.messageType in ChatMessage.CONFEDERATION_PROFILE_TYPES) {
                                     val target = localChatMessage.chatMessage.frostSigningSessionId
                                     RitualNotice(

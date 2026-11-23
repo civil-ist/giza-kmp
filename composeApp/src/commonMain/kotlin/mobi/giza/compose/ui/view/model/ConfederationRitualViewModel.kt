@@ -16,11 +16,13 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import mobi.giza.compose.nostr.confederation.ConfederationRitualEvents
 import mobi.giza.compose.nostr.confederation.ConfederationRosterBuilder
 import mobi.giza.compose.database.model.ConfederationCeremony
+import mobi.giza.compose.database.model.ConfederationCeremonyMessage
 import mobi.giza.compose.repository.ConfederationRepository
 import mobi.giza.compose.ui.view.state.ConfederationRitualUIState
 import mobi.giza.compose.ui.view.state.ConfederationRitualUIState.Step
@@ -47,10 +49,12 @@ class ConfederationRitualViewModel(
         viewModelScope.launch(Dispatchers.IO) {
             confederationRepository.observeCeremony(proposalId)
                 .flatMapLatest { ceremony ->
-                    if (ceremony == null) flowOf(null to emptyList())
-                    else confederationRepository.observeCeremonyMessages(ceremony.id).combine(flowOf(ceremony)) { m, c -> c to m }
+                    if (ceremony == null) flowOf(Triple<ConfederationCeremony?, List<ConfederationCeremonyMessage>, List<Pair<HexKey, Int>>>(null, emptyList(), emptyList()))
+                    else confederationRepository.observeCeremonyMessages(ceremony.id)
+                        .combine(confederationRepository.observeWaitingToCross(proposalId)) { m, w -> Triple(ceremony, m, w) }
+                        .map { (c, m, w) -> Triple<ConfederationCeremony?, List<ConfederationCeremonyMessage>, List<Pair<HexKey, Int>>>(c, m, w) }
                 }
-                .collectLatest { (ceremony, messages) ->
+                .collectLatest { (ceremony, messages, toCross) ->
                     if (ceremony == null) {
                         // Nothing is made on a device until its owner joins, so a device that heard
                         // the others start holds no ceremony: offer the join here, where they look.
@@ -76,6 +80,7 @@ class ConfederationRitualViewModel(
                     val names = namesOf(plan)
                     val sent = { kind: Int -> messages.filter { it.kind == kind }.map { it.senderPublicKey }.toSet() }
                     val waiting = { kind: Int -> plan.people.filterNot { it in sent(kind) }.map { names.getValue(it) } }
+                    val crossing = { kind: Int -> toCross.filter { it.second == kind }.map { it.first }.distinct().map { names[it] ?: it.take(8) } }
                     val acting = (state.value as? ConfederationRitualUIState.Loaded)?.isActing == true
                     state.value = ConfederationRitualUIState.Loaded(
                         ceremony = ceremony,
@@ -83,10 +88,10 @@ class ConfederationRitualViewModel(
                         groups = rolesOf(plan, names),
                         threshold = plan.proposal.threshold,
                         steps = listOf(
-                            Step(StepKind.HOST_KEYS, waiting(ConfederationRitualEvents.HOST_KEYS)),
-                            Step(StepKind.CONTRIBUTIONS, waiting(ConfederationRitualEvents.DEALINGS)),
-                            Step(StepKind.AUTHORIZATIONS, waiting(ConfederationRitualEvents.AUTHORIZATIONS)),
-                            Step(StepKind.SHARES_STORED, waiting(ConfederationRitualEvents.ACKNOWLEDGMENTS)),
+                            Step(StepKind.HOST_KEYS, waiting(ConfederationRitualEvents.HOST_KEYS), crossing(ConfederationRitualEvents.HOST_KEYS)),
+                            Step(StepKind.CONTRIBUTIONS, waiting(ConfederationRitualEvents.DEALINGS), crossing(ConfederationRitualEvents.DEALINGS)),
+                            Step(StepKind.AUTHORIZATIONS, waiting(ConfederationRitualEvents.AUTHORIZATIONS), crossing(ConfederationRitualEvents.AUTHORIZATIONS)),
+                            Step(StepKind.SHARES_STORED, waiting(ConfederationRitualEvents.ACKNOWLEDGMENTS), crossing(ConfederationRitualEvents.ACKNOWLEDGMENTS)),
                         ),
                         awaitingJoin = ceremony.isRunning && ceremony.approvedAt == null,
                         isActing = acting,

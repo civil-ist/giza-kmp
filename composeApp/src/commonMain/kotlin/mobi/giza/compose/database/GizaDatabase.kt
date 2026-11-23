@@ -3,6 +3,7 @@ package mobi.giza.compose.database
 import androidx.room3.ColumnTypeConverters
 import androidx.room3.AutoMigration
 import mobi.giza.compose.database.migrations.ConfederationRoomRemovalMigration
+import mobi.giza.compose.database.migrations.ConfederationCeremonyInboxMigration
 import mobi.giza.compose.database.migrations.ConfederationSupergroupMigration
 import androidx.room3.ConstructedBy
 import androidx.room3.Database
@@ -88,6 +89,7 @@ import mobi.giza.compose.database.model.ConfederationCeremony
 import mobi.giza.compose.database.model.ConfederationMember
 import mobi.giza.compose.database.model.ConfederationSigningAttempt
 import mobi.giza.compose.database.model.ConfederationSigningHeard
+import mobi.giza.compose.database.model.ConfederationCeremonyHeard
 import mobi.giza.compose.database.model.ConfederationCarry
 import mobi.giza.compose.database.model.ConfederationSigningMessage
 import mobi.giza.compose.database.model.ConfederationCeremonyMessage
@@ -172,6 +174,7 @@ val GENESIS_AT = Instant.fromEpochMilliseconds(1231006505000L)
         ConfederationSigningAttempt::class,
         ConfederationSigningHeard::class,
         ConfederationCarry::class,
+        ConfederationCeremonyHeard::class,
         ConfederationSigningMessage::class,
         ConfederationCeremonyMessage::class,
         ConfederationEvent::class,
@@ -238,7 +241,7 @@ val GENESIS_AT = Instant.fromEpochMilliseconds(1231006505000L)
         UnsignedNostrEvent::class,
         Zap::class
     ],
-    version = 53,
+    version = 54,
     autoMigrations = [
         // v2 only adds the DkgSession/DkgParticipantMessage tables, so Room can
         // generate the migration itself — nothing existing changes shape.
@@ -557,6 +560,11 @@ val GENESIS_AT = Instant.fromEpochMilliseconds(1231006505000L)
         // on the device from `#name` to `&name` (docs/group-name-prefix.md, Phase 3); the
         // group's own MLS state keeps what its creator wrote.
         AutoMigration(from = 52, to = 53, spec = MarmotGroupNameMigrationSpec::class),
+        // v54: the confederation's key ceremony stops needing its NIP-17 room
+        // (docs/confederation-dkg-inboxes.md, Phase 2): ConfederationCeremonyHeard arrives, and
+        // ConfederationCarry gains its scope, every row before it a signing's. Later phases of the
+        // same plan fold into this version and its spec, as the room removal folded 52.
+        AutoMigration(from = 53, to = 54, spec = ConfederationCeremonyInboxMigration::class),
     ]
 )
 @ConstructedBy(GizaDatabaseConstructor::class)

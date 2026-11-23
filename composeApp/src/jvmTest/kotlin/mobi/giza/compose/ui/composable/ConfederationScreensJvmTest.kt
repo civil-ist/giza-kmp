@@ -264,7 +264,7 @@ class ConfederationScreensJvmTest {
         }
 
     private fun ceremony(stage: ConfederationCeremonyStage, approved: Boolean, failure: String? = null) = ConfederationCeremony(
-        id = "s".repeat(64), chatRoomId = roomId, proposalId = "p".padEnd(64, '0'),
+        id = "s".repeat(64), proposalId = "p".padEnd(64, '0'),
         userPublicKey = "a".repeat(64), basisJson = "{}", stage = stage,
         approvedAt = if (approved) kotlin.time.Instant.fromEpochSeconds(1) else null, failureReason = failure,
     )
@@ -311,6 +311,17 @@ class ConfederationScreensJvmTest {
         onAllNodesWithText("Join the key ceremony").assertCountEquals(0)
         onNodeWithText("Waiting on Bo").assertIsDisplayed()
         onNodeWithText("Abandon the key ceremony").assertIsDisplayed()
+    }
+
+    @Test
+    fun `a step this device's own group has not yet carried says it is waiting to be passed on`() = renderRitual(
+        ritual(ConfederationCeremonyStage.COLLECTING_HOST_KEYS, approved = true).let { loaded ->
+            loaded.copy(steps = loaded.steps.mapIndexed { i, step -> if (i == 0) step.copy(waitingToCross = listOf("Agora")) else step })
+        }
+    ) {
+        onNodeWithText("Waiting on Bo").assertIsDisplayed()
+        onNodeWithText("Sent; waiting for an admin of Agora to pass it on").assertIsDisplayed()
+        onAllNodesWithText("waiting for an admin of", substring = true).assertCountEquals(1)
     }
 
     @Test

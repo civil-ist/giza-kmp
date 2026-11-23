@@ -169,4 +169,36 @@ class ConfederationStorageJvmTest {
         assertEquals(listOf(npub(1), npub(2)), outcome.overlaps[shared])
         assertTrue(outcome.notes.any { it.contains("would hold a key for each") })
     }
+
+    // ---- docs/confederation-dkg-inboxes.md, Phase 2: what a ceremony hears -------------------
+
+    private fun heard(id: Char, session: Char, at: kotlin.time.Instant) = mobi.giza.compose.database.model.ConfederationCeremonyHeard(
+        id = id.toString().repeat(64), proposalId = proposal.id, sessionId = session.toString().repeat(64),
+        kind = mobi.giza.compose.nostr.confederation.ConfederationRitualEvents.HOST_KEYS, pubKey = npub(21), eventJson = "{}", heardAt = at,
+    )
+
+    @Test
+    fun `a ceremony's heard messages stay while it runs, and go once it ends or is long unclaimed`() = runBlocking<Unit> {
+        val dao = db.confederationCeremonyDao()
+        fun ceremony(id: Char, stage: mobi.giza.compose.database.model.ConfederationCeremonyStage) = mobi.giza.compose.database.model.ConfederationCeremony(
+            id = id.toString().repeat(64), proposalId = proposal.id, userPublicKey = npub(21), basisJson = "{}", stage = stage,
+        )
+        dao.upsert(ceremony('1', mobi.giza.compose.database.model.ConfederationCeremonyStage.DEALING))
+        dao.upsert(ceremony('2', mobi.giza.compose.database.model.ConfederationCeremonyStage.FAILED))
+
+        val now = kotlin.time.Instant.fromEpochSeconds(1_800_000_000)
+        val old = now - with(kotlin.time.Duration) { (mobi.giza.compose.nostr.DisappearingMessages.CEREMONY_FLOOR + 3_600).seconds }
+        dao.insertCeremonyHeard(heard('a', '1', old))
+        dao.insertCeremonyHeard(heard('b', '2', now))
+        dao.insertCeremonyHeard(heard('c', '3', old))
+        dao.insertCeremonyHeard(heard('d', '4', now))
+        assertEquals(-1L, dao.insertCeremonyHeard(heard('a', '1', now)), "a repeat changes nothing")
+
+        DisappearingMessageSweeper.sweep(db, ProtocolRetention, now = now)
+        kotlin.test.assertNotNull(dao.getCeremonyHeardForSession("1".repeat(64)).singleOrNull(), "its ceremony is still running, however old")
+        assertEquals(emptyList(), dao.getCeremonyHeardForSession("2".repeat(64)), "its ceremony has ended")
+        assertEquals(emptyList(), dao.getCeremonyHeardForSession("3".repeat(64)), "no ceremony here claimed it within the floor")
+        kotlin.test.assertNotNull(dao.getCeremonyHeardForSession("4".repeat(64)).singleOrNull(), "no ceremony yet, but recent: its owner may still join")
+        assertEquals(2, dao.getCeremonyHeardForProposal(proposal.id).size)
+    }
 }

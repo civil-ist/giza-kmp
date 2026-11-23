@@ -599,6 +599,13 @@ data class ChatMessage(
             TYPE_CONFEDERATION_PROFILE_PUBLISHED,
         )
 
+        /** A confederation's key ceremony, said in each seat group's room; each opens the ceremony by its proposal. */
+        val CONFEDERATION_CEREMONY_TYPES = setOf(
+            TYPE_CONFEDERATION_CEREMONY_STARTED,
+            TYPE_CONFEDERATION_CEREMONY_COMPLETE,
+            TYPE_CONFEDERATION_CEREMONY_FAILED,
+        )
+
         val CONFEDERATION_TYPES = CONFEDERATION_PROFILE_TYPES + setOf(
             TYPE_CONFEDERATION_PROPOSED,
             TYPE_CONFEDERATION_ACCEPTED,

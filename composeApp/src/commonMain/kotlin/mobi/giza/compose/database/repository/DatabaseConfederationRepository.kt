@@ -63,6 +63,11 @@ class DatabaseConfederationRepository(
     override fun observeCeremonyMessages(sessionId: String): Flow<List<ConfederationCeremonyMessage>> =
         database.confederationCeremonyDao().observeMessages(sessionId)
 
+    override fun observeWaitingToCross(proposalId: HexKey): Flow<List<Pair<HexKey, Int>>> =
+        database.confederationCeremonyDao().observeCeremonyCarriesWaiting(proposalId).map { rows ->
+            rows.mapNotNull { row -> com.vitorpamplona.quartz.nip01Core.core.Event.fromJsonOrNull(row.eventJson)?.let { row.groupRoomId to it.kind } }
+        }
+
     override fun ceremonyPlan(ceremony: ConfederationCeremony): ConfederationRosterBuilder.Plan? =
         ConfederationRitualManager.planOf(ceremony)
 
@@ -77,7 +82,10 @@ class DatabaseConfederationRepository(
         return (joinable as? Either.Right)?.value
     }
 
-    override suspend fun abandonCeremony(sessionId: String) = ConfederationRitualManager.abandon(database, sessionId)
+    override suspend fun abandonCeremony(sessionId: String) {
+        val secret = activeIdentity.value?.nostrPrivateKey ?: throw IllegalStateException("This identity cannot take part")
+        ConfederationRitualManager.abandon(database, sessionId, secret.value.toByteArray())
+    }
 
     override fun observeConfederationsOf(groupPublicKey: HexKey): Flow<List<Confederation>> =
         database.confederationCeremonyDao().observeConfederationsOf(groupPublicKey)

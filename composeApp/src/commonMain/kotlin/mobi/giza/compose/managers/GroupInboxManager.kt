@@ -12,6 +12,7 @@ import mobi.giza.compose.database.model.GroupInboxMessage
 import mobi.giza.compose.database.model.GroupInboxWrap
 import mobi.giza.compose.database.model.InboxKey
 import mobi.giza.compose.nostr.confederation.ConfederationKinds
+import mobi.giza.compose.nostr.confederation.ConfederationRitualEvents
 import mobi.giza.compose.nostr.confederation.ConfederationStatements
 import mobi.giza.compose.nostr.confederation.ConfederationSigningEvents
 import mobi.giza.compose.nostr.inbox.InboxAnnouncement
@@ -106,6 +107,13 @@ object GroupInboxManager {
         // act on, not a conversation in the inbox (docs/confederation-room-removal.md, D4).
         if (rumor.kind == ConfederationSigningEvents.CARRIED) {
             ConfederationSigningManager.receiveFromInbox(database, roomId, rumor, userPublicKey, nostrPrivateKey)
+            database.groupInboxDao().markOpened(wrap.id, key.generation)
+            return null
+        }
+        // A confederation's key ceremony, carried here by another group's admin: the ceremony's to
+        // act on, not a conversation in the inbox (docs/confederation-dkg-inboxes.md, Phase 4).
+        if (rumor.kind == ConfederationRitualEvents.CARRIED) {
+            ConfederationRitualManager.receiveFromInbox(database, roomId, rumor, userPublicKey, nostrPrivateKey)
             database.groupInboxDao().markOpened(wrap.id, key.generation)
             return null
         }

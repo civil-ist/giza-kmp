@@ -80,6 +80,12 @@ interface ConfederationRepository {
 
     fun observeCeremonyMessages(sessionId: String): Flow<List<ConfederationCeremonyMessage>>
 
+    /**
+     * A ceremony's messages this device's groups have yet to carry across: each the group it is owed
+     * from and its kind (docs/confederation-dkg-inboxes.md, Phase 6).
+     */
+    fun observeWaitingToCross(proposalId: HexKey): Flow<List<Pair<HexKey, Int>>> = flowOf(emptyList())
+
     /** The roster's plan a ceremony runs over, or null if its basis no longer reads. */
     fun ceremonyPlan(ceremony: ConfederationCeremony): ConfederationRosterBuilder.Plan?
 

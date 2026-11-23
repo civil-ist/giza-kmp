@@ -30,7 +30,11 @@ class ConfederationTestGroups(
     /** Picks the groups' signing keys: two sets of groups in one test need different ones. */
     keySeries: Int = 0,
 ) {
-    inner class Group(val index: Int, val name: String, val memberNames: List<String>, val harness: GroupInboxHarness) {
+    /**
+     * Nested rather than inner: it needs nothing of the groups around it, and a clean compile of the
+     * test source set left an inner `Group` without the Compose `${'$'}stable` field its users read.
+     */
+    class Group(val index: Int, val name: String, val memberNames: List<String>, val harness: GroupInboxHarness) {
         val roomId: HexKey get() = harness.roomId
         lateinit var devices: List<GroupInboxHarness.Device>
         val members: List<HexKey> get() = harness.signers
@@ -116,13 +120,14 @@ class ConfederationTestGroups(
     }
 
     /**
-     * A confederation's signing between these groups, until nothing moves: each group's room, every
-     * admin's turn at carrying at [at], and the inboxes (docs/confederation-room-removal.md, D4).
+     * A confederation's signing, or its key ceremony (docs/confederation-dkg-inboxes.md), between these
+     * groups, until nothing moves: each group's room, every admin's turn at carrying at [at], and the
+     * inboxes (docs/confederation-room-removal.md, D4). [noCarry] devices take part but never carry.
      */
-    suspend fun pumpConfederation(at: Instant? = null) {
+    suspend fun pumpConfederation(at: Instant? = null, noCarry: Set<GroupInboxHarness.Device> = emptySet()) {
         do {
             groups.forEach { it.harness.pump() }
-            val carried = everyDevice.sumOf { ConfederationBridge.sweep(it.db, it.publicKey, it.secret, at ?: Clock.System.now()) }
+            val carried = everyDevice.filter { it !in noCarry }.sumOf { ConfederationBridge.sweep(it.db, it.publicKey, it.secret, at ?: Clock.System.now()) }
             val moved = deliver()
         } while (carried > 0 || moved > 0)
         groups.forEach { it.harness.pump() }

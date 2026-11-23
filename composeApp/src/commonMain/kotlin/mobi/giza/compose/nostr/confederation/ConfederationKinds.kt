@@ -77,6 +77,15 @@ object ConfederationKinds {
     /** Most bytes one statement's signing proposal may carry: about a relay's 64 KiB event, less the MLS framing. */
     const val MAX_STATEMENT_BYTES = 60_000
 
+    /**
+     * Most bytes of content one carried envelope holds (docs/confederation-dkg-inboxes.md, Phase 0):
+     * NIP-44 pads each layer to a step before base64, so a wrap stays under a relay's 64 KiB only
+     * while its rumor pads to 28,672 bytes or less. 26,000 leaves room for the escaping inside.
+     * Also the most one person's single ceremony message may be: an envelope of one event is that
+     * event and two brackets.
+     */
+    const val MAX_CARRIED_BYTES = 26_000
+
     /** Most roles, across every group, upstream's roster can carry. */
     const val MAX_ROLES = 128
 

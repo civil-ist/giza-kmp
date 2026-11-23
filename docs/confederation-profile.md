@@ -361,6 +361,8 @@ On a confederation's room, `ChatRoomDetailScreen`:
 
 ### D10. The ceremony's room is closed once the ceremony ends
 
+> **Since [confederation-dkg-inboxes.md](./confederation-dkg-inboxes.md):** the key ceremony has no NIP-17 room. Each person's rounds are signed events written into their own groups' rooms and carried between the groups' inboxes by their admins, and what this section says of the ceremony's room no longer holds.
+
 The NIP-17 room the ceremony ran in stays on the device. Its messages are the evidence the
 genesis was built from, and a later attempt over the same roster meets there. After
 `ConfederationFormation.onComplete`:
@@ -649,6 +651,8 @@ above:
 | a kind:0 off a relay | `ConfederationManager.record` hands it to `ConfederationProfileManager.hearProfile`, which files it only for a confederation this device knows by record or charter |
 
 ### Phase 7: rooms that say what they are (D9, D10)
+
+> **Since [confederation-dkg-inboxes.md](./confederation-dkg-inboxes.md):** the key ceremony's room, and the banner that said what it was, are gone; its lines are written into each of a person's groups' rooms.
 
 > **Since [confederation-room-removal.md](./confederation-room-removal.md):** a confederation has no room of its own. Its signing runs in each member group's own room, carried between the groups' inboxes by their admins, so this phase's half about the confederation's room is gone; the ceremony room's half stands.
 

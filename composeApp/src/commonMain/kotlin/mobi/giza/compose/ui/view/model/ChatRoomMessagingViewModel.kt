@@ -54,12 +54,7 @@ class ChatRoomMessagingViewModel(
                 // Initiate new chat... and navigate to new chat...
                 ChatRoomMessagingUIState.InitiatingNewChat
             } else {
-                ChatRoomMessagingUIState.Loaded(
-                    localChatRoom = localChatRoom,
-                    keyCeremony = runCatching { chatRepository.keyCeremonyOfRoom(chatRoomId) }
-                        .onFailure { logger.e("Could not read the key ceremony of $chatRoomId", it) }
-                        .getOrNull(),
-                )
+                ChatRoomMessagingUIState.Loaded(localChatRoom = localChatRoom)
             }
         }
     }

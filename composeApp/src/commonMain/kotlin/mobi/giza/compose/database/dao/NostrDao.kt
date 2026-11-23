@@ -1093,36 +1093,11 @@ abstract class NostrDao(
                                     )
                                 }
                             } else if (ConfederationRitualEvents.isRitualKind(decryptedGiftWrapPayload.kind)) {
-                                // A confederation's key ceremony, in the NIP-17 room its
-                                // coordinator opened over every admin of every group
-                                // (docs/confederation.md, Phase 11). The room is made on
-                                // demand from the p-tags, as for a group's own ceremony,
-                                // and the manager is idempotent.
-                                if (ExperimentalFeatures.confederation) {
-                                    val localChatRoom = getOrCreateNip17ChatRoom(
-                                        decryptedGiftWrapPayload = decryptedGiftWrapPayload,
-                                        activeKeyPair = activeKeyPair,
-                                        nostrEventId = nostrEvent.id,
-                                        relayURL = relayURL
-                                    )
-                                    if (localChatRoom != null) {
-                                        ConfederationRitualManager.process(
-                                            database = database,
-                                            localChatRoom = localChatRoom,
-                                            innerEvent = Event(
-                                                id = decryptedGiftWrapPayload.id,
-                                                pubKey = decryptedGiftWrapPayload.publicKey,
-                                                createdAt = decryptedGiftWrapPayload.createdAt.epochSeconds,
-                                                kind = decryptedGiftWrapPayload.kind,
-                                                tags = decryptedGiftWrapPayload.tags,
-                                                content = decryptedGiftWrapPayload.content,
-                                                sig = ""
-                                            ),
-                                            userPublicKey = activeKeyPair.pubKey.toHex(),
-                                            nostrPrivateKey = activeKeyPair.privKey!!
-                                        )
-                                    }
-                                }
+                                // A confederation's key ceremony runs in no NIP-17 room any more: its
+                                // rounds travel through the groups' own rooms and inboxes
+                                // (docs/confederation-dkg-inboxes.md, Phase 5). Nothing that speaks
+                                // for anyone sends one as a gift wrap, so no room is made for it.
+                                logger.w("A key ceremony message came as a gift wrap; ceremonies run in the groups' rooms now, so it is dropped")
                             } else if (FrostSigningEvents.isFrostSigningKind(decryptedGiftWrapPayload.kind)) {
                                 // A FROST signing message for one of our NIP-17
                                 // groups, which is where a group makes its first
@@ -1735,6 +1710,20 @@ abstract class NostrDao(
                                     database = database,
                                     localChatRoom = localChatRoom,
                                     innerEvent = innerEvent,
+                                    userPublicKey = activeKeyPair.pubKey.toHex(),
+                                    nostrPrivateKey = activeKeyPair.privKey!!,
+                                )
+                            }
+                        }
+
+                        // A confederation's key ceremony, written into a seat group's room or
+                        // carried in by its admin. docs/confederation-dkg-inboxes.md, Phase 4.
+                        ConfederationRitualEvents.isRitualKind(innerEvent.kind) -> {
+                            if (ExperimentalFeatures.confederation) {
+                                ConfederationRitualManager.processFromRoom(
+                                    database = database,
+                                    groupRoom = localChatRoom,
+                                    envelope = innerEvent,
                                     userPublicKey = activeKeyPair.pubKey.toHex(),
                                     nostrPrivateKey = activeKeyPair.privKey!!,
                                 )

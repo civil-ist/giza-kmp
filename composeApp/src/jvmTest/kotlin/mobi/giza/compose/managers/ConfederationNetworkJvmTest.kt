@@ -14,6 +14,7 @@ import mobi.giza.compose.database.model.ChatMessage
 import mobi.giza.compose.nostr.confederation.ConfederationKinds
 import mobi.giza.compose.nostr.confederation.ConfederationProposalState
 import kotlin.time.Clock
+import kotlin.time.Duration.Companion.minutes
 
 /**
  * Three groups agreeing, or not, to form a confederation, end to end, with nobody coordinating it
@@ -152,5 +153,38 @@ class ConfederationNetworkJvmTest {
         } finally {
             withoutInbox.close()
         }
+    }
+
+    // ---- docs/confederation-dkg-inboxes.md, Phase 8: forming it with no NIP-17 room ----------------
+
+    @Test
+    fun `the groups form the confederation over their own rooms and inboxes, with one group's first admin never carrying`() = runBlocking<Unit> {
+        val proposalId = proposeAtlas()
+        network.signed(polis) { ConfederationManager.proposeAcceptance(it.db, it.room(), it.publicKey, proposalId).id }
+        network.signed(ekklesia) { ConfederationManager.proposeAcceptance(it.db, it.room(), it.publicKey, proposalId).id }
+        assertEquals(setOf(ConfederationProposalState.ACCEPTED), states(proposalId))
+
+        val idle = polis.devices.minBy { it.publicKey }
+        val owedBefore = idle.db.groupInboxDao().getPublicationsForRoom(polis.roomId).size
+        network.everyDevice.forEach { ConfederationRitualManager.join(it.db, proposalId, it.publicKey, it.secret) }
+        network.pumpConfederation(at = Clock.System.now() + 10.minutes, noCarry = setOf(idle))
+
+        val ceremonies = network.everyDevice.associateWith { it.db.confederationCeremonyDao().getLatestForProposal(proposalId) }
+        ceremonies.forEach { (device, ceremony) ->
+            assertEquals(mobi.giza.compose.database.model.ConfederationCeremonyStage.COMPLETE, ceremony?.stage, "${device.name}: ${ceremony?.failureReason}")
+        }
+        assertEquals(1, ceremonies.values.map { it!!.confederationPublicKey }.toSet().size, "one key on all nine devices")
+        network.everyDevice.forEach { device ->
+            val formed = assertNotNull(device.db.confederationCeremonyDao().getConfederationForProposal(proposalId), "${device.name} holds the record")
+            assertTrue(ConfederationFormation.verifies(formed))
+        }
+
+        // No NIP-17 room, and nothing as a gift wrap: the rounds went through the groups.
+        val people = network.everyDevice.map { it.publicKey }.toSet()
+        network.everyDevice.forEach { device ->
+            kotlin.test.assertNull(device.db.chatRoomDao().findChatRoomById(mobi.giza.compose.database.model.ChatRoom.deriveChatRoomId(people)), "${device.name}")
+            assertEquals(emptyList(), device.db.giftWrapPayloadDao().getByKinds(mobi.giza.compose.nostr.confederation.ConfederationRitualEvents.ALL.toList()))
+        }
+        assertEquals(owedBefore, idle.db.groupInboxDao().getPublicationsForRoom(polis.roomId).size, "Polis's first admin carried nothing; its next admins did")
     }
 }

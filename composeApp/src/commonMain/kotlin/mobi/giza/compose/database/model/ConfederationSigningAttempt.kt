@@ -1,5 +1,6 @@
 package mobi.giza.compose.database.model
 
+import androidx.room3.ColumnInfo
 import androidx.room3.Entity
 import androidx.room3.ForeignKey
 import androidx.room3.Index
@@ -117,9 +118,42 @@ data class ConfederationCarry(
     /** When this device's turn comes: now, plus twenty seconds for each admin before it in the order. */
     val dueAt: Instant,
     val doneAt: Instant? = null,
+    /**
+     * What it is carried for (docs/confederation-dkg-inboxes.md): [SIGNING], a formed confederation's
+     * signing, with [confederationId] the confederation's id; or [CEREMONY], a running key ceremony,
+     * with [confederationId] holding the ceremony's proposal id.
+     */
+    @ColumnInfo(defaultValue = SIGNING)
+    val scope: String = SIGNING,
 ) {
     companion object {
         const val OUT = "OUT"
         const val IN = "IN"
+
+        const val SIGNING = "SIGNING"
+        const val CEREMONY = "CEREMONY"
     }
 }
+
+/**
+ * A key ceremony message this device has heard for a confederation's proposal, by whatever path it
+ * came (docs/confederation-dkg-inboxes.md, Phase 2): what a ceremony is replayed from when its owner
+ * joins after some of its rounds, as messages come through several rooms and inboxes rather than one.
+ * The ceremony's twin of [ConfederationSigningHeard]. Kept until its ceremony ends here, or for the
+ * ceremony floor when this device holds none, by [mobi.giza.compose.managers.DisappearingMessageSweeper].
+ *
+ * No foreign key: a round can arrive before its owner joins, and so before the ceremony row exists.
+ */
+@Entity(indices = [Index("proposalId"), Index("sessionId"), Index("heardAt")])
+data class ConfederationCeremonyHeard(
+    /** The message's own id. */
+    @PrimaryKey
+    val id: HexKey,
+    val proposalId: HexKey,
+    /** The ceremony it belongs to: `ConfederationAttestation.ceremonyId(proposal, attempt)`. */
+    val sessionId: String,
+    val kind: Kind,
+    val pubKey: HexKey,
+    val eventJson: String,
+    val heardAt: Instant = Clock.System.now(),
+)
