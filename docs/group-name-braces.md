@@ -23,10 +23,14 @@ The build followed the plan, with these notes:
   title moved into `strings.xml` as `invite_new_member_to` and `invite_new_member_to_chat`.
   `MarmotGroupName` and `ConfederationName` share their brace-stripping in an internal
   `NameMarks.strip`. `ChatRoom.subject`'s KDoc points at `title`.
-- **Phase 1 did not add** the test that a charter named `{X}` still matches a record named
-  `{X}`. The comparisons in `ConfederationSigningManager` and `ConfederationChangeRefusal`
-  are unchanged, and `bare` runs only in `ProposeConfederationViewModel`. The test is still
-  worth writing.
+- **Phase 1 left out** the test that a charter named `{X}` still matches a record named
+  `{X}`. It was added after Phase 6 as `ConfederationBracedNameJvmTest`, and
+  `ConfederationPeople` gained a `confederationName` so that a proposal can arrive as
+  `{Atlas}`. The test checks that every device stores `{Atlas}`, and that the charter is
+  signed with that name on every device. It also checks that `ConfederationChangeRefusal`
+  does not decline the charter as proposed, but does decline the same charter with the
+  braces taken off. All three tests failed when `membership` was briefly changed to apply
+  `bare`.
 - **Phase 2** also took Phase 4's `TYPE_SUBGROUP_CERTIFIED` line, because that line was
   `of`'s last caller and `of` could not be deleted while it remained. It repointed v53's spec
   at `bare` in this phase too. D8 was built by comparing names through `bare` in

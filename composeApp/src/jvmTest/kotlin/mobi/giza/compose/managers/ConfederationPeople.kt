@@ -46,6 +46,8 @@ class ConfederationPeople(
     val adminsByGroup: List<List<Int>>,
     tag: Int = 0x61,
     val names: List<String> = listOf("Agora", "Polis", "Ekklesia").take(adminsByGroup.size),
+    /** What the proposal calls the confederation, exactly as it is signed. */
+    val confederationName: String = "Atlas",
 ) {
     private val tagByte = tag.toByte()
     fun secret(n: Int) = PrivateKey(ByteArray(32).also { it[0] = tagByte; it[31] = n.toByte() })
@@ -75,7 +77,7 @@ class ConfederationPeople(
     suspend fun setUp(statementsFor: (Device) -> List<Pair<PrivateKey, Event>> = { everyStatement() }) {
         val now = Clock.System.now().epochSeconds
         proposal = ConfederationStatementFixture.proposal(
-            groupKeys[0], groups, adminsByGroup[0].map(::npub), createdAt = now - 10, expiresAt = now + 1000,
+            groupKeys[0], groups, adminsByGroup[0].map(::npub), name = confederationName, createdAt = now - 10, expiresAt = now + 1000,
         )
         acceptances = groupKeys.drop(1).mapIndexed { i, key ->
             ConfederationStatementFixture.acceptance(key, proposal, adminsByGroup[i + 1].map(::npub), createdAt = now - 5)
