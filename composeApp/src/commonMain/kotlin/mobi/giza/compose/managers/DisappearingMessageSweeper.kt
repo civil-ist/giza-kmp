@@ -66,6 +66,10 @@ object DisappearingMessageSweeper {
         val heard = database.confederationCeremonyDao().sweepHeard(now - DisappearingMessages.SIGNING_FLOOR.seconds)
         if (heard > 0) logger.i { "Forgot $heard confederation signing message(s)" }
         database.confederationCeremonyDao().sweepCarries(now - DisappearingMessages.SIGNING_FLOOR.seconds)
+        // A confederation's key ceremony rounds, kept while their ceremony runs and for the ceremony
+        // floor when this device holds none for them (docs/confederation-dkg-inboxes.md, Phase 2).
+        val ceremonyHeard = database.confederationCeremonyDao().sweepCeremonyHeard(now - DisappearingMessages.CEREMONY_FLOOR.seconds)
+        if (ceremonyHeard > 0) logger.i { "Forgot $ceremonyHeard confederation key ceremony message(s)" }
         val swept = Swept(
             payloads = payloads + groupMessages,
             wraps = dao.deleteDueUnlinkedWraps(now),

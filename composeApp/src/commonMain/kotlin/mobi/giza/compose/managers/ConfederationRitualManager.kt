@@ -29,6 +29,7 @@ import mobi.giza.compose.database.GENESIS_AT
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.model.ChatMessage
 import mobi.giza.compose.database.model.ConfederationCeremony
+import mobi.giza.compose.database.model.ConfederationCeremonyHeard
 import mobi.giza.compose.database.model.ConfederationCeremonyMessage
 import mobi.giza.compose.database.model.ConfederationCeremonyStage
 import mobi.giza.compose.database.model.GiftWrapPayload
@@ -279,11 +280,24 @@ object ConfederationRitualManager {
             logger.w("Ceremony message ${innerEvent.id.take(8)} names no session; dropping")
             return
         }
+        hear(database, sessionId, innerEvent)
         val ceremony = database.confederationCeremonyDao().getCeremony(sessionId)?.takeIf { it.userPublicKey == userPublicKey }
             ?: return
         if (!ceremony.isRunning) return
         if (!record(database, localChatRoom, ceremony, innerEvent)) return
         advance(database, localChatRoom, ceremony.id, nostrPrivateKey)
+    }
+
+    /**
+     * Files [event] as heard for [sessionId], whatever this device makes of it next: what a ceremony
+     * joined later is replayed from, by whichever path its messages came
+     * (docs/confederation-dkg-inboxes.md, Phase 2). A repeat changes nothing.
+     */
+    private suspend fun hear(database: GizaDatabase, sessionId: String, event: Event) {
+        val proposalId = ConfederationRitualEvents.parseProposalId(event.tags) ?: return
+        database.confederationCeremonyDao().insertCeremonyHeard(
+            ConfederationCeremonyHeard(event.id, proposalId, sessionId, event.kind, event.pubKey, event.toJson())
+        )
     }
 
     /**
@@ -625,15 +639,24 @@ object ConfederationRitualManager {
         )
     }
 
-    /** Feeds in what arrived before this device's owner joined: the inbound path stores every gift wrap first. */
+    /**
+     * Feeds in what arrived before this device's owner joined: what was heard, by any path
+     * (docs/confederation-dkg-inboxes.md, Phase 2), and the gift wraps the inbound path stored before
+     * there was anywhere to hear them.
+     */
     private suspend fun replayStoredMessages(database: GizaDatabase, ceremony: ConfederationCeremony) {
         val room = database.chatRoomDao().findChatRoomById(ceremony.chatRoomId) ?: return
-        database.giftWrapPayloadDao()
+        val heard = database.confederationCeremonyDao().getCeremonyHeardForSession(ceremony.id)
+            .mapNotNull { Event.fromJsonOrNull(it.eventJson) }
+        val wrapped = database.giftWrapPayloadDao()
             .getByKinds(ConfederationRitualEvents.ALL.toList())
-            .filter { it.publicKey != ceremony.userPublicKey && ConfederationRitualEvents.parseSessionId(it.tags) == ceremony.id }
+            .filter { ConfederationRitualEvents.parseSessionId(it.tags) == ceremony.id }
+            .map { Event(it.id, it.publicKey, it.createdAt.epochSeconds, it.kind, it.tags, it.content, "") }
+        (heard + wrapped)
+            .distinctBy { it.id }
+            .filter { it.pubKey != ceremony.userPublicKey }
             .sortedBy { it.createdAt }
-            .forEach { stored ->
-                val event = Event(stored.id, stored.publicKey, stored.createdAt.epochSeconds, stored.kind, stored.tags, stored.content, "")
+            .forEach { event ->
                 if (!record(database, room, database.confederationCeremonyDao().getCeremony(ceremony.id) ?: return, event)) return
             }
     }

@@ -207,6 +207,8 @@ until Phase 3.
   `ConfederationCarry` row and reads it back as `SIGNING`.
 - `ConfederationCeremonyJvmTest` passes unchanged.
 
+**Done.** As planned. Retention lives in the DAO rather than `ProtocolRetention`: `sweepCeremonyHeard`, run by `DisappearingMessageSweeper` with the ceremony floor, beside signing's `sweepHeard`. `ConfederationRitualManager.process` files every message it is handed before it looks for a ceremony, and `replayStoredMessages` reads the heard store and the stored gift wraps together, by id. `ConfederationStorageJvmTest` 11/11, `ConfederationCeremonyInboxMigrationJvmTest` 1/1, `ShippedProfileUpgradeJvmTest` 4/4 at 54, `ConfederationCeremonyJvmTest` 19/19. Full `jvmTest` 2,026, all passing, and `m3Audit` at budget.
+
 ### Phase 3: every ceremony message signed, in an envelope (report D1, D3)
 
 `K/nostr/confederation/ConfederationRitualEvents.kt`:
