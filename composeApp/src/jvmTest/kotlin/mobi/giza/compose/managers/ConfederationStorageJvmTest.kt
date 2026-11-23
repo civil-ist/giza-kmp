@@ -120,8 +120,18 @@ class ConfederationStorageJvmTest {
             written.map { it.messageType },
             "a redelivered proposal writes no second line",
         )
-        assertTrue(written[0].content.endsWith("invited this group to a confederation, Atlas"))
-        assertEquals("This group accepted the confederation Atlas", written[1].content)
+        assertTrue(written[0].content.endsWith("invited this group to a confederation, {{Atlas}}"))
+        assertEquals("This group accepted the confederation {{Atlas}}", written[1].content)
+    }
+
+    @Test
+    fun `a group with no profile is named in a line by its room's name, drawn in braces`() = runBlocking {
+        // `&Polis` on purpose: a room stored under the old mark is drawn the same as one
+        // stored bare (docs/group-name-braces.md, D3).
+        room(npub(2))
+
+        assertEquals("{Polis}", ConfederationManager.nameOf(db, npub(2)))
+        assertEquals("This group", ConfederationManager.nameOf(db, npub(2), inRoom = npub(2)))
     }
 
     @Test

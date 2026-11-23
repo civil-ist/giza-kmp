@@ -83,7 +83,7 @@ object ConfederationFormation {
                         marmotGroupEventId = null,
                         marmotInnerEventId = null,
                         chatRoomId = group,
-                        content = "This group is part of the confederation ${plan.proposal.name}, now formed",
+                        content = "This group is part of the confederation ${ConfederationName.display(plan.proposal.name)}, now formed",
                         messageType = ChatMessage.TYPE_CONFEDERATION_FORMED,
                     )
                 )

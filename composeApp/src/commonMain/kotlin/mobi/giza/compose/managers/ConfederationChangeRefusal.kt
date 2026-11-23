@@ -163,7 +163,7 @@ object ConfederationChangeRefusal {
         val change = ConfederationChangeStatements.parseChange(rumor)
             ?: ConfederationChangeStatements.parseAnswer(rumor)?.let { ConfederationProfileManager.change(database, it.changeId) }
             ?: return emptyList()
-        val name = ConfederationProfileManager.membership(database, change.confederation)?.name ?: "the confederation"
+        val name = ConfederationProfileManager.membership(database, change.confederation)?.name?.let(ConfederationName::display) ?: "the confederation"
         val notes = mutableListOf(ConfederationProfileManager.whatIsProposed(change.event, name).replaceFirstChar { it.uppercase() })
         when (change.kind) {
             MetadataEvent.KIND -> {

@@ -79,7 +79,7 @@ class ConfederationProfileReceiveJvmTest {
         listOf(polis, ekklesia).forEach { room ->
             val line = lines(room).single()
             assertEquals(ChatMessage.TYPE_CONFEDERATION_PROFILE_PROPOSED, line.messageType)
-            assertEquals("${ConfederationManager.nameOf(db, npub(agora))} proposes a new profile for Atlas", line.content)
+            assertEquals("${ConfederationManager.nameOf(db, npub(agora))} proposes a new profile for {{Atlas}}", line.content)
             assertEquals(change.id, line.frostSigningSessionId, "the line opens the change")
         }
         // Heard again, nothing new.
@@ -99,8 +99,8 @@ class ConfederationProfileReceiveJvmTest {
             listOf(ChatMessage.TYPE_CONFEDERATION_PROFILE_PROPOSED, ChatMessage.TYPE_CONFEDERATION_PROFILE_OBJECTED),
             polisLines.map { it.messageType },
         )
-        assertEquals("${ConfederationManager.nameOf(db, npub(ekklesia))} objected to ${ConfederationManager.nameOf(db, npub(agora))}'s change to Atlas's profile: Not that name", polisLines[1].content)
-        assertEquals("This group objected to ${ConfederationManager.nameOf(db, npub(agora))}'s change to Atlas's profile: Not that name", lines(ekklesia).single { it.messageType == ChatMessage.TYPE_CONFEDERATION_PROFILE_OBJECTED }.content)
+        assertEquals("${ConfederationManager.nameOf(db, npub(ekklesia))} objected to ${ConfederationManager.nameOf(db, npub(agora))}'s change to {{Atlas}}'s profile: Not that name", polisLines[1].content)
+        assertEquals("This group objected to ${ConfederationManager.nameOf(db, npub(agora))}'s change to {{Atlas}}'s profile: Not that name", lines(ekklesia).single { it.messageType == ChatMessage.TYPE_CONFEDERATION_PROFILE_OBJECTED }.content)
     }
 
     @Test
