@@ -336,6 +336,8 @@ the public events gave them, and the charter is still how they learn the confede
 
 ### D8. The ceremony has no coordinator
 
+> **Since [confederation-dkg-inboxes.md](./confederation-dkg-inboxes.md):** the key ceremony has no NIP-17 room. Each person's rounds are signed events written into their own groups' rooms and carried between the groups' inboxes by their admins, and what this section says of the ceremony's room no longer holds.
+
 The ceremony's rounds are unchanged but for the two that had a sender with authority:
 
 | kind | today | this plan |

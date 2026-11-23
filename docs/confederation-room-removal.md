@@ -616,7 +616,8 @@ Tests:
 ## Out of scope
 
 - Anything about the key ceremony and its NIP-17 room, which stays as confederation-profile.md D10
-  left it.
+  left it. *Since [confederation-dkg-inboxes.md](./confederation-dkg-inboxes.md): the ceremony runs over
+  this plan's bridge too, and has no room.*
 - Re-seating admins, and removing a seat.
 - Threshold-ECDH member groups, as in the earlier plans.
 

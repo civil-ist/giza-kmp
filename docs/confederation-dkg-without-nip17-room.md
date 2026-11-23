@@ -24,7 +24,7 @@ group's admins producing one combined contribution for the group. Upstream's DKG
 on its own, under its own host key, and every device needs every dealing whole. What a group's admins
 can do together is move their group's messages. They cannot merge them. See *The constraint*, below.
 
-Written against `24991e1c`, on 2026-11-23. **A report. Nothing here is built.** It proposes phases at
+Written against `24991e1c`, on 2026-11-23. **A report, since implemented** by [confederation-dkg-inboxes.md](./confederation-dkg-inboxes.md), Phases 0 to 8 but for the device run. Where the build chose differently it says so there; the budget is 26,000 bytes, not 32 KB. It proposes phases at
 the end in the repository's usual shape, for the owner to take up or not. The phased plan that implements it
 is [confederation-dkg-inboxes.md](./confederation-dkg-inboxes.md). Paths starting `K/` are
 under `composeApp/src/commonMain/kotlin/mobi/giza/compose/`.

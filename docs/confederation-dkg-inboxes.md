@@ -18,22 +18,41 @@ Read [confederation-without-coordinator.md](./confederation-without-coordinator.
 ceremony as it runs, and [confederation-room-removal.md](./confederation-room-removal.md) D2 to D4 for
 the bridge.
 
-Written against `24991e1c`, on 2026-11-23. **Not built.** Behind `ExperimentalFeatures.confederation`
-and `ExperimentalFeatures.groupInbox`, both off in release. Paths starting `K/` are under
-`composeApp/src/commonMain/kotlin/mobi/giza/compose/`, and test paths starting `T/` are under
+Written against `24991e1c`, on 2026-11-23. **Built, Phases 0 to 8, but for the device run**, one commit
+a phase, behind `ExperimentalFeatures.confederation` and `ExperimentalFeatures.groupInbox`, both off in
+release. Nothing here has run on a phone, a desktop client or a real relay. Paths starting `K/` are
+under `composeApp/src/commonMain/kotlin/mobi/giza/compose/`, and test paths starting `T/` are under
 `composeApp/src/jvmTest/kotlin/mobi/giza/compose/`.
 
-| phase | what | leaves the NIP-17 room |
-|---|---|---|
-| 0 | this document, and six checks | working |
-| 1 | pin today | working |
-| 2 | storage, schema 54: what was heard, and the bridge's second scope | working |
-| 3 | every ceremony message signed, in an envelope | working |
-| 4 | the bridge carries ceremonies; messages go into seat groups' rooms as well | working, beside the new path |
-| 5 | **the switch**: no NIP-17 room is made | gone from new ceremonies |
-| 6 | the screens and the lines | gone from the screens |
-| 7 | the ceremony rooms already on devices | gone from devices |
-| 8 | the network run, the record, and devices | — |
+**Development devices.** Schema 54 changed while it was built (Phases 5 and 7 folded into it), so a
+device that ran a build from between the phases holds a 54 Room will not open; clear its data. A
+device at 53 upgrades.
+
+| phase | commit | what | the NIP-17 room |
+|---|---|---|---|
+| 0 | `6a6ce006` | the report, this plan, and six checks: **the budget is 26,000 bytes, not 32,000** | working |
+| 1 | `c117995f` | five pins of today | working |
+| 2 | `58442efd` | `ConfederationCeremonyHeard` and the carry's scope, schema 54 | working |
+| 3 | `2be378cc` | every ceremony message signed, in a 30379 envelope; equivocation named with both events | working |
+| 4 | `8bf7145f` | the bridge carries ceremonies, envelopes split by bytes; messages into seat groups' rooms as well | working, beside the new path |
+| 5 | `266bee2a` | **the switch**: no NIP-17 room; the join's checks; lines into the seat groups' rooms | gone from new ceremonies |
+| 6 | `1fd13942` | the lines open the ceremony; the banner goes; "waiting to be passed on" | gone from the screens |
+| 7 | `1a857e6d` | the ceremony rooms on devices go, and a founders' chat that was one stays | gone from devices |
+| 8 | this commit | the network run and the record. **No device run** | — |
+
+| what the plan said | what it turned out to be |
+|---|---|
+| a byte budget of 32,000 | **26,000**: NIP-44 pads each layer to a step, and a wrap passes 64 KiB once its rumor pads past 28,672 |
+| Phase 3: `record` keeps its rules | it also fails a ceremony on a second, different, signed message of one step from one person, naming them and both events |
+| Phase 4: a new `ConfederationBridgeJvmTest` | the split is a case in `ConfederationCeremonyJvmTest`, where the Phase 1 pin it flips was |
+| Phase 4: `GroupSealRoutingJvmTest` gains a case | nothing to add: it routes FROST seal batches, and the envelope is a rumor `GroupInboxManager.open` routes |
+| Phase 5: lines in Phase 6 | in Phase 5: the room `announce` wrote into was gone |
+| Phase 5: the form refuses a roster too large | refused at join and in `joinable`: the form cannot know who sits in several groups until the acceptances say |
+| Phase 5: a 120-role round | a 30-role round split in two; the 120-role refusal on one device's statements alone |
+| Phase 6: three strings | one: the two refusals stay sentences from the manager, as every reason a join is refused is |
+| Phase 6: the lines' clicks tested in the transcript | checked where they are written: no test renders `ChatTranscript`, here or before |
+| Phase 7: delete payloads, then the room if empty | **and first clear `ChatRoom.initialGiftWrapPayloadId`**, a key onto the payload that would have cascaded a founders' chat away |
+| — | `ConfederationTestGroups.Group` became a nested class: a clean compile left the inner one without the Compose `$stable` field its users read |
 
 ---
 
@@ -514,6 +533,16 @@ It opens at 54 with:
      Phase 0 check 6's number;
   4. a development device that ran a ceremony before this plan upgrades, its ceremony room goes, and a
      plain chat among the same people stays.
+
+**The record done; the device run not.** `ConfederationNetworkJvmTest` gains the end-to-end case on
+three groups of three, each with a real inbox ceremony and a real MLS room: Agora proposes, Polis and
+Ekklesia accept, all nine admins join, and the confederation forms with Polis's first admin never
+taking a turn at carrying. All nine devices reach one key and hold the record; no device holds a
+NIP-17 room over the people or a ceremony gift wrap; Polis's first admin owed nothing. The profile and
+the post signed with nobody asked are `ConfederationProfileNetworkJvmTest`'s, which forms its
+confederation the same way since Phase 5. `ConfederationNetworkJvmTest` 8/8; full `jvmTest` 2,037, all passing; `compileDebugKotlinAndroid` builds. Brand, wallet, Magpie and
+M3 audits pass. Nothing has crossed a real relay, and twenty seconds a place is still a guess for the
+ceremony as it was for signing.
 
 ---
 
