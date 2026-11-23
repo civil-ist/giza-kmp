@@ -50,7 +50,7 @@ class MarmotGroupNameWelcomeJvmTest {
     }
 
     @Test
-    fun `a room Bennu named under the oldest mark is joined bare`() = runBlocking {
+    fun `a room named under the oldest mark is joined bare`() = runBlocking {
         // `#` on purpose: what a Bennu peer still mints.
         assertEquals("Ekklesia", joinedAs("#Ekklesia"))
     }
