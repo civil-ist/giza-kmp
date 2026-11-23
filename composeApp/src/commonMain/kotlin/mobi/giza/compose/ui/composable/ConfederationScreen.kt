@@ -115,6 +115,7 @@ import com.vitorpamplona.quartz.nip10Notes.TextNoteEvent
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.ui.graphics.vector.ImageVector
 import org.jetbrains.compose.resources.stringResource
+import mobi.giza.compose.managers.ConfederationName
 
 /**
  * A formed confederation, seen from one of its member groups (docs/confederation-profile.md, D1;
@@ -166,7 +167,7 @@ fun ConfederationScreen(
         snackbarHost = { SnackbarHost(LocalSnackbarHostState.current) },
         topBar = {
             TopAppBar(
-                title = { Text(text = (state as? ConfederationUIState.Loaded)?.name ?: "", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                title = { Text(text = (state as? ConfederationUIState.Loaded)?.name?.let(ConfederationName::display) ?: "", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 navigationIcon = { NavigateBackButton(onNavigateBack) },
             )
         },
@@ -338,7 +339,7 @@ private fun ConfederationProfileCard(state: ConfederationUIState.Loaded) {
             leadingContent = { ProfileAvatar(publicKey = state.confederationId, picture = profile?.picture(), name = profile?.name() ?: state.name) },
             headlineContent = {
                 Text(
-                    text = profile?.let { it.name() ?: stringResource(Res.string.no_name_on_this_profile) } ?: state.name,
+                    text = profile?.let { it.name() ?: stringResource(Res.string.no_name_on_this_profile) } ?: ConfederationName.display(state.name),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )

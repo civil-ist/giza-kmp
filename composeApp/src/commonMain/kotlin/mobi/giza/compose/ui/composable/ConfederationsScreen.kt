@@ -62,6 +62,7 @@ import mobi.giza.compose.ui.theme.spacing
 import mobi.giza.compose.ui.view.model.ConfederationsViewModel
 import mobi.giza.compose.ui.view.state.ConfederationsUIState
 import org.jetbrains.compose.resources.stringResource
+import mobi.giza.compose.managers.ConfederationName
 
 /**
  * Every confederation proposal naming a group, its own and the ones inviting it, newest first
@@ -187,7 +188,7 @@ private fun ConfederationProposalCard(item: ConfederationsUIState.Item, onClick:
             overlineContent = {
                 Text(text = if (item.formed) stringResource(Res.string.confederation_formed) else stateLabel(status.state))
             },
-            headlineContent = { Text(text = proposal.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            headlineContent = { Text(text = ConfederationName.display(proposal.name), maxLines = 1, overflow = TextOverflow.Ellipsis) },
             supportingContent = {
                 Column {
                     Text(text = stringResource(Res.string.confederation_proposed_by, item.proposerName))

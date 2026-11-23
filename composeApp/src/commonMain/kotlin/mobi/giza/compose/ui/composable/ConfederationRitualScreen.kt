@@ -67,6 +67,7 @@ import mobi.giza.compose.ui.view.model.ConfederationRitualViewModel
 import mobi.giza.compose.ui.view.state.ConfederationRitualUIState
 import mobi.giza.compose.ui.view.state.ConfederationRitualUIState.StepKind
 import org.jetbrains.compose.resources.stringResource
+import mobi.giza.compose.managers.ConfederationName
 
 /**
  * A confederation's key ceremony (docs/confederation.md, Phase 11): the groups and who holds a role
@@ -125,7 +126,7 @@ fun ConfederationRitualScreen(
                         .padding(MaterialTheme.spacing.screenMargin),
                     verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.itemGap),
                 ) {
-                    Text(text = current.name, style = MaterialTheme.typography.headlineSmall)
+                    Text(text = ConfederationName.display(current.name), style = MaterialTheme.typography.headlineSmall)
                     Text(text = stringResource(Res.string.confederation_groups_to_act, current.threshold, current.groups.size))
                     Text(text = stringResource(Res.string.the_others_have_started_without_you))
                     if (identityCanSign) {
@@ -153,7 +154,7 @@ fun ConfederationRitualScreen(
                     verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.itemGap),
                 ) {
                     val ceremony = current.ceremony
-                    Text(text = current.name, style = MaterialTheme.typography.headlineSmall)
+                    Text(text = ConfederationName.display(current.name), style = MaterialTheme.typography.headlineSmall)
                     Text(text = stringResource(Res.string.confederation_groups_to_act, current.threshold, current.groups.size))
 
                     when (ceremony.stage) {

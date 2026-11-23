@@ -31,6 +31,7 @@ import mobi.giza.compose.repository.NostrRepository
 import mobi.giza.compose.ui.view.state.ProposeConfederationUIState
 import mobi.giza.compose.ui.view.state.ProposeConfederationUIState.GroupLookup
 import mobi.giza.compose.ui.view.state.ProposeConfederationUIState.Lookup
+import mobi.giza.compose.managers.ConfederationName
 
 /**
  * The form a group's admin fills in to propose a confederation (docs/confederation.md,
@@ -151,7 +152,9 @@ class ProposeConfederationViewModel(
                     userPublicKey = activeUserPublicKey,
                     invitees = form.invitees.map { it.publicKey },
                     threshold = form.threshold,
-                    name = name.trim(),
+                    // The one place a confederation's name is normalised: typed, not yet
+                    // signed. Once signed it is compared byte for byte (ConfederationName).
+                    name = ConfederationName.bare(name),
                     expiresAt = Clock.System.now().epochSeconds + form.expiryDays * SECONDS_PER_DAY,
                 )
             }.onFailure { logger.e("Could not propose a confederation for $chatRoomId", it) }.getOrNull()

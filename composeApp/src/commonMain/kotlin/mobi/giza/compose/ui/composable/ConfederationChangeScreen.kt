@@ -93,6 +93,7 @@ import mobi.giza.compose.ui.view.model.ConfederationChangeViewModel
 import mobi.giza.compose.ui.view.state.ConfederationChangeUIState
 import mobi.giza.compose.ui.view.state.ConfederationChangeUIState.FieldName
 import org.jetbrains.compose.resources.stringResource
+import mobi.giza.compose.managers.ConfederationName
 
 /**
  * One proposal for a confederation to sign something, seen from one of its groups
@@ -166,7 +167,7 @@ fun ConfederationChangeScreen(
                     val change = current.status.change
                     val nameOf = { key: HexKey -> current.names[key] ?: key.take(12) }
 
-                    Text(text = current.confederationName, style = MaterialTheme.typography.headlineSmall)
+                    Text(text = ConfederationName.display(current.confederationName), style = MaterialTheme.typography.headlineSmall)
                     Text(
                         text = stringResource(Res.string.proposal_overline, proposalKindLabel(change.kind), changeStateLabel(current.status)),
                         style = MaterialTheme.typography.labelLarge,

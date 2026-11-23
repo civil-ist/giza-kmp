@@ -94,6 +94,7 @@ import mobi.giza.compose.ui.view.state.ProposeConfederationUIState
 import mobi.giza.compose.ui.view.state.ProposeConfederationUIState.GroupLookup
 import mobi.giza.compose.ui.view.state.ProposeConfederationUIState.Lookup
 import org.jetbrains.compose.resources.stringResource
+import mobi.giza.compose.managers.ConfederationName
 
 /**
  * Proposing that this group and others form a confederation (docs/confederation.md, Phase 6).
@@ -215,6 +216,10 @@ fun ProposeConfederationScreen(
                     OutlinedTextField(
                         modifier = Modifier.fillMaxWidth(),
                         state = nameField,
+                        // Drawn around the field, never stored: the name proposed is what
+                        // is typed (docs/group-name-braces.md, D10).
+                        prefix = { Text(ConfederationName.PREFIX) },
+                        suffix = { Text(ConfederationName.SUFFIX) },
                         label = { Text(stringResource(Res.string.confederation_name)) },
                         supportingText = { Text(stringResource(Res.string.confederation_name_supporting)) },
                         lineLimits = androidx.compose.foundation.text.input.TextFieldLineLimits.SingleLine,
