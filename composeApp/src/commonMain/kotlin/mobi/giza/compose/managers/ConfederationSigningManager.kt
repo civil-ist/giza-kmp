@@ -27,6 +27,7 @@ import fr.acinq.bitcoin.crypto.confederation.ConfederationTweak
 import fr.acinq.bitcoin.utils.Either
 import kotlin.time.Clock
 import kotlin.time.Instant
+import androidx.room3.useWriterConnection
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import mobi.giza.compose.database.GizaDatabase
@@ -80,7 +81,27 @@ import mobi.giza.compose.nostr.confederation.ConfederationSigningEvents
  */
 object ConfederationSigningManager {
     private val logger = Logger.withTag("ConfederationSigningManager")
+
+    /** Never taken directly: only through [locked], which takes the database's writer first. */
     private val mutex = Mutex()
+
+    /**
+     * [block] under [mutex], taken after the database's one writer connection and never before it.
+     *
+     * A signing round reaches a group's admin twice: in the group's room, where `NostrDao` files it
+     * from inside `storeNostrEvent`'s transaction, which already holds the writer, and through the
+     * group's inbox, which holds nothing. Both end in [receive]. Taking the mutex first on the inbox
+     * path while the room path held the writer and waited for the mutex deadlocked the two, and
+     * every write in the app queued behind them: chats and group details stopped loading on every
+     * device in the signing. One order, the writer then the mutex, everywhere. On the room path the
+     * writer is the transaction's own, re-entered; elsewhere this waits for it, and each statement
+     * inside commits as it did before, since holding the connection opens no transaction.
+     */
+    private suspend fun <T> locked(database: GizaDatabase, block: suspend () -> T): T =
+        database.useWriterConnection { mutex.withLock { lockedForTest?.invoke(); block() } }
+
+    /** Run by [locked] with the lock held, before its block: where a test holds one path while another moves. */
+    internal var lockedForTest: (suspend () -> Unit)? = null
 
     /** Live signer states, by user, attempt and role. In memory only, by design. */
     private val signers = mutableMapOf<String, ConfederationSigner>()
@@ -219,7 +240,7 @@ object ConfederationSigningManager {
         createdAt: Long = Clock.System.now().epochSeconds,
         /** The groups' vouchers it is signed on, carried on the proposal (D5). */
         vouchers: List<Event>,
-    ): ConfederationSigningAttempt = mutex.withLock {
+    ): ConfederationSigningAttempt = locked(database) {
         val roomId = confederationId
         val held = held(database, roomId) ?: throw IllegalStateException("This device holds no record of this confederation")
         val sender = Sender(nostrPrivateKey)
@@ -357,32 +378,32 @@ object ConfederationSigningManager {
      * One signed event out of an envelope about [confederationId]: verified before anything else, then
      * filed as a voucher, or as a message of the attempt it names.
      */
-    private suspend fun receive(database: GizaDatabase, sender: Sender, confederationId: HexKey, signed: Event, userPublicKey: HexKey) = mutex.withLock {
+    private suspend fun receive(database: GizaDatabase, sender: Sender, confederationId: HexKey, signed: Event, userPublicKey: HexKey) = locked(database) {
         if (!signed.verify()) {
             logger.w("A carried event ${signed.id.take(8)} does not verify as ${signed.pubKey.take(8)}'s; dropping")
-            return@withLock
+            return@locked
         }
         if (signed.kind == ConfederationKinds.VOUCHER) {
             // A group's own signed word, whoever carried it.
-            val held = held(database, confederationId) ?: return@withLock
-            if (signed.pubKey !in held.plan.groups) return@withLock
-            if (ConfederationChangeStatements.parseVoucher(signed)?.confederation != held.confederation.id) return@withLock
+            val held = held(database, confederationId) ?: return@locked
+            if (signed.pubKey !in held.plan.groups) return@locked
+            if (ConfederationChangeStatements.parseVoucher(signed)?.confederation != held.confederation.id) return@locked
             ConfederationProfileManager.recordVoucher(database, signed)
-            return@withLock
+            return@locked
         }
-        if (signed.kind !in ConfederationSigningEvents.SIGNED) return@withLock
+        if (signed.kind !in ConfederationSigningEvents.SIGNED) return@locked
         if (ConfederationSigningEvents.parseConfederation(signed.tags) != confederationId) {
             logger.w("Signed message ${signed.id.take(8)} is about another confederation than its envelope; dropping")
-            return@withLock
+            return@locked
         }
-        val attemptId = ConfederationSigningEvents.parseSessionId(signed.tags) ?: return@withLock
+        val attemptId = ConfederationSigningEvents.parseSessionId(signed.tags) ?: return@locked
         val held = held(database, confederationId) ?: run {
             logger.i("Signing message for ${confederationId.take(12)}, which is no confederation here; dropping it")
-            return@withLock
+            return@locked
         }
         if (held.plan.seatsOf(signed.pubKey).isEmpty()) {
             logger.w("Signing message ${signed.id.take(8)} from ${signed.pubKey.take(8)}, who holds no seat; dropping")
-            return@withLock
+            return@locked
         }
         // Kept, whatever happens next: a round can arrive before its proposal, and the attempt is
         // rebuilt from what was heard (docs/confederation-room-removal.md, Phase 1).
@@ -400,9 +421,9 @@ object ConfederationSigningManager {
             acceptProposal(database, sender, held, signed, attemptId, userPublicKey)
         } else {
             database.confederationCeremonyDao().getAttempt(attemptId)
-        } ?: return@withLock
-        if (!attempt.isRunning) return@withLock
-        if (!record(database, held, attempt, signed)) return@withLock
+        } ?: return@locked
+        if (!attempt.isRunning) return@locked
+        if (!record(database, held, attempt, signed)) return@locked
         advance(database, sender, attempt.id)
     }
 
@@ -502,7 +523,7 @@ object ConfederationSigningManager {
      * After a restart: an attempt this device sent nonces in and has not finished cannot finish
      * now, since the nonces went with the process. Ends each out loud. Others are moved on.
      */
-    suspend fun resumeRunning(database: GizaDatabase, userPublicKey: HexKey, nostrPrivateKey: ByteArray): Int = mutex.withLock {
+    suspend fun resumeRunning(database: GizaDatabase, userPublicKey: HexKey, nostrPrivateKey: ByteArray): Int = locked(database) {
         val running = database.confederationCeremonyDao().getRunningAttempts(userPublicKey)
         running.forEach { attempt ->
             runCatching { advance(database, Sender(nostrPrivateKey), attempt.id) }
