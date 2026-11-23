@@ -13,6 +13,7 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
 import kotlin.time.Instant
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.builder.getRoomDatabase
@@ -190,6 +191,38 @@ class ConfederationProfileNetworkJvmTest {
         pumpConfederationRoom()
         assertEquals(emptyList(), sweepEverywhere())
         network.everyDevice.forEach { assertEquals(null, ConfederationProfileManager.profiles(it.db, confederation.id).newestProfile) }
+    }
+
+    // ---- docs/confederation-room-removal.md, Phase 8: a post, end to end, with no room anywhere ----------
+
+    @Test
+    fun `a post proposed by one role holder is asked of the others in their groups' rooms, signed, and owed to relays`() = runBlocking<Unit> {
+        val proposer = agora.devices[0]
+        val attempt = ConfederationSigningManager.propose(
+            proposer.db, confederation.id, proposer.publicKey, com.vitorpamplona.quartz.nip10Notes.TextNoteEvent.KIND, emptyArray(),
+            "Three groups, one voice", proposer.secret,
+        )
+        pumpConfederationRoom()
+
+        // Every other role holder is asked, in their own group's room, by a line that is theirs.
+        network.groups.forEach { group ->
+            group.devices.filter { it !== proposer }.forEach { device ->
+                val asked = device.db.chatMessageDao().getChatMessagesByChatRoomId(group.roomId).map { it.chatMessage }
+                    .filter { it.messageType == ChatMessage.TYPE_CONFEDERATION_SIGNING_ASKED && it.frostSigningSessionId == attempt.id }
+                assertEquals(1, asked.size, "${device.name} is asked in ${group.name}'s room")
+                ConfederationSigningManager.approve(device.db, attempt.id, device.secret)
+            }
+        }
+        pumpConfederationRoom()
+
+        network.everyDevice.forEach { device ->
+            assertEquals(null, device.db.chatRoomDao().findChatRoomById(confederation.id), "${device.name} holds no room of the confederation's")
+            val done = device.db.confederationCeremonyDao().getAttempt(attempt.id)
+            assertEquals(ConfederationSigningStage.COMPLETE, done?.stage, "${device.name}: ${done?.failureReason}")
+            val signed = Event.fromJson(done!!.signedEventJson!!)
+            assertEquals("Three groups, one voice", device.db.confederationDao().getEvent(signed.id)?.toEvent()?.content, "filed as the confederation's post")
+            assertTrue(device.db.confederationDao().observeUnpublished().first().any { it.id == signed.id }, "${device.name} owes it to relays")
+        }
     }
 
     /** The confederation's charter, signed the direct way its charter still is: proposed by one role holder, approved by the rest. */

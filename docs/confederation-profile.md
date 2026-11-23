@@ -238,6 +238,8 @@ is refused (D6).
 
 ### D5. A group's endorsement makes a voucher, and a voucher is a role holder's consent
 
+> **Since [confederation-room-removal.md](./confederation-room-removal.md):** a confederation has no room of its own. Its signing runs in each member group's own room, carried between the groups' inboxes by their admins, and a voucher travels in its group's envelope as itself rather than wrapped in a 30396.
+
 The sealed 9435 and 9436 are good evidence for the groups' admins, but they are not
 **transferable**. A seal opens only with the inbox key it was sealed to (D3 of the
 coordinator-free plan). The people who must act on an endorsement are the confederation's role
@@ -344,6 +346,8 @@ has not answered, as needing attention, the way a signing session waiting for yo
 other lines are quiet.
 
 ### D9. The confederation's room shows its groups
+
+> **Since [confederation-room-removal.md](./confederation-room-removal.md):** a confederation has no room of its own. Its signing runs in each member group's own room, carried between the groups' inboxes by their admins, and its groups, posts, charter and signing are on its own screen.
 
 On a confederation's room, `ChatRoomDetailScreen`:
 
@@ -646,6 +650,8 @@ above:
 
 ### Phase 7: rooms that say what they are (D9, D10)
 
+> **Since [confederation-room-removal.md](./confederation-room-removal.md):** a confederation has no room of its own. Its signing runs in each member group's own room, carried between the groups' inboxes by their admins, so this phase's half about the confederation's room is gone; the ceremony room's half stands.
+
 - The confederation's room: members labelled by group, the **Groups** card, and the sentence about
   admins who joined later. Phase 0 check 4's second pin is flipped.
 - The ceremony's room after formation: the banner links to the confederation, the composer is
@@ -750,7 +756,7 @@ and the one-minute sweep are guesses until a device run says otherwise.
 | ask each role holder as well as each group | two questions per change per person. The group's quorum already is the role holders of that group, at its own threshold. Worth an opt-in per role holder if it is missed in practice |
 | send the sealed 9436 into the confederation's room instead of a voucher | a seal is not transferable: only the group it was sealed to can open it |
 | make the 9435/9436 rumors themselves signed | rumors are unsigned on purpose, and the seal already makes them binding between groups. The voucher is the one transferable statement, kept separate and never published |
-| run the confederation's nested signing through the groups' inboxes | nonces, confirmations and partials are high-volume, person-to-person, and must stay in memory. The Marmot room already carries them |
+| run the confederation's nested signing through the groups' inboxes | nonces, confirmations and partials are high-volume, person-to-person, and must stay in memory. The Marmot room already carries them. **Since chosen**, by [confederation-room-removal.md](./confederation-room-removal.md): the nonces' memory does not depend on the channel, every round has to reach every group anyway, and once the room was to go its being the channel was no reason. Each group's room carries its own role holders, and its admins carry a batch a round between the inboxes |
 | delete the ceremony's NIP-17 room after formation | its messages are the genesis evidence, and a retry needs the room |
 
 ---
