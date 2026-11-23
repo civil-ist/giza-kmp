@@ -87,7 +87,6 @@ import mobi.giza.compose.extensions.toHex
 import mobi.giza.compose.managers.ConfederationRitualManager
 import mobi.giza.compose.managers.ConfederationSigningManager
 import mobi.giza.compose.managers.ConfederationFormation
-import mobi.giza.compose.managers.ConfederationFollowThrough
 import mobi.giza.compose.managers.GroupEcdhManager
 import mobi.giza.compose.managers.GroupKeyStateManager
 import mobi.giza.compose.managers.MarmotGroupCreation
@@ -205,9 +204,6 @@ class DatabaseChatRepository(
         // A confederation's key ceremony this device joined, moved as far as its stored
         // messages allow, as ChillDKG's are on resume. docs/confederation.md, Phase 11.
         if (ExperimentalFeatures.confederation) {
-            // A formed confederation's room, made by its coordinator's device.
-            // docs/confederation.md, Phase 13.
-            launch { ConfederationFollowThrough.observe(database = database, chatRepository = this@DatabaseChatRepository, keyPair = keyPair) }
             // A change to a formed confederation's profile its groups endorsed, signed by the
             // confederation with nobody asked. docs/confederation-profile.md, D6.
             launch { mobi.giza.compose.managers.ConfederationProfileFollowThrough.observe(database = database, keyPair = keyPair) }

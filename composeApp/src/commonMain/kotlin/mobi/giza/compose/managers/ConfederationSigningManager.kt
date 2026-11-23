@@ -107,7 +107,8 @@ object ConfederationSigningManager {
         val roster: ConfederationRoster,
         val keyState: ConfederationKeyState,
         val tweaks: List<ConfederationTweak>,
-        val roomKey: XonlyPublicKey,
+        /** The key it signs as: its id, as an x-only key. */
+        val key: XonlyPublicKey,
     )
 
     /** The key this device's messages for an attempt are signed with. */
@@ -651,8 +652,8 @@ object ConfederationSigningManager {
         }
         val signature = ConfederationSigning.aggregate(session, transcript, message, certificate, groupPartials)
             .rightOrFail { return failOut(database, sender, attempt, "The signature cannot be assembled: $it") }
-        if (!Crypto.verifySignatureSchnorr(message, signature, held.roomKey)) {
-            return failOut(database, sender, attempt, "The signature does not verify as the confederation's room")
+        if (!Crypto.verifySignatureSchnorr(message, signature, held.key)) {
+            return failOut(database, sender, attempt, "The signature does not verify as the confederation's")
         }
         val signed = Event(event.id, event.pubKey, event.createdAt, event.kind, event.tags, event.content, signature.toHex())
         update(database, attempt) { it.copy(stage = ConfederationSigningStage.COMPLETE, signedEventJson = signed.toJson()) }

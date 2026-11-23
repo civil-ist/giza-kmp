@@ -21,8 +21,19 @@ import mobi.giza.compose.nostr.confederation.ConfederationRosterBuilder.Plan
 object ConfederationFormation {
     private val logger = Logger.withTag("ConfederationFormation")
 
-    /** The room id a confederation's key derives (D10): the same function as every keyed room's. */
-    fun roomIdOf(publicKey: HexKey): HexKey = SharedKeyDerivation.marmotGroupId("02$publicKey")
+    /**
+     * The id a confederation's key derives, which is the npub it signs as (D10): the same function as
+     * every keyed room's id, though it names no room (docs/confederation-room-removal.md, D1).
+     */
+    fun idOf(publicKey: HexKey): HexKey = SharedKeyDerivation.marmotGroupId("02$publicKey")
+
+    /**
+     * Whether [id] is a confederation this device knows, by record or by a charter it signed: an id
+     * nothing may make a room under, nor join one (docs/confederation-room-removal.md, D11).
+     */
+    suspend fun isConfederation(database: GizaDatabase, id: HexKey): Boolean =
+        database.confederationCeremonyDao().getConfederation(id) != null ||
+            database.confederationDao().getChartersOf(id).isNotEmpty()
 
     /**
      * Files the confederation a completed [ceremony] made, once. The genesis is checked against
@@ -41,7 +52,7 @@ object ConfederationFormation {
         }
         val publicKey = keyState.publicKey.value.toHex()
         val confederation = Confederation(
-            id = roomIdOf(publicKey),
+            id = idOf(publicKey),
             publicKey = publicKey,
             proposalId = plan.proposal.id,
             ceremonyId = ceremony.id,
@@ -92,6 +103,6 @@ object ConfederationFormation {
         val keyState = (ConfederationKeyState.fromData(ByteVector(confederation.keyState), roster) as Either.Right).value
         ConfederationTransition.fromData(ByteVector(confederation.genesis), null, keyState) is Either.Right &&
             keyState.publicKey.value.toHex() == confederation.publicKey &&
-            roomIdOf(confederation.publicKey) == confederation.id
+            idOf(confederation.publicKey) == confederation.id
     }.getOrDefault(false)
 }

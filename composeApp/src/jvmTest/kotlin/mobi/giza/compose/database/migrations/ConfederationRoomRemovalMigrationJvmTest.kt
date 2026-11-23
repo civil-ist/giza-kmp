@@ -87,6 +87,14 @@ class ConfederationRoomRemovalMigrationJvmTest {
                 mapOf("id" to profile, "kind" to 0L, "pubKey" to confederation, "proposalId" to "6".repeat(64), "eventJson" to "{}", "confederationId" to confederation),
             )
             insert(connection, "ConfederationSigningAttempt", mapOf("id" to attempt, "confederationId" to confederation, "stage" to "NONCES"))
+            // The confederation's room's state, and a member group's beside it (Phase 7).
+            listOf(confederation, group).forEachIndexed { i, room ->
+                val groupEvent = "${8 + i}".repeat(64)
+                insert(connection, "NostrEvent", mapOf("id" to groupEvent, "pubKey" to user))
+                insert(connection, "MarmotGroupEvent", mapOf("id" to groupEvent, "chatRoomId" to room))
+                insert(connection, "MarmotInnerEvent", mapOf("id" to "${6 + i}".repeat(64), "chatRoomId" to room, "marmotGroupEventId" to groupEvent))
+                insert(connection, "MarmotRouting", mapOf("routingId" to "${4 + i}".repeat(64), "chatRoomId" to room))
+            }
         }
     }
 
@@ -155,6 +163,25 @@ class ConfederationRoomRemovalMigrationJvmTest {
             assertEquals("6".repeat(64), database.confederationDao().getEvent(profile)?.proposalId, "the kind:0 kept the change it was filed under")
             assertNull(database.confederationDao().getEvent(groupPost), "a group's own post is not the confederation's")
             assertNotNull(database.confederationCeremonyDao().getAttempt(attempt), "the attempt survived its key moving")
+        } finally {
+            database.close()
+        }
+    }
+
+    @Test
+    fun `a confederation's room goes with everything of it, and a member group's room stays`(): Unit = runBlocking {
+        writeV51()
+
+        val database = getRoomDatabase(Room.databaseBuilder<GizaDatabase>(name = file.absolutePath))
+        try {
+            assertNull(database.chatRoomDao().findChatRoomById(confederation), "the confederation's room is gone")
+            assertNotNull(database.chatRoomDao().findChatRoomById(group), "the group's is not")
+            assertNotNull(database.confederationDao().getEvent(post), "its post was copied before the room went")
+            assertNull(database.marmotInnerEventDao().getById("6".repeat(64)))
+            assertNotNull(database.marmotInnerEventDao().getById("7".repeat(64)))
+            assertNull(database.marmotRoutingDao().findByRoutingId("4".repeat(64)), "its routing cascaded")
+            assertEquals(group, database.marmotRoutingDao().findByRoutingId("5".repeat(64))?.chatRoomId)
+            assertNotNull(database.confederationCeremonyDao().getConfederation(confederation), "the record stays, without its roomCreator")
         } finally {
             database.close()
         }

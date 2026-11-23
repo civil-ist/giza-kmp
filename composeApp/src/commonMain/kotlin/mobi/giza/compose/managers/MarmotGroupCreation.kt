@@ -118,6 +118,8 @@ object MarmotGroupCreation {
         profile: MarmotProfile = MarmotProfile.DEFAULT_FOR_NEW_ROOMS,
     ): Outcome {
         chatRepository.getChatRoomByIdentifier(groupId)?.let { return Outcome.Existing(it) }
+        // A confederation has no room of its own (docs/confederation-room-removal.md, D11).
+        if (ConfederationFormation.isConfederation(database, groupId)) return Outcome.Failed("A confederation has no room of its own")
 
         val groupName = MarmotGroupName.of(name)
 

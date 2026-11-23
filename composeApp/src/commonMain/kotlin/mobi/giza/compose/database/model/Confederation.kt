@@ -16,8 +16,8 @@ import kotlin.time.Instant
  * upstream says an application must persist to accept only a direct successor later. This
  * device's shares are kept only as their recovery packages: "a share has no canonical encoding".
  *
- * The id is the confederation's room id, derived from its key the way every keyed room's is (D10),
- * whether or not that room exists yet.
+ * The id is the confederation's npub, derived from its key the way every keyed room's id is (D10).
+ * It names no room: a confederation has none (docs/confederation-room-removal.md, D1).
  */
 @Entity(indices = [Index("proposalId")])
 data class Confederation(
@@ -37,12 +37,6 @@ data class Confederation(
     /** This device's roles, by group: each one's recovery package. */
     val recoveryPackages: String,
     val createdAt: Instant = Clock.System.now(),
-    /**
-     * Whose MLS group this device holds as the confederation's room: its own, if it made it, or
-     * the one whose welcome it joined. Null while it holds none. A welcome from someone earlier in
-     * the order replaces it (docs/confederation-without-coordinator.md, D11).
-     */
-    val roomCreator: HexKey? = null,
 )
 
 /** A group that is part of a confederation, so a group's screen can find its confederations. */

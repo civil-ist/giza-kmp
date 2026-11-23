@@ -94,6 +94,9 @@ abstract class ConfederationDao {
     @Query("SELECT * FROM ConfederationEvent WHERE confederationId = :confederationId AND kind = 1 ORDER BY eventCreatedAt DESC, id DESC")
     abstract fun observePosts(confederationId: HexKey): Flow<List<ConfederationEvent>>
 
+    @Query("SELECT * FROM ConfederationEvent WHERE kind = ${ConfederationKinds.CHARTER} AND pubKey = :confederationId")
+    abstract suspend fun getChartersOf(confederationId: HexKey): List<ConfederationEvent>
+
     /** The charters [confederationId] has signed that this device holds. */
     @Query("SELECT * FROM ConfederationEvent WHERE kind = ${ConfederationKinds.CHARTER} AND pubKey = :confederationId")
     abstract fun observeChartersOf(confederationId: HexKey): Flow<List<ConfederationEvent>>

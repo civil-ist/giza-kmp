@@ -130,7 +130,7 @@ class ConfederationCeremonyJvmTest {
             val formed = devices.values.map { assertNotNull(it.db.confederationCeremonyDao().getConfederationForProposal(network.proposalId)) }
             assertEquals(1, formed.map { it.id }.toSet().size)
             formed.forEach { assertTrue(ConfederationFormation.verifies(it)) }
-            assertEquals(ConfederationFormation.roomIdOf(all.values.first()!!.confederationPublicKey!!), formed.first().id)
+            assertEquals(ConfederationFormation.idOf(all.values.first()!!.confederationPublicKey!!), formed.first().id)
             assertEquals(
                 1,
                 agoraAdmin.db.chatMessageDao().getChatMessagesByChatRoomId(groups[0])
@@ -331,7 +331,7 @@ class ConfederationCeremonyJvmTest {
         ceremonies().values.forEach { assertEquals(ConfederationCeremonyStage.COMPLETE, it?.stage, it?.failureReason) }
     }
 
-    // ---- Phase 13: the confederation's room ----------------------------------------------
+    // ---- docs/confederation-room-removal.md, Phase 7: no room of its own -------------------------
 
     private fun formed(): mobi.giza.compose.database.model.Confederation {
         setUp()
@@ -340,9 +340,9 @@ class ConfederationCeremonyJvmTest {
         return runBlocking { assertNotNull(network.device(11).db.confederationCeremonyDao().getConfederationForProposal(network.proposalId)) }
     }
 
-    /** Every member's key package on [device], as it would have synced them, but for [except]. */
-    private fun keyPackagesOn(device: ConfederationPeople.Device, except: Set<HexKey> = emptySet()) = runBlocking {
-        devices.values.filter { it !== device && it.person !in except }.forEach { peer ->
+    /** Every member's key package on [device], as it would have synced them. */
+    private fun keyPackagesOn(device: ConfederationPeople.Device) = runBlocking {
+        devices.values.filter { it !== device }.forEach { peer ->
             val bundle = CurrentProfileGroupFactory.createKeyPackage(NostrSignerInternal(KeyPair(privKey = peer.nsec)))
             device.db.marmotKeyPackageDao().upsert(
                 MarmotKeyPackage(
@@ -357,97 +357,28 @@ class ConfederationCeremonyJvmTest {
 
     private fun repository(device: ConfederationPeople.Device) = DatabaseChatRepository(device.db, CoroutineScope(Dispatchers.IO))
 
-    /** The person whose device makes the room: the first of the roster's people, sorted (D11). */
-    private fun creator(confederation: mobi.giza.compose.database.model.Confederation): ConfederationPeople.Device = runBlocking {
-        val ceremony = network.device(11).db.confederationCeremonyDao().getCeremony(confederation.ceremonyId)!!
-        devices.getValue(ConfederationFollowThrough.creatorOf(ConfederationRitualManager.planOf(ceremony)!!))
+    @Test
+    fun `a formed confederation has no room on any device`() {
+        val confederation = formed()
+        devices.values.forEach { device ->
+            assertNull(runBlocking { device.db.chatRoomDao().findChatRoomById(confederation.id) }, "${device.person.take(6)} holds no room under its id")
+        }
     }
 
     @Test
-    fun `the first person's device makes the room the key derives, with every role holder its admin`() {
+    fun `nothing makes a group under a confederation's id, and its id is known as a confederation's`() {
         val confederation = formed()
-        val host = creator(confederation)
-        val confederationHere = runBlocking { host.db.confederationCeremonyDao().getConfederation(confederation.id)!! }
+        val host = devices.values.first()
         keyPackagesOn(host)
-
         val outcome = runBlocking {
-            ConfederationFollowThrough.takeNextStep(host.db, repository(host), confederationHere, KeyPair(privKey = host.nsec), keyPackageLookupTimeout = 2_000L)
+            MarmotGroupCreation.create(
+                host.db, repository(host), confederation.id, "Atlas", "A confederation's room", devices.keys, null,
+                host.person, KeyPair(privKey = host.nsec), keyPackageLookupTimeout = 500L,
+            )
         }
-        val created = assertIs<MarmotGroupCreation.Outcome.Created>(outcome)
-        assertEquals(confederation.id, created.room.chatRoom.id, "the room is the one the confederation's key derives")
-        assertEquals("#Atlas", created.room.chatRoom.subject)
-        val group = assertNotNull(created.room.chatRoom.toMlsGroup())
-        assertEquals(devices.keys, group.currentAdminIdentities())
-        assertEquals(Quorum.minimumAdmins(2), GovernanceGate.minimumAdmins(group), "born governed: fixed until the confederation can sign")
-        assertEquals(emptyList(), created.notAdded)
-        assertEquals(host.person, runBlocking { host.db.confederationCeremonyDao().getConfederation(confederation.id)!!.roomCreator }, "it holds its own group")
-    }
-
-    // ---- docs/confederation-without-coordinator.md, Phase 8: who makes the room ----------------
-
-    /** The people in the order that makes the room. */
-    private fun order(confederation: mobi.giza.compose.database.model.Confederation): List<ConfederationPeople.Device> = runBlocking {
-        val ceremony = network.device(11).db.confederationCeremonyDao().getCeremony(confederation.ceremonyId)!!
-        ConfederationRitualManager.planOf(ceremony)!!.people.sorted().map { devices.getValue(it) }
-    }
-
-    @Test
-    fun `with the first person away, the second makes the room after an hour, and not before`() {
-        val confederation = formed()
-        val second = order(confederation)[1]
-        val here = runBlocking { second.db.confederationCeremonyDao().getConfederation(confederation.id)!! }
-        keyPackagesOn(second)
-        val keys = KeyPair(privKey = second.nsec)
-
-        val tooSoon = runBlocking {
-            ConfederationFollowThrough.takeNextStep(second.db, repository(second), here, keys, 2_000L, now = here.createdAt + 59.minutes)
-        }
-        assertNull(tooSoon, "the first in the order has the first hour")
-
-        val stepsIn = runBlocking {
-            ConfederationFollowThrough.takeNextStep(second.db, repository(second), here, keys, 2_000L, now = here.createdAt + 61.minutes)
-        }
-        assertIs<MarmotGroupCreation.Outcome.Created>(stepsIn)
-        assertEquals(second.person, runBlocking { second.db.confederationCeremonyDao().getConfederation(confederation.id)!!.roomCreator })
-
-        val third = order(confederation)[2]
-        val thirdHere = runBlocking { third.db.confederationCeremonyDao().getConfederation(confederation.id)!! }
-        assertNull(
-            runBlocking { ConfederationFollowThrough.takeNextStep(third.db, repository(third), thirdHere, KeyPair(privKey = third.nsec), 500L, now = thirdHere.createdAt + 90.minutes) },
-            "the third waits two hours",
-        )
-    }
-
-    @Test
-    fun `a welcome from someone earlier in the order replaces the room, and one from later does not`() {
-        val confederation = formed()
-        val (first, second, third) = order(confederation).take(3)
-        val device = order(confederation).last()
-        runBlocking {
-            // This device joined the second person's group.
-            ConfederationFollowThrough.heldUnder(device.db, confederation.id, second.person)
-            assertTrue(ConfederationFollowThrough.welcomeReplaces(device.db, confederation.id, first.person), "the first's group wins")
-            assertFalse(ConfederationFollowThrough.welcomeReplaces(device.db, confederation.id, third.person), "a later one's does not")
-            assertFalse(ConfederationFollowThrough.welcomeReplaces(device.db, confederation.id, ConfederationStatementFixture.npub(98)), "nor an outsider's")
-            assertFalse(ConfederationFollowThrough.welcomeReplaces(device.db, groups[0], first.person), "nor any room that is not a confederation's")
-        }
-    }
-
-    @Test
-    fun `a member's key package missing holds the room back, and nobody else's device makes it`() {
-        val confederation = formed()
-        val host = creator(confederation)
-        val missing = devices.keys.first { it != host.person }
-        keyPackagesOn(host, except = setOf(missing))
-
-        val blocked = runBlocking { ConfederationFollowThrough.takeNextStep(host.db, repository(host), confederation, KeyPair(privKey = host.nsec), keyPackageLookupTimeout = 500L) }
-        assertEquals(listOf(missing), assertIs<MarmotGroupCreation.Outcome.BlockedOn>(blocked).missing)
-
-        val member = devices.values.first { it !== host }
-        val memberCopy = runBlocking { assertNotNull(member.db.confederationCeremonyDao().getConfederation(confederation.id)) }
-        assertNull(runBlocking { ConfederationFollowThrough.takeNextStep(member.db, repository(member), memberCopy, KeyPair(privKey = member.nsec)) })
-
-        val outsider = runBlocking { ConfederationFollowThrough.createRoom(host.db, repository(host), confederation, KeyPair(), keyPackageLookupTimeout = 500L) }
-        assertIs<MarmotGroupCreation.Outcome.Failed>(outsider)
+        assertIs<MarmotGroupCreation.Outcome.Failed>(outcome, "a confederation has no room of its own")
+        assertNull(runBlocking { host.db.chatRoomDao().findChatRoomById(confederation.id) })
+        assertTrue(runBlocking { ConfederationFormation.isConfederation(host.db, confederation.id) }, "by its record: what a welcome to it is refused on")
+        assertFalse(runBlocking { ConfederationFormation.isConfederation(host.db, groups[0]) }, "a member group is no confederation")
     }
 }
