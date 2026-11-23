@@ -67,6 +67,10 @@ class ConfederationProfileScreensJvmTest {
         readsChanges: Boolean = true,
         problem: ProfileChangeProblem? = null,
         changes: List<ConfederationProfileChangeStatus> = emptyList(),
+        posts: List<mobi.giza.compose.nostr.GroupPost> = emptyList(),
+        holdsSeat: Boolean = false,
+        charterSigned: Boolean = false,
+        attempts: List<ConfederationUIState.Attempt> = emptyList(),
     ) = ConfederationUIState.Loaded(
         localChatRoom = localChatRoom,
         confederationId = atlas,
@@ -81,6 +85,10 @@ class ConfederationProfileScreensJvmTest {
         readsChanges = readsChanges,
         problem = problem,
         names = mapOf(agora to "This group", polis to "Polis"),
+        posts = posts,
+        holdsSeat = holdsSeat,
+        charterSigned = charterSigned,
+        attempts = attempts,
     )
 
     // ---- the confederation's screen ----------------------------------------------------------------
@@ -111,6 +119,48 @@ class ConfederationProfileScreensJvmTest {
     fun `an admin who cannot propose is told why`() = renderConfederation(loaded(problem = ProfileChangeProblem.GroupWithoutInbox("Polis"))) {
         onNodeWithText("Polis has no inbox, so it cannot be asked").assertIsDisplayed()
         onNodeWithText("Edit profile").assertIsNotEnabled()
+    }
+
+    // ---- docs/confederation-room-removal.md, Phase 6: posts, the charter, and signing ------------------
+
+    private val post = mobi.giza.compose.nostr.GroupPost(
+        mobi.giza.compose.database.model.GroupSignedEvent(
+            id = "p".repeat(64), chatRoomId = atlas, publicKey = atlas, kind = 1, tags = emptyArray(),
+            content = "The first words of a group of groups", signature = "0".repeat(128),
+            createdAt = kotlin.time.Instant.fromEpochSeconds(1_790_000_000),
+        )
+    )
+
+    private val asked = ConfederationUIState.Attempt(
+        id = "s".repeat(64),
+        event = com.vitorpamplona.quartz.nip01Core.core.Event("e".repeat(64), atlas, 1, 1, emptyArray(), "Words for the record", ""),
+        stage = mobi.giza.compose.database.model.ConfederationSigningStage.SELECTING,
+        awaitingYou = true,
+    )
+
+    @Test
+    fun `someone who holds a seat sees the posts, can add one, can propose the charter, and sees what waits on them`() =
+        renderConfederation(loaded(posts = listOf(post), holdsSeat = true, attempts = listOf(asked))) {
+            onNodeWithText("The first words of a group of groups").assertIsDisplayed()
+            onNodeWithText("Add post").assertIsEnabled()
+            onNodeWithText("Propose the charter").assertIsDisplayed()
+            onNodeWithText("Waiting for your answer").assertIsDisplayed()
+            onAllNodesWithText("Open the confederation's room").assertCountEquals(0)
+        }
+
+    @Test
+    fun `a member who holds no seat reads the posts and the charter, and is offered nothing to sign`() =
+        renderConfederation(loaded(readsChanges = false, charterSigned = true)) {
+            onNodeWithText("The confederation has posted nothing yet").assertIsDisplayed()
+            onNodeWithText("The confederation has signed its charter, naming its groups").assertIsDisplayed()
+            onAllNodesWithText("Add post").assertCountEquals(0)
+            onAllNodesWithText("Propose the charter").assertCountEquals(0)
+            onAllNodesWithText("Signing").assertCountEquals(0)
+        }
+
+    @Test
+    fun `with no charter and no seat, it says there is none`() = renderConfederation(loaded()) {
+        onNodeWithText("The confederation has no charter yet").assertIsDisplayed()
     }
 
     // ---- a change ----------------------------------------------------------------------------------

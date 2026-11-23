@@ -883,6 +883,8 @@ group, rather than "17 of 21".
 
 ## Phase 13: the confederation's room
 
+> **Since [confederation-room-removal.md](./confederation-room-removal.md):** a confederation has no room of its own. Its signing runs in each member group's own room, carried between the groups' inboxes by their admins, and what this section says of the room no longer holds.
+
 > **Since [confederation-without-coordinator.md](./confederation-without-coordinator.md):** the first of the roster's people, sorted, makes the room, and the `k`-th
 > after `k` hours with none; a welcome from earlier in the order replaces the room a device holds.
 

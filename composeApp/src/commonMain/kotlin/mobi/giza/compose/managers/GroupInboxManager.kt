@@ -13,6 +13,7 @@ import mobi.giza.compose.database.model.GroupInboxWrap
 import mobi.giza.compose.database.model.InboxKey
 import mobi.giza.compose.nostr.confederation.ConfederationKinds
 import mobi.giza.compose.nostr.confederation.ConfederationStatements
+import mobi.giza.compose.nostr.confederation.ConfederationSigningEvents
 import mobi.giza.compose.nostr.inbox.InboxAnnouncement
 import mobi.giza.compose.nostr.inbox.InboxConversation
 import mobi.giza.compose.nostr.inbox.InboxSeal
@@ -40,7 +41,13 @@ object GroupInboxManager {
      * to. Returns the message it filed, or null when it filed none: not a group's, already
      * known, or not one this device can open yet -- which is kept and counted, not dropped.
      */
-    suspend fun receive(database: GizaDatabase, wrap: Event, userPublicKey: HexKey): GroupInboxMessage? {
+    suspend fun receive(
+        database: GizaDatabase,
+        wrap: Event,
+        userPublicKey: HexKey,
+        /** The identity's key, to act on a confederation's signing at once (docs/confederation-room-removal.md, D4); without it, what comes is only filed. */
+        nostrPrivateKey: ByteArray? = null,
+    ): GroupInboxMessage? {
         if (wrap.kind != InboxWrap.KIND) return null
         val tagged = InboxWrap.recipientOf(wrap)?.lowercase() ?: return null
         // The group's npub, as #2361 has it; or one of its inbox keys, as an app that only
@@ -57,7 +64,7 @@ object GroupInboxManager {
             GroupInboxWrap(id = wrap.id, chatRoomId = roomId, wrapJson = wrap.toJson(), wrapCreatedAt = wrap.createdAt)
         )
         if (inserted < 0 && database.groupInboxDao().getWrap(wrap.id)?.openedGeneration != null) return null
-        return open(database, roomId, userPublicKey, wrap, keys)
+        return open(database, roomId, userPublicKey, wrap, keys, nostrPrivateKey)
     }
 
     /**
@@ -74,7 +81,14 @@ object GroupInboxManager {
         }
     }
 
-    private suspend fun open(database: GizaDatabase, roomId: String, userPublicKey: HexKey, wrap: Event, keys: List<InboxKey>): GroupInboxMessage? {
+    private suspend fun open(
+        database: GizaDatabase,
+        roomId: String,
+        userPublicKey: HexKey,
+        wrap: Event,
+        keys: List<InboxKey>,
+        nostrPrivateKey: ByteArray? = null,
+    ): GroupInboxMessage? {
         val secrets = keys.map { it.secretKey!!.hexToByteArray() }
         val (index, seal) = InboxWrap.open(wrap, secrets) ?: return null
         val key = keys[index]
@@ -88,6 +102,13 @@ object GroupInboxManager {
             return null
         }
         val rumor = opened.rumor
+        // A confederation's signing, carried here by another group's admin: the confederation's to
+        // act on, not a conversation in the inbox (docs/confederation-room-removal.md, D4).
+        if (rumor.kind == ConfederationSigningEvents.CARRIED) {
+            ConfederationSigningManager.receiveFromInbox(database, roomId, rumor, userPublicKey, nostrPrivateKey)
+            database.groupInboxDao().markOpened(wrap.id, key.generation)
+            return null
+        }
         // A confederation's statement, from one group to the others it names: the confederation's
         // to file, not a conversation in the inbox (docs/confederation-without-coordinator.md, D7).
         if (ConfederationStatements.isStatementKind(rumor.kind)) {

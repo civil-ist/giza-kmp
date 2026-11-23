@@ -13,6 +13,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import mobi.giza.compose.database.model.ChatRoom
 import mobi.giza.compose.database.model.Confederation
@@ -40,7 +41,6 @@ class ConfederationSharedSeatsSigningJvmTest {
         val db get() = ceremonyDevice.db
         val person get() = ceremonyDevice.person
         val nsec get() = ceremonyDevice.secret.value.toByteArray()
-        lateinit var room: LocalChatRoom
         val received = mutableSetOf<String>()
     }
 
@@ -54,10 +54,8 @@ class ConfederationSharedSeatsSigningJvmTest {
         network.joinAll()
         network.pump()
         confederation = assertNotNull(devices.getValue(npub(11)).db.confederationCeremonyDao().getConfederationForProposal(network.proposalId))
-        devices.values.forEach { d ->
-            d.db.chatRoomDao().upsert(ChatRoom(id = confederation.id, userPublicKey = d.person, subject = "#Atlas", description = null, mlsGroupState = "00"))
-            d.room = d.db.chatRoomDao().findChatRoomById(confederation.id)!!
-        }
+        // No room of the confederation's: each group's own room, and its inbox key on its admins' devices.
+        network.withGroupRooms()
     }
 
     @AfterTest
@@ -66,21 +64,50 @@ class ConfederationSharedSeatsSigningJvmTest {
         network.close()
     }
 
+    /** Until nothing moves: each group's room between its members' devices, the admins carrying, and the inboxes. */
     private fun pump() = runBlocking {
         var moved = true
         while (moved) {
             moved = false
-            for (from in devices.values) for (to in devices.values) {
-                if (from === to) continue
-                from.db.marmotInnerEventDao().getByChatRoomAndKinds(confederation.id, ConfederationSigningEvents.ALL.toList())
-                    .filter { it.publicKey == from.person }.sortedWith(compareBy({ it.createdAt }, { it.kind }))
+            for (from in devices.values) for (group in groups) {
+                from.db.marmotInnerEventDao().getByChatRoomAndKinds(group, listOf(ConfederationSigningEvents.CARRIED))
+                    .filter { it.publicKey == from.person }.sortedWith(compareBy({ it.createdAt }, { it.id }))
                     .forEach { q: MarmotInnerEvent ->
-                        if (!to.received.add(q.id)) return@forEach
-                        moved = true
-                        to.db.marmotInnerEventDao().upsert(q)
-                        ConfederationSigningManager.process(to.db, to.room, Event(q.id, q.publicKey, q.createdAt.epochSeconds, q.kind, q.tags, q.content, ""), to.person, to.nsec)
+                        devices.values.filter { it !== from }.forEach { to ->
+                            val room = to.db.chatRoomDao().findChatRoomById(group) ?: return@forEach
+                            if (!to.received.add(group + q.id)) return@forEach
+                            moved = true
+                            to.db.marmotInnerEventDao().upsert(q)
+                            ConfederationSigningManager.process(to.db, room, Event(q.id, q.publicKey, q.createdAt.epochSeconds, q.kind, q.tags, q.content, ""), to.person, to.nsec)
+                        }
                     }
             }
+            devices.values.forEach { d -> if (ConfederationBridge.sweep(d.db, d.person, d.nsec) > 0) moved = true }
+            devices.values.forEach { from ->
+                from.db.groupInboxDao().observeUnpublished().first().forEach { owed ->
+                    val wrap = Event.fromJson(owed.eventJson)
+                    devices.values.forEach { to -> GroupInboxManager.receive(to.db, wrap, to.person, to.nsec) }
+                    from.db.groupInboxDao().markPublished(owed.eventId, kotlin.time.Clock.System.now())
+                    moved = true
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `someone seated in every group writes each message into every group's room`() {
+        val proposer = devices.getValue(npub(11))
+        runBlocking {
+            ConfederationSigningManager.propose(proposer.db, confederation.id, proposer.person, TextNoteEvent.KIND, emptyArray(), "Words from groups that share admins", proposer.nsec)
+        }
+        groups.forEach { group ->
+            val written = runBlocking { proposer.db.marmotInnerEventDao().getByChatRoomAndKinds(group, listOf(ConfederationSigningEvents.CARRIED)) }
+                .filter { it.publicKey == proposer.person }
+                .flatMap { ConfederationSigningEvents.decodeCarried(it.content).orEmpty() }
+            assertEquals(
+                setOf(ConfederationSigningEvents.PROPOSAL, ConfederationSigningEvents.AVAILABILITY), written.map { it.kind }.toSet(),
+                "the proposal and 11's answer are in ${group.take(6)}'s room",
+            )
         }
     }
 
@@ -92,7 +119,7 @@ class ConfederationSharedSeatsSigningJvmTest {
     fun `a post is signed when the selection takes only some of a person's seats`() {
         val proposer = devices.getValue(npub(11))
         val attempt = runBlocking {
-            ConfederationSigningManager.propose(proposer.db, proposer.room, proposer.person, TextNoteEvent.KIND, emptyArray(), "Words from groups that share admins", proposer.nsec)
+            ConfederationSigningManager.propose(proposer.db, confederation.id, proposer.person, TextNoteEvent.KIND, emptyArray(), "Words from groups that share admins", proposer.nsec)
         }
         pump()
         runBlocking { listOf(12, 13, 14).map { devices.getValue(npub(it)) }.forEach { ConfederationSigningManager.approve(it.db, attempt.id, it.nsec) } }

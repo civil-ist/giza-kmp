@@ -19,6 +19,9 @@ import mobi.giza.compose.managers.ConfederationProfileManager
 import mobi.giza.compose.nostr.confederation.ConfederationProfileChangeStatus
 import mobi.giza.compose.nostr.confederation.ConfederationProfileStatements
 import mobi.giza.compose.nostr.GroupNostrProfile
+import mobi.giza.compose.database.model.GroupSignedEvent
+import mobi.giza.compose.nostr.GroupPost
+import mobi.giza.compose.nostr.frost.GroupKeyStateEvent
 import mobi.giza.compose.managers.ConfederationProfileRefusal
 import mobi.giza.compose.managers.FrostSigningManager
 import mobi.giza.compose.managers.InboxReplies
@@ -90,7 +93,11 @@ class DatabaseConfederationRepository(
         ConfederationSigningManager.approve(database, attemptId, secret.value.toByteArray())
     }
 
-    override suspend fun declineSigning(attemptId: String) = ConfederationSigningManager.decline(database, attemptId)
+    override suspend fun declineSigning(attemptId: String) {
+        // Signed like every signing message (docs/confederation-room-removal.md, D3).
+        val secret = activeIdentity.value?.nostrPrivateKey ?: return
+        ConfederationSigningManager.decline(database, attemptId, secret.value.toByteArray())
+    }
 
     override fun observeConfederationsOf(groupPublicKey: HexKey): Flow<List<Confederation>> =
         database.confederationCeremonyDao().observeConfederationsOf(groupPublicKey)
@@ -124,10 +131,7 @@ class DatabaseConfederationRepository(
         }
 
     override fun observeProfileChanges(confederationId: HexKey): Flow<List<ConfederationProfileChangeStatus>> =
-        combine(
-            database.confederationDao().observeEventsForConfederation(confederationId),
-            database.groupSignedEventDao().observeCountByChatRoomIdAndKind(confederationId, MetadataEvent.KIND),
-        ) { rows, _ -> rows }.map { rows ->
+        database.confederationDao().observeEventsForConfederation(confederationId).map { rows ->
             ConfederationProfileManager.statusesFrom(rows, ConfederationProfileManager.profiles(database, confederationId), Clock.System.now().epochSeconds)
         }
 
@@ -144,10 +148,16 @@ class DatabaseConfederationRepository(
         ConfederationProfileManager.membership(database, confederationId)
 
     override fun observeProfile(confederationId: HexKey): Flow<GroupNostrProfile?> =
-        combine(
-            database.confederationDao().observeEventsForConfederation(confederationId),
-            database.groupSignedEventDao().observeCountByChatRoomIdAndKind(confederationId, MetadataEvent.KIND),
-        ) { _, _ -> Unit }.map { ConfederationProfileManager.profiles(database, confederationId).newestProfile }
+        database.confederationDao().observeEventsForConfederation(confederationId)
+            .map { ConfederationProfileManager.profiles(database, confederationId).newestProfile }
+
+    override fun observePosts(confederationId: HexKey): Flow<List<GroupPost>> =
+        database.confederationDao().observePosts(confederationId).map { rows ->
+            GroupPost.newestFirstAmong(
+                rows.map { GroupSignedEvent.fromEvent(it.toEvent(), chatRoomId = confederationId) }.filter { it.publicKey == confederationId },
+                confederationId,
+            )
+        }
 
     override suspend fun roleHolders(confederationId: HexKey): Map<HexKey, List<HexKey>> =
         ConfederationSigningManager.held(database, confederationId)?.plan?.let { plan ->
@@ -157,8 +167,22 @@ class DatabaseConfederationRepository(
     override suspend fun formingProposalOf(confederationId: HexKey): HexKey? =
         database.confederationCeremonyDao().getConfederation(confederationId)?.proposalId
 
-    override suspend fun holdsRoomOf(confederationId: HexKey): Boolean =
-        database.chatRoomDao().findChatRoomById(confederationId) != null
+    override suspend fun holdsSeat(confederationId: HexKey, userPublicKey: HexKey): Boolean =
+        ConfederationSigningManager.canSign(database, confederationId, userPublicKey)
+
+    override fun observeSigningAttempts(confederationId: HexKey, userPublicKey: HexKey): Flow<List<ConfederationSigningAttempt>> =
+        database.confederationCeremonyDao().observeAttempts(confederationId).map { attempts -> attempts.filter { it.userPublicKey == userPublicKey } }
+
+    override fun observeCharterSigned(confederationId: HexKey): Flow<Boolean> =
+        database.confederationDao().observeChartersOf(confederationId).map { rows -> rows.any { GroupKeyStateEvent.isSignedByRoom(it.toEvent(), confederationId) } }
+
+    override suspend fun proposeCharter(confederationId: HexKey): String {
+        val identity = activeIdentity.value ?: throw IllegalStateException("No identity is signed in")
+        val secret = identity.nostrPrivateKey ?: throw IllegalStateException("This identity cannot sign")
+        val (kind, tags, content) = ConfederationSigningManager.charterTemplate(database, confederationId)
+            ?: throw IllegalStateException("This device holds no record of the confederation")
+        return ConfederationSigningManager.propose(database, confederationId, identity.nostrPublicKey, kind, tags, content, secret.value.toByteArray()).id
+    }
 
     override suspend fun profileChangeProblem(chatRoomId: String, userPublicKey: HexKey, confederationId: HexKey): ProfileChangeProblem? {
         val membership = ConfederationProfileManager.membership(database, confederationId) ?: return ProfileChangeProblem.NoRecord

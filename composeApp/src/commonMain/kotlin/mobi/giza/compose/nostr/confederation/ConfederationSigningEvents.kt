@@ -10,8 +10,8 @@ import kotlinx.serialization.json.int
 import kotlinx.serialization.json.put
 
 /**
- * The confederation signing as itself, on the wire (docs/confederation.md, Phase 14): rumors in the
- * confederation's own Marmot room, over upstream's Option A signing.
+ * The confederation signing as itself, on the wire (docs/confederation.md, Phase 14), over upstream's
+ * Option A signing.
  *
  * | kind  | from          | carries                                                              |
  * |-------|---------------|----------------------------------------------------------------------|
@@ -21,8 +21,16 @@ import kotlinx.serialization.json.put
  * | 30393 | each selected | per role: its public nonce                                           |
  * | 30394 | each selected | per role: its confirmation of the transcript and the event           |
  * | 30395 | each selected | per role: its member partial                                         |
- * | 30396 | a role holder | a group's signed voucher for a kind:0 (docs/confederation-profile.md) |
+ * | 30396 | a role holder | retired: a group's voucher, now carried as itself in a 30398         |
+ * | 30398 | anyone        | signed events, carried: the envelope every message above travels in  |
  * | 30399 | anyone        | failure, with a reason                                               |
+ *
+ * **Every message is a signed event, carried** (docs/confederation-room-removal.md, D3). A message
+ * is signed by its author's own key, names its confederation and its attempt, and is never
+ * published; it travels inside a 30398, whose content is a JSON array of such events. Whoever
+ * carries an envelope -- its author, or an admin bridging it between rooms and inboxes -- cannot
+ * change what is in it, and a receiver checks each event's signature before anything else. A
+ * group's voucher (9438) is already a signed event, and goes in an envelope as itself.
  *
  * Only the selection needs a coordinator: approvals arrive in a different order on every device,
  * and somebody has to say which of them sign. Everything after it -- the nonce transcript, the
@@ -40,16 +48,51 @@ object ConfederationSigningEvents {
     const val FAILURE: Kind = 30399
 
     /**
-     * A group's voucher for a kind:0 its confederation is to sign, carried into the confederation's
-     * room by the group's role holders once the group has signed it (docs/confederation-profile.md,
-     * D5). No attempt yet, so no session tag: it is what an attempt is started from.
+     * Retired: a group's voucher for a kind:0, wrapped by a role holder (docs/confederation-profile.md,
+     * D5). A voucher is a signed event, so it now travels in a [CARRIED] envelope as itself
+     * (docs/confederation-room-removal.md, D7); one that arrives in this wrapper, from an older build,
+     * is ignored. The number stays reserved.
      */
     const val VOUCHER: Kind = 30396
+
+    /**
+     * Signed events, carried (docs/confederation-room-removal.md, D3): the one kind that travels.
+     * Tagged with the confederation it is about; its content is a JSON array of signed events.
+     */
+    const val CARRIED: Kind = 30398
+
+    /** On a carried envelope and on every signed message in it: the confederation it is about. */
+    const val CONFEDERATION_TAG = "confederation"
+
+    /** The most events one envelope may carry: a nonce round of twelve groups of ten, with room to spare. */
+    const val MAX_CARRIED = 256
+
+    fun confederationTag(confederationId: String): Array<String> = arrayOf(CONFEDERATION_TAG, confederationId)
+
+    /** On an envelope written into a room: which one. Nothing reads it; it keeps one room's envelope from being another's. */
+    const val ROOM_TAG = "room"
+
+    fun parseConfederation(tags: Array<Array<String>>): String? =
+        tags.firstOrNull { it.size >= 2 && it[0] == CONFEDERATION_TAG }?.get(1)?.takeIf(ConfederationKinds::isHex32)
+
+    /** [events] as an envelope's content. */
+    fun encodeCarried(events: List<com.vitorpamplona.quartz.nip01Core.core.Event>): String =
+        JsonArray(events.map { json.parseToJsonElement(it.toJson()) }).toString()
+
+    /** The events an envelope carries, unverified; null when it is not an array of events or carries too many. */
+    fun decodeCarried(content: String): List<com.vitorpamplona.quartz.nip01Core.core.Event>? = runCatching {
+        val array = json.parseToJsonElement(content) as JsonArray
+        if (array.size > MAX_CARRIED) return null
+        array.map { com.vitorpamplona.quartz.nip01Core.core.Event.fromJson(it.toString()) }
+    }.getOrNull()
+
+    /** The kinds a person signs and sends: everything but the envelope and the retired voucher wrapper. */
+    val SIGNED: Set<Kind> = setOf(PROPOSAL, AVAILABILITY, SESSION, NONCES, CONFIRMATIONS, PARTIALS, FAILURE)
 
     /** On a 30390 over a kind:0: one signed 9438 per group that vouched for it. */
     const val VOUCHER_TAG = "voucher"
 
-    val ALL: Set<Kind> = setOf(PROPOSAL, AVAILABILITY, SESSION, NONCES, CONFIRMATIONS, PARTIALS, VOUCHER, FAILURE)
+    val ALL: Set<Kind> = setOf(PROPOSAL, AVAILABILITY, SESSION, NONCES, CONFIRMATIONS, PARTIALS, VOUCHER, CARRIED, FAILURE)
 
     /** The vouchers a 30390 carries, as the events they are. */
     fun parseVouchers(tags: Array<Array<String>>): List<com.vitorpamplona.quartz.nip01Core.core.Event> =

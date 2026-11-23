@@ -1,5 +1,7 @@
 package mobi.giza.compose.managers
 
+import mobi.giza.compose.nostr.confederation.ConfederationSigningEvents
+
 import androidx.room3.Room
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
@@ -143,7 +145,7 @@ class GroupInboxHarness(
     }
 
     /** The kinds [pump] carries between devices. */
-    var carried: Set<Int> = FrostSigningEvents.ALL + InboxKeyRitualEvents.ALL
+    var carried: Set<Int> = FrostSigningEvents.ALL + InboxKeyRitualEvents.ALL + ConfederationSigningEvents.CARRIED
 
     private suspend fun outbox(device: Device): List<MarmotInnerEvent> =
         device.db.marmotInnerEventDao()
@@ -173,6 +175,9 @@ class GroupInboxHarness(
                             FrostSigningManager.processSigningPayload(to.db, room, event, to.publicKey)
                         InboxKeyRitualEvents.isInboxKeyKind(row.kind) ->
                             InboxKeyRitualManager.process(to.db, room, event, to.publicKey, to.secret)
+                        // A confederation's signing in the group's own room (docs/confederation-room-removal.md, D2).
+                        row.kind == ConfederationSigningEvents.CARRIED ->
+                            ConfederationSigningManager.process(to.db, room, event, to.publicKey, to.secret)
                     }
                 }
             }

@@ -86,6 +86,10 @@ interface GroupInboxDao {
     @Query("SELECT * FROM GroupInboxPublication WHERE signingSessionId = :signingSessionId")
     suspend fun getPublicationsFor(signingSessionId: String): List<GroupInboxPublication>
 
+    /** Everything owed, or sent, under [chatRoomId]: its replies, its announcements, what its admins carried for a confederation. */
+    @Query("SELECT * FROM GroupInboxPublication WHERE chatRoomId = :chatRoomId ORDER BY createdAt")
+    suspend fun getPublicationsForRoom(chatRoomId: String): List<GroupInboxPublication>
+
     @Query("SELECT * FROM GroupInboxPublication WHERE publishedAt IS NULL ORDER BY createdAt")
     fun observeUnpublished(): Flow<List<GroupInboxPublication>>
 

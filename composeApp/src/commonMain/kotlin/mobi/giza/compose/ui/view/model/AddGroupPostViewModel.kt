@@ -39,6 +39,8 @@ class AddGroupPostViewModel(
     val chatRoomId: String,
     val activeUserPublicKey: HexKey,
     val relayHint: String?,
+    /** A confederation the group is in, to sign the post instead of the group (docs/confederation-room-removal.md, D9). */
+    val confederationId: HexKey? = null,
     initialAddGroupPostUIState: AddGroupPostUIState,
     val chatRepository: ChatRepository,
     val frostSigningRepository: FrostSigningRepository,
@@ -51,9 +53,8 @@ class AddGroupPostViewModel(
 
     val isActionPending: MutableState<Boolean> = mutableStateOf(false)
 
-    /** Whether this room is a confederation's, whose statements the confederation signs. Read at load. */
-    var isConfederation: Boolean = false
-        private set
+    /** Whether the confederation, not the group, signs this post. */
+    val isConfederation: Boolean get() = confederationId != null
 
     fun initiateAddGroupPost() {
         viewModelScope.launch(Dispatchers.IO) {
@@ -62,14 +63,15 @@ class AddGroupPostViewModel(
             addGroupPostUIState = if (localChatRoom == null) {
                 AddGroupPostUIState.Error("Couldn't find the chat room")
             } else {
+                val byline = confederationId?.let { chatRepository.confederationByline(it) }
                 AddGroupPostUIState.Loaded(
                     localChatRoom = localChatRoom,
-                    groupNostrProfile = chatRepository.groupNostrProfile(chatRoomId),
-                    // The same condition the group detail screen gates the entry
-                    // point on.
+                    groupNostrProfile = if (confederationId != null) byline?.first else chatRepository.groupNostrProfile(chatRoomId),
+                    // The same condition the group detail screen, or the confederation's, gates
+                    // the entry point on.
                     canSign = GroupStatementCapability.roomIsOpen(localChatRoom) &&
-                        (frostSigningRepository.canSign(chatRoomId) ||
-                            chatRepository.canSignAsConfederation(chatRoomId).also { isConfederation = it }),
+                        if (confederationId != null) chatRepository.canSignAsConfederation(confederationId) else frostSigningRepository.canSign(chatRoomId),
+                    postingAs = byline?.second,
                 )
             }
         }
@@ -112,10 +114,10 @@ class AddGroupPostViewModel(
 
         viewModelScope.launch(Dispatchers.IO) {
             val session = runCatching {
-                // A confederation's room signs through the confederation, not a FROST
+                // A confederation signs through its own signing, not the group's FROST
                 // key: docs/confederation.md, Phase 15.
-                if (isConfederation) {
-                    chatRepository.proposeAsConfederation(localChatRoom, template.kind, template.tags, template.content)
+                if (confederationId != null) {
+                    chatRepository.proposeAsConfederation(confederationId, template.kind, template.tags, template.content)
                 } else {
                     frostSigningRepository.proposeSigning(
                         localChatRoom = localChatRoom,
@@ -148,6 +150,7 @@ class AddGroupPostViewModel(
             activeUserPublicKey: HexKey,
             chatRoomId: String,
             relayHint: String?,
+            confederationId: HexKey? = null,
             initialAddGroupPostUIState: AddGroupPostUIState = AddGroupPostUIState.Loading,
             chatRepository: ChatRepository,
             frostSigningRepository: FrostSigningRepository
@@ -157,6 +160,7 @@ class AddGroupPostViewModel(
                     activeUserPublicKey = activeUserPublicKey,
                     chatRoomId = chatRoomId,
                     relayHint = relayHint,
+                    confederationId = confederationId,
                     initialAddGroupPostUIState = initialAddGroupPostUIState,
                     chatRepository = chatRepository,
                     frostSigningRepository = frostSigningRepository

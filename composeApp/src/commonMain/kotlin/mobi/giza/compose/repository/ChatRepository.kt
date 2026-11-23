@@ -161,9 +161,6 @@ interface ChatRepository {
      */
     suspend fun keyCeremonyOfRoom(chatRoomId: String): mobi.giza.compose.ui.view.state.KeyCeremonyLink? = null
 
-    /** This room's confederation, said in its groups, if it is one's room. docs/confederation-profile.md, D9. */
-    suspend fun confederationRoomInfo(chatRoomId: String): mobi.giza.compose.ui.view.state.ConfederationRoomInfo? = null
-
     /**
      * The formed confederations the group of [chatRoomId] is a member of, as (id, name), by record or
      * charter: what the group's screen lists, each opening the confederation's own screen.
@@ -171,22 +168,18 @@ interface ChatRepository {
      */
     suspend fun memberConfederations(chatRoomId: String): List<Pair<String, String>> = emptyList()
 
-    /** The confederation whose room [chatRoomId] is, by name, if its record verifies here. docs/confederation.md, Phase 13. */
-    suspend fun confederationOfRoom(chatRoomId: String): String? = null
-
     /** What [chatRoomId]'s screen says about its direct messages, to [userPublicKey]. docs/group-threshold-ecdh.md. */
     suspend fun groupDmRow(chatRoomId: String, userPublicKey: HexKey): mobi.giza.compose.ui.view.state.GroupDmRow? = null
 
-    /** Whether this device holds a role in the confederation whose room [chatRoomId] is. docs/confederation.md, Phase 15. */
-    suspend fun canSignAsConfederation(chatRoomId: String): Boolean = false
+    /** Whether this device holds a seat in [confederationId], and so can propose what it signs. docs/confederation.md, Phase 15. */
+    suspend fun canSignAsConfederation(confederationId: HexKey): Boolean = false
 
-    /** Proposes that the confederation whose room [localChatRoom] is sign one event. The attempt's id. */
-    suspend fun proposeAsConfederation(localChatRoom: LocalChatRoom, kind: Kind, tags: Array<Array<String>>, content: String): String =
+    /** Proposes that [confederationId] sign one event. The attempt's id. docs/confederation-room-removal.md, D9. */
+    suspend fun proposeAsConfederation(confederationId: HexKey, kind: Kind, tags: Array<Array<String>>, content: String): String =
         throw UnsupportedOperationException("No confederation here")
 
-    /** Proposes that the confederation sign its charter: its groups, under its name. The attempt's id. */
-    suspend fun proposeCharter(localChatRoom: LocalChatRoom): String =
-        throw UnsupportedOperationException("No confederation here")
+    /** Who [confederationId] says it is, and its name: the byline over a post the confederation is to sign. */
+    suspend fun confederationByline(confederationId: HexKey): Pair<GroupNostrProfile?, String>? = null
 
     /**
      * Why these members cannot hold a subgroup ceremony together, or null when

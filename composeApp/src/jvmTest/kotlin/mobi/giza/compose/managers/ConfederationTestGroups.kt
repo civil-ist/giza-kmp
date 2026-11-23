@@ -107,12 +107,25 @@ class ConfederationTestGroups(
         everyDevice.forEach { from ->
             from.db.groupInboxDao().observeUnpublished().first().forEach { owed ->
                 val wrap = Event.fromJson(owed.eventJson)
-                everyDevice.filter { it !in except }.forEach { to -> GroupInboxManager.receive(to.db, wrap, to.publicKey) }
+                everyDevice.filter { it !in except }.forEach { to -> GroupInboxManager.receive(to.db, wrap, to.publicKey, to.secret) }
                 from.db.groupInboxDao().markPublished(owed.eventId, Clock.System.now())
                 moved++
             }
         }
         return moved
+    }
+
+    /**
+     * A confederation's signing between these groups, until nothing moves: each group's room, every
+     * admin's turn at carrying at [at], and the inboxes (docs/confederation-room-removal.md, D4).
+     */
+    suspend fun pumpConfederation(at: Instant? = null) {
+        do {
+            groups.forEach { it.harness.pump() }
+            val carried = everyDevice.sumOf { ConfederationBridge.sweep(it.db, it.publicKey, it.secret, at ?: Clock.System.now()) }
+            val moved = deliver()
+        } while (carried > 0 || moved > 0)
+        groups.forEach { it.harness.pump() }
     }
 
     /**

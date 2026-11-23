@@ -87,7 +87,6 @@ import mobi.giza.compose.extensions.toHex
 import mobi.giza.compose.managers.ConfederationRitualManager
 import mobi.giza.compose.managers.ConfederationSigningManager
 import mobi.giza.compose.managers.ConfederationFormation
-import mobi.giza.compose.managers.ConfederationFollowThrough
 import mobi.giza.compose.managers.GroupEcdhManager
 import mobi.giza.compose.managers.GroupKeyStateManager
 import mobi.giza.compose.managers.MarmotGroupCreation
@@ -205,12 +204,12 @@ class DatabaseChatRepository(
         // A confederation's key ceremony this device joined, moved as far as its stored
         // messages allow, as ChillDKG's are on resume. docs/confederation.md, Phase 11.
         if (ExperimentalFeatures.confederation) {
-            // A formed confederation's room, made by its coordinator's device.
-            // docs/confederation.md, Phase 13.
-            launch { ConfederationFollowThrough.observe(database = database, chatRepository = this@DatabaseChatRepository, keyPair = keyPair) }
             // A change to a formed confederation's profile its groups endorsed, signed by the
             // confederation with nobody asked. docs/confederation-profile.md, D6.
             launch { mobi.giza.compose.managers.ConfederationProfileFollowThrough.observe(database = database, keyPair = keyPair) }
+            // Each group's admins carrying the confederation's signing between the group's room and
+            // the other groups' inboxes. docs/confederation-room-removal.md, D4.
+            launch { mobi.giza.compose.managers.ConfederationBridge.observe(database = database, keyPair = keyPair) }
             keyPair.privKey?.let { secret ->
                 launch {
                     runCatching { ConfederationRitualManager.resumeRunning(database, keyPair.pubKey.toHex(), secret) }
@@ -379,14 +378,14 @@ class DatabaseChatRepository(
         emptyList()
     }
 
-    override suspend fun canSignAsConfederation(chatRoomId: String): Boolean {
+    override suspend fun canSignAsConfederation(confederationId: HexKey): Boolean {
         if (!ExperimentalFeatures.confederation) return false
         val me = activeIdentity.value?.takeIf { it.canSign }?.nostrPublicKey ?: return false
-        return ConfederationSigningManager.canSign(database, chatRoomId, me)
+        return ConfederationSigningManager.canSign(database, confederationId, me)
     }
 
     override suspend fun proposeAsConfederation(
-        localChatRoom: LocalChatRoom,
+        confederationId: HexKey,
         kind: Kind,
         tags: Array<Array<String>>,
         content: String,
@@ -394,14 +393,13 @@ class DatabaseChatRepository(
         val identity = activeIdentity.value ?: throw IllegalStateException("No identity is signed in")
         val secret = identity.nostrPrivateKey ?: throw IllegalStateException("This identity cannot sign")
         return ConfederationSigningManager.propose(
-            database, localChatRoom, identity.nostrPublicKey, kind, tags, content, secret.value.toByteArray(),
+            database, confederationId, identity.nostrPublicKey, kind, tags, content, secret.value.toByteArray(),
         ).id
     }
 
-    override suspend fun proposeCharter(localChatRoom: LocalChatRoom): String {
-        val (kind, tags, content) = ConfederationSigningManager.charterTemplate(database, localChatRoom.chatRoom.id)
-            ?: throw IllegalStateException("This device holds no confederation for this room")
-        return proposeAsConfederation(localChatRoom, kind, tags, content)
+    override suspend fun confederationByline(confederationId: HexKey): Pair<mobi.giza.compose.nostr.GroupNostrProfile?, String>? {
+        val membership = mobi.giza.compose.managers.ConfederationProfileManager.membership(database, confederationId) ?: return null
+        return mobi.giza.compose.managers.ConfederationProfileManager.profiles(database, confederationId).newestProfile to membership.name
     }
 
     override suspend fun keyCeremonyOfRoom(chatRoomId: String): mobi.giza.compose.ui.view.state.KeyCeremonyLink? {
@@ -419,30 +417,6 @@ class DatabaseChatRepository(
     private suspend fun homeGroupOf(confederationId: String): String? =
         mobi.giza.compose.managers.ConfederationProfileManager.membership(database, confederationId)?.groups
             ?.firstOrNull { database.chatRoomDao().findChatRoomById(it) != null }
-
-    override suspend fun confederationRoomInfo(chatRoomId: String): mobi.giza.compose.ui.view.state.ConfederationRoomInfo? = try {
-        mobi.giza.compose.managers.ConfederationSigningManager.held(database, chatRoomId)?.let { held ->
-            val names = held.plan.groups.associateWith { mobi.giza.compose.managers.ConfederationManager.nameOf(database, it) }
-            val people = held.plan.people.associateWith { mobi.giza.compose.managers.ConfederationManager.nameOf(database, it) }
-            mobi.giza.compose.ui.view.state.ConfederationRoomInfo(
-                confederationId = chatRoomId,
-                name = held.confederation.name,
-                groups = held.plan.groups.map { group ->
-                    names.getValue(group) to held.plan.seats.filter { it.group == group }.map { people.getValue(it.admin) }
-                },
-                groupsOfMember = held.plan.people.associateWith { person -> held.plan.seatsOf(person).map { names.getValue(it.group) } },
-                homeGroupId = homeGroupOf(chatRoomId),
-            )
-        }
-    } catch (e: Throwable) {
-        logger.e("Error reading the confederation of $chatRoomId", e)
-        null
-    }
-
-    override suspend fun confederationOfRoom(chatRoomId: String): String? =
-        database.confederationCeremonyDao().getConfederation(chatRoomId)
-            ?.takeIf { ConfederationFormation.verifies(it) }
-            ?.name
 
     override suspend fun canSign(chatRoomId: String): Boolean = try {
         FrostSigningManager.canSign(database, chatRoomId)

@@ -59,7 +59,6 @@ import mobi.giza.compose.resources.n_of_m_endorsements
 import mobi.giza.compose.resources.no_name_on_this_profile
 import mobi.giza.compose.resources.no_profile_changes_yet
 import mobi.giza.compose.resources.only_admins_see_profile_changes
-import mobi.giza.compose.resources.open_the_confederations_room
 import mobi.giza.compose.resources.open_the_signing_session
 import mobi.giza.compose.resources.profile_changes
 import mobi.giza.compose.resources.profile_problem_cannot_sign
@@ -70,7 +69,6 @@ import mobi.giza.compose.resources.profile_problem_not_admin
 import mobi.giza.compose.resources.profile_problem_not_member
 import mobi.giza.compose.resources.this_device_knows_nothing_of_that_confederation
 import mobi.giza.compose.resources.waiting_for_the_group_to_sign_its_answer
-import mobi.giza.compose.ui.composable.navigation.routes.ChatRoomMessagingRoute
 import mobi.giza.compose.ui.composable.navigation.routes.ConfederationProfileChangeRoute
 import mobi.giza.compose.ui.composable.navigation.routes.ConfederationProposalRoute
 import mobi.giza.compose.ui.composable.navigation.routes.EditConfederationProfileRoute
@@ -89,6 +87,28 @@ import mobi.giza.compose.ui.theme.readableContent
 import mobi.giza.compose.ui.theme.spacing
 import mobi.giza.compose.ui.view.model.ConfederationViewModel
 import mobi.giza.compose.ui.view.state.ConfederationUIState
+import mobi.giza.compose.database.model.ConfederationSigningStage
+import mobi.giza.compose.text.ProposedEvent
+import mobi.giza.compose.nostr.GroupPost
+import androidx.compose.runtime.rememberCoroutineScope
+import mobi.giza.compose.ui.composable.widgets.rememberNotifier
+import mobi.giza.compose.ui.composable.navigation.routes.ConfederationSigningRoute
+import mobi.giza.compose.ui.composable.navigation.routes.AddGroupPostRoute
+import mobi.giza.compose.resources.could_not_propose_the_charter
+import mobi.giza.compose.resources.signing_failed
+import mobi.giza.compose.resources.signing_complete
+import mobi.giza.compose.resources.signing_in_progress
+import mobi.giza.compose.resources.waiting_for_your_answer
+import mobi.giza.compose.resources.nothing_is_being_signed
+import mobi.giza.compose.resources.confederation_signing_attempts
+import mobi.giza.compose.resources.propose_the_charter
+import mobi.giza.compose.resources.the_charter_names_the_groups
+import mobi.giza.compose.resources.confederation_charter_none
+import mobi.giza.compose.resources.confederation_charter_signed
+import mobi.giza.compose.resources.confederation_charter
+import mobi.giza.compose.resources.confederation_has_posted_nothing
+import mobi.giza.compose.resources.add_post
+import mobi.giza.compose.resources.posts
 import org.jetbrains.compose.resources.stringResource
 
 /**
@@ -126,6 +146,9 @@ fun ConfederationScreen(
     }
     val state by viewModel.uiState.collectAsState()
     val identityCanSign = LocalCanSign.current
+    // Read out here: both are composable and an onClick lambda is not.
+    val notify = rememberNotifier(rememberCoroutineScope())
+    val couldNotProposeCharter = stringResource(Res.string.could_not_propose_the_charter)
 
     Scaffold(
         snackbarHost = { SnackbarHost(LocalSnackbarHostState.current) },
@@ -225,12 +248,69 @@ fun ConfederationScreen(
                         }
                     }
 
+                    // Its posts, and the way to propose one for a member who holds a seat
+                    // (docs/confederation-room-removal.md, D9).
                     HorizontalDivider()
-                    if (current.holdsRoom) {
-                        TextButton(onClick = { onNavigateToRoute(ChatRoomMessagingRoute(activeUserPublicKey = activeUserPublicKey, chatRoomId = confederationId, relayHint = null)) }) {
-                            Text(stringResource(Res.string.open_the_confederations_room))
+                    Text(text = stringResource(Res.string.posts), style = MaterialTheme.typography.titleSmall)
+                    if (current.holdsSeat) {
+                        Button(
+                            modifier = Modifier.fillMaxWidth(),
+                            enabled = identityCanSign,
+                            onClick = { onNavigateToRoute(AddGroupPostRoute(activeUserPublicKey, chatRoomId, relayHint = null, confederationId = confederationId)) },
+                        ) {
+                            Icon(Icons.Default.Edit, contentDescription = Decorative)
+                            Text(text = stringResource(Res.string.add_post), modifier = Modifier.padding(start = MaterialTheme.spacing.relatedGap))
                         }
                     }
+                    if (current.posts.isEmpty()) {
+                        EmptyState(message = stringResource(Res.string.confederation_has_posted_nothing))
+                    } else {
+                        current.posts.forEach { post -> ConfederationPostCard(post) }
+                    }
+
+                    // Its charter: the public statement of the groups it is made of.
+                    HorizontalDivider()
+                    Text(text = stringResource(Res.string.confederation_charter), style = MaterialTheme.typography.titleSmall)
+                    when {
+                        current.charterSigned -> Text(stringResource(Res.string.confederation_charter_signed))
+                        current.holdsSeat -> {
+                            Text(
+                                text = stringResource(Res.string.the_charter_names_the_groups),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            TextButton(
+                                enabled = identityCanSign,
+                                onClick = {
+                                    viewModel.proposeCharter(
+                                        onSuccess = { attemptId -> onNavigateToRoute(ConfederationSigningRoute(activeUserPublicKey = activeUserPublicKey, attemptId = attemptId)) },
+                                        onFailure = { notify(couldNotProposeCharter) },
+                                    )
+                                },
+                            ) {
+                                Text(stringResource(Res.string.propose_the_charter))
+                            }
+                        }
+                        else -> Text(stringResource(Res.string.confederation_charter_none))
+                    }
+
+                    // What it is signing, and what it asked this person: a seat's work.
+                    if (current.holdsSeat) {
+                        HorizontalDivider()
+                        Text(text = stringResource(Res.string.confederation_signing_attempts), style = MaterialTheme.typography.titleSmall)
+                        if (current.attempts.isEmpty()) {
+                            EmptyState(message = stringResource(Res.string.nothing_is_being_signed))
+                        } else {
+                            current.attempts.forEach { attempt ->
+                                SigningAttemptCard(
+                                    attempt = attempt,
+                                    onClick = { onNavigateToRoute(ConfederationSigningRoute(activeUserPublicKey = activeUserPublicKey, attemptId = attempt.id)) },
+                                )
+                            }
+                        }
+                    }
+
+                    HorizontalDivider()
                     current.formingProposalId?.let { proposalId ->
                         TextButton(onClick = { onNavigateToRoute(ConfederationProposalRoute(activeUserPublicKey, chatRoomId, proposalId)) }) {
                             Text(stringResource(Res.string.how_it_was_formed))
@@ -239,6 +319,46 @@ fun ConfederationScreen(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ConfederationPostCard(post: GroupPost) {
+    Card(modifier = Modifier.fillMaxWidth()) {
+        ListItem(
+            headlineContent = { Text(text = post.content, maxLines = 6, overflow = TextOverflow.Ellipsis) },
+            supportingContent = {
+                Text(
+                    text = post.postedAt.toFormattedTimeAndDateString(),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            },
+        )
+    }
+}
+
+@Composable
+private fun SigningAttemptCard(attempt: ConfederationUIState.Attempt, onClick: () -> Unit) {
+    val summary = attempt.event?.let { ProposedEvent.summarize(it) }
+    Card(modifier = Modifier.fillMaxWidth(), onClick = onClick) {
+        ListItem(
+            overlineContent = {
+                Text(
+                    stringResource(
+                        when {
+                            attempt.stage == ConfederationSigningStage.COMPLETE -> Res.string.signing_complete
+                            attempt.stage == ConfederationSigningStage.FAILED -> Res.string.signing_failed
+                            attempt.awaitingYou -> Res.string.waiting_for_your_answer
+                            else -> Res.string.signing_in_progress
+                        }
+                    )
+                )
+            },
+            headlineContent = { Text(text = summary?.label.orEmpty(), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            supportingContent = summary?.detail?.let { detail -> { Text(text = detail, maxLines = 2, overflow = TextOverflow.Ellipsis) } },
+            trailingContent = { Icon(Icons.Default.ChevronRight, contentDescription = Decorative) },
+        )
     }
 }
 

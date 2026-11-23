@@ -386,7 +386,9 @@ fun ChatTranscript(
                                 // exists. It leads nowhere.
                                 // A request for the confederation to sign: it opens, since a
                                 // member answers it there. docs/confederation.md, Phase 15.
-                                if (localChatMessage.chatMessage.messageType == ChatMessage.TYPE_CONFEDERATION_SIGNING_PROPOSED) {
+                                if (localChatMessage.chatMessage.messageType == ChatMessage.TYPE_CONFEDERATION_SIGNING_PROPOSED ||
+                                    localChatMessage.chatMessage.messageType == ChatMessage.TYPE_CONFEDERATION_SIGNING_ASKED
+                                ) {
                                     RitualNotice(
                                         localChatMessage = localChatMessage,
                                         isAnswered = false,
@@ -951,6 +953,7 @@ private fun RitualNotice(
         ChatMessage.TYPE_CONFEDERATION_CEREMONY_FAILED -> Icons.Default.ErrorOutline
         ChatMessage.TYPE_CONFEDERATION_FORMED -> Icons.Default.Hub
         ChatMessage.TYPE_CONFEDERATION_SIGNING_PROPOSED -> Icons.Default.Draw
+        ChatMessage.TYPE_CONFEDERATION_SIGNING_ASKED -> Icons.Default.Draw
         ChatMessage.TYPE_CONFEDERATION_SIGNING_FAILED -> Icons.Default.ErrorOutline
         ChatMessage.TYPE_CONFEDERATION_PROFILE_PROPOSED -> Icons.Default.Edit
         ChatMessage.TYPE_CONFEDERATION_PROFILE_ENDORSED -> Icons.Default.CheckCircle

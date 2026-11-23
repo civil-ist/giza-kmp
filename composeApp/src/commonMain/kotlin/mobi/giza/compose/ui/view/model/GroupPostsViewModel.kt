@@ -39,8 +39,7 @@ class GroupPostsViewModel(
                     localChatRoom = localChatRoom,
                     groupPosts = chatRepository.groupPosts(chatRoomId),
                     groupNostrProfile = chatRepository.groupNostrProfile(chatRoomId),
-                    canSign = GroupStatementCapability.roomIsOpen(localChatRoom) &&
-                        (chatRepository.canSign(chatRoomId) || chatRepository.canSignAsConfederation(chatRoomId)),
+                    canSign = GroupStatementCapability.roomIsOpen(localChatRoom) && chatRepository.canSign(chatRoomId),
                 )
             }
         }

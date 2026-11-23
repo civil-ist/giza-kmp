@@ -17,10 +17,13 @@ import kotlin.time.Instant
  * nonce can reveal the share. So this row holds what the attempt is about and what this device has
  * said, and a device that comes back to an attempt it was signing in ends it, out loud; the
  * proposer starts a new one under a new session id.
+ *
+ * Hangs off the confederation's record, not a room (docs/confederation-room-removal.md, D8): only a
+ * device that holds the record signs, so every attempt has one to hang from.
  */
 @Entity(
     foreignKeys = [
-        ForeignKey(entity = ChatRoom::class, parentColumns = ["id"], childColumns = ["confederationId"], onDelete = ForeignKey.CASCADE)
+        ForeignKey(entity = Confederation::class, parentColumns = ["id"], childColumns = ["confederationId"], onDelete = ForeignKey.CASCADE)
     ],
     indices = [Index("confederationId")],
 )
@@ -28,7 +31,7 @@ data class ConfederationSigningAttempt(
     /** The signing session id, 32 bytes of hex: hashed into D_sign. */
     @PrimaryKey
     val id: String,
-    /** The confederation's room, whose id is also the confederation's. */
+    /** The confederation: its id, which is also the npub it signs as. */
     val confederationId: HexKey,
     val proposerPublicKey: HexKey,
     val userPublicKey: HexKey,
@@ -70,3 +73,53 @@ data class ConfederationSigningMessage(
     val payload: String,
     val receivedAt: Instant = Clock.System.now(),
 )
+
+/**
+ * A signing message this device has heard for a confederation, by whatever path it came
+ * (docs/confederation-room-removal.md, Phase 1): what an attempt is rebuilt from when its proposal
+ * arrives after some of its rounds, as messages come through several rooms and inboxes rather than
+ * one. Kept until its attempt ends, or for the signing floor when this device holds no attempt for
+ * it, by [mobi.giza.compose.managers.DisappearingMessageSweeper].
+ *
+ * No foreign key: a round can arrive before the attempt it belongs to.
+ */
+@Entity(indices = [Index("confederationId"), Index("sessionId"), Index("heardAt")])
+data class ConfederationSigningHeard(
+    /** The message's own id. */
+    @PrimaryKey
+    val id: HexKey,
+    val confederationId: HexKey,
+    /** The attempt it belongs to; null for one that names none, which nothing replays. */
+    val sessionId: String?,
+    val kind: Kind,
+    val pubKey: HexKey,
+    val eventJson: String,
+    val heardAt: Instant = Clock.System.now(),
+)
+
+/**
+ * One signed event a group's admin's device owes, or has done, carrying between the group's room and
+ * the inboxes (docs/confederation-room-removal.md, D4): [OUT] from the room to every member group's
+ * inbox, [IN] from the inbox into the room. [doneAt] is set when this device carried it, or saw that
+ * somebody had: its copy back through the group's own inbox for [OUT], in the room for [IN].
+ *
+ * No foreign key: what is carried is a confederation's, and the room it is carried for is one a
+ * device can leave.
+ */
+@Entity(primaryKeys = ["eventId", "groupRoomId", "direction"], indices = [Index("dueAt"), Index("confederationId")])
+data class ConfederationCarry(
+    val eventId: HexKey,
+    val groupRoomId: String,
+    /** [OUT] or [IN]. */
+    val direction: String,
+    val confederationId: HexKey,
+    val eventJson: String,
+    /** When this device's turn comes: now, plus twenty seconds for each admin before it in the order. */
+    val dueAt: Instant,
+    val doneAt: Instant? = null,
+) {
+    companion object {
+        const val OUT = "OUT"
+        const val IN = "IN"
+    }
+}

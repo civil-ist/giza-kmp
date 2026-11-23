@@ -19,6 +19,7 @@ import mobi.giza.compose.nostr.confederation.ConfederationStatus
 import mobi.giza.compose.nostr.confederation.ConfederationProfileChangeStatus
 import mobi.giza.compose.managers.ConfederationProfileManager
 import mobi.giza.compose.nostr.GroupNostrProfile
+import mobi.giza.compose.nostr.GroupPost
 import com.vitorpamplona.quartz.nip01Core.metadata.UserMetadata
 
 /**
@@ -135,14 +136,26 @@ interface ConfederationRepository {
     /** The newest profile the confederation has signed that this device holds, as it changes. */
     fun observeProfile(confederationId: HexKey): Flow<GroupNostrProfile?> = flowOf(null)
 
+    /** The posts the confederation has signed that this device holds, newest first (docs/confederation-room-removal.md, D8). */
+    fun observePosts(confederationId: HexKey): Flow<List<GroupPost>> = flowOf(emptyList())
+
     /** Who holds the confederation's roles, by group: empty on a device that holds no record of it. */
     suspend fun roleHolders(confederationId: HexKey): Map<HexKey, List<HexKey>> = emptyMap()
 
     /** The proposal the confederation was formed from, where this device holds it. */
     suspend fun formingProposalOf(confederationId: HexKey): HexKey? = null
 
-    /** Whether this device holds the confederation's own room. */
-    suspend fun holdsRoomOf(confederationId: HexKey): Boolean = false
+    /** Whether [userPublicKey] holds a seat in the confederation, and so can propose what it signs and answer for it. */
+    suspend fun holdsSeat(confederationId: HexKey, userPublicKey: HexKey): Boolean = false
+
+    /** [userPublicKey]'s attempts at the confederation signing something, newest first (docs/confederation-room-removal.md, D9). */
+    fun observeSigningAttempts(confederationId: HexKey, userPublicKey: HexKey): Flow<List<ConfederationSigningAttempt>> = flowOf(emptyList())
+
+    /** Whether this device holds a charter the confederation has signed. */
+    fun observeCharterSigned(confederationId: HexKey): Flow<Boolean> = flowOf(false)
+
+    /** Proposes that the confederation sign its charter: its groups, under its name. The attempt's id. */
+    suspend fun proposeCharter(confederationId: HexKey): String = throw UnsupportedOperationException("No confederation here")
 
     /**
      * Why [userPublicKey] cannot put a change to [confederationId]'s profile to the group of

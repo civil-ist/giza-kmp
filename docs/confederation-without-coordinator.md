@@ -418,6 +418,8 @@ past the newest this device knows is held until the one before it ends.
 
 ### D11. The confederation's room: a fixed order of who makes it, and a fallback
 
+> **Since [confederation-room-removal.md](./confederation-room-removal.md):** a confederation has no room of its own. Its signing runs in each member group's own room, carried between the groups' inboxes by their admins, and what this section says of the room no longer holds.
+
 [confederation.md](./confederation.md) Phase 13 had the coordinator's device make the Marmot room.
 MLS needs one creator, so the role is kept, but no single person holds it:
 
