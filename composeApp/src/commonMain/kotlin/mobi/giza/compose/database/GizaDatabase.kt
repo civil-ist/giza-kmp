@@ -153,6 +153,7 @@ import mobi.giza.compose.database.model.SynchronizeNostrEventResult
 import mobi.giza.compose.database.model.UnsignedNostrEvent
 import mobi.giza.compose.database.model.Zap
 import kotlin.time.Instant
+import mobi.giza.compose.database.migrations.MarmotGroupBareNameMigrationSpec
 
 val GENESIS_AT = Instant.fromEpochMilliseconds(1231006505000L)
 
@@ -241,7 +242,7 @@ val GENESIS_AT = Instant.fromEpochMilliseconds(1231006505000L)
         UnsignedNostrEvent::class,
         Zap::class
     ],
-    version = 54,
+    version = 55,
     autoMigrations = [
         // v2 only adds the DkgSession/DkgParticipantMessage tables, so Room can
         // generate the migration itself — nothing existing changes shape.
@@ -557,14 +558,20 @@ val GENESIS_AT = Instant.fromEpochMilliseconds(1231006505000L)
         // ConfederationRoomRemovalMigration.
         AutoMigration(from = 51, to = 52, spec = ConfederationRoomRemovalMigration::class),
         // v53 changes no shape. MarmotGroupNameMigrationSpec renames every Marmot room already
-        // on the device from `#name` to `&name` (docs/group-name-prefix.md, Phase 3); the
-        // group's own MLS state keeps what its creator wrote.
+        // on the device from `#name` to `&name` (docs/group-name-prefix.md, Phase 3) -- to the
+        // bare name since docs/group-name-braces.md; the group's own MLS state keeps what its
+        // creator wrote.
         AutoMigration(from = 52, to = 53, spec = MarmotGroupNameMigrationSpec::class),
         // v54: the confederation's key ceremony stops needing its NIP-17 room
         // (docs/confederation-dkg-inboxes.md, Phase 2): ConfederationCeremonyHeard arrives, and
         // ConfederationCarry gains its scope, every row before it a signing's. Later phases of the
         // same plan fold into this version and its spec, as the room removal folded 52.
         AutoMigration(from = 53, to = 54, spec = ConfederationCeremonyInboxMigration::class),
+        // v55 changes no shape. MarmotGroupBareNameMigrationSpec stores every Marmot room
+        // already on the device under its bare name, `&name` becoming `name`, which the app
+        // draws as `{name}` (docs/group-name-braces.md, Phase 3). v53's body again, since v53
+        // has already run on every device that is at 54.
+        AutoMigration(from = 54, to = 55, spec = MarmotGroupBareNameMigrationSpec::class),
     ]
 )
 @ConstructedBy(GizaDatabaseConstructor::class)
