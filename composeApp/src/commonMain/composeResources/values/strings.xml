@@ -745,14 +745,12 @@
     <string name="abandon_the_key_ceremony">Abandon the key ceremony</string>
     <string name="this_device_holds_no_key_ceremony">This device holds no key ceremony for this proposal</string>
     <string name="the_others_have_started_without_you">The others have started the key ceremony. It cannot go on until you join.</string>
-    <string name="this_room_runs_a_key_ceremony">This room runs a confederation's key ceremony.</string>
-    <string name="this_room_waits_for_you_to_join">This room runs a confederation's key ceremony, and it cannot go on until you join.</string>
-    <string name="open_the_key_ceremony">Open the key ceremony</string>
     <string name="ceremony_step_host_keys">Host keys</string>
     <string name="ceremony_step_contributions">Contributions</string>
     <string name="ceremony_step_authorizations">Authorizations</string>
     <string name="ceremony_step_shares_stored">Shares stored</string>
     <string name="ceremony_waiting_on">Waiting on %1$s</string>
+    <string name="confederation_ritual_waiting_to_cross">Sent; waiting for an admin of %1$s to pass it on</string>
     <string name="ceremony_step_done">Done</string>
     <string name="the_confederations_key_is_made">The confederation's key is made</string>
     <string name="the_ceremony_ended">The ceremony ended: %1$s</string>
@@ -820,7 +818,6 @@
     <string name="confederation_charter_signed">The confederation has signed its charter, naming its groups</string>
     <string name="confederation_charter_none">The confederation has no charter yet</string>
     <string name="could_not_propose_the_charter">Couldn't propose the charter</string>
-    <string name="the_key_ceremony_for_is_complete">The key ceremony for %1$s is complete. Its groups open it from their own screens.</string>
     <!-- The group's inbox: docs/group-inbox.md -->
     <string name="inbox">Inbox</string>
     <string name="inbox_settings">Inbox settings</string>

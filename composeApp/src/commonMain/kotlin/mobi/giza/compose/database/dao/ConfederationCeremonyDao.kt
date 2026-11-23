@@ -146,6 +146,14 @@ interface ConfederationCeremonyDao {
     @Query("SELECT * FROM ConfederationCarry WHERE doneAt IS NULL AND dueAt <= :now ORDER BY dueAt ASC")
     suspend fun getDueCarries(now: kotlin.time.Instant): List<mobi.giza.compose.database.model.ConfederationCarry>
 
+    /**
+     * A ceremony's messages that this device's groups owe the other groups' inboxes and that nobody has
+     * been seen carrying yet (docs/confederation-dkg-inboxes.md, Phase 6): what its screen says is
+     * still waiting to cross.
+     */
+    @Query("SELECT * FROM ConfederationCarry WHERE scope = 'CEREMONY' AND confederationId = :proposalId AND direction = 'OUT' AND doneAt IS NULL")
+    fun observeCeremonyCarriesWaiting(proposalId: HexKey): Flow<List<mobi.giza.compose.database.model.ConfederationCarry>>
+
     @Query("SELECT * FROM ConfederationCarry WHERE groupRoomId = :groupRoomId")
     suspend fun getCarries(groupRoomId: String): List<mobi.giza.compose.database.model.ConfederationCarry>
 

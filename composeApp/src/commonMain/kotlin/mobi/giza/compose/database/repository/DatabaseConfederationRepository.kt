@@ -63,6 +63,11 @@ class DatabaseConfederationRepository(
     override fun observeCeremonyMessages(sessionId: String): Flow<List<ConfederationCeremonyMessage>> =
         database.confederationCeremonyDao().observeMessages(sessionId)
 
+    override fun observeWaitingToCross(proposalId: HexKey): Flow<List<Pair<HexKey, Int>>> =
+        database.confederationCeremonyDao().observeCeremonyCarriesWaiting(proposalId).map { rows ->
+            rows.mapNotNull { row -> com.vitorpamplona.quartz.nip01Core.core.Event.fromJsonOrNull(row.eventJson)?.let { row.groupRoomId to it.kind } }
+        }
+
     override fun ceremonyPlan(ceremony: ConfederationCeremony): ConfederationRosterBuilder.Plan? =
         ConfederationRitualManager.planOf(ceremony)
 

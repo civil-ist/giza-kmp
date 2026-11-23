@@ -623,6 +623,33 @@ class ConfederationCeremonyJvmTest {
         }
     }
 
+    // ---- docs/confederation-dkg-inboxes.md, Phase 6: where a person sees it -----------------------
+
+    @Test
+    fun `the ceremony's lines are in each of a person's groups' rooms, each naming the proposal it opens`() {
+        setUp(listOf(listOf(11, 12, 13), listOf(11, 22, 23), listOf(31, 32, 33)))
+        joinAll()
+        pump()
+        runBlocking {
+            val shared = network.device(11)
+            listOf(groups[0], groups[1]).forEach { group ->
+                val lines = shared.db.chatMessageDao().getChatMessagesByChatRoomId(group).map { it.chatMessage }
+                    .filter { it.messageType in mobi.giza.compose.database.model.ChatMessage.CONFEDERATION_CEREMONY_TYPES }
+                assertEquals(
+                    setOf(mobi.giza.compose.database.model.ChatMessage.TYPE_CONFEDERATION_CEREMONY_STARTED, mobi.giza.compose.database.model.ChatMessage.TYPE_CONFEDERATION_CEREMONY_COMPLETE),
+                    lines.map { it.messageType }.toSet(),
+                    "started and finished, in ${group.take(6)}",
+                )
+                lines.forEach { assertEquals(network.proposalId, it.frostSigningSessionId, "the line opens the ceremony by its proposal") }
+            }
+            assertEquals(
+                emptyList(),
+                shared.db.chatMessageDao().getChatMessagesByChatRoomId(groups[2]).filter { it.chatMessage.messageType in mobi.giza.compose.database.model.ChatMessage.CONFEDERATION_CEREMONY_TYPES },
+                "nothing in a room this device does not hold a seat for",
+            )
+        }
+    }
+
     // ---- docs/confederation-room-removal.md, Phase 7: no room of its own -------------------------
 
     private fun formed(): mobi.giza.compose.database.model.Confederation {

@@ -314,6 +314,17 @@ class ConfederationScreensJvmTest {
     }
 
     @Test
+    fun `a step this device's own group has not yet carried says it is waiting to be passed on`() = renderRitual(
+        ritual(ConfederationCeremonyStage.COLLECTING_HOST_KEYS, approved = true).let { loaded ->
+            loaded.copy(steps = loaded.steps.mapIndexed { i, step -> if (i == 0) step.copy(waitingToCross = listOf("Agora")) else step })
+        }
+    ) {
+        onNodeWithText("Waiting on Bo").assertIsDisplayed()
+        onNodeWithText("Sent; waiting for an admin of Agora to pass it on").assertIsDisplayed()
+        onAllNodesWithText("waiting for an admin of", substring = true).assertCountEquals(1)
+    }
+
+    @Test
     fun `an ended ceremony says why`() = renderRitual(ritual(ConfederationCeremonyStage.FAILED, approved = true, failure = "Abandoned by a participant")) {
         onNodeWithText("The ceremony ended: Abandoned by a participant").assertIsDisplayed()
         onAllNodesWithText("Abandon the key ceremony").assertCountEquals(0)

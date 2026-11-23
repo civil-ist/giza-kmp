@@ -58,12 +58,6 @@ import mobi.giza.compose.ui.composable.navigation.routes.ConfederationRoute
 import mobi.giza.compose.ui.composable.navigation.routes.ChatRoomDetailRoute
 import mobi.giza.compose.ui.composable.navigation.routes.DkgRitualRoute
 import mobi.giza.compose.ui.composable.navigation.routes.ConfederationRitualRoute
-import mobi.giza.compose.ui.view.state.KeyCeremonyLink
-import mobi.giza.compose.resources.open_the_key_ceremony
-import mobi.giza.compose.resources.open_the_confederation
-import mobi.giza.compose.resources.the_key_ceremony_for_is_complete
-import mobi.giza.compose.resources.this_room_runs_a_key_ceremony
-import mobi.giza.compose.resources.this_room_waits_for_you_to_join
 import mobi.giza.compose.ui.composable.navigation.routes.ProposalListRoute
 import mobi.giza.compose.ui.composable.navigation.routes.proposalDestination
 import mobi.giza.compose.ui.composable.navigation.routes.Route
@@ -204,28 +198,6 @@ fun ChatRoomMessagingScreen(
                     Column(
                         modifier = Modifier.padding(innerPadding).readableContent().fillMaxSize()
                     ) {
-                        // A confederation's key ceremony runs in this room. The room is made by the
-                        // first message to arrive, before its owner has joined, and the join is not
-                        // in the transcript, so this is the way from here to it.
-                        chatRoomDetailUIState.keyCeremony?.let { link ->
-                            KeyCeremonyBanner(
-                                link = link,
-                                onOpen = {
-                                    // Once the ceremony has made the confederation, the way from here
-                                    // is to it (docs/confederation-profile.md, D10).
-                                    val formed = link.formed
-                                    val home = formed?.homeGroupId
-                                    onNavigateToRoute.invoke(
-                                        if (formed != null && home != null) {
-                                            ConfederationRoute(activeUserPublicKey = activeUserPublicKey, chatRoomId = home, confederationId = formed.confederationId)
-                                        } else {
-                                            ConfederationRitualRoute(activeUserPublicKey = activeUserPublicKey, proposalId = link.proposalId)
-                                        }
-                                    )
-                                },
-                            )
-                        }
-
                         if (disappearingSettings != null && chatRoomDetailUIState.localChatRoom.chatRoom.mlsGroupState == null) {
                             DisappearingNotice(chatRoomId, activeUserPublicKey, disappearingSettings) {
                                 onNavigateToRoute.invoke(DisappearingMessagesRoute(activeUserPublicKey, chatRoomId))
@@ -255,6 +227,9 @@ fun ChatRoomMessagingScreen(
                                         onNavigateToRoute.invoke(
                                             ConfederationRoute(activeUserPublicKey = activeUserPublicKey, chatRoomId = chatRoomId, confederationId = confederationId)
                                         )
+                                    },
+                                    onOpenKeyCeremony = { proposalId ->
+                                        onNavigateToRoute.invoke(ConfederationRitualRoute(activeUserPublicKey = activeUserPublicKey, proposalId = proposalId))
                                     },
                                     onOpenSigning = { sessionId ->
                                         onNavigateToRoute.invoke(
@@ -297,168 +272,163 @@ fun ChatRoomMessagingScreen(
                         // the ime inset already covers the navigation bar area this row is
                         // separately reserving. Getting the combination right wants a device
                         // with a keyboard open, not a compiler.
-                        // A key ceremony's room once the ceremony has made its confederation:
-                        // anything typed here would reach the founding people as people, which
-                        // is what the confederation's groups are for (docs/confederation-profile.md, D10).
-                        if (chatRoomDetailUIState.keyCeremony?.formed == null) {
-                            Column(
-                                modifier = Modifier.fillMaxWidth()
-                                    .background(BottomAppBarDefaults.containerColor)
-                                    .navigationBarsPadding()
-                            ) {
-                                // An armed composer has to be impossible to miss. The whole risk
-                                // of this feature is somebody sending to the room what they meant
-                                // for one person, or the reverse, and by the time either is on the
-                                // wire it cannot be taken back. Hence three signals at once: the
-                                // chip, the placeholder, and the tinted field.
-                                val directMessageRecipient = chatMessageListViewModel.directMessageRecipient
+                        Column(
+                            modifier = Modifier.fillMaxWidth()
+                                .background(BottomAppBarDefaults.containerColor)
+                                .navigationBarsPadding()
+                        ) {
+                            // An armed composer has to be impossible to miss. The whole risk
+                            // of this feature is somebody sending to the room what they meant
+                            // for one person, or the reverse, and by the time either is on the
+                            // wire it cannot be taken back. Hence three signals at once: the
+                            // chip, the placeholder, and the tinted field.
+                            val directMessageRecipient = chatMessageListViewModel.directMessageRecipient
 
-                                if (directMessageRecipient != null) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .background(MaterialTheme.colorScheme.primaryContainer)
-                                            .padding(horizontal = MaterialTheme.spacing.containerPadding, vertical = MaterialTheme.spacing.space75),
-                                        horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.itemGap),
-                                        verticalAlignment = Alignment.CenterVertically
+                            if (directMessageRecipient != null) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(MaterialTheme.colorScheme.primaryContainer)
+                                        .padding(horizontal = MaterialTheme.spacing.containerPadding, vertical = MaterialTheme.spacing.space75),
+                                    horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.itemGap),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        Icons.Default.Lock,
+                                        contentDescription = Decorative,
+                                        modifier = Modifier.size(16.dp),
+                                        tint = MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
+
+                                    Text(
+                                        modifier = Modifier.weight(1f),
+                                        text = stringResource(Res.string.private_to, chatMessageListViewModel.nameFor(directMessageRecipient.participantPublicKey)),
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        style = MaterialTheme.typography.labelMedium
+                                    )
+
+                                    // The one way back to the room, and it has to be one tap.
+                                    IconButton(
+                                        onClick = { chatMessageListViewModel.cancelDirectMessage() }
                                     ) {
                                         Icon(
-                                            Icons.Default.Lock,
-                                            contentDescription = Decorative,
-                                            modifier = Modifier.size(16.dp),
+                                            Icons.Default.Close,
+                                            contentDescription = "Send to the whole group instead",
                                             tint = MaterialTheme.colorScheme.onPrimaryContainer
                                         )
-
-                                        Text(
-                                            modifier = Modifier.weight(1f),
-                                            text = stringResource(Res.string.private_to, chatMessageListViewModel.nameFor(directMessageRecipient.participantPublicKey)),
-                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                            style = MaterialTheme.typography.labelMedium
-                                        )
-
-                                        // The one way back to the room, and it has to be one tap.
-                                        IconButton(
-                                            onClick = { chatMessageListViewModel.cancelDirectMessage() }
-                                        ) {
-                                            Icon(
-                                                Icons.Default.Close,
-                                                contentDescription = "Send to the whole group instead",
-                                                tint = MaterialTheme.colorScheme.onPrimaryContainer
-                                            )
-                                        }
                                     }
                                 }
+                            }
 
-                                Box(
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    OutlinedTextField(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        state = textFieldState,
-                                        colors = OutlinedTextFieldDefaults.colors(
-                                            focusedBorderColor = Color.Transparent,
-                                            unfocusedBorderColor = Color.Transparent,
-                                            disabledBorderColor = Color.Transparent,
-                                            focusedContainerColor = if (directMessageRecipient != null) {
-                                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.3f)
-                                            } else {
-                                                Color.Transparent
-                                            },
-                                            unfocusedContainerColor = if (directMessageRecipient != null) {
-                                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.3f)
-                                            } else {
-                                                Color.Transparent
-                                            }
-                                        ),
-                                        placeholder = {
-                                            Text(
-                                                text = if (directMessageRecipient != null) {
-                                                    stringResource(Res.string.private_message_to, chatMessageListViewModel.nameFor(directMessageRecipient.participantPublicKey))
-                                                } else {
-                                                    stringResource(Res.string.say_what_now)
-                                                }
-                                            )
+                            Box(
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                OutlinedTextField(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    state = textFieldState,
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedBorderColor = Color.Transparent,
+                                        unfocusedBorderColor = Color.Transparent,
+                                        disabledBorderColor = Color.Transparent,
+                                        focusedContainerColor = if (directMessageRecipient != null) {
+                                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.3f)
+                                        } else {
+                                            Color.Transparent
                                         },
-                                        trailingIcon = {
-                                            if (textFieldState.text.isEmpty()) {
-                                                IconButton(
-                                                    onClick = {
-
-                                                    }
-                                                ) {
-                                                    Icon(
-                                                        Icons.Default.Mic,
-                                                        contentDescription = "Voice"
-                                                    )
-                                                }
-
+                                        unfocusedContainerColor = if (directMessageRecipient != null) {
+                                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.3f)
+                                        } else {
+                                            Color.Transparent
+                                        }
+                                    ),
+                                    placeholder = {
+                                        Text(
+                                            text = if (directMessageRecipient != null) {
+                                                stringResource(Res.string.private_message_to, chatMessageListViewModel.nameFor(directMessageRecipient.participantPublicKey))
                                             } else {
-                                                IconButton(
-                                                    onClick = {
-                                                        chatMessageListViewModel.sendMessage(
-                                                            textFieldState = textFieldState
-                                                        )
-                                                    }
-                                                ) {
-                                                    Icon(
-                                                        Icons.AutoMirrored.Filled.Send,
-                                                        contentDescription = "Send"
+                                                stringResource(Res.string.say_what_now)
+                                            }
+                                        )
+                                    },
+                                    trailingIcon = {
+                                        if (textFieldState.text.isEmpty()) {
+                                            IconButton(
+                                                onClick = {
+
+                                                }
+                                            ) {
+                                                Icon(
+                                                    Icons.Default.Mic,
+                                                    contentDescription = "Voice"
+                                                )
+                                            }
+
+                                        } else {
+                                            IconButton(
+                                                onClick = {
+                                                    chatMessageListViewModel.sendMessage(
+                                                        textFieldState = textFieldState
                                                     )
                                                 }
+                                            ) {
+                                                Icon(
+                                                    Icons.AutoMirrored.Filled.Send,
+                                                    contentDescription = "Send"
+                                                )
                                             }
                                         }
-                                    )
-                                }
-
-        //                        Row(
-        //                            modifier = Modifier.padding(4.dp),
-        //                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-        //                        ) {
-        //                            IconButton(
-        //                                onClick = {
-        //
-        //                                }
-        //                            ) {
-        //                                Icon(
-        //                                    Icons.Default.InsertEmoticon,
-        //                                    contentDescription = "Add emoji"
-        //                                )
-        //                            }
-        //
-        //                            IconButton(
-        //                                onClick = {
-        //
-        //                                }
-        //                            ) {
-        //                                Icon(
-        //                                    Icons.Default.AlternateEmail,
-        //                                    contentDescription = "Mention profile"
-        //                                )
-        //                            }
-        //
-        //                            IconButton(
-        //                                onClick = {
-        //
-        //                                }
-        //                            ) {
-        //                                Icon(
-        //                                    Icons.Default.Collections,
-        //                                    contentDescription = "Attach media"
-        //                                )
-        //                            }
-        //
-        //                            IconButton(
-        //                                onClick = {
-        //
-        //                                }
-        //                            ) {
-        //                                Icon(
-        //                                    Icons.Default.LocationOn,
-        //                                    contentDescription = "Send location"
-        //                                )
-        //                            }
-        //                        }
+                                    }
+                                )
                             }
+
+    //                        Row(
+    //                            modifier = Modifier.padding(4.dp),
+    //                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+    //                        ) {
+    //                            IconButton(
+    //                                onClick = {
+    //
+    //                                }
+    //                            ) {
+    //                                Icon(
+    //                                    Icons.Default.InsertEmoticon,
+    //                                    contentDescription = "Add emoji"
+    //                                )
+    //                            }
+    //
+    //                            IconButton(
+    //                                onClick = {
+    //
+    //                                }
+    //                            ) {
+    //                                Icon(
+    //                                    Icons.Default.AlternateEmail,
+    //                                    contentDescription = "Mention profile"
+    //                                )
+    //                            }
+    //
+    //                            IconButton(
+    //                                onClick = {
+    //
+    //                                }
+    //                            ) {
+    //                                Icon(
+    //                                    Icons.Default.Collections,
+    //                                    contentDescription = "Attach media"
+    //                                )
+    //                            }
+    //
+    //                            IconButton(
+    //                                onClick = {
+    //
+    //                                }
+    //                            ) {
+    //                                Icon(
+    //                                    Icons.Default.LocationOn,
+    //                                    contentDescription = "Send location"
+    //                                )
+    //                            }
+    //                        }
                         }
                     }
                 }
@@ -574,27 +544,3 @@ private fun ChatRoomMessagingScreenPreview() {
     }
 }
 
-/** Where a key ceremony's room leads: to the ceremony, and, until its owner joins, to the join. */
-@Composable
-private fun KeyCeremonyBanner(link: KeyCeremonyLink, onOpen: () -> Unit) {
-    val container = if (link.joined) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.secondaryContainer
-    val content = if (link.joined) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSecondaryContainer
-    Surface(modifier = Modifier.fillMaxWidth(), color = container, contentColor = content) {
-        Row(
-            modifier = Modifier.padding(start = MaterialTheme.spacing.containerPadding, end = MaterialTheme.spacing.compactPadding),
-            horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.itemGap),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(Icons.Default.Key, contentDescription = Decorative)
-            Text(
-                modifier = Modifier.weight(1f).padding(vertical = MaterialTheme.spacing.compactPadding),
-                text = link.formed?.let { stringResource(Res.string.the_key_ceremony_for_is_complete, it.name) }
-                    ?: stringResource(if (link.joined) Res.string.this_room_runs_a_key_ceremony else Res.string.this_room_waits_for_you_to_join),
-                style = MaterialTheme.typography.bodyMedium,
-            )
-            TextButton(onClick = onOpen) {
-                Text(stringResource(if (link.formed?.homeGroupId != null) Res.string.open_the_confederation else Res.string.open_the_key_ceremony))
-            }
-        }
-    }
-}

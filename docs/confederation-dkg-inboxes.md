@@ -458,6 +458,8 @@ The two refusals are read in the composable and shown where `join`'s exception i
 - `ChatRoomMessagingViewModel`'s tests lose the banner case.
 - `m3Audit` stays at budget.
 
+**Done.** As planned, but for three things. The lines themselves were written in Phase 5. The two refusals stay sentences from `ConfederationRitualManager`, as every other reason a join is refused is, and are shown where `join`'s exception already is: only the new waiting line went into the catalogue. And no test renders `ChatTranscript`, here or before. So the ceremony's lines are checked where they are written: started and finished, in each of a person's seat groups' rooms, each carrying the proposal's id, and nothing in a room the person holds no seat for. Their opening is the new `onOpenKeyCeremony`, wired to `ConfederationRitualRoute`. Removed: `ChatRepository.keyCeremonyOfRoom`, `KeyCeremonyLink`, `FormedConfederation`, `KeyCeremonyBanner`, the composer gate that hid a finished ceremony room's composer (confederation-profile.md D10), `ConfederationRitualManager.proposalOfRoom`, `DatabaseChatRepository.homeGroupOf`, and four strings: `this_room_runs_a_key_ceremony`, `this_room_waits_for_you_to_join`, `open_the_key_ceremony` and `the_key_ceremony_for_is_complete`. The waiting line reads `ConfederationRepository.observeWaitingToCross`, which reads the ceremony's carries not yet done. `ConfederationCeremonyJvmTest` 28/28, `ConfederationScreensJvmTest` 15/15. Full `jvmTest` 2,035, all passing; `m3Audit` at budget; `compileDebugKotlinAndroid` builds.
+
 ### Phase 7: the ceremony rooms already on devices (report D9)
 
 Added to `ConfederationCeremonyInboxMigration.onPostMigrate`, still 54. The column is gone by the time

@@ -20,7 +20,12 @@ sealed interface ConfederationRitualUIState {
 
     enum class StepKind { HOST_KEYS, CONTRIBUTIONS, AUTHORIZATIONS, SHARES_STORED }
 
-    data class Step(val kind: StepKind, val waitingOn: List<String>)
+    /**
+     * [waitingToCross]: the groups, by name, of this device's own that hold a message of this step in
+     * their room that no admin has yet carried to the other groups (docs/confederation-dkg-inboxes.md,
+     * Phase 6). A device cannot see what another group has not carried, so these are only ever its own.
+     */
+    data class Step(val kind: StepKind, val waitingOn: List<String>, val waitingToCross: List<String> = emptyList())
 
     /**
      * No ceremony on this device yet, and its owner can join one: nothing is made here until they
