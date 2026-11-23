@@ -49,7 +49,7 @@ class ConfederationProfileReceiveJvmTest {
         // This device is in Polis and Ekklesia.
         db.nostrEventDao().upsert(NostrEvent(id = "e$me".take(64), pubKey = me, kind = 0, tags = emptyArray(), content = "{}", sig = "0".repeat(128)))
         db.profileDao().upsert(Profile(publicKey = me, nostrEventId = "e$me".take(64)))
-        listOf(polis to "#Polis", ekklesia to "#Ekklesia").forEach { (k, subject) ->
+        listOf(polis to "&Polis", ekklesia to "&Ekklesia").forEach { (k, subject) ->
             db.chatRoomDao().upsert(ChatRoom(id = npub(k), userPublicKey = me, subject = subject, description = null, mlsGroupState = "00"))
         }
         val tags = ConfederationCharterEvent.assembleTags("Atlas", listOf(npub(agora), npub(polis), npub(ekklesia)), threshold = 2)

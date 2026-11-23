@@ -77,7 +77,7 @@ class ConfederationProfileNetworkJvmTest {
 
         // The confederation's room on every device: its MLS state is not this test's business.
         network.everyDevice.forEach { device ->
-            device.db.chatRoomDao().upsert(ChatRoom(id = confederation.id, userPublicKey = device.publicKey, subject = "#Atlas", description = null, mlsGroupState = "00"))
+            device.db.chatRoomDao().upsert(ChatRoom(id = confederation.id, userPublicKey = device.publicKey, subject = "&Atlas", description = null, mlsGroupState = "00"))
             confederationRooms[device.publicKey] = device.db.chatRoomDao().findChatRoomById(confederation.id)!!
             received[device.publicKey] = mutableSetOf()
         }
@@ -197,7 +197,7 @@ class ConfederationProfileNetworkJvmTest {
         val watcher = getRoomDatabase(Room.inMemoryDatabaseBuilder<GizaDatabase>()).also { databases += it }
         val watcherKey = "f".repeat(63) + "1"
         profile(watcher, watcherKey)
-        watcher.chatRoomDao().upsert(ChatRoom(id = polis.roomId, userPublicKey = watcherKey, subject = "#Polis", description = null, mlsGroupState = "00"))
+        watcher.chatRoomDao().upsert(ChatRoom(id = polis.roomId, userPublicKey = watcherKey, subject = "&Polis", description = null, mlsGroupState = "00"))
         assertTrue(ConfederationManager.record(watcher, charter))
         assertTrue(ConfederationManager.record(watcher, signed))
         assertEquals("Atlas of the Coast", ConfederationProfileManager.profiles(watcher, confederation.id).newestProfile?.name())

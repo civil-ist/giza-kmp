@@ -55,7 +55,7 @@ class ConfederationSharedSeatsSigningJvmTest {
         network.pump()
         confederation = assertNotNull(devices.getValue(npub(11)).db.confederationCeremonyDao().getConfederationForProposal(network.proposalId))
         devices.values.forEach { d ->
-            d.db.chatRoomDao().upsert(ChatRoom(id = confederation.id, userPublicKey = d.person, subject = "#Atlas", description = null, mlsGroupState = "00"))
+            d.db.chatRoomDao().upsert(ChatRoom(id = confederation.id, userPublicKey = d.person, subject = "&Atlas", description = null, mlsGroupState = "00"))
             d.room = d.db.chatRoomDao().findChatRoomById(confederation.id)!!
         }
     }

@@ -95,7 +95,7 @@ class ProposeConfederationViewModelJvmTest {
 
     private val chat = object : ChatRepository by ChatRepository.NO_OP_CHAT_REPOSITORY {
         override suspend fun getChatRoomByIdentifier(id: HexKey): LocalChatRoom =
-            LocalChatRoom(ChatRoom(id = id, userPublicKey = me, subject = "#Agora", description = null, mlsGroupState = "state"))
+            LocalChatRoom(ChatRoom(id = id, userPublicKey = me, subject = "&Agora", description = null, mlsGroupState = "state"))
 
         override suspend fun canSign(chatRoomId: String): Boolean = true
     }

@@ -55,7 +55,7 @@ class ConfederationProfileRelayJvmTest {
         db.nostrEventDao().upsert(NostrEvent(id = "e$me".take(64), pubKey = me, kind = 0, tags = emptyArray(), content = "{}", sig = "0".repeat(128)))
         db.profileDao().upsert(Profile(publicKey = me, nostrEventId = "e$me".take(64)))
         // A member of Polis, and nothing more: no record of the confederation, no inbox key.
-        db.chatRoomDao().upsert(ChatRoom(id = npub(polis), userPublicKey = me, subject = "#Polis", description = null, mlsGroupState = "00"))
+        db.chatRoomDao().upsert(ChatRoom(id = npub(polis), userPublicKey = me, subject = "&Polis", description = null, mlsGroupState = "00"))
         val tags = ConfederationCharterEvent.assembleTags("Atlas", listOf(npub(agora), npub(polis)), threshold = 2)
         assertTrue(ConfederationManager.record(db, signed(atlasKey, EventTemplate(now - 60, ConfederationKinds.CHARTER, tags, ""))))
     }

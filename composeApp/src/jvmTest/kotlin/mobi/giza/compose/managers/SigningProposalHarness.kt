@@ -36,7 +36,7 @@ import mobi.giza.compose.nostr.frost.FrostSigningEvents
 class SigningProposalHarness(
     secret: String = "1c0ffee0000000000000000000000000000000000000000000000000000000a1",
     names: List<String> = listOf("a", "b", "c"),
-    val subject: String = "#Ekklesia",
+    val subject: String = "&Ekklesia",
 ) {
     val participants = names.size
     val threshold = 2

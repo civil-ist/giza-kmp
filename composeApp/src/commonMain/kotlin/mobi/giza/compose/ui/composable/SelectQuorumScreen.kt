@@ -409,7 +409,7 @@ private fun SelectQuorumScreenPreview() {
         ) {
             SelectQuorumScreen(
                 activeUserPublicKey = "",
-                name = "#group-discussions",
+                name = "&group-discussions",
                 description = "See something... say something.",
                 memberPublicKeys = listOf("hex", "otherHex", "thirdHex"),
                 initialSelectQuorumUIState = SelectQuorumUIState.Loaded(

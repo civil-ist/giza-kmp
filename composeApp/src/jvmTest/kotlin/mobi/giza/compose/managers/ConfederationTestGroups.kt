@@ -42,7 +42,7 @@ class ConfederationTestGroups(
             names = memberNames,
             threshold = threshold,
             dealerSecret = ("c" + keySeries + (i + 1).toString().padStart(2, '0')).padEnd(62, '0') + "a1",
-            subject = "#$name",
+            subject = "&$name",
         )
         Group(i, name, memberNames, harness)
     }

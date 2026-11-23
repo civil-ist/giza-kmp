@@ -111,7 +111,7 @@ class ConfederationCeremonyJvmTest {
         val agoraAdmin = network.device(12)
         runBlocking {
             agoraAdmin.db.chatRoomDao().upsert(
-                mobi.giza.compose.database.model.ChatRoom(id = groups[0], userPublicKey = agoraAdmin.person, subject = "#Agora", description = null, mlsGroupState = "00")
+                mobi.giza.compose.database.model.ChatRoom(id = groups[0], userPublicKey = agoraAdmin.person, subject = "&Agora", description = null, mlsGroupState = "00")
             )
         }
         joinAll()
@@ -291,7 +291,7 @@ class ConfederationCeremonyJvmTest {
         val polisMember = network.device(22)
         runBlocking {
             polisMember.db.chatRoomDao().upsert(
-                mobi.giza.compose.database.model.ChatRoom(id = groups[1], userPublicKey = polisMember.person, subject = "#Polis", description = null, mlsGroupState = "00")
+                mobi.giza.compose.database.model.ChatRoom(id = groups[1], userPublicKey = polisMember.person, subject = "&Polis", description = null, mlsGroupState = "00")
             )
         }
         RoomAdmins.override = { id ->

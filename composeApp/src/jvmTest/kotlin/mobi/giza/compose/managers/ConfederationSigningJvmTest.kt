@@ -80,7 +80,7 @@ class ConfederationSigningJvmTest {
         // The confederation's room on every device. Its MLS state is not this test's business; a
         // room with group state is what makes signing travel as a group event.
         devices.values.forEach { d ->
-            d.db.chatRoomDao().upsert(ChatRoom(id = confederation.id, userPublicKey = d.person, subject = "#Atlas", description = null, mlsGroupState = "00"))
+            d.db.chatRoomDao().upsert(ChatRoom(id = confederation.id, userPublicKey = d.person, subject = "&Atlas", description = null, mlsGroupState = "00"))
             d.room = d.db.chatRoomDao().findChatRoomById(confederation.id)!!
         }
     }
@@ -338,7 +338,7 @@ class ConfederationSigningJvmTest {
     @Test
     fun `the confederation's room says which group each of its people holds roles for`() = runBlocking<Unit> {
         val polisMember = devices.getValue(npub(secret(22)))
-        polisMember.db.chatRoomDao().upsert(ChatRoom(id = groups[1], userPublicKey = polisMember.person, subject = "#Polis", description = null, mlsGroupState = "00"))
+        polisMember.db.chatRoomDao().upsert(ChatRoom(id = groups[1], userPublicKey = polisMember.person, subject = "&Polis", description = null, mlsGroupState = "00"))
         val repository = mobi.giza.compose.database.repository.DatabaseChatRepository(polisMember.db, kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined))
 
         val info = assertNotNull(repository.confederationRoomInfo(confederation.id))
@@ -366,7 +366,7 @@ class ConfederationSigningJvmTest {
     fun `a charter naming exactly its groups is signed, filed and owed to relays`() {
         val polisMember = devices.getValue(npub(secret(22)))
         runBlocking {
-            polisMember.db.chatRoomDao().upsert(ChatRoom(id = groups[1], userPublicKey = polisMember.person, subject = "#Polis", description = null, mlsGroupState = "00"))
+            polisMember.db.chatRoomDao().upsert(ChatRoom(id = groups[1], userPublicKey = polisMember.person, subject = "&Polis", description = null, mlsGroupState = "00"))
         }
         val (kind, tags, content) = runBlocking { assertNotNull(ConfederationSigningManager.charterTemplate(proposer.db, confederation.id)) }
         val attempt = runBlocking { ConfederationSigningManager.propose(proposer.db, proposer.room, proposer.person, kind, tags, content, proposer.nsec) }
