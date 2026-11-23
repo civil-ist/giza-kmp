@@ -31,6 +31,7 @@ import mobi.giza.compose.database.dao.GroupSignedEventDao
 import mobi.giza.compose.database.dao.GroupInboxDao
 import mobi.giza.compose.database.dao.NotificationDao
 import mobi.giza.compose.database.migrations.ReadMarkMigrationSpec
+import mobi.giza.compose.database.migrations.MarmotGroupNameMigrationSpec
 import mobi.giza.compose.database.dao.InboxKeyDao
 import mobi.giza.compose.database.dao.InReplyToRelationDao
 import mobi.giza.compose.database.dao.KeyShareDao
@@ -232,7 +233,7 @@ val GENESIS_AT = Instant.fromEpochMilliseconds(1231006505000L)
         UnsignedNostrEvent::class,
         Zap::class
     ],
-    version = 51,
+    version = 52,
     autoMigrations = [
         // v2 only adds the DkgSession/DkgParticipantMessage tables, so Room can
         // generate the migration itself — nothing existing changes shape.
@@ -541,6 +542,10 @@ val GENESIS_AT = Instant.fromEpochMilliseconds(1231006505000L)
         // beside disappearing messages' v50 and renumbered at the merge). Rows written before it read
         // back null: none of them is about a formed confederation's profile.
         AutoMigration(from = 50, to = 51),
+        // v52 changes no shape. MarmotGroupNameMigrationSpec renames every Marmot room already
+        // on the device from `#name` to `&name` (docs/group-name-prefix.md, Phase 3); the
+        // group's own MLS state keeps what its creator wrote.
+        AutoMigration(from = 51, to = 52, spec = MarmotGroupNameMigrationSpec::class),
     ]
 )
 @ConstructedBy(GizaDatabaseConstructor::class)
