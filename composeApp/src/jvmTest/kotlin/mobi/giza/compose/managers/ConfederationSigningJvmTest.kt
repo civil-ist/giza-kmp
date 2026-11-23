@@ -1,6 +1,17 @@
 package mobi.giza.compose.managers
 
 import androidx.room3.Room
+import androidx.room3.immediateTransaction
+import androidx.room3.useWriterConnection
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineName
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.withTimeoutOrNull
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.metadata.MetadataEvent
@@ -86,6 +97,7 @@ class ConfederationSigningJvmTest {
 
     @AfterTest
     fun close() {
+        ConfederationSigningManager.lockedForTest = null
         ConfederationSigningManager.forgetSignersForTest()
         network.close()
     }
@@ -630,5 +642,73 @@ class ConfederationSigningJvmTest {
                 ConfederationSigningManager.propose(proposer.db, confederation.id, proposer.person, ConfederationCharterEvent.KIND, wrong, "x", proposer.nsec, vouchers = emptyList())
             }
         }
+    }
+
+    // ---- one round, by both ways at once -------------------------------------------------------
+
+    /**
+     * The same envelope reaching one admin through the group's room and through its inbox at the
+     * same moment. The room's way files it from inside `NostrDao.storeNostrEvent`'s transaction,
+     * which holds the database's one writer; the inbox's way holds nothing. When the inbox's way
+     * took the signing lock first and then waited for the writer, while the room's way held the
+     * writer and waited for the lock, neither moved again, and neither did any other write on the
+     * device: chats and group details stopped loading on every phone in the signing.
+     *
+     * The inbox's way is held just past the lock until the room's way holds the writer, which is
+     * the moment that deadlocked, or until two seconds have passed: with the writer taken first, as
+     * now, the room's way cannot get it while the inbox's way holds the lock, and waits its turn.
+     */
+    @Test
+    fun `a round heard in the room and through the inbox at once is filed by both, and blocks nothing`() {
+        val attempt = propose()
+        val admin = devices.getValue(npub(secret(12)))
+        val envelope = runBlocking {
+            proposer.db.marmotInnerEventDao().getByChatRoomAndKinds(groups[0], listOf(ConfederationSigningEvents.CARRIED))
+                .filter { it.publicKey == proposer.person }
+                .first { q -> carriedIn(q.content).any { it.kind == ConfederationSigningEvents.PROPOSAL } }
+                .let { q -> Event(q.id, q.publicKey, q.createdAt.epochSeconds, q.kind, q.tags, q.content, "") }
+        }
+        val room = runBlocking { assertNotNull(admin.db.chatRoomDao().findChatRoomById(groups[0])) }
+
+        val inboxHasLock = CompletableDeferred<Unit>()
+        val roomHasWriter = CompletableDeferred<Unit>()
+        ConfederationSigningManager.lockedForTest = {
+            if (currentCoroutineContext()[CoroutineName]?.name == INBOX_WAY) {
+                inboxHasLock.complete(Unit)
+                withTimeoutOrNull(2.seconds) { roomHasWriter.await() }
+            }
+        }
+
+        // Not runBlocking's children: two deadlocked ways never finish, even cancelled, and the test
+        // has to fail rather than wait on them for ever.
+        val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+        try {
+            val inboxWay = scope.async(CoroutineName(INBOX_WAY)) {
+                ConfederationSigningManager.receiveFromInbox(admin.db, groups[0], envelope, admin.person, admin.nsec)
+            }
+            val roomWay = scope.async {
+                inboxHasLock.await()
+                admin.db.useWriterConnection { transactor ->
+                    transactor.immediateTransaction {
+                        roomHasWriter.complete(Unit)
+                        ConfederationSigningManager.process(admin.db, room, envelope, admin.person, admin.nsec)
+                    }
+                }
+            }
+            val finished = runBlocking { withTimeoutOrNull(30.seconds) { roomWay.await(); inboxWay.await(); true } }
+            assertNotNull(finished, "the room's way and the inbox's way are deadlocked on the writer and the signing lock")
+        } finally {
+            scope.cancel()
+        }
+
+        runBlocking {
+
+            val accepted = assertNotNull(admin.db.confederationCeremonyDao().getAttempt(attempt.id), "the proposal is accepted on the admin's device")
+            assertTrue(accepted.isRunning, accepted.failureReason)
+        }
+    }
+
+    private companion object {
+        const val INBOX_WAY = "inbox-way"
     }
 }
