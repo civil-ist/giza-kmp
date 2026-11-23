@@ -137,19 +137,23 @@ object ConfederationManager {
         rooms.forEach { room ->
             val roomId = room.chatRoom.id
             val who = nameOf(database, statement.pubKey, roomId)
+            // Drawn into the sentence as it is written: the one place the braces reach
+            // the disk (docs/group-name-braces.md, D6). `proposal.name` itself is signed and
+            // stays exactly as it is.
+            val confederation = ConfederationName.display(proposal.name)
             val (type, content) = when (statement.kind) {
                 ConfederationKinds.PROPOSAL ->
                     ChatMessage.TYPE_CONFEDERATION_PROPOSED to if (statement.pubKey == roomId) {
-                        "This group proposed a confederation, ${proposal.name}, of ${proposal.groups.size} groups"
+                        "This group proposed a confederation, $confederation, of ${proposal.groups.size} groups"
                     } else {
-                        "$who invited this group to a confederation, ${proposal.name}"
+                        "$who invited this group to a confederation, $confederation"
                     }
                 ConfederationKinds.ACCEPTANCE ->
-                    ChatMessage.TYPE_CONFEDERATION_ACCEPTED to "$who accepted the confederation ${proposal.name}"
+                    ChatMessage.TYPE_CONFEDERATION_ACCEPTED to "$who accepted the confederation $confederation"
                 ConfederationKinds.REJECTION ->
-                    ChatMessage.TYPE_CONFEDERATION_REJECTED to "$who declined the confederation ${proposal.name}"
+                    ChatMessage.TYPE_CONFEDERATION_REJECTED to "$who declined the confederation $confederation"
                 ConfederationKinds.WITHDRAWAL ->
-                    ChatMessage.TYPE_CONFEDERATION_WITHDRAWN to "$who withdrew the proposed confederation ${proposal.name}"
+                    ChatMessage.TYPE_CONFEDERATION_WITHDRAWN to "$who withdrew the proposed confederation $confederation"
                 else -> return@forEach
             }
             database.chatMessageDao().upsert(
@@ -185,7 +189,7 @@ object ConfederationManager {
                     marmotGroupEventId = null,
                     marmotInnerEventId = null,
                     chatRoomId = group,
-                    content = "The confederation ${charter.name} signed its charter, naming this group among its ${charter.groups.size}",
+                    content = "The confederation ${ConfederationName.display(charter.name)} signed its charter, naming this group among its ${charter.groups.size}",
                     messageType = ChatMessage.TYPE_CONFEDERATION_FORMED,
                     createdAt = Instant.fromEpochSeconds(event.createdAt),
                 )
@@ -193,13 +197,17 @@ object ConfederationManager {
         }
     }
 
-    /** How a line names a group: "This group" in its own room, else its profile's name or its npub. */
+    /**
+     * How a line names a group: "This group" in its own room, else its profile's name, else its
+     * room's name drawn in braces, else its npub. Only the room's name is a group's name in the
+     * sense of docs/group-name-braces.md; a profile's name is one the group chose for itself.
+     */
     suspend fun nameOf(database: GizaDatabase, group: HexKey, inRoom: String? = null): String {
         if (group == inRoom) return "This group"
         val profile = database.profileDao().getProfileByPublicKey(group)?.takeIf { it.isResolved() }
         return profile?.displayName?.takeIf { it.isNotBlank() }
             ?: profile?.userName?.takeIf { it.isNotBlank() }
-            ?: database.chatRoomDao().findChatRoomById(group)?.chatRoom?.subject?.takeIf { it.isNotBlank() }
+            ?: database.chatRoomDao().findChatRoomById(group)?.chatRoom?.subject?.takeIf { it.isNotBlank() }?.let(MarmotGroupName::display)
             ?: (group.hexToByteArray().toNpub().take(14) + "…")
     }
 

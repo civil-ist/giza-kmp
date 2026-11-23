@@ -99,6 +99,7 @@ import mobi.giza.compose.resources.proposals_are_waiting_for_your_signature
 import mobi.giza.compose.resources.reply_privately_to
 import mobi.giza.compose.resources.sent_a_private_message_to
 import mobi.giza.compose.ui.composable.widgets.ErrorState
+import mobi.giza.compose.managers.MarmotGroupName
 
 /**
  * A chat room's transcript: its messages, the notices between them, and the standing ask
@@ -700,7 +701,7 @@ internal fun CeremoniesAwaitingYouNotice(
     // ceremony in a room (docs/nip17-multiple-ceremonies.md).
     val headline = when {
         single == null -> stringResource(Res.string.ceremonies_need_you, ceremonies.size)
-        single.subject != null -> stringResource(Res.string.the_key_ceremony_for_needs_you, single.subject)
+        single.subject != null -> stringResource(Res.string.the_key_ceremony_for_needs_you, MarmotGroupName.display(single.subject))
         single.isSubgroup -> stringResource(Res.string.the_subgroups_key_ceremony_needs_you)
         else -> stringResource(Res.string.the_key_ceremony_needs_you)
     }
@@ -714,7 +715,7 @@ internal fun CeremoniesAwaitingYouNotice(
     // The two rounds after it are never asked for, so they say nothing here.
     val detail = if (single == null) {
         // Several: which ones, so a member knows what the count is of.
-        ceremonies.mapNotNull { it.subject }.takeIf { it.isNotEmpty() }?.joinToString(", ")
+        ceremonies.mapNotNull { it.subject?.let(MarmotGroupName::display) }.takeIf { it.isNotEmpty() }?.joinToString(", ")
     } else single.let {
         when (val ask = it.ask) {
             is ChatMessageListViewModel.Ask.SharedKeyStep -> when (ask.step) {

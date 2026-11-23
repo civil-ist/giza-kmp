@@ -4,70 +4,70 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 
 /**
- * The convention, checked at the one function that applies it.
+ * The convention, checked at the functions that apply it: [MarmotGroupName.bare] for what
+ * is stored, [MarmotGroupName.display] for what is drawn (docs/group-name-braces.md, D1).
  *
- * Idempotence is the property worth a test. The name a subgroup ends up with
- * passes through here four times -- typed, carried on the ceremony room, signed
- * into the birth certificate, normalised again at creation -- and a rule that
- * added an `&` each time would leave the room called something its parent never
- * certified.
- *
- * The `#` inputs are the mark rooms carried before docs/group-name-prefix.md, on
- * purpose: they are what an older Giza or a Bennu peer still mints.
+ * The `&` and `#` inputs are the marks rooms were stored with before, on purpose: they are
+ * what an older Giza or a Bennu peer still mints, and what old certificates carry.
  */
 class MarmotGroupNameTest {
+    /** Stored or received, then bare, then drawn: D1's table, row by row. */
+    private val table = listOf(
+        Triple("Ekklesia", "Ekklesia", "{Ekklesia}"),
+        Triple("&Ekklesia", "Ekklesia", "{Ekklesia}"),
+        Triple("#Ekklesia", "Ekklesia", "{Ekklesia}"),
+        Triple("{Ekklesia}", "Ekklesia", "{Ekklesia}"),
+        Triple("# & #Ekklesia", "Ekklesia", "{Ekklesia}"),
+        Triple("{{Ekklesia}}", "Ekklesia", "{Ekklesia}"),
+        Triple("{ Ekklesia }", "Ekklesia", "{Ekklesia}"),
+        Triple("{Ekklesia", "Ekklesia", "{Ekklesia}"),
+        Triple("  Ekklesia  ", "Ekklesia", "{Ekklesia}"),
+        Triple("Book club", "Book club", "{Book club}"),
+        Triple("Arts & crafts", "Arts & crafts", "{Arts & crafts}"),
+        Triple("#Room #2", "Room #2", "{Room #2}"),
+        Triple("Set {a}", "Set {a}", "{Set {a}}"),
+        Triple("Ekklesia}", "Ekklesia}", "{Ekklesia}}"),
+    )
+
     @Test
-    fun `a plain name gets the prefix`() {
-        assertEquals("&Ekklesia", MarmotGroupName.of("Ekklesia"))
+    fun `every spelling is stored bare`() {
+        table.forEach { (input, bare, _) -> assertEquals(bare, MarmotGroupName.bare(input), "bare($input)") }
     }
 
     @Test
-    fun `a name that already has the prefix keeps exactly one`() {
-        assertEquals("&Ekklesia", MarmotGroupName.of("&Ekklesia"))
-        assertEquals("&Ekklesia", MarmotGroupName.of("&&&Ekklesia"))
+    fun `every spelling is drawn in braces`() {
+        table.forEach { (input, _, drawn) -> assertEquals(drawn, MarmotGroupName.display(input), "display($input)") }
     }
 
     @Test
-    fun `the old mark is replaced rather than kept`() {
-        assertEquals("&Ekklesia", MarmotGroupName.of("#Ekklesia"))
-        assertEquals("&Ekklesia", MarmotGroupName.of("###Ekklesia"))
-        assertEquals("&Ekklesia", MarmotGroupName.of("# & #Ekklesia"))
+    fun `bare is idempotent`() {
+        table.forEach { (input, _, _) ->
+            val once = MarmotGroupName.bare(input)
+            assertEquals(once, MarmotGroupName.bare(once), "bare(bare($input))")
+        }
     }
 
     @Test
-    fun `an old name and a new name normalise to the same thing`() {
-        assertEquals(MarmotGroupName.of("&Translators"), MarmotGroupName.of("#Translators"))
+    fun `drawing a drawn name changes nothing`() {
+        table.forEach { (input, _, _) ->
+            val once = MarmotGroupName.display(input)
+            assertEquals(once, MarmotGroupName.display(once), "display(display($input))")
+        }
     }
 
     @Test
-    fun `applying it twice says the same thing as applying it once`() {
-        val once = MarmotGroupName.of("Translators")
+    fun `an old name and a new name are the same name`() {
+        val names = listOf("Translators", "&Translators", "#Translators", "{Translators}")
 
-        assertEquals(once, MarmotGroupName.of(once))
+        assertEquals(setOf("Translators"), names.map(MarmotGroupName::bare).toSet())
+        assertEquals(setOf("{Translators}"), names.map(MarmotGroupName::display).toSet())
     }
 
     @Test
-    fun `surrounding space is not part of the name`() {
-        assertEquals("&Ekklesia", MarmotGroupName.of("  Ekklesia  "))
-        assertEquals("&Ekklesia", MarmotGroupName.of("& Ekklesia"))
-        assertEquals("&Ekklesia", MarmotGroupName.of("# Ekklesia"))
-    }
-
-    @Test
-    fun `space inside the name is`() {
-        assertEquals("&Book club", MarmotGroupName.of("Book club"))
-    }
-
-    @Test
-    fun `only a leading mark is a mark`() {
-        assertEquals("&Arts & crafts", MarmotGroupName.of("Arts & crafts"))
-        assertEquals("&Room #2", MarmotGroupName.of("#Room #2"))
-    }
-
-    @Test
-    fun `a blank name is left alone rather than turned into a bare mark`() {
-        assertEquals("", MarmotGroupName.of("   "))
-        assertEquals("&", MarmotGroupName.of("&"))
-        assertEquals("#", MarmotGroupName.of("#"))
+    fun `a blank name is left alone rather than turned into bare marks`() {
+        listOf("   " to "", "&" to "&", "#" to "#", "{}" to "{}", "{" to "{").forEach { (input, expected) ->
+            assertEquals(expected, MarmotGroupName.bare(input), "bare($input)")
+            assertEquals(expected, MarmotGroupName.display(input), "display($input)")
+        }
     }
 }

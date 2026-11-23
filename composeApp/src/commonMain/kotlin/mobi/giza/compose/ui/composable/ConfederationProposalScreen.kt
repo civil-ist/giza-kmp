@@ -80,6 +80,7 @@ import mobi.giza.compose.ui.theme.spacing
 import mobi.giza.compose.ui.view.model.ConfederationProposalViewModel
 import mobi.giza.compose.ui.view.state.ConfederationProposalUIState
 import org.jetbrains.compose.resources.stringResource
+import mobi.giza.compose.managers.ConfederationName
 
 /**
  * One confederation proposal, seen from one of the groups it names (docs/confederation.md,
@@ -154,7 +155,7 @@ fun ConfederationProposalScreen(
                     val proposal = current.status.proposal
                     val nameOf = { key: HexKey -> current.names[key] ?: key.take(12) }
 
-                    Text(text = proposal.name, style = MaterialTheme.typography.headlineSmall)
+                    Text(text = ConfederationName.display(proposal.name), style = MaterialTheme.typography.headlineSmall)
                     Text(text = stateLabel(current.status.state), style = MaterialTheme.typography.labelLarge)
                     Text(text = stringResource(Res.string.confederation_proposed_by, nameOf(proposal.proposingGroup)))
                     Text(text = stringResource(Res.string.confederation_groups_to_act, proposal.threshold, proposal.groups.size))

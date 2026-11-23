@@ -44,7 +44,7 @@ class ConfederationScreensJvmTest {
     )
 
     private val localChatRoom = LocalChatRoom(
-        chatRoom = ChatRoom(id = roomId, userPublicKey = "a".repeat(64), subject = "&Agora", description = null, mlsGroupState = "state")
+        chatRoom = ChatRoom(id = roomId, userPublicKey = "a".repeat(64), subject = "Agora", description = null, mlsGroupState = "state")
     )
 
     @Test
@@ -152,7 +152,7 @@ class ConfederationScreensJvmTest {
             ),
         )
     ) {
-        onNodeWithText("Atlas").assertIsDisplayed()
+        onNodeWithText("{{Atlas}}").assertIsDisplayed()
         onNodeWithText("Open").assertIsDisplayed()
         onNodeWithText("Proposed by Polis").assertIsDisplayed()
         onNodeWithText("Waiting on 1 of 2 groups").assertIsDisplayed()
@@ -217,7 +217,7 @@ class ConfederationScreensJvmTest {
     fun `an invited group is offered both answers, and told what accepting discloses`() = renderProposal(
         ConfederationProposalUIState.Loaded(localChatRoom = localChatRoom, status = status(), names = mapOf(polis to "Polis", roomId to "This group"), canSign = true)
     ) {
-        onNodeWithText("Atlas").assertIsDisplayed()
+        onNodeWithText("{{Atlas}}").assertIsDisplayed()
         onAllNodesWithText("Coordinated by", substring = true).assertCountEquals(0)
         onNodeWithText("Accepting shows this group's admins and threshold to the admins of every group", substring = true).assertIsDisplayed()
         onNodeWithText("Propose accepting").assertIsDisplayed()
@@ -236,7 +236,7 @@ class ConfederationScreensJvmTest {
     fun `a member without a share reads it and is offered nothing`() = renderProposal(
         ConfederationProposalUIState.Loaded(localChatRoom = localChatRoom, status = status(), canSign = false)
     ) {
-        onNodeWithText("Atlas").assertIsDisplayed()
+        onNodeWithText("{{Atlas}}").assertIsDisplayed()
         onAllNodesWithText("Propose accepting").assertCountEquals(0)
     }
 

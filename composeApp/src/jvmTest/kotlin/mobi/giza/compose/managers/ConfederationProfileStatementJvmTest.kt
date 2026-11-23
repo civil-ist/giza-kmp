@@ -155,7 +155,7 @@ class ConfederationProfileStatementJvmTest {
         val session = propose { ConfederationProfileManager.proposeChange(it.db, it.room(), it.publicKey, atlas, emptyArray(), profile) }
         assertAsked(signer, session.id)
         val notes = ConfederationRefusal.notes(signer.db, agora.roomId, session.id, signer.db.frostSigningSessionDao().getItems(session.id).map { Event.fromJson(it.unsignedEventJson) })
-        assertTrue(notes.contains("A new profile for Atlas"), "$notes")
+        assertTrue(notes.contains("A new profile for {{Atlas}}"), "$notes")
         assertTrue(notes.contains("Name: (none) → Atlas of the Coast"), "$notes")
         assertTrue(notes.contains("2 of 3 groups must endorse it"), "$notes")
     }

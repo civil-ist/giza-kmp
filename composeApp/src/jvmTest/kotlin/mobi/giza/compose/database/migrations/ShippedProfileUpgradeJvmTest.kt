@@ -74,11 +74,13 @@ class ShippedProfileUpgradeJvmTest {
      * 50 for disappearing messages (docs/disappearing-messages.md, Phase 2), 51 for a formed
      * confederation's profile changes (docs/confederation-profile.md), 52 for a confederation
      * without a room of its own (docs/confederation-room-removal.md, Phase 1), 53 for renaming
-     * the Marmot rooms already on a device (docs/group-name-prefix.md, Phase 3) and 54 for the
-     * key ceremony's heard messages and the bridge's scope (docs/confederation-dkg-inboxes.md), so the upgrade
-     * crosses eighteen generated migrations and the file has to come out at the last.
+     * the Marmot rooms already on a device (docs/group-name-prefix.md, Phase 3), 54 for the
+     * key ceremony's heard messages and the bridge's scope (docs/confederation-dkg-inboxes.md) and 55
+     * for storing the Marmot rooms already on a device under their bare names
+     * (docs/group-name-braces.md, Phase 3), so the upgrade crosses nineteen generated migrations
+     * and the file has to come out at the last.
      */
-    private val current = 54
+    private val current = 55
 
     private val directory: File = Files.createTempDirectory("giza-shipped-profile").toFile()
     private val file: File = File(directory, "aux.db")

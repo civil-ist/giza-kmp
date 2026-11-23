@@ -79,6 +79,7 @@ import mobi.giza.compose.ui.theme.spacing
 import mobi.giza.compose.ui.view.model.SelectQuorumViewModel
 import mobi.giza.compose.ui.view.state.SelectQuorumUIState
 import org.jetbrains.compose.resources.stringResource
+import mobi.giza.compose.managers.MarmotGroupName
 
 /**
  * Last step of group creation: how many of the group have to agree to a change,
@@ -309,7 +310,7 @@ private fun ExistingGroupsCard(
     sharesName: Boolean,
 ) {
     val unnamed = stringResource(Res.string.an_unnamed_group)
-    val names = existingGroups.joinToString(", ") { it.name?.takeIf(String::isNotBlank) ?: unnamed }
+    val names = existingGroups.joinToString(", ") { it.name?.takeIf(String::isNotBlank)?.let(MarmotGroupName::display) ?: unnamed }
 
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -409,7 +410,7 @@ private fun SelectQuorumScreenPreview() {
         ) {
             SelectQuorumScreen(
                 activeUserPublicKey = "",
-                name = "&group-discussions",
+                name = "group-discussions",
                 description = "See something... say something.",
                 memberPublicKeys = listOf("hex", "otherHex", "thirdHex"),
                 initialSelectQuorumUIState = SelectQuorumUIState.Loaded(

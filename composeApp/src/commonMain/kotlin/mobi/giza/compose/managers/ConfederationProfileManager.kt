@@ -92,7 +92,7 @@ object ConfederationProfileManager {
      */
     private suspend fun announce(database: GizaDatabase, statement: Event, changeId: HexKey) {
         val change = change(database, changeId) ?: return
-        val name = membership(database, change.confederation)?.name ?: "the confederation"
+        val name = membership(database, change.confederation)?.name?.let(ConfederationName::display) ?: "the confederation"
         change.groups.mapNotNull { database.chatRoomDao().findChatRoomById(it) }.forEach { room ->
             val roomId = room.chatRoom.id
             val who = ConfederationManager.nameOf(database, statement.pubKey, roomId)
