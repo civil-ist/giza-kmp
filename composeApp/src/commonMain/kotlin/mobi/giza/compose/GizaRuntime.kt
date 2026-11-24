@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import mobi.giza.compose.identity.DefaultIdentity
+import mobi.giza.compose.identity.remote.RemoteSignerPool
 import mobi.giza.compose.managers.BackgroundSyncPass
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -75,6 +76,11 @@ class GizaRuntime(
      * which live as long as the process, are not left holding a flow an old activity owned.
      */
     val activeIdentity: MutableStateFlow<Identity?> = MutableStateFlow(null)
+
+    /** Dedicated NIP-46 bunker client & signer factory, isolated from Giza's DM/outbox relay pool. */
+    val remoteSignerPool: RemoteSignerPool by lazy {
+        RemoteSignerPool(scope = ioScope)
+    }
 
     val auxDatabaseManager: AuxDatabaseManager = AuxDatabaseManager(gizaGlobal)
 
@@ -168,7 +174,7 @@ class GizaRuntime(
             runCatching { notifier.prepare(NotificationResources.channelNames()) }
                 .onFailure { logger.e("Could not prepare notification channels", it) }
             activeIdentity.collectLatest { identity ->
-                if (identity?.nostrPrivateKey == null) return@collectLatest
+                if (identity == null || !identity.canSign) return@collectLatest
                 notificationDispatcher.run(identity.nostrPublicKey)
             }
         }

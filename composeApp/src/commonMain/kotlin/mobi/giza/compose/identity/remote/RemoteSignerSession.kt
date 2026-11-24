@@ -1,0 +1,311 @@
+package mobi.giza.compose.identity.remote
+
+import co.touchlab.kermit.Logger
+import com.vitorpamplona.crypto.random.RandomInstance
+import com.vitorpamplona.quartz.nip01Core.core.Event
+import com.vitorpamplona.quartz.nip01Core.core.HexKey
+import com.vitorpamplona.quartz.nip01Core.core.toHexKey
+import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
+import com.vitorpamplona.quartz.nip01Core.relay.client.INostrClient
+import com.vitorpamplona.quartz.nip01Core.relay.client.NostrClient
+import com.vitorpamplona.quartz.nip01Core.relay.client.reqs.SubscriptionListener
+import com.vitorpamplona.quartz.nip01Core.relay.filters.Filter
+import com.vitorpamplona.quartz.nip01Core.relay.normalizer.NormalizedRelayUrl
+import com.vitorpamplona.quartz.nip01Core.relay.normalizer.RelayUrlNormalizer
+import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerInternal
+import com.vitorpamplona.quartz.nip46RemoteSigner.BunkerClientMetadata
+import com.vitorpamplona.quartz.nip46RemoteSigner.BunkerResponse
+import com.vitorpamplona.quartz.nip46RemoteSigner.NostrConnectEvent
+import com.vitorpamplona.quartz.nip46RemoteSigner.NostrConnectURI
+import com.vitorpamplona.quartz.nip46RemoteSigner.signer.NostrSignerRemote
+import com.vitorpamplona.quartz.utils.TimeUtils
+import fr.acinq.bitcoin.PrivateKey
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.IO
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.withTimeout
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Duration.Companion.seconds
+
+/**
+ * Active handle for a client-initiated `nostrconnect://` QR pairing session.
+ *
+ * The caller displays [uri] as a QR code and awaits [awaitPaired]; cancelling or navigating
+ * away calls [cancel] to tear down the pairing subscription on the bunker relays.
+ */
+class NostrConnectPairing(
+    val uri: String,
+    val relays: List<String>,
+    val awaitPaired: suspend () -> RemoteSignerConfig,
+    val cancel: () -> Unit,
+)
+
+/**
+ * Owns the dedicated NIP-46 [NostrClient] and builds [NostrSignerRemote] instances for both
+ * pairing (`bunker://` URI or `nostrconnect://` QR) and ongoing active-identity signing.
+ *
+ * Keeping NIP-46 traffic on its own [NostrClient] keeps bunker relays completely isolated
+ * from Giza's DM/outbox [mobi.giza.compose.network.relays.RelaysSocketManager] pool.
+ */
+class RemoteSignerPool(
+    private val scope: CoroutineScope = CoroutineScope(Dispatchers.IO + SupervisorJob()),
+    private val clientFactory: () -> INostrClient = {
+        NostrClient(
+            KtorWebsocketBuilder(scope),
+            scope,
+        )
+    },
+) {
+    private val logger = Logger.withTag(TAG)
+
+    private val client: INostrClient by lazy {
+        clientFactory().also { it.connect() }
+    }
+
+    /**
+     * Builds a ready-to-use [NostrSignerRemote] for an already-paired [config].
+     * Caller owns calling [NostrSignerRemote.openSubscription] on activation and
+     * [NostrSignerRemote.closeSubscription] on deactivation/switch.
+     */
+    fun createSigner(
+        config: RemoteSignerConfig,
+        onRelaysSwitched: ((Set<NormalizedRelayUrl>) -> Unit)? = null,
+    ): NostrSignerRemote {
+        if (!client.isActive()) client.connect()
+        val clientKeyPair = KeyPair(privKey = config.clientPrivateKey.value.toByteArray())
+        val normalizedRelays = config.relays.mapNotNull { RelayUrlNormalizer.normalizeOrNull(it) }.toSet()
+        require(normalizedRelays.isNotEmpty()) { "Remote signer has no valid relay URLs" }
+
+        return NostrSignerRemote(
+            signer = NostrSignerInternal(clientKeyPair),
+            remotePubkey = config.remoteSignerPublicKey,
+            relays = normalizedRelays,
+            client = client,
+            permissions = DEFAULT_PERMISSIONS,
+            secret = config.secret,
+            clientMetadata = CLIENT_METADATA,
+            onRelaysSwitched = onRelaysSwitched,
+        ).apply {
+            bindUserPubkey(config.userPublicKey)
+        }
+    }
+
+    /**
+     * Pairs via a `bunker://` URI pasted by the user: connects to the bunker relay(s),
+     * performs the NIP-46 `connect` handshake, queries `get_public_key`, and returns a
+     * persisted-ready [RemoteSignerConfig] with a fresh local client key and device host seed.
+     */
+    suspend fun connectBunkerUri(rawUri: String): RemoteSignerConfig {
+        val parsed = NostrConnectURI.parseBunker(rawUri.trim())
+            ?: throw IllegalArgumentException("Not a valid bunker:// connection URI")
+        require(parsed.relays.isNotEmpty()) { "The bunker:// URI must include at least one relay" }
+
+        if (!client.isActive()) client.connect()
+        val clientKeyPair = KeyPair()
+        val clientPrivateKey = PrivateKey(requireNotNull(clientKeyPair.privKey))
+        val hostKeySeed = RandomInstance.bytes(32)
+
+        val signer = NostrSignerRemote(
+            signer = NostrSignerInternal(clientKeyPair),
+            remotePubkey = parsed.remoteSignerPubKey.lowercase(),
+            relays = parsed.relays,
+            client = client,
+            permissions = DEFAULT_PERMISSIONS,
+            secret = parsed.secret,
+            clientMetadata = CLIENT_METADATA,
+        )
+
+        signer.openSubscription()
+        return try {
+            withTimeout(CONNECT_TIMEOUT) {
+                logger.i { "Connecting to bunker ${parsed.remoteSignerPubKey.take(8)} over ${parsed.relays.map { it.url }}" }
+                signer.connect()
+                val userPubKey = signer.getPublicKey().lowercase()
+                require(RemoteSignerConfig.isValidHex32(userPubKey)) {
+                    "Remote signer returned an invalid public key"
+                }
+                RemoteSignerConfig(
+                    userPublicKey = userPubKey,
+                    remoteSignerPublicKey = parsed.remoteSignerPubKey.lowercase(),
+                    relays = parsed.relays.map { it.url },
+                    clientPrivateKey = clientPrivateKey,
+                    hostKeySeed = hostKeySeed,
+                    secret = parsed.secret,
+                )
+            }
+        } finally {
+            signer.closeSubscription()
+        }
+    }
+
+    /**
+     * Starts a client-initiated `nostrconnect://` QR pairing session (Amber "Scan QR" flow).
+     *
+     * Subscribes to kind:24133 events tagged `#p = clientPubKey` on [relays], waits for the
+     * remote signer's encrypted connect response echoing [secret] (or `"ack"`), then calls
+     * `get_public_key` to resolve the user's actual `npub`.
+     */
+    fun startNostrConnectPairing(
+        relays: List<String> = DEFAULT_PAIRING_RELAYS,
+        timeout: Duration = QR_PAIRING_TIMEOUT,
+    ): NostrConnectPairing {
+        val normalizedRelays = relays.mapNotNull { RelayUrlNormalizer.normalizeOrNull(it) }.distinct()
+        require(normalizedRelays.isNotEmpty()) { "At least one valid pairing relay is required" }
+
+        if (!client.isActive()) client.connect()
+        val clientKeyPair = KeyPair()
+        val clientPrivateKey = PrivateKey(requireNotNull(clientKeyPair.privKey))
+        val clientPubKeyHex = clientKeyPair.pubKey.toHexKey()
+        val clientSigner = NostrSignerInternal(clientKeyPair)
+        val hostKeySeed = RandomInstance.bytes(32)
+        val secret = RandomInstance.bytes(16).toHexKey()
+
+        val uri = NostrConnectURI.buildNostrConnect(
+            clientPubKey = clientPubKeyHex,
+            relays = normalizedRelays,
+            secret = secret,
+            perms = DEFAULT_PERMISSIONS,
+            name = CLIENT_NAME,
+            url = CLIENT_URL,
+        )
+
+        val subId = "nip46-pair-${RandomInstance.bytes(6).toHexKey()}"
+        val remotePubKeyDeferred = CompletableDeferred<HexKey>()
+
+        val filter = Filter(
+            kinds = listOf(NostrConnectEvent.KIND),
+            tags = mapOf("p" to listOf(clientPubKeyHex)),
+            since = TimeUtils.now() - 120,
+        )
+        val filtersByRelay = normalizedRelays.associateWith { listOf(filter) }
+
+        val listener = object : SubscriptionListener {
+            override suspend fun onEvent(
+                event: Event,
+                isLive: Boolean,
+                relay: NormalizedRelayUrl,
+                forFilters: List<Filter>?,
+            ) {
+                if (remotePubKeyDeferred.isCompleted) return
+                if (event.kind != NostrConnectEvent.KIND) return
+                val connectEvent = event as? NostrConnectEvent ?: NostrConnectEvent(
+                    id = event.id,
+                    pubKey = event.pubKey,
+                    createdAt = event.createdAt,
+                    tags = event.tags,
+                    content = event.content,
+                    sig = event.sig,
+                )
+                val decrypted = runCatching { connectEvent.decryptMessage(clientSigner) }
+                    .onFailure { logger.d { "Ignored undecryptable kind:24133 during pairing: ${it.message}" } }
+                    .getOrNull() ?: return
+
+                if (decrypted is BunkerResponse) {
+                    if (decrypted.error != null) {
+                        logger.w { "Remote signer returned pairing error: ${decrypted.error}" }
+                        return
+                    }
+                    // NIP-46 specifies echoing the URI secret; older signers may answer "ack".
+                    val accepted = decrypted.result == secret || decrypted.result == "ack"
+                    if (accepted) {
+                        logger.i { "Received nostrconnect ack from ${event.pubKey.take(8)} on ${relay.url}" }
+                        remotePubKeyDeferred.complete(event.pubKey.lowercase())
+                    }
+                }
+            }
+        }
+
+        client.subscribe(subId = subId, filters = filtersByRelay, listener = listener)
+
+        val cancel: () -> Unit = {
+            client.unsubscribe(subId)
+            remotePubKeyDeferred.cancel()
+        }
+
+        val awaitPaired: suspend () -> RemoteSignerConfig = {
+            try {
+                val remoteSignerPubKey = withTimeout(timeout) { remotePubKeyDeferred.await() }
+                client.unsubscribe(subId)
+
+                val signer = NostrSignerRemote(
+                    signer = clientSigner,
+                    remotePubkey = remoteSignerPubKey,
+                    relays = normalizedRelays.toSet(),
+                    client = client,
+                    permissions = DEFAULT_PERMISSIONS,
+                    secret = secret,
+                    clientMetadata = CLIENT_METADATA,
+                )
+                signer.openSubscription()
+                try {
+                    val userPubKey = withTimeout(CONNECT_TIMEOUT) {
+                        signer.getPublicKey().lowercase()
+                    }
+                    require(RemoteSignerConfig.isValidHex32(userPubKey)) {
+                        "Remote signer returned an invalid public key"
+                    }
+                    RemoteSignerConfig(
+                        userPublicKey = userPubKey,
+                        remoteSignerPublicKey = remoteSignerPubKey,
+                        relays = normalizedRelays.map { it.url },
+                        clientPrivateKey = clientPrivateKey,
+                        hostKeySeed = hostKeySeed,
+                        secret = secret,
+                    )
+                } finally {
+                    signer.closeSubscription()
+                }
+            } finally {
+                client.unsubscribe(subId)
+            }
+        }
+
+        return NostrConnectPairing(
+            uri = uri,
+            relays = normalizedRelays.map { it.url },
+            awaitPaired = awaitPaired,
+            cancel = cancel,
+        )
+    }
+
+    companion object {
+        private const val TAG = "RemoteSignerPool"
+        private const val CLIENT_NAME = "Giza"
+        private const val CLIENT_URL = "https://giza.mobi"
+
+        val CLIENT_METADATA = BunkerClientMetadata(
+            name = CLIENT_NAME,
+            url = CLIENT_URL,
+        )
+
+        /** Default relays offered for `nostrconnect://` QR pairing. */
+        val DEFAULT_PAIRING_RELAYS: List<String> = listOf(
+            "wss://relay.twentyone.ist",
+            "wss://relay.nsec.app",
+            "wss://bucket.coracle.social",
+        )
+
+        /**
+         * NIP-46 permissions requested up front so Amber can remember approval cleanly
+         * instead of prompting on every event kind.
+         */
+        val DEFAULT_PERMISSIONS: String = listOf(
+            "sign_event:0",
+            "sign_event:3",
+            "sign_event:13",
+            "sign_event:450",
+            "sign_event:10002",
+            "sign_event:10050",
+            "sign_event:10051",
+            "sign_event:30443",
+            "nip44_encrypt",
+            "nip44_decrypt",
+        ).joinToString(",")
+
+        private val CONNECT_TIMEOUT = 65.seconds
+        private val QR_PAIRING_TIMEOUT = 3.minutes
+    }
+}

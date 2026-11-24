@@ -231,6 +231,11 @@ fun SovereignWalletStartupScreen(
                                                         internalPrefs = dataStoreManager.loadInternalPrefsForWallet(identity.id),
                                                     )
                                                 )
+                                                is StoredIdentity.RemoteSigner -> sovereignWalletViewModel.activateRemoteSigner(
+                                                    stored = identity,
+                                                    userPrefs = dataStoreManager.loadUserPrefsForWallet(identity.id),
+                                                    internalPrefs = dataStoreManager.loadInternalPrefsForWallet(identity.id),
+                                                )
                                                 is StoredIdentity.NostrPublic -> {
                                                     // Nothing to start and nothing to decrypt: the
                                                     // public key is the whole of what the device

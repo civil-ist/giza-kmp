@@ -26,6 +26,9 @@ import kotlinx.coroutines.launch
 import mobi.giza.compose.AppVersion
 import mobi.giza.compose.identity.recoverycode.RecoveryCode
 import mobi.giza.compose.identity.recoverycode.RecoveryCodeKeys
+import mobi.giza.compose.identity.remote.EncryptedRemoteSigners
+import mobi.giza.compose.identity.remote.RemoteSignerConfig
+import mobi.giza.compose.identity.remote.RemoteSignerStore
 import mobi.giza.compose.ui.view.model.WritingSeedState
 
 /**
@@ -172,6 +175,13 @@ object IdentityWriter {
                             existingCredentials + (newNostrPublicKey to NostrCredential.Secret(newNostrPrivateKey))
                         ),
                     )
+                    val existingRemoteSigners = RemoteSignerStore.loadAndDecryptOrNull(phoenixGlobal)
+                    if (existingRemoteSigners != null && existingRemoteSigners.containsKey(newNostrPublicKey)) {
+                        RemoteSignerStore.writeToDisk(
+                            phoenixGlobal,
+                            EncryptedRemoteSigners.encrypt(existingRemoteSigners - newNostrPublicKey),
+                        )
+                    }
                     val newSeedMap = existingSeeds + (newWalletId to mnemonics)
                     val encrypted = EncryptedSeed.V2.encrypt(newSeedMap)
                     SeedManager.writeSeedToDisk(phoenixGlobal, encrypted, overwrite = true)
@@ -261,6 +271,13 @@ object IdentityWriter {
                 EncryptedNostrCredentials.encrypt(credentials + (publicKey to NostrCredential.Secret(privateKey))),
             )
         }
+        val existingRemoteSigners = RemoteSignerStore.loadAndDecryptOrNull(phoenixGlobal)
+        if (existingRemoteSigners != null && existingRemoteSigners.containsKey(publicKey)) {
+            RemoteSignerStore.writeToDisk(
+                phoenixGlobal,
+                EncryptedRemoteSigners.encrypt(existingRemoteSigners - publicKey),
+            )
+        }
         if (!phraseHere) {
             SeedManager.writeSeedToDisk(phoenixGlobal, EncryptedSeed.V2.encrypt(seeds + (id to words)), overwrite = true)
         }
@@ -317,7 +334,8 @@ object IdentityWriter {
 
         val seeds = seedWalletIds(phoenixGlobal)
         val existing = NostrCredentialManager.loadAndDecryptOrNull(phoenixGlobal)
-        if (seeds == null || existing == null) {
+        val existingRemoteSigners = RemoteSignerStore.loadAndDecryptOrNull(phoenixGlobal)
+        if (seeds == null || existing == null || existingRemoteSigners == null) {
             log.e("could not load the existing keys, aborting...")
             return WriteNostrCredentialResult.CannotLoadKeys
         }
@@ -329,14 +347,21 @@ object IdentityWriter {
             log.i("attempting to import a nostr key that is already here, aborting...")
             return WriteNostrCredentialResult.AlreadyExists(stored.id)
         }
-        val upgrading = existing[stored.nostrPublicKey] is NostrCredential.Public
+        val upgrading = existing[stored.nostrPublicKey] is NostrCredential.Public ||
+            existingRemoteSigners.containsKey(stored.nostrPublicKey)
 
         val encrypted = EncryptedNostrCredentials.encrypt(
             existing + (stored.nostrPublicKey to NostrCredential.Secret(privateKey))
         )
         NostrCredentialManager.writeToDisk(phoenixGlobal, encrypted)
+        if (existingRemoteSigners.containsKey(stored.nostrPublicKey)) {
+            RemoteSignerStore.writeToDisk(
+                phoenixGlobal,
+                EncryptedRemoteSigners.encrypt(existingRemoteSigners - stored.nostrPublicKey),
+            )
+        }
         if (upgrading) {
-            log.i("read-only identity=${stored.id} now holds its key")
+            log.i("identity=${stored.id} now holds its local key")
         } else {
             log.i("successfully imported nostr key for identity=${stored.id}")
         }
@@ -344,6 +369,85 @@ object IdentityWriter {
         prepareIdentity(phoenixGlobal, globalPrefs, stored.id, isTorEnabled, customElectrumServer)
 
         return WriteNostrCredentialResult.Written(stored.id)
+    }
+
+    /**
+     * Adds a NIP-46 remote signer connection to `remote-signers.dat` and prepares its
+     * preferences. Refused if the device already holds a local secret, phrase, or remote
+     * signer for the same public key; upgrades a read-only `Public` entry under the same id.
+     */
+    suspend fun writeRemoteSigner(
+        log: Logger,
+        phoenixGlobal: PhoenixGlobal,
+        globalPrefs: GlobalPrefs,
+        config: RemoteSignerConfig,
+        isTorEnabled: Boolean,
+        customElectrumServer: ElectrumConfig.Custom?,
+    ): WriteNostrCredentialResult {
+        log.d("writing remote signer config to disk...")
+        val stored = StoredIdentity.remoteSigner(config)
+
+        val seeds = seedWalletIds(phoenixGlobal)
+        val existingCredentials = NostrCredentialManager.loadAndDecryptOrNull(phoenixGlobal)
+        val existingRemoteSigners = RemoteSignerStore.loadAndDecryptOrNull(phoenixGlobal)
+        if (seeds == null || existingCredentials == null || existingRemoteSigners == null) {
+            log.e("could not load the existing keys, aborting...")
+            return WriteNostrCredentialResult.CannotLoadKeys
+        }
+        seeds[stored.nostrPublicKey]?.let { walletId ->
+            log.i("attempting to pair a remote signer for a phrase identity already here, aborting...")
+            return WriteNostrCredentialResult.AlreadyExists(walletId)
+        }
+        if (existingCredentials[stored.nostrPublicKey] is NostrCredential.Secret) {
+            log.i("attempting to pair a remote signer for a local nsec identity already here, aborting...")
+            return WriteNostrCredentialResult.AlreadyExists(stored.id)
+        }
+        if (existingRemoteSigners.containsKey(stored.nostrPublicKey)) {
+            log.i("attempting to pair a remote signer that is already here, aborting...")
+            return WriteNostrCredentialResult.AlreadyExists(stored.id)
+        }
+
+        val upgradingReadOnly = existingCredentials[stored.nostrPublicKey] is NostrCredential.Public
+        RemoteSignerStore.writeToDisk(
+            phoenixGlobal,
+            EncryptedRemoteSigners.encrypt(existingRemoteSigners + (stored.nostrPublicKey to config)),
+        )
+        if (upgradingReadOnly) {
+            // Remote signer was written first, so a crash before this cleanup still lists the
+            // remote signer via merge() precedence rather than losing the profile.
+            NostrCredentialManager.writeToDisk(
+                phoenixGlobal,
+                EncryptedNostrCredentials.encrypt(existingCredentials - stored.nostrPublicKey),
+            )
+            log.i("upgraded read-only identity=${stored.id} to remote signer")
+        } else {
+            log.i("added remote signer identity=${stored.id}")
+        }
+
+        prepareIdentity(phoenixGlobal, globalPrefs, stored.id, isTorEnabled, customElectrumServer)
+
+        return WriteNostrCredentialResult.Written(stored.id)
+    }
+
+    /**
+     * Updates the persisted relay list for an existing NIP-46 remote signer (e.g., when
+     * the remote signer answers `switch_relays`). No-op if the entry is absent.
+     */
+    suspend fun updateRemoteSignerRelays(
+        log: Logger,
+        phoenixGlobal: PhoenixGlobal,
+        nostrPublicKey: HexKey,
+        relays: List<String>,
+    ) {
+        if (relays.isEmpty()) return
+        val existing = RemoteSignerStore.loadAndDecryptOrNull(phoenixGlobal) ?: return
+        val current = existing[nostrPublicKey] ?: return
+        if (current.relays == relays) return
+        RemoteSignerStore.writeToDisk(
+            phoenixGlobal,
+            EncryptedRemoteSigners.encrypt(existing + (nostrPublicKey to current.copy(relays = relays))),
+        )
+        log.i("updated remote signer relays for ${nostrPublicKey.take(8)} to ${relays.size} relay(s)")
     }
 
     /**
@@ -365,7 +469,8 @@ object IdentityWriter {
 
         val seeds = seedWalletIds(phoenixGlobal)
         val existing = NostrCredentialManager.loadAndDecryptOrNull(phoenixGlobal)
-        if (seeds == null || existing == null) {
+        val existingRemoteSigners = RemoteSignerStore.loadAndDecryptOrNull(phoenixGlobal)
+        if (seeds == null || existing == null || existingRemoteSigners == null) {
             log.e("could not load the existing keys, aborting...")
             return WriteNostrCredentialResult.CannotLoadKeys
         }
@@ -373,7 +478,7 @@ object IdentityWriter {
             log.i("attempting to add the public key of a wallet that is already here, aborting...")
             return WriteNostrCredentialResult.AlreadyExists(walletId)
         }
-        if (existing.containsKey(stored.nostrPublicKey)) {
+        if (existing.containsKey(stored.nostrPublicKey) || existingRemoteSigners.containsKey(stored.nostrPublicKey)) {
             log.i("attempting to add a public key the device already holds something for, aborting...")
             return WriteNostrCredentialResult.AlreadyExists(stored.id)
         }
@@ -418,7 +523,8 @@ object IdentityWriter {
     ): ForgetNostrCredentialResult {
         val seeds = seedWalletIds(phoenixGlobal)
         val existing = NostrCredentialManager.loadAndDecryptOrNull(phoenixGlobal)
-        if (seeds == null || existing == null) {
+        val existingRemoteSigners = RemoteSignerStore.loadAndDecryptOrNull(phoenixGlobal)
+        if (seeds == null || existing == null || existingRemoteSigners == null) {
             log.e("could not load the existing keys, aborting...")
             return ForgetNostrCredentialResult.CannotLoadKeys
         }
@@ -426,12 +532,19 @@ object IdentityWriter {
             log.i("asked to forget a key a recovery phrase derives; the phrase would derive it again")
             return ForgetNostrCredentialResult.PhraseAttached
         }
-        if (!existing.containsKey(nostrPublicKey)) {
+        val inCredentials = existing.containsKey(nostrPublicKey)
+        val inRemoteSigners = existingRemoteSigners.containsKey(nostrPublicKey)
+        if (!inCredentials && !inRemoteSigners) {
             log.i("asked to forget a key that is not a credential on this device")
             return ForgetNostrCredentialResult.PhraseAttached
         }
 
-        NostrCredentialManager.writeToDisk(phoenixGlobal, EncryptedNostrCredentials.encrypt(existing - nostrPublicKey))
+        if (inCredentials) {
+            NostrCredentialManager.writeToDisk(phoenixGlobal, EncryptedNostrCredentials.encrypt(existing - nostrPublicKey))
+        }
+        if (inRemoteSigners) {
+            RemoteSignerStore.writeToDisk(phoenixGlobal, EncryptedRemoteSigners.encrypt(existingRemoteSigners - nostrPublicKey))
+        }
         log.i("forgot nostr credential for identity=$id")
 
         DataStoreManager(phoenixGlobal.ctx, chain = PROFILE_CHAIN).deleteNodeUserPrefs(id)

@@ -82,6 +82,9 @@ object DefaultIdentity {
                 userPrefs = dataStoreManager.loadUserPrefsForWallet(stored.id),
                 internalPrefs = dataStoreManager.loadInternalPrefsForWallet(stored.id),
             )
+            // Headless background sync skips remote-signer identities: Amber cannot be
+            // prompted interactively while the app is off-screen.
+            is StoredIdentity.RemoteSigner,
             is StoredIdentity.NostrPublic -> null
         }
     }

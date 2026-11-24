@@ -88,6 +88,8 @@ class BackgroundSyncPass(
         try {
             if (isVisible.value) return Outcome.Visible
 
+            // Remote-signer identities have nostrPrivateKey == null and are intentionally skipped
+            // during headless background sync so the pass never blocks waiting for remote approval.
             val running = activeIdentity.value?.takeIf { it.nostrPrivateKey != null }
             val identity = running ?: loadDefaultIdentity() ?: return Outcome.NoIdentity
             val publicKey = identity.nostrPublicKey

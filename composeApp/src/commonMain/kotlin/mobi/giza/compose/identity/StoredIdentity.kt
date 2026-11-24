@@ -12,6 +12,7 @@ import fr.acinq.phoenix.managers.nostrPublicKeyHex
 import fr.acinq.phoenix.security.NostrCredential
 import mobi.giza.compose.identity.recoverycode.RecoveryCodeKeys
 import mobi.giza.compose.identity.recoverycode.RecoveryCode as Code
+import mobi.giza.compose.identity.remote.RemoteSignerConfig
 
 /**
  * A profile this device holds something for, as listed before any of them is started.
@@ -80,6 +81,20 @@ sealed interface StoredIdentity {
     }
 
     /**
+     * A NIP-46 remote signer (e.g., Amber). Its id is the hash160 of its x-only public key,
+     * matching [NostrPublic] and [NostrSecret] so upgrading a read-only profile keeps its
+     * preferences and metadata.
+     */
+    data class RemoteSigner(
+        override val id: WalletId,
+        override val nostrPublicKey: HexKey,
+        val config: RemoteSignerConfig,
+    ) : StoredIdentity {
+        override val kind: IdentityKind get() = IdentityKind.RemoteSigner
+        override fun toString(): String = "StoredIdentity.RemoteSigner(id=$id, npub=$nostrPublicKey, relays=${config.relays.size})"
+    }
+
+    /**
      * A public key the device holds nothing else for. Its id is the one its secret would
      * have, so that pasting the nsec later keeps the preferences and metadata.
      */
@@ -119,51 +134,62 @@ sealed interface StoredIdentity {
             nostrPublicKey = publicKeyHex,
         )
 
+        fun remoteSigner(config: RemoteSignerConfig): RemoteSigner = RemoteSigner(
+            id = config.userPublicKey.toXonlyPublicKey().toWalletId(),
+            nostrPublicKey = config.userPublicKey,
+            config = config,
+        )
+
         /**
-         * One map from the two stores: the credentials are the list, and the seeds are
-         * attached to it. [credentials] is keyed by x-only public key hex, as
-         * `nostr-credentials.dat` is; a secret's id is derived from its own key, so a
-         * stored secret whose map key disagrees with its public key is dropped here too,
-         * though `EncryptedNostrCredentials` refuses such a file before it gets this far.
-         *
-         * A `Secret` whose key a seed derives is that seed's profile, listed once, as a
-         * [Mnemonic] under the wallet's id and carrying the credential's key. A `Public`
-         * for such a key is skipped with a log line: `IdentityWriter.writeMnemonic` replaces
-         * it with a secret before it writes the seed, and `SeedCredentials.reconcile` does
-         * the same for one left behind, so it is a state the next listing no longer sees.
-         *
-         * A seed with no credential at all -- the repair failed to write, or a crash fell
-         * between the seed writer's two files -- is listed as it always was, with its key
-         * derived from the words. A failed write must never hide a wallet.
-         *
-         * Last, [codes] are attached. A [Mnemonic] whose id has a code that derives its words
-         * becomes a [RecoveryCode]; a code that derives other words than the ones beside it
-         * is dropped with a log line, and the profile stays the phrase every build reads it
-         * as -- two files that disagree mean one is wrong, and `seed.dat` is the one every
-         * build trusts. A code with no seed at all attaches to nothing. See
-         * docs/recovery-code-v3.md, Phase 3.
+         * One map from the four stores: local credentials, NIP-46 remote signers, seeds,
+         * and recovery codes. Local secrets (and seeds) take precedence over a remote signer
+         * entry for the same public key, and a remote signer takes precedence over a bare
+         * public entry. Last, [codes] attach to matching [Mnemonic] profiles as [RecoveryCode].
          */
         fun merge(
             wallets: Map<WalletId, UserWallet>,
             credentials: Map<HexKey, NostrCredential>,
             codes: Map<WalletId, Code> = emptyMap(),
+            remoteSigners: Map<HexKey, RemoteSignerConfig> = emptyMap(),
         ): Map<WalletId, StoredIdentity> {
             val walletsByPublicKey = wallets.values.associateBy { nostrPublicKeyOf(it.words) }
             val merged = LinkedHashMap<WalletId, StoredIdentity>()
+            val listedPublicKeys = HashSet<HexKey>()
             credentials.forEach { (publicKeyHex, credential) ->
                 when (credential) {
                     is NostrCredential.Secret -> {
                         val wallet = walletsByPublicKey[publicKeyHex]
                         val stored = if (wallet != null) Mnemonic(wallet, credential.privateKey) else nostrSecret(credential.privateKey)
-                        if (stored.nostrPublicKey == publicKeyHex) merged[stored.id] = stored
+                        if (stored.nostrPublicKey == publicKeyHex) {
+                            merged[stored.id] = stored
+                            listedPublicKeys += publicKeyHex
+                        }
                     }
                     is NostrCredential.Public -> {
-                        if (publicKeyHex in walletsByPublicKey) {
-                            log.w { "public credential for a key a seed derives; the next repair upgrades it" }
-                        } else {
-                            val stored = runCatching { nostrPublic(publicKeyHex) }.getOrNull()
-                            if (stored != null) merged[stored.id] = stored
+                        when {
+                            publicKeyHex in walletsByPublicKey ->
+                                log.w { "public credential for a key a seed derives; the next repair upgrades it" }
+                            publicKeyHex in remoteSigners ->
+                                log.w { "public credential for a key backed by a remote signer; remote signer takes precedence" }
+                            else -> {
+                                val stored = runCatching { nostrPublic(publicKeyHex) }.getOrNull()
+                                if (stored != null) {
+                                    merged[stored.id] = stored
+                                    listedPublicKeys += publicKeyHex
+                                }
+                            }
                         }
+                    }
+                }
+            }
+            remoteSigners.forEach { (publicKeyHex, config) ->
+                if (publicKeyHex in listedPublicKeys || publicKeyHex in walletsByPublicKey) {
+                    log.w { "remote signer entry for a key already held locally; local secret takes precedence" }
+                } else if (config.userPublicKey == publicKeyHex) {
+                    val stored = runCatching { remoteSigner(config) }.getOrNull()
+                    if (stored != null) {
+                        merged[stored.id] = stored
+                        listedPublicKeys += publicKeyHex
                     }
                 }
             }
