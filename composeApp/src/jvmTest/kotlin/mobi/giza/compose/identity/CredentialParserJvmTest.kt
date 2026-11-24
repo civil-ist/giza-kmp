@@ -201,4 +201,20 @@ class CredentialParserJvmTest {
         val words = mobi.giza.compose.identity.recoverycode.RecoveryCodeKeys.words(parsed.code).joinToString(" ")
         assertEquals(codePublicKey, assertIs<SignInCredential.RecoveryPhrase>(recognised(words)).nostrPublicKey)
     }
+
+    // --- NIP-46 bunker:// URIs ---
+
+    @Test
+    fun `a valid bunker URI is recognised and preserves secret case`() {
+        val uri = "bunker://$publicKey?relay=wss://relay.twentyone.ist&relay=wss://relay.nsec.app&secret=AbCdEf123"
+        val parsed = assertIs<CredentialParser.Result.BunkerUri>(CredentialParser.parse("  $uri\n"))
+        assertEquals(uri, parsed.uri)
+    }
+
+    @Test
+    fun `a malformed bunker URI or one without relays is refused as InvalidBunkerUri`() {
+        assertEquals(CredentialProblem.InvalidBunkerUri, refused("bunker://$publicKey"))
+        assertEquals(CredentialProblem.InvalidBunkerUri, refused("bunker://not-a-pubkey?relay=wss://relay.twentyone.ist"))
+        assertEquals(CredentialProblem.InvalidBunkerUri, refused("bunker://"))
+    }
 }

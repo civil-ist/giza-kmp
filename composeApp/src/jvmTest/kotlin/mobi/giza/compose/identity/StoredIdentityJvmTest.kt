@@ -5,6 +5,7 @@ import fr.acinq.bitcoin.PrivateKey
 import fr.acinq.phoenix.data.UserWallet
 import fr.acinq.phoenix.data.WalletId
 import fr.acinq.phoenix.security.NostrCredential
+import mobi.giza.compose.identity.remote.RemoteSignerConfig
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
@@ -202,5 +203,53 @@ class StoredIdentityJvmTest {
         )
 
         assertEquals(mapOf(codeWallet.walletId to code), parsed)
+    }
+
+    @Test
+    fun `a remote signer gets the same id as its public key and secret, and sits between them in precedence`() {
+        val remoteConfig = RemoteSignerConfig(
+            userPublicKey = readOnlyKey,
+            remoteSignerPublicKey = bareKey.publicKey().xOnly().value.toHex(),
+            relays = listOf("wss://relay.twentyone.ist"),
+            clientPrivateKey = PrivateKey(ByteVector32("04".repeat(32))),
+            hostKeySeed = ByteArray(32) { 0x05 },
+        )
+
+        assertEquals(
+            StoredIdentity.nostrPublic(readOnlyKey).id,
+            StoredIdentity.remoteSigner(remoteConfig).id,
+        )
+
+        // Remote signer takes precedence over read-only public entry for the same pubkey.
+        val upgradedFromPublic = StoredIdentity.merge(
+            wallets = emptyMap(),
+            credentials = mapOf(readOnlyKey to NostrCredential.Public),
+            remoteSigners = mapOf(readOnlyKey to remoteConfig),
+        )
+        assertEquals(1, upgradedFromPublic.size)
+        val remote = assertIs<StoredIdentity.RemoteSigner>(upgradedFromPublic.values.single())
+        assertEquals(IdentityKind.RemoteSigner, remote.kind)
+        assertEquals(remoteConfig, remote.config)
+
+        // Local secret takes precedence over remote signer for the same pubkey.
+        val barePub = bareKey.publicKey().xOnly().value.toHex()
+        val bareRemote = remoteConfig.copy(userPublicKey = barePub)
+        val overriddenBySecret = StoredIdentity.merge(
+            wallets = emptyMap(),
+            credentials = mapOf(barePub to NostrCredential.Secret(bareKey)),
+            remoteSigners = mapOf(barePub to bareRemote),
+        )
+        assertEquals(1, overriddenBySecret.size)
+        assertIs<StoredIdentity.NostrSecret>(overriddenBySecret.values.single())
+
+        // Wallet seed takes precedence over remote signer for the same pubkey.
+        val walletRemote = remoteConfig.copy(userPublicKey = nip06PublicKey)
+        val overriddenByWallet = StoredIdentity.merge(
+            wallets = mapOf(wallet.walletId to wallet),
+            credentials = emptyMap(),
+            remoteSigners = mapOf(nip06PublicKey to walletRemote),
+        )
+        assertEquals(1, overriddenByWallet.size)
+        assertIs<StoredIdentity.Mnemonic>(overriddenByWallet.values.single())
     }
 }

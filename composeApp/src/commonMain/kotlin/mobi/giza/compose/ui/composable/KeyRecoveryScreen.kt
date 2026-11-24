@@ -51,6 +51,7 @@ import mobi.giza.compose.resources.cloud_backup
 import mobi.giza.compose.resources.download_and_securely_store_everything
 import mobi.giza.compose.resources.emergency_kit
 import mobi.giza.compose.resources.encrypt_and_back_your_recovery_information
+import mobi.giza.compose.resources.key_held_by_remote_signer
 import mobi.giza.compose.resources.key_recovery
 import mobi.giza.compose.resources.not_backed_up_yet
 import mobi.giza.compose.resources.nostr_secret_key
@@ -138,6 +139,7 @@ fun KeyRecoveryScreen(
                         // later is a decision rather than a fall-through. A read-only identity
                         // is never offered this screen (docs/npub-sign-in.md, Phase 5).
                         text = when (activeIdentity?.kind) {
+                            IdentityKind.RemoteSigner -> stringResource(Res.string.key_held_by_remote_signer)
                             IdentityKind.NostrSecret,
                             IdentityKind.NostrPublic -> stringResource(Res.string.these_are_your_keys_keep_them_safe_no_wallet)
                             IdentityKind.Mnemonic,
@@ -184,11 +186,9 @@ fun KeyRecoveryScreen(
                         }
                     )
 
-                    // Nothing to recover: the device holds no secret for this identity. The
-                    // row that leads here is hidden for the kind, so this arm is not reached;
-                    // it exists so that the `when` says so rather than handing a read-only
-                    // identity the phrase option through an `else`.
-                    IdentityKind.NostrPublic -> Unit
+                    // Nothing to recover: the device holds no personal secret for these identities.
+                    IdentityKind.NostrPublic,
+                    IdentityKind.RemoteSigner -> Unit
 
                     // Nine blocks for a profile made from a code. Its 24 words are on the
                     // code's own screen, for other apps; the code is the backup.

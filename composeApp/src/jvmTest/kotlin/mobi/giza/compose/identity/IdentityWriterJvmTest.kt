@@ -39,6 +39,8 @@ import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withTimeout
 import mobi.giza.compose.identity.recoverycode.RecoveryCode
 import mobi.giza.compose.identity.recoverycode.RecoveryCodeKeys
+import mobi.giza.compose.identity.remote.RemoteSignerConfig
+import mobi.giza.compose.identity.remote.RemoteSignerStore
 import mobi.giza.compose.ui.view.model.WritingSeedState
 import okio.FileSystem
 import okio.SYSTEM
@@ -347,6 +349,24 @@ class IdentityWriterJvmTest {
         customElectrumServer = null,
     )
 
+    private fun remoteConfigFor(key: PrivateKey) = RemoteSignerConfig(
+        userPublicKey = key.nostrPublicKeyHex(),
+        remoteSignerPublicKey = PrivateKey(RandomInstance.bytes(32)).nostrPublicKeyHex(),
+        relays = listOf("wss://relay.twentyone.ist"),
+        clientPrivateKey = PrivateKey(RandomInstance.bytes(32)),
+        hostKeySeed = RandomInstance.bytes(32),
+        secret = "pair-secret",
+    )
+
+    private suspend fun writeRemote(config: RemoteSignerConfig) = IdentityWriter.writeRemoteSigner(
+        log = log,
+        phoenixGlobal = phoenixGlobal,
+        globalPrefs = globalPrefs,
+        config = config,
+        isTorEnabled = false,
+        customElectrumServer = null,
+    )
+
     private fun codes() = RecoveryCodeManager.loadAndDecryptOrNull(phoenixGlobal)
 
     @Test
@@ -499,5 +519,47 @@ class IdentityWriterJvmTest {
         )
         assertEquals(made.id, withTimeout(15_000) { outcome.await() }.getOrThrow())
         assertEquals(setOf(npub), credentials()!!.keys)
+    }
+
+    @Test
+    fun `a remote signer is written once, upgrades read-only, upgrades to local nsec, and can be forgotten`() = runBlocking<Unit> {
+        val config = remoteConfigFor(first)
+        val stored = StoredIdentity.remoteSigner(config)
+
+        // Start from read-only npub -> upgrade to remote signer keeps the exact same id.
+        val readOnlyId = assertIs<IdentityWriter.WriteNostrCredentialResult.Written>(writePublic(first)).id
+        val written = assertIs<IdentityWriter.WriteNostrCredentialResult.Written>(writeRemote(config))
+        assertEquals(readOnlyId, written.id)
+        assertEquals(stored.id, written.id)
+        assertEquals(mapOf(config.userPublicKey to config), RemoteSignerStore.loadAndDecryptOrNull(phoenixGlobal))
+        assertFalse(credentials().orEmpty().containsKey(config.userPublicKey), "public entry removed on remote-signer upgrade")
+        assertTrue(FileSystem.SYSTEM.exists(userPrefsFile(stored)))
+
+        // Duplicate remote signer is refused with the same id.
+        assertEquals(
+            stored.id,
+            assertIs<IdentityWriter.WriteNostrCredentialResult.AlreadyExists>(writeRemote(config)).id,
+        )
+
+        // Relay update preserves hostKeySeed and clientPrivateKey.
+        val updatedRelays = listOf("wss://relay.twentyone.ist", "wss://relay.nsec.app")
+        IdentityWriter.updateRemoteSignerRelays(log, phoenixGlobal, config.userPublicKey, updatedRelays)
+        val afterUpdate = RemoteSignerStore.loadAndDecryptOrNull(phoenixGlobal)?.get(config.userPublicKey)
+        assertEquals(updatedRelays, afterUpdate?.relays)
+        assertTrue(config.hostKeySeed.contentEquals(afterUpdate?.hostKeySeed))
+
+        // Forgetting removes the remote signer entry and its preferences.
+        assertIs<IdentityWriter.ForgetNostrCredentialResult.Forgotten>(
+            IdentityWriter.forgetNostrCredential(log, phoenixGlobal, stored.id, config.userPublicKey)
+        )
+        assertEquals(emptyMap(), RemoteSignerStore.loadAndDecryptOrNull(phoenixGlobal))
+        assertFalse(FileSystem.SYSTEM.exists(userPrefsFile(stored)))
+
+        // Re-adding remote signer, then importing its local nsec upgrades and removes remote-signer entry.
+        assertIs<IdentityWriter.WriteNostrCredentialResult.Written>(writeRemote(config))
+        val secretUpgrade = assertIs<IdentityWriter.WriteNostrCredentialResult.Written>(write(first))
+        assertEquals(stored.id, secretUpgrade.id)
+        assertEquals(emptyMap(), RemoteSignerStore.loadAndDecryptOrNull(phoenixGlobal))
+        assertEquals(NostrCredential.Secret(first), credentials()?.get(config.userPublicKey))
     }
 }

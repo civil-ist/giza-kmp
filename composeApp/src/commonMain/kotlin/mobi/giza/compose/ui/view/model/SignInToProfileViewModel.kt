@@ -15,12 +15,16 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import mobi.giza.compose.identity.CredentialParser
 import mobi.giza.compose.identity.CredentialProblem
 import mobi.giza.compose.identity.IdentityWriter
 import mobi.giza.compose.identity.SignInCredential
+import mobi.giza.compose.identity.remote.NostrConnectPairing
+import mobi.giza.compose.identity.remote.RemoteSignerConfig
+import mobi.giza.compose.identity.remote.RemoteSignerPool
 import mobi.giza.compose.repository.NostrRepository
 import mobi.giza.compose.ui.view.state.SignInToProfileUIState
 import mobi.giza.compose.ui.view.state.form.SignInToProfileFormState
@@ -28,13 +32,11 @@ import mobi.giza.compose.identity.recoverycode.RecoveryCode
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 
 /**
- * Signs in with something the user already has: a recovery phrase, an nsec, or -- to
- * look and not sign -- an npub.
+ * Signs in with something the user already has: a recovery phrase, an nsec, a NIP-46 remote
+ * signer (`bunker://` URI or `nostrconnect://` QR), or -- to look and not sign -- an npub.
  *
- * The three writers are injected as functions rather than reached for, so the commit
- * can be driven in a test without a key store, and because the recovery-phrase writer
- * is `SovereignWalletViewModel.writeSeed`, which lives in another view model and drives
- * a state machine of its own.
+ * The writers and remote-signer connectors are injected as functions rather than reached for,
+ * so the commit and pairing flows can be driven in tests without a key store or live relays.
  *
  * What this does not do is decide where the user goes next. It writes the credential, plants
  * the placeholder account, and hands the new id to [onSignedIn]; the nav host re-lists
@@ -54,6 +56,15 @@ class SignInToProfileViewModel(
         onError: (WritingSeedState.Error) -> Unit,
     ) -> Unit,
     private val writeRecoveryCode: suspend (RecoveryCode) -> IdentityWriter.WriteRecoveryCodeResult,
+    private val writeRemoteSigner: suspend (RemoteSignerConfig) -> IdentityWriter.WriteNostrCredentialResult = {
+        IdentityWriter.WriteNostrCredentialResult.CannotLoadKeys
+    },
+    private val connectBunkerUri: suspend (String) -> RemoteSignerConfig = {
+        throw IllegalStateException("Remote signer is not configured")
+    },
+    private val startNostrConnectPairing: (List<String>) -> NostrConnectPairing = {
+        throw IllegalStateException("Remote signer is not configured")
+    },
     val signInToProfileFormState: SignInToProfileFormState = SignInToProfileFormState(),
 ) : ViewModel() {
 
@@ -70,6 +81,15 @@ class SignInToProfileViewModel(
                 onError: (WritingSeedState.Error) -> Unit,
             ) -> Unit,
             writeRecoveryCode: suspend (RecoveryCode) -> IdentityWriter.WriteRecoveryCodeResult,
+            writeRemoteSigner: suspend (RemoteSignerConfig) -> IdentityWriter.WriteNostrCredentialResult = {
+                IdentityWriter.WriteNostrCredentialResult.CannotLoadKeys
+            },
+            connectBunkerUri: suspend (String) -> RemoteSignerConfig = {
+                throw IllegalStateException("Remote signer is not configured")
+            },
+            startNostrConnectPairing: (List<String>) -> NostrConnectPairing = {
+                throw IllegalStateException("Remote signer is not configured")
+            },
         ): ViewModelProvider.Factory = viewModelFactory {
             initializer {
                 SignInToProfileViewModel(
@@ -78,6 +98,9 @@ class SignInToProfileViewModel(
                     writeNostrPublicKey = writeNostrPublicKey,
                     writeRecoveryPhrase = writeRecoveryPhrase,
                     writeRecoveryCode = writeRecoveryCode,
+                    writeRemoteSigner = writeRemoteSigner,
+                    connectBunkerUri = connectBunkerUri,
+                    startNostrConnectPairing = startNostrConnectPairing,
                 )
             }
         }
@@ -96,7 +119,10 @@ class SignInToProfileViewModel(
      */
     val typoSuggestion: MutableState<RecoveryCode.Parse.Typo?> = mutableStateOf(null)
 
-    /** Reads the field and either moves to [SignInToProfileUIState.Confirm] or marks the field. */
+    private var activeConnectJob: Job? = null
+    private var activePairing: NostrConnectPairing? = null
+
+    /** Reads the field and either moves to [SignInToProfileUIState.Confirm], starts a bunker handshake, or marks the field. */
     fun recognise() {
         when (val result = CredentialParser.parse(signInToProfileFormState.textFieldForm.textFieldState.text.toString())) {
             is CredentialParser.Result.Refused -> {
@@ -107,6 +133,11 @@ class SignInToProfileViewModel(
                 inputProblem.value = null
                 typoSuggestion.value = null
                 uiState.value = SignInToProfileUIState.Confirm(result.credential)
+            }
+            is CredentialParser.Result.BunkerUri -> {
+                inputProblem.value = null
+                typoSuggestion.value = null
+                connectBunker(result.uri)
             }
         }
     }
@@ -122,8 +153,82 @@ class SignInToProfileViewModel(
         recognise()
     }
 
+    private fun connectBunker(uri: String) {
+        cancelRemoteConnect()
+        uiState.value = SignInToProfileUIState.Connecting
+        activeConnectJob = viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val config = connectBunkerUri(uri)
+                withContext(Dispatchers.Main) {
+                    uiState.value = SignInToProfileUIState.Confirm(SignInCredential.RemoteSigner(config))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                logger.w("NIP-46 bunker connection failed", e)
+                withContext(Dispatchers.Main) {
+                    uiState.value = SignInToProfileUIState.Error(CredentialProblem.RemoteSignerFailed)
+                }
+            }
+        }
+    }
+
+    /** Generates a `nostrconnect://` QR pairing session and awaits remote-signer approval. */
+    fun startQrConnect(relays: List<String> = RemoteSignerPool.DEFAULT_PAIRING_RELAYS) {
+        cancelRemoteConnect()
+        inputProblem.value = null
+        typoSuggestion.value = null
+        val pairing = try {
+            startNostrConnectPairing(relays)
+        } catch (e: Throwable) {
+            logger.w("Could not start nostrconnect pairing", e)
+            uiState.value = SignInToProfileUIState.Error(CredentialProblem.RemoteSignerFailed)
+            return
+        }
+        activePairing = pairing
+        uiState.value = SignInToProfileUIState.RemoteConnectQr(uri = pairing.uri, relays = pairing.relays)
+        activeConnectJob = viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val config = pairing.awaitPaired()
+                withContext(Dispatchers.Main) {
+                    activePairing = null
+                    uiState.value = SignInToProfileUIState.Confirm(SignInCredential.RemoteSigner(config))
+                }
+            } catch (e: CancellationException) {
+                pairing.cancel()
+                throw e
+            } catch (e: Throwable) {
+                pairing.cancel()
+                logger.w("NIP-46 nostrconnect pairing failed", e)
+                withContext(Dispatchers.Main) {
+                    activePairing = null
+                    uiState.value = SignInToProfileUIState.Error(CredentialProblem.RemoteSignerFailed)
+                }
+            }
+        }
+    }
+
+    /** Cancels any in-flight `bunker://` handshake or `nostrconnect://` QR session and returns to input. */
+    fun cancelQrConnect() {
+        cancelRemoteConnect()
+        uiState.value = SignInToProfileUIState.InputPrompt
+    }
+
+    private fun cancelRemoteConnect() {
+        activeConnectJob?.cancel()
+        activeConnectJob = null
+        activePairing?.cancel()
+        activePairing = null
+    }
+
+    override fun onCleared() {
+        cancelRemoteConnect()
+        super.onCleared()
+    }
+
     /** Back to the field, keeping what was typed. */
     fun useADifferentKey() {
+        cancelRemoteConnect()
         uiState.value = SignInToProfileUIState.InputPrompt
     }
 
@@ -172,6 +277,8 @@ class SignInToProfileViewModel(
                 logger.e("could not write the recovery code", e)
                 Outcome.Failed(CredentialProblem.CouldNotWrite)
             }
+
+            is SignInCredential.RemoteSigner -> write("remote signer") { writeRemoteSigner(credential.config) }
 
             is SignInCredential.RecoveryPhrase -> {
                 // Callback-shaped writer, awaited: the seed writer drives WritingSeedState and

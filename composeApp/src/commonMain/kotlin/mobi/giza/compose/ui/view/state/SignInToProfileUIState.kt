@@ -11,8 +11,14 @@ import mobi.giza.compose.identity.SignInCredential
  * here -- where there is no field to put the message under.
  */
 sealed interface SignInToProfileUIState {
-    /** The field, waiting for a recovery phrase or an nsec. */
+    /** The field, waiting for a recovery phrase, nsec, npub, or bunker:// URI. */
     data object InputPrompt : SignInToProfileUIState
+
+    /** Performing the NIP-46 connect + get_public_key handshake for a pasted bunker:// URI. */
+    data object Connecting : SignInToProfileUIState
+
+    /** Showing a nostrconnect:// QR code and URI while awaiting approval from Amber / another signer. */
+    data class RemoteConnectQr(val uri: String, val relays: List<String>) : SignInToProfileUIState
 
     /**
      * What was recognised, and the npub it signs as, before anything is written. This is

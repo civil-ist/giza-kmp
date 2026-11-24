@@ -4,6 +4,7 @@ import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.core.toHexKey
 import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
+import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerInternal
 import fr.acinq.bitcoin.ByteVector32
 import fr.acinq.bitcoin.PrivateKey
 import fr.acinq.phoenix.managers.nostrPublicKeyHex
@@ -26,6 +27,7 @@ import mobi.giza.compose.database.model.UnsignedNostrEvent
 import mobi.giza.compose.database.model.intermdiate.LocalAccount
 import mobi.giza.compose.identity.Identity
 import mobi.giza.compose.identity.IdentityKind
+import mobi.giza.compose.identity.remote.RemoteSignerConfig
 import mobi.giza.compose.identity.toWalletId
 import mobi.giza.compose.repository.NostrRepository
 import mobi.giza.compose.ui.composable.navigation.routes.SovereignWalletStartupRoute
@@ -284,6 +286,51 @@ class NavigationIdentityRoutingJvmTest {
                 userPrefs = prefs,
                 internalPrefs = internal,
             )
+        }
+    }
+
+    @Test
+    fun `a remote signer identity can sign, holds no local personal key, exposes its hostKeySeed, and routes to ProfileLoaded`() {
+        val seed = ByteArray(32) { 0x42 }
+        val config = RemoteSignerConfig(
+            userPublicKey = privateKey.nostrPublicKeyHex(),
+            remoteSignerPublicKey = privateKey.nostrPublicKeyHex(),
+            relays = listOf("wss://relay.twentyone.ist"),
+            clientPrivateKey = PrivateKey(ByteVector32("09".repeat(32))),
+            hostKeySeed = seed,
+        )
+        val fakeSigner = NostrSignerInternal(KeyPair(privKey = privateKey.value.toByteArray()))
+        val identity = Identity.remoteSigner(
+            id = privateKey.publicKey().xOnly().toWalletId(),
+            config = config,
+            signer = fakeSigner,
+            userPrefs = UserPrefs(prefsStore("user")),
+            internalPrefs = InternalPrefs(prefsStore("internal")),
+        )
+
+        assertEquals(IdentityKind.RemoteSigner, identity.kind)
+        assertTrue(identity.canSign)
+        assertFalse(identity.hasLocalSecret)
+        assertNull(identity.nostrPrivateKey)
+        assertTrue(seed.contentEquals(identity.hostKeySeed))
+        assertEquals(fakeSigner, identity.signer)
+        assertNull(identity.toKeyPair().privKey)
+        assertEquals(identity.nostrPublicKey, identity.toKeyPair().pubKey.toHexKey())
+
+        val scope = CoroutineScope(Job())
+        val viewModel = NavigationViewModel(
+            activeIdentityStateFlow = MutableStateFlow<Identity?>(identity),
+            initialNavigationUIState = stranded,
+            nostrRepository = Device(listOf(syncedAccount(identity.nostrPublicKey))),
+            scope = scope,
+        )
+        try {
+            val destination = runBlocking {
+                withTimeout(15_000) { viewModel.navigationUIState.first { it != stranded } }
+            }
+            assertEquals(NavigationUIState.ProfileLoaded(publicKey = identity.nostrPublicKey), destination)
+        } finally {
+            scope.cancel()
         }
     }
 }

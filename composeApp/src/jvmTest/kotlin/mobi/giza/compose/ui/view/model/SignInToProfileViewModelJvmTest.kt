@@ -9,6 +9,7 @@ import mobi.giza.compose.identity.CredentialProblem
 import mobi.giza.compose.identity.IdentityWriter
 import mobi.giza.compose.identity.SignInCredential
 import mobi.giza.compose.identity.StoredIdentity
+import mobi.giza.compose.identity.remote.RemoteSignerConfig
 import mobi.giza.compose.repository.NostrRepository
 import mobi.giza.compose.identity.recoverycode.RecoveryCode
 import mobi.giza.compose.ui.view.state.SignInToProfileUIState
@@ -39,6 +40,14 @@ class SignInToProfileViewModelJvmTest {
     private val nostrSecret = SignInCredential.NostrSecret(privateKey, publicKey)
     private val recoveryPhrase = SignInCredential.RecoveryPhrase(words, publicKey)
     private val nostrPublicKey = SignInCredential.NostrPublicKey(publicKey)
+    private val remoteSignerConfig = RemoteSignerConfig(
+        userPublicKey = publicKey,
+        remoteSignerPublicKey = publicKey,
+        relays = listOf("wss://relay.twentyone.ist"),
+        clientPrivateKey = PrivateKey(ByteVector32("05".repeat(32))),
+        hostKeySeed = ByteArray(32) { 0x06 },
+    )
+    private val remoteSigner = SignInCredential.RemoteSigner(remoteSignerConfig)
 
     /** Records the order of effects; throws on anything the sign-in should not touch. */
     private class Recorder : NostrRepository by NostrRepository.NO_OP_NOSTR_REPOSITORY {
@@ -52,6 +61,7 @@ class SignInToProfileViewModelJvmTest {
         recorder: Recorder,
         nostrKeyOutcome: () -> IdentityWriter.WriteNostrCredentialResult = { IdentityWriter.WriteNostrCredentialResult.Written(id) },
         publicKeyOutcome: () -> IdentityWriter.WriteNostrCredentialResult = { IdentityWriter.WriteNostrCredentialResult.Written(id) },
+        remoteSignerOutcome: () -> IdentityWriter.WriteNostrCredentialResult = { IdentityWriter.WriteNostrCredentialResult.Written(id) },
         seedOutcome: ((WalletId) -> Unit, (WritingSeedState.Error) -> Unit) -> Unit = { onWritten, _ -> onWritten(id) },
         codeOutcome: () -> IdentityWriter.WriteRecoveryCodeResult = { IdentityWriter.WriteRecoveryCodeResult.Written(id, isNew = true) },
     ) = SignInToProfileViewModel(
@@ -60,6 +70,7 @@ class SignInToProfileViewModelJvmTest {
         writeNostrPublicKey = { recorder.effects += "writeNostrPublicKey"; publicKeyOutcome() },
         writeRecoveryPhrase = { _, onWritten, onError -> recorder.effects += "writeRecoveryPhrase"; seedOutcome(onWritten, onError) },
         writeRecoveryCode = { recorder.effects += "writeRecoveryCode"; codeOutcome() },
+        writeRemoteSigner = { recorder.effects += "writeRemoteSigner"; remoteSignerOutcome() },
     )
 
     @Test
@@ -200,5 +211,28 @@ class SignInToProfileViewModelJvmTest {
         assertIs<SignInCredential.RecoveryCode>(confirm.credential)
         assertEquals(null, viewModel.typoSuggestion.value)
         assertEquals(emptyList(), recorder.effects, "nothing written by accepting a suggestion")
+    }
+
+    @Test
+    fun `a remote signer is written, then its account is planted, then the id comes back`() = runBlocking {
+        val recorder = Recorder()
+
+        val outcome = viewModel(recorder).commit(remoteSigner)
+
+        assertEquals(SignInToProfileViewModel.Outcome.SignedIn(id), outcome)
+        assertEquals(listOf("writeRemoteSigner", "signInToProfile:$publicKey"), recorder.effects)
+    }
+
+    @Test
+    fun `a remote signer already on the device is refused without planting an account`() = runBlocking {
+        val recorder = Recorder()
+
+        val outcome = viewModel(
+            recorder,
+            remoteSignerOutcome = { IdentityWriter.WriteNostrCredentialResult.AlreadyExists(alreadyHere) },
+        ).commit(remoteSigner)
+
+        assertEquals(SignInToProfileViewModel.Outcome.Failed(CredentialProblem.AlreadyOnThisDevice, alreadyHere), outcome)
+        assertEquals(listOf("writeRemoteSigner"), recorder.effects)
     }
 }

@@ -203,6 +203,7 @@ fun GizaNavHost(
         factory = SovereignWalletViewModel.factory(
             phoenixGlobal = phoenixGlobal,
             activeIdentityState = runtime.activeIdentity,
+            remoteSignerPool = runtime.remoteSignerPool,
         )
     )
 
@@ -719,6 +720,9 @@ fun GizaNavHost(
                         )
                     },
                     writeRecoveryCode = { code -> sovereignWalletViewModel.writeRecoveryCode(code) },
+                    writeRemoteSigner = { config -> sovereignWalletViewModel.writeRemoteSigner(config) },
+                    connectBunkerUri = { uri -> runtime.remoteSignerPool.connectBunkerUri(uri) },
+                    startNostrConnectPairing = { relays -> runtime.remoteSignerPool.startNostrConnectPairing(relays) },
                     onNavigateBack = {
                         navController.popBackStack()
                     },

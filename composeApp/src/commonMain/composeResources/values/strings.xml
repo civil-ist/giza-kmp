@@ -1009,4 +1009,19 @@
     <string name="duration_days">%1$d days</string>
     <string name="duration_one_week">1 week</string>
     <string name="duration_weeks">%1$d weeks</string>
+    <!-- NIP-46 remote signer -->
+    <string name="remote_signer">Remote signer</string>
+    <string name="connect_with_remote_signer">Connect with remote signer</string>
+    <string name="scan_with_amber_or_remote_signer">Scan this code with Amber or another NIP-46 signer, or copy the link below.</string>
+    <string name="waiting_for_remote_signer">Waiting for approval on your remote signer…</string>
+    <string name="connecting_to_remote_signer">Connecting to remote signer…</string>
+    <string name="copy_connection_link">Copy connection link</string>
+    <string name="connection_link_copied">Connection link copied</string>
+    <string name="remote_signer_relays">Signer relays</string>
+    <string name="recognised_as_a_remote_signer">Connected to a remote signer. Your personal key stays on your signer; group host keys stay on this device.</string>
+    <string name="that_bunker_link_is_not_valid">That bunker link is not valid. Check that it starts with bunker:// and includes at least one relay.</string>
+    <string name="could_not_connect_to_remote_signer">Could not connect to the remote signer. Make sure it is open, approved the connection, and can reach the relay.</string>
+    <string name="key_held_by_remote_signer">This profile signs through a remote signer. Your personal key is not stored on this device.</string>
+    <string name="recovery_phrase_nsec_npub_or_bunker">Recovery phrase, nsec, npub or bunker</string>
+    <string name="twelve_words_nsec1_npub1_or_bunker">Twelve words, nsec1…, npub1… or bunker://…</string>
 </resources>
