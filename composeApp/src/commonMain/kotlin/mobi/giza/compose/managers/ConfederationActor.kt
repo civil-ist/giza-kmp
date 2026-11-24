@@ -23,6 +23,13 @@ class ConfederationActor(
 ) {
     val userPublicKey: HexKey get() = signer.pubKey
 
+    /**
+     * True when signing happens in-process without network or human approval latency.
+     * Remote NIP-46 signers return false so callers avoid holding Room's single SQLite writer
+     * connection across remote signing round-trips.
+     */
+    val isLocalSigner: Boolean get() = signer is NostrSignerInternal
+
     init {
         require(hostKeySeed.size == 32) { "hostKeySeed must be 32 bytes" }
     }

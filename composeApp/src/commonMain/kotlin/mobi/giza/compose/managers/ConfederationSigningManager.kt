@@ -96,8 +96,19 @@ object ConfederationSigningManager {
      * writer is the transaction's own, re-entered; elsewhere this waits for it, and each statement
      * inside commits as it did before, since holding the connection opens no transaction.
      */
-    private suspend fun <T> locked(database: GizaDatabase, block: suspend () -> T): T =
+    private suspend fun <T> locked(
+        database: GizaDatabase,
+        holdWriter: Boolean = true,
+        block: suspend () -> T,
+    ): T = if (holdWriter) {
         database.useWriterConnection { mutex.withLock { lockedForTest?.invoke(); block() } }
+    } else {
+        // Remote signers (NIP-46) never enter receive() from inside NostrDao's @Transaction
+        // (they record in the room via recordFromRoomOnly and drain afterward via drainHeard),
+        // so holding Room's single writer connection across user-approved signing round-trips
+        // is unnecessary and would starve concurrent DB writers while waiting for approval.
+        mutex.withLock { lockedForTest?.invoke(); block() }
+    }
 
     /** Run by [locked] with the lock held, before its block: where a test holds one path while another moves. */
     internal var lockedForTest: (suspend () -> Unit)? = null
@@ -265,7 +276,7 @@ object ConfederationSigningManager {
         actor: ConfederationActor,
         createdAt: Long = Clock.System.now().epochSeconds,
         vouchers: List<Event>,
-    ): ConfederationSigningAttempt = locked(database) {
+    ): ConfederationSigningAttempt = locked(database, holdWriter = actor.isLocalSigner) {
         val roomId = confederationId
         val held = held(database, roomId) ?: throw IllegalStateException("This device holds no record of this confederation")
         val sender = Sender(actor)
@@ -455,7 +466,7 @@ object ConfederationSigningManager {
      * One signed event out of an envelope about [confederationId]: verified before anything else, then
      * filed as a voucher, or as a message of the attempt it names.
      */
-    private suspend fun receive(database: GizaDatabase, sender: Sender, confederationId: HexKey, signed: Event, userPublicKey: HexKey) = locked(database) {
+    private suspend fun receive(database: GizaDatabase, sender: Sender, confederationId: HexKey, signed: Event, userPublicKey: HexKey) = locked(database, holdWriter = sender.actor.isLocalSigner) {
         if (!signed.verify()) {
             logger.w("A carried event ${signed.id.take(8)} does not verify as ${signed.pubKey.take(8)}'s; dropping")
             return@locked
@@ -604,7 +615,7 @@ object ConfederationSigningManager {
         resumeRunning(database, userPublicKey, ConfederationActor.local(nostrPrivateKey))
 
     /** Suspending [ConfederationActor] variant of [resumeRunning]. */
-    suspend fun resumeRunning(database: GizaDatabase, userPublicKey: HexKey, actor: ConfederationActor): Int = locked(database) {
+    suspend fun resumeRunning(database: GizaDatabase, userPublicKey: HexKey, actor: ConfederationActor): Int = locked(database, holdWriter = actor.isLocalSigner) {
         val sender = Sender(actor)
         val running = database.confederationCeremonyDao().getRunningAttempts(userPublicKey)
         running.forEach { attempt ->
@@ -634,7 +645,7 @@ object ConfederationSigningManager {
             }
         }
 
-        locked(database) {
+        locked(database, holdWriter = actor.isLocalSigner) {
             dao.getRunningAttempts(userPublicKey).forEach { attempt ->
                 runCatching {
                     val held = held(database, attempt.confederationId) ?: return@forEach

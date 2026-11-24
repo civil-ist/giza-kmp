@@ -1,5 +1,6 @@
 package mobi.giza.compose.managers
 
+import androidx.room3.useWriterConnection
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.core.hexToByteArray
@@ -18,8 +19,12 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import mobi.giza.compose.database.model.ConfederationCeremonyStage
 import mobi.giza.compose.database.model.ConfederationSigningStage
 import mobi.giza.compose.extensions.toHex
@@ -60,6 +65,7 @@ class ConfederationRemoteSignerJvmTest {
 
     private class CountingRemoteSigner(
         private val delegate: NostrSignerInternal,
+        var onBeforeSign: (suspend (Int) -> Unit)? = null,
     ) : NostrSigner(delegate.pubKey) {
         var forbidCalls: Boolean = false
         val signedKinds = mutableListOf<Int>()
@@ -74,6 +80,7 @@ class ConfederationRemoteSignerJvmTest {
             content: String,
         ): T {
             check(!forbidCalls) { "Remote signer sign(kind=$kind) must not run inside a DB transaction" }
+            onBeforeSign?.invoke(kind)
             signedKinds += kind
             return delegate.sign(createdAt, kind, tags, content)
         }
@@ -262,17 +269,39 @@ class ConfederationRemoteSignerJvmTest {
         }
         network.devices.values.forEach { d -> vouchers.forEach { ConfederationProfileManager.recordVoucher(d.db, it) } }
 
-        val attempt = ConfederationSigningManager.propose(
-            database = remoteDevice.db,
-            confederationId = confederation.id,
-            userPublicKey = remoteDevice.person,
-            kind = TextNoteEvent.KIND,
-            tags = emptyArray(),
-            content = content,
-            actor = remoteActor,
-            createdAt = change.event.createdAt,
-            vouchers = vouchers,
-        )
+        val signEntered = CompletableDeferred<Unit>()
+        val allowSign = CompletableDeferred<Unit>()
+        remoteSigner.onBeforeSign = { kind ->
+            if (kind == ConfederationSigningEvents.PROPOSAL && !signEntered.isCompleted) {
+                signEntered.complete(Unit)
+                allowSign.await()
+            }
+        }
+
+        val proposeJob = async(Dispatchers.Default) {
+            ConfederationSigningManager.propose(
+                database = remoteDevice.db,
+                confederationId = confederation.id,
+                userPublicKey = remoteDevice.person,
+                kind = TextNoteEvent.KIND,
+                tags = emptyArray(),
+                content = content,
+                actor = remoteActor,
+                createdAt = change.event.createdAt,
+                vouchers = vouchers,
+            )
+        }
+        withTimeout(5_000) { signEntered.await() }
+        // While remote signing is suspended awaiting Amber approval, Room's writer connection
+        // must remain free for concurrent app writes (no writer-pool starvation).
+        val writerAcquired = withTimeout(2_000) {
+            remoteDevice.db.useWriterConnection { true }
+        }
+        assertTrue(writerAcquired, "Room writer connection must stay free while awaiting remote signer approval")
+        allowSign.complete(Unit)
+        remoteSigner.onBeforeSign = null
+
+        val attempt = proposeJob.await()
         pumpWithRemoteDevice(remoteDevice, remoteActor, remoteSigner)
 
         val attempts = network.devices.values.associate {
