@@ -284,7 +284,6 @@ class RemoteSignerPool(
         /** Default relays offered for `nostrconnect://` QR pairing. */
         val DEFAULT_PAIRING_RELAYS: List<String> = listOf(
             "wss://relay.twentyone.ist",
-            "wss://relay.nsec.app",
             "wss://bucket.coracle.social",
         )
 
