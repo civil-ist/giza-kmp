@@ -1777,14 +1777,26 @@ abstract class NostrDao(
                         // docs/confederation.md, Phase 14.
                         ConfederationSigningEvents.isSigningKind(innerEvent.kind) -> {
                             val localSecret = activeKeyPair.privKey
-                            if (ExperimentalFeatures.confederation && localSecret != null) {
-                                ConfederationSigningManager.process(
-                                    database = database,
-                                    localChatRoom = localChatRoom,
-                                    innerEvent = innerEvent,
-                                    userPublicKey = activeKeyPair.pubKey.toHex(),
-                                    nostrPrivateKey = localSecret,
-                                )
+                            if (ExperimentalFeatures.confederation) {
+                                if (localSecret != null) {
+                                    ConfederationSigningManager.process(
+                                        database = database,
+                                        localChatRoom = localChatRoom,
+                                        innerEvent = innerEvent,
+                                        userPublicKey = activeKeyPair.pubKey.toHex(),
+                                        nostrPrivateKey = localSecret,
+                                    )
+                                } else if (signer != null && effectiveHostSeed != null) {
+                                    // Remote signer: record inside the transaction without any
+                                    // NIP-46 network calls; DatabaseNostrRepository drains heard
+                                    // confederation signing messages after the lock releases.
+                                    ConfederationSigningManager.recordFromRoomOnly(
+                                        database = database,
+                                        localChatRoom = localChatRoom,
+                                        innerEvent = innerEvent,
+                                        userPublicKey = activeKeyPair.pubKey.toHex(),
+                                    )
+                                }
                             }
                         }
 
@@ -1792,14 +1804,23 @@ abstract class NostrDao(
                         // carried in by its admin. docs/confederation-dkg-inboxes.md, Phase 4.
                         ConfederationRitualEvents.isRitualKind(innerEvent.kind) -> {
                             val localSecret = activeKeyPair.privKey
-                            if (ExperimentalFeatures.confederation && localSecret != null) {
-                                ConfederationRitualManager.processFromRoom(
-                                    database = database,
-                                    groupRoom = localChatRoom,
-                                    envelope = innerEvent,
-                                    userPublicKey = activeKeyPair.pubKey.toHex(),
-                                    nostrPrivateKey = localSecret,
-                                )
+                            if (ExperimentalFeatures.confederation) {
+                                if (localSecret != null) {
+                                    ConfederationRitualManager.processFromRoom(
+                                        database = database,
+                                        groupRoom = localChatRoom,
+                                        envelope = innerEvent,
+                                        userPublicKey = activeKeyPair.pubKey.toHex(),
+                                        nostrPrivateKey = localSecret,
+                                    )
+                                } else if (signer != null && effectiveHostSeed != null) {
+                                    ConfederationRitualManager.recordFromRoomOnly(
+                                        database = database,
+                                        groupRoom = localChatRoom,
+                                        envelope = innerEvent,
+                                        userPublicKey = activeKeyPair.pubKey.toHex(),
+                                    )
+                                }
                             }
                         }
 

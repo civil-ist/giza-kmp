@@ -6,7 +6,8 @@ import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.core.toHexKey
 import com.vitorpamplona.quartz.nip01Core.crypto.EventHasher
 import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
-import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerSync
+import com.vitorpamplona.quartz.nip01Core.signers.NostrSigner
+import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerInternal
 import com.vitorpamplona.quartz.nip01Core.relay.normalizer.NormalizedRelayUrl
 import com.vitorpamplona.quartz.nip59Giftwrap.seals.SealEvent
 import com.vitorpamplona.quartz.utils.TimeUtils
@@ -109,11 +110,11 @@ object ConfederationBridge {
     private val LOOK_AGAIN: Duration = 5.seconds
 
     /** Sweeps every [LOOK_AGAIN] for as long as it runs. */
-    suspend fun observe(database: GizaDatabase, keyPair: KeyPair) {
-        val secret = keyPair.privKey ?: return
+    suspend fun observe(database: GizaDatabase, keyPair: KeyPair, signer: NostrSigner? = null) {
+        val activeSigner = signer ?: keyPair.privKey?.let { NostrSignerInternal(KeyPair(privKey = it)) } ?: return
         val me = keyPair.pubKey.toHexKey()
         while (true) {
-            runCatching { sweep(database, me, secret) }.onFailure {
+            runCatching { sweep(database, me, activeSigner) }.onFailure {
                 if (it is CancellationException) throw it
                 logger.e("Could not carry confederation messages", it)
             }
@@ -186,7 +187,11 @@ object ConfederationBridge {
      * Carries everything due, in envelopes per group, scope and direction, each up to the byte budget.
      * Returns how many envelopes went.
      */
-    suspend fun sweep(database: GizaDatabase, userPublicKey: HexKey, nostrPrivateKey: ByteArray, now: Instant = Clock.System.now()): Int = mutex.withLock {
+    suspend fun sweep(database: GizaDatabase, userPublicKey: HexKey, nostrPrivateKey: ByteArray, now: Instant = Clock.System.now()): Int =
+        sweep(database, userPublicKey, NostrSignerInternal(KeyPair(privKey = nostrPrivateKey)), now)
+
+    /** Suspending [NostrSigner] variant supporting both local keys and NIP-46 remote signers. */
+    suspend fun sweep(database: GizaDatabase, userPublicKey: HexKey, signer: NostrSigner, now: Instant = Clock.System.now()): Int = mutex.withLock {
         val dao = database.confederationCeremonyDao()
         val due = dao.getDueCarries(now)
         var sent = 0
@@ -194,7 +199,7 @@ object ConfederationBridge {
             val (groupRoomId, scope, direction) = key
             envelopes(rows.mapNotNull { Event.fromJsonOrNull(it.eventJson) }).forEach { events ->
                 val carried = runCatching {
-                    if (direction == ConfederationCarry.OUT) carryOut(database, groupRoomId, scope, events, userPublicKey, nostrPrivateKey)
+                    if (direction == ConfederationCarry.OUT) carryOut(database, groupRoomId, scope, events, userPublicKey, signer)
                     else carryIn(database, groupRoomId, scope, events, userPublicKey)
                 }.onFailure { if (it is CancellationException) throw it; logger.w(throwable = it) { "Could not carry ${events.size} event(s) for ${groupRoomId.take(8)}" } }
                     .getOrDefault(false)
@@ -238,7 +243,7 @@ object ConfederationBridge {
         scope: CarryScope,
         events: List<Event>,
         userPublicKey: HexKey,
-        nostrPrivateKey: ByteArray,
+        signer: NostrSigner,
     ): Boolean {
         val plan = planOf(database, scope) ?: return false
         val createdAt = TimeUtils.now()
@@ -247,16 +252,17 @@ object ConfederationBridge {
         val id = EventHasher.hashId(userPublicKey, createdAt, scope.envelopeKind, tags, content)
         val rumor = Event(id, userPublicKey, createdAt, scope.envelopeKind, tags, content, "")
         val rumorExpiry = DisappearingMessages.expirationOf(tags, createdAt)
-        val signer = NostrSignerSync(KeyPair(nostrPrivateKey))
+        val rumorJson = InboxSeal.rumorJson(rumor)
         var owed = 0
         plan.groups.forEach { group ->
             val key = inboxKeyOf(database, group) ?: run {
                 logger.w("${group.take(8)} has announced no inbox here; its admins will not hear this envelope from ${groupRoomId.take(8)}")
                 return@forEach
             }
+            val encrypted = signer.nip44Encrypt(rumorJson, key)
             val seal = signer.sign<SealEvent>(
                 TimeUtils.randomWithTwoDays(), InboxSeal.KIND, emptyArray(),
-                InboxWire.encrypt(InboxSeal.rumorJson(rumor), InboxWire.conversationKey(nostrPrivateKey, key)),
+                encrypted,
             )
             val relays = relaysOf(database, group)
             val wrapCreatedAt = TimeUtils.randomWithTwoDays()

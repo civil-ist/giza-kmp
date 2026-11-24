@@ -201,9 +201,13 @@ class DatabaseChatRepository(
     override suspend fun reconcileAdminFlags(): Int = AdminFlags.reconcileAll(database)
 
     override suspend fun followThroughCeremonies(keyPair: KeyPair) = kotlinx.coroutines.coroutineScope {
-        val hostSeed = keyPair.privKey ?: activeIdentity.value
+        val matchingIdentity = activeIdentity.value
             ?.takeIf { it.nostrPublicKey.equals(keyPair.pubKey.toHex(), ignoreCase = true) }
-            ?.hostKeySeed
+        val hostSeed = keyPair.privKey ?: matchingIdentity?.hostKeySeed
+        val signer = matchingIdentity?.signer ?: keyPair.privKey?.let { NostrSignerInternal(KeyPair(privKey = it)) }
+        val confederationActor = if (hostSeed != null && signer != null) {
+            mobi.giza.compose.managers.ConfederationActor(hostSeed, signer)
+        } else null
         launch { CeremonyFollowThrough.observe(database = database, chatRepository = this@DatabaseChatRepository, keyPair = keyPair) }
         // What a governed room's signed changes need after they land: a rotation
         // without a demoted member, a promotion's next steps.
@@ -214,23 +218,27 @@ class DatabaseChatRepository(
         if (ExperimentalFeatures.confederation) {
             // A change to a formed confederation's profile its groups endorsed, signed by the
             // confederation with nobody asked. docs/confederation-profile.md, D6.
-            launch { mobi.giza.compose.managers.ConfederationChangeFollowThrough.observe(database = database, keyPair = keyPair) }
+            launch { mobi.giza.compose.managers.ConfederationChangeFollowThrough.observe(database = database, keyPair = keyPair, actor = confederationActor) }
             // Each group's admins carrying the confederation's signing between the group's room and
             // the other groups' inboxes. docs/confederation-room-removal.md, D4.
-            launch { mobi.giza.compose.managers.ConfederationBridge.observe(database = database, keyPair = keyPair) }
-            keyPair.privKey?.let { secret ->
+            launch { mobi.giza.compose.managers.ConfederationBridge.observe(database = database, keyPair = keyPair, signer = signer) }
+            confederationActor?.let { actor ->
+                val me = keyPair.pubKey.toHex()
                 // The key ceremony of a proposal every group accepted, joined with nobody asked:
                 // each group's signed acceptance already named its admins.
                 // docs/confederation-auto-join.md.
                 if (ExperimentalFeatures.groupInbox) {
-                    launch { ConfederationRitualManager.observeAndJoin(database, keyPair.pubKey.toHex(), secret) }
+                    launch { ConfederationRitualManager.observeAndJoin(database, me, actor) }
                 }
                 launch {
-                    runCatching { ConfederationRitualManager.resumeRunning(database, keyPair.pubKey.toHex(), secret) }
+                    runCatching { ConfederationRitualManager.resumeRunning(database, me, actor) }
                         .onFailure { logger.e("Could not resume confederation ceremonies", it) }
                     // An attempt this device was signing in cannot survive a restart: ended out loud.
-                    runCatching { ConfederationSigningManager.resumeRunning(database, keyPair.pubKey.toHex(), secret) }
+                    runCatching { ConfederationSigningManager.resumeRunning(database, me, actor) }
                         .onFailure { logger.e("Could not resume confederation signing", it) }
+                    // Also open any signing proposals or messages heard before this identity activated.
+                    runCatching { ConfederationSigningManager.drainHeard(database, me, actor) }
+                        .onFailure { logger.e("Could not drain heard confederation signing", it) }
                 }
             }
         }

@@ -58,7 +58,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import mobi.giza.compose.ExperimentalFeatures
 import mobi.giza.compose.managers.ChillDkgRitualManager
+import mobi.giza.compose.managers.ConfederationActor
+import mobi.giza.compose.managers.ConfederationRitualManager
+import mobi.giza.compose.managers.ConfederationSigningManager
 import mobi.giza.compose.managers.FrostSigningManager
 import mobi.giza.compose.managers.ShareRefreshManager
 import mobi.giza.compose.managers.InboxKeyRitualManager
@@ -774,6 +778,33 @@ class DatabaseNostrRepository(
         )
     }
 
+    /**
+     * For remote-signer identities (`activeKeyPair.privKey == null`), `NostrDao.storeNostrEvent`
+     * records carried confederation messages inside its `@Transaction` without making any NIP-46
+     * calls. This drains and advances any heard confederation ceremony or signing rounds AFTER
+     * both the Room transaction and [storeNostrEventMutex] have been released.
+     */
+    private suspend fun drainConfederationIfRemote(
+        nostrEvent: NostrEvent,
+        activeKeyPair: KeyPair,
+        hostKeySeed: ByteArray?,
+        signer: NostrSigner?,
+    ) {
+        if (!ExperimentalFeatures.confederation) return
+        if (activeKeyPair.privKey != null || nostrEvent.kind != GroupEvent.KIND) return
+        if (hostKeySeed == null || signer == null) return
+        val userPublicKey = activeKeyPair.pubKey.toHex()
+        val actor = ConfederationActor(hostKeySeed, signer)
+        try {
+            ConfederationRitualManager.drainHeard(database, userPublicKey, actor)
+            ConfederationSigningManager.drainHeard(database, userPublicKey, actor)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            logger.w("Could not drain confederation messages for remote signer: ${e.message}")
+        }
+    }
+
     override suspend fun saveNostrEvent(
         nostrEvent: NostrEvent,
         synchronizeNostrEventRequest: mobi.giza.compose.database.model.SynchronizeNostrEventRequest,
@@ -810,6 +841,7 @@ class DatabaseNostrRepository(
             }
 
         }
+        drainConfederationIfRemote(nostrEvent, activeKeyPair, hostKeySeed, signer)
     }
 
     override suspend fun saveNostrEvent(
@@ -849,6 +881,7 @@ class DatabaseNostrRepository(
                 logger.e("Failed to save nostr event ${nostrEvent.id}", e)
             }
         }
+        drainConfederationIfRemote(nostrEvent, activeKeyPair, hostKeySeed, signer)
     }
 
     override suspend fun saveNostrEvent(
@@ -879,6 +912,7 @@ class DatabaseNostrRepository(
                 logger.e("Failed to save nostr event ${nostrEvent.id}", e)
             }
         }
+        drainConfederationIfRemote(nostrEvent, activeKeyPair, hostKeySeed, signer)
     }
 
     /**

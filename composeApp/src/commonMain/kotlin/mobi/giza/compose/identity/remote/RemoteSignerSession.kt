@@ -300,6 +300,20 @@ class RemoteSignerPool(
             "sign_event:10050",
             "sign_event:10051",
             "sign_event:30443",
+            // Confederation DKG ceremony (ConfederationRitualEvents.SIGNED)
+            "sign_event:30381",
+            "sign_event:30382",
+            "sign_event:30384",
+            "sign_event:30385",
+            "sign_event:30387",
+            // Confederation threshold signing (ConfederationSigningEvents.SIGNED)
+            "sign_event:30390",
+            "sign_event:30391",
+            "sign_event:30392",
+            "sign_event:30393",
+            "sign_event:30394",
+            "sign_event:30395",
+            "sign_event:30399",
             "nip44_encrypt",
             "nip44_decrypt",
         ).joinToString(",")

@@ -105,6 +105,10 @@ interface ConfederationCeremonyDao {
     @Query("SELECT * FROM ConfederationSigningHeard WHERE sessionId = :sessionId ORDER BY heardAt ASC, kind ASC")
     suspend fun getHeardForSession(sessionId: String): List<mobi.giza.compose.database.model.ConfederationSigningHeard>
 
+    /** Heard signing proposals that have not yet opened a local attempt on this device. */
+    @Query("SELECT * FROM ConfederationSigningHeard WHERE kind = :proposalKind AND sessionId NOT IN (SELECT id FROM ConfederationSigningAttempt) ORDER BY heardAt ASC")
+    suspend fun getUnopenedHeardProposals(proposalKind: Kind): List<mobi.giza.compose.database.model.ConfederationSigningHeard>
+
     /**
      * Forgets what was heard for attempts that have ended here, and, heard before [cutoff], what
      * belongs to no attempt this device holds. Returns how many went.

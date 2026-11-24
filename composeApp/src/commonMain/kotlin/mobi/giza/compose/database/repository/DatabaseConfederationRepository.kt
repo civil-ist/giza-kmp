@@ -71,20 +71,27 @@ class DatabaseConfederationRepository(
     override fun ceremonyPlan(ceremony: ConfederationCeremony): ConfederationRosterBuilder.Plan? =
         ConfederationRitualManager.planOf(ceremony)
 
+    private fun confederationActorOrNull(): mobi.giza.compose.managers.ConfederationActor? {
+        val identity = activeIdentity.value ?: return null
+        val seed = identity.hostKeySeed ?: return null
+        val signer = identity.signer ?: return null
+        return mobi.giza.compose.managers.ConfederationActor(seed, signer)
+    }
+
     override suspend fun joinCeremony(proposalId: HexKey): ConfederationCeremony {
-        val secret = activeIdentity.value?.nostrPrivateKey ?: throw IllegalStateException("This identity cannot take part")
-        return ConfederationRitualManager.join(database, proposalId, secret.publicKey().xOnly().value.toHex(), secret.value.toByteArray())
+        val actor = confederationActorOrNull() ?: throw IllegalStateException("This identity cannot take part")
+        return ConfederationRitualManager.join(database, proposalId, actor.userPublicKey, actor)
     }
 
     override suspend fun joinablePlan(proposalId: HexKey): ConfederationRosterBuilder.Plan? {
-        val secret = activeIdentity.value?.nostrPrivateKey ?: return null
-        val joinable = ConfederationRitualManager.joinable(database, proposalId, secret.publicKey().xOnly().value.toHex())
+        val publicKey = activeIdentity.value?.takeIf { it.canSign }?.nostrPublicKey ?: return null
+        val joinable = ConfederationRitualManager.joinable(database, proposalId, publicKey)
         return (joinable as? Either.Right)?.value
     }
 
     override suspend fun abandonCeremony(sessionId: String) {
-        val secret = activeIdentity.value?.nostrPrivateKey ?: throw IllegalStateException("This identity cannot take part")
-        ConfederationRitualManager.abandon(database, sessionId, secret.value.toByteArray())
+        val actor = confederationActorOrNull() ?: throw IllegalStateException("This identity cannot take part")
+        ConfederationRitualManager.abandon(database, sessionId, actor)
     }
 
     override fun observeConfederationsOf(groupPublicKey: HexKey): Flow<List<Confederation>> =

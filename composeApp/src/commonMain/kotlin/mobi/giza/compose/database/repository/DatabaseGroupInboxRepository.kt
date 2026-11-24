@@ -18,6 +18,7 @@ import mobi.giza.compose.database.model.GroupInboxPublication
 import mobi.giza.compose.database.model.InboxKeyCeremony
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
 import mobi.giza.compose.identity.Identity
+import mobi.giza.compose.managers.ConfederationActor
 import mobi.giza.compose.managers.GroupInboxManager
 import mobi.giza.compose.managers.InboxAnnouncements
 import mobi.giza.compose.managers.InboxKeyRitualManager
@@ -44,8 +45,13 @@ class DatabaseGroupInboxRepository(
             .distinctUntilChanged()
             .map { byRoom -> byRoom.map { (room, keys) -> GroupInboxRepository.Route(room, keys, InboxAnnouncements.relaysOf(database, room)) } }
 
-    override suspend fun receive(wrap: Event, userPublicKey: HexKey, nostrPrivateKey: ByteArray?): GroupInboxMessage? =
-        GroupInboxManager.receive(database, wrap, userPublicKey, nostrPrivateKey)
+    override suspend fun receive(wrap: Event, userPublicKey: HexKey, nostrPrivateKey: ByteArray?): GroupInboxMessage? {
+        val actor = nostrPrivateKey?.let(ConfederationActor::local)
+            ?: activeIdentity.value
+                ?.takeIf { it.nostrPublicKey.equals(userPublicKey, ignoreCase = true) }
+                ?.let { id -> id.hostKeySeed?.let { seed -> id.signer?.let { ConfederationActor(seed, it) } } }
+        return GroupInboxManager.receive(database, wrap, userPublicKey, nostrPrivateKey, actor)
+    }
 
     override fun observeConversations(chatRoomId: String): Flow<List<GroupInboxRepository.ConversationSummary>> =
         database.groupInboxDao().observeMessages(chatRoomId).map { messages ->

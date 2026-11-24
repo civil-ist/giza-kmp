@@ -48,6 +48,8 @@ object GroupInboxManager {
         userPublicKey: HexKey,
         /** The identity's key, to act on a confederation's signing at once (docs/confederation-room-removal.md, D4); without it, what comes is only filed. */
         nostrPrivateKey: ByteArray? = null,
+        /** Optional async actor for remote-signer identities when [nostrPrivateKey] is null. */
+        actor: ConfederationActor? = null,
     ): GroupInboxMessage? {
         if (wrap.kind != InboxWrap.KIND) return null
         val tagged = InboxWrap.recipientOf(wrap)?.lowercase() ?: return null
@@ -65,7 +67,7 @@ object GroupInboxManager {
             GroupInboxWrap(id = wrap.id, chatRoomId = roomId, wrapJson = wrap.toJson(), wrapCreatedAt = wrap.createdAt)
         )
         if (inserted < 0 && database.groupInboxDao().getWrap(wrap.id)?.openedGeneration != null) return null
-        return open(database, roomId, userPublicKey, wrap, keys, nostrPrivateKey)
+        return open(database, roomId, userPublicKey, wrap, keys, actor ?: nostrPrivateKey?.let(ConfederationActor::local))
     }
 
     /**
@@ -88,7 +90,7 @@ object GroupInboxManager {
         userPublicKey: HexKey,
         wrap: Event,
         keys: List<InboxKey>,
-        nostrPrivateKey: ByteArray? = null,
+        actor: ConfederationActor? = null,
     ): GroupInboxMessage? {
         val secrets = keys.map { it.secretKey!!.hexToByteArray() }
         val (index, seal) = InboxWrap.open(wrap, secrets) ?: return null
@@ -106,14 +108,14 @@ object GroupInboxManager {
         // A confederation's signing, carried here by another group's admin: the confederation's to
         // act on, not a conversation in the inbox (docs/confederation-room-removal.md, D4).
         if (rumor.kind == ConfederationSigningEvents.CARRIED) {
-            ConfederationSigningManager.receiveFromInbox(database, roomId, rumor, userPublicKey, nostrPrivateKey)
+            ConfederationSigningManager.receiveFromInbox(database, roomId, rumor, userPublicKey, actor)
             database.groupInboxDao().markOpened(wrap.id, key.generation)
             return null
         }
         // A confederation's key ceremony, carried here by another group's admin: the ceremony's to
         // act on, not a conversation in the inbox (docs/confederation-dkg-inboxes.md, Phase 4).
         if (rumor.kind == ConfederationRitualEvents.CARRIED) {
-            ConfederationRitualManager.receiveFromInbox(database, roomId, rumor, userPublicKey, nostrPrivateKey)
+            ConfederationRitualManager.receiveFromInbox(database, roomId, rumor, userPublicKey, actor)
             database.groupInboxDao().markOpened(wrap.id, key.generation)
             return null
         }
