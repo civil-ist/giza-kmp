@@ -247,8 +247,8 @@ class SelectSubgroupAdminsViewModel(
 
         val loaded = uiState as? SelectSubgroupAdminsUIState.Loaded ?: return
 
-        val nostrPrivateKey = activeIdentityStateFlow.value?.nostrPrivateKey
-        if (nostrPrivateKey == null) {
+        val hostKeySeed = activeIdentityStateFlow.value?.hostKeySeed
+        if (hostKeySeed == null) {
             uiState = SelectSubgroupAdminsUIState.Error("Couldn't read your keys. Please try again.")
             return
         }
@@ -280,7 +280,7 @@ class SelectSubgroupAdminsViewModel(
             val session = dkgRepository.proposeRitual(
                 localChatRoom = loaded.parentRoom,
                 userPublicKey = activeUserPublicKey,
-                nostrPrivateKey = nostrPrivateKey.value.toByteArray(),
+                nostrPrivateKey = hostKeySeed,
                 threshold = threshold.value,
                 parentChatRoomId = parentChatRoomId,
                 // The admins, and only them. The room is the parent's, so the

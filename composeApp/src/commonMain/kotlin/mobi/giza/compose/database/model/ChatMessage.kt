@@ -21,6 +21,7 @@ import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.core.firstTagValue
 import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
+import com.vitorpamplona.quartz.nip01Core.signers.NostrSigner
 import com.vitorpamplona.quartz.nip01Core.metadata.MetadataEvent
 import com.vitorpamplona.quartz.nip17Dm.settings.DmRelayListEvent
 import com.vitorpamplona.quartz.nip50Search.SearchRelayListEvent
@@ -944,11 +945,17 @@ data class ChatMessage(
             chatRoomId: String,
             wrap: Event,
             filedAs: HexKey,
-            senderIdentity: HexKey?
+            senderIdentity: HexKey?,
+            signer: NostrSigner? = null,
         ): ChatMessage? {
             val recipientPublicKey = wrap.tags.firstTagValue("p")
 
-            return when (val delivery = MarmotDirectMessage.classify(wrap, activeKeyPair, senderIdentity)) {
+            val delivery = if (activeKeyPair.privKey == null && signer != null) {
+                MarmotDirectMessage.classify(wrap, signer, senderIdentity)
+            } else {
+                MarmotDirectMessage.classify(wrap, activeKeyPair, senderIdentity)
+            }
+            return when (delivery) {
                 // Our own words coming back. We cannot open our own wrap -- its key was
                 // discarded at send time -- so this is indistinguishable from a
                 // bystander's view by decryption alone, and filing it as one would
@@ -1055,7 +1062,8 @@ data class ChatMessage(
             activeKeyPair: KeyPair,
             groupEvent: GroupEvent,
             groupEventResult: GroupEventResult,
-            senderIdentity: HexKey? = null
+            senderIdentity: HexKey? = null,
+            signer: NostrSigner? = null,
         ): ChatMessage? {
             return when(groupEventResult) {
                 is GroupEventResult.ApplicationMessage -> {
@@ -1122,7 +1130,8 @@ data class ChatMessage(
                             chatRoomId = groupEventResult.groupId,
                             wrap = event,
                             filedAs = event.id,
-                            senderIdentity = senderIdentity
+                            senderIdentity = senderIdentity,
+                            signer = signer,
                         )
                     }
 
@@ -1139,7 +1148,8 @@ data class ChatMessage(
                             chatRoomId = groupEventResult.groupId,
                             wrap = wrap,
                             filedAs = event.id,
-                            senderIdentity = senderIdentity
+                            senderIdentity = senderIdentity,
+                            signer = signer,
                         )
                     }
 

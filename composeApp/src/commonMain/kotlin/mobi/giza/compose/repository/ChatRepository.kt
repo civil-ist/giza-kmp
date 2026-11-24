@@ -3,6 +3,7 @@ package mobi.giza.compose.repository
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.core.Kind
 import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
+import com.vitorpamplona.quartz.nip01Core.signers.NostrSigner
 import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerSync
 import com.vitorpamplona.quartz.nip17Dm.messages.ChatMessageEvent
 import com.vitorpamplona.quartz.nip17Dm.settings.DmRelayListEvent
@@ -388,6 +389,10 @@ interface ChatRepository {
     suspend fun observeUnsealedGiftWrapPayloads(publicKey: HexKey): Flow<List<GiftWrapPayload>>
 
     suspend fun sealGiftWrapPayload(giftWrapPayload: GiftWrapPayload, nostrSignerSync: NostrSignerSync)
+
+    /** Suspending [NostrSigner] variant supporting both local keys and NIP-46 remote signers. */
+    suspend fun sealGiftWrapPayload(giftWrapPayload: GiftWrapPayload, signer: NostrSigner): Unit =
+        throw UnsupportedOperationException("sealGiftWrapPayload(NostrSigner) not implemented")
 
     suspend fun leaveChatRoom(
         localChatRoom: LocalChatRoom,

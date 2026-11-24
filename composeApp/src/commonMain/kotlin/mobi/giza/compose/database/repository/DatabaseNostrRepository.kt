@@ -64,6 +64,10 @@ import mobi.giza.compose.managers.ShareRefreshManager
 import mobi.giza.compose.managers.InboxKeyRitualManager
 import mobi.giza.compose.managers.InboxRotation
 import com.vitorpamplona.quartz.nip01Core.core.toHexKey
+import com.vitorpamplona.quartz.nip01Core.signers.NostrSigner
+import com.vitorpamplona.quartz.nip59Giftwrap.wraps.GiftWrapEvent
+import kotlinx.coroutines.CancellationException
+import mobi.giza.compose.database.model.PreOpenedGiftWrap
 import mobi.giza.compose.identity.Identity
 
 /**
@@ -135,15 +139,98 @@ class DatabaseNostrRepository(
         return database.negentropySynchronizeRequestDao().observeNegentropySynchronizeRequestsByStatusFor("pending", ownerPublicKey)
     }
 
-    override suspend fun reopenInbox(activeKeyPair: KeyPair): Int {
-        // Under the same lock as every other write through indexNostrEvent.
-        return storeNostrEventMutex.withLock {
-            database.nostrDao().reopenInbox(activeKeyPair)
+    private fun signerOf(activeKeyPair: KeyPair): NostrSigner? =
+        activeIdentity.value
+            ?.takeIf { it.nostrPublicKey.equals(activeKeyPair.pubKey.toHexKey(), ignoreCase = true) }
+            ?.signer
+
+    private fun hostKeySeedOf(activeKeyPair: KeyPair): ByteArray? =
+        activeKeyPair.privKey ?: activeIdentity.value
+            ?.takeIf { it.nostrPublicKey.equals(activeKeyPair.pubKey.toHexKey(), ignoreCase = true) }
+            ?.hostKeySeed
+
+    /**
+     * When running with a NIP-46 remote signer (`activeKeyPair.privKey == null` and a [NostrSigner]
+     * is active for this identity), unwraps and unseals a gift wrap BEFORE acquiring
+     * [storeNostrEventMutex] or starting a Room `@Transaction`, so SQLite locks are never held
+     * while waiting on remote signer relays or user approval.
+     */
+    private suspend fun preOpenIfRemote(
+        nostrEvent: NostrEvent,
+        activeKeyPair: KeyPair,
+        checkAlreadyStored: Boolean = true,
+    ): PreOpenedGiftWrap? {
+        if (nostrEvent.kind != GiftWrapEvent.KIND || activeKeyPair.privKey != null) return null
+        val signer = signerOf(activeKeyPair) ?: return null
+        val wrap = nostrEvent.toGiftWrapMessageWithReceiverPTag() ?: return null
+        if (!wrap.isAddressedTo(activeKeyPair)) return null
+        if (database.disappearingDao().isTombstoned(nostrEvent.id)) return null
+        if (checkAlreadyStored) {
+            val stored = database.nostrEventDao().getNostrEventById(nostrEvent.id)
+            if (stored != null && nostrEvent.createdAt <= stored.createdAt) return null
+        }
+        if (database.giftWrapSealDao().countForMessage(wrap.id) > 0) return null
+
+        return try {
+            val seal = wrap.decryptGiftWrapSeal(signer) ?: return null
+            val payload = seal.decryptGiftWrapPayload(signer) ?: return null
+            PreOpenedGiftWrap(
+                giftWrapMessageId = wrap.id,
+                seal = seal,
+                payload = payload,
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            logger.w("Remote signer could not pre-open gift wrap ${nostrEvent.id}: ${e.message}")
+            null
         }
     }
 
+    override suspend fun reopenInbox(activeKeyPair: KeyPair): Int {
+        if (activeKeyPair.privKey != null) {
+            // Under the same lock as every other write through indexNostrEvent.
+            return storeNostrEventMutex.withLock {
+                database.nostrDao().reopenInbox(activeKeyPair)
+            }
+        }
+        val signer = signerOf(activeKeyPair) ?: return 0
+        val hostKeySeed = hostKeySeedOf(activeKeyPair)
+        val me = activeKeyPair.pubKey.toHex()
+        val unopened = database.giftWrapMessageDao().getUnopenedAddressedTo(me)
+        if (unopened.isEmpty()) return 0
+        logger.i("Reopening ${unopened.size} gift wrap(s) addressed to $me via remote signer")
+
+        var opened = 0
+        for (wrap in unopened) {
+            val nostrEvent = database.nostrEventDao().getNostrEventById(wrap.nostrEventId) ?: continue
+            val relayURL = database.nostrEventRelayDao().getRelayUrls(nostrEvent.id).firstOrNull()
+                ?: Relays.DefaultDMRelayList.first().url
+            val preOpened = preOpenIfRemote(nostrEvent, activeKeyPair, checkAlreadyStored = false) ?: continue
+            try {
+                storeNostrEventMutex.withLock {
+                    database.nostrDao().reopenGiftWrap(
+                        nostrEvent = nostrEvent,
+                        relayURL = relayURL,
+                        activeKeyPair = activeKeyPair,
+                        preOpened = preOpened,
+                        hostKeySeed = hostKeySeed,
+                        signer = signer,
+                    )
+                }
+                if (database.giftWrapSealDao().countForMessage(wrap.id) > 0) opened++
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                logger.w("Gift wrap ${wrap.id} could not be reopened via remote signer", e)
+            }
+        }
+        logger.i("Reopened $opened of ${unopened.size} gift wrap(s) for $me via remote signer")
+        return opened
+    }
+
     override suspend fun resumeRunningCeremonies(activeKeyPair: KeyPair): Int {
-        val privateKey = activeKeyPair.privKey ?: return 0
+        val privateKey = hostKeySeedOf(activeKeyPair) ?: return 0
 
         // Under the same lock as the inbound path that otherwise drives a ritual, so
         // a message arriving mid-sweep is not acted on twice at once.
@@ -693,6 +780,9 @@ class DatabaseNostrRepository(
         synchronizationRelayURLs: List<String>,
         activeKeyPair: KeyPair,
     ) {
+        val preOpened = preOpenIfRemote(nostrEvent, activeKeyPair)
+        val hostKeySeed = hostKeySeedOf(activeKeyPair)
+        val signer = signerOf(activeKeyPair)
         storeNostrEventMutex.withLock {
             logger.d("saveNostrEvent: $nostrEvent")
             try {
@@ -703,7 +793,10 @@ class DatabaseNostrRepository(
                     synchronizationRelayURLs = synchronizationRelayURLs,
                     relayURL = synchronizeNostrEventRequest.relayURL,
                     level = synchronizeNostrEventRequest.level,
-                    activeKeyPair = activeKeyPair
+                    activeKeyPair = activeKeyPair,
+                    preOpened = preOpened,
+                    hostKeySeed = hostKeySeed,
+                    signer = signer,
                 )
 
                 database.synchronizeNostrEventRequestDao().upsert(
@@ -725,6 +818,9 @@ class DatabaseNostrRepository(
         synchronizationRelayURLs: List<String>,
         activeKeyPair: KeyPair
     ) {
+        val preOpened = preOpenIfRemote(nostrEvent, activeKeyPair)
+        val hostKeySeed = hostKeySeedOf(activeKeyPair)
+        val signer = signerOf(activeKeyPair)
         // Under the same lock as the other overloads. storeNostrEvent reads the event, then
         // writes it and its indexes; two of those interleaving is a lost update. This path
         // used to skip the lock, which was survivable only while a single queue was the one
@@ -738,7 +834,10 @@ class DatabaseNostrRepository(
                     relayURL = negentropySynchronizeRequest.relayURL,
                     synchronizationRelayURLs = synchronizationRelayURLs,
                     level = negentropySynchronizeRequest.level,
-                    activeKeyPair = activeKeyPair
+                    activeKeyPair = activeKeyPair,
+                    preOpened = preOpened,
+                    hostKeySeed = hostKeySeed,
+                    signer = signer,
                 )
 
                 database.negentropySynchronizeRequestDao().upsert(
@@ -759,6 +858,9 @@ class DatabaseNostrRepository(
         level: Int,
         activeKeyPair: KeyPair
     ) {
+        val preOpened = preOpenIfRemote(nostrEvent, activeKeyPair)
+        val hostKeySeed = hostKeySeedOf(activeKeyPair)
+        val signer = signerOf(activeKeyPair)
         storeNostrEventMutex.withLock {
             logger.d("saveNostrEvent (live): $nostrEvent")
 
@@ -768,7 +870,10 @@ class DatabaseNostrRepository(
                     relayURL = relayURL,
                     synchronizationRelayURLs = synchronizationRelayURLs,
                     level = level,
-                    activeKeyPair = activeKeyPair
+                    activeKeyPair = activeKeyPair,
+                    preOpened = preOpened,
+                    hostKeySeed = hostKeySeed,
+                    signer = signer,
                 )
             } catch (e: Throwable) {
                 logger.e("Failed to save nostr event ${nostrEvent.id}", e)

@@ -10,7 +10,8 @@ import com.vitorpamplona.quartz.marmot.mip00KeyPackages.KeyPackageEvent
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.toHexKey
 import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
-import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerSync
+import com.vitorpamplona.quartz.nip01Core.signers.NostrSigner
+import com.vitorpamplona.quartz.nip01Core.signers.SignerExceptions
 import com.vitorpamplona.quartz.nip51Lists.encryption.PrivateTagsInContent
 import com.vitorpamplona.quartz.nip65RelayList.AdvertisedRelayListEvent
 import kotlin.time.Duration.Companion.seconds
@@ -22,10 +23,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import mobi.giza.compose.database.model.NostrEvent
 import mobi.giza.compose.identity.Identity
+import mobi.giza.compose.identity.toKeyPair
 import mobi.giza.compose.nostr.MarmotProfile
 import mobi.giza.compose.nostr.SignInSync
 import mobi.giza.compose.repository.MarmotRepository
@@ -65,29 +68,27 @@ class NotaryViewModel(
 
     private fun observeActiveNostrKey() {
         scope.launch {
-            // One flow, not a `flatMapLatest` into the node's key manager: the identity
-            // carries its key from the moment it exists, so there is nothing to wait for.
-            // `distinctUntilChanged` on the key stays -- an identity re-emitted with the same
-            // key must not tear down and restart the observers below.
+            // One flow for both local secrets and NIP-46 remote signers: anything with a
+            // writeable `signer` notarizes its queues, and re-emitting the same identity
+            // does not tear down the observers below.
             activeIdentityStateFlow
-                .map { identity -> identity?.nostrPrivateKey }
-                .distinctUntilChanged()
-                .collectLatest { nostrPrivateKey ->
-                    if (nostrPrivateKey == null) return@collectLatest
-
-                    val keyPair = KeyPair(
-                        privKey = nostrPrivateKey.value.toByteArray()
-                    )
-                    logger.d("Notary observing: ${keyPair.pubKey.toHexKey()}")
+                .map { identity -> identity?.takeIf { it.canSign } }
+                .distinctUntilChangedBy { identity ->
+                    identity?.let { Triple(it.id, it.kind, it.nostrPublicKey) }
+                }
+                .collectLatest { identity ->
+                    val signer = identity?.signer ?: return@collectLatest
+                    val keyPair = identity.toKeyPair()
+                    logger.d("Notary observing (${identity.kind}): ${identity.nostrPublicKey}")
 
                     // The observers run as children of collectLatest: when the active
-                    // key changes they are cancelled, so they never process events for
-                    // a stale wallet and never run in duplicate.
+                    // identity changes they are cancelled, so they never process events for
+                    // a stale profile and never run in duplicate.
                     coroutineScope {
-                        launch { observeUnsignedNostrEvents(keyPair) }
-                        launch { observeUnsealedGiftWrapPayloads(keyPair) }
-                        launch { observeUnprocessedMarmotInnerEvents(keyPair) }
-                        launch { observeActiveMarmotKeyPackageBundles(keyPair) }
+                        launch { observeUnsignedNostrEvents(signer, keyPair) }
+                        launch { observeUnsealedGiftWrapPayloads(signer) }
+                        launch { observeUnprocessedMarmotInnerEvents(signer) }
+                        launch { observeActiveMarmotKeyPackageBundles(signer) }
                     }
                 }
         }
@@ -122,11 +123,22 @@ class NotaryViewModel(
     }
 
     // Keeps one failing item from killing the collector for the rest of the session.
-    private inline fun guardNotarization(what: String, block: () -> Unit) {
+    // Backs off briefly when a remote signer times out or rejects, so an offline phone
+    // does not spin-loop retries.
+    private suspend inline fun guardNotarization(what: String, block: () -> Unit) {
         try {
             block()
         } catch (e: CancellationException) {
             throw e
+        } catch (e: SignerExceptions.TimedOutException) {
+            logger.w("Remote signer timed out during $what; backing off")
+            delay(5.seconds)
+        } catch (e: SignerExceptions.ManuallyUnauthorizedException) {
+            logger.w("Remote signer rejected $what")
+            delay(5.seconds)
+        } catch (e: SignerExceptions.AutomaticallyUnauthorizedException) {
+            logger.w("Remote signer denied $what automatically")
+            delay(5.seconds)
         } catch (e: Throwable) {
             logger.e("Notarization failed: $what", e)
         }
@@ -151,14 +163,12 @@ class NotaryViewModel(
      * and a replaceable kind queued twice must go out oldest first or the older one wins.
      */
     private suspend fun observeUnsignedNostrEvents(
-        keyPair: KeyPair
+        signer: NostrSigner,
+        keyPair: KeyPair,
     ) {
-        val tempSigner = NostrSignerSync(
-            keyPair
-        )
-        logger.i { "observeUnsignedNostrEvents: ${keyPair.pubKey.toHexKey()}" }
+        logger.i { "observeUnsignedNostrEvents: ${signer.pubKey}" }
         nostrRepository.observeUnsignedNostrEvents(
-            publicKey = keyPair.pubKey.toHexKey()
+            publicKey = signer.pubKey
         ).collect { unsignedNostrEvents ->
             unsignedNostrEvents.forEach { unsignedNostrEvent ->
                 // Per row: a publish that throws rolls back its own transaction and
@@ -166,11 +176,14 @@ class NotaryViewModel(
                 // the account's events still go out.
                 guardNotarization("unsigned event ${unsignedNostrEvent.id} (kind ${unsignedNostrEvent.kind})") {
                     logger.d("Unsigned: ${unsignedNostrEvent.kind}")
-                    val event = tempSigner.signNormal<Event>(
+                    val content = unsignedNostrEvent.privateTags?.let {
+                        PrivateTagsInContent.encryptNip44(it, signer)
+                    } ?: unsignedNostrEvent.content
+                    val event: Event = signer.sign(
                         createdAt = unsignedNostrEvent.createdAt.epochSeconds,
                         kind = unsignedNostrEvent.kind,
                         tags = unsignedNostrEvent.tags,
-                        content = unsignedNostrEvent.privateTags?.let { PrivateTagsInContent.encryptNip44(it, tempSigner) } ?: unsignedNostrEvent.content
+                        content = content,
                     )
                     logger.d("Signed: ${event.toJson()}")
 
@@ -206,14 +219,11 @@ class NotaryViewModel(
      * of the session, whatever was queued afterwards.
      */
     private suspend fun observeUnsealedGiftWrapPayloads(
-        keyPair: KeyPair
+        signer: NostrSigner,
     ) {
-        val tempSigner = NostrSignerSync(
-            keyPair
-        )
-        logger.i { "observeUnsealedGiftWrapPayloads: ${keyPair.pubKey.toHexKey()}" }
+        logger.i { "observeUnsealedGiftWrapPayloads: ${signer.pubKey}" }
         chatRepository.observeUnsealedGiftWrapPayloads(
-            publicKey = keyPair.pubKey.toHexKey()
+            publicKey = signer.pubKey
         ).collect { giftWrapPayloads ->
             giftWrapPayloads.forEach { giftWrapPayload ->
                 guardNotarization("gift wrap payload ${giftWrapPayload.id}") {
@@ -221,7 +231,7 @@ class NotaryViewModel(
 
                     chatRepository.sealGiftWrapPayload(
                         giftWrapPayload,
-                        nostrSignerSync = tempSigner
+                        signer = signer,
                     )
                 }
             }
@@ -251,14 +261,11 @@ class NotaryViewModel(
      * generation and one of them would be undecryptable.
      */
     private suspend fun observeUnprocessedMarmotInnerEvents(
-        keyPair: KeyPair
+        signer: NostrSigner,
     ) {
-        val tempSigner = NostrSignerSync(
-            keyPair
-        )
-        logger.i { "observeUnprocessedMarmotInnerEvents: ${keyPair.pubKey.toHexKey()}" }
+        logger.i { "observeUnprocessedMarmotInnerEvents: ${signer.pubKey}" }
         marmotRepository.observeUnprocessedMarmotInnerEvents(
-            publicKey = keyPair.pubKey.toHexKey()
+            publicKey = signer.pubKey
         ).collect { marmotInnerEvents ->
             marmotInnerEvents.forEach { marmotInnerEvent ->
                 // Per row, so one that cannot be encrypted costs only itself. It stays
@@ -270,7 +277,7 @@ class NotaryViewModel(
 
                     marmotRepository.encryptAndSendMarmotInnerEvent(
                         marmotInnerEvent,
-                        nostrSignerSync = tempSigner
+                        signer = signer,
                     )
                 }
             }
@@ -291,23 +298,23 @@ class NotaryViewModel(
      * would otherwise mean nothing is republished for them.
      */
     private suspend fun observeActiveMarmotKeyPackageBundles(
-        keyPair: KeyPair,
+        signer: NostrSigner,
     ) {
-        logger.i { "observeActiveMarmotKeyPackageBundles: ${keyPair.pubKey.toHexKey()}" }
+        logger.i { "observeActiveMarmotKeyPackageBundles: ${signer.pubKey}" }
         marmotRepository.observeActiveMarmotKeyPackageBundles(
-            publicKey = keyPair.pubKey.toHexKey()
+            publicKey = signer.pubKey
         ).distinctUntilChanged().collect { activeBundles ->
             val covered = activeBundles.map { it.profileOrLegacy }.toSet()
             val missing = MarmotProfile.PUBLISHED.filterNot { it in covered }.toSet()
 
             if (missing.isNotEmpty()) {
-                guardNotarization("key package bundle for ${keyPair.pubKey.toHexKey()}") {
+                guardNotarization("key package bundle for ${signer.pubKey}") {
                     delay(3.seconds)
                     // TODO: We shouldn't try to create a key package without profile
                     //  we should be check profile in the query to get updates
                     logger.d("Need to create new key package bundle(s): $missing")
                     marmotRepository.publishMarmotKeyPackageBundle(
-                        keyPair = keyPair,
+                        signer = signer,
                         profiles = missing,
                     )
                 }

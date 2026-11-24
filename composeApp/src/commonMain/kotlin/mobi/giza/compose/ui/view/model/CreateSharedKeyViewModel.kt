@@ -161,8 +161,8 @@ class CreateSharedKeyViewModel(
         val loaded = uiState as? CreateSharedKeyUIState.Loaded ?: return
         if (!canCreate()) return
 
-        val nostrPrivateKey = activeIdentityStateFlow.value?.nostrPrivateKey
-        if (nostrPrivateKey == null) {
+        val hostKeySeed = activeIdentityStateFlow.value?.hostKeySeed
+        if (hostKeySeed == null) {
             uiState = CreateSharedKeyUIState.Error(CreateSharedKeyUIState.Error.Reason.NO_KEYS)
             return
         }
@@ -176,7 +176,7 @@ class CreateSharedKeyViewModel(
             val session = dkgRepository.proposeRitual(
                 localChatRoom = loaded.localChatRoom,
                 userPublicKey = activeUserPublicKey,
-                nostrPrivateKey = nostrPrivateKey.value.toByteArray(),
+                nostrPrivateKey = hostKeySeed,
                 threshold = threshold.value,
                 subject = name.value.trim().takeIf { it.isNotEmpty() },
             )

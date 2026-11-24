@@ -59,13 +59,13 @@ class KeyPackageManagementViewModel(
             // A read-only identity has nothing to sign the proof with, and no way to
             // sign the kind:30443 either; the notary would refuse it downstream, so
             // refuse it here and report nothing rather than "published".
-            val keyPair = activeIdentityStateFlow.value?.takeIf { it.canSign }?.toKeyPair()
-            if (keyPair == null) {
+            val signer = activeIdentityStateFlow.value?.takeIf { it.canSign }?.signer
+            if (signer == null) {
                 logger.w("Not publishing a key package: the active identity cannot sign")
                 return@launch
             }
             // TODO: Rotate all other keys...
-            marmotRepository.publishMarmotKeyPackageBundle(keyPair = keyPair)
+            marmotRepository.publishMarmotKeyPackageBundle(signer = signer)
             onDone()
         }
     }

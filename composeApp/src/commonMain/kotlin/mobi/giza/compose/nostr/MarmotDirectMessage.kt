@@ -10,6 +10,7 @@ import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
 import com.vitorpamplona.quartz.nip01Core.crypto.verify
 import com.vitorpamplona.quartz.nip01Core.relay.normalizer.NormalizedRelayUrl
 import com.vitorpamplona.quartz.nip01Core.signers.EventTemplate
+import com.vitorpamplona.quartz.nip01Core.signers.NostrSigner
 import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerSync
 import com.vitorpamplona.quartz.nip17Dm.messages.ChatMessageEvent
 import com.vitorpamplona.quartz.nip44Encryption.Nip44
@@ -150,6 +151,43 @@ object MarmotDirectMessage {
         return Delivery.Readable(opened)
     }
 
+    /** Suspending variant of [classify] that works with any [NostrSigner], including NIP-46 remote signers. */
+    suspend fun classify(
+        wrap: Event,
+        signer: NostrSigner,
+        senderIdentity: HexKey?,
+    ): Delivery {
+        if (senderIdentity == null) {
+            return Delivery.Rejected("no MLS sender identity to attribute it to")
+        }
+
+        if (senderIdentity == signer.pubKey) return Delivery.Ours
+
+        val opened = open(wrap, signer) ?: return Delivery.Unreadable
+
+        if (opened.seal.pubKey != senderIdentity) {
+            return Delivery.Rejected(
+                "sealed by ${opened.seal.pubKey} but sent by $senderIdentity",
+            )
+        }
+
+        if (!opened.seal.verify()) {
+            return Delivery.Rejected("the seal's signature does not verify")
+        }
+
+        if (opened.rumor.pubKey != opened.seal.pubKey) {
+            return Delivery.Rejected(
+                "rumor by ${opened.rumor.pubKey} inside a seal by ${opened.seal.pubKey}",
+            )
+        }
+
+        if (opened.rumor.kind != ChatMessageEvent.KIND) {
+            return Delivery.Rejected("unsupported rumor kind ${opened.rumor.kind}")
+        }
+
+        return Delivery.Readable(opened)
+    }
+
     /**
      * Builds the payload for a direct message to [recipientPublicKey].
      *
@@ -192,6 +230,32 @@ object MarmotDirectMessage {
         // create() mints and discards its own random key -- "GiftWrap is always a random
         // key" -- which is the point: nothing in the wrap names the sender. Who sent it
         // comes from the MLS frame instead, which is authenticated and cannot be forged.
+        return GiftWrapEvent.create(
+            event = seal,
+            recipientPubKey = recipientPublicKey,
+            createdAt = createdAt,
+            recipientRelayHint = recipientRelayHint,
+        )
+    }
+
+    /** Suspending variant of [wrap] that works with any [NostrSigner], including NIP-46 remote signers. */
+    suspend fun wrap(
+        signer: NostrSigner,
+        recipientPublicKey: HexKey,
+        kind: Kind,
+        createdAt: Long,
+        tags: Array<Array<String>>,
+        content: String,
+        recipientRelayHint: NormalizedRelayUrl? = null,
+    ): GiftWrapEvent {
+        val rumor = rumor(signer.pubKey, kind, createdAt, tags, content)
+        val encryptedRumor = signer.nip44Encrypt(rumor.toJson(), recipientPublicKey)
+        val seal: SealEvent = signer.sign(
+            createdAt = createdAt,
+            kind = SealEvent.KIND,
+            tags = emptyArray(),
+            content = encryptedRumor,
+        )
         return GiftWrapEvent.create(
             event = seal,
             recipientPubKey = recipientPublicKey,
@@ -290,6 +354,21 @@ object MarmotDirectMessage {
 
         val rumor = decryptEvent(seal.content, privateKey, seal.pubKey) ?: return null
 
+        return Opened(seal = seal, rumor = rumor)
+    }
+
+    /** Suspending variant of [open] that works with any [NostrSigner], including NIP-46 remote signers. */
+    suspend fun open(
+        wrap: Event,
+        signer: NostrSigner,
+    ): Opened? {
+        if (wrap.kind != GiftWrapEvent.KIND) return null
+        val sealJson = runCatching { signer.nip44Decrypt(wrap.content, wrap.pubKey) }.getOrNull() ?: return null
+        val seal = Event.fromJsonOrNull(sealJson) ?: return null
+        if (seal.kind != SealEvent.KIND) return null
+
+        val rumorJson = runCatching { signer.nip44Decrypt(seal.content, seal.pubKey) }.getOrNull() ?: return null
+        val rumor = Event.fromJsonOrNull(rumorJson) ?: return null
         return Opened(seal = seal, rumor = rumor)
     }
 

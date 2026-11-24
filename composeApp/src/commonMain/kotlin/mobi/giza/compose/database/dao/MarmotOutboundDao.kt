@@ -31,10 +31,12 @@ import com.vitorpamplona.quartz.nip01Core.crypto.EventHasher
 import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
 import com.vitorpamplona.quartz.nip01Core.relay.normalizer.NormalizedRelayUrl
 import com.vitorpamplona.quartz.nip01Core.signers.EventTemplate
+import com.vitorpamplona.quartz.nip01Core.signers.NostrSigner
 import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerInternal
 import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerSync
 import com.vitorpamplona.quartz.nip40Expiration.expiration
 import com.vitorpamplona.quartz.nip59Giftwrap.rumors.RumorAssembler
+import com.vitorpamplona.quartz.nip59Giftwrap.wraps.GiftWrapEvent
 import com.vitorpamplona.quartz.utils.TimeUtils
 import kotlin.io.encoding.Base64
 import kotlin.time.Clock
@@ -86,11 +88,10 @@ abstract class MarmotOutboundDao(
     val logger = Logger.withTag(TAG)
 
     /**
-     * @param creator the room's creator. Its private key is needed when new rooms are
-     *   on the current profile -- see [MarmotGroupFactory]; a legacy room needs only
-     *   the public half, which is all a read-only identity has.
+     * Creates the MLS group OUTSIDE the SQLite transaction (so a NIP-46 remote signer's
+     * kind:450 proof never holds a DB write lock), then persists the room, participants,
+     * routing, and founding invite atomically in [persistCreatedMlsDirectMessageChatRoom].
      */
-    @Transaction
     open suspend fun createMlsDirectMessageChatRoom(
         name: String? = null,
         description: String? = null,
@@ -99,6 +100,7 @@ abstract class MarmotOutboundDao(
         peerKeyPackage: MarmotKeyPackage,
         relays: List<String> = Relays.DefaultDMRelayList.map { it.url },
         profile: MarmotProfile = MarmotProfile.DEFAULT_FOR_NEW_ROOMS,
+        signer: NostrSigner? = null,
     ): String {
         val userPublicKey = creator.pubKey.toHexKey()
         val nostrGroupId = RandomInstance.bytes(32).toHexKey()
@@ -110,7 +112,31 @@ abstract class MarmotOutboundDao(
             adminPublicKeys = listOf(userPublicKey),
             relays = relays,
             profile = profile,
+            signer = signer,
         )
+        return persistCreatedMlsDirectMessageChatRoom(
+            nostrGroupId = nostrGroupId,
+            userPublicKey = userPublicKey,
+            created = created,
+            name = name,
+            description = description,
+            peerPublicKey = peerPublicKey,
+            peerKeyPackage = peerKeyPackage,
+            relays = relays,
+        )
+    }
+
+    @Transaction
+    open suspend fun persistCreatedMlsDirectMessageChatRoom(
+        nostrGroupId: HexKey,
+        userPublicKey: HexKey,
+        created: MarmotGroupFactory.Created,
+        name: String?,
+        description: String?,
+        peerPublicKey: HexKey,
+        peerKeyPackage: MarmotKeyPackage,
+        relays: List<String>,
+    ): String {
         val mlsGroup = created.group
 
         // Save Chat Room
@@ -1369,6 +1395,33 @@ abstract class MarmotOutboundDao(
         marmotInnerEvent: MarmotInnerEvent,
         nostrSignerSync: NostrSignerSync
     ): GroupEvent {
+        val preWrapped = marmotInnerEvent.directMessageRecipientPublicKey?.let { recipient ->
+            MarmotDirectMessage.wrap(
+                signer = nostrSignerSync,
+                recipientPublicKey = recipient,
+                kind = marmotInnerEvent.kind,
+                createdAt = marmotInnerEvent.createdAt.epochSeconds,
+                tags = marmotInnerEvent.tags,
+                content = marmotInnerEvent.content,
+            )
+        }
+        return encryptAndSendMarmotInnerEvent(
+            localChatRoom = localChatRoom,
+            mlsGroup = mlsGroup,
+            marmotInnerEvent = marmotInnerEvent,
+            senderPublicKey = nostrSignerSync.pubKey,
+            preWrappedDirectMessage = preWrapped,
+        )
+    }
+
+    @Transaction
+    open suspend fun encryptAndSendMarmotInnerEvent(
+        localChatRoom: LocalChatRoom,
+        mlsGroup: MlsGroup,
+        marmotInnerEvent: MarmotInnerEvent,
+        senderPublicKey: HexKey,
+        preWrappedDirectMessage: GiftWrapEvent? = null,
+    ): GroupEvent {
         // The room's profile decides the shape of what goes into MLS and which
         // pipeline encrypts it. See docs/marmot-v2.md, Phase 2: it is the feature
         // flag for every wire change an old build cannot read, because a
@@ -1378,26 +1431,16 @@ abstract class MarmotOutboundDao(
         val isCurrentProfileRoom = localChatRoom.chatRoom.marmotProfile() == MarmotProfile.CURRENT
 
         val plainTextBytes: ByteArray = marmotInnerEvent.directMessageRecipientPublicKey?.let { recipient ->
-            // A direct message is gift wrapped for one member before it goes into
-            // MLS, so what the group carries is a kind:1059 whose id is not this
-            // row's. Everything downstream -- MLS encrypt, outer ChaCha20, kind:445,
-            // persistence, broadcast -- is the same either way. See
-            // MarmotDirectMessage.
-            val wrap = MarmotDirectMessage.wrap(
-                signer = nostrSignerSync,
-                recipientPublicKey = recipient,
-                kind = marmotInnerEvent.kind,
-                createdAt = marmotInnerEvent.createdAt.epochSeconds,
-                tags = marmotInnerEvent.tags,
-                content = marmotInnerEvent.content
-            )
+            val wrap = requireNotNull(preWrappedDirectMessage) {
+                "Direct message ${marmotInnerEvent.id} must be pre-wrapped before entering the transaction"
+            }
 
             if (isCurrentProfileRoom) {
                 // Inside an unsigned envelope authored by the sender, which is what
                 // a conformant peer accepts. The bare wrap is signed and names a
                 // throwaway key, and fails their author check twice over.
                 MarmotDirectMessage.envelope(
-                    senderPublicKey = nostrSignerSync.pubKey,
+                    senderPublicKey = senderPublicKey,
                     recipientPublicKey = recipient,
                     wrap = wrap,
                     createdAt = marmotInnerEvent.createdAt.epochSeconds,
@@ -1409,7 +1452,7 @@ abstract class MarmotOutboundDao(
             }
         } ?: run {
             val rumor = RumorAssembler.assembleRumor<Event>(
-                pubKey = nostrSignerSync.pubKey,
+                pubKey = senderPublicKey,
                 ev = EventTemplate(
                     createdAt = marmotInnerEvent.createdAt.epochSeconds,
                     content = marmotInnerEvent.content,

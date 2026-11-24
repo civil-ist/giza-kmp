@@ -30,6 +30,8 @@ import mobi.giza.compose.managers.SharedKeyDerivation
 import mobi.giza.compose.managers.CeremonyFollowThrough
 import com.vitorpamplona.quartz.nip01Core.relay.normalizer.NormalizedRelayUrl
 import com.vitorpamplona.quartz.nip01Core.signers.EventTemplate
+import com.vitorpamplona.quartz.nip01Core.signers.NostrSigner
+import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerInternal
 import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerSync
 import com.vitorpamplona.quartz.nip01Core.tags.people.PTag
 import com.vitorpamplona.quartz.nip17Dm.messages.ChatMessageEvent
@@ -121,6 +123,9 @@ class DatabaseChatRepository(
         ceremonyRoom = ceremonyRoom,
         keyPair = keyPair,
         parentChatRoomId = parentChatRoomId,
+        signer = activeIdentity.value
+            ?.takeIf { it.nostrPublicKey.equals(keyPair.pubKey.toHex(), ignoreCase = true) }
+            ?.signer,
     )
 
     override suspend fun finishFoundingInvite(
@@ -196,11 +201,14 @@ class DatabaseChatRepository(
     override suspend fun reconcileAdminFlags(): Int = AdminFlags.reconcileAll(database)
 
     override suspend fun followThroughCeremonies(keyPair: KeyPair) = kotlinx.coroutines.coroutineScope {
+        val hostSeed = keyPair.privKey ?: activeIdentity.value
+            ?.takeIf { it.nostrPublicKey.equals(keyPair.pubKey.toHex(), ignoreCase = true) }
+            ?.hostKeySeed
         launch { CeremonyFollowThrough.observe(database = database, chatRepository = this@DatabaseChatRepository, keyPair = keyPair) }
         // What a governed room's signed changes need after they land: a rotation
         // without a demoted member, a promotion's next steps.
         // docs/member-admin-promotion.md, Phases 8 and 9.
-        launch { GovernanceFollowThrough.observe(database = database, keyPair = keyPair) }
+        launch { GovernanceFollowThrough.observe(database = database, keyPair = keyPair, hostKeySeed = hostSeed) }
         // A confederation's key ceremony this device joined, moved as far as its stored
         // messages allow, as ChillDKG's are on resume. docs/confederation.md, Phase 11.
         if (ExperimentalFeatures.confederation) {
@@ -231,7 +239,7 @@ class DatabaseChatRepository(
         // them as they arrive; this catches what a dead app or a missed message left.
         // docs/group-threshold-ecdh.md, Phase 5.
         if (ExperimentalFeatures.groupDirectMessages) {
-            keyPair.privKey?.let { secret ->
+            hostSeed?.let { secret ->
                 launch {
                     while (true) {
                         runCatching { GroupEcdhManager.sweep(database, keyPair.pubKey.toHex(), secret) }
@@ -549,9 +557,9 @@ class DatabaseChatRepository(
         // The active identity's key pair when it is the creator; otherwise a read-only
         // pair, which is enough for a legacy room and refused by the factory for a
         // current-profile one.
-        val creator = activeIdentity.value
+        val matchingIdentity = activeIdentity.value
             ?.takeIf { it.nostrPublicKey.equals(userPublicKey, ignoreCase = true) }
-            ?.toKeyPair()
+        val creator = matchingIdentity?.toKeyPair()
             ?: KeyPair(privKey = null, pubKey = userPublicKey.hexToByteArray())
 
         return database.marmotOutboundDao().createMlsDirectMessageChatRoom(
@@ -559,7 +567,8 @@ class DatabaseChatRepository(
             description = description,
             creator = creator,
             peerPublicKey = peerPublicKey,
-            peerKeyPackage = peerKeyPackage
+            peerKeyPackage = peerKeyPackage,
+            signer = matchingIdentity?.signer,
         )
     }
 
@@ -768,23 +777,13 @@ class DatabaseChatRepository(
         giftWrapPayload: GiftWrapPayload,
         nostrSignerSync: NostrSignerSync
     ) {
-        // An MLS room must never produce a NIP-17 gift wrap of its *contents*. Its messages
-        // already travel inside kind:445, and its direct messages are real, correctly signed
-        // NIP-59 wraps -- indistinguishable from something this path would be right to
-        // publish. The only thing keeping one off a relay is that it never becomes a
-        // GiftWrapPayload, so refuse here too rather than trusting every future caller to
-        // know that. See docs/marmot-direct-messages.md.
-        //
-        // The Welcome is the one thing an MLS room is *supposed* to publish this way, and
-        // the reason it reaches this path at all. MIP-02 addresses kind:444 to a joiner who
-        // holds no group state yet: they cannot read a kind:445, so a relay-borne gift wrap
-        // is the only way to reach them, and `MarmotOutboundDao.deliveryWelcome` queues one
-        // here deliberately. Every Welcome carries its room's nostrGroupId, so a refusal
-        // keyed on `mlsGroupState` alone catches all of them and no invite is ever
-        // delivered. The refusal below no longer strands the rest of the queue behind it
-        // -- the notary is handed the whole backlog and refuses one payload at a time --
-        // but a refused Welcome is still an invite that never arrives, so the exception
-        // for it stays.
+        sealGiftWrapPayload(giftWrapPayload, NostrSignerInternal(nostrSignerSync.keyPair))
+    }
+
+    override suspend fun sealGiftWrapPayload(
+        giftWrapPayload: GiftWrapPayload,
+        signer: NostrSigner
+    ) {
         if (giftWrapPayload.kind != WelcomeEvent.KIND) {
             val chatRoom = database.chatRoomDao().findChatRoomById(giftWrapPayload.chatRoomId)
             if (chatRoom?.chatRoom?.mlsGroupState != null) {
@@ -796,10 +795,6 @@ class DatabaseChatRepository(
             }
         }
 
-        // Sending it late would publish something its own tag says should already be gone: a
-        // relay is meant to drop it on arrival and a recipient to ignore it. It stays unsealed and
-        // the sweeper deletes it -- a person's message at once, a ceremony's round once its
-        // session has finished with it. docs/disappearing-messages.md, Phase 3.
         val rumorExpiry = DisappearingMessages.expirationOf(giftWrapPayload.tags, giftWrapPayload.createdAt.epochSeconds)
         if (rumorExpiry != null && DisappearingMessages.isExpired(rumorExpiry, Clock.System.now().epochSeconds)) {
             logger.w("Not sealing payload ${giftWrapPayload.id}: it expired before it could be sent")
@@ -811,7 +806,7 @@ class DatabaseChatRepository(
                 logger.i("Only giftWrap welcomeEvent payload (${giftWrapPayload.id}) to the participant who published the related keyPackage")
                 val welcomeEvent = WelcomeEvent(
                     id = giftWrapPayload.id,
-                    pubKey = nostrSignerSync.pubKey,
+                    pubKey = signer.pubKey,
                     tags = giftWrapPayload.tags,
                     content = giftWrapPayload.content,
                     createdAt = giftWrapPayload.createdAt.epochSeconds,
@@ -840,9 +835,8 @@ class DatabaseChatRepository(
                 keyPair = wrapperKeyPair
             )
 
-            // TODO: Don't sign the payload... use event template instead...
             val giftWrapPayloadRumor = RumorAssembler.assembleRumor(
-                pubKey = nostrSignerSync.pubKey,
+                pubKey = signer.pubKey,
                 ev = EventTemplate(
                     createdAt = giftWrapPayload.createdAt.epochSeconds,
                     kind = giftWrapPayload.kind,
@@ -850,28 +844,21 @@ class DatabaseChatRepository(
                     content = giftWrapPayload.content
                 )
             )
-            // The rumor is the plaintext of somebody's words, so it is not logged: a log line would
-            // outlive the message (docs/disappearing-messages.md, Phase 0, check 7).
             logger.d("Seal ${giftWrapPayload.id} to ${participant.participantPublicKey}")
             val payload = giftWrapPayloadRumor.toJson()
 
-            // The seal stays untagged, as NIP-59 says it MUST: Giza's group-seal refusals reject
-            // a tagged one, and quartz's `mergeWith` would append its tag to every rumor it opens
-            // (docs/disappearing-messages.md, D5).
-            val sealedRumorEvent = nostrSignerSync.signNormal<SealEvent>(
+            val encryptedRumor = signer.nip44Encrypt(
+                plaintext = payload,
+                toPublicKey = participant.participantPublicKey,
+            )
+            val sealedRumorEvent: SealEvent = signer.sign(
                 createdAt = TimeUtils.randomWithTwoDays(),
                 kind = SealEvent.KIND,
                 tags = emptyArray(),
-                content = nostrSignerSync.nip44Encrypt(
-                    plaintext = payload,
-                    toPublicKey = participant.participantPublicKey
-                )
+                content = encryptedRumor,
             )
             logger.d("SealEvent: ${sealedRumorEvent.id}")
 
-            // The wrap asks relays to drop it, by quartz's formula: its own randomized
-            // `created_at` plus the rumor's lifetime plus two days, which lands after the rumor's
-            // expiry and never gives away when the rumor was written (D5).
             val wrapCreatedAt = TimeUtils.randomWithTwoDays()
             val wrapExpiry = DisappearingMessages.wrapExpiration(rumorExpiry, giftWrapPayload.createdAt.epochSeconds, wrapCreatedAt)
             val giftWrapEvent = wrapperSigner.signNormal<GiftWrapEvent>(
@@ -1023,9 +1010,9 @@ class DatabaseChatRepository(
 
     override suspend fun acceptPromotion(localChatRoom: LocalChatRoom, offerId: HexKey): String? {
         val identity = activeIdentity.value ?: return "No identity is signed in"
-        val nostrPrivateKey = identity.toKeyPair().privKey ?: return "This identity cannot sign"
+        val hostSeed = identity.hostKeySeed ?: return "This identity cannot sign"
         return runCatching {
-            PromotionManager.accept(database, localChatRoom, identity.nostrPublicKey, nostrPrivateKey, offerId)
+            PromotionManager.accept(database, localChatRoom, identity.nostrPublicKey, hostSeed, offerId)
         }.exceptionOrNull()?.let { it.message ?: it::class.simpleName ?: "Unknown error" }
     }
 
@@ -1183,8 +1170,8 @@ class DatabaseChatRepository(
 
     private fun privateKeyOrNull(): Pair<HexKey, ByteArray>? {
         val identity = activeIdentity.value ?: return null
-        val privateKey = identity.toKeyPair().privKey ?: return null
-        return identity.nostrPublicKey to privateKey
+        val hostSeed = identity.hostKeySeed ?: return null
+        return identity.nostrPublicKey to hostSeed
     }
 
     override suspend fun rotateShares(localChatRoom: LocalChatRoom): String? {
@@ -1236,9 +1223,9 @@ class DatabaseChatRepository(
 
     override suspend fun rotateSharesWithout(localChatRoom: LocalChatRoom, memberPublicKey: HexKey): String? {
         val identity = activeIdentity.value ?: return "No identity is signed in"
-        val nostrPrivateKey = identity.toKeyPair().privKey ?: return "This identity cannot sign"
+        val hostSeed = identity.hostKeySeed ?: return "This identity cannot sign"
         return runCatching {
-            ShareRefreshManager.proposeWithout(database, localChatRoom, identity.nostrPublicKey, nostrPrivateKey, memberPublicKey)
+            ShareRefreshManager.proposeWithout(database, localChatRoom, identity.nostrPublicKey, hostSeed, memberPublicKey)
         }.exceptionOrNull()?.let { it.message ?: it::class.simpleName ?: "Unknown error" }
     }
 

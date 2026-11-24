@@ -35,7 +35,7 @@ object GovernanceFollowThrough {
     private val mutex = Mutex()
 
     /** Follows this device's proposals until cancelled. */
-    suspend fun observe(database: GizaDatabase, keyPair: KeyPair) {
+    suspend fun observe(database: GizaDatabase, keyPair: KeyPair, hostKeySeed: ByteArray? = keyPair.privKey) {
         combine(
             database.governanceProposalDao().observeAll(),
             database.marmotInnerEventDao().observeCountByKinds(listOf(PromotionEvents.OFFER, PromotionEvents.ACCEPT, PromotionEvents.HANDOVER, PromotionEvents.STEP_DOWN)),
@@ -46,7 +46,7 @@ object GovernanceFollowThrough {
             .conflate()
             .collect {
                 try {
-                    pass(database, keyPair)
+                    pass(database, keyPair, hostKeySeed)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Throwable) {
@@ -56,17 +56,17 @@ object GovernanceFollowThrough {
     }
 
     /** One pass over everything owed. */
-    suspend fun pass(database: GizaDatabase, keyPair: KeyPair) = mutex.withLock {
-        rotationsOwed(database).forEach { proposal -> rotateAway(database, keyPair, proposal) }
+    suspend fun pass(database: GizaDatabase, keyPair: KeyPair, hostKeySeed: ByteArray? = keyPair.privKey) = mutex.withLock {
+        rotationsOwed(database).forEach { proposal -> rotateAway(database, keyPair, proposal, hostKeySeed) }
         // The group's inbox key, made over admins the room no longer has (docs/group-inbox.md,
         // D14). After the share rotation above, which its refusal waits on.
-        keyPair.privKey?.let { secret ->
+        hostKeySeed?.let { secret ->
             runCatching { InboxRotation.pass(database, keyPair.pubKey.toHexKey(), secret) }
                 .onFailure { if (it is CancellationException) throw it; logger.w("An inbox rotation pass failed: ${it.message}") }
         }
         if (!ExperimentalFeatures.shareRefresh) return@withLock
         val me = keyPair.pubKey.toHexKey()
-        val privateKey = keyPair.privKey ?: return@withLock
+        val privateKey = hostKeySeed ?: return@withLock
 
         // Phase 8, the device that offered: an accepted offer is proposed for the
         // group's signature, once; a promotion that landed is handed over.
@@ -137,11 +137,11 @@ object GovernanceFollowThrough {
      * cannot reach -- is said in the room, and the Shares section offers it from
      * there, as it does after any removal.
      */
-    private suspend fun rotateAway(database: GizaDatabase, keyPair: KeyPair, proposal: GovernanceProposal) {
+    private suspend fun rotateAway(database: GizaDatabase, keyPair: KeyPair, proposal: GovernanceProposal, hostKeySeed: ByteArray? = keyPair.privKey) {
         val member = proposal.thenRotateWithout ?: return
         val room = database.chatRoomDao().findChatRoomById(proposal.chatRoomId) ?: return
         val me = keyPair.pubKey.toHexKey()
-        val privateKey = keyPair.privKey ?: return
+        val privateKey = hostKeySeed ?: return
         val failure = runCatching {
             val rotation = ShareRefreshManager.proposeWithout(database, room, me, privateKey, member)
             // A rotation already running is handed back. If it was proposed before

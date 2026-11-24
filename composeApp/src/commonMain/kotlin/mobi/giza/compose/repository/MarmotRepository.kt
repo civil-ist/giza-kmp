@@ -4,6 +4,8 @@ import mobi.giza.compose.database.model.MarmotInnerEvent
 import mobi.giza.compose.database.model.MarmotKeyPackageBundle
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
+import com.vitorpamplona.quartz.nip01Core.signers.NostrSigner
+import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerInternal
 import mobi.giza.compose.nostr.MarmotProfile
 import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerSync
 import kotlinx.coroutines.flow.Flow
@@ -19,6 +21,12 @@ interface MarmotRepository {
         keyPair: KeyPair,
         profiles: Set<MarmotProfile> = MarmotProfile.PUBLISHED,
     )
+
+    /** Suspending [NostrSigner] variant supporting both local keys and NIP-46 remote signers. */
+    suspend fun publishMarmotKeyPackageBundle(
+        signer: NostrSigner,
+        profiles: Set<MarmotProfile> = MarmotProfile.PUBLISHED,
+    ): Unit = throw UnsupportedOperationException("publishMarmotKeyPackageBundle(NostrSigner) not implemented")
 
     suspend fun rotateMarmotKeyPackageBundle(marmotKeyPackageBundle: MarmotKeyPackageBundle)
 
@@ -39,6 +47,10 @@ interface MarmotRepository {
     suspend fun observeActiveMarmotKeyPackageBundles(publicKey: HexKey): Flow<List<MarmotKeyPackageBundle>>
 
     suspend fun encryptAndSendMarmotInnerEvent(marmotInnerEvent: MarmotInnerEvent, nostrSignerSync: NostrSignerSync)
+
+    /** Suspending [NostrSigner] variant supporting both local keys and NIP-46 remote signers. */
+    suspend fun encryptAndSendMarmotInnerEvent(marmotInnerEvent: MarmotInnerEvent, signer: NostrSigner): Unit =
+        throw UnsupportedOperationException("encryptAndSendMarmotInnerEvent(NostrSigner) not implemented")
 
     companion object {
         val NO_OP_MARMOT_KEY_PACKAGE_BUNDLE = object: MarmotRepository {

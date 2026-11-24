@@ -105,7 +105,7 @@ class DatabaseGroupInboxRepository(
         database.profileDao().getProfileByPublicKeys(publicKeys).associate { it.publicKey to it.humanReadableNameOrPubkey() }
 
     private fun secret(): ByteArray =
-        activeIdentity.value?.nostrPrivateKey?.value?.toByteArray() ?: throw IllegalStateException("This identity cannot sign")
+        activeIdentity.value?.hostKeySeed ?: throw IllegalStateException("This identity cannot sign")
 
     override suspend fun setUp(localChatRoom: LocalChatRoom, relays: List<NormalizedRelayUrl>): InboxKeyCeremony =
         InboxKeyRitualManager.propose(database, localChatRoom, localChatRoom.chatRoom.userPublicKey, secret(), relays)

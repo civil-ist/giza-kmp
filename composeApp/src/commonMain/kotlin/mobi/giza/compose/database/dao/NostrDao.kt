@@ -28,6 +28,7 @@ import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.core.toHexKey
 import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
+import com.vitorpamplona.quartz.nip01Core.signers.NostrSigner
 import com.vitorpamplona.quartz.nip01Core.metadata.MetadataEvent
 import com.vitorpamplona.quartz.nip01Core.relay.normalizer.NormalizedRelayUrl
 import com.vitorpamplona.quartz.nip01Core.tags.events.taggedEvents
@@ -48,6 +49,7 @@ import mobi.giza.compose.database.model.ChatMessageBroadcastNostrEventRequestRel
 import mobi.giza.compose.database.model.ChatRoom
 import mobi.giza.compose.database.model.Connection
 import mobi.giza.compose.database.model.GiftWrapPayload
+import mobi.giza.compose.database.model.PreOpenedGiftWrap
 import mobi.giza.compose.database.model.MarmotGroupEvent
 import mobi.giza.compose.database.model.MarmotKeyPackage
 import mobi.giza.compose.database.model.MarmotRouting
@@ -225,12 +227,35 @@ abstract class NostrDao(
     /** One wrap, indexed again, in a transaction of its own; see [reopenInbox]. */
     @Transaction
     open suspend fun reopenGiftWrap(nostrEvent: NostrEvent, relayURL: String, activeKeyPair: KeyPair) {
+        reopenGiftWrap(
+            nostrEvent = nostrEvent,
+            relayURL = relayURL,
+            activeKeyPair = activeKeyPair,
+            preOpened = null,
+            hostKeySeed = null,
+            signer = null,
+        )
+    }
+
+    /** Remote-signer-safe overload of [reopenGiftWrap] accepting a wrap decrypted outside the transaction. */
+    @Transaction
+    open suspend fun reopenGiftWrap(
+        nostrEvent: NostrEvent,
+        relayURL: String,
+        activeKeyPair: KeyPair,
+        preOpened: PreOpenedGiftWrap?,
+        hostKeySeed: ByteArray?,
+        signer: NostrSigner?,
+    ) {
         indexNostrEvent(
             nostrEvent = nostrEvent,
             relayURL = relayURL,
             synchronizationRelayURLs = listOf(relayURL),
             level = 0,
             activeKeyPair = activeKeyPair,
+            preOpened = preOpened,
+            hostKeySeed = hostKeySeed,
+            signer = signer,
         )
     }
 
@@ -242,11 +267,39 @@ abstract class NostrDao(
         level: Int,
         activeKeyPair: KeyPair
     ) {
+        storeNostrEvent(
+            nostrEvent = nostrEvent,
+            relayURL = relayURL,
+            synchronizationRelayURLs = synchronizationRelayURLs,
+            level = level,
+            activeKeyPair = activeKeyPair,
+            preOpened = null,
+            hostKeySeed = null,
+            signer = null,
+        )
+    }
+
+    /**
+     * Remote-signer-safe overload of [storeNostrEvent]. When [preOpened] is supplied, the
+     * gift wrap was already unsealed outside the SQLite transaction via NIP-46, so no network
+     * or user-approval wait happens while holding the DB write lock.
+     */
+    @Transaction
+    open suspend fun storeNostrEvent(
+        nostrEvent: NostrEvent,
+        relayURL: String,
+        synchronizationRelayURLs: List<String>,
+        level: Int,
+        activeKeyPair: KeyPair,
+        preOpened: PreOpenedGiftWrap?,
+        hostKeySeed: ByteArray?,
+        signer: NostrSigner?,
+    ) {
         // A wrap to a group whose mail this device reads goes to the group's own pipeline,
         // and leaves no NostrEvent or GiftWrapMessage row: the personal inbox is built around
         // one identity (docs/group-threshold-ecdh.md, D9).
         if (nostrEvent.kind == GiftWrapEvent.KIND && ExperimentalFeatures.groupDirectMessages) {
-            val secret = activeKeyPair.privKey
+            val secret = hostKeySeed ?: activeKeyPair.privKey
             if (secret != null && GroupDmReceiver.receive(database, nostrEvent.toEvent(), activeKeyPair.pubKey.toHex(), secret)) return
         }
 
@@ -293,7 +346,10 @@ abstract class NostrDao(
             relayURL = relayURL,
             synchronizationRelayURLs = synchronizationRelayURLs,
             level = level,
-            activeKeyPair = activeKeyPair
+            activeKeyPair = activeKeyPair,
+            preOpened = preOpened,
+            hostKeySeed = hostKeySeed,
+            signer = signer,
         )
     }
 
@@ -302,7 +358,10 @@ abstract class NostrDao(
         relayURL: String,
         synchronizationRelayURLs: List<String>,
         level: Int,
-        activeKeyPair: KeyPair
+        activeKeyPair: KeyPair,
+        preOpened: PreOpenedGiftWrap? = null,
+        hostKeySeed: ByteArray? = null,
+        signer: NostrSigner? = null,
     ) {
         val profilePublicKeysToSync = mutableMapOf<String, MutableSet<String>>()
         val eventIdsToSync = mutableMapOf<String, MutableSet<String>>()
@@ -520,6 +579,8 @@ abstract class NostrDao(
                     groupEvent = groupEvent,
                     chatRoomId = database.marmotRoutingDao().chatRoomIdFor(routingId),
                     activeKeyPair = activeKeyPair,
+                    hostKeySeed = hostKeySeed,
+                    signer = signer,
                 )
             }
         }
@@ -570,20 +631,19 @@ abstract class NostrDao(
                 return@let
             }
 
-            if (activeKeyPair.privKey == null) {
-                // Addressed to us, and we cannot open it: a read-only identity. Keep the
-                // event and the wrap, as the branch above does for wraps addressed to
-                // someone else; the key that opens this one may be signed in later. Without
-                // this, the unseal below would run with a key nobody has and throw, and
-                // the throw would take the event with it.
-                logger.d("GiftWrap ${nostrEvent.id} is addressed to us, but this identity holds no key")
+            val preOpenedForThisWrap = preOpened?.takeIf { it.giftWrapMessageId == giftWrapMessage.id }
+
+            if (activeKeyPair.privKey == null && preOpenedForThisWrap == null) {
+                // Addressed to us, and we cannot open it now (either a read-only identity, or
+                // a remote signer that was offline / rejected). Keep the event and the wrap;
+                // `reopenInbox` can open it later.
+                logger.d("GiftWrap ${nostrEvent.id} is addressed to us, but cannot be opened right now")
 
                 return@let
             }
 
-            giftWrapMessage.decryptGiftWrapSeal(
-                activeKeyPair
-            ).let { giftWrapSeal ->
+            val giftWrapSeal = preOpenedForThisWrap?.seal ?: giftWrapMessage.decryptGiftWrapSeal(activeKeyPair)
+            giftWrapSeal.let { giftWrapSeal ->
                 if (giftWrapSeal == null) {
                     throw GiftWrapUnsealException("Failed to unseal ${nostrEvent.id} from the giftWrap")
                 } else {
@@ -591,9 +651,9 @@ abstract class NostrDao(
                         giftWrapSeal
                     )
 
-                    giftWrapSeal.decryptGiftWrapPayload(
-                        activeKeyPair.privKey!!
-                    ).let { decryptedGiftWrapPayload ->
+                    val decryptedGiftWrapPayload = preOpenedForThisWrap?.payload
+                        ?: giftWrapSeal.decryptGiftWrapPayload(activeKeyPair.privKey!!)
+                    decryptedGiftWrapPayload.let { decryptedGiftWrapPayload ->
                         if (decryptedGiftWrapPayload == null) {
                             throw GiftWrapSealDecryptionException(
                                 "Failed to decrypt sealed ${giftWrapSeal.id} payload"
@@ -1070,28 +1130,24 @@ abstract class NostrDao(
                                 if (localChatRoom == null) {
                                     logger.w("DKG payload for unknown chat room ${decryptedGiftWrapPayload.chatRoomId}")
                                 } else {
-                                    ChillDkgRitualManager.processRitualPayload(
-                                        database = database,
-                                        localChatRoom = localChatRoom,
-                                        // The rumor as its sender wrote it, the
-                                        // shape a Marmot inner event arrives in
-                                        // too -- the manager reads one protocol
-                                        // off both transports. `sig` is empty
-                                        // because a gift-wrapped rumor carries
-                                        // none; the seal is what vouches for the
-                                        // author.
-                                        innerEvent = Event(
-                                            id = decryptedGiftWrapPayload.id,
-                                            pubKey = decryptedGiftWrapPayload.publicKey,
-                                            createdAt = decryptedGiftWrapPayload.createdAt.epochSeconds,
-                                            kind = decryptedGiftWrapPayload.kind,
-                                            tags = decryptedGiftWrapPayload.tags,
-                                            content = decryptedGiftWrapPayload.content,
-                                            sig = ""
-                                        ),
-                                        userPublicKey = activeKeyPair.pubKey.toHex(),
-                                        nostrPrivateKey = activeKeyPair.privKey!!
-                                    )
+                                    val effectiveHostSeed = hostKeySeed ?: activeKeyPair.privKey
+                                    if (effectiveHostSeed != null) {
+                                        ChillDkgRitualManager.processRitualPayload(
+                                            database = database,
+                                            localChatRoom = localChatRoom,
+                                            innerEvent = Event(
+                                                id = decryptedGiftWrapPayload.id,
+                                                pubKey = decryptedGiftWrapPayload.publicKey,
+                                                createdAt = decryptedGiftWrapPayload.createdAt.epochSeconds,
+                                                kind = decryptedGiftWrapPayload.kind,
+                                                tags = decryptedGiftWrapPayload.tags,
+                                                content = decryptedGiftWrapPayload.content,
+                                                sig = ""
+                                            ),
+                                            userPublicKey = activeKeyPair.pubKey.toHex(),
+                                            nostrPrivateKey = effectiveHostSeed
+                                        )
+                                    }
                                 }
                             } else if (ConfederationRitualEvents.isRitualKind(decryptedGiftWrapPayload.kind)) {
                                 // A confederation's key ceremony runs in no NIP-17 room any more: its
@@ -1140,7 +1196,7 @@ abstract class NostrDao(
                                             sig = ""
                                         ),
                                         userPublicKey = activeKeyPair.pubKey.toHex(),
-                                        nostrPrivateKey = activeKeyPair.privKey,
+                                        nostrPrivateKey = hostKeySeed ?: activeKeyPair.privKey,
                                     )
                                 }
                             } else {
@@ -1450,6 +1506,8 @@ abstract class NostrDao(
         groupEvent: GroupEvent,
         chatRoomId: String,
         activeKeyPair: KeyPair,
+        hostKeySeed: ByteArray? = null,
+        signer: NostrSigner? = null,
     ) {
         val localChatRoom = database.chatRoomDao().findChatRoomById(chatRoomId)
             ?: throw MarmotMissingChatGroupException("Couldn't find chatRoom for ${groupEvent.id}")
@@ -1464,8 +1522,8 @@ abstract class NostrDao(
         // current-profile room by the library's processor over its manager, which
         // is where convergence and message-id dedup live.
         when (localChatRoom.chatRoom.marmotProfile()) {
-            MarmotProfile.LEGACY -> indexLegacyMarmotGroupEvent(groupEvent, localChatRoom, activeKeyPair)
-            MarmotProfile.CURRENT -> indexCurrentProfileGroupEvent(groupEvent, localChatRoom, activeKeyPair)
+            MarmotProfile.LEGACY -> indexLegacyMarmotGroupEvent(groupEvent, localChatRoom, activeKeyPair, hostKeySeed, signer)
+            MarmotProfile.CURRENT -> indexCurrentProfileGroupEvent(groupEvent, localChatRoom, activeKeyPair, authorized = false, hostKeySeed = hostKeySeed, signer = signer)
         }
     }
 
@@ -1478,6 +1536,8 @@ abstract class NostrDao(
         localChatRoom: LocalChatRoom,
         activeKeyPair: KeyPair,
         authorized: Boolean = false,
+        hostKeySeed: ByteArray? = null,
+        signer: NostrSigner? = null,
     ) {
         val chatRoomId = localChatRoom.chatRoom.id
         val routingId = groupEvent.groupId()
@@ -1526,6 +1586,8 @@ abstract class NostrDao(
             // The live group the manager holds, which the commit just moved.
             mlsGroup = engine.groupManager.getGroup(routingId) ?: mlsGroup,
             priorAdmins = priorAdmins,
+            hostKeySeed = hostKeySeed,
+            signer = signer,
         )
 
         // A commit that forked the group opened a pass, and a quiet group has
@@ -1539,6 +1601,8 @@ abstract class NostrDao(
         groupEvent: GroupEvent,
         localChatRoom: LocalChatRoom,
         activeKeyPair: KeyPair,
+        hostKeySeed: ByteArray? = null,
+        signer: NostrSigner? = null,
     ) {
         val chatRoomId = localChatRoom.chatRoom.id
 
@@ -1588,6 +1652,8 @@ abstract class NostrDao(
                         activeKeyPair = activeKeyPair,
                         mlsGroup = mlsGroup,
                         priorAdmins = priorAdmins,
+                        hostKeySeed = hostKeySeed,
+                        signer = signer,
                     )
                 }
             } else {
@@ -1637,7 +1703,10 @@ abstract class NostrDao(
         activeKeyPair: KeyPair,
         mlsGroup: MlsGroup,
         priorAdmins: Set<HexKey>? = null,
+        hostKeySeed: ByteArray? = null,
+        signer: NostrSigner? = null,
     ) {
+        val effectiveHostSeed = hostKeySeed ?: activeKeyPair.privKey
         when(groupEventResult) {
             is GroupEventResult.CommitProcessed -> {
                 MarmotInboundManager.processGroupMembershipChanges(
@@ -1674,6 +1743,7 @@ abstract class NostrDao(
             // advances no epoch.
             senderIdentity = (groupEventResult as? GroupEventResult.ApplicationMessage)
                 ?.let { mlsGroup.memberIdentityHex(it.senderLeafIndex) },
+            signer = signer,
         )?.let { chatMessage ->
             logger.d("chatMessage: $chatMessage")
             persistMarmotChatMessage(chatMessage)
@@ -1706,13 +1776,14 @@ abstract class NostrDao(
                         // The confederation signing as itself, in its own room.
                         // docs/confederation.md, Phase 14.
                         ConfederationSigningEvents.isSigningKind(innerEvent.kind) -> {
-                            if (ExperimentalFeatures.confederation) {
+                            val localSecret = activeKeyPair.privKey
+                            if (ExperimentalFeatures.confederation && localSecret != null) {
                                 ConfederationSigningManager.process(
                                     database = database,
                                     localChatRoom = localChatRoom,
                                     innerEvent = innerEvent,
                                     userPublicKey = activeKeyPair.pubKey.toHex(),
-                                    nostrPrivateKey = activeKeyPair.privKey!!,
+                                    nostrPrivateKey = localSecret,
                                 )
                             }
                         }
@@ -1720,13 +1791,14 @@ abstract class NostrDao(
                         // A confederation's key ceremony, written into a seat group's room or
                         // carried in by its admin. docs/confederation-dkg-inboxes.md, Phase 4.
                         ConfederationRitualEvents.isRitualKind(innerEvent.kind) -> {
-                            if (ExperimentalFeatures.confederation) {
+                            val localSecret = activeKeyPair.privKey
+                            if (ExperimentalFeatures.confederation && localSecret != null) {
                                 ConfederationRitualManager.processFromRoom(
                                     database = database,
                                     groupRoom = localChatRoom,
                                     envelope = innerEvent,
                                     userPublicKey = activeKeyPair.pubKey.toHex(),
-                                    nostrPrivateKey = activeKeyPair.privKey!!,
+                                    nostrPrivateKey = localSecret,
                                 )
                             }
                         }
@@ -1737,74 +1809,82 @@ abstract class NostrDao(
                                 localChatRoom = localChatRoom,
                                 innerEvent = innerEvent,
                                 userPublicKey = activeKeyPair.pubKey.toHex(),
-                                nostrPrivateKey = activeKeyPair.privKey,
+                                nostrPrivateKey = effectiveHostSeed,
                             )
 
                         DkgRitualEvents.isDkgRitualKind(innerEvent.kind) ->
-                            ChillDkgRitualManager.processRitualPayload(
-                                database = database,
-                                localChatRoom = localChatRoom,
-                                innerEvent = innerEvent,
-                                userPublicKey = activeKeyPair.pubKey.toHex(),
-                                nostrPrivateKey = activeKeyPair.privKey!!
-                            )
+                            effectiveHostSeed?.let { seed ->
+                                ChillDkgRitualManager.processRitualPayload(
+                                    database = database,
+                                    localChatRoom = localChatRoom,
+                                    innerEvent = innerEvent,
+                                    userPublicKey = activeKeyPair.pubKey.toHex(),
+                                    nostrPrivateKey = seed
+                                )
+                            }
 
                         // A share refresh runs in the room its key derives, and
                         // nowhere else (docs/frost-share-refresh.md, D7).
                         ShareRefreshEvents.isShareRefreshKind(innerEvent.kind) ->
-                            ShareRefreshManager.processRefreshPayload(
-                                database = database,
-                                localChatRoom = localChatRoom,
-                                innerEvent = innerEvent,
-                                userPublicKey = activeKeyPair.pubKey.toHex(),
-                                nostrPrivateKey = activeKeyPair.privKey!!
-                            )
+                            effectiveHostSeed?.let { seed ->
+                                ShareRefreshManager.processRefreshPayload(
+                                    database = database,
+                                    localChatRoom = localChatRoom,
+                                    innerEvent = innerEvent,
+                                    userPublicKey = activeKeyPair.pubKey.toHex(),
+                                    nostrPrivateKey = seed
+                                )
+                            }
 
                         // The group's inbox key, made by its admins in the group's own
                         // room (docs/group-inbox.md, D3). Off with the feature: a release
                         // build takes no part in a ceremony for a key it would not use.
                         InboxKeyRitualEvents.isInboxKeyKind(innerEvent.kind) -> {
-                            if (ExperimentalFeatures.groupInbox) {
+                            if (ExperimentalFeatures.groupInbox && effectiveHostSeed != null) {
                                 InboxKeyRitualManager.process(
                                     database = database,
                                     localChatRoom = localChatRoom,
                                     innerEvent = innerEvent,
                                     userPublicKey = activeKeyPair.pubKey.toHex(),
-                                    nostrPrivateKey = activeKeyPair.privKey!!
+                                    nostrPrivateKey = effectiveHostSeed
                                 )
                             }
                         }
 
                         // And a repair, in the same room (Phase 10).
                         ShareRepairEvents.isShareRepairKind(innerEvent.kind) ->
-                            ShareRepairManager.processRepairPayload(
-                                database = database,
-                                localChatRoom = localChatRoom,
-                                innerEvent = innerEvent,
-                                userPublicKey = activeKeyPair.pubKey.toHex(),
-                                nostrPrivateKey = activeKeyPair.privKey!!
-                            )
+                            effectiveHostSeed?.let { seed ->
+                                ShareRepairManager.processRepairPayload(
+                                    database = database,
+                                    localChatRoom = localChatRoom,
+                                    innerEvent = innerEvent,
+                                    userPublicKey = activeKeyPair.pubKey.toHex(),
+                                    nostrPrivateKey = seed
+                                )
+                            }
 
                         // The admins opening the group's direct messages together, in the
                         // room the key derives (docs/group-threshold-ecdh.md, Phase 5).
                         // Answered unasked, and only while the feature is on.
                         innerEvent.kind in GroupEcdhEvents.ALL && ExperimentalFeatures.groupDirectMessages ->
-                            GroupEcdhManager.process(
-                                database = database,
-                                localChatRoom = localChatRoom,
-                                innerEvent = innerEvent,
-                                userPublicKey = activeKeyPair.pubKey.toHex(),
-                                nostrPrivateKey = activeKeyPair.privKey!!
-                            )
+                            effectiveHostSeed?.let { seed ->
+                                GroupEcdhManager.process(
+                                    database = database,
+                                    localChatRoom = localChatRoom,
+                                    innerEvent = innerEvent,
+                                    userPublicKey = activeKeyPair.pubKey.toHex(),
+                                    nostrPrivateKey = seed
+                                )
+                            }
 
                         // A change to a governed room, inside the group's signature or,
                         // for a member's own leave, its committer's. Checked, and its
                         // commit applied, only here (docs/member-admin-promotion.md).
                         innerEvent.kind == OwnCommitEvent.KIND ->
-                            admitEnvelopedCommit(localChatRoom, innerEvent, activeKeyPair)
+                            admitEnvelopedCommit(localChatRoom, innerEvent, activeKeyPair, hostKeySeed = hostKeySeed, signer = signer)
                         innerEvent.kind == GovernanceCarrierEvent.KIND ->
                             GovernanceCarrierEvent.statementOf(innerEvent)
-                                ?.let { admitEnvelopedCommit(localChatRoom, it, activeKeyPair) }
+                                ?.let { admitEnvelopedCommit(localChatRoom, it, activeKeyPair, hostKeySeed = hostKeySeed, signer = signer) }
 
                         // Nothing for the group Lightning wallet's kinds: Giza takes no
                         // part in it, so a Bennu member's ceremony, co-signing and node
@@ -1824,7 +1904,13 @@ abstract class NostrDao(
      * its staged state when a relay accepts the envelope, and cannot process its own
      * commit in any case.
      */
-    private suspend fun admitEnvelopedCommit(localChatRoom: LocalChatRoom, envelope: Event, activeKeyPair: KeyPair) {
+    private suspend fun admitEnvelopedCommit(
+        localChatRoom: LocalChatRoom,
+        envelope: Event,
+        activeKeyPair: KeyPair,
+        hostKeySeed: ByteArray? = null,
+        signer: NostrSigner? = null,
+    ) {
         if (localChatRoom.chatRoom.marmotProfile() != MarmotProfile.CURRENT) return
         val engine = database.marmotEngine
         val group = engine.groupFor(localChatRoom.routingId) ?: return
@@ -1852,7 +1938,14 @@ abstract class NostrDao(
                         pubKey = commit.pubKey,
                     )
                 )
-                indexCurrentProfileGroupEvent(commit, fresh, activeKeyPair, authorized = true)
+                indexCurrentProfileGroupEvent(
+                    commit,
+                    fresh,
+                    activeKeyPair,
+                    authorized = true,
+                    hostKeySeed = hostKeySeed,
+                    signer = signer,
+                )
             },
             onFailure = { refusal ->
                 logger.w("Refused envelope ${envelope.id.take(8)}…: ${refusal.message}")

@@ -4,6 +4,7 @@ import co.touchlab.kermit.Logger
 import mobi.giza.compose.nostr.MarmotProfile
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
+import com.vitorpamplona.quartz.nip01Core.signers.NostrSigner
 import com.vitorpamplona.mls.group.MlsGroup
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -117,6 +118,7 @@ object MarmotGroupCreation {
         parentChatRoomId: HexKey? = null,
         keyPackageLookupTimeout: Long = KEY_PACKAGE_LOOKUP_TIMEOUT,
         profile: MarmotProfile = MarmotProfile.DEFAULT_FOR_NEW_ROOMS,
+        signer: NostrSigner? = null,
     ): Outcome {
         chatRepository.getChatRoomByIdentifier(groupId)?.let { return Outcome.Existing(it) }
         // A confederation has no room of its own (docs/confederation-room-removal.md, D11).
@@ -162,6 +164,7 @@ object MarmotGroupCreation {
             adminPublicKeys = adminPublicKeys,
             relays = Relays.DefaultDMRelayList.map { it.url },
             profile = profile,
+            signer = signer,
         )
         val group = created.group
 
@@ -253,6 +256,7 @@ object MarmotGroupCreation {
         parentChatRoomId: HexKey? = null,
         keyPackageLookupTimeout: Long = KEY_PACKAGE_LOOKUP_TIMEOUT,
         profile: MarmotProfile = MarmotProfile.DEFAULT_FOR_NEW_ROOMS,
+        signer: NostrSigner? = null,
     ): Outcome {
         val thresholdPublicKey = ceremony.thresholdPublicKey
             ?: return Outcome.Failed("This ceremony has no key yet.")
@@ -280,6 +284,7 @@ object MarmotGroupCreation {
             parentChatRoomId = parentChatRoomId,
             keyPackageLookupTimeout = keyPackageLookupTimeout,
             profile = profile,
+            signer = signer,
         )
     }
 

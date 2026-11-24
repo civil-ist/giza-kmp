@@ -8,6 +8,7 @@ import co.touchlab.kermit.Logger
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.core.Kind
 import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
+import com.vitorpamplona.quartz.nip01Core.signers.NostrSigner
 import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerInternal
 import com.vitorpamplona.quartz.nip59Giftwrap.seals.SealEvent
 import kotlin.time.Clock
@@ -72,6 +73,13 @@ data class GiftWrapSeal(
 
     suspend fun decryptGiftWrapPayload(
         privateKey: ByteArray
+    ): GiftWrapPayload? = decryptGiftWrapPayload(
+        NostrSignerInternal(keyPair = KeyPair(privKey = privateKey))
+    )
+
+    /** Suspending [NostrSigner] variant supporting both local keys and NIP-46 remote signers. */
+    suspend fun decryptGiftWrapPayload(
+        signer: NostrSigner
     ): GiftWrapPayload? {
         if (kind == SealEvent.KIND) {
             val sealedRumorEvent = SealEvent(
@@ -84,12 +92,8 @@ data class GiftWrapSeal(
             )
             logger.d("sealedRumorEvent: ${sealedRumorEvent.toJson()}")
 
-            val nostrSigner = NostrSignerInternal(
-                keyPair = KeyPair(privKey = privateKey)
-            )
-
             sealedRumorEvent.unsealOrNull(
-                nostrSigner
+                signer
             )?.let { giftWrapPayload ->
                 logger.d("giftWrapPayload: ${giftWrapPayload.toJson()}")
 
