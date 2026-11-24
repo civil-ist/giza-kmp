@@ -2,6 +2,13 @@ package mobi.giza.compose.managers
 
 import androidx.room3.Room
 import com.vitorpamplona.quartz.nip01Core.core.Event
+import com.vitorpamplona.quartz.nip01Core.core.hexToByteArray
+import com.vitorpamplona.quartz.nip01Core.crypto.EventHasher
+import com.vitorpamplona.quartz.nip01Core.crypto.Nip01Crypto
+import kotlin.time.Instant
+import mobi.giza.compose.database.model.GroupSignedEvent
+import mobi.giza.compose.extensions.toHex
+import mobi.giza.compose.nostr.inbox.InboxAnnouncement
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -212,5 +219,55 @@ class ConfederationStorageJvmTest {
         assertEquals(emptyList(), dao.getCeremonyHeardForSession("3".repeat(64)), "no ceremony here claimed it within the floor")
         kotlin.test.assertNotNull(dao.getCeremonyHeardForSession("4".repeat(64)).singleOrNull(), "no ceremony yet, but recent: its owner may still join")
         assertEquals(2, dao.getCeremonyHeardForProposal(proposal.id).size)
+    }
+
+    private fun signedAnnouncement(groupKey: fr.acinq.bitcoin.PrivateKey, inboxKeyHex: String, createdAt: Long): Event {
+        val pubKey = groupKey.xOnlyPublicKey().value.toHex()
+        val template = InboxAnnouncement.keyTemplate(inboxKeyHex, createdAt)
+        val id = EventHasher.hashId(pubKey, template.createdAt, template.kind, template.tags, template.content)
+        val sig = Nip01Crypto.sign(id.hexToByteArray(), groupKey.value.toByteArray()).toHex()
+        return Event(id, pubKey, template.createdAt, template.kind, template.tags, template.content, sig)
+    }
+
+    @Test
+    fun `InboxReplies recipientOf prefers newer verified GroupSignedEvent 10044 over stale NostrEvent`() = runBlocking {
+        room(npub(1))
+        val gen0Key = npub(91)
+        val gen1Key = npub(92)
+        val old10044 = signedAnnouncement(agora, gen0Key, createdAt = 1_795_400_000)
+        val new10044 = signedAnnouncement(agora, gen1Key, createdAt = 1_795_500_000)
+
+        db.nostrEventDao().upsert(NostrEvent.fromEvent(old10044)!!)
+        assertEquals(gen0Key, InboxReplies.recipientOf(db, npub(1)).encryptionKey)
+
+        db.groupSignedEventDao().upsert(
+            GroupSignedEvent(
+                id = new10044.id,
+                chatRoomId = npub(1),
+                publicKey = new10044.pubKey,
+                kind = new10044.kind,
+                tags = new10044.tags,
+                content = new10044.content,
+                signature = new10044.sig,
+                createdAt = Instant.fromEpochSeconds(new10044.createdAt),
+            )
+        )
+        val recipient = InboxReplies.recipientOf(db, npub(1))
+        assertEquals(gen1Key, recipient.encryptionKey, "newer rotated GroupSignedEvent 10044 must override stale NostrEvent")
+        assertEquals(new10044.id, recipient.announcement?.id)
+    }
+
+    @Test
+    fun `askAboutGroups still refreshes relays when an older 10044 is already cached`() = runBlocking {
+        val stale10044 = signedAnnouncement(agora, npub(91), createdAt = 1_795_400_000)
+        db.nostrEventDao().upsert(NostrEvent.fromEvent(stale10044)!!)
+        assertTrue(InboxReplies.hasAnnouncedKey(db, npub(1)))
+
+        file(agora, proposal)
+        ConfederationManager.askAboutGroups(db, proposal.id, npub(9))
+        val authors = db.synchronizeNostrEventRequestDao().getAll()
+            .flatMap { it.synchronizationFilters.flatMap { f -> f.authors.orEmpty().toList() } }
+            .toSet()
+        assertTrue(npub(1) in authors, "askAboutGroups must still refresh groups with cached 10044 in case of inbox key rotation")
     }
 }

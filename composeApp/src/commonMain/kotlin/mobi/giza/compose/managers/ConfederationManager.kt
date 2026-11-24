@@ -287,17 +287,17 @@ object ConfederationManager {
         database.inboxKeyDao().getKeys(roomId, userPublicKey).firstOrNull { it.state == InboxKeyState.ANNOUNCED && it.secretKey != null }
 
     /**
-     * Asks the relays, for [ownerPublicKey], about every group [proposalId] names whose inbox this
-     * device has not heard announced: its profile, its 10044 and its 10050 (D5). A group answering
-     * seals its statement to every other group's announced key, so the device of every admin who
-     * may propose an answer has to have heard them.
+     * Asks the relays, for [ownerPublicKey], about every group [proposalId] names: its profile,
+     * its 10044 and its 10050 (D5). Refreshes even groups seen previously so a group that rotated
+     * its inbox key (e.g. after an admin change) is answered at its newest announced key rather
+     * than a retired generation.
      */
     suspend fun askAboutGroups(database: GizaDatabase, proposalId: HexKey, ownerPublicKey: HexKey?) {
         val proposal = proposal(database, proposalId) ?: return
-        val unheard = proposal.groupPublicKeys.filterNot { InboxReplies.hasAnnouncedKey(database, it) }
-        if (unheard.isEmpty()) return
+        val groups = proposal.groupPublicKeys.distinct()
+        if (groups.isEmpty()) return
         database.synchronizeNostrEventRequestDao().insert(
-            unheard.flatMap { DirectMessagePeerSync.profileRequests(it, DirectMessagePeerSync.GROUP_KINDS) }
+            groups.flatMap { DirectMessagePeerSync.profileRequests(it, DirectMessagePeerSync.GROUP_KINDS) }
                 .map { it.copy(ownerPublicKey = it.ownerPublicKey ?: ownerPublicKey) }
         )
     }

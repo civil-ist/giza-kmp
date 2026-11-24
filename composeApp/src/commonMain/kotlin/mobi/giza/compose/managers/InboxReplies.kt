@@ -95,10 +95,19 @@ object InboxReplies {
         return Built(rumor, seals, InboxReplyManifest(generation, entries, groupCopy = entries.lastIndex))
     }
 
-    /** The key a person reads encrypted mail with, as this device last heard: their 10044, or their identity. */
+    /**
+     * The key a person or group reads encrypted mail with, as this device last heard: the newest
+     * verified 10044 across relays (`NostrEvent`) and any group announcement this device itself
+     * participated in signing (`GroupSignedEvent`), falling back to their identity.
+     */
     suspend fun recipientOf(database: GizaDatabase, publicKey: HexKey): Recipient {
-        val announcement = database.nostrEventDao().getNostrEventByPublicKeyAndKind(publicKey, InboxAnnouncement.KEY_KIND)
-            ?.toEvent()?.takeIf { it.verify() }
+        val fromRelays = database.nostrEventDao().getNostrEventByPublicKeyAndKind(publicKey, InboxAnnouncement.KEY_KIND)
+            ?.toEvent()?.takeIf { it.verify() && InboxAnnouncement.announcedKeyOf(it) != null }
+        val fromOwnGroup = database.groupSignedEventDao().getByChatRoomIdAndKind(publicKey, InboxAnnouncement.KEY_KIND)
+            .filter { it.publicKey.equals(publicKey, ignoreCase = true) }
+            .maxByOrNull { it.createdAt }
+            ?.toEvent()?.takeIf { it.verify() && InboxAnnouncement.announcedKeyOf(it) != null }
+        val announcement = listOfNotNull(fromRelays, fromOwnGroup).maxByOrNull { it.createdAt }
         val key = announcement?.let { InboxAnnouncement.announcedKeyOf(it) }
         return Recipient(publicKey, key ?: publicKey, announcement.takeIf { key != null })
     }
