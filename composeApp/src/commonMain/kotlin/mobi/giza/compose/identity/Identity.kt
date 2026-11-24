@@ -102,6 +102,8 @@ data class Identity(
     val remoteSigner: NostrSigner? = null,
     /** Persisted NIP-46 pairing & device-local host-key seed, non-null only for [IdentityKind.RemoteSigner]. */
     val remoteSignerConfig: RemoteSignerConfig? = null,
+    /** A recovered host seed retained when a remote identity becomes a local one. */
+    val hostKeySeedOverride: ByteArray? = null,
 ) {
     private val localSigner: NostrSigner? = nostrPrivateKey?.let {
         NostrSignerInternal(KeyPair(privKey = it.value.toByteArray()))
@@ -117,11 +119,12 @@ data class Identity(
     /**
      * 32-byte secret seed used to derive ChillDKG, NIP-4E inbox DKG, and confederation host keys.
      *
-     * For local identities this is the raw nostr private key bytes (preserving byte-for-byte
-     * deterministic recovery with existing Giza and Bennu backups); for [IdentityKind.RemoteSigner]
-     * it is a separate device-local random 32-byte seed stored in `remote-signers.dat`.
+     * For local identities this defaults to the raw nostr private key bytes (preserving
+     * deterministic recovery with existing Giza and Bennu backups), with an explicit recovered
+     * override when a remote identity becomes local. For [IdentityKind.RemoteSigner] it is a
+     * separate device-local 32-byte seed stored in `remote-signers.dat`.
      */
-    val hostKeySeed: ByteArray? get() = nostrPrivateKey?.value?.toByteArray() ?: remoteSignerConfig?.hostKeySeed
+    val hostKeySeed: ByteArray? get() = hostKeySeedOverride ?: nostrPrivateKey?.value?.toByteArray() ?: remoteSignerConfig?.hostKeySeed
 
     /** Whether the device holds the personal secret key locally (as opposed to delegating to a remote signer). */
     val hasLocalSecret: Boolean get() = nostrPrivateKey != null
@@ -165,12 +168,15 @@ data class Identity(
                 require(remoteSigner != null && remoteSignerConfig != null) {
                     "remote signer identity requires both a signer and its configuration"
                 }
+                require(hostKeySeedOverride == null) {
+                    "a remote identity takes its host seed from its remote configuration"
+                }
                 require(remoteSignerConfig.userPublicKey == nostrPublicKey && remoteSigner.pubKey == nostrPublicKey) {
                     "remote signer public key disagrees with identity public key"
                 }
             }
             IdentityKind.NostrPublic -> {
-                require(nostrPrivateKey == null && remoteSigner == null && remoteSignerConfig == null) {
+                require(nostrPrivateKey == null && remoteSigner == null && remoteSignerConfig == null && hostKeySeedOverride == null) {
                     "identity kind $kind and its key disagree about whether there is one"
                 }
             }
@@ -188,6 +194,7 @@ data class Identity(
             nostrPrivateKey: PrivateKey,
             userPrefs: UserPrefs,
             internalPrefs: InternalPrefs,
+            hostKeySeed: ByteArray? = null,
         ): Identity {
             require(
                 kind == IdentityKind.Mnemonic ||
@@ -203,6 +210,7 @@ data class Identity(
                 nostrPrivateKey = nostrPrivateKey,
                 userPrefs = userPrefs,
                 internalPrefs = internalPrefs,
+                hostKeySeedOverride = hostKeySeed,
             )
         }
 

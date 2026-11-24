@@ -23,6 +23,8 @@ import io.github.alexzhirkevich.qrose.rememberQrCodePainter
 import org.jetbrains.compose.resources.painterResource
 import mobi.giza.compose.resources.Res
 import mobi.giza.compose.resources.compose_multiplatform
+import mobi.giza.compose.resources.qr_code
+import org.jetbrains.compose.resources.stringResource
 
 class QRCodeBackgroundPainter(
     private val painter: Painter,
@@ -109,7 +111,11 @@ fun QRCodeView(
         Image(
             modifier = Modifier.fillMaxWidth().aspectRatio(1f),
             painter = painter,
-            contentDescription = data,
+            contentDescription = if (data.startsWith("nostrconnect://")) {
+                stringResource(Res.string.qr_code)
+            } else {
+                data
+            },
         )
     }
 }

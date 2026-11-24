@@ -26,6 +26,7 @@ import com.vitorpamplona.quartz.marmot.mip02Welcome.WelcomeEvent
 import com.vitorpamplona.quartz.marmot.mip03GroupMessages.GroupEvent
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
+import com.vitorpamplona.quartz.nip01Core.core.firstTagValue
 import com.vitorpamplona.quartz.nip01Core.core.toHexKey
 import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
 import com.vitorpamplona.quartz.nip01Core.signers.NostrSigner
@@ -42,6 +43,7 @@ import kotlin.io.encoding.Base64
 import kotlin.time.Clock
 import kotlin.time.Instant
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.sync.withLock
 import mobi.giza.compose.database.GENESIS_AT
 import mobi.giza.compose.database.model.BroadcastNostrEventRequest
 import mobi.giza.compose.database.model.ChatMessage
@@ -58,7 +60,9 @@ import mobi.giza.compose.database.model.NegentropySynchronizeRequest
 import mobi.giza.compose.database.model.NostrEvent
 import mobi.giza.compose.database.model.NostrEventRelay
 import mobi.giza.compose.database.model.Participant
+import mobi.giza.compose.database.model.PendingMarmotDirectMessage
 import mobi.giza.compose.database.model.Post
+import mobi.giza.compose.database.model.deferredRemoteDirectMessageMutex
 import mobi.giza.compose.database.model.Profile
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
 import mobi.giza.compose.database.model.types.MarmotReindexReport
@@ -87,6 +91,7 @@ import mobi.giza.compose.managers.roomDescription
 import mobi.giza.compose.managers.roomId
 import mobi.giza.compose.managers.roomName
 import mobi.giza.compose.managers.routingId
+import mobi.giza.compose.nostr.MarmotDirectMessage
 import mobi.giza.compose.nostr.MarmotProfile
 import mobi.giza.compose.extensions.exporterSecret
 import mobi.giza.compose.nostr.Relays
@@ -294,19 +299,19 @@ abstract class NostrDao(
         preOpened: PreOpenedGiftWrap?,
         hostKeySeed: ByteArray?,
         signer: NostrSigner?,
-    ) {
+    ): PendingMarmotDirectMessage? {
         // A wrap to a group whose mail this device reads goes to the group's own pipeline,
         // and leaves no NostrEvent or GiftWrapMessage row: the personal inbox is built around
         // one identity (docs/group-threshold-ecdh.md, D9).
         if (nostrEvent.kind == GiftWrapEvent.KIND && ExperimentalFeatures.groupDirectMessages) {
             val secret = hostKeySeed ?: activeKeyPair.privKey
-            if (secret != null && GroupDmReceiver.receive(database, nostrEvent.toEvent(), activeKeyPair.pubKey.toHex(), secret)) return
+            if (secret != null && GroupDmReceiver.receive(database, nostrEvent.toEvent(), activeKeyPair.pubKey.toHex(), secret)) return null
         }
 
         // A wrap this device already opened, found expired and deleted: the relay may serve it for
         // up to two days more, and opening it again would only find it expired again
         // (docs/disappearing-messages.md, D6).
-        if (nostrEvent.kind == GiftWrapEvent.KIND && database.disappearingDao().isTombstoned(nostrEvent.id)) return
+        if (nostrEvent.kind == GiftWrapEvent.KIND && database.disappearingDao().isTombstoned(nostrEvent.id)) return null
 
         val storedNostrEvent = database.nostrEventDao().getNostrEventById(nostrEvent.id)
 
@@ -320,6 +325,10 @@ abstract class NostrDao(
             // Update nostr event`
             logger.i("Update Nostr Event: $nostrEvent")
             database.nostrEventDao().upsert(nostrEvent)
+        } else if (preOpened != null) {
+            // A previously unopened wrap was decrypted again after a signer recovered. The
+            // stored event must be allowed through so the new seal and payload are persisted.
+            logger.d("Reopening stored gift wrap ${nostrEvent.id} with newly decrypted content")
         } else {
             // Nothing else needs to be done
             val profile = database.profileDao().getProfileByPublicKey(nostrEvent.pubKey)
@@ -328,7 +337,7 @@ abstract class NostrDao(
                 // Setup the sync here...
             } else {
                 // TODO: Check if event got indexed...
-                return
+                return null
             }
         }
 
@@ -341,7 +350,7 @@ abstract class NostrDao(
 
         // Index nostrEvent
         logger.i("Index Nostr Event: ${nostrEvent.id}")
-        indexNostrEvent(
+        return indexNostrEvent(
             nostrEvent = nostrEvent,
             relayURL = relayURL,
             synchronizationRelayURLs = synchronizationRelayURLs,
@@ -362,7 +371,8 @@ abstract class NostrDao(
         preOpened: PreOpenedGiftWrap? = null,
         hostKeySeed: ByteArray? = null,
         signer: NostrSigner? = null,
-    ) {
+    ): PendingMarmotDirectMessage? {
+        var pendingDirectMessage: PendingMarmotDirectMessage? = null
         val profilePublicKeysToSync = mutableMapOf<String, MutableSet<String>>()
         val eventIdsToSync = mutableMapOf<String, MutableSet<String>>()
 
@@ -575,7 +585,7 @@ abstract class NostrDao(
             // its id; the routing table says which room, and a room with no row is
             // addressed by its own id. See MarmotRouting.
             groupEvent.groupId()?.let { routingId ->
-                indexMarmotGroupEvent(
+                pendingDirectMessage = indexMarmotGroupEvent(
                     groupEvent = groupEvent,
                     chatRoomId = database.marmotRoutingDao().chatRoomIdFor(routingId),
                     activeKeyPair = activeKeyPair,
@@ -1483,6 +1493,7 @@ abstract class NostrDao(
                 )
             }
         }
+        return pendingDirectMessage
     }
 
     /**
@@ -1508,20 +1519,20 @@ abstract class NostrDao(
         activeKeyPair: KeyPair,
         hostKeySeed: ByteArray? = null,
         signer: NostrSigner? = null,
-    ) {
+    ): PendingMarmotDirectMessage? {
         val localChatRoom = database.chatRoomDao().findChatRoomById(chatRoomId)
             ?: throw MarmotMissingChatGroupException("Couldn't find chatRoom for ${groupEvent.id}")
 
         if (localChatRoom.chatRoom.predatesMembership(Instant.fromEpochSeconds(groupEvent.createdAt))) {
             logger.d("${groupEvent.id} predates this device joining $chatRoomId, nothing to index")
-            return
+            return null
         }
 
         // The room's profile picks its pipeline -- see MarmotEngine. A legacy room
         // is read by the app's own manager over the cache, as it always was; a
         // current-profile room by the library's processor over its manager, which
         // is where convergence and message-id dedup live.
-        when (localChatRoom.chatRoom.marmotProfile()) {
+        return when (localChatRoom.chatRoom.marmotProfile()) {
             MarmotProfile.LEGACY -> indexLegacyMarmotGroupEvent(groupEvent, localChatRoom, activeKeyPair, hostKeySeed, signer)
             MarmotProfile.CURRENT -> indexCurrentProfileGroupEvent(groupEvent, localChatRoom, activeKeyPair, authorized = false, hostKeySeed = hostKeySeed, signer = signer)
         }
@@ -1538,7 +1549,7 @@ abstract class NostrDao(
         authorized: Boolean = false,
         hostKeySeed: ByteArray? = null,
         signer: NostrSigner? = null,
-    ) {
+    ): PendingMarmotDirectMessage? {
         val chatRoomId = localChatRoom.chatRoom.id
         val routingId = groupEvent.groupId()
             ?: throw MarmotMissingNostrGroupDataExtension("${groupEvent.id} carries no h tag")
@@ -1561,7 +1572,7 @@ abstract class NostrDao(
                 // hands it over again.
                 upsertMarmotGroupEvent(groupEvent, chatRoomId, activeKeyPair)
                 announceChangeNotApplied(chatRoomId, activeKeyPair, groupEvent.id, "A change arrived without the group's signature, so it was not applied")
-                return
+                return null
             }
         }
 
@@ -1578,7 +1589,7 @@ abstract class NostrDao(
         val groupEventResult = engine.processGroupEvent(groupEvent).inRoom(chatRoomId)
         logger.d("groupEventResult: $groupEventResult")
 
-        fileGroupEventResult(
+        val pending = fileGroupEventResult(
             localChatRoom = localChatRoom,
             groupEvent = groupEvent,
             groupEventResult = groupEventResult,
@@ -1595,6 +1606,7 @@ abstract class NostrDao(
         if (engine.inbound.openConvergencePasses().isNotEmpty()) {
             engine.settleLater()
         }
+        return pending
     }
 
     private suspend fun indexLegacyMarmotGroupEvent(
@@ -1603,8 +1615,9 @@ abstract class NostrDao(
         activeKeyPair: KeyPair,
         hostKeySeed: ByteArray? = null,
         signer: NostrSigner? = null,
-    ) {
+    ): PendingMarmotDirectMessage? {
         val chatRoomId = localChatRoom.chatRoom.id
+        var pending: PendingMarmotDirectMessage? = null
 
         // Through the cache rather than rebuilt here, so the secret
         // tree's skipped-generation keys survive from one message to
@@ -1645,7 +1658,7 @@ abstract class NostrDao(
                 )?.let { groupEventResult ->
                     logger.d("groupEventResult: $groupEventResult")
 
-                    fileGroupEventResult(
+                    pending = fileGroupEventResult(
                         localChatRoom = localChatRoom,
                         groupEvent = groupEvent,
                         groupEventResult = groupEventResult,
@@ -1666,6 +1679,7 @@ abstract class NostrDao(
         if (handled == null) {
             throw MarmotMissingNostrGroupDataExtension("Couldn't find chatRoom for ${groupEvent.id}")
         }
+        return pending
     }
 
     private suspend fun upsertMarmotGroupEvent(
@@ -1705,7 +1719,7 @@ abstract class NostrDao(
         priorAdmins: Set<HexKey>? = null,
         hostKeySeed: ByteArray? = null,
         signer: NostrSigner? = null,
-    ) {
+    ): PendingMarmotDirectMessage? {
         val effectiveHostSeed = hostKeySeed ?: activeKeyPair.privKey
         when(groupEventResult) {
             is GroupEventResult.CommitProcessed -> {
@@ -1731,19 +1745,26 @@ abstract class NostrDao(
             }
         }
 
+        // Who sent it comes from the MLS frame, not the payload. An application
+        // message advances no epoch, so the leaf is resolved against this tree.
+        val senderIdentity = (groupEventResult as? GroupEventResult.ApplicationMessage)
+            ?.let { mlsGroup.memberIdentityHex(it.senderLeafIndex) }
+        val pendingDirectMessage = pendingRemoteDirectMessage(
+            groupEvent = groupEvent,
+            groupEventResult = groupEventResult,
+            activeKeyPair = activeKeyPair,
+            signer = signer,
+            senderIdentity = senderIdentity,
+        )
+
         ChatMessage.fromGroupEventResult(
             database = database,
             activeKeyPair = activeKeyPair,
             groupEvent = groupEvent,
             groupEventResult = groupEventResult,
-            // Who sent it comes from the MLS frame, not the
-            // payload. Resolved here because this is where the
-            // group is; the leaf index is on the result, and the
-            // tree has not moved -- an application message
-            // advances no epoch.
-            senderIdentity = (groupEventResult as? GroupEventResult.ApplicationMessage)
-                ?.let { mlsGroup.memberIdentityHex(it.senderLeafIndex) },
+            senderIdentity = senderIdentity,
             signer = signer,
+            deferDirectMessage = pendingDirectMessage != null,
         )?.let { chatMessage ->
             logger.d("chatMessage: $chatMessage")
             persistMarmotChatMessage(chatMessage)
@@ -1913,6 +1934,38 @@ abstract class NostrDao(
                     }
                 }
         }
+        return pendingDirectMessage
+    }
+
+    /** Returns only work that would actually make a NIP-46 call inside this transaction. */
+    private fun pendingRemoteDirectMessage(
+        groupEvent: GroupEvent,
+        groupEventResult: GroupEventResult,
+        activeKeyPair: KeyPair,
+        signer: NostrSigner?,
+        senderIdentity: HexKey?,
+    ): PendingMarmotDirectMessage? {
+        if (activeKeyPair.privKey != null || signer == null) return null
+        if (senderIdentity == activeKeyPair.pubKey.toHexKey()) return null
+        val application = groupEventResult as? GroupEventResult.ApplicationMessage ?: return null
+        val inner = Event.fromJsonOrNull(application.innerEventJson) ?: return null
+        val (wrap, filedAs) = when (inner.kind) {
+            GiftWrapEvent.KIND -> inner to inner.id
+            MarmotDirectMessage.ENVELOPE_KIND -> {
+                val wrapped = MarmotDirectMessage.wrapInside(inner) ?: return null
+                wrapped to inner.id
+            }
+            else -> return null
+        }
+        val recipient = wrap.tags.firstTagValue("p")
+        if (recipient != null && !recipient.equals(signer.pubKey, ignoreCase = true)) return null
+        return PendingMarmotDirectMessage(
+            groupEventId = groupEvent.id,
+            wrap = wrap,
+            filedAs = filedAs,
+            chatRoomId = application.groupId,
+            senderIdentity = senderIdentity,
+        )
     }
 
     /**
@@ -1994,11 +2047,38 @@ abstract class NostrDao(
         )
     }
 
-    /**
-     * Files the chat line a kind:445 produced, replacing the line that event
-     * already has rather than adding a second one. The rule for which of the two
-     * wins is [ChatMessage.reconcileMarmotLine].
-     */
+    /** Whether this exact deferred row is still unresolved, rechecked inside the completion lock. */
+    open suspend fun isDeferredRemoteDirectMessage(pending: PendingMarmotDirectMessage): Boolean {
+        val row = database.chatMessageDao().getChatMessagesByMarmotGroupEventId(pending.groupEventId)
+        return row?.marmotInnerEventId == pending.filedAs && row.messageType in ChatMessage.UNRESOLVED_MARMOT_TYPES
+    }
+
+    /** Opens and files deferred remote direct messages without holding Room over NIP-46. */
+    open suspend fun completeRemoteDirectMessage(
+        pending: PendingMarmotDirectMessage,
+        activeKeyPair: KeyPair,
+        signer: NostrSigner,
+    ): Boolean = deferredRemoteDirectMessageMutex.withLock {
+        if (!isDeferredRemoteDirectMessage(pending)) return@withLock false
+        val delivery = MarmotDirectMessage.classify(pending.wrap, signer, pending.senderIdentity)
+        persistRemoteDirectMessage(pending, activeKeyPair, delivery)
+        true
+    }
+
+    @Transaction
+    open suspend fun persistRemoteDirectMessage(
+        pending: PendingMarmotDirectMessage,
+        activeKeyPair: KeyPair,
+        delivery: MarmotDirectMessage.Delivery,
+    ) {
+        ChatMessage.fromDirectMessageDelivery(
+            database = database,
+            activeKeyPair = activeKeyPair,
+            pending = pending,
+            delivery = delivery,
+        )?.let { persistMarmotChatMessage(it) }
+    }
+
     private suspend fun persistMarmotChatMessage(chatMessage: ChatMessage) {
         val existing = chatMessage.marmotGroupEventId?.let {
             database.chatMessageDao().getChatMessagesByMarmotGroupEventId(it)
@@ -2013,6 +2093,36 @@ abstract class NostrDao(
 
         database.chatMessageDao().upsert(row)
     }
+
+    /** Rebuilds deferred work persisted by [pendingRemoteDirectMessage], including after a restart. */
+    open suspend fun deferredRemoteDirectMessages(chatRoomId: String? = null): List<PendingMarmotDirectMessage> =
+        database.chatMessageDao().getUnresolvedDirectMessages(ChatMessage.UNRESOLVED_MARMOT_TYPES)
+            .filter { chatRoomId == null || it.chatRoomId == chatRoomId }
+            .mapNotNull { row ->
+                val inner = database.marmotInnerEventDao().getById(row.marmotInnerEventId ?: return@mapNotNull null)
+                    ?: return@mapNotNull null
+                val event = Event(
+                    id = inner.id,
+                    pubKey = inner.publicKey,
+                    createdAt = inner.createdAt.epochSeconds,
+                    kind = inner.kind,
+                    tags = inner.tags,
+                    content = inner.content,
+                    sig = "",
+                )
+                val wrap = when (inner.kind) {
+                    GiftWrapEvent.KIND -> event
+                    MarmotDirectMessage.ENVELOPE_KIND -> MarmotDirectMessage.wrapInside(event)
+                    else -> null
+                } ?: return@mapNotNull null
+                PendingMarmotDirectMessage(
+                    groupEventId = row.marmotGroupEventId ?: return@mapNotNull null,
+                    wrap = wrap,
+                    filedAs = inner.id,
+                    chatRoomId = row.chatRoomId,
+                    senderIdentity = row.senderPublicKey,
+                )
+            }
 
     /**
      * Reads a room's stored kind:445 events again, oldest first.
@@ -2052,6 +2162,8 @@ abstract class NostrDao(
     open suspend fun reindexMarmotGroupEvents(
         chatRoomId: String,
         activeKeyPair: KeyPair,
+        hostKeySeed: ByteArray? = null,
+        signer: NostrSigner? = null,
     ): MarmotReindexReport {
         val userPublicKey = activeKeyPair.pubKey.toHex()
         val chatRoom = database.chatRoomDao().findChatRoomById(chatRoomId)?.chatRoom
@@ -2103,23 +2215,48 @@ abstract class NostrDao(
             else -> MarmotInboundManager.forgetPendingCommits(chatRoomId)
         }
 
+        var recoveredDirectMessages = 0
+        if (signer != null) {
+            deferredRemoteDirectMessages(chatRoomId).forEach { pending ->
+                runCatching {
+                    if (completeRemoteDirectMessage(pending, activeKeyPair, signer) &&
+                        !isUnresolvedMarmotGroupEvent(pending.groupEventId)
+                    ) {
+                        recoveredDirectMessages++
+                    }
+                }.onFailure {
+                    if (it is CancellationException) throw it
+                    logger.w("Could not reopen deferred direct message ${pending.wrap.id}", it)
+                }
+            }
+        }
+
         val resolved = database.chatMessageDao().getResolvedMarmotGroupEventIds(
             chatRoomId = chatRoomId,
             unresolvedTypes = ChatMessage.UNRESOLVED_MARMOT_TYPES,
         ).toSet()
 
-        return MarmotReindexSweep.run(
+        val report = MarmotReindexSweep.run(
             stored = groupEvents.size,
             predatingMembership = predatingMembership.size,
             unresolved = readable.filterNot { it.id in resolved },
             replay = { groupEvent ->
-                indexMarmotGroupEvent(
+                val pending = indexMarmotGroupEvent(
                     groupEvent = groupEvent,
                     chatRoomId = chatRoomId,
                     activeKeyPair = activeKeyPair,
+                    hostKeySeed = hostKeySeed,
+                    signer = signer,
                 )
+                if (pending != null && signer != null) {
+                    completeRemoteDirectMessage(pending, activeKeyPair, signer)
+                }
             },
             isUnresolved = { groupEvent -> isUnresolvedMarmotGroupEvent(groupEvent.id) },
+        )
+        return report.copy(
+            unresolved = readable.count { it.id !in resolved } + recoveredDirectMessages,
+            recovered = report.recovered + recoveredDirectMessages,
         ).also {
             logger.i("Reindex $chatRoomId: $it")
         }

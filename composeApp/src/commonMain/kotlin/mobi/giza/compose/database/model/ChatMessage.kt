@@ -31,6 +31,7 @@ import com.vitorpamplona.quartz.nip65RelayList.AdvertisedRelayListEvent
 import com.vitorpamplona.quartz.nipC7Chats.ChatEvent
 import kotlin.time.Clock
 import kotlin.time.Instant
+import kotlinx.coroutines.sync.Mutex
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.model.traits.LocalStoreEntity
 import mobi.giza.compose.database.model.traits.SoftDeletableEntity
@@ -53,6 +54,18 @@ import mobi.giza.compose.nostr.groupdm.GroupEcdhEvents
 import mobi.giza.compose.nostr.frost.FrostSigningEvents
 import mobi.giza.compose.nostr.frost.GroupKeyStateEvent
 import mobi.giza.compose.nostr.subgroup.SubgroupBirthCertificateEvent
+
+/** An addressed MLS direct message whose NIP-46 opening must happen after Room commits. */
+data class PendingMarmotDirectMessage(
+    val groupEventId: HexKey,
+    val wrap: Event,
+    val filedAs: HexKey,
+    val chatRoomId: String,
+    val senderIdentity: HexKey?,
+)
+
+/** One completion at a time across live ingestion, inbox reopen, and reindex. */
+internal val deferredRemoteDirectMessageMutex = Mutex()
 
 @Entity(
     foreignKeys = [
@@ -938,19 +951,40 @@ data class ChatMessage(
          * hang off a row that exists, and `ChatMessage.marmotInnerEventId` is a foreign
          * key that says so.
          */
+        /** A durable unresolved row: enough routing and attribution to reopen after a restart. */
+        private fun deferredDirectMessage(
+            groupEventId: HexKey,
+            chatRoomId: String,
+            wrap: Event,
+            filedAs: HexKey,
+            senderIdentity: HexKey?,
+        ): ChatMessage = ChatMessage(
+            giftWrapPayloadId = null,
+            messageType = TYPE_UNDECRYPTABLE_OUTER_LAYER,
+            marmotGroupEventId = groupEventId,
+            marmotInnerEventId = filedAs,
+            senderPublicKey = senderIdentity ?: wrap.pubKey,
+            directMessageRecipientPublicKey = wrap.tags.firstTagValue("p"),
+            isUserMessage = false,
+            chatRoomId = chatRoomId,
+            createdAt = Instant.fromEpochSeconds(wrap.createdAt),
+            content = "",
+        )
+
         private suspend fun directMessage(
             database: GizaDatabase,
             activeKeyPair: KeyPair,
-            groupEvent: GroupEvent,
+            groupEventId: HexKey,
             chatRoomId: String,
             wrap: Event,
             filedAs: HexKey,
             senderIdentity: HexKey?,
             signer: NostrSigner? = null,
+            preClassified: MarmotDirectMessage.Delivery? = null,
         ): ChatMessage? {
             val recipientPublicKey = wrap.tags.firstTagValue("p")
 
-            val delivery = if (activeKeyPair.privKey == null && signer != null) {
+            val delivery = preClassified ?: if (activeKeyPair.privKey == null && signer != null) {
                 MarmotDirectMessage.classify(wrap, signer, senderIdentity)
             } else {
                 MarmotDirectMessage.classify(wrap, activeKeyPair, senderIdentity)
@@ -973,7 +1007,24 @@ data class ChatMessage(
                 // storeNostrEvent's transaction, and this must not cost the whole event.
                 is MarmotDirectMessage.Delivery.Rejected -> {
                     logger.e("Dropping direct message ${wrap.id}: ${delivery.reason}")
-                    null
+                    if (preClassified != null) {
+                        // A deferred rejection is terminal. Settle the placeholder as an
+                        // unreadable private-message line rather than prompting on every replay.
+                        ChatMessage(
+                            giftWrapPayloadId = null,
+                            messageType = TYPE_DIRECT_MESSAGE,
+                            marmotGroupEventId = groupEventId,
+                            marmotInnerEventId = filedAs,
+                            senderPublicKey = senderIdentity ?: wrap.pubKey,
+                            directMessageRecipientPublicKey = recipientPublicKey,
+                            isUserMessage = false,
+                            chatRoomId = chatRoomId,
+                            createdAt = Instant.fromEpochSeconds(wrap.createdAt),
+                            content = "",
+                        )
+                    } else {
+                        null
+                    }
                 }
 
                 // Not ours to read. The group is meant to see that a private message was
@@ -990,7 +1041,7 @@ data class ChatMessage(
                     ChatMessage(
                         giftWrapPayloadId = null,
                         messageType = TYPE_DIRECT_MESSAGE,
-                        marmotGroupEventId = groupEvent.id,
+                        marmotGroupEventId = groupEventId,
                         marmotInnerEventId = filedAs,
                         senderPublicKey = senderIdentity ?: wrap.pubKey,
                         directMessageRecipientPublicKey = recipientPublicKey,
@@ -1015,7 +1066,7 @@ data class ChatMessage(
                         MarmotInnerEvent(
                             id = opened.rumor.id,
                             publicKey = opened.rumor.pubKey,
-                            marmotGroupEventId = groupEvent.id,
+                            marmotGroupEventId = groupEventId,
                             tags = opened.rumor.tags,
                             content = opened.rumor.content,
                             chatRoomId = chatRoomId,
@@ -1027,7 +1078,7 @@ data class ChatMessage(
                     ChatMessage(
                         giftWrapPayloadId = null,
                         messageType = TYPE_DIRECT_MESSAGE,
-                        marmotGroupEventId = groupEvent.id,
+                        marmotGroupEventId = groupEventId,
                         marmotInnerEventId = opened.rumor.id,
                         senderPublicKey = opened.seal.pubKey,
                         directMessageRecipientPublicKey = recipientPublicKey,
@@ -1039,6 +1090,23 @@ data class ChatMessage(
                 }
             }
         }
+
+        /** Persists a direct message whose remote classification already ran outside Room. */
+        suspend fun fromDirectMessageDelivery(
+            database: GizaDatabase,
+            activeKeyPair: KeyPair,
+            pending: PendingMarmotDirectMessage,
+            delivery: MarmotDirectMessage.Delivery,
+        ): ChatMessage? = directMessage(
+            database = database,
+            activeKeyPair = activeKeyPair,
+            groupEventId = pending.groupEventId,
+            chatRoomId = pending.chatRoomId,
+            wrap = pending.wrap,
+            filedAs = pending.filedAs,
+            senderIdentity = pending.senderIdentity,
+            preClassified = delivery,
+        )
 
         /**
          * [senderIdentity] is the MLS credential identity of the leaf that sent this,
@@ -1064,6 +1132,7 @@ data class ChatMessage(
             groupEventResult: GroupEventResult,
             senderIdentity: HexKey? = null,
             signer: NostrSigner? = null,
+            deferDirectMessage: Boolean = false,
         ): ChatMessage? {
             return when(groupEventResult) {
                 is GroupEventResult.ApplicationMessage -> {
@@ -1123,10 +1192,13 @@ data class ChatMessage(
                     // row above was filed under the payload's own id either way, and
                     // that is the id the line for a message we cannot read hangs off.
                     if (event.kind == GiftWrapEvent.KIND) {
+                        if (deferDirectMessage) {
+                            return deferredDirectMessage(groupEvent.id, groupEventResult.groupId, event, event.id, senderIdentity)
+                        }
                         return directMessage(
                             database = database,
                             activeKeyPair = activeKeyPair,
-                            groupEvent = groupEvent,
+                            groupEventId = groupEvent.id,
                             chatRoomId = groupEventResult.groupId,
                             wrap = event,
                             filedAs = event.id,
@@ -1141,10 +1213,13 @@ data class ChatMessage(
                             logger.e("Dropping direct message envelope ${event.id}: it holds no wrap")
                             return null
                         }
+                        if (deferDirectMessage) {
+                            return deferredDirectMessage(groupEvent.id, groupEventResult.groupId, wrap, event.id, senderIdentity)
+                        }
                         return directMessage(
                             database = database,
                             activeKeyPair = activeKeyPair,
-                            groupEvent = groupEvent,
+                            groupEventId = groupEvent.id,
                             chatRoomId = groupEventResult.groupId,
                             wrap = wrap,
                             filedAs = event.id,

@@ -15,24 +15,38 @@ import com.vitorpamplona.quartz.nip57Zaps.ZapRequestEvent
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
+import kotlin.time.Instant
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import mobi.giza.compose.database.model.Confederation
+import mobi.giza.compose.database.model.ConfederationCarry
 import mobi.giza.compose.database.model.ConfederationCeremonyStage
+import mobi.giza.compose.database.model.ConfederationSigningAttempt
 import mobi.giza.compose.database.model.ConfederationSigningStage
+import mobi.giza.compose.database.model.NostrEvent
 import mobi.giza.compose.extensions.toHex
 import mobi.giza.compose.nostr.confederation.ConfederationChangeStatements
 import mobi.giza.compose.nostr.confederation.ConfederationRitualEvents
 import mobi.giza.compose.nostr.confederation.ConfederationSigningEvents
 import mobi.giza.compose.nostr.frost.GroupKeyStateEvent
+import mobi.giza.compose.nostr.inbox.InboxAnnouncement
 import mobi.giza.compose.nostr.inbox.InboxSeal
+import mobi.giza.compose.nostr.inbox.InboxWire
+import mobi.giza.compose.nostr.inbox.InboxWrap
 
 /**
  * End-to-end Milestone 2 integration test:
@@ -112,6 +126,79 @@ class ConfederationRemoteSignerJvmTest {
         override fun hasForegroundSupport(): Boolean = true
     }
 
+    private data class RemoteFixture(
+        val device: ConfederationPeople.Device,
+        val actor: ConfederationActor,
+        val signer: CountingRemoteSigner,
+        val confederation: Confederation,
+    )
+
+    private suspend fun formedRemoteFixture(): RemoteFixture {
+        network.setUp()
+        val remoteDevice = network.device(11)
+        val distinctHostKeySeed = ByteArray(32) { (0x90 + it).toByte() }
+        val remoteSigner = CountingRemoteSigner(NostrSignerInternal(KeyPair(privKey = remoteDevice.nsec)))
+        val remoteActor = ConfederationActor(hostKeySeed = distinctHostKeySeed, signer = remoteSigner)
+        network.devices.values.forEach { device ->
+            if (device === remoteDevice) {
+                ConfederationRitualManager.join(device.db, network.proposalId, device.person, remoteActor)
+            } else {
+                ConfederationRitualManager.join(device.db, network.proposalId, device.person, device.nsec)
+            }
+        }
+        pumpWithRemoteDevice(remoteDevice, remoteActor, remoteSigner)
+        network.ceremonies().forEach { (person, ceremony) ->
+            assertEquals(ConfederationCeremonyStage.COMPLETE, ceremony?.stage, "${person.take(6)}: ${ceremony?.failureReason}")
+        }
+        val confederation = assertNotNull(remoteDevice.db.confederationCeremonyDao().getConfederationForProposal(network.proposalId))
+        return RemoteFixture(remoteDevice, remoteActor, remoteSigner, confederation)
+    }
+
+    private suspend fun endorsedChange(
+        confederationId: HexKey,
+        content: String,
+    ): Pair<ConfederationChangeStatements.Change, List<Event>> {
+        val now = Clock.System.now().epochSeconds
+        val changeRumor = ConfederationChangeStatements.change(
+            network.groups[0], network.groups.drop(1), confederationId,
+            threshold = 2, base = null, eventTags = emptyArray(), eventContent = content,
+            createdAt = now - 5, expiresAt = now + 1000, kind = TextNoteEvent.KIND,
+        )
+        val change = assertNotNull(ConfederationChangeStatements.parseChange(changeRumor))
+        val endorsement = ConfederationChangeStatements.endorsement(network.groups[1], change, now - 4)
+        network.devices.values.forEach { device ->
+            ConfederationProfileManager.recordStatement(device.db, changeRumor, ConfederationStatementFixture.seal(network.groupKeys[0], changeRumor), null)
+            ConfederationProfileManager.recordStatement(device.db, endorsement, ConfederationStatementFixture.seal(network.groupKeys[1], endorsement), null)
+        }
+        val vouchers = network.groups.indices.map { index ->
+            val template = ConfederationChangeStatements.voucherTemplate(change, now - 3)
+            val key = network.groupKeys[index]
+            val id = EventHasher.hashId(network.groups[index], template.createdAt, template.kind, template.tags, template.content)
+            Event(
+                id, network.groups[index], template.createdAt, template.kind, template.tags, template.content,
+                Nip01Crypto.sign(id.hexToByteArray(), key.value.toByteArray()).toHex(),
+            )
+        }
+        network.devices.values.forEach { device -> vouchers.forEach { ConfederationProfileManager.recordVoucher(device.db, it) } }
+        return change to vouchers
+    }
+
+    private suspend fun propose(
+        fixture: RemoteFixture,
+        change: ConfederationChangeStatements.Change,
+        vouchers: List<Event>,
+    ): ConfederationSigningAttempt = ConfederationSigningManager.propose(
+        database = fixture.device.db,
+        confederationId = fixture.confederation.id,
+        userPublicKey = fixture.device.person,
+        kind = TextNoteEvent.KIND,
+        tags = emptyArray(),
+        content = change.event.content,
+        actor = fixture.actor,
+        createdAt = change.event.createdAt,
+        vouchers = vouchers,
+    )
+
     private suspend fun pumpWithRemoteDevice(
         remoteDevice: ConfederationPeople.Device,
         remoteActor: ConfederationActor,
@@ -188,34 +275,15 @@ class ConfederationRemoteSignerJvmTest {
 
     @Test
     fun `remote-signer admin with distinct hostKeySeed completes confederation DKG, inbox bridging, and threshold signing`() = runBlocking {
-        network.setUp()
-        val remoteDevice = network.device(11)
-        val distinctHostKeySeed = ByteArray(32) { (0x90 + it).toByte() }
-        assertFalse(distinctHostKeySeed.contentEquals(remoteDevice.nsec), "hostKeySeed must be independent of personal nsec")
-
-        val remoteSigner = CountingRemoteSigner(NostrSignerInternal(KeyPair(privKey = remoteDevice.nsec)))
-        val remoteActor = ConfederationActor(hostKeySeed = distinctHostKeySeed, signer = remoteSigner)
-
-        // 1. All 6 admins join the confederation key ceremony — device 11 via remoteActor.
-        network.devices.values.forEach { device ->
-            if (device === remoteDevice) {
-                ConfederationRitualManager.join(device.db, network.proposalId, device.person, remoteActor)
-            } else {
-                ConfederationRitualManager.join(device.db, network.proposalId, device.person, device.nsec)
-            }
-        }
-        pumpWithRemoteDevice(remoteDevice, remoteActor, remoteSigner)
-
-        val ceremonies = network.ceremonies()
-        ceremonies.forEach { (person, c) ->
-            assertEquals(ConfederationCeremonyStage.COMPLETE, c?.stage, "${person.take(6)}: ${c?.failureReason}")
-        }
-        val confederation = assertNotNull(
-            remoteDevice.db.confederationCeremonyDao().getConfederationForProposal(network.proposalId)
-        )
+        val fixture = formedRemoteFixture()
+        val remoteDevice = fixture.device
+        val remoteSigner = fixture.signer
+        val remoteActor = fixture.actor
+        val confederation = fixture.confederation
+        assertFalse(remoteActor.hostKeySeed.contentEquals(remoteDevice.nsec), "hostKeySeed must be independent of personal nsec")
         assertEquals(
             1,
-            ceremonies.values.map { it!!.confederationPublicKey }.toSet().size,
+            network.ceremonies().values.map { it!!.confederationPublicKey }.toSet().size,
             "every device derived the same confederation public key",
         )
         assertTrue(
@@ -233,41 +301,8 @@ class ConfederationRemoteSignerJvmTest {
         assertTrue(remoteSigner.nip44EncryptCount > 0, "remote signer encrypted carried inbox envelopes via nip44Encrypt")
 
         // 2. Now sign a confederation post endorsed by both groups, with device 11 proposing and signing via remoteActor.
-        val now = Clock.System.now().epochSeconds
         val content = "Signed by a confederation with an Amber remote-signer admin"
-        val changeRumor = ConfederationChangeStatements.change(
-            network.groups[0],
-            network.groups.drop(1),
-            confederation.id,
-            threshold = 2,
-            base = null,
-            eventTags = emptyArray(),
-            eventContent = content,
-            createdAt = now - 5,
-            expiresAt = now + 1000,
-            kind = TextNoteEvent.KIND,
-        )
-        val change = assertNotNull(ConfederationChangeStatements.parseChange(changeRumor))
-        val endorsement = ConfederationChangeStatements.endorsement(network.groups[1], change, now - 4)
-        network.devices.values.forEach { d ->
-            ConfederationProfileManager.recordStatement(d.db, changeRumor, ConfederationStatementFixture.seal(network.groupKeys[0], changeRumor), null)
-            ConfederationProfileManager.recordStatement(d.db, endorsement, ConfederationStatementFixture.seal(network.groupKeys[1], endorsement), null)
-        }
-        val vouchers = network.groups.indices.map { idx ->
-            val template = ConfederationChangeStatements.voucherTemplate(change, now - 3)
-            val key = network.groupKeys[idx]
-            val id = EventHasher.hashId(network.groups[idx], template.createdAt, template.kind, template.tags, template.content)
-            Event(
-                id,
-                network.groups[idx],
-                template.createdAt,
-                template.kind,
-                template.tags,
-                template.content,
-                Nip01Crypto.sign(id.hexToByteArray(), key.value.toByteArray()).toHex(),
-            )
-        }
-        network.devices.values.forEach { d -> vouchers.forEach { ConfederationProfileManager.recordVoucher(d.db, it) } }
+        val (change, vouchers) = endorsedChange(confederation.id, content)
 
         val signEntered = CompletableDeferred<Unit>()
         val allowSign = CompletableDeferred<Unit>()
@@ -329,5 +364,171 @@ class ConfederationRemoteSignerJvmTest {
             ),
             "remote signer signed all confederation signing rounds: ${remoteSigner.signedKinds}",
         )
+    }
+
+    @Test
+    fun `denied proposal and timed out availability leave no durable half-round and both retry`() = runBlocking {
+        val fixture = formedRemoteFixture()
+        val (change, vouchers) = endorsedChange(fixture.confederation.id, "Retry a remote signing")
+
+        fixture.signer.onBeforeSign = { kind ->
+            if (kind == ConfederationSigningEvents.PROPOSAL) throw IllegalStateException("Remote signer denied the proposal")
+        }
+        assertFailsWith<IllegalStateException> { propose(fixture, change, vouchers) }
+        assertTrue(fixture.device.db.confederationCeremonyDao().getAttempts(fixture.confederation.id, fixture.device.person).isEmpty())
+        val proposals = fixture.device.db.marmotInnerEventDao()
+            .getByChatRoomAndKinds(network.groups[0], listOf(ConfederationSigningEvents.CARRIED))
+            .flatMap { ConfederationSigningEvents.decodeCarried(it.content).orEmpty() }
+            .filter { it.pubKey == fixture.device.person && it.kind == ConfederationSigningEvents.PROPOSAL }
+        assertEquals(emptyList(), proposals)
+
+        fixture.signer.onBeforeSign = { kind ->
+            if (kind == ConfederationSigningEvents.AVAILABILITY) withTimeout(5) { awaitCancellation() }
+        }
+        assertFailsWith<TimeoutCancellationException> { propose(fixture, change, vouchers) }
+        fixture.signer.onBeforeSign = null
+
+        val attempt = fixture.device.db.confederationCeremonyDao()
+            .getAttempts(fixture.confederation.id, fixture.device.person).single()
+        assertTrue(attempt.isRunning)
+        assertNotNull(fixture.device.db.confederationCeremonyDao().getSigningMessage(attempt.id, fixture.device.person, ConfederationSigningEvents.PROPOSAL))
+        assertNull(fixture.device.db.confederationCeremonyDao().getSigningMessage(attempt.id, fixture.device.person, ConfederationSigningEvents.AVAILABILITY))
+
+        ConfederationSigningManager.drainHeard(fixture.device.db, fixture.device.person, fixture.actor)
+        assertNotNull(fixture.device.db.confederationCeremonyDao().getSigningMessage(attempt.id, fixture.device.person, ConfederationSigningEvents.AVAILABILITY))
+        pumpWithRemoteDevice(fixture.device, fixture.actor, fixture.signer)
+        network.devices.values.forEach { device ->
+            assertEquals(
+                ConfederationSigningStage.COMPLETE,
+                device.db.confederationCeremonyDao().getAttempt(attempt.id)?.stage,
+                "${device.person.take(6)}: ${device.db.confederationCeremonyDao().getAttempt(attempt.id)?.failureReason}",
+            )
+        }
+    }
+
+    @Test
+    fun `concurrent ritual drains produce one remote host-key output`() = runBlocking {
+        network.setUp()
+        val device = network.device(11)
+        val signer = CountingRemoteSigner(NostrSignerInternal(KeyPair(privKey = device.nsec)))
+        val actor = ConfederationActor(device.nsec, signer)
+        val signEntered = CompletableDeferred<Unit>()
+        val allowSign = CompletableDeferred<Unit>()
+        var hostKeySigns = 0
+        signer.onBeforeSign = { kind ->
+            if (kind == ConfederationRitualEvents.HOST_KEYS) {
+                hostKeySigns++
+                if (hostKeySigns == 1) {
+                    signEntered.complete(Unit)
+                    allowSign.await()
+                }
+            }
+        }
+
+        val joining = async(Dispatchers.Default) {
+            ConfederationRitualManager.join(device.db, network.proposalId, device.person, actor)
+        }
+        withTimeout(5_000) { signEntered.await() }
+        val drains = List(2) {
+            async(Dispatchers.Default) { ConfederationRitualManager.resumeRunning(device.db, device.person, actor) }
+        }
+        delay(100)
+        allowSign.complete(Unit)
+        joining.await()
+        drains.awaitAll()
+
+        assertEquals(1, hostKeySigns)
+        assertEquals(
+            1,
+            device.db.confederationCeremonyDao().getCeremonyHeardForProposal(network.proposalId)
+                .count { it.pubKey == device.person && it.kind == ConfederationRitualEvents.HOST_KEYS },
+        )
+    }
+
+    @Test
+    fun `a remote bridge failure writes no partial publications and retry completes the carry once`() = runBlocking {
+        network.setUp()
+        val device = network.device(11)
+        val signer = CountingRemoteSigner(NostrSignerInternal(KeyPair(privKey = device.nsec)))
+        val actor = ConfederationActor(device.nsec, signer)
+        val message = NostrSignerInternal(KeyPair(privKey = device.nsec)).sign<Event>(
+            Clock.System.now().epochSeconds,
+            ConfederationRitualEvents.HOST_KEYS,
+            arrayOf(arrayOf(ConfederationRitualEvents.PROPOSAL_TAG, network.proposalId)),
+            "{}",
+        )
+        ConfederationBridge.heardInRoom(
+            device.db, network.groups[0], ConfederationBridge.CarryScope.Ceremony(network.proposalId), listOf(message), device.person,
+        )
+
+        var sealAttempts = 0
+        signer.onBeforeSign = { kind ->
+            if (kind == InboxSeal.KIND) {
+                sealAttempts++
+                if (sealAttempts == 2) throw IllegalStateException("Remote signer denied the second seal")
+            }
+        }
+        assertEquals(0, ConfederationBridge.sweep(device.db, device.person, actor.signer, Clock.System.now()))
+        assertEquals(emptyList(), device.db.groupInboxDao().getPublicationsForRoom(network.groups[0]))
+        assertTrue(
+            device.db.confederationCeremonyDao().getCarries(network.groups[0])
+                .filter { it.eventId == message.id && it.direction == ConfederationCarry.OUT }
+                .all { it.doneAt == null },
+        )
+
+        signer.onBeforeSign = null
+        assertEquals(1, ConfederationBridge.sweep(device.db, device.person, actor.signer, Clock.System.now()))
+        val publications = device.db.groupInboxDao().getPublicationsForRoom(network.groups[0])
+        assertEquals(network.groups.size, publications.size)
+        assertEquals(network.groups.toSet(), publications.map { it.recipientPublicKey }.toSet())
+        assertTrue(
+            device.db.confederationCeremonyDao().getCarries(network.groups[0])
+                .filter { it.eventId == message.id && it.direction == ConfederationCarry.OUT }
+                .all { it.doneAt != null },
+        )
+        assertEquals(0, ConfederationBridge.sweep(device.db, device.person, actor.signer, Clock.System.now()))
+        assertEquals(publications.map { it.eventId }.toSet(), device.db.groupInboxDao().getPublicationsForRoom(network.groups[0]).map { it.eventId }.toSet())
+    }
+
+    @Test
+    fun `bridge encrypts to a newer relay inbox key instead of a stale local announcement`() = runBlocking {
+        network.setUp()
+        val device = network.device(11)
+        val signer = CountingRemoteSigner(NostrSignerInternal(KeyPair(privKey = device.nsec)))
+        val actor = ConfederationActor(device.nsec, signer)
+        val target = 1
+        val newSecret = network.secret(90)
+        val newKey = InboxWire.publicKeyOf(newSecret.value.toByteArray())
+        val template = InboxAnnouncement.keyTemplate(newKey, 1_790_000_100)
+        val announcement = NostrSignerInternal(KeyPair(privKey = network.groupKeys[target].value.toByteArray())).sign<Event>(
+            template.createdAt, template.kind, template.tags, template.content,
+        )
+        device.db.nostrEventDao().upsert(
+            NostrEvent(
+                id = announcement.id,
+                pubKey = announcement.pubKey,
+                kind = announcement.kind,
+                tags = announcement.tags,
+                content = announcement.content,
+                sig = announcement.sig,
+                createdAt = Instant.fromEpochSeconds(announcement.createdAt),
+            )
+        )
+        val message = NostrSignerInternal(KeyPair(privKey = device.nsec)).sign<Event>(
+            Clock.System.now().epochSeconds,
+            ConfederationRitualEvents.HOST_KEYS,
+            arrayOf(arrayOf(ConfederationRitualEvents.PROPOSAL_TAG, network.proposalId)),
+            "{}",
+        )
+        ConfederationBridge.heardInRoom(
+            device.db, network.groups[0], ConfederationBridge.CarryScope.Ceremony(network.proposalId), listOf(message), device.person,
+        )
+        assertEquals(1, ConfederationBridge.sweep(device.db, device.person, actor.signer, Clock.System.now()))
+
+        val publication = device.db.groupInboxDao().getPublicationsForRoom(network.groups[0])
+            .single { it.recipientPublicKey == network.groups[target] }
+        val wrap = Event.fromJson(publication.eventJson)
+        assertNotNull(InboxWrap.open(wrap, listOf(newSecret.value.toByteArray())))
+        assertNull(InboxWrap.open(wrap, listOf(network.inboxSecrets[target].value.toByteArray())))
     }
 }

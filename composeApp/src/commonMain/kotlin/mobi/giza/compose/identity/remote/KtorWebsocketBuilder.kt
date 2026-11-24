@@ -41,7 +41,7 @@ class KtorWebsocketBuilder(
             HttpClient(platformHttpClientEngineFactory()) {
                 install(WebSockets) {
                     pingIntervalMillis = 20_000
-                    maxFrameSize = Long.MAX_VALUE
+                    maxFrameSize = 1_048_576
                 }
             }
         }

@@ -41,6 +41,7 @@ import mobi.giza.compose.identity.SeedCredentials
 import mobi.giza.compose.identity.StoredIdentity
 import mobi.giza.compose.identity.recoverycode.RecoveryCode
 import mobi.giza.compose.identity.remote.DecryptRemoteSignersResult
+import mobi.giza.compose.identity.remote.HostKeySeedStore
 import mobi.giza.compose.identity.remote.RemoteSignerConfig
 import mobi.giza.compose.identity.remote.RemoteSignerPool
 import mobi.giza.compose.identity.remote.RemoteSignerStore
@@ -100,6 +101,11 @@ class SovereignWalletViewModel(
     private val _availableIdentities = MutableStateFlow<Map<WalletId, StoredIdentity>>(emptyMap())
     val availableIdentities = _availableIdentities.asStateFlow()
 
+    /** Recovered host seeds for identities converted from remote to local signing. */
+    private var hostKeySeedOverrides: Map<HexKey, ByteArray> = emptyMap()
+
+    fun hostKeySeedOverrideFor(publicKey: HexKey): ByteArray? = hostKeySeedOverrides[publicKey]
+
     private val _desiredWalletId = MutableStateFlow<WalletId?>(null)
     val desiredWalletId = _desiredWalletId.asStateFlow()
     val startWalletImmediately = MutableStateFlow(true)
@@ -142,7 +148,7 @@ class SovereignWalletViewModel(
         // The flow it writes now outlives it (it is the runtime's), so an activity recreated
         // over a living process would otherwise begin with the last activity's identity set
         // and skip the startup that decides it. Null first is what every start did before.
-        _activeIdentity.value = null
+        transitionActiveIdentity(null)
         listIdentities(onDone = {})
     }
 
@@ -372,6 +378,7 @@ class SovereignWalletViewModel(
                 is DecryptRemoteSignersResult.Success -> result.configs
             }
 
+            hostKeySeedOverrides = HostKeySeedStore.loadAndDecrypt(phoenixGlobal)
             val identities = StoredIdentity.merge(wallets, credentials, codes = codes, remoteSigners = remoteSigners)
 
             val metadataMap = getAvailableWalletsMeta(phoenixGlobal).first()
@@ -444,6 +451,7 @@ class SovereignWalletViewModel(
     }
 
     override fun onCleared() {
+        transitionActiveIdentity(null)
         super.onCleared()
         log.i("AppViewModel cleared")
     }
@@ -549,13 +557,18 @@ class SovereignWalletViewModel(
         )
 
     /** The inverse of both writers above. Only for a credential; see [IdentityWriter.forgetNostrCredential]. */
-    suspend fun forgetNostrCredential(identity: Identity): IdentityWriter.ForgetNostrCredentialResult =
-        IdentityWriter.forgetNostrCredential(
+    suspend fun forgetNostrCredential(identity: Identity): IdentityWriter.ForgetNostrCredentialResult {
+        val result = IdentityWriter.forgetNostrCredential(
             log = log,
             phoenixGlobal = phoenixGlobal,
             id = identity.id,
             nostrPublicKey = identity.nostrPublicKey,
         )
+        if (result is IdentityWriter.ForgetNostrCredentialResult.Forgotten) {
+            hostKeySeedOverrides = hostKeySeedOverrides - identity.nostrPublicKey
+        }
+        return result
+    }
 
     /**
      * Hides a forgotten identity's entry in the wallet metadata rather than deleting it:

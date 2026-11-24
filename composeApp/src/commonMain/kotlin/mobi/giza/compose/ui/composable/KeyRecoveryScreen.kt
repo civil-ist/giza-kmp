@@ -14,6 +14,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddToDrive
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.LocalHospital
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Password
@@ -29,29 +30,40 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
+import com.vitorpamplona.quartz.nip01Core.core.toHexKey
 import mobi.giza.compose.identity.Identity
 import mobi.giza.compose.identity.IdentityKind
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.flowOf
 import mobi.giza.compose.resources.Res
+import mobi.giza.compose.resources.back_up_group_host_key
+import mobi.giza.compose.resources.back_up_group_host_key_description
 import mobi.giza.compose.resources.cloud_backup
+import mobi.giza.compose.resources.copy_group_host_key
 import mobi.giza.compose.resources.download_and_securely_store_everything
 import mobi.giza.compose.resources.emergency_kit
 import mobi.giza.compose.resources.encrypt_and_back_your_recovery_information
 import mobi.giza.compose.resources.key_held_by_remote_signer
+import mobi.giza.compose.resources.group_host_key_copied
 import mobi.giza.compose.resources.key_recovery
 import mobi.giza.compose.resources.not_backed_up_yet
 import mobi.giza.compose.resources.nostr_secret_key
@@ -98,6 +110,7 @@ fun KeyRecoveryScreen(
     onNavigateToRoute: (Route) -> Unit,
 ) {
     val activeIdentity by activeIdentityStateFlow.collectAsState()
+    val clipboardManager = LocalClipboardManager.current
 
     // The same preference the recovery phrase screen writes, so the state of the backup is
     // visible before the user goes looking for it.
@@ -186,8 +199,9 @@ fun KeyRecoveryScreen(
                         }
                     )
 
-                    // Nothing to recover: the device holds no personal secret for these identities.
-                    IdentityKind.NostrPublic,
+                    // Nothing personal to recover for a read-only identity.
+                    IdentityKind.NostrPublic -> Unit
+
                     IdentityKind.RemoteSigner -> Unit
 
                     // Nine blocks for a profile made from a code. Its 24 words are on the
@@ -236,6 +250,40 @@ fun KeyRecoveryScreen(
                             onNavigateToRoute.invoke(RecoveryPhraseRoute)
                         }
                     )
+                }
+
+                val hostSeed = activeIdentity?.hostKeySeed
+                if (activeIdentity?.kind == IdentityKind.RemoteSigner || activeIdentity?.hostKeySeedOverride != null) {
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        Column(
+                            modifier = Modifier.padding(MaterialTheme.spacing.containerPadding),
+                            verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.relatedGap),
+                        ) {
+                            Text(
+                                text = stringResource(Res.string.back_up_group_host_key),
+                                style = MaterialTheme.typography.titleMedium,
+                            )
+                            Text(
+                                text = stringResource(Res.string.back_up_group_host_key_description),
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            Text(
+                                text = hostSeed?.toHexKey().orEmpty(),
+                                style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
+                            )
+                            var copied by remember { mutableStateOf(false) }
+                            TextButton(
+                                onClick = {
+                                    clipboardManager.setText(buildAnnotatedString { append(hostSeed?.toHexKey().orEmpty()) })
+                                    copied = true
+                                }
+                            ) {
+                                Icon(Icons.Default.ContentCopy, contentDescription = Decorative)
+                                Spacer(modifier = Modifier.width(MaterialTheme.spacing.relatedGap))
+                                Text(stringResource(if (copied) Res.string.group_host_key_copied else Res.string.copy_group_host_key))
+                            }
+                        }
+                    }
                 }
             }
 

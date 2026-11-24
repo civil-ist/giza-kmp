@@ -211,6 +211,7 @@ fun SovereignWalletStartupScreen(
                                                         nostrPrivateKey = identity.privateKey,
                                                         userPrefs = dataStoreManager.loadUserPrefsForWallet(identity.id),
                                                         internalPrefs = dataStoreManager.loadInternalPrefsForWallet(identity.id),
+                                                        hostKeySeed = sovereignWalletViewModel.hostKeySeedOverrideFor(identity.nostrPublicKey),
                                                     )
                                                 )
                                                 is StoredIdentity.RecoveryCode -> sovereignWalletViewModel.setActiveIdentity(
@@ -220,6 +221,7 @@ fun SovereignWalletStartupScreen(
                                                         nostrPrivateKey = identity.privateKey,
                                                         userPrefs = dataStoreManager.loadUserPrefsForWallet(identity.id),
                                                         internalPrefs = dataStoreManager.loadInternalPrefsForWallet(identity.id),
+                                                        hostKeySeed = sovereignWalletViewModel.hostKeySeedOverrideFor(identity.nostrPublicKey),
                                                     )
                                                 )
                                                 is StoredIdentity.NostrSecret -> sovereignWalletViewModel.setActiveIdentity(
@@ -229,6 +231,7 @@ fun SovereignWalletStartupScreen(
                                                         nostrPrivateKey = identity.privateKey,
                                                         userPrefs = dataStoreManager.loadUserPrefsForWallet(identity.id),
                                                         internalPrefs = dataStoreManager.loadInternalPrefsForWallet(identity.id),
+                                                        hostKeySeed = sovereignWalletViewModel.hostKeySeedOverrideFor(identity.nostrPublicKey),
                                                     )
                                                 )
                                                 is StoredIdentity.RemoteSigner -> sovereignWalletViewModel.activateRemoteSigner(

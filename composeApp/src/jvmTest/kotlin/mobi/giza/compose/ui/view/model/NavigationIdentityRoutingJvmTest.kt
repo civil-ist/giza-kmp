@@ -333,4 +333,21 @@ class NavigationIdentityRoutingJvmTest {
             scope.cancel()
         }
     }
+
+    @Test
+    fun `a local identity keeps its recovered host seed without changing its signing key`() {
+        val recovered = ByteArray(32) { 0x2a }
+        val identity = Identity.signing(
+            id = privateKey.publicKey().xOnly().toWalletId(),
+            kind = IdentityKind.NostrSecret,
+            nostrPrivateKey = privateKey,
+            userPrefs = UserPrefs(prefsStore("user")),
+            internalPrefs = InternalPrefs(prefsStore("internal")),
+            hostKeySeed = recovered,
+        )
+
+        assertTrue(recovered.contentEquals(identity.hostKeySeed))
+        assertEquals(privateKey.value.toByteArray().toHexKey(), identity.toKeyPair().privKey?.toHexKey())
+        assertEquals(privateKey.nostrPublicKeyHex(), identity.nostrPublicKey)
+    }
 }

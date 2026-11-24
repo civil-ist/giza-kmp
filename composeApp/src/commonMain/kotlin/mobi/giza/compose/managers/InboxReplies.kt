@@ -101,15 +101,30 @@ object InboxReplies {
      * participated in signing (`GroupSignedEvent`), falling back to their identity.
      */
     suspend fun recipientOf(database: GizaDatabase, publicKey: HexKey): Recipient {
-        val fromRelays = database.nostrEventDao().getNostrEventByPublicKeyAndKind(publicKey, InboxAnnouncement.KEY_KIND)
-            ?.toEvent()?.takeIf { it.verify() && InboxAnnouncement.announcedKeyOf(it) != null }
-        val fromOwnGroup = database.groupSignedEventDao().getByChatRoomIdAndKind(publicKey, InboxAnnouncement.KEY_KIND)
-            .filter { it.publicKey.equals(publicKey, ignoreCase = true) }
-            .maxByOrNull { it.createdAt }
-            ?.toEvent()?.takeIf { it.verify() && InboxAnnouncement.announcedKeyOf(it) != null }
-        val announcement = listOfNotNull(fromRelays, fromOwnGroup).maxByOrNull { it.createdAt }
+        val announcement = newestVerifiedEvent(database, publicKey, InboxAnnouncement.KEY_KIND) {
+            InboxAnnouncement.announcedKeyOf(it) != null
+        }
         val key = announcement?.let { InboxAnnouncement.announcedKeyOf(it) }
         return Recipient(publicKey, key ?: publicKey, announcement.takeIf { key != null })
+    }
+
+    private suspend fun newestVerifiedEvent(
+        database: GizaDatabase,
+        publicKey: HexKey,
+        kind: Int,
+        valid: (Event) -> Boolean,
+    ): Event? {
+        val newestFirst = compareBy<Event>({ it.createdAt }, { it.id })
+        val fromRelays = database.nostrEventDao().getNostrEventsByPublicKeyAndKind(publicKey, kind)
+            .mapNotNull { runCatching { it.toEvent() }.getOrNull() }
+            .filter { it.verify() && valid(it) }
+            .maxWithOrNull(newestFirst)
+        val fromOwnGroup = database.groupSignedEventDao().getByChatRoomIdAndKind(publicKey, kind)
+            .filter { it.publicKey.equals(publicKey, ignoreCase = true) }
+            .mapNotNull { runCatching { it.toEvent() }.getOrNull() }
+            .filter { it.verify() && valid(it) }
+            .maxWithOrNull(newestFirst)
+        return listOfNotNull(fromRelays, fromOwnGroup).maxWithOrNull(newestFirst)
     }
 
     /** Whether [publicKey] has said, with a 10044, which key reads their mail (D13's warning when not). */
@@ -266,12 +281,10 @@ object InboxReplies {
     /** Where [publicKey] reads private mail: their 10050, as this device last heard it. */
     /** The inbox relays [publicKey] has announced, as this device has heard them; nothing if none. */
     internal suspend fun announcedRelaysOf(database: GizaDatabase, publicKey: HexKey): List<NormalizedRelayUrl> =
-        database.nostrEventDao().getNostrEventByPublicKeyAndKind(publicKey, InboxAnnouncement.RELAYS_KIND)
-            ?.toEvent()?.let { InboxAnnouncement.announcedRelaysOf(it) }.orEmpty()
+        newestVerifiedEvent(database, publicKey, InboxAnnouncement.RELAYS_KIND) {
+            InboxAnnouncement.groupRelaysOf(it.kind, it.tags, it.content) != null
+        }?.let { InboxAnnouncement.groupRelaysOf(it.kind, it.tags, it.content) }.orEmpty()
 
     private suspend fun relaysOf(database: GizaDatabase, publicKey: HexKey): List<NormalizedRelayUrl> =
-        database.nostrEventDao().getNostrEventByPublicKeyAndKind(publicKey, InboxAnnouncement.RELAYS_KIND)
-            ?.toEvent()?.let { InboxAnnouncement.announcedRelaysOf(it) }
-            ?.ifEmpty { null }
-            ?: Relays.DefaultDMRelayList
+        announcedRelaysOf(database, publicKey).ifEmpty { null } ?: Relays.DefaultDMRelayList
 }

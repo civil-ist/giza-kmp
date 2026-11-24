@@ -48,6 +48,14 @@ interface ChatMessageDao {
     @Query("SELECT * FROM ChatMessage WHERE marmotGroupEventId = :marmotGroupEventId ORDER BY createdAt DESC")
     suspend fun getChatMessagesByMarmotGroupEventId(marmotGroupEventId: HexKey): ChatMessage?
 
+    /** Deferred remote direct messages, including the metadata needed to reopen them after a restart. */
+    @Query(
+        "SELECT * FROM ChatMessage WHERE messageType IN (:unresolvedTypes) " +
+            "AND marmotGroupEventId IS NOT NULL AND marmotInnerEventId IS NOT NULL " +
+            "AND directMessageRecipientPublicKey IS NOT NULL ORDER BY createdAt ASC, id ASC"
+    )
+    suspend fun getUnresolvedDirectMessages(unresolvedTypes: Collection<String>): List<ChatMessage>
+
     @Query("SELECT COUNT(*) FROM ChatMessage WHERE chatRoomId = :chatRoomId AND senderPublicKey = :senderPublicKey")
     suspend fun countChatMessagesBySenderPublicKey(chatRoomId: HexKey, senderPublicKey: HexKey): Int
 

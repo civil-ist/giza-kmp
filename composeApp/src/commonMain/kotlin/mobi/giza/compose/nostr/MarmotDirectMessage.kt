@@ -4,6 +4,7 @@ import com.vitorpamplona.marmot.foundation.appEvents.MarmotAppEvent
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.core.Kind
+import com.vitorpamplona.quartz.nip01Core.core.firstTagValue
 import com.vitorpamplona.quartz.nip01Core.core.hexToByteArray
 import com.vitorpamplona.quartz.nip01Core.core.toHexKey
 import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
@@ -163,7 +164,15 @@ object MarmotDirectMessage {
 
         if (senderIdentity == signer.pubKey) return Delivery.Ours
 
-        val opened = open(wrap, signer) ?: return Delivery.Unreadable
+        // A NIP-59 p tag is a routing hint rather than the authority, but it is enough to
+        // avoid asking every bystander's Amber to decrypt every private message in a room.
+        // The opened seal and MLS sender checks below still decide attribution.
+        val recipient = wrap.tags.firstTagValue("p")
+        if (recipient != null && !recipient.equals(signer.pubKey, ignoreCase = true)) {
+            return Delivery.Unreadable
+        }
+
+        val opened = open(wrap, signer) ?: return Delivery.Rejected("the direct message layers are malformed")
 
         if (opened.seal.pubKey != senderIdentity) {
             return Delivery.Rejected(
@@ -363,11 +372,13 @@ object MarmotDirectMessage {
         signer: NostrSigner,
     ): Opened? {
         if (wrap.kind != GiftWrapEvent.KIND) return null
-        val sealJson = runCatching { signer.nip44Decrypt(wrap.content, wrap.pubKey) }.getOrNull() ?: return null
+        // Do not turn a timeout, rejection, offline signer, or coroutine cancellation into
+        // "unreadable": the caller leaves the event unresolved so a later replay can retry.
+        val sealJson = signer.nip44Decrypt(wrap.content, wrap.pubKey)
         val seal = Event.fromJsonOrNull(sealJson) ?: return null
         if (seal.kind != SealEvent.KIND) return null
 
-        val rumorJson = runCatching { signer.nip44Decrypt(seal.content, seal.pubKey) }.getOrNull() ?: return null
+        val rumorJson = signer.nip44Decrypt(seal.content, seal.pubKey)
         val rumor = Event.fromJsonOrNull(rumorJson) ?: return null
         return Opened(seal = seal, rumor = rumor)
     }

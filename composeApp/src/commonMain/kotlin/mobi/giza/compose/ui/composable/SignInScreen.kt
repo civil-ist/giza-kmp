@@ -56,6 +56,9 @@ import mobi.giza.compose.resources.connection_link_copied
 import mobi.giza.compose.resources.copy_connection_link
 import mobi.giza.compose.resources.could_not_connect_to_remote_signer
 import mobi.giza.compose.resources.enter_a_recovery_phrase_or_an_nsec_to_sign_in
+import mobi.giza.compose.resources.host_key_backup_description
+import mobi.giza.compose.resources.host_key_backup_invalid
+import mobi.giza.compose.resources.host_key_backup_optional
 import mobi.giza.compose.resources.next
 import mobi.giza.compose.resources.block_character_looks_wrong_did_you_mean
 import mobi.giza.compose.resources.recognised_as_a_recovery_code
@@ -214,6 +217,12 @@ fun SignInToProfileScreen(
 
                 is SignInToProfileUIState.Confirm -> Confirm(
                     credential = state.credential,
+                    hostKeyBackup = viewModel.hostKeyBackup.value,
+                    hostKeyBackupInvalid = viewModel.hostKeyBackupInvalid.value,
+                    onHostKeyBackupChange = {
+                        viewModel.hostKeyBackup.value = it
+                        viewModel.hostKeyBackupInvalid.value = false
+                    },
                     onConfirm = {
                         viewModel.confirm(state.credential) { id ->
                             notify(signedIn)
@@ -415,6 +424,9 @@ private fun RemoteConnectQr(
 @Composable
 private fun Confirm(
     credential: SignInCredential,
+    hostKeyBackup: String,
+    hostKeyBackupInvalid: Boolean,
+    onHostKeyBackupChange: (String) -> Unit,
     onConfirm: () -> Unit,
     onUseADifferentKey: () -> Unit,
 ) {
@@ -490,6 +502,26 @@ private fun Confirm(
                         text = credential.config.relays.joinToString("\n"),
                         style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    TextField(
+                        modifier = Modifier.fillMaxWidth(),
+                        value = hostKeyBackup,
+                        onValueChange = onHostKeyBackupChange,
+                        label = { Text(stringResource(Res.string.host_key_backup_optional)) },
+                        supportingText = {
+                            Text(
+                                stringResource(
+                                    if (hostKeyBackupInvalid) {
+                                        Res.string.host_key_backup_invalid
+                                    } else {
+                                        Res.string.host_key_backup_description
+                                    }
+                                )
+                            )
+                        },
+                        isError = hostKeyBackupInvalid,
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = FontFamily.Monospace),
                     )
                 }
             }

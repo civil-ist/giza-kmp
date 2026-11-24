@@ -103,6 +103,7 @@ object ConfederationRitualManager {
      * different signed host-key messages from one person fail the ceremony as an equivocation.
      */
     private val joining = Mutex()
+    private val advancing = Mutex()
 
     // ---- what a ceremony is built from ------------------------------------------------------
 
@@ -632,6 +633,17 @@ object ConfederationRitualManager {
      * says, so re-entering after a crash or a redelivery repeats no work and skips none.
      */
     private suspend fun advance(database: GizaDatabase, sessionId: String, actor: ConfederationActor) {
+        // Local inbound processing already holds Room's writer. Taking another advancement
+        // mutex there would invert the order against resume/join. Remote ingestion is split
+        // out of Room first, so only that path needs serialization against duplicate RPCs.
+        if (actor.isLocalSigner) {
+            advanceLocked(database, sessionId, actor)
+        } else {
+            advancing.withLock { advanceLocked(database, sessionId, actor) }
+        }
+    }
+
+    private suspend fun advanceLocked(database: GizaDatabase, sessionId: String, actor: ConfederationActor) {
         var ceremony = database.confederationCeremonyDao().getCeremony(sessionId) ?: return
         if (!ceremony.isRunning || ceremony.approvedAt == null) return
 

@@ -1009,6 +1009,7 @@
     <string name="duration_days">%1$d days</string>
     <string name="duration_one_week">1 week</string>
     <string name="duration_weeks">%1$d weeks</string>
+    <string name="qr_code">QR code</string>
     <!-- NIP-46 remote signer -->
     <string name="remote_signer">Remote signer</string>
     <string name="connect_with_remote_signer">Connect with remote signer</string>
@@ -1024,4 +1025,11 @@
     <string name="key_held_by_remote_signer">This profile signs through a remote signer. Your personal key is not stored on this device.</string>
     <string name="recovery_phrase_nsec_npub_or_bunker">Recovery phrase, nsec, npub or bunker</string>
     <string name="twelve_words_nsec1_npub1_or_bunker">Twelve words, nsec1…, npub1… or bunker://…</string>
+    <string name="host_key_backup_optional">Host-key backup (optional)</string>
+    <string name="host_key_backup_description">Paste the 64-character backup from your previous profile to keep access to existing threshold groups. Leave blank to create a new host identity.</string>
+    <string name="host_key_backup_invalid">That host-key backup must be 64 lowercase hex characters.</string>
+    <string name="back_up_group_host_key">Back up group host key</string>
+    <string name="back_up_group_host_key_description">Keep this 64-character secret with your personal-key backup. It restores existing threshold-group host keys after re-pairing or converting this profile to a local key.</string>
+    <string name="copy_group_host_key">Copy group host key</string>
+    <string name="group_host_key_copied">Group host key copied</string>
 </resources>

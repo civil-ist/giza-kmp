@@ -29,6 +29,7 @@ import kotlin.coroutines.cancellation.CancellationException
 import kotlin.time.Clock
 import kotlin.time.Instant
 import androidx.room3.useWriterConnection
+import androidx.room3.withWriteTransaction
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import mobi.giza.compose.database.GizaDatabase
@@ -296,10 +297,20 @@ object ConfederationSigningManager {
             approvedAt = Clock.System.now(),
             stage = ConfederationSigningStage.SELECTING,
         )
-        database.confederationCeremonyDao().upsertAttempt(attempt)
         val carried = vouchersFor(database, held, event.id)
-        announce(database, attempt, ChatMessage.TYPE_CONFEDERATION_SIGNING_PROPOSED, endorsedLine(database, event, carried))
-        broadcast(database, sender, attempt, ConfederationSigningEvents.PROPOSAL, event.toJson(), carried.map { arrayOf(ConfederationSigningEvents.VOUCHER_TAG, it.toJson()) })
+        val proposalContent = event.toJson()
+        val proposal = sign(
+            sender, attempt, ConfederationSigningEvents.PROPOSAL, proposalContent,
+            carried.map { arrayOf(ConfederationSigningEvents.VOUCHER_TAG, it.toJson()) },
+        )
+        database.withWriteTransaction {
+            database.confederationCeremonyDao().upsertAttempt(attempt)
+            announce(database, attempt, ChatMessage.TYPE_CONFEDERATION_SIGNING_PROPOSED, endorsedLine(database, event, carried))
+            queue(database, attempt, proposal)
+            database.confederationCeremonyDao().insertSigningMessage(
+                ConfederationSigningMessage(attempt.id, attempt.userPublicKey, ConfederationSigningEvents.PROPOSAL, proposalContent)
+            )
+        }
         publishAvailabilityByGroup(database, sender, attempt, held, carried.map { it.pubKey }.toSet())
         settleCrossing(database, sender, held, attempt, event.id)
         advance(database, sender, attempt.id)
@@ -672,6 +683,15 @@ object ConfederationSigningManager {
         val event = Event.fromJson(attempt.eventJson)
         val message = ByteVector32(event.id)
 
+        if (own(database, attempt, ConfederationSigningEvents.AVAILABILITY) == null) {
+            if (attempt.failureReason != null && attempt.declinedAt != null) {
+                publishAvailability(database, sender, attempt, held, available = false)
+            } else {
+                val vouched = vouchersFor(database, held, event.id).map { it.pubKey }.toSet()
+                publishAvailabilityByGroup(database, sender, attempt, held, vouched)
+            }
+        }
+
         // 1. The proposer fixes the selection from the yeses, once there are enough.
         if (me == attempt.proposerPublicKey && own(database, attempt, ConfederationSigningEvents.SESSION) == null) {
             val availability = availability(database, attempt, plan)
@@ -882,33 +902,46 @@ object ConfederationSigningManager {
         database.confederationCeremonyDao().getSigningMessage(attempt.id, attempt.userPublicKey, kind)
 
     private suspend fun publishOwn(database: GizaDatabase, sender: Sender, attempt: ConfederationSigningAttempt, kind: Kind, content: String) {
-        broadcast(database, sender, attempt, kind, content)
-        database.confederationCeremonyDao().insertSigningMessage(ConfederationSigningMessage(attempt.id, attempt.userPublicKey, kind, content))
+        val signed = sign(sender, attempt, kind, content)
+        database.withWriteTransaction {
+            queue(database, attempt, signed)
+            database.confederationCeremonyDao().insertSigningMessage(ConfederationSigningMessage(attempt.id, attempt.userPublicKey, kind, content))
+        }
     }
 
-    /**
-     * Signs one message as this device's owner and sends it, carried (D3): tagged with its attempt and
-     * its confederation, so it means the same wherever it is carried to.
-     */
+    private suspend fun sign(
+        sender: Sender,
+        attempt: ConfederationSigningAttempt,
+        kind: Kind,
+        content: String,
+        extraTags: List<Array<String>> = emptyList(),
+    ): Event {
+        val tags = (listOf(ConfederationSigningEvents.sessionTag(attempt.id), ConfederationSigningEvents.confederationTag(attempt.confederationId)) + extraTags).toTypedArray()
+        val signed = sender.signer.sign<Event>(Clock.System.now().epochSeconds, kind, tags, content)
+        check(signed.pubKey == attempt.userPublicKey) { "A signing message has to be signed by the person whose attempt it is" }
+        return signed
+    }
+
+    private suspend fun queue(database: GizaDatabase, attempt: ConfederationSigningAttempt, signed: Event) {
+        val held = held(database, attempt.confederationId) ?: return
+        val rooms = roomsFor(database, held, attempt.userPublicKey)
+        if (rooms.isEmpty()) logger.w("Signing message kind ${signed.kind} for ${attempt.id.take(8)}: this device holds none of its owner's groups' rooms, so it goes nowhere")
+        rooms.forEach { room ->
+            carry(database, room, attempt.confederationId, attempt.userPublicKey, listOf(signed))
+            // This device's owner may be one of the group's admins, who carry it on (D4).
+            ConfederationBridge.heardInRoom(database, room.chatRoom.id, ConfederationBridge.CarryScope.Signing(attempt.confederationId), listOf(signed), attempt.userPublicKey)
+        }
+    }
+
     private suspend fun broadcast(
         database: GizaDatabase,
         sender: Sender,
         attempt: ConfederationSigningAttempt,
         kind: Kind,
         content: String,
-        extraTags: List<Array<String>> = emptyList(),
     ) {
-        val tags = (listOf(ConfederationSigningEvents.sessionTag(attempt.id), ConfederationSigningEvents.confederationTag(attempt.confederationId)) + extraTags).toTypedArray()
-        val signed = sender.signer.sign<Event>(Clock.System.now().epochSeconds, kind, tags, content)
-        check(signed.pubKey == attempt.userPublicKey) { "A signing message has to be signed by the person whose attempt it is" }
-        val held = held(database, attempt.confederationId) ?: return
-        val rooms = roomsFor(database, held, attempt.userPublicKey)
-        if (rooms.isEmpty()) logger.w("Signing message kind $kind for ${attempt.id.take(8)}: this device holds none of its owner's groups' rooms, so it goes nowhere")
-        rooms.forEach { room ->
-            carry(database, room, attempt.confederationId, attempt.userPublicKey, listOf(signed))
-            // This device's owner may be one of the group's admins, who carry it on (D4).
-            ConfederationBridge.heardInRoom(database, room.chatRoom.id, ConfederationBridge.CarryScope.Signing(attempt.confederationId), listOf(signed), attempt.userPublicKey)
-        }
+        val signed = sign(sender, attempt, kind, content)
+        database.withWriteTransaction { queue(database, attempt, signed) }
     }
 
     /** Queues an envelope of [events] for [room], encrypted to the room as a group event: a seat group's room, or the confederation's. */
@@ -963,8 +996,11 @@ object ConfederationSigningManager {
     }
 
     private suspend fun failOut(database: GizaDatabase, sender: Sender, attempt: ConfederationSigningAttempt, reason: String) {
-        broadcast(database, sender, attempt, ConfederationSigningEvents.FAILURE, reason)
-        fail(database, attempt, reason)
+        try {
+            broadcast(database, sender, attempt, ConfederationSigningEvents.FAILURE, reason)
+        } finally {
+            fail(database, attempt, reason)
+        }
     }
 
     private suspend fun fail(database: GizaDatabase, attempt: ConfederationSigningAttempt, reason: String) {

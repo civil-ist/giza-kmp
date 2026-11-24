@@ -1,5 +1,6 @@
 package mobi.giza.compose.database.repository
 
+import androidx.room3.withWriteTransaction
 import mobi.giza.compose.repository.GroupMadeHere
 import mobi.giza.compose.repository.AdminRoom
 import mobi.giza.compose.nostr.DisappearingMessages
@@ -97,6 +98,13 @@ import mobi.giza.compose.nostr.MarmotProfile
 
 /** How often the group's direct-message rounds are swept while the app runs (docs/group-threshold-ecdh.md, Phase 5). */
 private val GROUP_DM_SWEEP_INTERVAL = kotlin.time.Duration.parse("20s")
+
+/** A recipient's completely signed output, ready for the all-recipients persistence transaction. */
+private data class PreparedGiftWrap(
+    val seal: SealEvent,
+    val wrap: GiftWrapEvent,
+    val receiver: PTag,
+)
 
 /**
  * @param activeIdentity the identity the app runs as. Read by the one write here that
@@ -809,7 +817,10 @@ class DatabaseChatRepository(
             return
         }
 
-        database.participantDao().findParticipantsByChatRoomId(giftWrapPayload.chatRoomId).forEach { participant ->
+        // Finish every remote operation before persisting any recipient's wrap. A failure or
+        // crash halfway through must leave the payload wholly queued, not sealed to only a
+        // prefix of the room and therefore absent from the retry query.
+        val prepared = database.participantDao().findParticipantsByChatRoomId(giftWrapPayload.chatRoomId).mapNotNull { participant ->
             if (giftWrapPayload.kind == WelcomeEvent.KIND) {
                 logger.i("Only giftWrap welcomeEvent payload (${giftWrapPayload.id}) to the participant who published the related keyPackage")
                 val welcomeEvent = WelcomeEvent(
@@ -833,16 +844,11 @@ class DatabaseChatRepository(
 
                 if (!shouldBeGiftWrapped) {
                     logger.w("Participant ${participant.participantPublicKey} didn't publish key package for this welcome event")
-
-                    return@forEach
+                    return@mapNotNull null
                 }
             }
 
-            val wrapperKeyPair = KeyPair()
-            val wrapperSigner = NostrSignerSync(
-                keyPair = wrapperKeyPair
-            )
-
+            val wrapperSigner = NostrSignerSync(keyPair = KeyPair())
             val giftWrapPayloadRumor = RumorAssembler.assembleRumor(
                 pubKey = signer.pubKey,
                 ev = EventTemplate(
@@ -853,10 +859,8 @@ class DatabaseChatRepository(
                 )
             )
             logger.d("Seal ${giftWrapPayload.id} to ${participant.participantPublicKey}")
-            val payload = giftWrapPayloadRumor.toJson()
-
             val encryptedRumor = signer.nip44Encrypt(
-                plaintext = payload,
+                plaintext = giftWrapPayloadRumor.toJson(),
                 toPublicKey = participant.participantPublicKey,
             )
             val sealedRumorEvent: SealEvent = signer.sign(
@@ -883,15 +887,25 @@ class DatabaseChatRepository(
             )
             logger.d("giftWrapEvent: ${giftWrapEvent.toJson()}")
 
-            database.nostrNip17Dao().persistAndBroadcastGiftWrap(
-                giftWrapPayload = giftWrapPayload,
-                sealedRumorEvent = sealedRumorEvent,
-                giftWrapEvent = giftWrapEvent,
-                receiverPublicKey = PTag(
+            PreparedGiftWrap(
+                seal = sealedRumorEvent,
+                wrap = giftWrapEvent,
+                receiver = PTag(
                     pubKey = participant.participantPublicKey,
                     relayHint = participant.relayHint?.let { NormalizedRelayUrl(it) }
-                )
+                ),
             )
+        }
+
+        database.withWriteTransaction {
+            prepared.forEach { output ->
+                database.nostrNip17Dao().persistAndBroadcastGiftWrap(
+                    giftWrapPayload = giftWrapPayload,
+                    sealedRumorEvent = output.seal,
+                    giftWrapEvent = output.wrap,
+                    receiverPublicKey = output.receiver,
+                )
+            }
         }
     }
 
@@ -1264,20 +1278,22 @@ class DatabaseChatRepository(
     }
 
     /**
-     * Only the public key is needed: reading a group event is done with the MLS
-     * group's own secrets, held in the room's stored state, and the identity is
-     * used for nothing but deciding whether this device is a member and whether a
-     * line is its own. So a read-only [KeyPair] is enough, and the nostr private
-     * key stays where it is.
+     * MLS needs only the public key; direct-message NIP-44 and resumed ceremonies also
+     * use the active identity's signer and device-local host seed. A different or absent
+     * identity stays read-only.
      */
     override suspend fun reindexMarmotGroupEvents(
         chatRoomId: String,
         userPublicKey: HexKey
-    ): MarmotReindexReport =
-        database.nostrDao().reindexMarmotGroupEvents(
+    ): MarmotReindexReport {
+        val identity = activeIdentity.value?.takeIf { it.nostrPublicKey == userPublicKey }
+        return database.nostrDao().reindexMarmotGroupEvents(
             chatRoomId = chatRoomId,
-            activeKeyPair = KeyPair(pubKey = userPublicKey.hexToByteArray()),
+            activeKeyPair = identity?.toKeyPair() ?: KeyPair(pubKey = userPublicKey.hexToByteArray()),
+            hostKeySeed = identity?.hostKeySeed,
+            signer = identity?.signer,
         )
+    }
 
     companion object {
         const val TAG = "DatabaseChatRepository"

@@ -6,6 +6,7 @@ import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.core.toHexKey
 import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
+import com.vitorpamplona.quartz.nip01Core.crypto.verify
 import com.vitorpamplona.quartz.nip01Core.relay.client.INostrClient
 import com.vitorpamplona.quartz.nip01Core.relay.client.NostrClient
 import com.vitorpamplona.quartz.nip01Core.relay.client.reqs.SubscriptionListener
@@ -42,6 +43,43 @@ class NostrConnectPairing(
     val awaitPaired: suspend () -> RemoteSignerConfig,
     val cancel: () -> Unit,
 )
+
+internal class NostrConnectPairingException(message: String) : IllegalStateException(message)
+
+internal class NostrConnectPairingValidator(
+    private val clientPublicKey: HexKey,
+    private val clientSigner: NostrSignerInternal,
+    private val secret: String,
+) {
+    val remoteSignerPublicKey = CompletableDeferred<HexKey>()
+
+    suspend fun onEvent(event: Event) {
+        if (remoteSignerPublicKey.isCompleted || event.kind != NostrConnectEvent.KIND) return
+        if (!runCatching { event.verify() }.getOrDefault(false)) return
+
+        val connectEvent = event as? NostrConnectEvent ?: NostrConnectEvent(
+            id = event.id,
+            pubKey = event.pubKey,
+            createdAt = event.createdAt,
+            tags = event.tags,
+            content = event.content,
+            sig = event.sig,
+        )
+        if (connectEvent.recipientPubKey() != clientPublicKey) return
+
+        val decrypted = runCatching { connectEvent.decryptMessage(clientSigner) }.getOrNull()
+        if (decrypted !is BunkerResponse) return
+        if (decrypted.error != null) {
+            remoteSignerPublicKey.completeExceptionally(
+                NostrConnectPairingException("Remote signer rejected pairing: ${decrypted.error}")
+            )
+            return
+        }
+        if (decrypted.result == secret) {
+            remoteSignerPublicKey.complete(event.pubKey.lowercase())
+        }
+    }
+}
 
 /**
  * Owns the dedicated NIP-46 [NostrClient] and builds [NostrSignerRemote] instances for both
@@ -124,7 +162,7 @@ class RemoteSignerPool(
                 logger.i { "Connecting to bunker ${parsed.remoteSignerPubKey.take(8)} over ${parsed.relays.map { it.url }}" }
                 signer.connect()
                 val userPubKey = signer.getPublicKey().lowercase()
-                require(RemoteSignerConfig.isValidHex32(userPubKey)) {
+                require(RemoteSignerConfig.isValidPublicKey(userPubKey)) {
                     "Remote signer returned an invalid public key"
                 }
                 RemoteSignerConfig(
@@ -145,7 +183,7 @@ class RemoteSignerPool(
      * Starts a client-initiated `nostrconnect://` QR pairing session (Amber "Scan QR" flow).
      *
      * Subscribes to kind:24133 events tagged `#p = clientPubKey` on [relays], waits for the
-     * remote signer's encrypted connect response echoing [secret] (or `"ack"`), then calls
+     * remote signer's encrypted connect response echoing [secret], then calls
      * `get_public_key` to resolve the user's actual `npub`.
      */
     fun startNostrConnectPairing(
@@ -173,7 +211,7 @@ class RemoteSignerPool(
         )
 
         val subId = "nip46-pair-${RandomInstance.bytes(6).toHexKey()}"
-        val remotePubKeyDeferred = CompletableDeferred<HexKey>()
+        val validator = NostrConnectPairingValidator(clientPubKeyHex, clientSigner, secret)
 
         val filter = Filter(
             kinds = listOf(NostrConnectEvent.KIND),
@@ -189,32 +227,7 @@ class RemoteSignerPool(
                 relay: NormalizedRelayUrl,
                 forFilters: List<Filter>?,
             ) {
-                if (remotePubKeyDeferred.isCompleted) return
-                if (event.kind != NostrConnectEvent.KIND) return
-                val connectEvent = event as? NostrConnectEvent ?: NostrConnectEvent(
-                    id = event.id,
-                    pubKey = event.pubKey,
-                    createdAt = event.createdAt,
-                    tags = event.tags,
-                    content = event.content,
-                    sig = event.sig,
-                )
-                val decrypted = runCatching { connectEvent.decryptMessage(clientSigner) }
-                    .onFailure { logger.d { "Ignored undecryptable kind:24133 during pairing: ${it.message}" } }
-                    .getOrNull() ?: return
-
-                if (decrypted is BunkerResponse) {
-                    if (decrypted.error != null) {
-                        logger.w { "Remote signer returned pairing error: ${decrypted.error}" }
-                        return
-                    }
-                    // NIP-46 specifies echoing the URI secret; older signers may answer "ack".
-                    val accepted = decrypted.result == secret || decrypted.result == "ack"
-                    if (accepted) {
-                        logger.i { "Received nostrconnect ack from ${event.pubKey.take(8)} on ${relay.url}" }
-                        remotePubKeyDeferred.complete(event.pubKey.lowercase())
-                    }
-                }
+                validator.onEvent(event)
             }
         }
 
@@ -222,12 +235,12 @@ class RemoteSignerPool(
 
         val cancel: () -> Unit = {
             client.unsubscribe(subId)
-            remotePubKeyDeferred.cancel()
+            validator.remoteSignerPublicKey.cancel()
         }
 
         val awaitPaired: suspend () -> RemoteSignerConfig = {
             try {
-                val remoteSignerPubKey = withTimeout(timeout) { remotePubKeyDeferred.await() }
+                val remoteSignerPubKey = withTimeout(timeout) { validator.remoteSignerPublicKey.await() }
                 client.unsubscribe(subId)
 
                 val signer = NostrSignerRemote(
@@ -244,7 +257,7 @@ class RemoteSignerPool(
                     val userPubKey = withTimeout(CONNECT_TIMEOUT) {
                         signer.getPublicKey().lowercase()
                     }
-                    require(RemoteSignerConfig.isValidHex32(userPubKey)) {
+                    require(RemoteSignerConfig.isValidPublicKey(userPubKey)) {
                         "Remote signer returned an invalid public key"
                     }
                     RemoteSignerConfig(

@@ -27,6 +27,7 @@ import mobi.giza.compose.AppVersion
 import mobi.giza.compose.identity.recoverycode.RecoveryCode
 import mobi.giza.compose.identity.recoverycode.RecoveryCodeKeys
 import mobi.giza.compose.identity.remote.EncryptedRemoteSigners
+import mobi.giza.compose.identity.remote.HostKeySeedStore
 import mobi.giza.compose.identity.remote.RemoteSignerConfig
 import mobi.giza.compose.identity.remote.RemoteSignerStore
 import mobi.giza.compose.ui.view.model.WritingSeedState
@@ -122,13 +123,14 @@ object IdentityWriter {
             }?.toMap()
             // Null when nostr-credentials.dat exists and cannot be read; an empty map when it is absent.
             val existingCredentials = NostrCredentialManager.loadAndDecryptOrNull(phoenixGlobal)
+            val existingRemoteSigners = RemoteSignerStore.loadAndDecryptOrNull(phoenixGlobal)
 
             val newWalletId = PhraseKeys.profileId(mnemonics)
             val newNostrPrivateKey = PhraseKeys.nostrPrivateKey(mnemonics)
             val newNostrPublicKey = newNostrPrivateKey.nostrPublicKeyHex()
 
             when {
-                existingSeeds == null || existingCredentials == null -> {
+                existingSeeds == null || existingCredentials == null || existingRemoteSigners == null -> {
                     log.e("could not load the existing seed map, aborting...")
                     onWritingSeedError.invoke(
                         WritingSeedState.Error.CannotLoadSeedMap
@@ -169,14 +171,18 @@ object IdentityWriter {
                         is NostrCredential.Public -> log.i("the seed's nostr key is here read-only; it becomes a profile with a wallet")
                         is NostrCredential.Secret -> log.i("the seed's nostr key is here as a bare key; attaching the wallet")
                     }
+                    // Preserve the host identity before any local credential can take precedence
+                    // over the remote config. A failure here leaves the remote profile intact.
+                    existingRemoteSigners[newNostrPublicKey]?.let { remote ->
+                        preserveRemoteHostSeed(phoenixGlobal, newNostrPublicKey, remote)
+                    }
                     NostrCredentialManager.writeToDisk(
                         phoenixGlobal,
                         EncryptedNostrCredentials.encrypt(
                             existingCredentials + (newNostrPublicKey to NostrCredential.Secret(newNostrPrivateKey))
                         ),
                     )
-                    val existingRemoteSigners = RemoteSignerStore.loadAndDecryptOrNull(phoenixGlobal)
-                    if (existingRemoteSigners != null && existingRemoteSigners.containsKey(newNostrPublicKey)) {
+                    if (existingRemoteSigners.containsKey(newNostrPublicKey)) {
                         RemoteSignerStore.writeToDisk(
                             phoenixGlobal,
                             EncryptedRemoteSigners.encrypt(existingRemoteSigners - newNostrPublicKey),
@@ -272,7 +278,8 @@ object IdentityWriter {
             )
         }
         val existingRemoteSigners = RemoteSignerStore.loadAndDecryptOrNull(phoenixGlobal)
-        if (existingRemoteSigners != null && existingRemoteSigners.containsKey(publicKey)) {
+        existingRemoteSigners?.get(publicKey)?.let { existingRemote ->
+            preserveRemoteHostSeed(phoenixGlobal, publicKey, existingRemote)
             RemoteSignerStore.writeToDisk(
                 phoenixGlobal,
                 EncryptedRemoteSigners.encrypt(existingRemoteSigners - publicKey),
@@ -350,6 +357,9 @@ object IdentityWriter {
         val upgrading = existing[stored.nostrPublicKey] is NostrCredential.Public ||
             existingRemoteSigners.containsKey(stored.nostrPublicKey)
 
+        existingRemoteSigners[stored.nostrPublicKey]?.let { remote ->
+            preserveRemoteHostSeed(phoenixGlobal, stored.nostrPublicKey, remote)
+        }
         val encrypted = EncryptedNostrCredentials.encrypt(
             existing + (stored.nostrPublicKey to NostrCredential.Secret(privateKey))
         )
@@ -494,6 +504,18 @@ object IdentityWriter {
         return WriteNostrCredentialResult.Written(stored.id)
     }
 
+    /** Keeps the host identity while the bunker transport config is removed on a local upgrade. */
+    private suspend fun preserveRemoteHostSeed(
+        phoenixGlobal: PhoenixGlobal,
+        nostrPublicKey: HexKey,
+        remote: RemoteSignerConfig,
+    ) {
+        val existing = HostKeySeedStore.loadAndDecrypt(phoenixGlobal)
+        if (existing[nostrPublicKey]?.contentEquals(remote.hostKeySeed) != true) {
+            HostKeySeedStore.writeToDisk(phoenixGlobal, existing + (nostrPublicKey to remote.hostKeySeed))
+        }
+    }
+
     sealed class ForgetNostrCredentialResult {
         data object Forgotten : ForgetNostrCredentialResult()
 
@@ -544,6 +566,10 @@ object IdentityWriter {
         }
         if (inRemoteSigners) {
             RemoteSignerStore.writeToDisk(phoenixGlobal, EncryptedRemoteSigners.encrypt(existingRemoteSigners - nostrPublicKey))
+        }
+        val hostSeeds = HostKeySeedStore.loadAndDecrypt(phoenixGlobal)
+        if (hostSeeds.containsKey(nostrPublicKey)) {
+            HostKeySeedStore.writeToDisk(phoenixGlobal, hostSeeds - nostrPublicKey)
         }
         log.i("forgot nostr credential for identity=$id")
 

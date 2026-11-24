@@ -10,6 +10,7 @@ import com.vitorpamplona.quartz.marmot.mip00KeyPackages.KeyPackageEvent
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.toHexKey
 import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
+import com.vitorpamplona.quartz.nip01Core.crypto.verify
 import com.vitorpamplona.quartz.nip01Core.signers.NostrSigner
 import com.vitorpamplona.quartz.nip01Core.signers.SignerExceptions
 import com.vitorpamplona.quartz.nip51Lists.encryption.PrivateTagsInContent
@@ -32,6 +33,18 @@ import mobi.giza.compose.identity.toKeyPair
 import mobi.giza.compose.nostr.MarmotProfile
 import mobi.giza.compose.nostr.SignInSync
 import mobi.giza.compose.repository.MarmotRepository
+
+internal fun Event.matchesSigningRequest(
+    requestedPublicKey: String,
+    requestedCreatedAt: Long,
+    requestedKind: Int,
+    requestedTags: Array<Array<String>>,
+    requestedContent: String,
+): Boolean = pubKey == requestedPublicKey &&
+    createdAt == requestedCreatedAt &&
+    kind == requestedKind &&
+    tags.contentDeepEquals(requestedTags) &&
+    content == requestedContent
 
 class NotaryViewModel(
     val activeIdentityStateFlow: StateFlow<Identity?>,
@@ -179,12 +192,20 @@ class NotaryViewModel(
                     val content = unsignedNostrEvent.privateTags?.let {
                         PrivateTagsInContent.encryptNip44(it, signer)
                     } ?: unsignedNostrEvent.content
+                    val createdAt = unsignedNostrEvent.createdAt.epochSeconds
                     val event: Event = signer.sign(
-                        createdAt = unsignedNostrEvent.createdAt.epochSeconds,
+                        createdAt = createdAt,
                         kind = unsignedNostrEvent.kind,
                         tags = unsignedNostrEvent.tags,
                         content = content,
                     )
+                    require(event.verify() && event.matchesSigningRequest(
+                        requestedPublicKey = unsignedNostrEvent.pubKey,
+                        requestedCreatedAt = createdAt,
+                        requestedKind = unsignedNostrEvent.kind,
+                        requestedTags = unsignedNostrEvent.tags,
+                        requestedContent = content,
+                    )) { "Signer returned an event that does not match the signing request" }
                     logger.d("Signed: ${event.toJson()}")
 
                     nostrRepository.publishNostrEvent(

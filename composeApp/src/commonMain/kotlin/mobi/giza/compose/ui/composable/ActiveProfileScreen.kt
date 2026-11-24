@@ -116,6 +116,7 @@ fun ActiveProfileScreen(
                 nostrRepository = nostrRepository,
                 forgetNostrCredential = it.forgetNostrCredential,
                 hideIdentityMetadata = it.hideIdentityMetadata,
+                logoutRemoteSigner = it.logoutRemoteSigner,
             ),
         )
     }
@@ -503,6 +504,7 @@ class SignOutDependencies(
     val activeIdentityStateFlow: StateFlow<Identity?>,
     val forgetNostrCredential: suspend (Identity) -> IdentityWriter.ForgetNostrCredentialResult,
     val hideIdentityMetadata: suspend (Identity) -> Unit,
+    val logoutRemoteSigner: suspend (Identity) -> Unit = {},
     /** The nav host's tail: re-list, and clear the active identity so startup shows the selector or Landing. */
     val onSignedOut: () -> Unit,
 )

@@ -17,6 +17,8 @@ import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import kotlin.test.assertIs
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertTrue
 
 /**
  * What a confirmed sign-in does, and in what order.
@@ -234,5 +236,14 @@ class SignInToProfileViewModelJvmTest {
 
         assertEquals(SignInToProfileViewModel.Outcome.Failed(CredentialProblem.AlreadyOnThisDevice, alreadyHere), outcome)
         assertEquals(listOf("writeRemoteSigner"), recorder.effects)
+    }
+
+    @Test
+    fun `a host-key backup replaces the fresh seed and blank keeps it`() {
+        val restored = remoteSignerConfig.withHostKeyBackup("07".repeat(32))
+
+        assertTrue(restored.hostKeySeed.contentEquals(ByteArray(32) { 0x07 }))
+        assertTrue(remoteSignerConfig.withHostKeyBackup("").hostKeySeed.contentEquals(remoteSignerConfig.hostKeySeed))
+        assertFailsWith<IllegalArgumentException> { remoteSignerConfig.withHostKeyBackup("not a seed") }
     }
 }

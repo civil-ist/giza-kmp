@@ -9,6 +9,7 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import co.touchlab.kermit.Logger
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
+import com.vitorpamplona.quartz.nip01Core.core.hexToByteArray
 import fr.acinq.bitcoin.PrivateKey
 import fr.acinq.phoenix.data.WalletId
 import kotlinx.coroutines.CancellationException
@@ -30,6 +31,15 @@ import mobi.giza.compose.ui.view.state.SignInToProfileUIState
 import mobi.giza.compose.ui.view.state.form.SignInToProfileFormState
 import mobi.giza.compose.identity.recoverycode.RecoveryCode
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+
+/** Applies an optional 32-byte host-key backup to a freshly paired remote identity. */
+internal fun RemoteSignerConfig.withHostKeyBackup(backup: String): RemoteSignerConfig {
+    if (backup.isBlank()) return this
+    require(backup.length == 64 && backup.all { it in '0'..'9' || it in 'a'..'f' }) {
+        "A host-key backup is 64 lowercase hex characters"
+    }
+    return copy(hostKeySeed = backup.hexToByteArray())
+}
 
 /**
  * Signs in with something the user already has: a recovery phrase, an nsec, a NIP-46 remote
@@ -118,6 +128,10 @@ class SignInToProfileViewModel(
      * otherwise. Shown beside the field, and applied only by [acceptSuggestion].
      */
     val typoSuggestion: MutableState<RecoveryCode.Parse.Typo?> = mutableStateOf(null)
+
+    /** Optional host-key continuity for a fresh remote pairing; blank starts a new host identity. */
+    val hostKeyBackup: MutableState<String> = mutableStateOf("")
+    val hostKeyBackupInvalid: MutableState<Boolean> = mutableStateOf(false)
 
     private var activeConnectJob: Job? = null
     private var activePairing: NostrConnectPairing? = null
@@ -229,6 +243,8 @@ class SignInToProfileViewModel(
     /** Back to the field, keeping what was typed. */
     fun useADifferentKey() {
         cancelRemoteConnect()
+        hostKeyBackup.value = ""
+        hostKeyBackupInvalid.value = false
         uiState.value = SignInToProfileUIState.InputPrompt
     }
 
@@ -311,10 +327,21 @@ class SignInToProfileViewModel(
     /** [commit] from the confirm button, moving the screen through Committing to wherever it ends. */
     fun confirm(credential: SignInCredential, onSignedIn: (WalletId) -> Unit) {
         if (uiState.value is SignInToProfileUIState.Committing) return
+        val effectiveCredential = if (credential is SignInCredential.RemoteSigner) {
+            try {
+                credential.copy(config = credential.config.withHostKeyBackup(hostKeyBackup.value.trim()))
+            } catch (_: IllegalArgumentException) {
+                hostKeyBackupInvalid.value = true
+                return
+            }
+        } else {
+            credential
+        }
+        hostKeyBackupInvalid.value = false
         uiState.value = SignInToProfileUIState.Committing
 
         viewModelScope.launch(Dispatchers.IO) {
-            when (val outcome = commit(credential)) {
+            when (val outcome = commit(effectiveCredential)) {
                 is Outcome.SignedIn -> withContext(Dispatchers.Main) { onSignedIn(outcome.id) }
                 is Outcome.Failed -> uiState.value = SignInToProfileUIState.Error(outcome.problem, outcome.alreadyHere)
             }

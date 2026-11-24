@@ -39,6 +39,7 @@ import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withTimeout
 import mobi.giza.compose.identity.recoverycode.RecoveryCode
 import mobi.giza.compose.identity.recoverycode.RecoveryCodeKeys
+import mobi.giza.compose.identity.remote.HostKeySeedStore
 import mobi.giza.compose.identity.remote.RemoteSignerConfig
 import mobi.giza.compose.identity.remote.RemoteSignerStore
 import mobi.giza.compose.ui.view.model.WritingSeedState
@@ -561,5 +562,14 @@ class IdentityWriterJvmTest {
         assertEquals(stored.id, secretUpgrade.id)
         assertEquals(emptyMap(), RemoteSignerStore.loadAndDecryptOrNull(phoenixGlobal))
         assertEquals(NostrCredential.Secret(first), credentials()?.get(config.userPublicKey))
+        assertTrue(
+            HostKeySeedStore.loadAndDecrypt(phoenixGlobal)[config.userPublicKey]?.contentEquals(config.hostKeySeed) == true,
+            "local upgrade preserves the remote profile's host identity",
+        )
+
+        assertIs<IdentityWriter.ForgetNostrCredentialResult.Forgotten>(
+            IdentityWriter.forgetNostrCredential(log, phoenixGlobal, stored.id, config.userPublicKey)
+        )
+        assertFalse(HostKeySeedStore.loadAndDecrypt(phoenixGlobal).containsKey(config.userPublicKey))
     }
 }

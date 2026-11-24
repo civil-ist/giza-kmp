@@ -1,6 +1,7 @@
 package mobi.giza.compose.identity.remote
 
 import co.touchlab.kermit.Logger
+import com.vitorpamplona.crypto.random.RandomInstance
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.core.hexToByteArray
 import com.vitorpamplona.quartz.nip01Core.core.toHexKey
@@ -8,6 +9,8 @@ import com.vitorpamplona.quartz.nip01Core.relay.normalizer.RelayUrlNormalizer
 import fr.acinq.bitcoin.ByteVector32
 import fr.acinq.bitcoin.PrivateKey
 import fr.acinq.bitcoin.XonlyPublicKey
+import fr.acinq.bitcoin.crypto.Digest
+import fr.acinq.bitcoin.crypto.hmac
 import fr.acinq.phoenix.PhoenixGlobal
 import fr.acinq.phoenix.managers.SeedManager
 import fr.acinq.phoenix.security.KeyStoreNames
@@ -30,9 +33,9 @@ import okio.use
  * Nostr identity, plus its device-local [hostKeySeed] for ChillDKG, NIP-4E inbox DKG, and
  * confederation host keys.
  *
- * Separating [clientPrivateKey] (the NIP-46 transport key) from [hostKeySeed] ensures that
- * re-pairing or rotating the bunker connection never invalidates existing threshold-group
- * host keys.
+ * Separating [clientPrivateKey] (the NIP-46 transport key) from [hostKeySeed] lets a user
+ * restore their explicit host-key backup after re-pairing or rotating the bunker connection.
+ * Without that backup, a fresh pairing is a new host identity by design.
  */
 data class RemoteSignerConfig(
     /** The user's actual Nostr x-only public key (64 lowercase hex), returned by `get_public_key`. */
@@ -49,8 +52,8 @@ data class RemoteSignerConfig(
     val secret: String? = null,
 ) {
     init {
-        require(isValidHex32(userPublicKey)) { "userPublicKey must be 64 lowercase hex chars" }
-        require(isValidHex32(remoteSignerPublicKey)) { "remoteSignerPublicKey must be 64 lowercase hex chars" }
+        require(isValidPublicKey(userPublicKey)) { "userPublicKey must be a valid lowercase secp256k1 x-only public key" }
+        require(isValidPublicKey(remoteSignerPublicKey)) { "remoteSignerPublicKey must be a valid lowercase secp256k1 x-only public key" }
         require(relays.isNotEmpty()) { "remote signer must have at least one relay" }
         require(clientPrivateKey.isValid()) { "clientPrivateKey must be a valid secp256k1 private key" }
         require(hostKeySeed.size == 32) { "hostKeySeed must be 32 bytes" }
@@ -84,39 +87,53 @@ data class RemoteSignerConfig(
     companion object {
         internal fun isValidHex32(hex: String): Boolean =
             hex.length == 64 && hex.all { it in '0'..'9' || it in 'a'..'f' }
+
+        internal fun isValidPublicKey(hex: String): Boolean =
+            isValidHex32(hex) && runCatching {
+                XonlyPublicKey(ByteVector32(hex)).publicKey.isValid()
+            }.getOrDefault(false)
     }
 }
 
 /**
- * Encrypted at-rest envelope for `remote-signers.dat`, matching `EncryptedNostrCredentials`:
+ * Encrypted and authenticated at-rest envelope for `remote-signers.dat`:
  *
  * ```
- * byte 0        VERSION = 1
- * bytes 1..16   iv
- * bytes 17..    AES ciphertext under KeyStoreNames.KEY_NO_AUTH
+ * byte 0                  VERSION = 2
+ * bytes 1..16             payload IV
+ * bytes 17..32            wrapped-HMAC-key IV
+ * bytes 33..36            payload ciphertext length
+ * bytes 37..40            wrapped-HMAC-key ciphertext length
+ * bytes 41..              payload ciphertext, wrapped-key ciphertext, 32-byte HMAC tag
  * ```
  *
- * Kept as a sibling file rather than extending `nostr-credentials.dat` inside the
- * `lightning-kmp-app` submodule so that older builds keep reading `nostr-credentials.dat`
- * untouched and the NIP-46 feature stays self-contained in `composeApp`.
+ * The raw HMAC-SHA256 tag covers VERSION, payload IV and payload ciphertext. A legacy v1
+ * file is migrated once; a marker then rejects any later unauthenticated downgrade.
  */
-class EncryptedRemoteSigners(val iv: ByteArray, val ciphertext: ByteArray) {
+class EncryptedRemoteSigners(
+    val iv: ByteArray,
+    val ciphertext: ByteArray,
+    val wrappedKeyIv: ByteArray,
+    val wrappedKeyCiphertext: ByteArray,
+    val authenticationTag: ByteArray,
+    val version: Byte = VERSION,
+) {
 
     fun decryptAndGetConfigs(): Map<HexKey, RemoteSignerConfig> {
+        if (version == VERSION) {
+            val hmacKey = keyStoreDecryption(KeyStoreNames.KEY_NO_AUTH, wrappedKeyIv, wrappedKeyCiphertext)
+            require(hmacKey.size == HMAC_KEY_LENGTH) { "remote signers HMAC key has the wrong length" }
+            val expectedTag = authenticationCode(hmacKey, iv, ciphertext)
+            require(tagsMatch(authenticationTag, expectedTag)) { "remote signers authentication failed" }
+        }
         val payload = keyStoreDecryption(KeyStoreNames.KEY_NO_AUTH, iv, ciphertext).decodeToString()
         val entries = json.decodeFromString<Map<String, Entry>>(payload)
         return entries.map { (publicKeyHex, entry) ->
-            require(RemoteSignerConfig.isValidHex32(publicKeyHex)) {
-                "stored remote signer is not filed under an x-only public key"
+            require(RemoteSignerConfig.isValidPublicKey(publicKeyHex)) {
+                "stored remote signer is not filed under a valid x-only public key"
             }
-            require(XonlyPublicKey(ByteVector32(publicKeyHex)).publicKey.isValid()) {
-                "stored remote signer user public key is not a point on the curve"
-            }
-            require(RemoteSignerConfig.isValidHex32(entry.remoteSignerPublicKey)) {
-                "stored remoteSignerPublicKey is not an x-only public key"
-            }
-            require(XonlyPublicKey(ByteVector32(entry.remoteSignerPublicKey)).publicKey.isValid()) {
-                "stored remoteSignerPublicKey is not a point on the curve"
+            require(RemoteSignerConfig.isValidPublicKey(entry.remoteSignerPublicKey)) {
+                "stored remoteSignerPublicKey is not a valid x-only public key"
             }
             val normalizedRelays = entry.relays
                 .map { it.trim() }
@@ -140,11 +157,23 @@ class EncryptedRemoteSigners(val iv: ByteArray, val ciphertext: ByteArray) {
     }
 
     fun serialize(): ByteArray {
-        require(iv.size == IV_LENGTH) { "cannot serialize remote signers: iv not of the correct length" }
+        require(iv.size == IV_LENGTH) { "cannot serialize remote signers: payload iv not of the correct length" }
         val buffer = Buffer()
-        buffer.writeByte(VERSION.toInt())
+        buffer.writeByte(version.toInt())
         buffer.write(iv)
+        if (version == LEGACY_VERSION) {
+            buffer.write(ciphertext)
+            return buffer.readByteArray()
+        }
+        require(version == VERSION) { "cannot serialize unknown remote signers version=$version" }
+        require(wrappedKeyIv.size == IV_LENGTH) { "cannot serialize remote signers: wrapped-key iv not of the correct length" }
+        require(authenticationTag.size == TAG_LENGTH) { "cannot serialize remote signers: tag not of the correct length" }
+        buffer.write(wrappedKeyIv)
+        buffer.writeInt(ciphertext.size)
+        buffer.writeInt(wrappedKeyCiphertext.size)
         buffer.write(ciphertext)
+        buffer.write(wrappedKeyCiphertext)
+        buffer.write(authenticationTag)
         return buffer.readByteArray()
     }
 
@@ -160,18 +189,61 @@ class EncryptedRemoteSigners(val iv: ByteArray, val ciphertext: ByteArray) {
     )
 
     companion object {
-        const val VERSION: Byte = 1
+        const val VERSION: Byte = 2
+        const val LEGACY_VERSION: Byte = 1
         private const val IV_LENGTH = 16
+        private const val HMAC_KEY_LENGTH = 32
+        private const val TAG_LENGTH = 32
         private val json = Json { ignoreUnknownKeys = true }
+
+        private fun authenticationCode(key: ByteArray, iv: ByteArray, ciphertext: ByteArray): ByteArray {
+            val authenticated = Buffer()
+                .writeByte(VERSION.toInt())
+                .write(iv)
+                .write(ciphertext)
+                .readByteArray()
+            return Digest.sha256().hmac(key, authenticated, 64)
+        }
+
+        private fun tagsMatch(actual: ByteArray, expected: ByteArray): Boolean {
+            if (actual.size != expected.size) return false
+            var difference = 0
+            for (index in actual.indices) {
+                difference = difference or (actual[index].toInt() xor expected[index].toInt())
+            }
+            return difference == 0
+        }
 
         fun deserialize(serialized: ByteArray): EncryptedRemoteSigners {
             val stream = Buffer().write(serialized)
             val version = stream.readByte()
-            require(version == VERSION) { "unhandled remote signers file version=$version" }
+            require(version == VERSION || version == LEGACY_VERSION) { "unhandled remote signers file version=$version" }
             require(stream.size >= IV_LENGTH) { "remote signers file is truncated" }
             val iv = stream.readByteArray(IV_LENGTH.toLong())
-            val ciphertext = stream.readByteArray()
-            return EncryptedRemoteSigners(iv, ciphertext)
+            if (version == LEGACY_VERSION) {
+                return EncryptedRemoteSigners(
+                    iv = iv,
+                    ciphertext = stream.readByteArray(),
+                    wrappedKeyIv = ByteArray(0),
+                    wrappedKeyCiphertext = ByteArray(0),
+                    authenticationTag = ByteArray(0),
+                    version = LEGACY_VERSION,
+                )
+            }
+            require(stream.size >= IV_LENGTH + 4 + 4 + TAG_LENGTH) { "remote signers file is truncated" }
+            val wrappedKeyIv = stream.readByteArray(IV_LENGTH.toLong())
+            val ciphertextLength = stream.readInt()
+            val wrappedKeyCiphertextLength = stream.readInt()
+            require(ciphertextLength >= 0 && wrappedKeyCiphertextLength >= 0) {
+                "remote signers file has a negative ciphertext length"
+            }
+            require(stream.size == ciphertextLength.toLong() + wrappedKeyCiphertextLength + TAG_LENGTH) {
+                "remote signers file has inconsistent ciphertext lengths"
+            }
+            val ciphertext = stream.readByteArray(ciphertextLength.toLong())
+            val wrappedKeyCiphertext = stream.readByteArray(wrappedKeyCiphertextLength.toLong())
+            val authenticationTag = stream.readByteArray(TAG_LENGTH.toLong())
+            return EncryptedRemoteSigners(iv, ciphertext, wrappedKeyIv, wrappedKeyCiphertext, authenticationTag)
         }
 
         fun encrypt(configs: Map<HexKey, RemoteSignerConfig>): EncryptedRemoteSigners {
@@ -186,7 +258,10 @@ class EncryptedRemoteSigners(val iv: ByteArray, val ciphertext: ByteArray) {
             }
             val payload = json.encodeToString(entries)
             val (iv, ciphertext) = keyStoreEncryption(KeyStoreNames.KEY_NO_AUTH, payload.encodeToByteArray())
-            return EncryptedRemoteSigners(iv, ciphertext)
+            val hmacKey = RandomInstance.bytes(HMAC_KEY_LENGTH)
+            val (wrappedKeyIv, wrappedKeyCiphertext) = keyStoreEncryption(KeyStoreNames.KEY_NO_AUTH, hmacKey)
+            val authenticationTag = authenticationCode(hmacKey, iv, ciphertext)
+            return EncryptedRemoteSigners(iv, ciphertext, wrappedKeyIv, wrappedKeyCiphertext, authenticationTag)
         }
     }
 }
@@ -210,6 +285,7 @@ sealed class DecryptRemoteSignersResult {
 object RemoteSignerStore {
     private const val FILE_NAME = "remote-signers.dat"
     private const val TEMPORARY_FILE_NAME = "temporary_remote_signers.dat"
+    private const val MIGRATION_MARKER_FILE_NAME = "remote-signers-v2.migrated"
     private val log = Logger.withTag("RemoteSignerStore")
 
     fun loadAndDecrypt(phoenixGlobal: PhoenixGlobal): DecryptRemoteSignersResult =
@@ -234,9 +310,22 @@ object RemoteSignerStore {
         }
 
         return try {
-            DecryptRemoteSignersResult.Success(
-                EncryptedRemoteSigners.deserialize(serialized).decryptAndGetConfigs()
-            )
+            val encrypted = EncryptedRemoteSigners.deserialize(serialized)
+            if (encrypted.version == EncryptedRemoteSigners.LEGACY_VERSION &&
+                FileSystem.SYSTEM.exists(dir.resolve(MIGRATION_MARKER_FILE_NAME))
+            ) {
+                throw UnreadableRemoteSigners("unauthenticated remote signers downgrade")
+            }
+            val configs = encrypted.decryptAndGetConfigs()
+            if (encrypted.version == EncryptedRemoteSigners.LEGACY_VERSION) {
+                // Migrate once, then reject any later unauthenticated v1 downgrade. The host
+                // seed and transport config survive the upgrade instead of stranding the profile.
+                writeToDir(dir, EncryptedRemoteSigners.encrypt(configs))
+            } else {
+                // Also repairs a crash or failed write between the v2 move and marker creation.
+                markMigrated(dir)
+            }
+            DecryptRemoteSignersResult.Success(configs)
         } catch (e: Exception) {
             when (classifyDecryptionFailure(e)) {
                 DecryptionFailure.Serialization -> {
@@ -266,6 +355,13 @@ object RemoteSignerStore {
         }
     }
 
+    private fun markMigrated(dir: Path) {
+        val marker = dir.resolve(MIGRATION_MARKER_FILE_NAME)
+        if (!FileSystem.SYSTEM.exists(marker)) {
+            FileSystem.SYSTEM.sink(marker).buffer().use { it.writeUtf8("2\n") }
+        }
+    }
+
     internal fun writeToDir(dir: Path, encrypted: EncryptedRemoteSigners) {
         val bytes = encrypted.serialize()
         AtomicFileWrite.writeVerified(
@@ -276,6 +372,7 @@ object RemoteSignerStore {
             check = { readBack -> readBack.contentEquals(bytes) },
             onMismatch = { WriteErrorCheckDontMatch() },
         )
+        markMigrated(dir)
     }
 
     class WriteErrorCheckDontMatch : RuntimeException("failed to write remote signers to disk: temporary file does not match")
