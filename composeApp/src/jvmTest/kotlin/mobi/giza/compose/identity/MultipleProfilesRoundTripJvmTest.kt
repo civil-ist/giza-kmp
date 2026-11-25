@@ -129,6 +129,11 @@ class MultipleProfilesRoundTripJvmTest {
             userPrefs = dataStoreManager.loadUserPrefsForWallet(stored.id),
             internalPrefs = dataStoreManager.loadInternalPrefsForWallet(stored.id),
         )
+        is StoredIdentity.RecoveryCode -> Identity.signing(
+            id = stored.id, kind = IdentityKind.RecoveryCode, nostrPrivateKey = stored.privateKey,
+            userPrefs = dataStoreManager.loadUserPrefsForWallet(stored.id),
+            internalPrefs = dataStoreManager.loadInternalPrefsForWallet(stored.id),
+        )
         is StoredIdentity.NostrSecret -> Identity.signing(
             id = stored.id, kind = IdentityKind.NostrSecret, nostrPrivateKey = stored.privateKey,
             userPrefs = dataStoreManager.loadUserPrefsForWallet(stored.id),
