@@ -38,6 +38,7 @@ import mobi.giza.compose.identity.Identity
 import mobi.giza.compose.identity.IdentityWriter
 import mobi.giza.compose.identity.SeedCredentials
 import mobi.giza.compose.identity.StoredIdentity
+import mobi.giza.compose.identity.recoverycode.RecoveryCode
 
 sealed class WritingSeedState {
     data object Init : WritingSeedState()
@@ -431,6 +432,17 @@ class SovereignWalletViewModel(
             phoenixGlobal = phoenixGlobal,
             globalPrefs = getGlobalPrefs(),
             privateKey = privateKey,
+            isTorEnabled = isTorEnabled.value,
+            customElectrumServer = customElectrumServer.value,
+        )
+
+    /** Writes a recovery code, its words and its key, with the same options. See [IdentityWriter.writeRecoveryCode]. */
+    suspend fun writeRecoveryCode(code: RecoveryCode): IdentityWriter.WriteRecoveryCodeResult =
+        IdentityWriter.writeRecoveryCode(
+            log = log,
+            phoenixGlobal = phoenixGlobal,
+            globalPrefs = getGlobalPrefs(),
+            code = code,
             isTorEnabled = isTorEnabled.value,
             customElectrumServer = customElectrumServer.value,
         )
