@@ -127,7 +127,9 @@ import mobi.giza.compose.ui.composable.navigation.routes.NostrEventDetailRoute
 import mobi.giza.compose.ui.composable.navigation.routes.NostrSecretRoute
 import mobi.giza.compose.ui.composable.navigation.routes.ProfilePreviewRoute
 import mobi.giza.compose.ui.composable.navigation.routes.ProfilesRoute
+import mobi.giza.compose.ui.composable.navigation.routes.RecoveryCodeRoute
 import mobi.giza.compose.ui.composable.navigation.routes.RecoveryPhraseRoute
+import mobi.giza.compose.ui.composable.RecoveryCodeScreen
 import mobi.giza.compose.ui.composable.ProfilePreviewScreen
 import mobi.giza.compose.ui.composable.ProfilesScreen
 import mobi.giza.compose.ui.view.model.ProfilesViewModel
@@ -970,6 +972,20 @@ fun GizaNavHost(
                     onNavigateBack = {
                         navController.popBackStack()
                     }
+                )
+            }
+            composable<RecoveryCodeRoute> {
+                RecoveryCodeScreen(
+                    phoenixGlobal = phoenixGlobal,
+                    activeIdentityStateFlow = sovereignWalletViewModel.activeIdentity,
+                    onNavigateBack = {
+                        navController.popBackStack()
+                    },
+                    // Every code profile is also its 24 words, which the phrase screen reads
+                    // from seed.dat when the codes file cannot be.
+                    onShowRecoveryPhrase = {
+                        navController.navigate(RecoveryPhraseRoute)
+                    },
                 )
             }
             composable<NostrSecretRoute> {
