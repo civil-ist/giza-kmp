@@ -531,4 +531,100 @@ class ConfederationRemoteSignerJvmTest {
         assertNotNull(InboxWrap.open(wrap, listOf(newSecret.value.toByteArray())))
         assertNull(InboxWrap.open(wrap, listOf(network.inboxSecrets[target].value.toByteArray())))
     }
+
+    @Test
+    fun `admin whose hostKeySeed rotated answers unavailable so remaining 2-of-3 quorum still signs cleanly`() = runBlocking {
+        network.setUp()
+        val remoteDevice = network.device(11)
+        val originalHostKeySeed = ByteArray(32) { (0x90 + it).toByte() }
+        val rotatedHostKeySeed = ByteArray(32) { (0x40 + it).toByte() }
+        val remoteSigner = CountingRemoteSigner(NostrSignerInternal(KeyPair(privKey = remoteDevice.nsec)))
+        val originalActor = ConfederationActor(hostKeySeed = originalHostKeySeed, signer = remoteSigner)
+
+        // 1. Complete the 2-group (2-of-3 each) ceremony with originalHostKeySeed.
+        network.devices.values.forEach { device ->
+            if (device === remoteDevice) {
+                ConfederationRitualManager.join(device.db, network.proposalId, device.person, originalActor)
+            } else {
+                ConfederationRitualManager.join(device.db, network.proposalId, device.person, device.nsec)
+            }
+        }
+        pumpWithRemoteDevice(remoteDevice, originalActor, remoteSigner)
+        val confederation = assertNotNull(
+            remoteDevice.db.confederationCeremonyDao().getConfederationForProposal(network.proposalId)
+        )
+
+        // 2. Simulate device 11 re-pairing with a new hostKeySeed (so its stored confederation
+        //    recovery package no longer opens), while devices 12 & 13 and 21..23 remain healthy.
+        val rotatedActor = ConfederationActor(hostKeySeed = rotatedHostKeySeed, signer = remoteSigner)
+        val now = Clock.System.now().epochSeconds
+        val content = "Confederation still signs when one admin rotates host key"
+        val changeRumor = ConfederationChangeStatements.change(
+            network.groups[0],
+            network.groups.drop(1),
+            confederation.id,
+            threshold = 2,
+            base = null,
+            eventTags = emptyArray(),
+            eventContent = content,
+            createdAt = now - 5,
+            expiresAt = now + 1000,
+            kind = TextNoteEvent.KIND,
+        )
+        val change = assertNotNull(ConfederationChangeStatements.parseChange(changeRumor))
+        val endorsement = ConfederationChangeStatements.endorsement(network.groups[1], change, now - 4)
+        network.devices.values.forEach { d ->
+            ConfederationProfileManager.recordStatement(d.db, changeRumor, ConfederationStatementFixture.seal(network.groupKeys[0], changeRumor), null)
+            ConfederationProfileManager.recordStatement(d.db, endorsement, ConfederationStatementFixture.seal(network.groupKeys[1], endorsement), null)
+        }
+        val vouchers = network.groups.indices.map { idx ->
+            val template = ConfederationChangeStatements.voucherTemplate(change, now - 3)
+            val key = network.groupKeys[idx]
+            val id = EventHasher.hashId(network.groups[idx], template.createdAt, template.kind, template.tags, template.content)
+            Event(
+                id,
+                network.groups[idx],
+                template.createdAt,
+                template.kind,
+                template.tags,
+                template.content,
+                Nip01Crypto.sign(id.hexToByteArray(), key.value.toByteArray()).toHex(),
+            )
+        }
+        network.devices.values.forEach { d -> vouchers.forEach { ConfederationProfileManager.recordVoucher(d.db, it) } }
+
+        // Even when device 11 proposes with its rotated seed, it must answer NO for its own
+        // unopenable seat so the remaining 2-of-3 admins (12 & 13) are selected and complete signing.
+        val attempt = ConfederationSigningManager.propose(
+            database = remoteDevice.db,
+            confederationId = confederation.id,
+            userPublicKey = remoteDevice.person,
+            kind = TextNoteEvent.KIND,
+            tags = emptyArray(),
+            content = content,
+            actor = rotatedActor,
+            createdAt = change.event.createdAt,
+            vouchers = vouchers,
+        )
+        pumpWithRemoteDevice(remoteDevice, rotatedActor, remoteSigner)
+
+        val availability = assertNotNull(
+            remoteDevice.db.confederationCeremonyDao()
+                .getSigningMessage(attempt.id, remoteDevice.person, ConfederationSigningEvents.AVAILABILITY)
+        )
+        assertEquals(
+            mapOf(network.groups[0] to ConfederationSigningEvents.NO),
+            ConfederationRitualEvents.decodeByGroup(availability.payload),
+            "admin whose share does not open must answer NO at availability time",
+        )
+        val attempts = network.devices.values.associate {
+            it.person to it.db.confederationCeremonyDao().getAttempt(attempt.id)
+        }
+        attempts.forEach { (person, a) ->
+            assertEquals(ConfederationSigningStage.COMPLETE, a?.stage, "${person.take(6)}: ${a?.failureReason}")
+        }
+        val signedEvents = attempts.values.map { Event.fromJson(it!!.signedEventJson!!) }
+        assertEquals(1, signedEvents.map { it.sig }.toSet().size)
+        assertTrue(GroupKeyStateEvent.isSignedByRoom(signedEvents.first(), confederation.id))
+    }
 }

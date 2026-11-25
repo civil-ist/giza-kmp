@@ -571,13 +571,19 @@ object ConfederationSigningManager {
 
     /**
      * This person's answer for each of their seats, from what their groups said: yes where the seat's
-     * group vouched for the event, no where it did not. Says it as approved or declined, so nobody
-     * is asked.
+     * group vouched for the event and this device can actually open its share for that seat, no
+     * otherwise. Says it as approved or declined, so nobody is asked and a device whose host key
+     * rotated (e.g. after re-pairing without restoring the old host seed) never volunteers for a
+     * round it would later fail.
      */
     private suspend fun publishAvailabilityByGroup(database: GizaDatabase, sender: Sender, attempt: ConfederationSigningAttempt, held: Held, vouched: Set<HexKey>) {
         if (own(database, attempt, ConfederationSigningEvents.AVAILABILITY) != null) return
         val seats = held.plan.seatsOf(attempt.userPublicKey)
-        val answers = seats.associate { it.group to if (it.group in vouched) ConfederationSigningEvents.YES else ConfederationSigningEvents.NO }
+        val answers = seats.associate { seat ->
+            val canOpenShare = seat.group in vouched &&
+                shareOf(held, seat, ConfederationRosterBuilder.hostSecretKey(sender.hostKeySeed, seat.group, held.plan.proposal.id)) != null
+            seat.group to if (canOpenShare) ConfederationSigningEvents.YES else ConfederationSigningEvents.NO
+        }
         val now = Clock.System.now()
         update(database, attempt) { if (answers.values.any { it == ConfederationSigningEvents.YES }) it.copy(approvedAt = now) else it.copy(declinedAt = now) }
         publishOwn(database, sender, attempt, ConfederationSigningEvents.AVAILABILITY, ConfederationRitualEvents.encodeByGroup(answers))
