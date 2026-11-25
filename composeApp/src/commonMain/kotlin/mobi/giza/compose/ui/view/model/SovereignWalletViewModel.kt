@@ -20,6 +20,8 @@ import fr.acinq.phoenix.data.ListWalletState
 import fr.acinq.phoenix.data.UserWallet
 import fr.acinq.phoenix.data.WalletId
 import fr.acinq.phoenix.managers.NostrCredentialManager
+import fr.acinq.phoenix.managers.RecoveryCodeManager
+import fr.acinq.phoenix.data.DecryptRecoveryCodesResult
 import fr.acinq.phoenix.security.NostrCredential
 import fr.acinq.phoenix.managers.nostrPrivateKey
 import fr.acinq.phoenix.utils.preferences.GlobalPrefs
@@ -36,6 +38,7 @@ import mobi.giza.compose.identity.Identity
 import mobi.giza.compose.identity.IdentityWriter
 import mobi.giza.compose.identity.SeedCredentials
 import mobi.giza.compose.identity.StoredIdentity
+import mobi.giza.compose.identity.recoverycode.RecoveryCode
 
 sealed class WritingSeedState {
     data object Init : WritingSeedState()
@@ -277,7 +280,20 @@ class SovereignWalletViewModel(
                 }
             }
 
-            val identities = StoredIdentity.merge(wallets, credentials)
+            // Read, never written, and never fatal: every profile with a code is also the
+            // phrase in seed.dat, so a codes file that cannot be read loses nothing but the
+            // code itself, which the backup screen reports when it is asked for. See
+            // docs/recovery-code-v3.md, Phase 4.
+            val codes = when (val result = RecoveryCodeManager.loadAndDecrypt(phoenixGlobal)) {
+                is DecryptRecoveryCodesResult.Success -> StoredIdentity.parseCodes(result.codes)
+                is DecryptRecoveryCodesResult.Failure.FileNotFound -> emptyMap()
+                is DecryptRecoveryCodesResult.Failure -> {
+                    log.e { "cannot read the recovery codes file: $result; listing those profiles as their phrases" }
+                    emptyMap()
+                }
+            }
+
+            val identities = StoredIdentity.merge(wallets, credentials, codes)
 
             val metadataMap = getAvailableWalletsMeta(phoenixGlobal).first()
             identities.keys.forEach { walletId ->
@@ -416,6 +432,17 @@ class SovereignWalletViewModel(
             phoenixGlobal = phoenixGlobal,
             globalPrefs = getGlobalPrefs(),
             privateKey = privateKey,
+            isTorEnabled = isTorEnabled.value,
+            customElectrumServer = customElectrumServer.value,
+        )
+
+    /** Writes a recovery code, its words and its key, with the same options. See [IdentityWriter.writeRecoveryCode]. */
+    suspend fun writeRecoveryCode(code: RecoveryCode): IdentityWriter.WriteRecoveryCodeResult =
+        IdentityWriter.writeRecoveryCode(
+            log = log,
+            phoenixGlobal = phoenixGlobal,
+            globalPrefs = getGlobalPrefs(),
+            code = code,
             isTorEnabled = isTorEnabled.value,
             customElectrumServer = customElectrumServer.value,
         )

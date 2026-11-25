@@ -51,6 +51,7 @@ import fr.acinq.phoenix.utils.preferences.getByWalletIdOrDefault
 import mobi.giza.compose.extensions.hexToNpubHrp
 import mobi.giza.compose.resources.Res
 import mobi.giza.compose.resources.read_only
+import mobi.giza.compose.resources.recovery_code
 import mobi.giza.compose.resources.recovery_phrase
 import org.jetbrains.compose.resources.stringResource
 import mobi.giza.compose.database.model.Profile
@@ -195,6 +196,7 @@ private fun AvailableWalletView(
                     }
                     val held = when (identity) {
                         is StoredIdentity.Mnemonic -> Res.string.recovery_phrase
+                        is StoredIdentity.RecoveryCode -> Res.string.recovery_code
                         is StoredIdentity.NostrPublic -> Res.string.read_only
                         is StoredIdentity.NostrSecret -> null
                     }

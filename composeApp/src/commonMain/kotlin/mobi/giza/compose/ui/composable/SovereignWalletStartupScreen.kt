@@ -213,6 +213,15 @@ fun SovereignWalletStartupScreen(
                                                         internalPrefs = dataStoreManager.loadInternalPrefsForWallet(identity.id),
                                                     )
                                                 )
+                                                is StoredIdentity.RecoveryCode -> sovereignWalletViewModel.setActiveIdentity(
+                                                    Identity.signing(
+                                                        id = identity.id,
+                                                        kind = IdentityKind.RecoveryCode,
+                                                        nostrPrivateKey = identity.privateKey,
+                                                        userPrefs = dataStoreManager.loadUserPrefsForWallet(identity.id),
+                                                        internalPrefs = dataStoreManager.loadInternalPrefsForWallet(identity.id),
+                                                    )
+                                                )
                                                 is StoredIdentity.NostrSecret -> sovereignWalletViewModel.setActiveIdentity(
                                                     Identity.signing(
                                                         id = identity.id,

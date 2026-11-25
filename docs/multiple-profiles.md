@@ -852,6 +852,11 @@ is named under out of scope. Landing's *create profile* keeps making a seed; if
 the product decides the first profile should be a bare key as well, that is the
 same writer swapped in one more place.
 
+> **Superseded for Landing** by [recovery-code-v3.md](./recovery-code-v3.md), Phase 7:
+> Landing's writer is `recoveryCodeProfileWriter`, which makes a nine-block recovery code
+> and writes its 24 words to `seed.dat`; `seedProfileWriter` is gone, and
+> `CreateProfileRoute.withWallet` is `withBackup`. The switcher still makes a bare key.
+
 **And *end this* goes.** It wipes the database — every profile's rooms, MLS state,
 key packages and queues — from a screen whose purpose is to add a profile, and it
 was only ever a development exit. Remove the button and the string;

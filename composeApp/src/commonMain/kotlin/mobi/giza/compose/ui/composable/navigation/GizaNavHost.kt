@@ -127,13 +127,15 @@ import mobi.giza.compose.ui.composable.navigation.routes.NostrEventDetailRoute
 import mobi.giza.compose.ui.composable.navigation.routes.NostrSecretRoute
 import mobi.giza.compose.ui.composable.navigation.routes.ProfilePreviewRoute
 import mobi.giza.compose.ui.composable.navigation.routes.ProfilesRoute
+import mobi.giza.compose.ui.composable.navigation.routes.RecoveryCodeRoute
 import mobi.giza.compose.ui.composable.navigation.routes.RecoveryPhraseRoute
+import mobi.giza.compose.ui.composable.RecoveryCodeScreen
 import mobi.giza.compose.ui.composable.ProfilePreviewScreen
 import mobi.giza.compose.ui.composable.ProfilesScreen
 import mobi.giza.compose.ui.view.model.ProfilesViewModel
 import mobi.giza.compose.ui.view.model.getAvailableWalletsMeta
 import mobi.giza.compose.ui.view.model.bareKeyProfileWriter
-import mobi.giza.compose.ui.view.model.seedProfileWriter
+import mobi.giza.compose.ui.view.model.recoveryCodeProfileWriter
 import mobi.giza.compose.ui.composable.navigation.routes.SearchMemberToAddToChatRoomRoute
 import mobi.giza.compose.ui.composable.navigation.routes.SearchResultRoute
 import mobi.giza.compose.ui.composable.navigation.routes.SearchRoute
@@ -473,7 +475,7 @@ fun GizaNavHost(
                         navController.navigate(route = SignInRoute)
                     },
                     onNavigateToCreateProfile = {
-                        navController.navigate(route = CreateProfileRoute(withWallet = false))
+                        navController.navigate(route = CreateProfileRoute(withBackup = false))
                     },
                     forceWalletId = null,
                 )
@@ -499,10 +501,10 @@ fun GizaNavHost(
                             route = SignInRoute
                         )
                     },
-                    // The first profile on a device is the one the wallet will belong to.
+                    // The first profile on a device is the one with a backup to write down.
                     onNavigateToCreateProfile = {
                         navController.navigate(
-                            route = CreateProfileRoute(withWallet = true)
+                            route = CreateProfileRoute(withBackup = true)
                         )
                     }
                 )
@@ -515,9 +517,10 @@ fun GizaNavHost(
                     },
                     nostrRepository = databaseNostrRepository,
                     marmotRepository = databaseMarmotRepository,
-                    // A seed from Landing, a bare key from inside: the screen does not know
-                    // which. See docs/multiple-profiles.md, Phase 5.
-                    newProfile = if (route.withWallet) sovereignWalletViewModel.seedProfileWriter() else sovereignWalletViewModel.bareKeyProfileWriter(),
+                    // A recovery code from Landing, a bare key from inside: the screen does not
+                    // know which. See docs/multiple-profiles.md, Phase 5, and
+                    // docs/recovery-code-v3.md, Phase 7.
+                    newProfile = if (route.withBackup) sovereignWalletViewModel.recoveryCodeProfileWriter() else sovereignWalletViewModel.bareKeyProfileWriter(),
                     // The sign-in tail, with the popUpTo(0) it always had there: back from the
                     // new profile's startup must not return to a form whose secret is already
                     // on disk. The account rows are in the database before this runs, so the
@@ -715,6 +718,7 @@ fun GizaNavHost(
                             onSeedWriteError = onError,
                         )
                     },
+                    writeRecoveryCode = { code -> sovereignWalletViewModel.writeRecoveryCode(code) },
                     onNavigateBack = {
                         navController.popBackStack()
                     },
@@ -925,7 +929,7 @@ fun GizaNavHost(
                         navController.navigate(route = SignInRoute)
                     },
                     onCreateProfile = {
-                        navController.navigate(route = CreateProfileRoute(withWallet = false))
+                        navController.navigate(route = CreateProfileRoute(withBackup = false))
                     },
                 )
             }
@@ -969,6 +973,20 @@ fun GizaNavHost(
                     onNavigateBack = {
                         navController.popBackStack()
                     }
+                )
+            }
+            composable<RecoveryCodeRoute> {
+                RecoveryCodeScreen(
+                    phoenixGlobal = phoenixGlobal,
+                    activeIdentityStateFlow = sovereignWalletViewModel.activeIdentity,
+                    onNavigateBack = {
+                        navController.popBackStack()
+                    },
+                    // Every code profile is also its 24 words, which the phrase screen reads
+                    // from seed.dat when the codes file cannot be.
+                    onShowRecoveryPhrase = {
+                        navController.navigate(RecoveryPhraseRoute)
+                    },
                 )
             }
             composable<NostrSecretRoute> {

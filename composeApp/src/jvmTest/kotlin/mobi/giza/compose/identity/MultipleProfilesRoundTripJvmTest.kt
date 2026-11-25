@@ -47,7 +47,7 @@ import mobi.giza.compose.ui.view.model.SignInToProfileViewModel
 import mobi.giza.compose.ui.view.model.SovereignWalletViewModel
 import mobi.giza.compose.ui.view.model.WritingSeedState
 import mobi.giza.compose.ui.view.model.bareKeyProfileWriter
-import mobi.giza.compose.ui.view.model.seedProfileWriter
+import mobi.giza.compose.ui.view.model.recoveryCodeProfileWriter
 import mobi.giza.compose.ui.view.state.CreateProfileUIState
 import mobi.giza.compose.ui.view.state.NavigationUIState
 import mobi.giza.compose.ui.view.state.StartupChoice
@@ -57,8 +57,9 @@ import mobi.giza.compose.ui.view.state.StartupChoice
  * seams of Phases 1 through 7 in a row, through the real view models on an in-memory
  * database with a real key store.
  *
- * A is made from a phrase, the way Landing makes the first profile: both files written,
- * listed once with the phrase attached. No profile has a node behind it since
+ * A is made from a recovery code, the way Landing makes the first profile since
+ * docs/recovery-code-v3.md: its key, its 24 words and the code written, listed once with
+ * the code attached. No profile has a node behind it since
  * docs/giza-wallet-removal.md, Phase 6. B's npub is signed in from inside; B is open
  * and read-only, and the machine routes it from its placeholder. A kind 1 queued for A
  * while B is open waits, and goes out when A is back. C is created from inside as a bare
@@ -129,6 +130,11 @@ class MultipleProfilesRoundTripJvmTest {
             userPrefs = dataStoreManager.loadUserPrefsForWallet(stored.id),
             internalPrefs = dataStoreManager.loadInternalPrefsForWallet(stored.id),
         )
+        is StoredIdentity.RecoveryCode -> Identity.signing(
+            id = stored.id, kind = IdentityKind.RecoveryCode, nostrPrivateKey = stored.privateKey,
+            userPrefs = dataStoreManager.loadUserPrefsForWallet(stored.id),
+            internalPrefs = dataStoreManager.loadInternalPrefsForWallet(stored.id),
+        )
         is StoredIdentity.NostrSecret -> Identity.signing(
             id = stored.id, kind = IdentityKind.NostrSecret, nostrPrivateKey = stored.privateKey,
             userPrefs = dataStoreManager.loadUserPrefsForWallet(stored.id),
@@ -186,11 +192,13 @@ class MultipleProfilesRoundTripJvmTest {
             writeNostrKey = { key -> sovereign.writeNostrKey(key) },
             writeNostrPublicKey = { pubkey -> sovereign.writeNostrPublicKey(pubkey) },
             writeRecoveryPhrase = { _, _, onError -> onError(WritingSeedState.Error.CannotLoadSeedMap) },
+            writeRecoveryCode = { mobi.giza.compose.identity.IdentityWriter.WriteRecoveryCodeResult.CannotLoadKeys },
         )
 
-        // A, from a phrase: both files written, listed once with a wallet attached.
-        val idA = create(sovereign.seedProfileWriter(), "Ada")
-        val storedA = assertIs<StoredIdentity.Mnemonic>(listed(sovereign, 1)[idA], "a profile with a wallet attached, under the wallet's id")
+        // A, from a recovery code, the way Landing makes it: the key, the 24 words and the
+        // code written, listed once with the code attached (docs/recovery-code-v3.md, Phase 7).
+        val idA = create(sovereign.recoveryCodeProfileWriter(), "Ada")
+        val storedA = assertIs<StoredIdentity.RecoveryCode>(listed(sovereign, 1)[idA], "a profile with a code attached, under its words' id")
         val credentials = NostrCredentialManager.loadAndDecryptOrNull(phoenixGlobal)
         assertEquals(mapOf(storedA.nostrPublicKey to NostrCredential.Secret(storedA.privateKey)), credentials, "the seed's key is a credential")
         sovereign.setActiveIdentity(activated(storedA))
@@ -259,7 +267,7 @@ class MultipleProfilesRoundTripJvmTest {
         val booted = SovereignWalletViewModel(phoenixGlobal)
         val identities = withTimeout(15_000) { booted.availableIdentities.first { it.isNotEmpty() } }
         assertEquals(setOf(idA), identities.keys)
-        assertEquals(storedA.privateKey, assertIs<StoredIdentity.Mnemonic>(identities[idA]).privateKey, "listed from the credential, not derived")
+        assertEquals(storedA.privateKey, assertIs<StoredIdentity.RecoveryCode>(identities[idA]).privateKey, "listed from the credential, not derived")
         val opens = StartupChoice.resolve(
             force = null,
             desired = null,

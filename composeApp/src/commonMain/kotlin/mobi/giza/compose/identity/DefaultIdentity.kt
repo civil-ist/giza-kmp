@@ -7,6 +7,8 @@ import fr.acinq.phoenix.data.DecryptSeedResult
 import fr.acinq.phoenix.data.WalletId
 import fr.acinq.phoenix.managers.DataStoreManager
 import fr.acinq.phoenix.managers.NostrCredentialManager
+import fr.acinq.phoenix.managers.RecoveryCodeManager
+import fr.acinq.phoenix.data.DecryptRecoveryCodesResult
 import kotlinx.coroutines.flow.first
 import mobi.giza.compose.extensions.getGlobalPrefs
 
@@ -48,7 +50,12 @@ object DefaultIdentity {
             }
         }
 
-        val stored = StoredIdentity.merge(wallets, credentials)[defaultId]
+        val codes = when (val result = RecoveryCodeManager.loadAndDecrypt(phoenixGlobal)) {
+            is DecryptRecoveryCodesResult.Success -> StoredIdentity.parseCodes(result.codes)
+            else -> emptyMap()
+        }
+
+        val stored = StoredIdentity.merge(wallets, credentials, codes)[defaultId]
             ?: wallets[defaultId]?.let { StoredIdentity.mnemonic(it) }
             ?: return null
 
@@ -57,6 +64,13 @@ object DefaultIdentity {
             is StoredIdentity.Mnemonic -> Identity.signing(
                 id = stored.id,
                 kind = IdentityKind.Mnemonic,
+                nostrPrivateKey = stored.privateKey,
+                userPrefs = dataStoreManager.loadUserPrefsForWallet(stored.id),
+                internalPrefs = dataStoreManager.loadInternalPrefsForWallet(stored.id),
+            )
+            is StoredIdentity.RecoveryCode -> Identity.signing(
+                id = stored.id,
+                kind = IdentityKind.RecoveryCode,
                 nostrPrivateKey = stored.privateKey,
                 userPrefs = dataStoreManager.loadUserPrefsForWallet(stored.id),
                 internalPrefs = dataStoreManager.loadInternalPrefsForWallet(stored.id),

@@ -30,12 +30,23 @@ enum class IdentityKind {
      */
     Mnemonic,
 
+    /**
+     * A [Mnemonic] whose words came from a recovery code the device also holds. To
+     * everything that reads `seed.dat` it is a phrase profile; the code is what a person
+     * wrote down, and what the backup screen shows. See docs/recovery-code-v3.md.
+     */
+    RecoveryCode,
+
     /** A bare nostr secret. Nothing else can be derived from it. */
     NostrSecret,
 
     /** A bare nostr public key. Nothing can be signed, opened or derived from it. */
     NostrPublic,
 }
+
+/** A backup this device can show again: a phrase, or a code and the phrase it is. */
+val IdentityKind.hasBackup: Boolean
+    get() = this == IdentityKind.Mnemonic || this == IdentityKind.RecoveryCode
 
 /**
  * The signing identity the app is running as -- or, for [IdentityKind.NostrPublic],
