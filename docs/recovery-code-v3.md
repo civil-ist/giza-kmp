@@ -12,11 +12,31 @@ that what it derives is pinned byte for byte. A recovery code is a 24-word phras
 notation: its key is BIP39 entropy, so it derives through `PhraseKeys` as it stands, and
 nothing here changes what a phrase derives.
 
-**Planned, not built.** Phases 1–8, one commit each, in the order given. Phases 1–6 make a
+**Built**, phases 1–8, one commit each, in the order given (Phase 3 is two: the library
+commit on the submodule's `claude/recovery-codes` branch, and the bump). Phases 1–6 make a
 code something Giza can read, restore and show; only Phase 7 makes it something Giza
 *hands out*. That order is the spec's own safety rule (§11.1) applied to a single app: no
 build may give a person a code that the same build cannot restore, or cannot show them
-again.
+again. The phases are kept as written because they are the reasoning; where the
+implementation chose differently the table below says so:
+
+| what the plan said | what it turned out to be |
+|---|---|
+| `RecoveryCodeParse` beside the type, with a `Kind` | `RecoveryCode.Parse`, nested, and a public `RecoveryCodeProblem` enum the internal `RecoveryCodeFormat` shares — a public `Invalid` cannot carry an internal type |
+| a typo is located when the checksum fails | whatever the first failure, for a 36-symbol input: a mistyped version symbol (`LC…`) fails normalisation before it reaches the checksum, and the spec's own vectors locate it |
+| every v2 and v3 `private_key` row through the type | the v3 rows through `RecoveryCode.rootKey`; the v2 rows through the same HMAC called directly, because `RecoveryCode` will not hold a version 2 code |
+| `writeRecoveryCode` returning `Written(id)` | `Written(id, isNew)`. Attaching a code to the phrase profile its words already made writes the code alone and skips the new-profile preparation, which would otherwise reset that profile's preferences |
+| codes attached in the listing | in `StoredIdentity.merge`, last, with `parseCodes` dropping a stored code that does not parse; `DefaultIdentity` reads the codes too, so a background sync runs as the right kind |
+| a refusal "gains an optional suggestion" | `Refused(problem, suggestion)`, and the sign-in view model holds it as `typoSuggestion` with `acceptSuggestion()`; the screen shows the corrected code itself above a *Use this code* button, not only the block and character |
+| a checksum failure with no unique suggestion | the same `RecoveryCodeTypo` problem, without a suggestion: the sentence is "There's a typo in this code", which is what the spec's §11.4 asks for |
+| `RecoveryPhraseViewModel` becomes `RecoveryBackupViewModel` | a `RecoveryCodeViewModel` and `RecoveryCodeScreen` of their own; the phrase screen is unchanged, and the code screen's error state links to it, since every code profile is also its words in `seed.dat` |
+| "after *I have written it down*", two blocks | the two blocks *are* the confirmation: a match records the backup, and there is no checkbox to tick past it. Skipping is not checking, and the reminder stays |
+| the words "behind a reveal of their own" | under a revealed code only, derived from it in memory: no second read of the keystore |
+| a code round trip in `MultipleProfilesRoundTripJvmTest` | there, A is now made by `recoveryCodeProfileWriter` and listed as `RecoveryCode`; the empty-device round trip — the code, then its words — is in `IdentityWriterJvmTest`, where the files can be deleted between writes |
+
+Not verified here: the iOS target was not compiled, and the screens were not run on a
+device. The library commit is on a local branch of the submodule and has to be pushed with
+this branch before anything else can build it.
 
 ## The format
 
