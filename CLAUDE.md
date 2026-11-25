@@ -217,6 +217,9 @@ Bennu still has them, and a Bennu member can put one to a group Giza is in, so:
 - The wallet's kind numbers (`RetiredKinds`) stay Bennu's. Nothing new goes on them.
 - A recovery phrase is a key backup. `PhraseKeys` derives the npub and the profile id, and
   both are pinned in `ForkCompatibilityTest`.
+- A recovery code's key is BIP39 entropy: `RecoveryCodeKeys.words` turns it into 24 words,
+  which derive through `PhraseKeys`, pinned in `RecoveryCodeKeysTest`
+  ([docs/recovery-code-v3.md](docs/recovery-code-v3.md)).
 
 `./gradlew check` runs `docs/scripts/wallet-audit.sh --check`, which fails on a retired kind in
 the app's code, a lightning-kmp import, a file named for a wallet's pieces, or sats in a string.
