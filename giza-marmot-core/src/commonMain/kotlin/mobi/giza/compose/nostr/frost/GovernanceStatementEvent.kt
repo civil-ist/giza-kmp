@@ -11,7 +11,6 @@ import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.core.Kind
 import com.vitorpamplona.quartz.nip01Core.core.toHexKey
 import com.vitorpamplona.quartz.nip01Core.tags.dTag.DTag
-import mobi.giza.compose.extensions.toHex
 
 /**
  * What a keyed room's quorum signs before anything about the room may change: one
@@ -97,7 +96,7 @@ object GovernanceStatementEvent {
         return statement.chatRoomId.equals(chatRoomId, ignoreCase = true) &&
             statement.epoch == epoch &&
             statement.change == change &&
-            GroupKeyStateEvent.isSignedByRoom(event, chatRoomId)
+            RoomSignatureCheck.isSignedByRoom(event, chatRoomId)
     }
 }
 
@@ -143,7 +142,7 @@ data class GovernanceChange(
                     is Proposal.SelfRemove -> Unit
                     is Proposal.Add -> {
                         val account = (proposal.keyPackage.leafNode.credential as? Credential.Basic)?.identity?.toHexKey() ?: return null
-                        adds += AddedMember(account, proposal.keyPackage.reference().toHex())
+                        adds += AddedMember(account, proposal.keyPackage.reference().toHexKey())
                     }
                     is Proposal.Remove -> removes += group.memberIdentityHex(proposal.removedLeafIndex) ?: return null
                     is Proposal.AppDataUpdate -> {
@@ -153,7 +152,7 @@ data class GovernanceChange(
                             admins = AdminPolicyV1.decode(operation.data).adminHexKeys.toSet()
                         } else {
                             components[proposal.componentId] = when (operation) {
-                                is Proposal.AppDataUpdate.Operation.Update -> sha256(operation.data).toHex()
+                                is Proposal.AppDataUpdate.Operation.Update -> sha256(operation.data).toHexKey()
                                 Proposal.AppDataUpdate.Operation.Remove -> GovernanceStatementEvent.REMOVED
                             }
                         }

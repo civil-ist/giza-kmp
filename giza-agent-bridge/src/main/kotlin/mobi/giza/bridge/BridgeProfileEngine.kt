@@ -1,0 +1,476 @@
+package mobi.giza.bridge
+
+import co.touchlab.kermit.Logger
+import com.vitorpamplona.marmot.GroupEventResult
+import com.vitorpamplona.marmot.MarmotInboundProcessor
+import com.vitorpamplona.marmot.MarmotOutboundProcessor
+import com.vitorpamplona.marmot.appComponents.CurrentProfileGroupFactory
+import com.vitorpamplona.marmot.foundation.appEvents.MarmotAppEvent
+import com.vitorpamplona.marmot.groups.MarmotGroupPolicy
+import com.vitorpamplona.marmot.groups.MlsGroupManager
+import com.vitorpamplona.marmot.mip00KeyPackages.KeyPackageRotationManager
+import com.vitorpamplona.marmot.mip00KeyPackages.KeyPackageUtils
+import com.vitorpamplona.marmot.mip00KeyPackages.buildCurrentProfileFrom
+import com.vitorpamplona.mls.group.MlsGroup
+import com.vitorpamplona.mls.messages.KeyPackageBundle
+import com.vitorpamplona.quartz.marmot.mip00KeyPackages.KeyPackageEvent
+import com.vitorpamplona.quartz.marmot.mip02Welcome.WelcomeEvent
+import com.vitorpamplona.quartz.marmot.mip03GroupMessages.GroupEvent
+import com.vitorpamplona.quartz.nip01Core.core.Event
+import com.vitorpamplona.quartz.nip01Core.core.HexKey
+import com.vitorpamplona.quartz.nip01Core.core.hexToByteArray
+import com.vitorpamplona.quartz.nip01Core.core.toHexKey
+import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
+import com.vitorpamplona.quartz.nip01Core.crypto.verify
+import com.vitorpamplona.quartz.nip01Core.metadata.MetadataEvent
+import com.vitorpamplona.quartz.nip01Core.signers.EventTemplate
+import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerInternal
+import com.vitorpamplona.quartz.nip59Giftwrap.rumors.RumorAssembler
+import com.vitorpamplona.quartz.nip59Giftwrap.seals.SealEvent
+import com.vitorpamplona.quartz.nip59Giftwrap.wraps.GiftWrapEvent
+import com.vitorpamplona.quartz.nip65RelayList.AdvertisedRelayListEvent
+import com.vitorpamplona.quartz.nipC7Chats.ChatEvent
+import com.vitorpamplona.quartz.utils.TimeUtils
+import kotlin.io.encoding.Base64
+import kotlin.io.encoding.ExperimentalEncodingApi
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import mobi.giza.compose.extensions.exporterSecret
+import mobi.giza.compose.managers.GovernanceGate
+import mobi.giza.compose.managers.WelcomeBundleMatch
+import mobi.giza.compose.managers.roomId
+import mobi.giza.compose.managers.roomRelays
+import mobi.giza.compose.managers.routingId
+import mobi.giza.compose.nostr.frost.GovernanceCarrierEvent
+import mobi.giza.compose.nostr.frost.OwnCommitEvent
+
+@Serializable
+data class BridgeInboundMessage(
+    val type: String = "message",
+    val profile: String,
+    @SerialName("room_id") val roomId: String,
+    @SerialName("routing_id") val routingId: String,
+    @SerialName("is_dm") val isDm: Boolean,
+    @SerialName("sender_pubkey") val senderPubkey: String,
+    @SerialName("event_id") val eventId: String,
+    @SerialName("created_at") val createdAt: Long,
+    val text: String,
+)
+
+@Serializable
+data class BridgeJoinedRoomStatus(
+    @SerialName("room_id") val roomId: String,
+    @SerialName("routing_id") val routingId: String,
+    val epoch: Long,
+    val governed: Boolean,
+    val members: Int,
+)
+
+@Serializable
+data class BridgeProfileStatus(
+    val profile: String,
+    val pubkey: String,
+    @SerialName("connected_relays") val connectedRelays: Int,
+    @SerialName("key_package_valid") val keyPackageValid: Boolean,
+    @SerialName("joined_rooms") val joinedRooms: List<BridgeJoinedRoomStatus>,
+)
+
+/**
+ * Headless Giza Marmot v2 engine for a single Hermes agent profile.
+ *
+ * Uses Giza's exact `marmot-kmp` engine + `GovernanceGate` from `:giza-marmot-core`, so
+ * bare commits in governed rooms are dropped, `30373`/`30370` group-signed commits and
+ * `30371` exempt commits advance the agent's MLS epoch in lockstep with Giza clients,
+ * and Welcomes are gated strictly on `allowedUsersHex` + `allowedGroupsHex`.
+ */
+class BridgeProfileEngine(
+    val config: BridgeProfileConfig,
+    private val transport: BridgeNostrTransport,
+    private val onInboundMessage: suspend (BridgeInboundMessage) -> Unit,
+) {
+    private val logger = Logger.withTag("BridgeProfileEngine[${config.name}]")
+    private val keyPair = KeyPair(privKey = config.privateKeyHex.hexToByteArray())
+    val signer = NostrSignerInternal(keyPair)
+    val pubkeyHex: HexKey = signer.pubKey.lowercase()
+
+    val stateStore = BridgeMlsStateStore(config.stateDir)
+    val groupManager = MlsGroupManager(stateStore)
+    val inbound = MarmotInboundProcessor(groupManager, KeyPackageRotationManager())
+    val outbound = MarmotOutboundProcessor(groupManager)
+
+    private val mutex = Mutex()
+    private var restored = false
+    private val mentionRegex = Regex("(?i)(^|\\s)@${Regex.escape(config.name)}(\\b|:|,|\\s|$)")
+
+    suspend fun start(): BridgeProfileStatus = mutex.withLock {
+        ensureRestoredLocked()
+        publishProfileMetadataLocked()
+        ensureActiveKeyPackageLocked()
+        refreshSubscriptionsLocked()
+        statusLocked()
+    }
+
+    suspend fun status(): BridgeProfileStatus = mutex.withLock {
+        ensureRestoredLocked()
+        statusLocked()
+    }
+
+    private suspend fun ensureRestoredLocked() {
+        if (restored) return
+        groupManager.restoreAll()
+        groupManager.activeGroupIds().forEach { routingId ->
+            inbound.trackGroup(routingId)
+        }
+        restored = true
+    }
+
+    private fun statusLocked(): BridgeProfileStatus {
+        val rooms = stateStore.allRooms().mapNotNull { mapping ->
+            val group = groupManager.getGroup(mapping.routingId) ?: return@mapNotNull null
+            BridgeJoinedRoomStatus(
+                roomId = mapping.roomId,
+                routingId = mapping.routingId,
+                epoch = group.epoch,
+                governed = GovernanceGate.isGoverned(group),
+                members = group.members().size,
+            )
+        }
+        return BridgeProfileStatus(
+            profile = config.name,
+            pubkey = pubkeyHex,
+            connectedRelays = transport.connectedRelayCount(),
+            keyPackageValid = stateStore.activeBundle() != null,
+            joinedRooms = rooms,
+        )
+    }
+
+    private suspend fun publishProfileMetadataLocked() {
+        val now = TimeUtils.now()
+        val metadataContent = buildJsonObject {
+            put("name", config.name)
+            put("display_name", config.name)
+        }.toString()
+        val metadataEvent = signer.sign(
+            EventTemplate<Event>(
+                createdAt = now,
+                kind = MetadataEvent.KIND,
+                tags = emptyArray(),
+                content = metadataContent,
+            )
+        )
+        transport.publish(metadataEvent, config.relays)
+
+        val relayListTags = config.relays.map { arrayOf("r", it) }.toTypedArray()
+        val relayListEvent = signer.sign(
+            EventTemplate<Event>(
+                createdAt = now,
+                kind = AdvertisedRelayListEvent.KIND,
+                tags = relayListTags,
+                content = "",
+            )
+        )
+        transport.publish(relayListEvent, config.relays)
+    }
+
+    /**
+     * Ensures this agent has an unconsumed current-profile `kind:30443` KeyPackage published
+     * on its configured relays. Returns the signed `KeyPackageEvent` if newly published.
+     */
+    suspend fun ensureActiveKeyPackage(forceRotate: Boolean = false): KeyPackageEvent? = mutex.withLock {
+        ensureRestoredLocked()
+        ensureActiveKeyPackageLocked(forceRotate = forceRotate)
+    }
+
+    private suspend fun ensureActiveKeyPackageLocked(forceRotate: Boolean = false): KeyPackageEvent? {
+        if (!forceRotate && stateStore.activeBundle() != null) return null
+        val now = TimeUtils.now()
+        val bundle = CurrentProfileGroupFactory.createKeyPackage(signer)
+        val dTag = stateStore.allBundles().lastOrNull()?.dTag ?: KeyPackageUtils.generateRandomDTag()
+        val template = KeyPackageEvent.buildCurrentProfileFrom(
+            keyPackage = bundle.keyPackage,
+            dTagSlot = dTag,
+            clientName = "giza-hermes-bridge",
+            createdAt = now,
+        )
+        val signedEvent: KeyPackageEvent = signer.sign(template)
+        stateStore.saveBundle(
+            StoredKeyPackageBundle(
+                eventId = signedEvent.id,
+                dTag = dTag,
+                keyPackageTlsHex = bundle.keyPackage.toTlsBytes().toHexKey(),
+                initPrivateKeyHex = bundle.initPrivateKey.toHexKey(),
+                encryptionPrivateKeyHex = bundle.encryptionPrivateKey.toHexKey(),
+                signaturePrivateKeyHex = bundle.signaturePrivateKey.toHexKey(),
+                createdAt = now,
+                consumed = false,
+            )
+        )
+        transport.publish(signedEvent, config.relays)
+        logger.i("Published current-profile KeyPackage ${signedEvent.id.take(8)}… (slot $dTag)")
+        return signedEvent
+    }
+
+    private suspend fun refreshSubscriptionsLocked() {
+        val allRelays = LinkedHashSet<String>().apply {
+            addAll(config.relays)
+            stateStore.allRooms().forEach { addAll(it.relays) }
+        }
+        val filters = buildList {
+            add(BridgeSubscriptionFilter(kinds = listOf(GiftWrapEvent.KIND), pTags = listOf(pubkeyHex)))
+            val routingIds = stateStore.allRooms().map { it.routingId }.distinct()
+            if (routingIds.isNotEmpty()) {
+                add(BridgeSubscriptionFilter(kinds = listOf(GroupEvent.KIND), hTags = routingIds))
+            }
+        }
+        transport.updateSubscription(
+            subscriptionId = "giza-${config.name}",
+            relays = allRelays,
+            filters = filters,
+        ) { event ->
+            handleRelayEvent(event)
+        }
+    }
+
+    suspend fun handleRelayEvent(event: Event) {
+        when (event.kind) {
+            GiftWrapEvent.KIND -> handleGiftWrap(event)
+            GroupEvent.KIND -> {
+                val groupEvent = event as? GroupEvent ?: GroupEvent(
+                    id = event.id,
+                    pubKey = event.pubKey,
+                    createdAt = event.createdAt,
+                    tags = event.tags,
+                    content = event.content,
+                    sig = event.sig,
+                )
+                handleGroupEvent(groupEvent, authorized = false)
+            }
+        }
+    }
+
+    /**
+     * Unwraps a NIP-59 gift-wrapped Welcome (`kind:1059 -> kind:13 -> kind:444`),
+     * enforces `allowedUsersHex` and `allowedGroupsHex`, joins via `MlsGroup.processWelcome`,
+     * and rotates the consumed KeyPackage.
+     */
+    @OptIn(ExperimentalEncodingApi::class)
+    suspend fun handleGiftWrap(wrapEvent: Event): StoredRoomMapping? = mutex.withLock {
+        ensureRestoredLocked()
+        if (wrapEvent.kind != GiftWrapEvent.KIND) return null
+        if (stateStore.hasProcessedEvent(wrapEvent.id)) return null
+
+        val sealJson = runCatching { signer.nip44Decrypt(wrapEvent.content, wrapEvent.pubKey) }.getOrNull()
+            ?: return null
+        val seal = Event.fromJsonOrNull(sealJson) ?: return null
+        if (seal.kind != SealEvent.KIND || !seal.verify()) {
+            logger.w("Dropping Welcome with invalid seal ${wrapEvent.id.take(8)}…")
+            return null
+        }
+
+        val inviterPubkey = seal.pubKey.lowercase()
+        if (inviterPubkey !in config.allowedUsersHex) {
+            logger.w("Refusing Welcome from unauthorized inviter ${inviterPubkey.take(8)}…")
+            stateStore.markEventProcessed(wrapEvent.id)
+            return null
+        }
+
+        val rumorJson = runCatching { signer.nip44Decrypt(seal.content, seal.pubKey) }.getOrNull()
+            ?: return null
+        val rumor = Event.fromJsonOrNull(rumorJson) ?: return null
+        if (rumor.kind != WelcomeEvent.KIND) return null
+        if (!rumor.pubKey.equals(inviterPubkey, ignoreCase = true)) {
+            logger.w("Refusing Welcome whose rumor pubkey disagrees with seal")
+            return null
+        }
+
+        val welcomeEvent = WelcomeEvent(
+            id = rumor.id,
+            pubKey = rumor.pubKey,
+            createdAt = rumor.createdAt,
+            tags = rumor.tags,
+            content = rumor.content,
+            sig = "",
+        )
+        val welcomeBytes = runCatching { Base64.decode(welcomeEvent.welcomeBase64()) }.getOrNull()
+            ?: return null
+
+        val matchedBundle = WelcomeBundleMatch.select(
+            welcomeBytes = welcomeBytes,
+            candidates = stateStore.allBundles(),
+            keyPackageBytesOf = { it.keyPackageTlsHex.hexToByteArray() },
+        ) ?: welcomeEvent.keyPackageEventId()?.let { refId ->
+            stateStore.allBundles().firstOrNull { it.eventId == refId }
+        } ?: run {
+            logger.w("No matching KeyPackageBundle for Welcome ${welcomeEvent.id.take(8)}…")
+            return null
+        }
+
+        val group = MlsGroup.processWelcome(
+            welcomeBytes = welcomeBytes,
+            bundle = KeyPackageBundle(
+                keyPackage = KeyPackageUtils.decodeKeyPackage(matchedBundle.keyPackageTlsHex.hexToByteArray()),
+                initPrivateKey = matchedBundle.initPrivateKeyHex.hexToByteArray(),
+                encryptionPrivateKey = matchedBundle.encryptionPrivateKeyHex.hexToByteArray(),
+                signaturePrivateKey = matchedBundle.signaturePrivateKeyHex.hexToByteArray(),
+            ),
+            policy = MarmotGroupPolicy,
+        )
+
+        val roomId = group.roomId().lowercase()
+        val routingId = group.routingId().lowercase()
+        val isGoverned = GovernanceGate.isGoverned(group)
+        val members = group.members().mapNotNull { group.memberIdentityHex(it.first)?.lowercase() }.toSet()
+        val isDm = !isGoverned && members.size == 2 && members.contains(pubkeyHex) &&
+            members.any { it != pubkeyHex && it in config.allowedUsersHex }
+
+        if (!isDm && roomId !in config.allowedGroupsHex) {
+            logger.w("Refusing Welcome into unallowlisted group ${roomId.take(8)}… (governed=$isGoverned)")
+            stateStore.markEventProcessed(wrapEvent.id)
+            return null
+        }
+
+        val roomRelays = group.roomRelays().ifEmpty { config.relays }
+        val mapping = StoredRoomMapping(
+            routingId = routingId,
+            roomId = roomId,
+            isDm = isDm,
+            relays = roomRelays,
+        )
+        stateStore.saveRoomMapping(mapping)
+        stateStore.save(routingId, group.saveState().encodeTls())
+        groupManager.adoptGroup(routingId, group)
+        inbound.trackGroup(routingId)
+        stateStore.markBundleConsumed(matchedBundle.eventId)
+        stateStore.markEventProcessed(wrapEvent.id)
+
+        // Immediately publish a replacement current-profile KeyPackage for future invites.
+        ensureActiveKeyPackageLocked(forceRotate = true)
+        refreshSubscriptionsLocked()
+        logger.i("Joined room ${roomId.take(8)}… (routing=${routingId.take(8)}…, governed=$isGoverned, isDm=$isDm)")
+        return mapping
+    }
+
+    suspend fun handleGroupEvent(groupEvent: GroupEvent, authorized: Boolean = false): GroupEventResult? {
+        val outboundDeliveries = mutableListOf<BridgeInboundMessage>()
+        val result = mutex.withLock {
+            ensureRestoredLocked()
+            processGroupEventLocked(groupEvent, authorized = authorized, deliveries = outboundDeliveries)
+        }
+        for (delivery in outboundDeliveries) {
+            onInboundMessage(delivery)
+        }
+        return result
+    }
+
+    private suspend fun processGroupEventLocked(
+        groupEvent: GroupEvent,
+        authorized: Boolean,
+        deliveries: MutableList<BridgeInboundMessage>,
+    ): GroupEventResult? {
+        val routingId = groupEvent.groupId()?.lowercase() ?: return null
+        val mapping = stateStore.roomByRoutingId(routingId) ?: return null
+        val group = groupManager.getGroup(routingId) ?: return null
+
+        // In a governed room, bare commits are dropped before MLS sees them (Giza R2).
+        if (!authorized && GovernanceGate.isGoverned(group)) {
+            val outerKeys = listOf(group.exporterSecret()) + groupManager.retainedExporterSecrets(routingId)
+            if (GovernanceGate.isBareCommit(groupEvent, outerKeys)) {
+                logger.w("Dropped bare commit ${groupEvent.id.take(8)}… in governed room ${mapping.roomId.take(8)}…")
+                return null
+            }
+        }
+
+        val result = inbound.processGroupEvent(groupEvent)
+        if (result is GroupEventResult.ApplicationMessage) {
+            val encoded = groupManager.readGroup(result.groupId) { it.saveState().encodeTls() }
+            if (encoded != null) stateStore.save(result.groupId, encoded)
+
+            val currentGroup = groupManager.getGroup(routingId) ?: group
+            val senderIdentity = currentGroup.memberIdentityHex(result.senderLeafIndex)?.lowercase() ?: return result
+            val innerEvent = MarmotAppEvent.decodeOrNull(result.innerEventJson)?.let { app ->
+                Event(app.id, app.pubKey, app.createdAt, app.kind, app.tags, app.content, "")
+            } ?: Event.fromJsonOrNull(result.innerEventJson) ?: return result
+
+            // MIP-03 author binding: inner pubkey must match the MLS-authenticated leaf.
+            if (!innerEvent.pubKey.equals(senderIdentity, ignoreCase = true)) {
+                logger.w("Dropping inner event with author mismatch (inner=${innerEvent.pubKey.take(8)} vs leaf=${senderIdentity.take(8)})")
+                return result
+            }
+
+            when (innerEvent.kind) {
+                GovernanceCarrierEvent.KIND -> {
+                    val statement = GovernanceCarrierEvent.statementOf(innerEvent) ?: return result
+                    val admitted = GovernanceGate.admit(currentGroup, mapping.roomId, statement)
+                    admitted.fold(
+                        onSuccess = { innerCommit ->
+                            logger.i("Admitted governed commit ${innerCommit.id.take(8)}… in room ${mapping.roomId.take(8)}…")
+                            processGroupEventLocked(innerCommit, authorized = true, deliveries = deliveries)
+                        },
+                        onFailure = { err ->
+                            logger.w("Refused governed commit in ${mapping.roomId.take(8)}…: ${err.message}")
+                        },
+                    )
+                }
+
+                OwnCommitEvent.KIND -> {
+                    val admitted = GovernanceGate.admit(currentGroup, mapping.roomId, innerEvent)
+                    admitted.fold(
+                        onSuccess = { innerCommit ->
+                            logger.i("Admitted exempt own-commit ${innerCommit.id.take(8)}… in room ${mapping.roomId.take(8)}…")
+                            processGroupEventLocked(innerCommit, authorized = true, deliveries = deliveries)
+                        },
+                        onFailure = { err ->
+                            logger.w("Refused own-commit in ${mapping.roomId.take(8)}…: ${err.message}")
+                        },
+                    )
+                }
+
+                ChatEvent.KIND -> {
+                    if (senderIdentity == pubkeyHex) return result
+                    if (senderIdentity !in config.allowedUsersHex) {
+                        logger.d("Ignoring chat message from non-allowlisted sender ${senderIdentity.take(8)}…")
+                        return result
+                    }
+                    if (!mapping.isDm && config.requireMention && !mentionRegex.containsMatchIn(innerEvent.content)) {
+                        return result
+                    }
+                    deliveries += BridgeInboundMessage(
+                        profile = config.name,
+                        roomId = mapping.roomId,
+                        routingId = routingId,
+                        isDm = mapping.isDm,
+                        senderPubkey = senderIdentity,
+                        eventId = innerEvent.id,
+                        createdAt = innerEvent.createdAt,
+                        text = innerEvent.content,
+                    )
+                }
+            }
+        }
+        return result
+    }
+
+    suspend fun sendMessage(roomId: HexKey, text: String): GroupEvent = mutex.withLock {
+        ensureRestoredLocked()
+        val mapping = stateStore.roomByRoomId(roomId)
+            ?: throw IllegalArgumentException("Profile ${config.name} has not joined room $roomId")
+        val now = TimeUtils.now()
+        val rumor = RumorAssembler.assembleRumor(
+            pubKey = pubkeyHex,
+            ev = EventTemplate(
+                createdAt = now,
+                kind = ChatEvent.KIND,
+                tags = emptyArray(),
+                content = text,
+            ),
+        )
+        val plainTextBytes = MarmotAppEvent.fromEvent(rumor).encodeToPayload()
+        val groupEvent = outbound.buildGroupEventFromBytes(mapping.routingId, plainTextBytes).signedEvent
+        transport.publish(groupEvent, mapping.relays.ifEmpty { config.relays })
+        groupEvent
+    }
+}

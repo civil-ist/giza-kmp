@@ -50,6 +50,8 @@ magpie {
     group("com.vitorpamplona.schnorr256k1")
 }
 
+include(":giza-marmot-core")
+include(":giza-agent-bridge")
 include(":composeApp")
 
 // Composite build: substitute the external module coordinate with the submodule's :library project.

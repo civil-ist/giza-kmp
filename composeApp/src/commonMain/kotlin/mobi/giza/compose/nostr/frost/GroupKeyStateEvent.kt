@@ -278,25 +278,7 @@ object GroupKeyStateEvent {
     fun isSignedByRoom(
         event: Event,
         chatRoomId: HexKey
-    ): Boolean = runCatching {
-        if (!event.pubKey.equals(chatRoomId, ignoreCase = true)) return false
-
-        val hashes = EventHasher.hashIdCheck(
-            id = event.id,
-            pubKey = event.pubKey,
-            createdAt = event.createdAt,
-            kind = event.kind,
-            tags = event.tags,
-            content = event.content
-        )
-        if (!hashes) return false
-
-        Nip01Crypto.verify(
-            signature = event.sig.hexToByteArray(),
-            hash = event.id.hexToByteArray(),
-            pubKey = event.pubKey.hexToByteArray()
-        )
-    }.getOrDefault(false)
+    ): Boolean = RoomSignatureCheck.isSignedByRoom(event, chatRoomId)
 
     /**
      * Whether the room derived from [thresholdPublicKey] at [path] actually

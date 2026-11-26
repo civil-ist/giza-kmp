@@ -35,7 +35,7 @@ object AdminGovernance {
      * and only alongside a share of the key (R1, R2), neither of which is built.
      * Until it is, a keyed room's admin list is changed by nothing here.
      */
-    fun isKeyedRoom(group: MlsGroup): Boolean = SharedKeyDerivation.parsePath(group.roomDescription()) != null
+    fun isKeyedRoom(group: MlsGroup): Boolean = KeyedRoomPathParser.isKeyedRoom(group)
 
     /**
      * The fewest admins [chatRoomId] may be left with: one in a convenient room,
