@@ -124,6 +124,7 @@ kotlin {
             implementation(libs.sqldelight.runtime)
             implementation(libs.sqldelight.coroutines.extensions)
 
+            implementation(projects.gizaMarmotCore)
             implementation(libs.vitorpamplona.quartz)
 
             // The Marmot engine, which quartz 2.3.0 dropped: the three processors, the

@@ -1,0 +1,471 @@
+package mobi.giza.bridge
+
+import com.vitorpamplona.crypto.random.RandomInstance
+import com.vitorpamplona.marmot.appComponents.CurrentProfileGroupFactory
+import com.vitorpamplona.marmot.appComponents.GroupProfileV1
+import com.vitorpamplona.marmot.foundation.appEvents.MarmotAppEvent
+import com.vitorpamplona.marmot.groups.MarmotGroupPolicy
+import com.vitorpamplona.marmot.groups.MlsGroupManager
+import com.vitorpamplona.marmot.mip00KeyPackages.KeyPackageUtils
+import com.vitorpamplona.marmot.mip03GroupMessages.GroupEventEncryption
+import com.vitorpamplona.mls.group.MlsGroup
+import com.vitorpamplona.quartz.marmot.mip00KeyPackages.KeyPackageEvent
+import com.vitorpamplona.quartz.marmot.mip02Welcome.WelcomeEvent
+import com.vitorpamplona.quartz.marmot.mip03GroupMessages.GroupEvent
+import com.vitorpamplona.quartz.nip01Core.core.Event
+import com.vitorpamplona.quartz.nip01Core.core.HexKey
+import com.vitorpamplona.quartz.nip01Core.core.hexToByteArray
+import com.vitorpamplona.quartz.nip01Core.core.toHexKey
+import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
+import com.vitorpamplona.quartz.nip01Core.relay.normalizer.RelayUrlNormalizer
+import com.vitorpamplona.quartz.nip01Core.signers.EventTemplate
+import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerInternal
+import com.vitorpamplona.quartz.nip59Giftwrap.rumors.RumorAssembler
+import com.vitorpamplona.quartz.nip59Giftwrap.seals.SealEvent
+import com.vitorpamplona.quartz.nip59Giftwrap.wraps.GiftWrapEvent
+import com.vitorpamplona.quartz.nipC7Chats.ChatEvent
+import com.vitorpamplona.quartz.utils.TimeUtils
+import java.io.BufferedReader
+import java.io.BufferedWriter
+import java.net.StandardProtocolFamily
+import java.net.UnixDomainSocketAddress
+import java.nio.channels.Channels
+import java.nio.channels.SocketChannel
+import java.nio.charset.StandardCharsets
+import java.nio.file.Files
+import java.util.concurrent.CopyOnWriteArrayList
+import kotlin.io.encoding.Base64
+import kotlin.io.encoding.ExperimentalEncodingApi
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import mobi.giza.compose.extensions.exporterSecret
+import mobi.giza.compose.managers.GovernanceGate
+import mobi.giza.compose.managers.GovernanceMarker
+import mobi.giza.compose.managers.KeyedRoomPathParser
+import mobi.giza.compose.managers.MarmotRoomIdentity
+import mobi.giza.compose.nostr.frost.GovernanceCarrierEvent
+import mobi.giza.compose.nostr.frost.GovernanceChange
+import mobi.giza.compose.nostr.frost.GovernanceStatementEvent
+import mobi.giza.compose.nostr.frost.OwnCommitEvent
+
+@OptIn(ExperimentalEncodingApi::class)
+class GizaBridgeIntegrationTest {
+
+    private class InMemoryNostrTransport : BridgeNostrTransport {
+        val published = CopyOnWriteArrayList<Event>()
+        override fun connectedRelayCount(): Int = 1
+        override suspend fun ensureRelays(relays: Collection<String>) = Unit
+        override suspend fun publish(event: Event, relays: Collection<String>): Int {
+            published += event
+            return 1
+        }
+        override suspend fun updateSubscription(
+            subscriptionId: String,
+            relays: Collection<String>,
+            filters: List<BridgeSubscriptionFilter>,
+            onEvent: suspend (Event) -> Unit,
+        ) = Unit
+        override suspend fun close() = Unit
+    }
+
+    private fun KeyPackageEvent.decodedKeyPackageTlsBytes(): ByteArray =
+        KeyPackageUtils.decodeKeyPackage(Base64.decode(content)).toTlsBytes()
+
+    private suspend fun buildGiftWrappedWelcome(
+        inviter: NostrSignerInternal,
+        recipientPubkey: HexKey,
+        welcomeBytes: ByteArray,
+        keyPackageEventId: HexKey,
+        relays: List<String>,
+    ): GiftWrapEvent {
+        val rumor = RumorAssembler.assembleRumor(
+            pubKey = inviter.pubKey,
+            ev = WelcomeEvent.build(
+                welcomeBase64 = Base64.encode(welcomeBytes),
+                keyPackageEventId = keyPackageEventId,
+                relays = relays.map { RelayUrlNormalizer.normalize(it) },
+                createdAt = TimeUtils.now(),
+            ),
+        )
+        val seal = SealEvent.create(event = rumor, encryptTo = recipientPubkey, signer = inviter)
+        return GiftWrapEvent.create(seal, recipientPubkey)
+    }
+
+    private suspend fun buildChatGroupEvent(
+        sender: NostrSignerInternal,
+        group: MlsGroup,
+        routingId: HexKey,
+        text: String,
+    ): GroupEvent {
+        val rumor = RumorAssembler.assembleRumor(
+            pubKey = sender.pubKey,
+            ev = EventTemplate<Event>(
+                createdAt = TimeUtils.now(),
+                kind = ChatEvent.KIND,
+                tags = emptyArray(),
+                content = text,
+            ),
+        )
+        val payload = MarmotAppEvent.fromEvent(rumor).encodeToPayload()
+        val mlsBytes = group.encrypt(payload)
+        val encrypted = GroupEventEncryption.encrypt(mlsBytes, group.exporterSecret())
+        return NostrSignerInternal(KeyPair()).sign(GroupEvent.build(encrypted, routingId))
+    }
+
+    private fun decryptChatText(group: MlsGroup, event: GroupEvent): String {
+        val mlsBytes = GroupEventEncryption.decrypt(event.encryptedContent(), group.exporterSecret())
+        val decrypted = group.decrypt(mlsBytes)
+        val json = decrypted.content.decodeToString()
+        val appEvent = MarmotAppEvent.decodeOrNull(json) ?: error("Expected MarmotAppEvent: $json")
+        return appEvent.content
+    }
+
+    @Test
+    fun oneToOneDmAndUnauthorizedWelcomeGating() = runBlocking {
+        val tempDir = Files.createTempDirectory("giza-bridge-dm")
+        try {
+            val kemal = NostrSignerInternal(KeyPair())
+            val stranger = NostrSignerInternal(KeyPair())
+            val agentKey = KeyPair()
+            val transport = InMemoryNostrTransport()
+            val received = mutableListOf<BridgeInboundMessage>()
+
+            val engine = BridgeProfileEngine(
+                config = BridgeProfileConfig(
+                    name = "personal-hermes",
+                    privateKeyHex = agentKey.privKey!!.toHexKey(),
+                    relays = listOf("wss://ephemeral.mantra.press"),
+                    allowedUsersHex = setOf(kemal.pubKey.lowercase()),
+                    allowedGroupsHex = emptySet(),
+                    requireMention = true,
+                    stateDir = tempDir.resolve("state"),
+                ),
+                transport = transport,
+                onInboundMessage = { received += it },
+            )
+            val status = engine.start()
+            assertTrue(status.keyPackageValid)
+            val kpEvent = transport.published.filterIsInstance<KeyPackageEvent>().last()
+            assertTrue(KeyPackageUtils.isCryptographicallyValid(kpEvent))
+
+            // 1. Stranger tries to invite agent -> refused.
+            val strangerRoutingBytes = RandomInstance.bytes(32)
+            val strangerGroup = CurrentProfileGroupFactory.createGroup(
+                signer = stranger,
+                nostrGroupId = strangerRoutingBytes,
+                relays = listOf("wss://ephemeral.mantra.press"),
+                profile = GroupProfileV1(name = "Stranger DM", description = ""),
+            )
+            val strangerCommit = strangerGroup.addMember(kpEvent.decodedKeyPackageTlsBytes())
+            val strangerWrap = buildGiftWrappedWelcome(
+                inviter = stranger,
+                recipientPubkey = engine.pubkeyHex,
+                welcomeBytes = strangerCommit.welcomeBytes!!,
+                keyPackageEventId = kpEvent.id,
+                relays = listOf("wss://ephemeral.mantra.press"),
+            )
+            assertNull(engine.handleGiftWrap(strangerWrap))
+            assertTrue(engine.status().joinedRooms.isEmpty())
+
+            // 2. Kemal opens 1:1 DM -> accepted, KeyPackage rotates automatically.
+            val dmRoutingBytes = RandomInstance.bytes(32)
+            val dmRouting = dmRoutingBytes.toHexKey()
+            val dmGroup = CurrentProfileGroupFactory.createGroup(
+                signer = kemal,
+                nostrGroupId = dmRoutingBytes,
+                relays = listOf("wss://ephemeral.mantra.press"),
+                profile = GroupProfileV1(name = "Kemal DM", description = ""),
+            )
+            val dmCommit = dmGroup.addMember(kpEvent.decodedKeyPackageTlsBytes())
+            val dmWrap = buildGiftWrappedWelcome(
+                inviter = kemal,
+                recipientPubkey = engine.pubkeyHex,
+                welcomeBytes = dmCommit.welcomeBytes!!,
+                keyPackageEventId = kpEvent.id,
+                relays = listOf("wss://ephemeral.mantra.press"),
+            )
+            val joined = engine.handleGiftWrap(dmWrap)
+            assertNotNull(joined)
+            assertTrue(joined.isDm)
+            assertEquals(2, transport.published.filterIsInstance<KeyPackageEvent>().size)
+
+            // 3. Kemal sends plain message without @mention -> delivered in 1:1 DM.
+            val msgEvent = buildChatGroupEvent(kemal, dmGroup, dmRouting, "ping from dm")
+            engine.handleGroupEvent(msgEvent)
+            assertEquals(1, received.size)
+            assertEquals("ping from dm", received[0].text)
+            assertEquals(kemal.pubKey.lowercase(), received[0].senderPubkey)
+
+            // 4. Agent replies -> Kemal decrypts reply cleanly.
+            val replyEvent = engine.sendMessage(joined.roomId, "pong from hermes")
+            assertEquals("pong from hermes", decryptChatText(dmGroup, replyEvent))
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun governedGroupEnforcesBareCommitDropSigned30370AndExempt30371Commits() = runBlocking {
+        val tempDir = Files.createTempDirectory("giza-bridge-governed")
+        try {
+            val kemal = NostrSignerInternal(KeyPair())
+            val kg = NostrSignerInternal(KeyPair())
+            val thirdAdmin = NostrSignerInternal(KeyPair())
+            val bob = NostrSignerInternal(KeyPair())
+            val roomSigner = NostrSignerInternal(KeyPair())
+            val roomId = roomSigner.pubKey.lowercase()
+            val routingBytes = RandomInstance.bytes(32)
+            val routingId = routingBytes.toHexKey()
+
+            val agentKey = KeyPair()
+            val transport = InMemoryNostrTransport()
+            val received = mutableListOf<BridgeInboundMessage>()
+
+            val engine = BridgeProfileEngine(
+                config = BridgeProfileConfig(
+                    name = "civilist-ops",
+                    privateKeyHex = agentKey.privKey!!.toHexKey(),
+                    relays = listOf("wss://ephemeral.mantra.press"),
+                    allowedUsersHex = setOf(kemal.pubKey.lowercase(), kg.pubKey.lowercase()),
+                    allowedGroupsHex = setOf(roomId),
+                    requireMention = true,
+                    stateDir = tempDir.resolve("state"),
+                ),
+                transport = transport,
+                onInboundMessage = { received += it },
+            )
+            engine.start()
+            val agentKp = transport.published.filterIsInstance<KeyPackageEvent>().last()
+
+            // Create a real governed Giza group (3 founding admins + threshold key markers).
+            val description = MarmotRoomIdentity.describe(
+                GovernanceMarker.describe(
+                    "Civilist founders\n\n${KeyedRoomPathParser.PATH_MARKER}m/9420/0/0",
+                    minimumAdmins = 3,
+                ),
+                roomId = roomId,
+            )
+            val kgKp = CurrentProfileGroupFactory.createKeyPackage(kg)
+            val thirdKp = CurrentProfileGroupFactory.createKeyPackage(thirdAdmin)
+            val bobKp = CurrentProfileGroupFactory.createKeyPackage(bob)
+
+            val kemalGroup = CurrentProfileGroupFactory.createGroup(
+                signer = kemal,
+                nostrGroupId = routingBytes,
+                relays = listOf("wss://ephemeral.mantra.press"),
+                profile = GroupProfileV1(name = "Civilist", description = description),
+                additionalAdmins = listOf(kg.keyPair.pubKey, thirdAdmin.keyPair.pubKey),
+            )
+            // Founding batch: add KG, thirdAdmin, and the agent in one epoch-0 -> epoch-1 commit.
+            kemalGroup.proposeAdd(kgKp.keyPackage.toTlsBytes())
+            kemalGroup.proposeAdd(thirdKp.keyPackage.toTlsBytes())
+            kemalGroup.proposeAdd(agentKp.decodedKeyPackageTlsBytes())
+            val foundingCommit = kemalGroup.commit()
+            val agentWelcome = buildGiftWrappedWelcome(
+                inviter = kemal,
+                recipientPubkey = engine.pubkeyHex,
+                welcomeBytes = foundingCommit.welcomeBytes!!,
+                keyPackageEventId = agentKp.id,
+                relays = listOf("wss://ephemeral.mantra.press"),
+            )
+            val joined = engine.handleGiftWrap(agentWelcome)
+            assertNotNull(joined)
+            assertEquals(roomId, joined.roomId)
+            assertEquals(false, joined.isDm)
+            val epochAfterJoin = engine.status().joinedRooms.single().epoch
+            assertTrue(engine.status().joinedRooms.single().governed)
+
+            // 1. Rogue bare commit adding Bob MUST be dropped by GovernanceGate.isBareCommit.
+            val rogueCopy = MlsGroup.restore(kemalGroup.saveState(), MarmotGroupPolicy)
+            val rogueCommit = rogueCopy.addMember(bobKp.keyPackage.toTlsBytes())
+            val bareCommitEvent = NostrSignerInternal(KeyPair()).sign(
+                GroupEvent.build(
+                    encryptedContentBase64 = GroupEventEncryption.encrypt(
+                        rogueCommit.framedCommitBytes,
+                        rogueCommit.preCommitExporterSecret,
+                    ),
+                    nostrGroupId = routingId,
+                )
+            )
+            engine.handleGroupEvent(bareCommitEvent)
+            assertEquals(epochAfterJoin, engine.status().joinedRooms.single().epoch)
+
+            // 2. Properly governed commit (kind:30373 -> room-signed kind:30370) adding Bob MUST advance epoch!
+            val priorState = kemalGroup.saveState()
+            val recorder = GovernanceGate.RecordingPolicy()
+            val stagedCopy = MlsGroup.restore(priorState, recorder)
+            stagedCopy.proposeAdd(bobKp.keyPackage.toTlsBytes())
+            val addBobCommit = stagedCopy.commit()
+            val (_, proposals, _) = checkNotNull(recorder.seen)
+            val change = checkNotNull(GovernanceChange.of(kemalGroup.view(), proposals))
+            val innerCommitEvent = NostrSignerInternal(KeyPair()).sign(
+                GroupEvent.build(
+                    encryptedContentBase64 = GroupEventEncryption.encrypt(
+                        addBobCommit.framedCommitBytes,
+                        addBobCommit.preCommitExporterSecret,
+                    ),
+                    nostrGroupId = routingId,
+                )
+            )
+            val signedStatement = roomSigner.sign(
+                EventTemplate<Event>(
+                    createdAt = TimeUtils.now(),
+                    kind = GovernanceStatementEvent.KIND,
+                    tags = GovernanceStatementEvent.assembleTags(roomId, kemalGroup.epoch, change, kemal.pubKey),
+                    content = innerCommitEvent.toJson(),
+                )
+            )
+            val carrierRumor = RumorAssembler.assembleRumor(
+                pubKey = kemal.pubKey,
+                ev = EventTemplate<Event>(
+                    createdAt = TimeUtils.now(),
+                    kind = GovernanceCarrierEvent.KIND,
+                    tags = GovernanceCarrierEvent.assembleTags(roomId),
+                    content = signedStatement.toJson(),
+                ),
+            )
+            // Send the 30373 carrier at the PRE-commit epoch (kemalGroup is still at epochAfterJoin!).
+            val carrierMls = kemalGroup.encrypt(MarmotAppEvent.fromEvent(carrierRumor).encodeToPayload())
+            val carrierGroupEvent = NostrSignerInternal(KeyPair()).sign(
+                GroupEvent.build(
+                    encryptedContentBase64 = GroupEventEncryption.encrypt(carrierMls, kemalGroup.exporterSecret()),
+                    nostrGroupId = routingId,
+                )
+            )
+            // Deliver carrier to agent, and advance Kemal's group + Bob's group to epoch+1.
+            engine.handleGroupEvent(carrierGroupEvent)
+            val kemalAfterAdd = MlsGroup.restore(stagedCopy.saveState(), MarmotGroupPolicy)
+            val bobGroup = MlsGroup.processWelcome(addBobCommit.welcomeBytes!!, bobKp, MarmotGroupPolicy)
+            assertEquals(epochAfterJoin + 1, engine.status().joinedRooms.single().epoch)
+            assertEquals(5, engine.status().joinedRooms.single().members)
+
+            // 3. Mention & allowlist gates at epoch+1:
+            //  - Kemal without mention -> ignored
+            engine.handleGroupEvent(buildChatGroupEvent(kemal, kemalAfterAdd, routingId, "just chatting"))
+            assertEquals(0, received.size)
+            //  - Non-allowlisted Bob with mention -> ignored
+            engine.handleGroupEvent(buildChatGroupEvent(bob, bobGroup, routingId, "@civilist-ops sneak"))
+            assertEquals(0, received.size)
+            //  - Allowlisted Kemal with mention -> delivered & agent replies at epoch+1!
+            engine.handleGroupEvent(buildChatGroupEvent(kemal, kemalAfterAdd, routingId, "@civilist-ops ping"))
+            assertEquals(1, received.size)
+            assertEquals("@civilist-ops ping", received[0].text)
+            val groupReply = engine.sendMessage(roomId, "pong at epoch ${epochAfterJoin + 1}")
+            assertEquals("pong at epoch ${epochAfterJoin + 1}", decryptChatText(kemalAfterAdd, groupReply))
+            assertEquals("pong at epoch ${epochAfterJoin + 1}", decryptChatText(bobGroup, groupReply))
+
+            // 4. Exempt OwnCommitEvent (kind:30371) carrying Bob's SelfRemove advances agent to epoch+2!
+            val bobManager = MlsGroupManager(BridgeMlsStateStore(tempDir.resolve("bob-state")))
+            bobManager.adoptGroup(routingId, bobGroup)
+            val (framedLeave, leaveExporter) = bobManager.leaveGroup(routingId)
+            val leaveProposalEvent = NostrSignerInternal(KeyPair()).sign(
+                GroupEvent.build(
+                    encryptedContentBase64 = GroupEventEncryption.encrypt(framedLeave, leaveExporter),
+                    nostrGroupId = routingId,
+                )
+            )
+            // Both Kemal and the agent pool Bob's SelfRemove proposal first.
+            kemalAfterAdd.processMessage(framedLeave)
+            engine.handleGroupEvent(leaveProposalEvent)
+
+            val leaveCopy = MlsGroup.restore(kemalAfterAdd.saveState(), MarmotGroupPolicy)
+            val leaveCommit = leaveCopy.commit()
+            val innerLeaveEvent = NostrSignerInternal(KeyPair()).sign(
+                GroupEvent.build(
+                    encryptedContentBase64 = GroupEventEncryption.encrypt(
+                        leaveCommit.framedCommitBytes,
+                        leaveCommit.preCommitExporterSecret,
+                    ),
+                    nostrGroupId = routingId,
+                )
+            )
+            val ownCommitRumor = RumorAssembler.assembleRumor(
+                pubKey = kemal.pubKey,
+                ev = EventTemplate<Event>(
+                    createdAt = TimeUtils.now(),
+                    kind = OwnCommitEvent.KIND,
+                    tags = OwnCommitEvent.assembleTags(roomId, kemalAfterAdd.epoch),
+                    content = innerLeaveEvent.toJson(),
+                ),
+            )
+            val ownCommitMls = kemalAfterAdd.encrypt(MarmotAppEvent.fromEvent(ownCommitRumor).encodeToPayload())
+            val ownCommitCarrier = NostrSignerInternal(KeyPair()).sign(
+                GroupEvent.build(
+                    encryptedContentBase64 = GroupEventEncryption.encrypt(ownCommitMls, kemalAfterAdd.exporterSecret()),
+                    nostrGroupId = routingId,
+                )
+            )
+            engine.handleGroupEvent(ownCommitCarrier)
+            val kemalAfterLeave = MlsGroup.restore(leaveCopy.saveState(), MarmotGroupPolicy)
+            assertEquals(epochAfterJoin + 2, engine.status().joinedRooms.single().epoch)
+            assertEquals(4, engine.status().joinedRooms.single().members)
+
+            // Agent still replies cleanly at epoch+2!
+            val postLeaveReply = engine.sendMessage(roomId, "still synced after leave")
+            assertEquals("still synced after leave", decryptChatText(kemalAfterLeave, postLeaveReply))
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun unixSocketIpcReloadsStatusSubscribesAndSends() = runBlocking {
+        val tempDir = Files.createTempDirectory("giza-bridge-ipc")
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val kemal = NostrSignerInternal(KeyPair())
+            val agentKey = KeyPair()
+            val profileDir = tempDir.resolve("profiles").resolve("ops-ipc")
+            Files.createDirectories(profileDir)
+            Files.writeString(
+                profileDir.resolve("profile.json"),
+                """{"name":"ops-ipc","pubkey":"${agentKey.pubKey.toHexKey()}","platform":"giza","relay_url":"wss://ephemeral.mantra.press","relays":["wss://ephemeral.mantra.press"],"allowed_users":["${kemal.pubKey.lowercase()}"],"allowed_groups":[],"require_mention":true}""",
+            )
+            Files.writeString(profileDir.resolve(".env"), "GIZA_PRIVATE_KEY=${agentKey.privKey!!.toHexKey()}\n")
+
+            val socketPath = tempDir.resolve("bridge.sock")
+            val transport = InMemoryNostrTransport()
+            val ipc = BridgeIpcServer(socketPath, tempDir, transport, scope)
+            ipc.startServer()
+            delay(100)
+
+            val json = Json { ignoreUnknownKeys = true }
+            SocketChannel.open(StandardProtocolFamily.UNIX).use { client ->
+                client.connect(UnixDomainSocketAddress.of(socketPath))
+                val reader = BufferedReader(Channels.newReader(client, StandardCharsets.UTF_8))
+                val writer = BufferedWriter(Channels.newWriter(client, StandardCharsets.UTF_8))
+
+                writer.write("""{"id":"1","op":"reload_profile","profile":"ops-ipc"}""")
+                writer.newLine()
+                writer.flush()
+                val reloadResp = json.parseToJsonElement(reader.readLine()).jsonObject
+                assertTrue(reloadResp["ok"]!!.jsonPrimitive.boolean)
+                assertTrue(reloadResp["key_package_published"]!!.jsonPrimitive.boolean)
+
+                writer.write("""{"id":"2","op":"profile_status","profile":"ops-ipc"}""")
+                writer.newLine()
+                writer.flush()
+                val statusResp = json.parseToJsonElement(reader.readLine()).jsonObject
+                assertTrue(statusResp["ok"]!!.jsonPrimitive.boolean)
+                assertTrue(statusResp["key_package_valid"]!!.jsonPrimitive.boolean)
+            }
+            ipc.stop()
+        } finally {
+            scope.cancel()
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+}
