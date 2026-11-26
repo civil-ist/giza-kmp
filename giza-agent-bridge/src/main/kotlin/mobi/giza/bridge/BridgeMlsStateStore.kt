@@ -22,6 +22,7 @@ data class StoredKeyPackageBundle(
     val signaturePrivateKeyHex: String,
     val createdAt: Long,
     val consumed: Boolean = false,
+    val signedEventJson: String? = null,
 )
 
 @Serializable
