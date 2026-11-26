@@ -12,6 +12,7 @@ import io.ktor.websocket.Frame
 import io.ktor.websocket.close
 import io.ktor.websocket.readText
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -19,12 +20,15 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
@@ -78,6 +82,7 @@ class KtorBridgeNostrTransport(
     )
 
     private val sessions = ConcurrentHashMap<String, DefaultClientWebSocketSession>()
+    private val readySignals = ConcurrentHashMap<String, CompletableDeferred<Boolean>>()
     private val relayLoops = ConcurrentHashMap<String, Job>()
     private val subscriptions = ConcurrentHashMap<String, SubscriptionSpec>()
     private val sendLocks = ConcurrentHashMap<String, Mutex>()
@@ -88,10 +93,18 @@ class KtorBridgeNostrTransport(
         for (raw in relays) {
             val url = raw.trim().trimEnd('/')
             if (!url.startsWith("wss://") && !url.startsWith("ws://")) continue
+            readySignals.computeIfAbsent(url) { CompletableDeferred() }
             relayLoops.computeIfAbsent(url) {
                 scope.launch { maintainRelay(url) }
             }
         }
+    }
+
+    private suspend fun awaitSession(url: String, timeoutMs: Long = 10_000L): DefaultClientWebSocketSession? {
+        sessions[url]?.let { return it }
+        val signal = readySignals.computeIfAbsent(url) { CompletableDeferred() }
+        withTimeoutOrNull(timeoutMs) { signal.await() }
+        return sessions[url]
     }
 
     private suspend fun maintainRelay(url: String) {
@@ -100,18 +113,20 @@ class KtorBridgeNostrTransport(
             try {
                 val session = client.webSocketSession(url)
                 sessions[url] = session
+                readySignals.computeIfAbsent(url) { CompletableDeferred() }.complete(true)
                 backoffMs = 1_000L
                 logger.i("Connected to relay $url")
                 resubscribeRelay(url, session)
                 for (frame in session.incoming) {
                     if (frame is Frame.Text) {
-                        handleRelayMessage(frame.readText())
+                        handleRelayMessage(url, frame.readText())
                     }
                 }
             } catch (e: Exception) {
                 logger.w("Relay $url disconnected: ${e.message}")
             } finally {
                 sessions.remove(url)
+                readySignals[url] = CompletableDeferred()
             }
             delay(backoffMs)
             backoffMs = (backoffMs * 2).coerceAtMost(30_000L)
@@ -126,17 +141,35 @@ class KtorBridgeNostrTransport(
         }
     }
 
-    private suspend fun handleRelayMessage(raw: String) {
+    private suspend fun handleRelayMessage(url: String, raw: String) {
         val array = runCatching { json.parseToJsonElement(raw).jsonArray }.getOrNull() ?: return
-        if (array.size < 3) return
-        val verb = array[0].jsonPrimitive.content
-        if (verb != "EVENT") return
-        val subId = array[1].jsonPrimitive.content
-        val eventJson = array[2].toString()
-        val event = Event.fromJsonOrNull(eventJson) ?: return
-        val spec = subscriptions[subId] ?: return
-        runCatching { spec.onEvent(event) }
-            .onFailure { logger.e("Error handling event ${event.id.take(8)} on sub $subId", it) }
+        if (array.size < 2) return
+        val verb = array[0].jsonPrimitive.contentOrNull ?: return
+        when (verb) {
+            "OK" -> {
+                val eventId = array.getOrNull(1)?.jsonPrimitive?.contentOrNull?.take(8) ?: "?"
+                val accepted = array.getOrNull(2)?.jsonPrimitive?.booleanOrNull ?: false
+                val msg = array.getOrNull(3)?.jsonPrimitive?.contentOrNull.orEmpty()
+                if (accepted) {
+                    logger.i("Relay $url accepted event $eventId… ${if (msg.isNotBlank()) "($msg)" else ""}".trim())
+                } else {
+                    logger.w("Relay $url rejected event $eventId…: $msg")
+                }
+            }
+            "NOTICE" -> {
+                val msg = array.getOrNull(1)?.jsonPrimitive?.contentOrNull.orEmpty()
+                logger.w("Relay $url NOTICE: $msg")
+            }
+            "EVENT" -> {
+                if (array.size < 3) return
+                val subId = array[1].jsonPrimitive.content
+                val eventJson = array[2].toString()
+                val event = Event.fromJsonOrNull(eventJson) ?: return
+                val spec = subscriptions[subId] ?: return
+                runCatching { spec.onEvent(event) }
+                    .onFailure { logger.e("Error handling event ${event.id.take(8)} on sub $subId", it) }
+            }
+        }
     }
 
     override suspend fun publish(event: Event, relays: Collection<String>): Int {
@@ -148,7 +181,7 @@ class KtorBridgeNostrTransport(
         var sent = 0
         for (raw in relays.distinct()) {
             val url = raw.trim().trimEnd('/')
-            val session = sessions[url] ?: continue
+            val session = awaitSession(url) ?: continue
             val ok = runCatching {
                 sendLocks.computeIfAbsent(url) { Mutex() }.withLock {
                     session.send(Frame.Text(wire))

@@ -14,6 +14,7 @@ import com.vitorpamplona.marmot.mip00KeyPackages.buildCurrentProfileFrom
 import com.vitorpamplona.mls.group.MlsGroup
 import com.vitorpamplona.mls.messages.KeyPackageBundle
 import com.vitorpamplona.quartz.marmot.mip00KeyPackages.KeyPackageEvent
+import com.vitorpamplona.quartz.marmot.mip00KeyPackages.KeyPackageRelayListEvent
 import com.vitorpamplona.quartz.marmot.mip02Welcome.WelcomeEvent
 import com.vitorpamplona.quartz.marmot.mip03GroupMessages.GroupEvent
 import com.vitorpamplona.quartz.nip01Core.core.Event
@@ -25,6 +26,7 @@ import com.vitorpamplona.quartz.nip01Core.crypto.verify
 import com.vitorpamplona.quartz.nip01Core.metadata.MetadataEvent
 import com.vitorpamplona.quartz.nip01Core.signers.EventTemplate
 import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerInternal
+import com.vitorpamplona.quartz.nip17Dm.settings.DmRelayListEvent
 import com.vitorpamplona.quartz.nip59Giftwrap.rumors.RumorAssembler
 import com.vitorpamplona.quartz.nip59Giftwrap.seals.SealEvent
 import com.vitorpamplona.quartz.nip59Giftwrap.wraps.GiftWrapEvent
@@ -174,6 +176,27 @@ class BridgeProfileEngine(
             )
         )
         transport.publish(relayListEvent, config.relays)
+
+        val dmRelayTags = config.relays.map { arrayOf("relay", it) }.toTypedArray()
+        val dmRelayListEvent = signer.sign(
+            EventTemplate<Event>(
+                createdAt = now,
+                kind = DmRelayListEvent.KIND,
+                tags = dmRelayTags,
+                content = "",
+            )
+        )
+        transport.publish(dmRelayListEvent, config.relays)
+
+        val kpRelayListEvent = signer.sign(
+            EventTemplate<Event>(
+                createdAt = now,
+                kind = KeyPackageRelayListEvent.KIND,
+                tags = dmRelayTags,
+                content = "",
+            )
+        )
+        transport.publish(kpRelayListEvent, config.relays)
     }
 
     /**
@@ -186,7 +209,15 @@ class BridgeProfileEngine(
     }
 
     private suspend fun ensureActiveKeyPackageLocked(forceRotate: Boolean = false): KeyPackageEvent? {
-        if (!forceRotate && stateStore.activeBundle() != null) return null
+        val existing = if (!forceRotate) stateStore.activeBundle() else null
+        if (existing != null && existing.signedEventJson != null) {
+            val existingEvent = Event.fromJsonOrNull(existing.signedEventJson)
+            if (existingEvent != null) {
+                val sent = transport.publish(existingEvent, config.relays)
+                logger.i("Re-published active KeyPackage ${existingEvent.id.take(8)}… (slot ${existing.dTag}) to $sent/${config.relays.size} relay(s)")
+                return null
+            }
+        }
         val now = TimeUtils.now()
         val bundle = CurrentProfileGroupFactory.createKeyPackage(signer)
         val dTag = stateStore.allBundles().lastOrNull()?.dTag ?: KeyPackageUtils.generateRandomDTag()
@@ -207,10 +238,11 @@ class BridgeProfileEngine(
                 signaturePrivateKeyHex = bundle.signaturePrivateKey.toHexKey(),
                 createdAt = now,
                 consumed = false,
+                signedEventJson = signedEvent.toJson(),
             )
         )
-        transport.publish(signedEvent, config.relays)
-        logger.i("Published current-profile KeyPackage ${signedEvent.id.take(8)}… (slot $dTag)")
+        val sent = transport.publish(signedEvent, config.relays)
+        logger.i("Published current-profile KeyPackage ${signedEvent.id.take(8)}… (slot $dTag) to $sent/${config.relays.size} relay(s)")
         return signedEvent
     }
 
