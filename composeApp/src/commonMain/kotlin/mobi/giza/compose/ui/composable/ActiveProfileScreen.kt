@@ -1,8 +1,12 @@
 package mobi.giza.compose.ui.composable
 
+import mobi.giza.compose.ExperimentalFeatures
 import mobi.giza.compose.ui.composable.navigation.routes.DisappearingMessagesRoute
+import mobi.giza.compose.ui.composable.navigation.routes.HermesProfilesRoute
 import mobi.giza.compose.resources.disappearing_messages
+import mobi.giza.compose.resources.hermes_agents
 import androidx.compose.material.icons.filled.HourglassBottom
+import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -400,6 +404,27 @@ fun ActiveProfileScreen(
                                     )
 
                                     Text(stringResource(Res.string.disappearing_messages))
+                                }
+                            }
+
+                            if (canSign && ExperimentalFeatures.hermesProfiles) item {
+                                TextButton(
+                                    onClick = {
+                                        onNavigateToRoute.invoke(
+                                            HermesProfilesRoute(activeUserPublicKey = activeUserPublicKey)
+                                        )
+                                    }
+                                ) {
+                                    Icon(
+                                        Icons.Default.SmartToy,
+                                        contentDescription = Decorative
+                                    )
+
+                                    Spacer(
+                                        modifier = Modifier.width(MaterialTheme.spacing.space125)
+                                    )
+
+                                    Text(stringResource(Res.string.hermes_agents))
                                 }
                             }
 

@@ -9,10 +9,15 @@ import mobi.giza.compose.resources.no_groups_have_been_made_in_this_conversation
 import mobi.giza.compose.resources.groups
 import mobi.giza.compose.ui.composable.navigation.routes.DkgRitualRoute
 import mobi.giza.compose.repository.GroupMadeHere
+import mobi.giza.compose.managers.roomRelays
 import mobi.giza.compose.ui.composable.navigation.routes.DisappearingMessagesRoute
+import mobi.giza.compose.ui.composable.navigation.routes.HermesProfilesRoute
 import mobi.giza.compose.resources.disappearing_messages
 import mobi.giza.compose.resources.disappearing_messages_room_supporting
+import mobi.giza.compose.resources.hermes_agents
+import mobi.giza.compose.resources.hermes_agents_room_supporting
 import androidx.compose.material.icons.filled.HourglassBottom
+import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.foundation.clickable
 import androidx.compose.material3.minimumInteractiveComponentSize
 import mobi.giza.compose.ui.composable.widgets.LocalCanSign
@@ -627,6 +632,39 @@ fun ChatRoomDetailScreen(
                                     supportingContent = { Text(stringResource(Res.string.disappearing_messages_room_supporting)) },
                                     trailingContent = { Icon(Icons.Default.ChevronRight, contentDescription = Decorative) },
                                 )
+                            }
+
+                            if (ExperimentalFeatures.hermesProfiles && chatRoomDetailUIState.localChatRoom.chatRoom.mlsGroupState != null) {
+                                item(key = "hermes-agents") {
+                                    if (!LocalCanSign.current) return@item
+                                    val localRoom = chatRoomDetailUIState.localChatRoom
+                                    val room = localRoom.chatRoom
+                                    val prefillUsers = localRoom.localParticipants
+                                        .map { it.participant.participantPublicKey }
+                                        .distinct()
+                                        .joinToString("\n")
+                                    val prefillRelays = room.toMlsGroup()
+                                        ?.roomRelays()
+                                        .orEmpty()
+                                        .joinToString("\n")
+                                    ListItem(
+                                        modifier = Modifier.minimumInteractiveComponentSize().clickable {
+                                            onNavigateToRoute.invoke(
+                                                HermesProfilesRoute(
+                                                    activeUserPublicKey = activeUserPublicKey,
+                                                    groupChatRoomId = room.id,
+                                                    prefillAllowedUsersCsv = prefillUsers,
+                                                    prefillRelaysCsv = prefillRelays,
+                                                    relayHint = relayHint,
+                                                )
+                                            )
+                                        },
+                                        leadingContent = { Icon(Icons.Default.SmartToy, contentDescription = Decorative) },
+                                        headlineContent = { Text(stringResource(Res.string.hermes_agents)) },
+                                        supportingContent = { Text(stringResource(Res.string.hermes_agents_room_supporting)) },
+                                        trailingContent = { Icon(Icons.Default.ChevronRight, contentDescription = Decorative) },
+                                    )
+                                }
                             }
 
                             // Directly under the signing key, because between them
