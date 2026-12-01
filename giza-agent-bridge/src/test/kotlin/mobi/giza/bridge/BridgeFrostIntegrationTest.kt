@@ -73,6 +73,7 @@ class BridgeFrostIntegrationTest {
             subscriptionId: String,
             relays: Collection<String>,
             filters: List<BridgeSubscriptionFilter>,
+            signer: com.vitorpamplona.quartz.nip01Core.signers.NostrSigner?,
             onEvent: suspend (Event) -> Unit,
         ) = Unit
 

@@ -326,6 +326,7 @@ class BridgeProfileEngine(
             subscriptionId = "giza-${config.name}",
             relays = allRelays,
             filters = filters,
+            signer = signer,
         ) { event ->
             handleRelayEvent(event)
         }
