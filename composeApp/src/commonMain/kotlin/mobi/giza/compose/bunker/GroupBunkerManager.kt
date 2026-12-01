@@ -155,6 +155,22 @@ class GroupBunkerManager(
             transportSigner = transportSigner,
             processor = processor,
             relays = normalizedRelays,
+            onServiced = { request, clientPubKey, _ ->
+                val method = request.method
+                logger.i("Group bunker serviced '$method' from ${clientPubKey.take(12)} for room ${chatRoomId.take(12)}")
+                updateBunker(chatRoomId) { current ->
+                    current.copy(lastStatus = "Handled $method from ${clientPubKey.take(8)}…")
+                }
+            },
+            onRequestSeenOn = { eventId, relay ->
+                logger.d("Group bunker saw kind:24133 ${eventId.take(12)} on ${relay.url}")
+            },
+            onListening = { activeRelays ->
+                logger.i("Group bunker listening on ${activeRelays.joinToString { it.url }}")
+                updateBunker(chatRoomId) { current ->
+                    current.copy(lastStatus = "Listening on ${activeRelays.size} relay(s)")
+                }
+            },
         )
 
         val initial = ActiveGroupBunker(
@@ -216,7 +232,7 @@ class GroupBunkerManager(
         private const val TAG = "GroupBunkerManager"
 
         val DEFAULT_BUNKER_RELAYS: List<String> = listOf(
-            Relays.damus.url,
+            "wss://relay.nsec.app",
             Relays.ephemeral.url,
         ).distinct()
 
