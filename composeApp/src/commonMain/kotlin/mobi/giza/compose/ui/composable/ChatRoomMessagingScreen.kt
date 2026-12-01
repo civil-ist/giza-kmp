@@ -16,7 +16,20 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEvent
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.text.TextRange
+import mobi.giza.compose.getPlatform
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Close
@@ -323,8 +336,27 @@ fun ChatRoomMessagingScreen(
                             Box(
                                 modifier = Modifier.fillMaxWidth()
                             ) {
+                                val isDesktop = remember { getPlatform().isDesktop }
                                 OutlinedTextField(
-                                    modifier = Modifier.fillMaxWidth(),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .then(
+                                            if (isDesktop) {
+                                                Modifier.onPreviewKeyEvent { keyEvent ->
+                                                    handleDesktopComposerKeyEvent(
+                                                        event = keyEvent,
+                                                        textFieldState = textFieldState,
+                                                        onSend = {
+                                                            chatMessageListViewModel.sendMessage(
+                                                                textFieldState = textFieldState
+                                                            )
+                                                        },
+                                                    )
+                                                }
+                                            } else {
+                                                Modifier
+                                            }
+                                        ),
                                     state = textFieldState,
                                     colors = OutlinedTextFieldDefaults.colors(
                                         focusedBorderColor = Color.Transparent,
@@ -543,4 +575,35 @@ private fun ChatRoomMessagingScreenPreview() {
         }
     }
 }
+
+/**
+ * Desktop composer keyboard behavior:
+ * - Enter (or NumPad Enter) without modifiers sends the message (or is swallowed if blank).
+ * - Shift+Enter inserts a newline at the current cursor/selection.
+ */
+internal fun handleDesktopComposerKeyEvent(
+    event: KeyEvent,
+    textFieldState: TextFieldState,
+    onSend: () -> Unit,
+): Boolean {
+    if (event.type != KeyEventType.KeyDown) return false
+    if (event.key != Key.Enter && event.key != Key.NumPadEnter) return false
+    if (event.isCtrlPressed || event.isAltPressed || event.isMetaPressed) return false
+
+    return if (event.isShiftPressed) {
+        textFieldState.edit {
+            val start = selection.min
+            val end = selection.max
+            replace(start, end, "\n")
+            selection = TextRange(start + 1)
+        }
+        true
+    } else {
+        if (textFieldState.text.isNotBlank()) {
+            onSend()
+        }
+        true
+    }
+}
+
 
