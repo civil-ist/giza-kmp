@@ -232,6 +232,7 @@ class GroupBunkerManager(
         private const val TAG = "GroupBunkerManager"
 
         val DEFAULT_BUNKER_RELAYS: List<String> = listOf(
+            "wss://relay.twentyone.ist",
             Relays.ephemeral.url,
             Relays.ditto.url,
         ).distinct()
