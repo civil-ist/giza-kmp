@@ -54,9 +54,9 @@ class ChatRoomDetailViewModel(
     /**
      * Where the room's replay has got to, for the button that started it.
      *
-     * Held here rather than in [ChatRoomDetailUIState] because a replay does not
-     * change what the screen is showing -- the message list is observed elsewhere
-     * and updates itself -- it only changes what the button has to say for itself.
+     * Held here rather than in [ChatRoomDetailUIState] so the button reports its own
+     * progress while the sweep runs. A completed sweep still calls [initiateChatRoomDetail]
+     * so membership/admin changes applied by replayed commits appear immediately.
      */
     var reindexState: ReindexState by mutableStateOf(ReindexState.Idle)
         private set
@@ -478,12 +478,12 @@ class ChatRoomDetailViewModel(
         reindexState = ReindexState.Running
         viewModelScope.launch(Dispatchers.IO) {
             reindexState = try {
-                ReindexState.Done(
-                    chatRepository.reindexMarmotGroupEvents(
-                        chatRoomId = chatRoomId,
-                        userPublicKey = activeUserPublicKey,
-                    )
+                val report = chatRepository.reindexMarmotGroupEvents(
+                    chatRoomId = chatRoomId,
+                    userPublicKey = activeUserPublicKey,
                 )
+                initiateChatRoomDetail()
+                ReindexState.Done(report)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {

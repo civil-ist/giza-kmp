@@ -1833,8 +1833,19 @@ abstract class NostrDao(
         // This device's own commit, or one already applied: the same envelope can
         // arrive twice -- carried by two members, or repeated by a relay -- and the
         // second is not news, nor a refusal.
+        //
+        // A bare copy of the same commit may have arrived earlier and been dropped
+        // with `TYPE_CHANGE_NOT_APPLIED` (or left in `UNRESOLVED_MARMOT_TYPES`),
+        // which still writes a `MarmotGroupEvent` row to prevent duplicate warnings.
+        // That refused/unresolved row must not block the real signed envelope from
+        // landing when it arrives or during reindex.
         if (inner != null && database.marmotCommitResultDao().getMarmotCommitRequestById(inner.id) != null) return
-        if (inner != null && database.marmotGroupEventDao().getMarmotGroupEventById(inner.id) != null) return
+        if (inner != null && database.marmotGroupEventDao().getMarmotGroupEventById(inner.id) != null) {
+            val existingType = database.chatMessageDao().getChatMessagesByMarmotGroupEventId(inner.id)?.messageType
+            val wasUnapplied = existingType == ChatMessage.TYPE_CHANGE_NOT_APPLIED ||
+                existingType in ChatMessage.UNRESOLVED_MARMOT_TYPES
+            if (!wasUnapplied) return
+        }
 
         GovernanceGate.admit(group, localChatRoom.chatRoom.id, envelope).fold(
             onSuccess = { commit ->
@@ -1985,6 +1996,17 @@ abstract class NostrDao(
                     engine.groupFor(routingId)
                     engine.inbound.resolveConvergence(routingId)
                 }
+                // Replay any already-decrypted governance envelopes stored in
+                // MarmotInnerEvent whose commit was previously blocked (e.g. a bare
+                // arrival wrote a refused MarmotGroupEvent row before the signed
+                // carrier arrived). Because MLS consumes an application message's
+                // sender ratchet on first decrypt, the outer kind:445 cannot be
+                // decrypted a second time, so the stored inner envelope is what
+                // unblocks the epoch before the main sweep runs.
+                replayStoredGovernanceEnvelopes(
+                    chatRoomId = chatRoomId,
+                    activeKeyPair = activeKeyPair,
+                )
             }
             else -> MarmotInboundManager.forgetPendingCommits(chatRoomId)
         }
@@ -2008,6 +2030,59 @@ abstract class NostrDao(
             isUnresolved = { groupEvent -> isUnresolvedMarmotGroupEvent(groupEvent.id) },
         ).also {
             logger.i("Reindex $chatRoomId: $it")
+        }
+    }
+
+    /**
+     * Replays stored [GovernanceCarrierEvent] / [OwnCommitEvent] inner events whose
+     * target epoch matches the room's live MLS epoch, looping while the epoch advances.
+     * Envelopes for other epochs are skipped so reindex never emits spurious refusals
+     * for historical or future changes.
+     */
+    private suspend fun replayStoredGovernanceEnvelopes(
+        chatRoomId: String,
+        activeKeyPair: KeyPair,
+    ) {
+        val storedEnvelopes = database.marmotInnerEventDao()
+            .getByChatRoomAndKinds(chatRoomId, listOf(GovernanceCarrierEvent.KIND, OwnCommitEvent.KIND))
+        if (storedEnvelopes.isEmpty()) return
+
+        var pass = 0
+        while (pass < storedEnvelopes.size) {
+            pass++
+            val localChatRoom = database.chatRoomDao().findChatRoomById(chatRoomId) ?: return
+            val group = database.marmotEngine.groupFor(localChatRoom.routingId) ?: return
+            if (!GovernanceGate.isGoverned(group)) return
+            val epochBefore = group.epoch
+
+            for (innerRow in storedEnvelopes) {
+                val liveRoom = database.chatRoomDao().findChatRoomById(chatRoomId) ?: return
+                val liveGroup = database.marmotEngine.groupFor(liveRoom.routingId) ?: return
+                val innerEvent = Event(
+                    id = innerRow.id,
+                    pubKey = innerRow.publicKey,
+                    createdAt = innerRow.createdAt.epochSeconds,
+                    kind = innerRow.kind,
+                    tags = innerRow.tags,
+                    content = innerRow.content,
+                    sig = "",
+                )
+                val envelope = when (innerRow.kind) {
+                    GovernanceCarrierEvent.KIND -> GovernanceCarrierEvent.statementOf(innerEvent)
+                    OwnCommitEvent.KIND -> innerEvent
+                    else -> null
+                } ?: continue
+                if (GovernanceEvents.epochOf(envelope) != liveGroup.epoch) continue
+
+                admitEnvelopedCommit(
+                    localChatRoom = liveRoom,
+                    envelope = envelope,
+                    activeKeyPair = activeKeyPair,
+                )
+            }
+
+            val epochAfter = database.marmotEngine.groupFor(localChatRoom.routingId)?.epoch ?: return
+            if (epochAfter == epochBefore) break
         }
     }
 

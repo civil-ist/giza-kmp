@@ -740,4 +740,109 @@ class GovernanceGateJvmTest {
         assertTrue(AdminGovernance.touchesShares(GovernanceChange(removes = setOf(dana.hex)), holders))
         assertTrue(AdminGovernance.touchesShares(GovernanceChange(admins = setOf(userHex)), holders))
     }
+
+    @Test
+    fun `a bare arrival does not block the same commit arriving later inside the group's signature`() = runBlocking {
+        governedRoom()
+        val epoch = appGroup().epoch
+        val staged = stagedPromotion()
+        val commit = commitEvent(staged.result)
+
+        // 1. Bare copy arrives first: dropped with TYPE_CHANGE_NOT_APPLIED, leaving a
+        // MarmotGroupEvent row behind for deduping repeated warnings.
+        MarmotStandIn.storeInApp(db, user, commit)
+        assertEquals(epoch, appGroup().epoch)
+        assertFalse(appGroup().isLocalAdmin())
+        assertEquals(1, lines(ChatMessage.TYPE_CHANGE_NOT_APPLIED).size)
+        assertNotNull(db.marmotGroupEventDao().getMarmotGroupEventById(commit.id))
+
+        // 2. The legitimate group-signed envelope carrying the very same commit arrives
+        // later: it must still be admitted, advancing the epoch and replacing the refusal line.
+        danaCarries(statement(commit, GovernanceChange(admins = setOf(dana.hex, userHex)), epoch))
+        dana.manager.installState(routingId, staged.pendingState)
+
+        assertEquals(epoch + 1, appGroup().epoch)
+        assertTrue(appGroup().isLocalAdmin())
+        assertEquals(0, lines(ChatMessage.TYPE_CHANGE_NOT_APPLIED).size)
+        assertEquals(1, lines("processedCommit").size)
+    }
+
+    @Test
+    fun `reindex replays an already-decrypted governance carrier whose commit was blocked by a prior bare arrival`() = runBlocking {
+        governedRoom()
+        val epoch = appGroup().epoch
+        val staged = stagedPromotion()
+        val commit = commitEvent(staged.result)
+        val signedStatement = statement(commit, GovernanceChange(admins = setOf(dana.hex, userHex)), epoch)
+
+        // 1. Bare commit arrived first and was dropped as changeNotApplied.
+        MarmotStandIn.storeInApp(db, user, commit)
+        assertEquals(epoch, appGroup().epoch)
+
+        // 2. Simulate the carrier already having been decrypted into MarmotInnerEvent
+        // before the fix (MLS ratchet already consumed), while a subsequent epoch+1 chat
+        // message arrived and failed outer decryption.
+        val carrierPayload = MarmotAppEvent.build(
+            pubKey = dana.hex,
+            kind = GovernanceCarrierEvent.KIND,
+            content = signedStatement.toJson(),
+            createdAt = 1_700_000_001,
+            tags = GovernanceCarrierEvent.assembleTags(roomId),
+        )
+        val carrierEvent = dana.outbound.buildGroupEventFromBytes(routingId, carrierPayload.encodeToPayload()).signedEvent
+        db.nostrEventDao().upsert(
+            mobi.giza.compose.database.model.NostrEvent(
+                id = carrierEvent.id,
+                createdAt = kotlin.time.Instant.fromEpochSeconds(carrierEvent.createdAt),
+                content = carrierEvent.content,
+                sig = carrierEvent.sig,
+                tags = carrierEvent.tags,
+                kind = carrierEvent.kind,
+                pubKey = carrierEvent.pubKey,
+            )
+        )
+        db.marmotGroupEventDao().upsert(
+            mobi.giza.compose.database.model.MarmotGroupEvent(
+                id = carrierEvent.id,
+                userPublicKey = userHex,
+                publicKey = carrierEvent.pubKey,
+                chatRoomId = roomId,
+                signature = carrierEvent.sig,
+                encryptedContent = carrierEvent.encryptedContent(),
+                expiresAt = null,
+            )
+        )
+        db.marmotInnerEventDao().upsert(
+            mobi.giza.compose.database.model.MarmotInnerEvent(
+                id = carrierPayload.id,
+                publicKey = dana.hex,
+                chatRoomId = roomId,
+                kind = GovernanceCarrierEvent.KIND,
+                tags = GovernanceCarrierEvent.assembleTags(roomId),
+                content = signedStatement.toJson(),
+                marmotGroupEventId = carrierEvent.id,
+            )
+        )
+
+        // Advance Dana to epoch+1 and send a chat message that the app cannot decrypt yet.
+        dana.manager.installState(routingId, staged.pendingState)
+        val postCommitPayload = MarmotAppEvent.build(
+            pubKey = dana.hex,
+            kind = 9,
+            content = "hello from epoch ${epoch + 1}",
+            createdAt = 1_700_000_002,
+            tags = emptyArray(),
+        ).encodeToPayload()
+        val postCommitMsg = dana.outbound.buildGroupEventFromBytes(routingId, postCommitPayload).signedEvent
+        MarmotStandIn.storeInApp(db, user, postCommitMsg)
+        assertEquals(1, lines(ChatMessage.TYPE_UNDECRYPTABLE_OUTER_LAYER).size)
+
+        // 3. Reindex replays the stored governance carrier, advances the epoch, and
+        // immediately decrypts the epoch+1 chat message in the sweep.
+        val report = db.nostrDao().reindexMarmotGroupEvents(roomId, user)
+        assertEquals(epoch + 1, appGroup().epoch)
+        assertTrue(appGroup().isLocalAdmin())
+        assertTrue(report.recovered >= 1, "expected post-commit message to recover: $report")
+        assertTrue(lines("message").any { it.content == "hello from epoch ${epoch + 1}" })
+    }
 }
