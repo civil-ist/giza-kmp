@@ -232,8 +232,9 @@ class GroupBunkerManager(
         private const val TAG = "GroupBunkerManager"
 
         val DEFAULT_BUNKER_RELAYS: List<String> = listOf(
-            "wss://relay.nsec.app",
             Relays.ephemeral.url,
+            Relays.ditto.url,
+            Relays.primal.url,
         ).distinct()
 
         fun buildBunkerUri(
