@@ -214,7 +214,11 @@ class BridgeIpcServer(
             val engine = engines.computeIfAbsent(name) {
                 BridgeProfileEngine(cfg, transport, ::broadcastInbound, ::broadcastFrostNotification)
             }
-            val status = engine.start()
+            val (status, toPublish) = engine.prepareStart()
+            scope.launch(Dispatchers.IO) {
+                runCatching { engine.publishEvents(toPublish) }
+                    .onFailure { logger.w("Async startup publish for $name failed: ${it.message}") }
+            }
             buildJsonObject {
                 if (id != null) put("id", id)
                 put("ok", true)

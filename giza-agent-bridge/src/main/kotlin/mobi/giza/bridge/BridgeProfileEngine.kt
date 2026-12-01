@@ -148,18 +148,24 @@ class BridgeProfileEngine(
         return mentionRegex.containsMatchIn(innerEvent.content)
     }
 
-    suspend fun start(): BridgeProfileStatus {
-        val (status, toPublish) = mutex.withLock {
-            ensureRestoredLocked()
-            val events = mutableListOf<Event>()
-            events += buildProfileMetadataEventsLocked()
-            ensureActiveKeyPackageEventLocked()?.let { events += it }
-            refreshSubscriptionsLocked()
-            statusLocked() to events
-        }
-        for (ev in toPublish) {
+    suspend fun prepareStart(): Pair<BridgeProfileStatus, List<Event>> = mutex.withLock {
+        ensureRestoredLocked()
+        val events = mutableListOf<Event>()
+        events += buildProfileMetadataEventsLocked()
+        ensureActiveKeyPackageEventLocked()?.let { events += it }
+        refreshSubscriptionsLocked()
+        statusLocked() to events
+    }
+
+    suspend fun publishEvents(events: List<Event>) {
+        for (ev in events) {
             transport.publish(ev, config.relays)
         }
+    }
+
+    suspend fun start(): BridgeProfileStatus {
+        val (status, toPublish) = prepareStart()
+        publishEvents(toPublish)
         return status
     }
 
