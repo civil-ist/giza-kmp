@@ -186,7 +186,26 @@ object ProposedEvent {
         // as a number. docs/giza-wallet-removal.md.
         in RetiredKinds.WALLET, in RetiredKinds.GROUP_LIGHTNING -> WALLET
 
-        // External org-signing workflows (NIP-34 Git, NIP-98 HTTP auth, Blossom, Zapstore, NIP-58 badges).
+        // External org-signing workflows (reactions, favorite relays, NIP-34 Git,
+        // NIP-98 HTTP auth, Blossom, Zapstore, NIP-58 badges).
+        // Note: kind 10002 (NIP-65) is intentionally left as "Event of kind 10002" to honor
+        // docs/group-nostr-profile-and-posts.md D1 (verified by ProposedEventTest).
+        7 -> Summary(
+            label = "Reaction",
+            detail = listOfNotNull(
+                event.content.takeIf { it.isNotBlank() } ?: "+",
+                tagValue(event.tags, "a")?.substringAfterLast(':')?.takeIf { it.isNotBlank() },
+            ).joinToString(" · "),
+        )
+        10012 -> Summary(
+            label = "Favorite relays",
+            detail = event.tags
+                .filter { it.size >= 2 && it[0] == "relay" }
+                .map { it[1].removePrefix("wss://").trimEnd('/') }
+                .filter { it.isNotBlank() }
+                .joinToString(", ")
+                .ifEmpty { "No relays" },
+        )
         30617 -> Summary(
             label = "Git repository announcement (NIP-34)",
             detail = listOfNotNull(
