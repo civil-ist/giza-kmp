@@ -374,7 +374,7 @@ fun ChatRoomMessagingScreen(
                             }
                             val mentionCandidates = if (activeMention != null && dismissedMentionStart == null) {
                                 ChatMentions.filterCandidates(
-                                    participants = chatRoomDetailUIState.localChatRoom.localParticipants,
+                                    participants = chatMessageListViewModel.participants,
                                     activeUserPublicKey = activeUserPublicKey,
                                     query = activeMention.query,
                                 )
