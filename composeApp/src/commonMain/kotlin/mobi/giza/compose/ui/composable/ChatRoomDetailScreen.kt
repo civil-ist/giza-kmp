@@ -279,7 +279,17 @@ import mobi.giza.compose.ui.theme.readableContent
 import mobi.giza.compose.ui.composable.widgets.ScreenStateTransition
 import mobi.giza.compose.ui.theme.ConformancePreviews
 import kotlin.time.Instant
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.runtime.collectAsState
+import mobi.giza.compose.bunker.GroupBunkerManager
 import mobi.giza.compose.managers.MarmotGroupName
+import mobi.giza.compose.resources.group_bunker_connected_apps
+import mobi.giza.compose.resources.group_bunker_copy_uri
+import mobi.giza.compose.resources.group_bunker_description
+import mobi.giza.compose.resources.group_bunker_start
+import mobi.giza.compose.resources.group_bunker_stop
+import mobi.giza.compose.resources.group_bunker_title
+import mobi.giza.compose.resources.group_bunker_uri_copied
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalMaterial3Api::class)
 @Composable
@@ -290,6 +300,7 @@ fun ChatRoomDetailScreen(
     initialChatRoomDetailUIState: ChatRoomDetailUIState = ChatRoomDetailUIState.Loading,
     nostrRepository: NostrRepository,
     chatRepository: ChatRepository,
+    groupBunkerManager: GroupBunkerManager? = null,
     onNavigateToRoute: (Route) -> Unit,
     onPopBackToRoute: (Route) -> Unit,
     onNavigateBack: () -> Unit,
@@ -580,6 +591,92 @@ fun ChatRoomDetailScreen(
                                                 )
                                             }
                                         )
+                                    }
+                                }
+
+                                if (groupBunkerManager != null && identityCanSign) {
+                                    item(key = "group-nip46-bunker") {
+                                        val bunkers by groupBunkerManager.activeBunkers.collectAsState()
+                                        val activeBunker = bunkers[chatRoomId]
+                                        val bunkerScope = rememberCoroutineScope()
+                                        val clipboard = LocalClipboardManager.current
+                                        val bunkerNotifier = rememberNotifier(bunkerScope)
+                                        val copiedMsg = stringResource(Res.string.group_bunker_uri_copied)
+                                        var bunkerError by remember { mutableStateOf<String?>(null) }
+
+                                        Card(modifier = Modifier.fillMaxWidth()) {
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(MaterialTheme.spacing.space200),
+                                                verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.space125),
+                                            ) {
+                                                Text(
+                                                    text = stringResource(Res.string.group_bunker_title),
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                )
+                                                Text(
+                                                    text = stringResource(Res.string.group_bunker_description),
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                                if (activeBunker == null) {
+                                                    bunkerError?.let { err ->
+                                                        Text(
+                                                            text = err,
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = MaterialTheme.colorScheme.error,
+                                                        )
+                                                    }
+                                                    OutlinedButton(
+                                                        onClick = {
+                                                            bunkerError = null
+                                                            bunkerScope.launch {
+                                                                groupBunkerManager.startBunker(chatRoomId)
+                                                                    .onFailure { bunkerError = it.message }
+                                                            }
+                                                        },
+                                                    ) {
+                                                        Text(text = stringResource(Res.string.group_bunker_start))
+                                                    }
+                                                } else {
+                                                    Text(
+                                                        text = activeBunker.bunkerUri,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontFamily = FontFamily.Monospace,
+                                                        maxLines = 2,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                    Text(
+                                                        text = listOfNotNull(
+                                                            stringResource(Res.string.group_bunker_connected_apps, activeBunker.pairedClientCount),
+                                                            activeBunker.lastStatus,
+                                                        ).joinToString(" · "),
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    )
+                                                    Row(
+                                                        horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.space125),
+                                                    ) {
+                                                        OutlinedButton(
+                                                            onClick = {
+                                                                clipboard.setText(AnnotatedString(activeBunker.bunkerUri))
+                                                                bunkerNotifier(copiedMsg)
+                                                            },
+                                                        ) {
+                                                            Icon(Icons.Default.ContentCopy, contentDescription = Decorative)
+                                                            Spacer(Modifier.width(MaterialTheme.spacing.space100))
+                                                            Text(text = stringResource(Res.string.group_bunker_copy_uri))
+                                                        }
+                                                        TextButton(
+                                                            onClick = { groupBunkerManager.stopBunker(chatRoomId) },
+                                                        ) {
+                                                            Text(text = stringResource(Res.string.group_bunker_stop))
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }

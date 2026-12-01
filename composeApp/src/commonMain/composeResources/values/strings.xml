@@ -1032,4 +1032,12 @@
     <string name="back_up_group_host_key_description">Keep this 64-character secret with your personal-key backup. It restores existing threshold-group host keys after re-pairing or converting this profile to a local key.</string>
     <string name="copy_group_host_key">Copy group host key</string>
     <string name="group_host_key_copied">Group host key copied</string>
+    <!-- Group NIP-46 bunker (org remote signer spike) -->
+    <string name="group_bunker_title">Org remote signer (NIP-46 bunker)</string>
+    <string name="group_bunker_description">Let external Nostr apps sign as this group through a quorum approval in Giza. Signing only; encryption is disabled.</string>
+    <string name="group_bunker_start">Start bunker</string>
+    <string name="group_bunker_stop">Stop bunker</string>
+    <string name="group_bunker_copy_uri">Copy bunker URI</string>
+    <string name="group_bunker_uri_copied">Bunker URI copied</string>
+    <string name="group_bunker_connected_apps">Connected apps: %1$d</string>
 </resources>

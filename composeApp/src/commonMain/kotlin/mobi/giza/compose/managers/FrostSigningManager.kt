@@ -247,13 +247,15 @@ object FrostSigningManager {
         tags: Array<Array<String>>,
         content: String,
         key: DkgSession? = null,
-        createdAt: Long = Clock.System.now().epochSeconds
+        createdAt: Long = Clock.System.now().epochSeconds,
+        autoApproveCoordinator: Boolean = true,
     ): FrostSigningSession = proposeSigningBatch(
         database = database,
         localChatRoom = localChatRoom,
         userPublicKey = userPublicKey,
         events = listOf(EventTemplate<Event>(createdAt, kind, tags, content)),
-        key = key
+        key = key,
+        autoApproveCoordinator = autoApproveCoordinator,
     )
 
     /**
@@ -282,7 +284,8 @@ object FrostSigningManager {
         userPublicKey: HexKey,
         events: List<EventTemplate<*>>,
         key: DkgSession? = null,
-        proposalTags: Array<Array<String>> = emptyArray()
+        proposalTags: Array<Array<String>> = emptyArray(),
+        autoApproveCoordinator: Boolean = true,
     ): FrostSigningSession = proposeSigningBatch(
         database = database,
         localChatRoom = localChatRoom,
@@ -291,7 +294,8 @@ object FrostSigningManager {
             ?: throw IllegalArgumentException("A signing session must be given something to sign"),
         dependents = { events.drop(1) },
         proposalTags = proposalTags,
-        key = key
+        key = key,
+        autoApproveCoordinator = autoApproveCoordinator,
     )
 
     /**
@@ -325,7 +329,8 @@ object FrostSigningManager {
          * them and the signed events must not show: a confederation statement and the inbox manifest
          * (docs/confederation-without-coordinator.md, D6). Inside the group's encryption like the rest of it.
          */
-        proposalTags: Array<Array<String>> = emptyArray()
+        proposalTags: Array<Array<String>> = emptyArray(),
+        autoApproveCoordinator: Boolean = true,
     ): FrostSigningSession {
         val ceremony = key?.takeIf { it.stage == DkgRitualStage.COMPLETE && ShareGenerations.canSign(database, it) }
             ?: completedKey(database, localChatRoom.chatRoom.id)
@@ -373,8 +378,9 @@ object FrostSigningManager {
             signerId = signerId,
             derivationPath = path?.let(SharedKeyDerivation::formatPath),
             generation = shares.generation,
-            // Proposing a signature is already the act of agreeing to it.
-            signApprovedAt = Clock.System.now()
+            // Interactive human proposals agree on submission; external NIP-46 bunker
+            // proposals leave signApprovedAt null so the bunker host must explicitly approve.
+            signApprovedAt = if (autoApproveCoordinator) Clock.System.now() else null
         )
         database.frostSigningSessionDao().upsert(session)
         database.frostSigningSessionDao().upsertItems(itemsOver(sessionId, unsignedEvents))

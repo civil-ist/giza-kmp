@@ -17,6 +17,7 @@ import kotlin.time.Duration
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import mobi.giza.compose.bunker.GroupBunkerManager
 import mobi.giza.compose.identity.DefaultIdentity
 import mobi.giza.compose.identity.remote.RemoteSignerPool
 import mobi.giza.compose.managers.BackgroundSyncPass
@@ -80,6 +81,16 @@ class GizaRuntime(
     /** Dedicated NIP-46 bunker client & signer factory, isolated from Giza's DM/outbox relay pool. */
     val remoteSignerPool: RemoteSignerPool by lazy {
         RemoteSignerPool(scope = ioScope)
+    }
+
+    /** NIP-46 bunker server hosting keyed groups as org remote signers for external Nostr apps. */
+    val groupBunkerManager: GroupBunkerManager by lazy {
+        GroupBunkerManager(
+            chatRepository = chatRepository,
+            frostSigningRepository = frostSigningRepository,
+            activeUserPublicKeyProvider = { activeIdentity.value?.nostrPublicKey },
+            scope = ioScope,
+        )
     }
 
     val auxDatabaseManager: AuxDatabaseManager = AuxDatabaseManager(gizaGlobal)

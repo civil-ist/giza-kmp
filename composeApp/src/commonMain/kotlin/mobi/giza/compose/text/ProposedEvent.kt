@@ -186,6 +186,55 @@ object ProposedEvent {
         // as a number. docs/giza-wallet-removal.md.
         in RetiredKinds.WALLET, in RetiredKinds.GROUP_LIGHTNING -> WALLET
 
+        // External org-signing workflows (NIP-34 Git, NIP-98 HTTP auth, Blossom, Zapstore, NIP-58 badges).
+        30617 -> Summary(
+            label = "Git repository announcement (NIP-34)",
+            detail = listOfNotNull(
+                tagValue(event.tags, "name") ?: tagValue(event.tags, "d"),
+                tagValue(event.tags, "description"),
+            ).joinToString(" · ").ifEmpty { event.content },
+        )
+        30618 -> Summary(
+            label = "Git repository state (NIP-34)",
+            detail = tagValue(event.tags, "d") ?: event.content,
+        )
+        1617, 1618 -> Summary(
+            label = if (event.kind == 1617) "Git patch (NIP-34)" else "Git pull request (NIP-34)",
+            detail = tagValue(event.tags, "subject") ?: event.content.lineSequence().firstOrNull().orEmpty(),
+        )
+        1621 -> Summary(
+            label = "Git issue (NIP-34)",
+            detail = tagValue(event.tags, "subject") ?: event.content.lineSequence().firstOrNull().orEmpty(),
+        )
+        27235 -> Summary(
+            label = "HTTP authorization (NIP-98)",
+            detail = listOfNotNull(
+                tagValue(event.tags, "method"),
+                tagValue(event.tags, "u"),
+            ).joinToString(" ").ifEmpty { event.content },
+        )
+        24242 -> Summary(
+            label = "Blossom media authorization",
+            detail = listOfNotNull(
+                tagValue(event.tags, "t"),
+                event.content.takeIf { it.isNotBlank() },
+            ).joinToString(" · "),
+        )
+        32267, 30063 -> Summary(
+            label = if (event.kind == 32267) "App metadata (Zapstore)" else "App release (Zapstore)",
+            detail = listOfNotNull(
+                tagValue(event.tags, "name") ?: tagValue(event.tags, "d"),
+                tagValue(event.tags, "version"),
+            ).joinToString(" · ").ifEmpty { event.content },
+        )
+        30009, 8 -> Summary(
+            label = if (event.kind == 30009) "Badge definition (NIP-58)" else "Badge award (NIP-58)",
+            detail = tagValue(event.tags, "name") ?: tagValue(event.tags, "d") ?: event.content,
+        )
+
         else -> Summary(label = "Event of kind ${event.kind}", detail = event.content)
     }
+
+    private fun tagValue(tags: Array<Array<String>>, name: String): String? =
+        tags.firstOrNull { it.size >= 2 && it[0] == name }?.get(1)?.takeIf { it.isNotBlank() }
 }
