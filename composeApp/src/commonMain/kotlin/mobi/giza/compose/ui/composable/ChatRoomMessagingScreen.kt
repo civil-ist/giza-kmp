@@ -13,9 +13,13 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.text.input.OutputTransformation
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.ui.input.key.Key
@@ -40,8 +44,11 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.BottomAppBarDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -52,13 +59,33 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import mobi.giza.compose.notifications.MarkReadWhileVisible
 import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEvent
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import mobi.giza.compose.nostr.ChatMentions
+import mobi.giza.compose.ui.composable.widgets.profile.ProfileAvatar
+import mobi.giza.compose.ui.composable.widgets.profile.ProfileColor
 import androidx.lifecycle.viewmodel.compose.viewModel
 import mobi.giza.compose.database.model.ChatRoom
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
@@ -333,6 +360,102 @@ fun ChatRoomMessagingScreen(
                                 }
                             }
 
+                            val activeMention = if (directMessageRecipient == null && textFieldState.selection.collapsed) {
+                                ChatMentions.activeMentionQuery(
+                                    text = textFieldState.text,
+                                    cursor = textFieldState.selection.start,
+                                )
+                            } else {
+                                null
+                            }
+                            var dismissedMentionStart by remember { mutableStateOf<Int?>(null) }
+                            if (activeMention == null || activeMention.startIndex != dismissedMentionStart) {
+                                dismissedMentionStart = null
+                            }
+                            val mentionCandidates = if (activeMention != null && dismissedMentionStart == null) {
+                                ChatMentions.filterCandidates(
+                                    participants = chatRoomDetailUIState.localChatRoom.localParticipants,
+                                    activeUserPublicKey = activeUserPublicKey,
+                                    query = activeMention.query,
+                                )
+                            } else {
+                                emptyList()
+                            }
+                            var highlightedMentionIndex by remember(activeMention?.startIndex, activeMention?.query) {
+                                mutableIntStateOf(0)
+                            }
+                            if (highlightedMentionIndex >= mentionCandidates.size && mentionCandidates.isNotEmpty()) {
+                                highlightedMentionIndex = 0
+                            }
+
+                            if (activeMention != null && mentionCandidates.isNotEmpty()) {
+                                Surface(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = MaterialTheme.spacing.space100),
+                                    shape = MaterialTheme.shapes.medium,
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    tonalElevation = 2.dp,
+                                ) {
+                                    LazyColumn(
+                                        modifier = Modifier.heightIn(max = 220.dp)
+                                    ) {
+                                        itemsIndexed(
+                                            items = mentionCandidates,
+                                            key = { _, candidate -> candidate.participant.participantPublicKey }
+                                        ) { index, candidate ->
+                                            val isHighlighted = index == highlightedMentionIndex
+                                            val pubkey = candidate.participant.participantPublicKey
+                                            val displayName = chatMessageListViewModel.nameFor(pubkey)
+                                            Surface(
+                                                onClick = {
+                                                    insertMentionIntoComposer(
+                                                        textFieldState = textFieldState,
+                                                        query = activeMention,
+                                                        pubkeyHex = pubkey,
+                                                    )
+                                                },
+                                                color = if (isHighlighted) {
+                                                    MaterialTheme.colorScheme.secondaryContainer
+                                                } else {
+                                                    Color.Transparent
+                                                },
+                                            ) {
+                                                ListItem(
+                                                    colors = ListItemDefaults.colors(
+                                                        containerColor = Color.Transparent,
+                                                    ),
+                                                    leadingContent = {
+                                                        ProfileAvatar(
+                                                            size = 32.dp,
+                                                            publicKey = pubkey,
+                                                            profile = candidate.profile,
+                                                        )
+                                                    },
+                                                    headlineContent = {
+                                                        Text(
+                                                            text = displayName,
+                                                            style = MaterialTheme.typography.bodyMedium,
+                                                        )
+                                                    },
+                                                    supportingContent = candidate.profile?.nip05?.takeIf { it.isNotBlank() }?.let { nip05 ->
+                                                        {
+                                                            Text(
+                                                                text = nip05,
+                                                                style = MaterialTheme.typography.bodySmall,
+                                                            )
+                                                        }
+                                                    },
+                                                )
+                                            }
+                                            if (index < mentionCandidates.lastIndex) {
+                                                HorizontalDivider()
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
                             Box(
                                 modifier = Modifier.fillMaxWidth()
                             ) {
@@ -340,24 +463,61 @@ fun ChatRoomMessagingScreen(
                                 OutlinedTextField(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .then(
-                                            if (isDesktop) {
-                                                Modifier.onPreviewKeyEvent { keyEvent ->
-                                                    handleDesktopComposerKeyEvent(
-                                                        event = keyEvent,
-                                                        textFieldState = textFieldState,
-                                                        onSend = {
-                                                            chatMessageListViewModel.sendMessage(
-                                                                textFieldState = textFieldState
-                                                            )
-                                                        },
-                                                    )
-                                                }
-                                            } else {
-                                                Modifier
+                                        .onPreviewKeyEvent { keyEvent ->
+                                            if (activeMention != null && mentionCandidates.isNotEmpty()) {
+                                                val handledByMentionPicker = handleMentionPickerKeyEvent(
+                                                    keyEvent = keyEvent,
+                                                    candidateCount = mentionCandidates.size,
+                                                    highlightedIndex = highlightedMentionIndex,
+                                                    onHighlightChange = { highlightedMentionIndex = it },
+                                                    onSelect = { index ->
+                                                        val picked = mentionCandidates[index]
+                                                        insertMentionIntoComposer(
+                                                            textFieldState = textFieldState,
+                                                            query = activeMention,
+                                                            pubkeyHex = picked.participant.participantPublicKey,
+                                                        )
+                                                    },
+                                                    onDismiss = {
+                                                        dismissedMentionStart = activeMention.startIndex
+                                                    },
+                                                )
+                                                if (handledByMentionPicker) return@onPreviewKeyEvent true
                                             }
-                                        ),
+                                            if (isDesktop) {
+                                                handleDesktopComposerKeyEvent(
+                                                    event = keyEvent,
+                                                    textFieldState = textFieldState,
+                                                    onSend = {
+                                                        chatMessageListViewModel.sendMessage(
+                                                            textFieldState = textFieldState
+                                                        )
+                                                    },
+                                                )
+                                            } else {
+                                                false
+                                            }
+                                        },
                                     state = textFieldState,
+                                    outputTransformation = OutputTransformation {
+                                        val spans = ChatMentions.findMentionSpans(originalText)
+                                        var delta = 0
+                                        for (span in spans) {
+                                            val display = "@${chatMessageListViewModel.nameFor(span.pubkeyHex)}"
+                                            val start = span.startIndex + delta
+                                            val end = span.endIndexExclusive + delta
+                                            replace(start, end, display)
+                                            addStyle(
+                                                SpanStyle(
+                                                    color = ProfileColor.fromPublicKey(span.pubkeyHex),
+                                                    fontWeight = FontWeight.Medium,
+                                                ),
+                                                start,
+                                                start + display.length,
+                                            )
+                                            delta += display.length - (span.endIndexExclusive - span.startIndex)
+                                        }
+                                    },
                                     colors = OutlinedTextFieldDefaults.colors(
                                         focusedBorderColor = Color.Transparent,
                                         unfocusedBorderColor = Color.Transparent,
@@ -606,4 +766,56 @@ internal fun handleDesktopComposerKeyEvent(
     }
 }
 
+/**
+ * Replaces the active `@query` span in [textFieldState] with a canonical NIP-27
+ * `nostr:npub1… ` mention token and advances the caret right after the trailing space.
+ */
+internal fun insertMentionIntoComposer(
+    textFieldState: TextFieldState,
+    query: ChatMentions.MentionQuery,
+    pubkeyHex: HexKey,
+) {
+    val insertion = "${ChatMentions.formatMentionToken(pubkeyHex)} "
+    textFieldState.edit {
+        replace(query.startIndex, query.endIndexExclusive, insertion)
+        selection = TextRange(query.startIndex + insertion.length)
+    }
+}
+
+/**
+ * Keyboard navigation for the composer `@` mention picker (`Up`/`Down` to highlight,
+ * `Tab` or unmodified `Enter` to insert, `Escape` to dismiss).
+ */
+internal fun handleMentionPickerKeyEvent(
+    keyEvent: KeyEvent,
+    candidateCount: Int,
+    highlightedIndex: Int,
+    onHighlightChange: (Int) -> Unit,
+    onSelect: (Int) -> Unit,
+    onDismiss: () -> Unit,
+): Boolean {
+    if (candidateCount <= 0) return false
+    val key = keyEvent.key
+    val isNavKey = key == Key.DirectionDown ||
+        key == Key.DirectionUp ||
+        key == Key.Tab ||
+        key == Key.Escape ||
+        ((key == Key.Enter || key == Key.NumPadEnter) &&
+            !keyEvent.isCtrlPressed &&
+            !keyEvent.isShiftPressed &&
+            !keyEvent.isAltPressed &&
+            !keyEvent.isMetaPressed)
+    if (!isNavKey) return false
+    if (keyEvent.type != KeyEventType.KeyDown) return true
+
+    val current = highlightedIndex.coerceIn(0, candidateCount - 1)
+    when (key) {
+        Key.DirectionDown -> onHighlightChange((current + 1) % candidateCount)
+        Key.DirectionUp -> onHighlightChange((current - 1 + candidateCount) % candidateCount)
+        Key.Tab, Key.Enter, Key.NumPadEnter -> onSelect(current)
+        Key.Escape -> onDismiss()
+        else -> return false
+    }
+    return true
+}
 

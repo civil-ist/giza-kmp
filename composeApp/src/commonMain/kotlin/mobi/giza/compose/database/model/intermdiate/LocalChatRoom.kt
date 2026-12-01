@@ -170,10 +170,15 @@ data class LocalChatRoom(
             it.participant.participantPublicKey != chatRoom.userPublicKey
         } > 1
 
+        val preview = mobi.giza.compose.nostr.ChatMentions.replaceMentionsPlainText(
+            text = lastChatMessage.content,
+            resolveName = ::nameFor,
+        )
+
         return when {
-            lastChatMessage.isUserMessage -> "You: ${lastChatMessage.content}"
-            isGroup -> "${nameFor(lastChatMessage.senderPublicKey)}: ${lastChatMessage.content}"
-            else -> lastChatMessage.content
+            lastChatMessage.isUserMessage -> "You: $preview"
+            isGroup -> "${nameFor(lastChatMessage.senderPublicKey)}: $preview"
+            else -> preview
         }
     }
 

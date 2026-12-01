@@ -555,7 +555,10 @@ fun ChatTranscript(
                                                 SelectionContainer {
 
                                                     Text(
-                                                        text = localChatMessage.chatMessage.content,
+                                                        text = formatChatContentWithMentions(
+                                                            content = localChatMessage.chatMessage.content,
+                                                            resolveName = viewModel::nameFor,
+                                                        ),
                                                         style = MaterialTheme.typography.bodyMedium
                                                     )
 
