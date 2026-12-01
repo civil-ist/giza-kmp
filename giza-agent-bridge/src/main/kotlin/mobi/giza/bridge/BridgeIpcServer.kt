@@ -23,9 +23,12 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.encodeToJsonElement
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
@@ -71,7 +74,7 @@ class BridgeIpcServer(
                     val name = profileDir.fileName.toString()
                     runCatching {
                         val cfg = BridgeProfileConfig.loadFromProfileDir(profileDir) ?: return@forEach
-                        val engine = BridgeProfileEngine(cfg, transport, ::broadcastInbound)
+                        val engine = BridgeProfileEngine(cfg, transport, ::broadcastInbound, ::broadcastFrostNotification)
                         engines[name] = engine
                         scope.launch {
                             runCatching { engine.start() }
@@ -108,9 +111,18 @@ class BridgeIpcServer(
 
     private suspend fun broadcastInbound(message: BridgeInboundMessage) {
         val line = json.encodeToString(message)
+        broadcastRawLine(message.profile, line)
+    }
+
+    private suspend fun broadcastFrostNotification(note: BridgeFrostNotification) {
+        val line = json.encodeToString(note)
+        broadcastRawLine(note.profile, line)
+    }
+
+    private suspend fun broadcastRawLine(profile: String, line: String) {
         val dead = mutableListOf<SubscriberSink>()
         for (sink in subscribers) {
-            if (sink.profileFilter != null && sink.profileFilter != message.profile) continue
+            if (sink.profileFilter != null && sink.profileFilter != profile) continue
             if (!sink.sendLine(line)) {
                 dead += sink
             }
@@ -149,6 +161,13 @@ class BridgeIpcServer(
                     "reload_profile" -> handleReloadProfile(id, req)
                     "profile_status" -> handleProfileStatus(id, req)
                     "send" -> handleSend(id, req)
+                    "dkg_list" -> handleDkgList(id, req)
+                    "dkg_propose" -> handleDkgPropose(id, req)
+                    "dkg_approve" -> handleDkgApprove(id, req)
+                    "frost_list" -> handleFrostList(id, req)
+                    "frost_propose" -> handleFrostPropose(id, req)
+                    "frost_approve" -> handleFrostApprove(id, req)
+                    "frost_decline" -> handleFrostDecline(id, req)
                     "subscribe" -> {
                         val profileFilter = req["profile"]?.jsonPrimitive?.contentOrNull
                         val sink = SubscriberSink(profileFilter, writer, writeMutex)
@@ -193,7 +212,7 @@ class BridgeIpcServer(
             val cfg = BridgeProfileConfig.loadFromProfileDir(profileDir)
                 ?: throw IllegalArgumentException("Profile $name is not a valid giza profile")
             val engine = engines.computeIfAbsent(name) {
-                BridgeProfileEngine(cfg, transport, ::broadcastInbound)
+                BridgeProfileEngine(cfg, transport, ::broadcastInbound, ::broadcastFrostNotification)
             }
             val status = engine.start()
             buildJsonObject {
@@ -241,6 +260,168 @@ class BridgeIpcServer(
                 put("event_id", sent.id)
             }
         }.getOrElse { err -> errorJson(id, err.message ?: "send failed") }
+    }
+
+    private fun dkgSessionPublicJson(s: StoredDkgSession): JsonObject = buildJsonObject {
+        // Deliberately omits secretShare and round randoms so LLM tool callers can never read key material.
+        put("session_id", s.id)
+        put("transport", s.transport.name)
+        put("chat_room_id", s.chatRoomId)
+        put("coordinator_pubkey", s.coordinatorPubkey)
+        put("threshold", s.threshold)
+        put("participants", buildJsonArray { s.participants.forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) } })
+        put("approved", s.approved)
+        put("stage", s.stage.name)
+        s.subject?.let { put("subject", it) }
+        s.thresholdPublicKey?.let { put("threshold_public_key", it) }
+        s.derivedRoomId?.let { put("derived_room_id", it) }
+        s.failureReason?.let { put("failure_reason", it) }
+    }
+
+    private fun frostSessionPublicJson(s: StoredFrostSession): JsonObject = buildJsonObject {
+        put("session_id", s.id)
+        put("transport", s.transport.name)
+        put("chat_room_id", s.chatRoomId)
+        put("coordinator_pubkey", s.coordinatorPubkey)
+        put("dkg_session_id", s.dkgSessionId)
+        put("threshold", s.threshold)
+        put("participant_count", s.participantCount)
+        put("signer_id", s.signerId)
+        put("approved", s.approved)
+        put("declined", s.declined)
+        put("stage", s.stage.name)
+        put("items", buildJsonArray {
+            s.items.forEach { item ->
+                add(buildJsonObject {
+                    put("event_id", item.eventId)
+                    put("unsigned_event_json", item.unsignedEventJson)
+                    item.signature?.let { put("signature", it) }
+                })
+            }
+        })
+        put("signed_events_json", buildJsonArray {
+            s.signedEventsJson.forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) }
+        })
+        s.failureReason?.let { put("failure_reason", it) }
+    }
+
+    private suspend fun handleDkgList(id: String?, req: JsonObject): JsonObject {
+        val name = req["profile"]?.jsonPrimitive?.contentOrNull ?: return errorJson(id, "missing profile name")
+        val engine = engines[name] ?: return errorJson(id, "profile not loaded: $name")
+        val sessions = engine.listDkgSessions()
+        return buildJsonObject {
+            if (id != null) put("id", id)
+            put("ok", true)
+            put("sessions", buildJsonArray { sessions.forEach { add(dkgSessionPublicJson(it)) } })
+        }
+    }
+
+    private suspend fun handleDkgPropose(id: String?, req: JsonObject): JsonObject {
+        val name = req["profile"]?.jsonPrimitive?.contentOrNull ?: return errorJson(id, "missing profile name")
+        val engine = engines[name] ?: return errorJson(id, "profile not loaded: $name")
+        val threshold = req["threshold"]?.jsonPrimitive?.intOrNull ?: return errorJson(id, "missing threshold")
+        val participants = req["participants"]?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull }?.toSet()
+            ?: return errorJson(id, "missing participants")
+        val transportKind = when (req["transport"]?.jsonPrimitive?.contentOrNull?.uppercase()) {
+            "MARMOT" -> BridgeFrostTransportKind.MARMOT
+            else -> BridgeFrostTransportKind.NIP17
+        }
+        val roomId = req["room_id"]?.jsonPrimitive?.contentOrNull
+            ?: (participants + engine.pubkeyHex).map { it.lowercase() }.sorted().joinToString(":")
+        val subject = req["subject"]?.jsonPrimitive?.contentOrNull
+        return runCatching {
+            val session = engine.proposeDkg(transportKind, roomId, threshold, participants, subject)
+            buildJsonObject {
+                if (id != null) put("id", id)
+                put("ok", true)
+                put("session", dkgSessionPublicJson(session))
+            }
+        }.getOrElse { err -> errorJson(id, err.message ?: "dkg_propose failed") }
+    }
+
+    private suspend fun handleDkgApprove(id: String?, req: JsonObject): JsonObject {
+        val name = req["profile"]?.jsonPrimitive?.contentOrNull ?: return errorJson(id, "missing profile name")
+        val sessionId = req["session_id"]?.jsonPrimitive?.contentOrNull ?: return errorJson(id, "missing session_id")
+        val engine = engines[name] ?: return errorJson(id, "profile not loaded: $name")
+        return runCatching {
+            val session = engine.approveDkg(sessionId)
+            buildJsonObject {
+                if (id != null) put("id", id)
+                put("ok", true)
+                put("session", dkgSessionPublicJson(session))
+            }
+        }.getOrElse { err -> errorJson(id, err.message ?: "dkg_approve failed") }
+    }
+
+    private suspend fun handleFrostList(id: String?, req: JsonObject): JsonObject {
+        val name = req["profile"]?.jsonPrimitive?.contentOrNull ?: return errorJson(id, "missing profile name")
+        val engine = engines[name] ?: return errorJson(id, "profile not loaded: $name")
+        val sessions = engine.listFrostSessions()
+        return buildJsonObject {
+            if (id != null) put("id", id)
+            put("ok", true)
+            put("sessions", buildJsonArray { sessions.forEach { add(frostSessionPublicJson(it)) } })
+        }
+    }
+
+    private suspend fun handleFrostPropose(id: String?, req: JsonObject): JsonObject {
+        val name = req["profile"]?.jsonPrimitive?.contentOrNull ?: return errorJson(id, "missing profile name")
+        val roomId = req["room_id"]?.jsonPrimitive?.contentOrNull ?: return errorJson(id, "missing room_id")
+        val kind = req["kind"]?.jsonPrimitive?.intOrNull ?: return errorJson(id, "missing kind")
+        val content = req["content"]?.jsonPrimitive?.contentOrNull ?: ""
+        val dkgSessionId = req["dkg_session_id"]?.jsonPrimitive?.contentOrNull
+        val transportKind = when (req["transport"]?.jsonPrimitive?.contentOrNull?.uppercase()) {
+            "NIP17" -> BridgeFrostTransportKind.NIP17
+            else -> BridgeFrostTransportKind.MARMOT
+        }
+        val tags: Array<Array<String>> = req["tags"]?.jsonArray?.map { tagEl ->
+            tagEl.jsonArray.map { it.jsonPrimitive.content }.toTypedArray()
+        }?.toTypedArray() ?: emptyArray()
+        val engine = engines[name] ?: return errorJson(id, "profile not loaded: $name")
+        return runCatching {
+            val session = engine.proposeFrostSigning(
+                transportKind = transportKind,
+                chatRoomId = roomId,
+                dkgSessionId = dkgSessionId,
+                kind = kind,
+                tags = tags,
+                content = content,
+            )
+            buildJsonObject {
+                if (id != null) put("id", id)
+                put("ok", true)
+                put("session", frostSessionPublicJson(session))
+            }
+        }.getOrElse { err -> errorJson(id, err.message ?: "frost_propose failed") }
+    }
+
+    private suspend fun handleFrostApprove(id: String?, req: JsonObject): JsonObject {
+        val name = req["profile"]?.jsonPrimitive?.contentOrNull ?: return errorJson(id, "missing profile name")
+        val sessionId = req["session_id"]?.jsonPrimitive?.contentOrNull ?: return errorJson(id, "missing session_id")
+        val engine = engines[name] ?: return errorJson(id, "profile not loaded: $name")
+        return runCatching {
+            val session = engine.approveFrostSigning(sessionId)
+            buildJsonObject {
+                if (id != null) put("id", id)
+                put("ok", true)
+                put("session", frostSessionPublicJson(session))
+            }
+        }.getOrElse { err -> errorJson(id, err.message ?: "frost_approve failed") }
+    }
+
+    private suspend fun handleFrostDecline(id: String?, req: JsonObject): JsonObject {
+        val name = req["profile"]?.jsonPrimitive?.contentOrNull ?: return errorJson(id, "missing profile name")
+        val sessionId = req["session_id"]?.jsonPrimitive?.contentOrNull ?: return errorJson(id, "missing session_id")
+        val reason = req["reason"]?.jsonPrimitive?.contentOrNull ?: "Declined"
+        val engine = engines[name] ?: return errorJson(id, "profile not loaded: $name")
+        return runCatching {
+            val session = engine.declineFrostSigning(sessionId, reason)
+            buildJsonObject {
+                if (id != null) put("id", id)
+                put("ok", true)
+                put("session", frostSessionPublicJson(session))
+            }
+        }.getOrElse { err -> errorJson(id, err.message ?: "frost_decline failed") }
     }
 
     private fun errorJson(id: String?, message: String): JsonObject = buildJsonObject {

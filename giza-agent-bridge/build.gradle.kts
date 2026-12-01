@@ -23,6 +23,10 @@ application {
 
 dependencies {
     implementation(projects.gizaMarmotCore)
+    // Resolved via the lightning-kmp-app -> lightning-kmp -> bitcoin-kmp -> secp256k1-kmp composite build
+    // (carries ChillDKG and FROST modules).
+    implementation("fr.acinq.bitcoin:bitcoin-kmp:0.29.0")
+    runtimeOnly("fr.acinq.secp256k1:secp256k1-kmp-jni-jvm-linux:0.24.0")
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.kotlinx.datetime)
     implementation(libs.ktor.client.core)
