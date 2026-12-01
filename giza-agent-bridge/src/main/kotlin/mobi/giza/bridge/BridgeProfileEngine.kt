@@ -148,12 +148,19 @@ class BridgeProfileEngine(
         return mentionRegex.containsMatchIn(innerEvent.content)
     }
 
-    suspend fun start(): BridgeProfileStatus = mutex.withLock {
-        ensureRestoredLocked()
-        publishProfileMetadataLocked()
-        ensureActiveKeyPackageLocked()
-        refreshSubscriptionsLocked()
-        statusLocked()
+    suspend fun start(): BridgeProfileStatus {
+        val (status, toPublish) = mutex.withLock {
+            ensureRestoredLocked()
+            val events = mutableListOf<Event>()
+            events += buildProfileMetadataEventsLocked()
+            ensureActiveKeyPackageEventLocked()?.let { events += it }
+            refreshSubscriptionsLocked()
+            statusLocked() to events
+        }
+        for (ev in toPublish) {
+            transport.publish(ev, config.relays)
+        }
+        return status
     }
 
     suspend fun status(): BridgeProfileStatus = mutex.withLock {
@@ -190,7 +197,7 @@ class BridgeProfileEngine(
         )
     }
 
-    private suspend fun publishProfileMetadataLocked() {
+    private suspend fun buildProfileMetadataEventsLocked(): List<Event> {
         val now = TimeUtils.now()
         val metadataContent = buildJsonObject {
             put("name", config.name)
@@ -204,7 +211,6 @@ class BridgeProfileEngine(
                 content = metadataContent,
             )
         )
-        transport.publish(metadataEvent, config.relays)
 
         val relayListTags = config.relays.map { arrayOf("r", it) }.toTypedArray()
         val relayListEvent = signer.sign(
@@ -215,7 +221,6 @@ class BridgeProfileEngine(
                 content = "",
             )
         )
-        transport.publish(relayListEvent, config.relays)
 
         val dmRelayTags = config.relays.map { arrayOf("relay", it) }.toTypedArray()
         val dmRelayListEvent = signer.sign(
@@ -226,7 +231,6 @@ class BridgeProfileEngine(
                 content = "",
             )
         )
-        transport.publish(dmRelayListEvent, config.relays)
 
         val kpRelayListEvent = signer.sign(
             EventTemplate<Event>(
@@ -236,26 +240,41 @@ class BridgeProfileEngine(
                 content = "",
             )
         )
-        transport.publish(kpRelayListEvent, config.relays)
+        return listOf(metadataEvent, relayListEvent, dmRelayListEvent, kpRelayListEvent)
     }
 
     /**
      * Ensures this agent has an unconsumed current-profile `kind:30443` KeyPackage published
      * on its configured relays. Returns the signed `KeyPackageEvent` if newly published.
      */
-    suspend fun ensureActiveKeyPackage(forceRotate: Boolean = false): KeyPackageEvent? = mutex.withLock {
-        ensureRestoredLocked()
-        ensureActiveKeyPackageLocked(forceRotate = forceRotate)
+    suspend fun ensureActiveKeyPackage(forceRotate: Boolean = false): KeyPackageEvent? {
+        val (newlyCreated, toPublish) = mutex.withLock {
+            ensureRestoredLocked()
+            val pair = ensureActiveKeyPackagePairLocked(forceRotate = forceRotate)
+            pair
+        }
+        toPublish?.let { transport.publish(it, config.relays) }
+        return newlyCreated
     }
 
+    private suspend fun ensureActiveKeyPackageEventLocked(forceRotate: Boolean = false): Event? =
+        ensureActiveKeyPackagePairLocked(forceRotate = forceRotate).second
+
     private suspend fun ensureActiveKeyPackageLocked(forceRotate: Boolean = false): KeyPackageEvent? {
+        val (newlyCreated, toPublish) = ensureActiveKeyPackagePairLocked(forceRotate = forceRotate)
+        if (toPublish != null) {
+            pendingOutboundPublishes += toPublish to config.relays
+        }
+        return newlyCreated
+    }
+
+    private suspend fun ensureActiveKeyPackagePairLocked(forceRotate: Boolean = false): Pair<KeyPackageEvent?, Event?> {
         val existing = if (!forceRotate) stateStore.activeBundle() else null
         if (existing != null && existing.signedEventJson != null) {
             val existingEvent = Event.fromJsonOrNull(existing.signedEventJson)
             if (existingEvent != null) {
-                val sent = transport.publish(existingEvent, config.relays)
-                logger.i("Re-published active KeyPackage ${existingEvent.id.take(8)}… (slot ${existing.dTag}) to $sent/${config.relays.size} relay(s)")
-                return null
+                logger.i("Queued active KeyPackage ${existingEvent.id.take(8)}… (slot ${existing.dTag}) for publish")
+                return null to existingEvent
             }
         }
         val now = TimeUtils.now()
@@ -281,9 +300,8 @@ class BridgeProfileEngine(
                 signedEventJson = signedEvent.toJson(),
             )
         )
-        val sent = transport.publish(signedEvent, config.relays)
-        logger.i("Published current-profile KeyPackage ${signedEvent.id.take(8)}… (slot $dTag) to $sent/${config.relays.size} relay(s)")
-        return signedEvent
+        logger.i("Created current-profile KeyPackage ${signedEvent.id.take(8)}… (slot $dTag)")
+        return signedEvent to signedEvent
     }
 
     private suspend fun refreshSubscriptionsLocked() {
