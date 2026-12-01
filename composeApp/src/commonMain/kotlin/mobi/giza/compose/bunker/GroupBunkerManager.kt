@@ -234,7 +234,6 @@ class GroupBunkerManager(
         val DEFAULT_BUNKER_RELAYS: List<String> = listOf(
             Relays.ephemeral.url,
             Relays.ditto.url,
-            Relays.primal.url,
         ).distinct()
 
         fun buildBunkerUri(
