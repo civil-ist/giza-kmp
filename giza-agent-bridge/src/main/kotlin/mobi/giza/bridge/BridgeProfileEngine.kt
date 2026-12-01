@@ -27,6 +27,9 @@ import com.vitorpamplona.quartz.nip01Core.metadata.MetadataEvent
 import com.vitorpamplona.quartz.nip01Core.signers.EventTemplate
 import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerInternal
 import com.vitorpamplona.quartz.nip17Dm.settings.DmRelayListEvent
+import com.vitorpamplona.quartz.nip19Bech32.Nip19Parser
+import com.vitorpamplona.quartz.nip19Bech32.entities.NProfile
+import com.vitorpamplona.quartz.nip19Bech32.entities.NPub
 import com.vitorpamplona.quartz.nip59Giftwrap.rumors.RumorAssembler
 import com.vitorpamplona.quartz.nip59Giftwrap.seals.SealEvent
 import com.vitorpamplona.quartz.nip59Giftwrap.wraps.GiftWrapEvent
@@ -107,6 +110,25 @@ class BridgeProfileEngine(
     private val mutex = Mutex()
     private var restored = false
     private val mentionRegex = Regex("(?i)(^|\\s)@${Regex.escape(config.name)}(\\b|:|,|\\s|$)")
+    private val nip27ProfileRegex = Regex(
+        "nostr:(?:npub1|nprofile1)[023456789acdefghjklmnpqrstuvwxyz]+",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private fun mentionsSelf(innerEvent: Event): Boolean {
+        if (innerEvent.tags.any { it.size >= 2 && it[0] == "p" && it[1].equals(pubkeyHex, ignoreCase = true) }) {
+            return true
+        }
+        val hasNip27Mention = nip27ProfileRegex.findAll(innerEvent.content).any { match ->
+            when (val entity = runCatching { Nip19Parser.parseAll(match.value).firstOrNull() }.getOrNull()) {
+                is NPub -> entity.hex.equals(pubkeyHex, ignoreCase = true)
+                is NProfile -> entity.hex.equals(pubkeyHex, ignoreCase = true)
+                else -> false
+            }
+        }
+        if (hasNip27Mention) return true
+        return mentionRegex.containsMatchIn(innerEvent.content)
+    }
 
     suspend fun start(): BridgeProfileStatus = mutex.withLock {
         ensureRestoredLocked()
@@ -467,7 +489,7 @@ class BridgeProfileEngine(
                         logger.d("Ignoring chat message from non-allowlisted sender ${senderIdentity.take(8)}…")
                         return result
                     }
-                    if (!mapping.isDm && config.requireMention && !mentionRegex.containsMatchIn(innerEvent.content)) {
+                    if (!mapping.isDm && config.requireMention && !mentionsSelf(innerEvent)) {
                         return result
                     }
                     deliveries += BridgeInboundMessage(

@@ -109,13 +109,14 @@ class GizaBridgeIntegrationTest {
         group: MlsGroup,
         routingId: HexKey,
         text: String,
+        tags: Array<Array<String>> = emptyArray(),
     ): GroupEvent {
         val rumor = RumorAssembler.assembleRumor(
             pubKey = sender.pubKey,
             ev = EventTemplate<Event>(
                 createdAt = TimeUtils.now(),
                 kind = ChatEvent.KIND,
-                tags = emptyArray(),
+                tags = tags,
                 content = text,
             ),
         )
@@ -359,10 +360,38 @@ class GizaBridgeIntegrationTest {
             //  - Non-allowlisted Bob with mention -> ignored
             engine.handleGroupEvent(buildChatGroupEvent(bob, bobGroup, routingId, "@civilist-ops sneak"))
             assertEquals(0, received.size)
-            //  - Allowlisted Kemal with mention -> delivered & agent replies at epoch+1!
-            engine.handleGroupEvent(buildChatGroupEvent(kemal, kemalAfterAdd, routingId, "@civilist-ops ping"))
+            //  - Allowlisted Kemal mentioning a different pubkey via p-tag -> ignored!
+            engine.handleGroupEvent(
+                buildChatGroupEvent(
+                    kemal,
+                    kemalAfterAdd,
+                    routingId,
+                    "hey other member",
+                    tags = arrayOf(arrayOf("p", kg.pubKey.lowercase())),
+                )
+            )
+            assertEquals(0, received.size)
+            //  - Allowlisted Kemal with p-tag mention (no literal @name) -> delivered!
+            engine.handleGroupEvent(
+                buildChatGroupEvent(
+                    kemal,
+                    kemalAfterAdd,
+                    routingId,
+                    "ping via p-tag",
+                    tags = arrayOf(arrayOf("p", engine.pubkeyHex)),
+                )
+            )
             assertEquals(1, received.size)
-            assertEquals("@civilist-ops ping", received[0].text)
+            assertEquals("ping via p-tag", received[0].text)
+            //  - Allowlisted Kemal with NIP-27 nprofile mention (no p-tag, no literal @name) -> delivered!
+            val nprofileMention = "nostr:${com.vitorpamplona.quartz.nip19Bech32.entities.NProfile.create(engine.pubkeyHex, null)}"
+            engine.handleGroupEvent(buildChatGroupEvent(kemal, kemalAfterAdd, routingId, "$nprofileMention status?"))
+            assertEquals(2, received.size)
+            assertEquals("$nprofileMention status?", received[1].text)
+            //  - Allowlisted Kemal with plain-text @name fallback -> delivered & agent replies at epoch+1!
+            engine.handleGroupEvent(buildChatGroupEvent(kemal, kemalAfterAdd, routingId, "@civilist-ops ping"))
+            assertEquals(3, received.size)
+            assertEquals("@civilist-ops ping", received[2].text)
             val groupReply = engine.sendMessage(roomId, "pong at epoch ${epochAfterJoin + 1}")
             assertEquals("pong at epoch ${epochAfterJoin + 1}", decryptChatText(kemalAfterAdd, groupReply))
             assertEquals("pong at epoch ${epochAfterJoin + 1}", decryptChatText(bobGroup, groupReply))
