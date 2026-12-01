@@ -103,6 +103,19 @@ interface FrostSigningRepository {
     ): FrostSigningSession?
 
     /**
+     * Opens a signing session originated by an external NIP-46 client without auto-approving
+     * the coordinator's own share, so `t` real admins must explicitly approve the request.
+     */
+    suspend fun proposeExternalSigning(
+        localChatRoom: LocalChatRoom,
+        userPublicKey: HexKey,
+        kind: Kind,
+        tags: Array<Array<String>>,
+        content: String,
+        createdAt: Long,
+    ): FrostSigningSession? = null
+
+    /**
      * Opens one session over several events, so a group answers once instead of
      * once per event.
      *
