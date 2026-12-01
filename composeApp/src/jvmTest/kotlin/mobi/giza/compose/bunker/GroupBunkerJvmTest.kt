@@ -16,6 +16,7 @@ import com.vitorpamplona.quartz.nip46RemoteSigner.BunkerRequestNip44Decrypt
 import com.vitorpamplona.quartz.nip46RemoteSigner.BunkerRequestNip44Encrypt
 import com.vitorpamplona.quartz.nip46RemoteSigner.BunkerRequestPing
 import com.vitorpamplona.quartz.nip46RemoteSigner.BunkerRequestSign
+import com.vitorpamplona.quartz.nip46RemoteSigner.BunkerRequestSwitchRelays
 import com.vitorpamplona.quartz.nip46RemoteSigner.BunkerResponse
 import com.vitorpamplona.quartz.nip46RemoteSigner.BunkerResponseError
 import com.vitorpamplona.quartz.nip46RemoteSigner.BunkerResponseEvent
@@ -390,7 +391,11 @@ class GroupBunkerJvmTest {
         val processor = BunkerRequestProcessor(signer = groupSigner, relays = { emptySet() }, authorizer = authorizer)
         val appPubKey = KeyPair().pubKey.toHexKey()
 
-        // 1. Wrong or missing secret rejected.
+        // 1. Pre-connect switch_relays (as sent by nak/go-nostr) is answered without pairing
+        // the client, and wrong/missing secrets are rejected fail-closed.
+        val preSwitch = processor.process(appPubKey, BunkerRequestSwitchRelays(id = "pre-connect-switch"))
+        assertEquals("pre-connect-switch", preSwitch.id)
+        assertFalse(authorizer.isPaired(appPubKey))
         assertIs<BunkerResponseError>(
             processor.process(appPubKey, BunkerRequestConnect(id = "bad1", remoteKey = groupSigningPubKey, secret = "wrong"))
         )
