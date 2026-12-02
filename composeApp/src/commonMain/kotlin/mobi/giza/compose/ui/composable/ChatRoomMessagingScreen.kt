@@ -4,6 +4,7 @@ import androidx.compose.runtime.remember
 import mobi.giza.compose.GizaRuntime
 import mobi.giza.compose.database.repository.DisappearingSettingsStore
 import mobi.giza.compose.ui.composable.navigation.routes.DisappearingMessagesRoute
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -21,6 +22,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.text.input.InputTransformation
 import androidx.compose.foundation.text.input.OutputTransformation
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.rememberTextFieldState
@@ -81,6 +83,7 @@ import mobi.giza.compose.ui.composable.widgets.profile.ProfileColor
 import androidx.lifecycle.viewmodel.compose.viewModel
 import mobi.giza.compose.database.model.ChatRoom
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
+import mobi.giza.compose.database.model.intermdiate.LocalParticipant
 import mobi.giza.compose.repository.ChatRepository
 import mobi.giza.compose.repository.DkgRepository
 import mobi.giza.compose.repository.FrostSigningRepository
@@ -549,6 +552,14 @@ fun ChatRoomMessagingScreen(
                                             }
                                         },
                                     state = textFieldState,
+                                    inputTransformation = if (directMessageRecipient == null) {
+                                        mentionAutoResolveInputTransformation(
+                                            participantsProvider = { chatMessageListViewModel.participants },
+                                            activeUserPublicKey = activeUserPublicKey,
+                                        )
+                                    } else {
+                                        null
+                                    },
                                     outputTransformation = OutputTransformation {
                                         val spans = ChatMentions.findMentionSpans(originalText)
                                         var delta = 0
@@ -855,6 +866,46 @@ internal fun removeMentionFromComposer(
             selection.start.coerceIn(0, length),
             selection.end.coerceIn(0, length),
         )
+    }
+}
+
+/**
+ * Composer [InputTransformation] that auto-resolves unambiguous plain `@handle` mentions
+ * into canonical NIP-27 `nostr:npub1…` tokens when pasting text or finishing a handle
+ * with whitespace/punctuation, while leaving mid-word typing, code blocks, inline code,
+ * standalone JSON, and ambiguous names untouched.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+internal fun mentionAutoResolveInputTransformation(
+    participantsProvider: () -> List<LocalParticipant>,
+    activeUserPublicKey: HexKey,
+): InputTransformation = InputTransformation {
+    if (changes.changeCount == 0) return@InputTransformation
+    var isMultiCharInsert = false
+    var insertedBoundary = false
+    for (index in 0 until changes.changeCount) {
+        val inserted = changes.getRange(index)
+        if (inserted.length > 1) {
+            isMultiCharInsert = true
+        } else if (inserted.length == 1 && inserted.start < length) {
+            val ch = charAt(inserted.start)
+            if (ch.isWhitespace() || ch in ChatMentions.TRAILING_HANDLE_PUNCTUATION) {
+                insertedBoundary = true
+            }
+        }
+    }
+    if (!isMultiCharInsert && !insertedBoundary) return@InputTransformation
+
+    val spans = ChatMentions.findResolvableHandleMentions(
+        text = asCharSequence(),
+        participants = participantsProvider(),
+        activeUserPublicKey = activeUserPublicKey,
+        requireTrailingBoundary = !isMultiCharInsert,
+    )
+    if (spans.isEmpty()) return@InputTransformation
+
+    for (span in spans.asReversed()) {
+        replace(span.startIndex, span.endIndexExclusive, ChatMentions.formatMentionToken(span.pubkeyHex))
     }
 }
 

@@ -7,6 +7,8 @@ import com.vitorpamplona.quartz.nip01Core.tags.people.PTag
 import com.vitorpamplona.quartz.nip19Bech32.Nip19Parser
 import com.vitorpamplona.quartz.nip19Bech32.entities.NProfile
 import com.vitorpamplona.quartz.nip19Bech32.entities.NPub
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import mobi.giza.compose.database.model.intermdiate.LocalParticipant
 import mobi.giza.compose.extensions.toNpub
 
@@ -37,6 +39,202 @@ object ChatMentions {
         "nostr:(?:npub1|nprofile1)[023456789acdefghjklmnpqrstuvwxyz]+",
         RegexOption.IGNORE_CASE,
     )
+
+    internal const val TRAILING_HANDLE_PUNCTUATION = ".,;:!?)]}\"'"
+
+    /** Returns true when [content] (ignoring outer whitespace) is a standalone valid JSON object. */
+    fun isStandaloneJsonObject(content: String): Boolean {
+        val trimmed = content.trim()
+        if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) return false
+        return runCatching { Json.parseToJsonElement(trimmed) is JsonObject }.getOrDefault(false)
+    }
+
+    /**
+     * Returns character index ranges of fenced code blocks (backtick or tilde fences,
+     * including nested or unclosed fences) and inline backtick code spans in [content].
+     */
+    fun protectedCodeRanges(content: String): List<IntRange> {
+        val ranges = mutableListOf<IntRange>()
+        val n = content.length
+        var i = 0
+        while (i < n) {
+            val atLineStart = i == 0 || content[i - 1] == '\n'
+            if (atLineStart) {
+                var indent = 0
+                while (i + indent < n && indent < 3 && content[i + indent] == ' ') {
+                    indent++
+                }
+                val fenceStart = i + indent
+                if (fenceStart < n && (content[fenceStart] == '`' || content[fenceStart] == '~')) {
+                    val fenceChar = content[fenceStart]
+                    var fenceLen = 0
+                    while (fenceStart + fenceLen < n && content[fenceStart + fenceLen] == fenceChar) {
+                        fenceLen++
+                    }
+                    if (fenceLen >= 3) {
+                        var lineEnd = content.indexOf('\n', fenceStart + fenceLen)
+                        if (lineEnd == -1) lineEnd = n
+                        val info = content.substring(fenceStart + fenceLen, lineEnd)
+                        val validFence = fenceChar != '`' || !info.contains('`')
+                        if (validFence) {
+                            var cursor = if (lineEnd < n) lineEnd + 1 else n
+                            var blockEnd = n
+                            while (cursor < n) {
+                                var closeIndent = 0
+                                while (cursor + closeIndent < n && closeIndent < 3 && content[cursor + closeIndent] == ' ') {
+                                    closeIndent++
+                                }
+                                val closeStart = cursor + closeIndent
+                                var closeLen = 0
+                                while (closeStart + closeLen < n && content[closeStart + closeLen] == fenceChar) {
+                                    closeLen++
+                                }
+                                var nextNl = content.indexOf('\n', closeStart + closeLen)
+                                if (nextNl == -1) nextNl = n
+                                val trailing = content.substring(closeStart + closeLen, nextNl)
+                                if (closeLen >= fenceLen && trailing.all { it == ' ' || it == '\t' || it == '\r' }) {
+                                    blockEnd = if (nextNl < n) nextNl + 1 else n
+                                    break
+                                }
+                                cursor = if (nextNl < n) nextNl + 1 else n
+                            }
+                            ranges.add(i until blockEnd)
+                            i = blockEnd
+                            continue
+                        }
+                    }
+                }
+            }
+
+            if (content[i] == '`') {
+                var tickLen = 0
+                while (i + tickLen < n && content[i + tickLen] == '`') {
+                    tickLen++
+                }
+                val delimiter = "`".repeat(tickLen)
+                var searchFrom = i + tickLen
+                var closeIndex = -1
+                while (searchFrom < n) {
+                    val found = content.indexOf(delimiter, searchFrom)
+                    if (found == -1) break
+                    val beforeOk = found == i + tickLen || content[found - 1] != '`'
+                    val afterOk = found + tickLen >= n || content[found + tickLen] != '`'
+                    if (beforeOk && afterOk) {
+                        closeIndex = found
+                        break
+                    }
+                    var runEnd = found + tickLen
+                    while (runEnd < n && content[runEnd] == '`') runEnd++
+                    searchFrom = runEnd
+                }
+                if (closeIndex != -1) {
+                    val spanEnd = closeIndex + tickLen
+                    ranges.add(i until spanEnd)
+                    i = spanEnd
+                    continue
+                } else {
+                    i += tickLen
+                    continue
+                }
+            }
+            i++
+        }
+        return ranges
+    }
+
+    /**
+     * Finds unambiguous plain `@handle` mentions in [text] matching exactly one active,
+     * non-deleted, non-self participant's `userName` or `displayName` (case-insensitively).
+     *
+     * Skips fenced code blocks, inline code spans, standalone JSON objects, mid-word `@`
+     * (e.g., emails), ambiguous handles shared by multiple members, and existing NIP-27 tokens.
+     * When [requireTrailingBoundary] is true, only resolves tokens followed by whitespace
+     * or trailing punctuation so typing a prefix does not convert mid-word.
+     */
+    fun findResolvableHandleMentions(
+        text: CharSequence,
+        participants: List<LocalParticipant>,
+        activeUserPublicKey: HexKey,
+        requireTrailingBoundary: Boolean = false,
+    ): List<MentionSpan> {
+        val raw = text.toString()
+        if (raw.isEmpty() || '@' !in raw) return emptyList()
+        if (isStandaloneJsonObject(raw)) return emptyList()
+
+        val handleCandidates = linkedMapOf<String, MutableSet<HexKey>>()
+        for (member in participants) {
+            if (member.participant.deletedAt != null) continue
+            val pubkey = member.participant.participantPublicKey.lowercase()
+            if (pubkey.equals(activeUserPublicKey, ignoreCase = true)) continue
+            val profile = member.profile ?: continue
+            val handles = listOfNotNull(profile.userName?.trim(), profile.displayName?.trim())
+                .filter { it.isNotEmpty() && it.none(Char::isWhitespace) }
+            for (handle in handles) {
+                handleCandidates.getOrPut(handle.lowercase()) { linkedSetOf() }.add(pubkey)
+            }
+        }
+        val uniqueHandles = handleCandidates
+            .filterValues { it.size == 1 }
+            .mapValues { it.value.first() }
+        if (uniqueHandles.isEmpty()) return emptyList()
+
+        val protectedRanges = protectedCodeRanges(raw)
+        val existingNip27 = findMentionSpans(raw)
+        val spans = mutableListOf<MentionSpan>()
+        val n = raw.length
+        var i = 0
+        while (i < n) {
+            if (raw[i] == '@' && (i == 0 || raw[i - 1].isWhitespace())) {
+                var runEnd = i + 1
+                while (runEnd < n && !raw[runEnd].isWhitespace()) {
+                    runEnd++
+                }
+                if (runEnd > i + 1) {
+                    var candidateEnd = runEnd
+                    var matchedPubkey: HexKey? = null
+                    while (candidateEnd > i + 1) {
+                        val candidate = raw.substring(i + 1, candidateEnd).lowercase()
+                        val hit = uniqueHandles[candidate]
+                        if (hit != null) {
+                            matchedPubkey = hit
+                            break
+                        }
+                        if (raw[candidateEnd - 1] !in TRAILING_HANDLE_PUNCTUATION) {
+                            break
+                        }
+                        candidateEnd--
+                    }
+                    if (matchedPubkey != null) {
+                        val boundaryOk = !requireTrailingBoundary || (
+                            candidateEnd < n && (
+                                raw[candidateEnd].isWhitespace() ||
+                                    raw[candidateEnd] in TRAILING_HANDLE_PUNCTUATION
+                                )
+                            )
+                        val overlapsProtected = protectedRanges.any { range ->
+                            i <= range.last && (candidateEnd - 1) >= range.first
+                        }
+                        val overlapsNip27 = existingNip27.any { existing ->
+                            i < existing.endIndexExclusive && candidateEnd > existing.startIndex
+                        }
+                        if (boundaryOk && !overlapsProtected && !overlapsNip27) {
+                            spans.add(
+                                MentionSpan(
+                                    startIndex = i,
+                                    endIndexExclusive = candidateEnd,
+                                    pubkeyHex = matchedPubkey,
+                                )
+                            )
+                        }
+                    }
+                    i = runEnd
+                    continue
+                }
+            }
+            i++
+        }
+        return spans
+    }
 
     /**
      * Returns the active `@query` immediately preceding [cursor] if `@` begins the
