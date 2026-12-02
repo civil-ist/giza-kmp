@@ -315,20 +315,31 @@ class BridgeProfileEngine(
             addAll(config.relays)
             stateStore.allRooms().forEach { addAll(it.relays) }
         }
-        val filters = buildList {
-            add(BridgeSubscriptionFilter(kinds = listOf(GiftWrapEvent.KIND), pTags = listOf(pubkeyHex)))
-            val routingIds = stateStore.allRooms().map { it.routingId }.distinct()
-            if (routingIds.isNotEmpty()) {
-                add(BridgeSubscriptionFilter(kinds = listOf(GroupEvent.KIND), hTags = routingIds))
-            }
-        }
+        // Keep restricted kind:1059 gift wraps in their own REQ so NIP-42 relays (e.g. wok)
+        // always trigger AUTH challenges instead of silently dropping kind:1059 inside a
+        // mixed REQ alongside unrestricted kind:445 filters.
         transport.updateSubscription(
             subscriptionId = "giza-${config.name}",
             relays = allRelays,
-            filters = filters,
+            filters = listOf(
+                BridgeSubscriptionFilter(kinds = listOf(GiftWrapEvent.KIND), pTags = listOf(pubkeyHex)),
+            ),
             signer = signer,
         ) { event ->
             handleRelayEvent(event)
+        }
+        val routingIds = stateStore.allRooms().map { it.routingId }.distinct()
+        if (routingIds.isNotEmpty()) {
+            transport.updateSubscription(
+                subscriptionId = "giza-${config.name}-groups",
+                relays = allRelays,
+                filters = listOf(
+                    BridgeSubscriptionFilter(kinds = listOf(GroupEvent.KIND), hTags = routingIds),
+                ),
+                signer = signer,
+            ) { event ->
+                handleRelayEvent(event)
+            }
         }
     }
 
