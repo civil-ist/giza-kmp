@@ -33,6 +33,7 @@ import mobi.giza.compose.database.model.types.FrostSigningSubject
 import mobi.giza.compose.database.model.types.SynchronizationFilter
 import mobi.giza.compose.extensions.shortened
 import mobi.giza.compose.managers.FrostSigningManager
+import mobi.giza.compose.nostr.ChatThreads
 import mobi.giza.compose.nostr.MemberProfileSync
 import mobi.giza.compose.nostr.Nip17Filters
 import mobi.giza.compose.nostr.Relays
@@ -70,6 +71,10 @@ class ChatMessageListViewModel(
 
     /** The message whose actions are open, or null. One at a time. */
     var openMessageActionsFor: Long? by mutableStateOf(null)
+        private set
+
+    /** The root `marmotInnerEventId` of the currently open Slack-style thread pane, or null. */
+    var activeThreadRootEventId: HexKey? by mutableStateOf(null)
         private set
 
     /**
@@ -187,6 +192,35 @@ class ChatMessageListViewModel(
 
     fun openMessageActions(chatMessageId: Long?) {
         openMessageActionsFor = chatMessageId
+    }
+
+    fun openThread(rootEventId: HexKey) {
+        val normalized = ChatThreads.normalizeEventIdOrNull(rootEventId) ?: return
+        activeThreadRootEventId = normalized
+        openMessageActionsFor = null
+    }
+
+    fun closeThread() {
+        activeThreadRootEventId = null
+    }
+
+    /**
+     * Resolves the currently open thread (including a brand-new thread with zero replies)
+     * from a loaded transcript snapshot.
+     */
+    fun resolveActiveThread(
+        partitioned: ChatThreads.PartitionedTranscript,
+    ): ChatThreads.ThreadData? {
+        val rootId = activeThreadRootEventId ?: return null
+        partitioned.threadsByRootId[rootId]?.let { return it }
+        val root = partitioned.mainMessages.firstOrNull {
+            ChatThreads.normalizeEventIdOrNull(it.chatMessage.marmotInnerEventId) == rootId
+        } ?: return null
+        return ChatThreads.ThreadData(
+            root = root,
+            replies = emptyList(),
+            lastReplyAt = root.chatMessage.createdAt,
+        )
     }
 
     /** Live room membership and profiles, updated while this conversation stays open. */
@@ -481,6 +515,23 @@ class ChatMessageListViewModel(
                     text = text,
                     localChatRoom = localChatRoom,
                     directMessageRecipientPublicKey = recipient?.participantPublicKey
+                )
+            }
+        }
+    }
+
+    fun sendThreadReply(rootEventId: HexKey, textFieldState: TextFieldState) {
+        val normalizedRoot = ChatThreads.normalizeEventIdOrNull(rootEventId) ?: return
+        if (textFieldState.text.isNotBlank()) {
+            val text = textFieldState.text.toString()
+            textFieldState.clearText()
+
+            viewModelScope.launch(Dispatchers.IO) {
+                chatRepository.sendChatMessage(
+                    text = text,
+                    localChatRoom = localChatRoom,
+                    directMessageRecipientPublicKey = null,
+                    threadRootEventId = normalizedRoot,
                 )
             }
         }

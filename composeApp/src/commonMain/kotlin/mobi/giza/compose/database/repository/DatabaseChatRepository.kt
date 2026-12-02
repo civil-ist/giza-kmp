@@ -616,7 +616,8 @@ class DatabaseChatRepository(
         text: String,
         localChatRoom: LocalChatRoom,
         messageType: Kind,
-        directMessageRecipientPublicKey: HexKey?
+        directMessageRecipientPublicKey: HexKey?,
+        threadRootEventId: HexKey?,
     ) {
         logger.i("sendChatMessage($text): $localChatRoom")
         val mlsGroup = localChatRoom.chatRoom.toMlsGroup()
@@ -650,6 +651,12 @@ class DatabaseChatRepository(
                 else -> messageType
             }
 
+            val normalizedThreadRootId = if (directMessageRecipient == null) {
+                mobi.giza.compose.nostr.ChatThreads.normalizeEventIdOrNull(threadRootEventId)
+            } else {
+                null
+            }
+
             val marmotInnerEventTags = directMessageRecipient?.let { recipient ->
                 arrayOf(
                     PTag.assemble(
@@ -657,15 +664,18 @@ class DatabaseChatRepository(
                         recipient.relayHint?.let { NormalizedRelayUrl(it) }
                     )
                 )
-            } ?: mobi.giza.compose.nostr.ChatMentions.assembleMentionTags(
-                text = text,
-                relayHintFor = { pubkey ->
-                    localChatRoom.localParticipants
-                        .firstOrNull { it.participant.participantPublicKey.equals(pubkey, ignoreCase = true) }
-                        ?.participant
-                        ?.relayHint
-                }
-            )
+            } ?: (
+                mobi.giza.compose.nostr.ChatThreads.assembleThreadTags(normalizedThreadRootId) +
+                    mobi.giza.compose.nostr.ChatMentions.assembleMentionTags(
+                        text = text,
+                        relayHintFor = { pubkey ->
+                            localChatRoom.localParticipants
+                                .firstOrNull { it.participant.participantPublicKey.equals(pubkey, ignoreCase = true) }
+                                ?.participant
+                                ?.relayHint
+                        }
+                    )
+                )
 
             // For a direct message the queued row IS the rumor the wrap will carry, so
             // this id is the one the recipient arrives at after unwrapping -- and, on the
@@ -709,7 +719,8 @@ class DatabaseChatRepository(
                     } else {
                         "message"
                     },
-                    directMessageRecipientPublicKey = directMessageRecipient?.participantPublicKey
+                    directMessageRecipientPublicKey = directMessageRecipient?.participantPublicKey,
+                    threadRootEventId = normalizedThreadRootId,
                 )
             )
         } else {

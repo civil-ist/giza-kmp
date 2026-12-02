@@ -1,0 +1,361 @@
+package mobi.giza.compose.ui.composable.widgets.chat
+
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.vitorpamplona.quartz.nip01Core.core.HexKey
+import kotlinx.coroutines.launch
+import mobi.giza.compose.database.model.intermdiate.LocalChatMessage
+import mobi.giza.compose.extensions.toFormattedTimeAndDateString
+import mobi.giza.compose.nostr.ChatThreads
+import mobi.giza.compose.resources.Res
+import mobi.giza.compose.resources.close_thread
+import mobi.giza.compose.resources.copy_message
+import mobi.giza.compose.resources.message_copied
+import mobi.giza.compose.resources.thread_n_replies
+import mobi.giza.compose.resources.thread_no_replies_yet
+import mobi.giza.compose.resources.thread_one_reply
+import mobi.giza.compose.resources.thread_reply_placeholder
+import mobi.giza.compose.resources.thread_title
+import mobi.giza.compose.resources.you
+import mobi.giza.compose.ui.composable.ChatMessageComposer
+import mobi.giza.compose.ui.composable.widgets.Decorative
+import mobi.giza.compose.ui.composable.widgets.LocalSnackbarHostState
+import mobi.giza.compose.ui.composable.widgets.VerticalLazyListScrollbar
+import mobi.giza.compose.ui.composable.widgets.profile.ProfileColor
+import mobi.giza.compose.ui.theme.spacing
+import mobi.giza.compose.ui.view.model.ChatMessageListViewModel
+import org.jetbrains.compose.resources.stringResource
+
+/**
+ * Slack-style thread view showing a root group message pinned at the top, its
+ * chronological replies with a Desktop scrollbar, and a full mention-aware composer.
+ */
+@Composable
+fun ChatThreadPanel(
+    viewModel: ChatMessageListViewModel,
+    activeUserPublicKey: HexKey,
+    thread: ChatThreads.ThreadData,
+    compactMode: Boolean,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val rootEventId = ChatThreads.normalizeEventIdOrNull(thread.root.chatMessage.marmotInnerEventId)
+    val threadTextFieldState = remember(rootEventId) { TextFieldState() }
+    val listState = rememberLazyListState()
+    val clipboardManager = LocalClipboardManager.current
+    val snackbarHostState = LocalSnackbarHostState.current
+    val coroutineScope = rememberCoroutineScope()
+    val copiedMessageNotice = stringResource(Res.string.message_copied)
+
+    LaunchedEffect(rootEventId, thread.replies.size) {
+        if (thread.replies.isNotEmpty()) {
+            // Item 0 is the root message + divider, replies start at index 1.
+            listState.animateScrollToItem(thread.replies.size)
+        }
+    }
+
+    val copyMessage: (LocalChatMessage) -> Unit = { localMsg ->
+        val plain = formatChatMessageForClipboard(
+            content = localMsg.chatMessage.content,
+            resolveName = viewModel::nameFor,
+        )
+        clipboardManager.setText(AnnotatedString(plain))
+        coroutineScope.launch {
+            snackbarHostState.currentSnackbarData?.dismiss()
+            snackbarHostState.showSnackbar(copiedMessageNotice)
+        }
+    }
+
+    Surface(
+        modifier = modifier.fillMaxSize(),
+        color = MaterialTheme.colorScheme.surface,
+    ) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            // Thread header bar
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(
+                        horizontal = MaterialTheme.spacing.space100,
+                        vertical = MaterialTheme.spacing.space75,
+                    ),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.space75),
+            ) {
+                if (compactMode) {
+                    IconButton(onClick = onClose) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = stringResource(Res.string.close_thread),
+                        )
+                    }
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(Res.string.thread_title),
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (thread.replyCount > 0) {
+                        val replyLabel = if (thread.replyCount == 1) {
+                            stringResource(Res.string.thread_one_reply)
+                        } else {
+                            stringResource(Res.string.thread_n_replies, thread.replyCount)
+                        }
+                        Text(
+                            text = replyLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                if (!compactMode) {
+                    IconButton(onClick = onClose) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = stringResource(Res.string.close_thread),
+                        )
+                    }
+                }
+            }
+
+            HorizontalDivider()
+
+            // Root message + chronological replies
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+            ) {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = MaterialTheme.spacing.space125),
+                    verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.space100),
+                ) {
+                    item(key = "thread-root") {
+                        Spacer(modifier = Modifier.height(MaterialTheme.spacing.space100))
+                        ThreadMessageCard(
+                            localChatMessage = thread.root,
+                            viewModel = viewModel,
+                            isRoot = true,
+                            onCopy = { copyMessage(thread.root) },
+                        )
+                        Spacer(modifier = Modifier.height(MaterialTheme.spacing.space100))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.space100),
+                        ) {
+                            val dividerLabel = when (thread.replyCount) {
+                                0 -> stringResource(Res.string.thread_no_replies_yet)
+                                1 -> stringResource(Res.string.thread_one_reply)
+                                else -> stringResource(Res.string.thread_n_replies, thread.replyCount)
+                            }
+                            Text(
+                                text = dividerLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            HorizontalDivider(modifier = Modifier.weight(1f))
+                        }
+                    }
+
+                    items(
+                        items = thread.replies,
+                        key = { it.chatMessage.id },
+                    ) { reply ->
+                        ThreadMessageCard(
+                            localChatMessage = reply,
+                            viewModel = viewModel,
+                            isRoot = false,
+                            onCopy = { copyMessage(reply) },
+                        )
+                    }
+
+                    item(key = "thread-bottom-spacer") {
+                        Spacer(modifier = Modifier.height(MaterialTheme.spacing.space100))
+                    }
+                }
+
+                VerticalLazyListScrollbar(
+                    listState = listState,
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .fillMaxHeight(),
+                )
+            }
+
+            // Thread reply composer (full @mention picker, pills, paste auto-resolve, Enter-to-send)
+            if (rootEventId != null) {
+                ChatMessageComposer(
+                    viewModel = viewModel,
+                    activeUserPublicKey = activeUserPublicKey,
+                    textFieldState = threadTextFieldState,
+                    directMessageRecipient = null,
+                    placeholderText = stringResource(Res.string.thread_reply_placeholder),
+                    onSend = {
+                        viewModel.sendThreadReply(
+                            rootEventId = rootEventId,
+                            textFieldState = threadTextFieldState,
+                        )
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ThreadMessageCard(
+    localChatMessage: LocalChatMessage,
+    viewModel: ChatMessageListViewModel,
+    isRoot: Boolean,
+    onCopy: () -> Unit,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isHovered by interactionSource.collectIsHoveredAsState()
+    var menuExpanded by remember { mutableStateOf(false) }
+    val canCopy = localChatMessage.chatMessage.content.isNotBlank()
+    val authorName = if (localChatMessage.chatMessage.isUserMessage) {
+        stringResource(Res.string.you)
+    } else {
+        localChatMessage.profile?.humanReadableNameOrPubkey()
+            ?: localChatMessage.chatMessage.senderPublicKey
+    }
+    val authorColor = if (localChatMessage.chatMessage.isUserMessage) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        ProfileColor.fromPublicKey(localChatMessage.chatMessage.senderPublicKey)
+    }
+
+    Box(modifier = Modifier.fillMaxWidth()) {
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .hoverable(interactionSource),
+            onClick = {
+                if (canCopy) {
+                    menuExpanded = true
+                }
+            },
+            colors = CardDefaults.cardColors(
+                containerColor = if (isRoot) {
+                    MaterialTheme.colorScheme.surfaceContainerHigh
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainerLow
+                },
+            ),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(MaterialTheme.spacing.space125),
+                verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.space50),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = authorName,
+                        color = authorColor,
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (canCopy && isHovered) {
+                        IconButton(onClick = onCopy) {
+                            Icon(
+                                imageVector = Icons.Default.ContentCopy,
+                                contentDescription = stringResource(Res.string.copy_message),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                }
+
+                SelectionContainer {
+                    Text(
+                        text = formatChatContentWithMentions(
+                            content = localChatMessage.chatMessage.content,
+                            resolveName = viewModel::nameFor,
+                        ),
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+
+                Text(
+                    text = localChatMessage.chatMessage.createdAt.toFormattedTimeAndDateString(),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+
+        DropdownMenu(
+            expanded = menuExpanded,
+            onDismissRequest = { menuExpanded = false },
+        ) {
+            DropdownMenuItem(
+                text = { Text(stringResource(Res.string.copy_message)) },
+                leadingIcon = {
+                    Icon(Icons.Default.ContentCopy, contentDescription = Decorative)
+                },
+                onClick = {
+                    menuExpanded = false
+                    onCopy()
+                },
+            )
+        }
+    }
+}

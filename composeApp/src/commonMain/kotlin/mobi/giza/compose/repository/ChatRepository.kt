@@ -377,7 +377,8 @@ interface ChatRepository {
         text: String,
         localChatRoom: LocalChatRoom,
         messageType: Kind = ChatMessageEvent.KIND,
-        directMessageRecipientPublicKey: HexKey? = null
+        directMessageRecipientPublicKey: HexKey? = null,
+        threadRootEventId: HexKey? = null,
     )
 
     fun updateChatRoomSubject(publicKey: String, subject: String): ChatRoom?
@@ -694,7 +695,8 @@ interface ChatRepository {
                 text: String,
                 localChatRoom: LocalChatRoom,
                 messageType: Kind,
-                directMessageRecipientPublicKey: HexKey?
+                directMessageRecipientPublicKey: HexKey?,
+                threadRootEventId: HexKey?,
             ) {
                 // TODO("Not yet implemented")
             }
