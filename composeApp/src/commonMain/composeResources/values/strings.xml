@@ -1009,4 +1009,7 @@
     <string name="duration_days">%1$d days</string>
     <string name="duration_one_week">1 week</string>
     <string name="duration_weeks">%1$d weeks</string>
+    <string name="copy_message">Copy message</string>
+    <string name="message_copied">Message copied</string>
+    <string name="remove_mention">Remove mention of %1$s</string>
 </resources>

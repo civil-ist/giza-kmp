@@ -2,10 +2,12 @@ package mobi.giza.compose.nostr
 
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
 import com.vitorpamplona.quartz.nip01Core.core.hexToByteArray
 import com.vitorpamplona.quartz.nip19Bech32.entities.NProfile
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
 import kotlin.time.Instant
 import mobi.giza.compose.database.model.Participant
@@ -13,7 +15,10 @@ import mobi.giza.compose.database.model.Profile
 import mobi.giza.compose.database.model.intermdiate.LocalParticipant
 import mobi.giza.compose.extensions.toNpub
 import mobi.giza.compose.ui.composable.insertMentionIntoComposer
+import mobi.giza.compose.ui.composable.removeMentionFromComposer
 import mobi.giza.compose.ui.composable.widgets.chat.formatChatContentWithMentions
+import mobi.giza.compose.ui.composable.widgets.chat.formatChatMessageForClipboard
+import mobi.giza.compose.ui.composable.widgets.chat.mentionSpanStyle
 
 class ChatMentionsJvmTest {
 
@@ -138,5 +143,56 @@ class ChatMentionsJvmTest {
         assertEquals(expected, state.text.toString())
         assertEquals(expected.length, state.selection.start)
         assertEquals(expected.length, state.selection.end)
+    }
+
+    @Test
+    fun mentionSpanStyleAppliesTintedPillBackgroundAndSemiBoldWeight() {
+        val style = mentionSpanStyle(smokePubkey) { Color(0xFF1A73E8) }
+        assertEquals(Color(0xFF1A73E8), style.color)
+        assertNotEquals(Color.Unspecified, style.background)
+        assertEquals(0.14f, style.background.alpha, 0.01f)
+        assertEquals(FontWeight.SemiBold, style.fontWeight)
+
+        val unspecified = mentionSpanStyle(smokePubkey) { Color.Unspecified }
+        assertEquals(Color.Unspecified, unspecified.background)
+    }
+
+    @Test
+    fun formatMessageForClipboardResolvesMentionsAndPreservesJsonVerbatim() {
+        val smokeToken = ChatMentions.formatMentionToken(smokePubkey)
+        val raw = "$smokeToken approved:\n```civilist-pr-quorum\n{\"pubkey\":\"$smokePubkey\",\"kind\":31980}\n```"
+        val copied = formatChatMessageForClipboard(raw) { key ->
+            if (key == smokePubkey) "giza-smoke" else key
+        }
+        assertEquals(
+            "@giza-smoke approved:\n```civilist-pr-quorum\n{\"pubkey\":\"$smokePubkey\",\"kind\":31980}\n```",
+            copied,
+        )
+    }
+
+    @Test
+    fun removeMentionFromComposerRemovesAllMatchingTokensWithoutLeavingDoubleSpaces() {
+        val smokeToken = ChatMentions.formatMentionToken(smokePubkey)
+        val aliceToken = ChatMentions.formatMentionToken(alicePubkey)
+
+        // Single mention with trailing space -> empty
+        val onlyMention = TextFieldState("$smokeToken ")
+        removeMentionFromComposer(onlyMention, smokePubkey)
+        assertEquals("", onlyMention.text.toString())
+
+        // Leading mention before text -> cleanly trims trailing space
+        val leading = TextFieldState("$smokeToken hello")
+        removeMentionFromComposer(leading, smokePubkey)
+        assertEquals("hello", leading.text.toString())
+
+        // Multiple occurrences of same mention + another mention preserved
+        val mixed = TextFieldState("hi $smokeToken cc $aliceToken ping $smokeToken")
+        removeMentionFromComposer(mixed, smokePubkey)
+        assertEquals("hi cc $aliceToken ping", mixed.text.toString())
+
+        // Non-matching pubkey -> no-op
+        val unchanged = TextFieldState("hi $aliceToken")
+        removeMentionFromComposer(unchanged, bobPubkey)
+        assertEquals("hi $aliceToken", unchanged.text.toString())
     }
 }
