@@ -61,6 +61,7 @@ class BridgeFrostEngine(
         tags: Array<Array<String>>,
         content: String,
     ) -> Unit,
+    private val publishSignedEvent: suspend (Event) -> Unit = {},
     private val onNotify: suspend (BridgeFrostNotification) -> Unit = {},
 ) {
     private val logger = Logger.withTag("BridgeFrostEngine[$profileName]")
@@ -990,6 +991,14 @@ class BridgeFrostEngine(
         )
         store.saveFrost(completed)
         logger.i("Completed FROST signing ${completed.id} (${signedEvents.size} verified event(s))")
+        if (completed.coordinatorPubkey == pubkeyHex.lowercase()) {
+            for (ev in signedEvents) {
+                if (ev.kind in BridgeFrostProtocol.PUBLIC_PUBLISH_KINDS) {
+                    logger.i("Publishing verified FROST kind:${ev.kind} event ${ev.id.take(8)}… to relays")
+                    publishSignedEvent(ev)
+                }
+            }
+        }
         onNotify(
             BridgeFrostNotification(
                 type = "frost_signed",

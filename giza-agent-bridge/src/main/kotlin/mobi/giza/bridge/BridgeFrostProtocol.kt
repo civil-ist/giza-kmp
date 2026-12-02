@@ -57,6 +57,15 @@ object BridgeFrostProtocol {
     const val FROST_FAILURE: Kind = 30325
     const val GROUP_KEY_STATE_KIND: Kind = 30326
     const val FROST_DECLINE: Kind = 30330
+    const val PR_APPROVAL_KIND: Kind = 31980
+
+    /**
+     * Completed FROST-signed event kinds that are intended to be published publicly to
+     * Nostr relays by the session coordinator upon `COMPLETE` (e.g., `kind:31980` PR
+     * quorum attestations for CI / NIP-34 verification). Internal Giza governance kinds
+     * such as `30326` stay strictly private inside NIP-17/Marmot.
+     */
+    val PUBLIC_PUBLISH_KINDS: Set<Kind> = setOf(PR_APPROVAL_KIND)
 
     val FROST_KINDS: Set<Kind> = setOf(
         FROST_PROPOSAL,

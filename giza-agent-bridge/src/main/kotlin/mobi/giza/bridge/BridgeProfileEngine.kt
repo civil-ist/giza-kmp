@@ -123,6 +123,9 @@ class BridgeProfileEngine(
         sendRumor = { transportKind, chatRoomId, recipients, kind, tags, content ->
             queueFrostRumorLocked(transportKind, chatRoomId, recipients, kind, tags, content)
         },
+        publishSignedEvent = { signedEvent ->
+            pendingOutboundPublishes += signedEvent to config.relays
+        },
         onNotify = { note ->
             pendingFrostNotifications += note
         },

@@ -231,6 +231,12 @@ class BridgeFrostIntegrationTest {
         assertTrue(signedEvent.verify(), "Aggregated FROST BIP-340 signature MUST verify with standard Nostr verification")
         assertTrue(notesA.any { it.type == "frost_signed" && it.sessionId == frostSession.id })
         assertTrue(notesB.any { it.type == "frost_signed" && it.sessionId == frostSession.id })
+
+        // Coordinator auto-publishes the verified kind:31980 PR attestation exactly once to relays.
+        val publishedApprovals = bus.published.filter { it.kind == BridgeFrostProtocol.PR_APPROVAL_KIND }
+        assertEquals(1, publishedApprovals.size, "Coordinator must auto-publish kind:31980 exactly once")
+        assertEquals(signedEvent.id, publishedApprovals.single().id)
+        assertTrue(publishedApprovals.single().verify())
     }
 
     @Test
@@ -398,6 +404,13 @@ class BridgeFrostIntegrationTest {
         val signedMarmotEvent = Event.fromJson(doneMarmot.signedEventsJson.single())
         assertEquals(derivedRoomId, signedMarmotEvent.pubKey)
         assertTrue(signedMarmotEvent.verify())
+
+        // Internal kind:30326 birth certificates must NEVER be auto-published publicly;
+        // kind:31980 PR approvals ARE auto-published once by the coordinator.
+        assertTrue(bus.published.none { it.kind == BridgeFrostProtocol.GROUP_KEY_STATE_KIND })
+        val publishedApprovals = bus.published.filter { it.kind == BridgeFrostProtocol.PR_APPROVAL_KIND }
+        assertEquals(1, publishedApprovals.size)
+        assertEquals(signedMarmotEvent.id, publishedApprovals.single().id)
     }
 
     @Test
