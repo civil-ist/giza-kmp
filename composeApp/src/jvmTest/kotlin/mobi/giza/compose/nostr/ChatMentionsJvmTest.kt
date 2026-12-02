@@ -158,16 +158,45 @@ class ChatMentionsJvmTest {
     }
 
     @Test
-    fun formatMessageForClipboardResolvesMentionsAndPreservesJsonVerbatim() {
+    fun formatMessageForClipboardResolvesProseMentionsAndPreservesCodeAndJsonVerbatim() {
         val smokeToken = ChatMentions.formatMentionToken(smokePubkey)
-        val raw = "$smokeToken approved:\n```civilist-pr-quorum\n{\"pubkey\":\"$smokePubkey\",\"kind\":31980}\n```"
-        val copied = formatChatMessageForClipboard(raw) { key ->
-            if (key == smokePubkey) "giza-smoke" else key
+        val aliceToken = ChatMentions.formatMentionToken(alicePubkey)
+        val resolve: (String) -> String = { key ->
+            when (key) {
+                smokePubkey -> "giza-smoke"
+                alicePubkey -> "Alice"
+                else -> key
+            }
         }
-        assertEquals(
-            "@giza-smoke approved:\n```civilist-pr-quorum\n{\"pubkey\":\"$smokePubkey\",\"kind\":31980}\n```",
-            copied,
-        )
+
+        // Fenced signed JSON containing an actual NIP-27 token + inline code token + prose mentions before and after
+        val fenced = """
+            $smokeToken approved (token `$smokeToken`):
+            ```civilist-pr-quorum
+            {"pubkey":"$smokePubkey","kind":31980,"content":"{\"summary\":\"co-signed with $aliceToken\"}"}
+            ```
+            cc $aliceToken
+        """.trimIndent()
+        val expectedFenced = """
+            @giza-smoke approved (token `$smokeToken`):
+            ```civilist-pr-quorum
+            {"pubkey":"$smokePubkey","kind":31980,"content":"{\"summary\":\"co-signed with $aliceToken\"}"}
+            ```
+            cc @Alice
+        """.trimIndent()
+        assertEquals(expectedFenced, formatChatMessageForClipboard(fenced, resolve))
+
+        // Standalone raw JSON event containing a NIP-27 token must stay 100% verbatim
+        val rawJson = """{"kind":31980,"content":"{\"summary\":\"reviewed by $smokeToken\"}"}"""
+        assertEquals(rawJson, formatChatMessageForClipboard(rawJson, resolve))
+
+        // Non-JSON prose with curly braces (e.g. room names) still resolves mentions
+        val braceProse = "{Civilist PR Review} ping $smokeToken {done}"
+        assertEquals("{Civilist PR Review} ping @giza-smoke {done}", formatChatMessageForClipboard(braceProse, resolve))
+
+        // Unclosed fence protects remaining payload verbatim
+        val unclosed = "$smokeToken:\n```json\n{\"note\":\"$aliceToken\"}"
+        assertEquals("@giza-smoke:\n```json\n{\"note\":\"$aliceToken\"}", formatChatMessageForClipboard(unclosed, resolve))
     }
 
     @Test
