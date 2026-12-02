@@ -650,7 +650,15 @@ class DatabaseChatRepository(
                         recipient.relayHint?.let { NormalizedRelayUrl(it) }
                     )
                 )
-            } ?: emptyArray()
+            } ?: mobi.giza.compose.nostr.ChatMentions.assembleMentionTags(
+                text = text,
+                relayHintFor = { pubkey ->
+                    localChatRoom.localParticipants
+                        .firstOrNull { it.participant.participantPublicKey.equals(pubkey, ignoreCase = true) }
+                        ?.participant
+                        ?.relayHint
+                }
+            )
 
             // For a direct message the queued row IS the rumor the wrap will carry, so
             // this id is the one the recipient arrives at after unwrapping -- and, on the

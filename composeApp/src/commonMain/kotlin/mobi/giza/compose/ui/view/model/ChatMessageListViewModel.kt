@@ -19,11 +19,14 @@ import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip17Dm.settings.DmRelayListEvent
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.launch
 import mobi.giza.compose.database.model.NegentropySynchronizeRequest
 import mobi.giza.compose.database.model.Participant
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
+import mobi.giza.compose.database.model.intermdiate.LocalParticipant
 import mobi.giza.compose.database.model.types.DkgApprovalStep
 import mobi.giza.compose.database.model.types.DkgRitualStage
 import mobi.giza.compose.database.model.types.FrostSigningSubject
@@ -186,10 +189,16 @@ class ChatMessageListViewModel(
         openMessageActionsFor = chatMessageId
     }
 
+    /** Live room membership and profiles, updated while this conversation stays open. */
+    var participants: List<LocalParticipant> by mutableStateOf(localChatRoom.localParticipants)
+        private set
+
+    private var participantsObserver: Job? = null
+
     /** The member behind a pubkey, if they are in this room. */
     fun participantFor(publicKey: HexKey?): Participant? =
         publicKey?.let { key ->
-            localChatRoom.localParticipants
+            participants
                 .map { it.participant }
                 .firstOrNull { it.participantPublicKey == key }
         }
@@ -204,7 +213,7 @@ class ChatMessageListViewModel(
     fun nameFor(publicKey: HexKey?): String {
         if (publicKey == null) return "someone"
 
-        return localChatRoom.localParticipants
+        return participants
             .firstOrNull { it.participant.participantPublicKey == publicKey }
             ?.profile
             ?.humanReadableNameOrPubkey()
@@ -214,11 +223,26 @@ class ChatMessageListViewModel(
     fun initiate() {
         logger.d("init")
         scheduleSynchronization()
+        observeParticipants()
         observeChatRoomFeed()
         observeProposalsAwaitingYou()
         observeCeremoniesAwaitingYou()
         askForGroupHistory()
         resumeSigningSessions()
+    }
+
+    private fun observeParticipants() {
+        if (participantsObserver != null) return
+        participantsObserver = viewModelScope.launch(Dispatchers.IO) {
+            chatRepository.observeChatRoomListByPublicKey(localChatRoom.chatRoom.userPublicKey)
+                .mapNotNull { rooms ->
+                    rooms.firstOrNull { it.chatRoom.id == localChatRoom.chatRoom.id }?.localParticipants
+                }
+                .distinctUntilChanged()
+                .collect { updated ->
+                    participants = updated
+                }
+        }
     }
 
     /**
