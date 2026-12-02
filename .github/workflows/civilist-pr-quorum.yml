@@ -1,0 +1,197 @@
+name: Civilist FROST PR Quorum Check
+
+# Security note:
+# - Production rollout sequence (mandatory before untrusted/non-founder push access):
+#   1) Land this workflow on the protected default branch (`giza`), switch
+#      `pull_request` to `pull_request_target` (so workflow YAML always executes
+#      from `giza`, never from a PR branch), and protect `.github/workflows/`
+#      with a branch ruleset.
+#   2) Only enable `CIVILIST_BOT_APP_ID` / `CIVILIST_BOT_PRIVATE_KEY` for repos
+#      with untrusted collaborators AFTER step (1), since `pull_request` passes
+#      repo secrets to same-repo PR branches during founder-only bootstrap.
+#   3) Enable "Dismiss stale pull request approvals when new commits are pushed"
+#      in branch protection so `civilist-quorum-bot[bot]` approvals auto-expire.
+# - This workflow never executes unpinned PR code: it prefers the verifier from
+#   the trusted base/default branch checkout, and during initial bootstrap (when
+#   base does not yet contain `.github/scripts/verify_pr_quorum.py`) enforces
+#   exact SHA-256 digests before executing Python.
+# - `civilist-quorum-bot` credentials are ONLY read after `verify_pr_quorum.py`
+#   exits 0 for the exact live PR `head_sha`, minting a short-lived token scoped
+#   solely to `pull-requests: write` on this repository to post a formal APPROVE.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  issue_comment:
+    types: [created, edited]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: civilist-frost-quorum-${{ github.event.pull_request.number || github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  verify-quorum:
+    if: >-
+      github.event_name == 'pull_request' ||
+      (github.event_name == 'issue_comment' && github.event.issue.pull_request)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Resolve PR metadata
+        id: pr
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const prNumber = context.eventName === 'pull_request'
+              ? context.payload.pull_request.number
+              : context.payload.issue.number;
+            const { data: pr } = await github.rest.pulls.get({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              pull_number: prNumber,
+            });
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: prNumber,
+              per_page: 100,
+            });
+            const fs = require('fs');
+            fs.writeFileSync('/tmp/pr-comments.json', JSON.stringify(comments));
+            core.setOutput('number', String(prNumber));
+            core.setOutput('head_sha', pr.head.sha);
+
+      - name: Checkout trusted base verifier scripts
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha || github.event.repository.default_branch }}
+          path: trusted-base
+          persist-credentials: false
+          sparse-checkout: |
+            .github/scripts/verify_pr_quorum.py
+            .github/scripts/test_verify_pr_quorum.py
+
+      - name: Checkout bootstrap verifier scripts (only when absent on base)
+        if: hashFiles('trusted-base/.github/scripts/verify_pr_quorum.py') == ''
+        uses: actions/checkout@v4
+        with:
+          path: bootstrap-verifier
+          persist-credentials: false
+          sparse-checkout: |
+            .github/scripts/verify_pr_quorum.py
+            .github/scripts/test_verify_pr_quorum.py
+
+      - name: Self-test and verify BIP-340 FROST threshold approval for exact head SHA
+        id: verify
+        env:
+          GROUP_PUBKEY: ${{ vars.CIVILIST_REVIEW_GROUP_PUBKEY }}
+          BOOTSTRAP_VERIFIER_SHA256: d64828da5e5663c453ede97cd8582d4cd24bc314815d1d800656b65fb6a95108
+          BOOTSTRAP_TEST_SHA256: 23ef541378ae0c142701af4fa3d55b19f79d4798984d0d7ef858086f76c1c658
+          PR_NUMBER: ${{ steps.pr.outputs.number }}
+          HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
+        run: |
+          if [ -z "$GROUP_PUBKEY" ]; then
+            echo "Set repository variable CIVILIST_REVIEW_GROUP_PUBKEY to the 64-hex Giza derived group public key." >&2
+            exit 1
+          fi
+
+          if [ -f "trusted-base/.github/scripts/verify_pr_quorum.py" ]; then
+            VERIFIER_DIR="trusted-base/.github/scripts"
+          else
+            VERIFIER_DIR="bootstrap-verifier/.github/scripts"
+            printf '%s  %s/verify_pr_quorum.py\n%s  %s/test_verify_pr_quorum.py\n' \
+              "$BOOTSTRAP_VERIFIER_SHA256" "$VERIFIER_DIR" \
+              "$BOOTSTRAP_TEST_SHA256" "$VERIFIER_DIR" | sha256sum -c -
+          fi
+
+          python3 "$VERIFIER_DIR/test_verify_pr_quorum.py" -v
+          RESULT="$(python3 "$VERIFIER_DIR/verify_pr_quorum.py" \
+            --group-pubkey "$GROUP_PUBKEY" \
+            --repo "${{ github.repository }}" \
+            --pr "$PR_NUMBER" \
+            --head-sha "$HEAD_SHA" \
+            --event-file /tmp/pr-comments.json)"
+          echo "$RESULT"
+          printf 'result<<EOF\n%s\nEOF\n' "$RESULT" >> "$GITHUB_OUTPUT"
+
+      - name: Check bot credentials configured
+        id: bot-cfg
+        env:
+          HAS_APP_ID: ${{ secrets.CIVILIST_BOT_APP_ID != '' }}
+          HAS_PRIV_KEY: ${{ secrets.CIVILIST_BOT_PRIVATE_KEY != '' }}
+        run: |
+          if [ "$HAS_APP_ID" = "true" ] && [ "$HAS_PRIV_KEY" = "true" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Mint civilist-quorum-bot installation token
+        id: app-token
+        if: steps.bot-cfg.outputs.enabled == 'true'
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ secrets.CIVILIST_BOT_APP_ID }}
+          private-key: ${{ secrets.CIVILIST_BOT_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-pull-requests: write
+
+      - name: Submit formal GitHub PR APPROVE review
+        if: steps.app-token.outputs.token != ''
+        uses: actions/github-script@v7
+        env:
+          PR_NUMBER: ${{ steps.pr.outputs.number }}
+          HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
+          VERIFICATION_LINE: ${{ steps.verify.outputs.result }}
+          GROUP_PUBKEY: ${{ vars.CIVILIST_REVIEW_GROUP_PUBKEY }}
+          APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
+        with:
+          github-token: ${{ steps.app-token.outputs.token }}
+          script: |
+            const owner = context.repo.owner;
+            const repo = context.repo.repo;
+            const pull_number = Number(process.env.PR_NUMBER);
+            const headSha = process.env.HEAD_SHA;
+            const verification = (process.env.VERIFICATION_LINE || '').trim();
+            const groupPubkey = process.env.GROUP_PUBKEY || '';
+            const appSlug = (process.env.APP_SLUG || '').trim();
+            if (!appSlug) {
+              throw new Error('Missing app-slug output from actions/create-github-app-token');
+            }
+            const botLogin = `${appSlug}[bot]`;
+
+            const reviews = await github.paginate(github.rest.pulls.listReviews, {
+              owner,
+              repo,
+              pull_number,
+              per_page: 100,
+            });
+            const alreadyApproved = reviews.some(
+              (r) =>
+                r.state === 'APPROVED' &&
+                r.commit_id === headSha &&
+                r.user &&
+                r.user.login === botLogin
+            );
+            if (alreadyApproved) {
+              core.info(`Already formally approved ${owner}/${repo}#${pull_number}@${headSha} as ${botLogin}`);
+              return;
+            }
+            await github.rest.pulls.createReview({
+              owner,
+              repo,
+              pull_number,
+              commit_id: headSha,
+              event: 'APPROVE',
+              body: [
+                'Formal approval issued strictly after BIP-340 FROST threshold verification:',
+                '',
+                `\`${verification}\``,
+                '',
+                `Pinned group pubkey: \`${groupPubkey}\``,
+              ].join('\n'),
+            });
+            core.info(`Submitted formal APPROVE review for ${owner}/${repo}#${pull_number}@${headSha} as ${botLogin}`);
