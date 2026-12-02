@@ -6,11 +6,14 @@ import mobi.giza.compose.network.sockets.filterByEventId
 import mobi.giza.compose.network.sockets.filterBySubscriptionId
 import mobi.giza.compose.network.sockets.completeOnSubscriptionEnd
 import co.touchlab.kermit.Logger
+import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.OptimizedJsonMapper
 import com.vitorpamplona.quartz.nip01Core.relay.commands.toRelay.CloseCmd
 import com.vitorpamplona.quartz.nip01Core.relay.commands.toRelay.ReqCmd
 import com.vitorpamplona.quartz.nip01Core.relay.normalizer.NormalizedRelayUrl
 import com.vitorpamplona.quartz.nip01Core.relay.normalizer.displayUrl
+import com.vitorpamplona.quartz.nip01Core.signers.EventTemplate
+import com.vitorpamplona.quartz.nip01Core.signers.NostrSigner
 import com.vitorpamplona.quartz.nip77Negentropy.NegCloseCmd
 import com.vitorpamplona.quartz.nip77Negentropy.NegMsgCmd
 import com.vitorpamplona.quartz.nip77Negentropy.NegOpenCmd
@@ -18,6 +21,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.IO
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -32,6 +36,9 @@ import kotlinx.coroutines.flow.transformWhile
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlin.time.Clock
 import kotlin.time.Duration.Companion.milliseconds
 
 /**
@@ -48,16 +55,27 @@ class RelayPool(
      * Injectable so a test can drive that work deterministically rather than racing it.
      */
     private val scope: CoroutineScope = CoroutineScope(Dispatchers.IO),
+    /**
+     * Supplies the active Nostr signer (local or NIP-46 remote) for answering NIP-42 AUTH
+     * challenges (`kind:22242`). Null disables automatic AUTH responses.
+     */
+    private val activeSignerProvider: () -> NostrSigner? = { null },
 ) {
     val logger = Logger.withTag("RelayPool")
 
     companion object {
         const val PUBLISH_TIMEOUT = 30_000
+        const val NIP42_AUTH_KIND = 22242
     }
 
     val relays: MutableSet<mobi.giza.compose.network.dto.RelayDTO> = mutableSetOf()
 
     private val relayMutex = Mutex()
+    private val authMutex = Mutex()
+    private val authCollectorJobs = mutableMapOf<String, Job>()
+    private val latestChallengeByRelay = mutableMapOf<String, String>()
+    private val attemptedAuthByRelay = mutableMapOf<String, Pair<String, String>>()
+    private val pendingAuthEventIds = mutableMapOf<String, String>()
 
     /**
      * The REQ text of every subscription still believed to be open, keyed by normalized
@@ -91,6 +109,13 @@ class RelayPool(
 
     private val onSocketConnectionClosedCallback: mobi.giza.compose.network.sockets.SocketConnectionClosedCallback = { url, _ ->
         updateRelayStatus(url = url, connected = false)
+        val key = NormalizedRelayUrl(url).displayUrl()
+        scope.launch {
+            authMutex.withLock {
+                latestChallengeByRelay.remove(key)
+                attemptedAuthByRelay.remove(key)
+            }
+        }
     }
 
     private val onSocketConnectionReopenedCallback: mobi.giza.compose.network.sockets.SocketConnectionReopenedCallback = { url ->
@@ -113,6 +138,7 @@ class RelayPool(
         socketClients = newSocketClients
         toRemoveSocketClients.forEach { client ->
             updateRelayStatus(url = client.socketUrl, connected = false)
+            detachAuthHandler(client.socketUrl)
             scope.launch { client.close() }
         }
         forgetRetainedRequests(toRemoveSocketClients.map { it.socketUrl })
@@ -132,6 +158,7 @@ class RelayPool(
         socketClients = newSocketClients
         toRemoveSocketClients.forEach { client ->
             updateRelayStatus(url = client.socketUrl, connected = false)
+            detachAuthHandler(client.socketUrl)
             scope.launch { client.close() }
         }
         forgetRetainedRequests(toRemoveSocketClients.map { it.socketUrl })
@@ -161,6 +188,7 @@ class RelayPool(
     fun closePool() {
         socketClients.forEach { client ->
             updateRelayStatus(url = client.socketUrl, connected = false)
+            detachAuthHandler(client.socketUrl)
             scope.launch { client.close() }
         }
         forgetRetainedRequests(socketClients.map { it.socketUrl })
@@ -276,6 +304,113 @@ class RelayPool(
         }
     }
 
+    /**
+     * Re-evaluates any NIP-42 AUTH challenges already received on open sockets — for instance,
+     * when a socket connected during app startup before the user unlocked their signing identity.
+     */
+    fun authenticatePendingRelays() {
+        scope.launch {
+            val pending = authMutex.withLock { latestChallengeByRelay.toMap() }
+            pending.forEach { (key, challenge) ->
+                val client = socketClients.find { NormalizedRelayUrl(it.socketUrl).displayUrl() == key }
+                    ?: return@forEach
+                scope.launch { attemptNip42Auth(client, key, challenge) }
+            }
+        }
+    }
+
+    private fun attachAuthHandler(client: mobi.giza.compose.network.sockets.NostrSocketClient) {
+        val key = NormalizedRelayUrl(client.socketUrl).displayUrl()
+        val job = scope.launch {
+            client.incomingMessages.collect { message ->
+                when (message) {
+                    is mobi.giza.compose.network.sockets.NostrIncomingMessage.AuthMessage -> {
+                        authMutex.withLock { latestChallengeByRelay[key] = message.challenge }
+                        scope.launch { attemptNip42Auth(client, key, message.challenge) }
+                    }
+
+                    is mobi.giza.compose.network.sockets.NostrIncomingMessage.OkMessage -> {
+                        val matchedRelay = authMutex.withLock { pendingAuthEventIds.remove(message.eventId) }
+                        if (matchedRelay == key) {
+                            if (message.success) {
+                                logger.i("NIP-42 authenticated on ${client.socketUrl}; replaying retained subscriptions")
+                                scope.launch { replayRetainedRequests(client.socketUrl) }
+                            } else {
+                                authMutex.withLock { attemptedAuthByRelay.remove(key) }
+                                logger.w("NIP-42 AUTH rejected by ${client.socketUrl}: ${message.message}")
+                            }
+                        }
+                    }
+
+                    else -> Unit
+                }
+            }
+        }
+        scope.launch {
+            authMutex.withLock {
+                authCollectorJobs.put(key, job)?.cancel()
+            }
+        }
+    }
+
+    private fun detachAuthHandler(relayUrl: String) {
+        val key = NormalizedRelayUrl(relayUrl).displayUrl()
+        scope.launch {
+            authMutex.withLock {
+                authCollectorJobs.remove(key)?.cancel()
+                latestChallengeByRelay.remove(key)
+                attemptedAuthByRelay.remove(key)
+                pendingAuthEventIds.entries.removeAll { it.value == key }
+            }
+        }
+    }
+
+    private suspend fun attemptNip42Auth(
+        client: mobi.giza.compose.network.sockets.NostrSocketClient,
+        key: String,
+        challenge: String,
+    ) {
+        val signer = activeSignerProvider() ?: return
+        val attemptKey = signer.pubKey to challenge
+        val shouldAttempt = authMutex.withLock {
+            if (attemptedAuthByRelay[key] == attemptKey) {
+                false
+            } else {
+                attemptedAuthByRelay[key] = attemptKey
+                true
+            }
+        }
+        if (!shouldAttempt) return
+
+        val template = EventTemplate<Event>(
+            createdAt = Clock.System.now().epochSeconds,
+            kind = NIP42_AUTH_KIND,
+            tags = arrayOf(
+                arrayOf("relay", client.socketUrl),
+                arrayOf("challenge", challenge),
+            ),
+            content = "",
+        )
+        val signed = runCatching { signer.sign(template) }
+            .onFailure { err ->
+                authMutex.withLock { attemptedAuthByRelay.remove(key) }
+                logger.w(throwable = err) { "Failed to sign NIP-42 AUTH for ${client.socketUrl}" }
+            }
+            .getOrNull() ?: return
+
+        authMutex.withLock { pendingAuthEventIds[signed.id] = key }
+        val payload = Json.parseToJsonElement(signed.toJson()).jsonObject
+        runCatching { client.sendAUTH(payload) }
+            .onSuccess { logger.i("Sent NIP-42 AUTH ${signed.id.take(8)}… to ${client.socketUrl}") }
+            .onFailure { err ->
+                authMutex.withLock {
+                    pendingAuthEventIds.remove(signed.id)
+                    attemptedAuthByRelay.remove(key)
+                }
+                logger.w(throwable = err) { "Failed to send NIP-42 AUTH to ${client.socketUrl}" }
+            }
+    }
+
     private fun List<mobi.giza.compose.network.dto.RelayDTO>.mapAsNostrSocketClient() =
         this.map {
             nostrSocketClientFactory.create(
@@ -283,7 +418,7 @@ class RelayPool(
                 onSocketConnectionOpened = onSocketConnectionOpenedCallback,
                 onSocketConnectionClosed = onSocketConnectionClosedCallback,
                 onSocketConnectionReopened = onSocketConnectionReopenedCallback,
-            )
+            ).also { client -> attachAuthHandler(client) }
         }
 
     @Throws(mobi.giza.compose.exceptions.NostrPublishException::class, kotlin.coroutines.cancellation.CancellationException::class)

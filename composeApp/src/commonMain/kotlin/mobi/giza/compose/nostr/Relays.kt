@@ -1,9 +1,11 @@
 package mobi.giza.compose.nostr
 
+import com.vitorpamplona.quartz.nip01Core.relay.normalizer.NormalizedRelayUrl
 import com.vitorpamplona.quartz.nip01Core.relay.normalizer.RelayUrlNormalizer
 import com.vitorpamplona.quartz.nip28PublicChat.list.tags.ChannelTag
 import com.vitorpamplona.quartz.nip65RelayList.tags.AdvertisedRelayInfo
 import com.vitorpamplona.quartz.nip65RelayList.tags.AdvertisedRelayType
+import mobi.giza.compose.getPlatform
 
 object Relays {
     // Still on the mantra.press host four renames later -- Mantra to Curated, Curated
@@ -41,11 +43,20 @@ object Relays {
     val yabu = RelayUrlNormalizer.normalize("wss://directory.yabu.me")
     val nostr1 = RelayUrlNormalizer.normalize("wss://profiles.nostr1.com")
 
-    val bootstrapInboxRelaySet = setOf(ephemeral, damus, primal, mom, nos, bitcoiner, oxtr, yabu)
-    val eventFinderRelaySet = setOf(ephemeral, wine, damus, mom, primal, nos, bitcoiner, oxtr)
-    val eventPublishRelaySet = setOf(ephemeral, oxtr, damus, wine, mom, primal, nos, bitcoiner)
+    private val dmRelayOverrides: List<NormalizedRelayUrl> =
+        getPlatform().env("GIZA_DM_RELAYS")
+            ?.split(",")
+            ?.map { it.trim() }
+            ?.filter { it.startsWith("wss://", ignoreCase = true) || it.startsWith("ws://", ignoreCase = true) }
+            ?.mapNotNull { RelayUrlNormalizer.normalizeOrNull(it) }
+            ?.distinct()
+            .orEmpty()
 
-    val negentropicRelaySet = setOf(ephemeral, damus, yabu, oxtr, bitcoiner, nos)
+    val bootstrapInboxRelaySet = (dmRelayOverrides + listOf(ephemeral, damus, primal, mom, nos, bitcoiner, oxtr, yabu)).toSet()
+    val eventFinderRelaySet = (dmRelayOverrides + listOf(ephemeral, wine, damus, mom, primal, nos, bitcoiner, oxtr)).toSet()
+    val eventPublishRelaySet = (dmRelayOverrides + listOf(ephemeral, oxtr, damus, wine, mom, primal, nos, bitcoiner)).toSet()
+
+    val negentropicRelaySet = (dmRelayOverrides + listOf(ephemeral, damus, yabu, oxtr, bitcoiner, nos)).toSet()
     val searchQuerableRelaySet = setOf(primal)
 
     val DefaultNIP65RelaySet = setOf(mom, nos, bitcoiner, wine)
@@ -59,9 +70,9 @@ object Relays {
 
     val DefaultGlobalRelays = listOf(wine, news)
 
-    val DefaultDMRelayList = listOf(ephemeral)
+    val DefaultDMRelayList = if (dmRelayOverrides.isNotEmpty()) dmRelayOverrides else listOf(ephemeral)
 
-    val DefaultSearchRelayList = setOf(ephemeral, wine, where, nostoday, antiprimal, ditto)
+    val DefaultSearchRelayList = (dmRelayOverrides + listOf(ephemeral, wine, where, nostoday, antiprimal, ditto)).toSet()
 
     val DefaultIndexerRelayList = setOf(purplepages, coracle, userkinds, yabu, nostr1)
 
