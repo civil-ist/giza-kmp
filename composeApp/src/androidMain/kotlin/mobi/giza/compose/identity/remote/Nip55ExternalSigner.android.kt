@@ -43,10 +43,67 @@ object Nip55AndroidBridge {
     @Volatile
     private var appContext: Context? = null
 
-    internal data class PendingSigningRequest<T>(
+    internal data class QueuedSigningRequest<T, P>(
         val target: T,
         val requestId: String?,
+        val payload: P,
     )
+
+    /**
+     * Single-flight foreground signing queue: ensures at most one `ActivityResultLauncher.launch`
+     * is active at a time (so concurrent signing requests queue instead of colliding), enforces
+     * strict non-blank response ID matching (never falling back to FIFO on an unmatched non-blank
+     * ID), and advances automatically when the active request completes or fails to launch.
+     */
+    internal class SingleFlightSigningQueue<T, P> {
+        var inFlight: QueuedSigningRequest<T, P>? = null
+            private set
+        private val pending = ArrayDeque<QueuedSigningRequest<T, P>>()
+
+        val pendingCount: Int get() = pending.size
+
+        fun enqueue(request: QueuedSigningRequest<T, P>) {
+            pending.addLast(request)
+        }
+
+        fun pollNextToLaunch(): QueuedSigningRequest<T, P>? {
+            if (inFlight != null) return null
+            val next = pending.removeFirstOrNull() ?: return null
+            inFlight = next
+            return next
+        }
+
+        fun clearFailedLaunch(failed: QueuedSigningRequest<T, P>): Boolean {
+            if (inFlight === failed) {
+                inFlight = null
+                return true
+            }
+            return false
+        }
+
+        fun completeInFlight(
+            responseId: String?,
+            hasBatchResults: Boolean = false,
+        ): QueuedSigningRequest<T, P>? {
+            val current = inFlight ?: return null
+            if (!hasBatchResults && !responseId.isNullOrBlank()) {
+                if (current.requestId != null && current.requestId != responseId) {
+                    return null
+                }
+            }
+            inFlight = null
+            return current
+        }
+
+        fun drainAll(): List<QueuedSigningRequest<T, P>> {
+            val all = ArrayList<QueuedSigningRequest<T, P>>(pending.size + 1)
+            inFlight?.let { all.add(it) }
+            inFlight = null
+            all.addAll(pending)
+            pending.clear()
+            return all
+        }
+    }
 
     private var loginLauncher: ActivityResultLauncher<Intent>? = null
     private var signingLauncher: ActivityResultLauncher<Intent>? = null
@@ -54,7 +111,7 @@ object Nip55AndroidBridge {
     private var pendingLogin: CompletableDeferred<RemoteSignerConfig>? = null
     private var activeSigner: NostrSignerExternal? = null
     private var activeLauncherCallback: ((Intent) -> Unit)? = null
-    private val pendingSigningQueue = ArrayDeque<PendingSigningRequest<NostrSignerExternal>>()
+    private val signingQueue = SingleFlightSigningQueue<NostrSignerExternal, Intent>()
 
     /**
      * Exact permissions Giza requests during one-tap NIP-55 login with Amber, derived directly
@@ -146,15 +203,24 @@ object Nip55AndroidBridge {
             ActivityResultContracts.StartActivityForResult()
         ) { result ->
             val responseId = result.data?.getStringExtra(EXTRA_REQUEST_ID)?.takeIf { it.isNotBlank() }
+            val hasBatchResults = !result.data?.getStringExtra(EXTRA_BATCH_RESULTS).isNullOrBlank()
             val matched = synchronized(lock) {
-                dequeuePending(pendingSigningQueue, responseId)
-            } ?: return@registerForActivityResult
+                signingQueue.completeInFlight(responseId = responseId, hasBatchResults = hasBatchResults)
+            }
+            if (matched == null) {
+                if (!responseId.isNullOrBlank()) {
+                    logger.w("Ignoring NIP-55 signing response with unmatched request id=$responseId")
+                }
+                return@registerForActivityResult
+            }
             val responseIntent = buildSigningResponseIntent(
                 resultCode = result.resultCode,
                 data = result.data,
                 fallbackRequestId = matched.requestId,
             )
-            matched.target.newResponse(responseIntent)
+            runCatching { matched.target.newResponse(responseIntent) }
+                .onFailure { err -> logger.w("Failed delivering NIP-55 signing response", err) }
+            scheduleDispatchNextSigning()
         }
 
         synchronized(lock) {
@@ -165,6 +231,8 @@ object Nip55AndroidBridge {
             signingLauncher = newSigningLauncher
             attachCallbackLocked()
         }
+        // Resume any signing requests queued while no Activity was bound (e.g. during rotation).
+        scheduleDispatchNextSigning()
 
         activity.lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onDestroy(owner: LifecycleOwner) {
@@ -177,13 +245,13 @@ object Nip55AndroidBridge {
      * Unbinds launchers when the tracked Activity is destroyed.
      *
      * On configuration-driven recreation (`isChangingConfigurations == true`), `pendingLogin` and
-     * in-flight signing requests are preserved so the recreated Activity's re-registered
-     * `ActivityResultRegistry` launchers deliver Amber's result without dropping the login or
-     * signing request. On terminal Activity finish (`isChangingConfigurations == false`), any
-     * in-flight login or signing requests are failed fast.
+     * in-flight/queued signing requests are preserved so the recreated Activity's re-registered
+     * `ActivityResultRegistry` launchers deliver Amber's result and drain queued requests without
+     * dropping state. On terminal Activity finish (`isChangingConfigurations == false`), any
+     * in-flight or queued login/signing requests are failed fast.
      */
     internal fun handleOwnerDestroyed(owner: LifecycleOwner, isChangingConfigurations: Boolean) {
-        val abandonedSignings: List<PendingSigningRequest<NostrSignerExternal>>
+        val abandonedSignings: List<QueuedSigningRequest<NostrSignerExternal, Intent>>
         synchronized(lock) {
             if (boundOwner !== owner) return
             detachCallbackLocked()
@@ -195,14 +263,14 @@ object Nip55AndroidBridge {
                     CancellationException("Activity destroyed during NIP-55 login")
                 )
                 pendingLogin = null
-                abandonedSignings = pendingSigningQueue.toList()
-                pendingSigningQueue.clear()
+                abandonedSignings = signingQueue.drainAll()
             } else {
                 abandonedSignings = emptyList()
             }
         }
         for (req in abandonedSignings) {
             runCatching { req.target.newResponse(buildCancelIntent(req.requestId)) }
+                .onFailure { err -> logger.w("Failed cancelling abandoned NIP-55 signing request", err) }
         }
     }
 
@@ -281,26 +349,45 @@ object Nip55AndroidBridge {
 
     private fun attachCallbackLocked() {
         val signer = activeSigner ?: return
-        val launcher = signingLauncher ?: return
+        if (signingLauncher == null) return
         val callback: (Intent) -> Unit = { intent ->
             val requestId = intent.getStringExtra(EXTRA_REQUEST_ID)?.takeIf { it.isNotBlank() }
-            val pending = PendingSigningRequest(target = signer, requestId = requestId)
-            mainHandler.post {
-                synchronized(lock) {
-                    pendingSigningQueue.addLast(pending)
-                }
-                runCatching { launcher.launch(intent) }
-                    .onFailure { err ->
-                        synchronized(lock) {
-                            pendingSigningQueue.remove(pending)
-                        }
-                        logger.w("Could not launch NIP-55 foreground signing intent", err)
-                        signer.newResponse(buildCancelIntent(requestId))
-                    }
+            synchronized(lock) {
+                signingQueue.enqueue(
+                    QueuedSigningRequest(
+                        target = signer,
+                        requestId = requestId,
+                        payload = intent,
+                    )
+                )
             }
+            scheduleDispatchNextSigning()
         }
         activeLauncherCallback = callback
         signer.registerForegroundLauncher(callback)
+    }
+
+    private fun scheduleDispatchNextSigning() {
+        mainHandler.post {
+            val pair = synchronized(lock) {
+                val launcher = signingLauncher ?: return@synchronized null
+                val next = signingQueue.pollNextToLaunch() ?: return@synchronized null
+                launcher to next
+            } ?: return@post
+            val (launcher, next) = pair
+            runCatching { launcher.launch(next.payload) }
+                .onFailure { err ->
+                    synchronized(lock) {
+                        signingQueue.clearFailedLaunch(next)
+                    }
+                    logger.w("Could not launch NIP-55 foreground signing intent", err)
+                    runCatching { next.target.newResponse(buildCancelIntent(next.requestId)) }
+                        .onFailure { deliveryErr ->
+                            logger.w("Failed delivering launch-failure cancellation to NIP-55 signer", deliveryErr)
+                        }
+                    scheduleDispatchNextSigning()
+                }
+        }
     }
 
     private fun detachCallbackLocked() {
@@ -310,17 +397,6 @@ object Nip55AndroidBridge {
             runCatching { signer.unregisterForegroundLauncher(callback) }
         }
         activeLauncherCallback = null
-    }
-
-    internal fun <T> dequeuePending(
-        queue: ArrayDeque<PendingSigningRequest<T>>,
-        responseId: String?,
-    ): PendingSigningRequest<T>? {
-        if (!responseId.isNullOrBlank()) {
-            val idx = queue.indexOfFirst { it.requestId == responseId }
-            if (idx >= 0) return queue.removeAt(idx)
-        }
-        return queue.removeFirstOrNull()
     }
 
     internal fun buildSigningResponseIntent(
@@ -360,7 +436,7 @@ object Nip55AndroidBridge {
             signingLauncher = null
             pendingLogin = loginDeferred
             activeSigner = null
-            pendingSigningQueue.clear()
+            signingQueue.drainAll()
         }
     }
 
