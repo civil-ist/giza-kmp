@@ -106,8 +106,8 @@ jobs:
         env:
           GROUP_PUBKEY: ${{ vars.CIVILIST_REVIEW_GROUP_PUBKEY }}
           QUORUM_RELAYS: ${{ vars.CIVILIST_QUORUM_RELAYS || 'wss://relay.twentyone.ist' }}
-          BOOTSTRAP_VERIFIER_SHA256: db58e36f784eb20a5253482d5778ef2fb33dec0eb2acf5baeef7d03ab345b097
-          BOOTSTRAP_TEST_SHA256: 8473f64d853b88afe16d736847603355c4b07f24ee9c4e6772326f573281a213
+          BOOTSTRAP_VERIFIER_SHA256: ada7214bb1f8d1df50cc4cdf8d87a5643c1be178d42ea5cbe555b521d136bc5a
+          BOOTSTRAP_TEST_SHA256: 6a44c151a0e16ca2991b9ddf5a257c99a30a78e0e47135b59a732eb98ede9ade
           PR_NUMBER: ${{ steps.pr.outputs.number }}
           HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
         run: |

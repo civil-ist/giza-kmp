@@ -27,6 +27,7 @@ PR_APPROVAL_KIND = 31980
 _WS_MAGIC_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 _MAX_HTTP_HEADER_BYTES = 16 * 1024
 _MAX_WS_FRAME_BYTES = 256 * 1024
+_MAX_WS_FRAGMENTS = 1024
 _MAX_RELAY_EVENTS = 50
 _LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
 
@@ -338,24 +339,31 @@ def _read_ws_message(sock: socket.socket, buf: bytearray, deadline: float) -> tu
         if total_bytes > _MAX_WS_FRAME_BYTES:
             raise ValueError(f"WebSocket message exceeds {_MAX_WS_FRAME_BYTES} byte limit")
         fragments.append(payload)
+        if len(fragments) > _MAX_WS_FRAGMENTS:
+            raise ValueError(f"WebSocket message exceeds {_MAX_WS_FRAGMENTS} fragment limit")
         if fin:
             assert data_opcode is not None
             return data_opcode, b"".join(fragments)
 
 
 def _read_http_upgrade_response(sock: socket.socket, buf: bytearray, deadline: float) -> tuple[str, dict[str, str]]:
-    while b"\r\n\r\n" not in buf:
-        if len(buf) > _MAX_HTTP_HEADER_BYTES:
+    while True:
+        header_end = buf.find(b"\r\n\r\n")
+        if header_end != -1:
+            if header_end + 4 > _MAX_HTTP_HEADER_BYTES:
+                raise ValueError("HTTP upgrade response headers exceed size limit")
+            break
+        if len(buf) >= _MAX_HTTP_HEADER_BYTES:
             raise ValueError("HTTP upgrade response headers exceed size limit")
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise TimeoutError("WebSocket handshake timed out")
         sock.settimeout(remaining)
-        chunk = sock.recv(4096)
+        to_read = min(4096, _MAX_HTTP_HEADER_BYTES - len(buf) + 4)
+        chunk = sock.recv(to_read)
         if not chunk:
             raise EOFError("relay closed connection during WebSocket handshake")
         buf.extend(chunk)
-    header_end = buf.index(b"\r\n\r\n")
     raw_headers = bytes(buf[:header_end]).decode("iso-8859-1")
     del buf[: header_end + 4]
     lines = raw_headers.split("\r\n")
@@ -396,6 +404,8 @@ def fetch_relay_approval_events(
     path = parsed.path or "/"
     if parsed.query:
         path = f"{path}?{parsed.query}"
+    if "\r" in path or "\n" in path or "\r" in host or "\n" in host:
+        raise ValueError("relay URL must not contain CR or LF characters")
     host_header = f"[{host}]" if ":" in host else host
     if port != default_port:
         host_header = f"{host_header}:{port}"

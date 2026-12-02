@@ -19,13 +19,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from verify_pr_quorum import (
     PR_APPROVAL_KIND,
     _G,
+    _MAX_HTTP_HEADER_BYTES,
     _N,
     _P,
     _WS_MAGIC_GUID,
     _encode_ws_frame,
     _point_mul,
+    _read_http_upgrade_response,
     _read_ws_frame,
     _read_ws_message,
+    _recv_exact,
     _tagged_hash,
     compute_nostr_event_id,
     fetch_relay_approval_events,
@@ -328,6 +331,43 @@ class PrQuorumVerifierTests(unittest.TestCase):
             self.assertTrue(fin)
             self.assertEqual(opcode, 0xA)
             self.assertEqual(pong_payload, b"ping!")
+        finally:
+            s1.close()
+            s2.close()
+
+    def test_http_upgrade_header_size_limit_enforced_even_when_delimiter_arrives_in_final_chunk(self) -> None:
+        # Case 1: header crosses 16 KiB in the same chunk containing \r\n\r\n -> must fail
+        s1, s2 = socket.socketpair()
+        try:
+            prefix = b"HTTP/1.1 101 Switching Protocols\r\nX-Pad: "
+            pad_len = _MAX_HTTP_HEADER_BYTES - len(prefix) - 4 + 1  # 1 byte over 16 KiB
+            oversized = prefix + (b"a" * pad_len) + b"\r\n\r\n"
+            self.assertEqual(len(oversized), _MAX_HTTP_HEADER_BYTES + 1)
+            sender = threading.Thread(target=s1.sendall, args=(oversized,), daemon=True)
+            sender.start()
+            with self.assertRaisesRegex(ValueError, "exceed size limit"):
+                _read_http_upgrade_response(s2, bytearray(), time.monotonic() + 2.0)
+            sender.join(timeout=1.0)
+        finally:
+            s1.close()
+            s2.close()
+
+        # Case 2: exact 16 KiB header followed by trailing WS bytes -> must succeed and preserve trailing bytes
+        s1, s2 = socket.socketpair()
+        try:
+            prefix = b"HTTP/1.1 101 Switching Protocols\r\nX-Pad: "
+            pad_len = _MAX_HTTP_HEADER_BYTES - len(prefix) - 4  # exact 16 KiB
+            exact = prefix + (b"b" * pad_len) + b"\r\n\r\n"
+            self.assertEqual(len(exact), _MAX_HTTP_HEADER_BYTES)
+            trailing = b"WS-TRAIL"
+            sender = threading.Thread(target=s1.sendall, args=(exact + trailing,), daemon=True)
+            sender.start()
+            buf = bytearray()
+            status, headers = _read_http_upgrade_response(s2, buf, time.monotonic() + 2.0)
+            sender.join(timeout=1.0)
+            self.assertEqual(status, "HTTP/1.1 101 Switching Protocols")
+            self.assertEqual(len(headers["x-pad"]), pad_len)
+            self.assertEqual(_recv_exact(s2, buf, len(trailing), time.monotonic() + 2.0), trailing)
         finally:
             s1.close()
             s2.close()
