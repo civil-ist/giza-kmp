@@ -8,9 +8,11 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -18,6 +20,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -63,6 +66,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -77,13 +81,18 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import mobi.giza.compose.nostr.ChatMentions
+import mobi.giza.compose.nostr.ChatThreads
+import mobi.giza.compose.ui.composable.widgets.chat.ChatThreadPanel
 import mobi.giza.compose.ui.composable.widgets.chat.mentionSpanStyle
 import mobi.giza.compose.ui.composable.widgets.profile.ProfileAvatar
 import mobi.giza.compose.ui.composable.widgets.profile.ProfileColor
 import androidx.lifecycle.viewmodel.compose.viewModel
 import mobi.giza.compose.database.model.ChatRoom
+import mobi.giza.compose.database.model.Participant
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
 import mobi.giza.compose.database.model.intermdiate.LocalParticipant
+import mobi.giza.compose.ui.view.model.ChatMessageListViewModel
+import mobi.giza.compose.ui.view.state.ChatMessageListUIState
 import mobi.giza.compose.repository.ChatRepository
 import mobi.giza.compose.repository.DkgRepository
 import mobi.giza.compose.repository.FrostSigningRepository
@@ -231,454 +240,143 @@ fun ChatRoomMessagingScreen(
                         )
                     }
                 ) { innerPadding ->
-                    Column(
-                        modifier = Modifier.padding(innerPadding).readableContent().fillMaxSize()
-                    ) {
-                        if (disappearingSettings != null && chatRoomDetailUIState.localChatRoom.chatRoom.mlsGroupState == null) {
-                            DisappearingNotice(chatRoomId, activeUserPublicKey, disappearingSettings) {
-                                onNavigateToRoute.invoke(DisappearingMessagesRoute(activeUserPublicKey, chatRoomId))
-                            }
+                    key(true) {
+                        chatMessageListViewModel.initiate()
+                    }
+
+                    val loadedMessages = (chatMessageListViewModel.chatMessageListUIState as? ChatMessageListUIState.Loaded)
+                        ?.chatMessageList
+                    val activeThread = remember(loadedMessages, chatMessageListViewModel.activeThreadRootEventId) {
+                        if (loadedMessages == null || chatMessageListViewModel.activeThreadRootEventId == null) {
+                            null
+                        } else {
+                            chatMessageListViewModel.resolveActiveThread(
+                                ChatThreads.partitionTranscript(loadedMessages)
+                            )
                         }
-                        Column(
-                            modifier = Modifier.weight(1f).fillMaxWidth()
-                        ) {
-                            key(true) {
-                                ChatTranscript(
-                                    viewModel = chatMessageListViewModel,
-                                    onOpenSharedKey = { dkgSessionId ->
-                                        onNavigateToRoute.invoke(
-                                            DkgRitualRoute(
-                                                activeUserPublicKey = activeUserPublicKey,
-                                                chatRoomId = chatRoomId,
-                                                dkgSessionId = dkgSessionId
-                                            )
-                                        )
-                                    },
-                                    onOpenConfederationChange = { changeId ->
-                                        onNavigateToRoute.invoke(
-                                            ConfederationChangeRoute(activeUserPublicKey = activeUserPublicKey, chatRoomId = chatRoomId, changeId = changeId)
-                                        )
-                                    },
-                                    onOpenConfederation = { confederationId ->
-                                        onNavigateToRoute.invoke(
-                                            ConfederationRoute(activeUserPublicKey = activeUserPublicKey, chatRoomId = chatRoomId, confederationId = confederationId)
-                                        )
-                                    },
-                                    onOpenKeyCeremony = { proposalId ->
-                                        onNavigateToRoute.invoke(ConfederationRitualRoute(activeUserPublicKey = activeUserPublicKey, proposalId = proposalId))
-                                    },
-                                    onOpenSigning = { sessionId ->
-                                        onNavigateToRoute.invoke(
-                                            proposalDestination(
-                                                activeUserPublicKey = activeUserPublicKey,
-                                                chatRoomId = chatRoomId,
-                                                sessionId = sessionId,
-                                                hasOtherDecisionsWaiting =
-                                                    chatMessageListViewModel::hidesOtherDecisions
-                                            )
-                                        )
-                                    },
-                                    // The notice has just counted the proposals
-                                    // waiting on this member and said so. Opening
-                                    // the room's whole signing history from it
-                                    // would have the reader look for the three it
-                                    // named, so the chip is set on the way in.
-                                    onOpenProposals = {
-                                        onNavigateToRoute.invoke(
-                                            ProposalListRoute(
-                                                activeUserPublicKey = activeUserPublicKey,
-                                                chatRoomId = chatRoomId,
-                                                filter = ProposalFilter.NEEDS_YOU
-                                            )
-                                        )
-                                    }
-                                )
-                            }
-                        }
+                    }
 
-                        key(true) {
-                            chatMessageListViewModel.initiate()
-                        }
-
-                        // TODO: Check that we have direct message relays for this user...
-
-                        // The composer handles its own bottom inset, which is why this
-                        // screen is the one text-field screen without `imePadding()` on its
-                        // Scaffold. Adding it here would pad twice while the keyboard is up:
-                        // the ime inset already covers the navigation bar area this row is
-                        // separately reserving. Getting the combination right wants a device
-                        // with a keyboard open, not a compiler.
-                        Column(
-                            modifier = Modifier.fillMaxWidth()
-                                .background(BottomAppBarDefaults.containerColor)
-                                .navigationBarsPadding()
-                        ) {
-                            // An armed composer has to be impossible to miss. The whole risk
-                            // of this feature is somebody sending to the room what they meant
-                            // for one person, or the reverse, and by the time either is on the
-                            // wire it cannot be taken back. Hence three signals at once: the
-                            // chip, the placeholder, and the tinted field.
-                            val directMessageRecipient = chatMessageListViewModel.directMessageRecipient
-
-                            if (directMessageRecipient != null) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .background(MaterialTheme.colorScheme.primaryContainer)
-                                        .padding(horizontal = MaterialTheme.spacing.containerPadding, vertical = MaterialTheme.spacing.space75),
-                                    horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.itemGap),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(
-                                        Icons.Default.Lock,
-                                        contentDescription = Decorative,
-                                        modifier = Modifier.size(16.dp),
-                                        tint = MaterialTheme.colorScheme.onPrimaryContainer
-                                    )
-
-                                    Text(
-                                        modifier = Modifier.weight(1f),
-                                        text = stringResource(Res.string.private_to, chatMessageListViewModel.nameFor(directMessageRecipient.participantPublicKey)),
-                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                        style = MaterialTheme.typography.labelMedium
-                                    )
-
-                                    // The one way back to the room, and it has to be one tap.
-                                    IconButton(
-                                        onClick = { chatMessageListViewModel.cancelDirectMessage() }
-                                    ) {
-                                        Icon(
-                                            Icons.Default.Close,
-                                            contentDescription = "Send to the whole group instead",
-                                            tint = MaterialTheme.colorScheme.onPrimaryContainer
-                                        )
-                                    }
+                    val renderMainChannel: @Composable (Modifier) -> Unit = { paneModifier ->
+                        Column(modifier = paneModifier) {
+                            if (disappearingSettings != null && chatRoomDetailUIState.localChatRoom.chatRoom.mlsGroupState == null) {
+                                DisappearingNotice(chatRoomId, activeUserPublicKey, disappearingSettings) {
+                                    onNavigateToRoute.invoke(DisappearingMessagesRoute(activeUserPublicKey, chatRoomId))
                                 }
                             }
-
-                            val activeMention = if (directMessageRecipient == null && textFieldState.selection.collapsed) {
-                                ChatMentions.activeMentionQuery(
-                                    text = textFieldState.text,
-                                    cursor = textFieldState.selection.start,
-                                )
-                            } else {
-                                null
-                            }
-                            var dismissedMentionStart by remember { mutableStateOf<Int?>(null) }
-                            if (activeMention == null || activeMention.startIndex != dismissedMentionStart) {
-                                dismissedMentionStart = null
-                            }
-                            val mentionCandidates = if (activeMention != null && dismissedMentionStart == null) {
-                                ChatMentions.filterCandidates(
-                                    participants = chatMessageListViewModel.participants,
-                                    activeUserPublicKey = activeUserPublicKey,
-                                    query = activeMention.query,
-                                )
-                            } else {
-                                emptyList()
-                            }
-                            var highlightedMentionIndex by remember(activeMention?.startIndex, activeMention?.query) {
-                                mutableIntStateOf(0)
-                            }
-                            if (highlightedMentionIndex >= mentionCandidates.size && mentionCandidates.isNotEmpty()) {
-                                highlightedMentionIndex = 0
-                            }
-
-                            if (activeMention != null && mentionCandidates.isNotEmpty()) {
-                                Surface(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = MaterialTheme.spacing.space100),
-                                    shape = MaterialTheme.shapes.medium,
-                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                    tonalElevation = 2.dp,
-                                ) {
-                                    LazyColumn(
-                                        modifier = Modifier.heightIn(max = 220.dp)
-                                    ) {
-                                        itemsIndexed(
-                                            items = mentionCandidates,
-                                            key = { _, candidate -> candidate.participant.participantPublicKey }
-                                        ) { index, candidate ->
-                                            val isHighlighted = index == highlightedMentionIndex
-                                            val pubkey = candidate.participant.participantPublicKey
-                                            val displayName = chatMessageListViewModel.nameFor(pubkey)
-                                            Surface(
-                                                onClick = {
-                                                    insertMentionIntoComposer(
-                                                        textFieldState = textFieldState,
-                                                        query = activeMention,
-                                                        pubkeyHex = pubkey,
-                                                    )
-                                                },
-                                                color = if (isHighlighted) {
-                                                    MaterialTheme.colorScheme.secondaryContainer
-                                                } else {
-                                                    Color.Transparent
-                                                },
-                                            ) {
-                                                ListItem(
-                                                    colors = ListItemDefaults.colors(
-                                                        containerColor = Color.Transparent,
-                                                    ),
-                                                    leadingContent = {
-                                                        ProfileAvatar(
-                                                            size = 32.dp,
-                                                            publicKey = pubkey,
-                                                            profile = candidate.profile,
-                                                        )
-                                                    },
-                                                    headlineContent = {
-                                                        Text(
-                                                            text = displayName,
-                                                            style = MaterialTheme.typography.bodyMedium,
-                                                        )
-                                                    },
-                                                    supportingContent = candidate.profile?.nip05?.takeIf { it.isNotBlank() }?.let { nip05 ->
-                                                        {
-                                                            Text(
-                                                                text = nip05,
-                                                                style = MaterialTheme.typography.bodySmall,
-                                                            )
-                                                        }
-                                                    },
-                                                )
-                                            }
-                                            if (index < mentionCandidates.lastIndex) {
-                                                HorizontalDivider()
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            val registeredMentions = if (directMessageRecipient == null) {
-                                ChatMentions.extractMentionedPubKeys(textFieldState.text)
-                            } else {
-                                emptyList()
-                            }
-                            if (registeredMentions.isNotEmpty()) {
-                                LazyRow(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(
-                                            horizontal = MaterialTheme.spacing.space125,
-                                            vertical = MaterialTheme.spacing.space50,
-                                        ),
-                                    horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.space75),
-                                ) {
-                                    items(
-                                        items = registeredMentions,
-                                        key = { it },
-                                    ) { pubkey ->
-                                        val name = chatMessageListViewModel.nameFor(pubkey)
-                                        val accent = ProfileColor.fromPublicKey(pubkey)
-                                        InputChip(
-                                            selected = true,
-                                            onClick = {
-                                                removeMentionFromComposer(
-                                                    textFieldState = textFieldState,
-                                                    pubkeyHex = pubkey,
-                                                )
-                                            },
-                                            label = {
-                                                Text(
-                                                    text = "@$name",
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                )
-                                            },
-                                            trailingIcon = {
-                                                Icon(
-                                                    imageVector = Icons.Default.Close,
-                                                    contentDescription = stringResource(Res.string.remove_mention, name),
-                                                    modifier = Modifier.size(InputChipDefaults.IconSize),
-                                                )
-                                            },
-                                            colors = InputChipDefaults.inputChipColors(
-                                                selectedContainerColor = accent.copy(alpha = 0.14f),
-                                                selectedLabelColor = accent,
-                                                selectedTrailingIconColor = accent,
-                                            ),
-                                            border = InputChipDefaults.inputChipBorder(
-                                                enabled = true,
-                                                selected = true,
-                                                selectedBorderColor = accent.copy(alpha = 0.35f),
-                                            ),
-                                        )
-                                    }
-                                }
-                            }
-
-                            Box(
-                                modifier = Modifier.fillMaxWidth()
+                            Column(
+                                modifier = Modifier.weight(1f).fillMaxWidth()
                             ) {
-                                val isDesktop = remember { getPlatform().isDesktop }
-                                OutlinedTextField(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .onPreviewKeyEvent { keyEvent ->
-                                            if (activeMention != null && mentionCandidates.isNotEmpty()) {
-                                                val handledByMentionPicker = handleMentionPickerKeyEvent(
-                                                    keyEvent = keyEvent,
-                                                    candidateCount = mentionCandidates.size,
-                                                    highlightedIndex = highlightedMentionIndex,
-                                                    onHighlightChange = { highlightedMentionIndex = it },
-                                                    onSelect = { index ->
-                                                        val picked = mentionCandidates[index]
-                                                        insertMentionIntoComposer(
-                                                            textFieldState = textFieldState,
-                                                            query = activeMention,
-                                                            pubkeyHex = picked.participant.participantPublicKey,
-                                                        )
-                                                    },
-                                                    onDismiss = {
-                                                        dismissedMentionStart = activeMention.startIndex
-                                                    },
+                                key(true) {
+                                    ChatTranscript(
+                                        viewModel = chatMessageListViewModel,
+                                        onOpenSharedKey = { dkgSessionId ->
+                                            onNavigateToRoute.invoke(
+                                                DkgRitualRoute(
+                                                    activeUserPublicKey = activeUserPublicKey,
+                                                    chatRoomId = chatRoomId,
+                                                    dkgSessionId = dkgSessionId
                                                 )
-                                                if (handledByMentionPicker) return@onPreviewKeyEvent true
-                                            }
-                                            if (isDesktop) {
-                                                handleDesktopComposerKeyEvent(
-                                                    event = keyEvent,
-                                                    textFieldState = textFieldState,
-                                                    onSend = {
-                                                        chatMessageListViewModel.sendMessage(
-                                                            textFieldState = textFieldState
-                                                        )
-                                                    },
-                                                )
-                                            } else {
-                                                false
-                                            }
-                                        },
-                                    state = textFieldState,
-                                    inputTransformation = if (directMessageRecipient == null) {
-                                        mentionAutoResolveInputTransformation(
-                                            participantsProvider = { chatMessageListViewModel.participants },
-                                            activeUserPublicKey = activeUserPublicKey,
-                                        )
-                                    } else {
-                                        null
-                                    },
-                                    outputTransformation = OutputTransformation {
-                                        val spans = ChatMentions.findMentionSpans(originalText)
-                                        var delta = 0
-                                        for (span in spans) {
-                                            val display = "@${chatMessageListViewModel.nameFor(span.pubkeyHex)}"
-                                            val start = span.startIndex + delta
-                                            val end = span.endIndexExclusive + delta
-                                            replace(start, end, display)
-                                            addStyle(
-                                                mentionSpanStyle(span.pubkeyHex),
-                                                start,
-                                                start + display.length,
                                             )
-                                            delta += display.length - (span.endIndexExclusive - span.startIndex)
-                                        }
-                                    },
-                                    colors = OutlinedTextFieldDefaults.colors(
-                                        focusedBorderColor = Color.Transparent,
-                                        unfocusedBorderColor = Color.Transparent,
-                                        disabledBorderColor = Color.Transparent,
-                                        focusedContainerColor = if (directMessageRecipient != null) {
-                                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.3f)
-                                        } else {
-                                            Color.Transparent
                                         },
-                                        unfocusedContainerColor = if (directMessageRecipient != null) {
-                                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.3f)
-                                        } else {
-                                            Color.Transparent
-                                        }
-                                    ),
-                                    placeholder = {
-                                        Text(
-                                            text = if (directMessageRecipient != null) {
-                                                stringResource(Res.string.private_message_to, chatMessageListViewModel.nameFor(directMessageRecipient.participantPublicKey))
-                                            } else {
-                                                stringResource(Res.string.say_what_now)
-                                            }
-                                        )
-                                    },
-                                    trailingIcon = {
-                                        if (textFieldState.text.isEmpty()) {
-                                            IconButton(
-                                                onClick = {
-
-                                                }
-                                            ) {
-                                                Icon(
-                                                    Icons.Default.Mic,
-                                                    contentDescription = "Voice"
+                                        onOpenConfederationChange = { changeId ->
+                                            onNavigateToRoute.invoke(
+                                                ConfederationChangeRoute(activeUserPublicKey = activeUserPublicKey, chatRoomId = chatRoomId, changeId = changeId)
+                                            )
+                                        },
+                                        onOpenConfederation = { confederationId ->
+                                            onNavigateToRoute.invoke(
+                                                ConfederationRoute(activeUserPublicKey = activeUserPublicKey, chatRoomId = chatRoomId, confederationId = confederationId)
+                                            )
+                                        },
+                                        onOpenKeyCeremony = { proposalId ->
+                                            onNavigateToRoute.invoke(ConfederationRitualRoute(activeUserPublicKey = activeUserPublicKey, proposalId = proposalId))
+                                        },
+                                        onOpenSigning = { sessionId ->
+                                            onNavigateToRoute.invoke(
+                                                proposalDestination(
+                                                    activeUserPublicKey = activeUserPublicKey,
+                                                    chatRoomId = chatRoomId,
+                                                    sessionId = sessionId,
+                                                    hasOtherDecisionsWaiting =
+                                                        chatMessageListViewModel::hidesOtherDecisions
                                                 )
-                                            }
-
-                                        } else {
-                                            IconButton(
-                                                onClick = {
-                                                    chatMessageListViewModel.sendMessage(
-                                                        textFieldState = textFieldState
-                                                    )
-                                                }
-                                            ) {
-                                                Icon(
-                                                    Icons.AutoMirrored.Filled.Send,
-                                                    contentDescription = "Send"
+                                            )
+                                        },
+                                        // The notice has just counted the proposals
+                                        // waiting on this member and said so. Opening
+                                        // the room's whole signing history from it
+                                        // would have the reader look for the three it
+                                        // named, so the chip is set on the way in.
+                                        onOpenProposals = {
+                                            onNavigateToRoute.invoke(
+                                                ProposalListRoute(
+                                                    activeUserPublicKey = activeUserPublicKey,
+                                                    chatRoomId = chatRoomId,
+                                                    filter = ProposalFilter.NEEDS_YOU
                                                 )
-                                            }
+                                            )
                                         }
-                                    }
-                                )
+                                    )
+                                }
                             }
 
-    //                        Row(
-    //                            modifier = Modifier.padding(4.dp),
-    //                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-    //                        ) {
-    //                            IconButton(
-    //                                onClick = {
-    //
-    //                                }
-    //                            ) {
-    //                                Icon(
-    //                                    Icons.Default.InsertEmoticon,
-    //                                    contentDescription = "Add emoji"
-    //                                )
-    //                            }
-    //
-    //                            IconButton(
-    //                                onClick = {
-    //
-    //                                }
-    //                            ) {
-    //                                Icon(
-    //                                    Icons.Default.AlternateEmail,
-    //                                    contentDescription = "Mention profile"
-    //                                )
-    //                            }
-    //
-    //                            IconButton(
-    //                                onClick = {
-    //
-    //                                }
-    //                            ) {
-    //                                Icon(
-    //                                    Icons.Default.Collections,
-    //                                    contentDescription = "Attach media"
-    //                                )
-    //                            }
-    //
-    //                            IconButton(
-    //                                onClick = {
-    //
-    //                                }
-    //                            ) {
-    //                                Icon(
-    //                                    Icons.Default.LocationOn,
-    //                                    contentDescription = "Send location"
-    //                                )
-    //                            }
-    //                        }
+                            val directMessageRecipient = chatMessageListViewModel.directMessageRecipient
+                            ChatMessageComposer(
+                                viewModel = chatMessageListViewModel,
+                                activeUserPublicKey = activeUserPublicKey,
+                                textFieldState = textFieldState,
+                                directMessageRecipient = directMessageRecipient,
+                                placeholderText = if (directMessageRecipient != null) {
+                                    stringResource(
+                                        Res.string.private_message_to,
+                                        chatMessageListViewModel.nameFor(directMessageRecipient.participantPublicKey),
+                                    )
+                                } else {
+                                    stringResource(Res.string.say_what_now)
+                                },
+                                onSend = {
+                                    chatMessageListViewModel.sendMessage(
+                                        textFieldState = textFieldState
+                                    )
+                                },
+                            )
+                        }
+                    }
+
+                    BoxWithConstraints(
+                        modifier = Modifier.padding(innerPadding).fillMaxSize()
+                    ) {
+                        when {
+                            activeThread == null -> {
+                                renderMainChannel(Modifier.readableContent().fillMaxSize())
+                            }
+                            maxWidth >= 760.dp -> {
+                                Row(modifier = Modifier.fillMaxSize()) {
+                                    renderMainChannel(Modifier.weight(1f).fillMaxHeight())
+                                    VerticalDivider()
+                                    ChatThreadPanel(
+                                        viewModel = chatMessageListViewModel,
+                                        activeUserPublicKey = activeUserPublicKey,
+                                        thread = activeThread,
+                                        compactMode = false,
+                                        onClose = chatMessageListViewModel::closeThread,
+                                        modifier = Modifier
+                                            .weight(0.75f)
+                                            .widthIn(min = 320.dp, max = 460.dp)
+                                            .fillMaxHeight(),
+                                    )
+                                }
+                            }
+                            else -> {
+                                ChatThreadPanel(
+                                    viewModel = chatMessageListViewModel,
+                                    activeUserPublicKey = activeUserPublicKey,
+                                    thread = activeThread,
+                                    compactMode = true,
+                                    onClose = chatMessageListViewModel::closeThread,
+                                    modifier = Modifier.readableContent().fillMaxSize(),
+                                )
+                            }
                         }
                     }
                 }
@@ -755,6 +453,321 @@ fun ChatRoomMessagingScreen(
     LaunchedEffect(true) {
         if (initialChatRoomMessagingUIState == ChatRoomMessagingUIState.Loading) {
             chatRoomMessagingViewModel.initiateChatRoomDetail()
+        }
+    }
+}
+
+/**
+ * Shared message composer used by both the main room stream and the Slack-style
+ * thread reply pane, keeping `@mention` autocomplete, mention pills, paste
+ * auto-resolution, and Desktop `Enter`-to-send behavior identical in both places.
+ */
+@Composable
+internal fun ChatMessageComposer(
+    viewModel: ChatMessageListViewModel,
+    activeUserPublicKey: HexKey,
+    textFieldState: TextFieldState,
+    directMessageRecipient: Participant?,
+    placeholderText: String,
+    onSend: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(BottomAppBarDefaults.containerColor)
+            .navigationBarsPadding(),
+    ) {
+        if (directMessageRecipient != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.primaryContainer)
+                    .padding(
+                        horizontal = MaterialTheme.spacing.containerPadding,
+                        vertical = MaterialTheme.spacing.space75,
+                    ),
+                horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.itemGap),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    Icons.Default.Lock,
+                    contentDescription = Decorative,
+                    modifier = Modifier.size(16.dp),
+                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                )
+
+                Text(
+                    modifier = Modifier.weight(1f),
+                    text = stringResource(
+                        Res.string.private_to,
+                        viewModel.nameFor(directMessageRecipient.participantPublicKey),
+                    ),
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    style = MaterialTheme.typography.labelMedium,
+                )
+
+                IconButton(
+                    onClick = { viewModel.cancelDirectMessage() }
+                ) {
+                    Icon(
+                        Icons.Default.Close,
+                        contentDescription = "Send to the whole group instead",
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                    )
+                }
+            }
+        }
+
+        val activeMention = if (directMessageRecipient == null && textFieldState.selection.collapsed) {
+            ChatMentions.activeMentionQuery(
+                text = textFieldState.text,
+                cursor = textFieldState.selection.start,
+            )
+        } else {
+            null
+        }
+        var dismissedMentionStart by remember { mutableStateOf<Int?>(null) }
+        if (activeMention == null || activeMention.startIndex != dismissedMentionStart) {
+            dismissedMentionStart = null
+        }
+        val mentionCandidates = if (activeMention != null && dismissedMentionStart == null) {
+            ChatMentions.filterCandidates(
+                participants = viewModel.participants,
+                activeUserPublicKey = activeUserPublicKey,
+                query = activeMention.query,
+            )
+        } else {
+            emptyList()
+        }
+        var highlightedMentionIndex by remember(activeMention?.startIndex, activeMention?.query) {
+            mutableIntStateOf(0)
+        }
+        if (highlightedMentionIndex >= mentionCandidates.size && mentionCandidates.isNotEmpty()) {
+            highlightedMentionIndex = 0
+        }
+
+        if (activeMention != null && mentionCandidates.isNotEmpty()) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = MaterialTheme.spacing.space100),
+                shape = MaterialTheme.shapes.medium,
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                tonalElevation = 2.dp,
+            ) {
+                LazyColumn(
+                    modifier = Modifier.heightIn(max = 220.dp)
+                ) {
+                    itemsIndexed(
+                        items = mentionCandidates,
+                        key = { _, candidate -> candidate.participant.participantPublicKey },
+                    ) { index, candidate ->
+                        val isHighlighted = index == highlightedMentionIndex
+                        val pubkey = candidate.participant.participantPublicKey
+                        val displayName = viewModel.nameFor(pubkey)
+                        Surface(
+                            onClick = {
+                                insertMentionIntoComposer(
+                                    textFieldState = textFieldState,
+                                    query = activeMention,
+                                    pubkeyHex = pubkey,
+                                )
+                            },
+                            color = if (isHighlighted) {
+                                MaterialTheme.colorScheme.secondaryContainer
+                            } else {
+                                Color.Transparent
+                            },
+                        ) {
+                            ListItem(
+                                colors = ListItemDefaults.colors(
+                                    containerColor = Color.Transparent,
+                                ),
+                                leadingContent = {
+                                    ProfileAvatar(
+                                        size = 32.dp,
+                                        publicKey = pubkey,
+                                        profile = candidate.profile,
+                                    )
+                                },
+                                headlineContent = {
+                                    Text(
+                                        text = displayName,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                    )
+                                },
+                                supportingContent = candidate.profile?.nip05?.takeIf { it.isNotBlank() }?.let { nip05 ->
+                                    {
+                                        Text(
+                                            text = nip05,
+                                            style = MaterialTheme.typography.bodySmall,
+                                        )
+                                    }
+                                },
+                            )
+                        }
+                        if (index < mentionCandidates.lastIndex) {
+                            HorizontalDivider()
+                        }
+                    }
+                }
+            }
+        }
+
+        val registeredMentions = if (directMessageRecipient == null) {
+            ChatMentions.extractMentionedPubKeys(textFieldState.text)
+        } else {
+            emptyList()
+        }
+        if (registeredMentions.isNotEmpty()) {
+            LazyRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(
+                        horizontal = MaterialTheme.spacing.space125,
+                        vertical = MaterialTheme.spacing.space50,
+                    ),
+                horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.space75),
+            ) {
+                items(
+                    items = registeredMentions,
+                    key = { it },
+                ) { pubkey ->
+                    val name = viewModel.nameFor(pubkey)
+                    val accent = ProfileColor.fromPublicKey(pubkey)
+                    InputChip(
+                        selected = true,
+                        onClick = {
+                            removeMentionFromComposer(
+                                textFieldState = textFieldState,
+                                pubkeyHex = pubkey,
+                            )
+                        },
+                        label = {
+                            Text(
+                                text = "@$name",
+                                style = MaterialTheme.typography.labelMedium,
+                            )
+                        },
+                        trailingIcon = {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = stringResource(Res.string.remove_mention, name),
+                                modifier = Modifier.size(InputChipDefaults.IconSize),
+                            )
+                        },
+                        colors = InputChipDefaults.inputChipColors(
+                            selectedContainerColor = accent.copy(alpha = 0.14f),
+                            selectedLabelColor = accent,
+                            selectedTrailingIconColor = accent,
+                        ),
+                        border = InputChipDefaults.inputChipBorder(
+                            enabled = true,
+                            selected = true,
+                            selectedBorderColor = accent.copy(alpha = 0.35f),
+                        ),
+                    )
+                }
+            }
+        }
+
+        Box(modifier = Modifier.fillMaxWidth()) {
+            val isDesktop = remember { getPlatform().isDesktop }
+            OutlinedTextField(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onPreviewKeyEvent { keyEvent ->
+                        if (activeMention != null && mentionCandidates.isNotEmpty()) {
+                            val handledByMentionPicker = handleMentionPickerKeyEvent(
+                                keyEvent = keyEvent,
+                                candidateCount = mentionCandidates.size,
+                                highlightedIndex = highlightedMentionIndex,
+                                onHighlightChange = { highlightedMentionIndex = it },
+                                onSelect = { index ->
+                                    val picked = mentionCandidates[index]
+                                    insertMentionIntoComposer(
+                                        textFieldState = textFieldState,
+                                        query = activeMention,
+                                        pubkeyHex = picked.participant.participantPublicKey,
+                                    )
+                                },
+                                onDismiss = {
+                                    dismissedMentionStart = activeMention.startIndex
+                                },
+                            )
+                            if (handledByMentionPicker) return@onPreviewKeyEvent true
+                        }
+                        if (isDesktop) {
+                            handleDesktopComposerKeyEvent(
+                                event = keyEvent,
+                                textFieldState = textFieldState,
+                                onSend = onSend,
+                            )
+                        } else {
+                            false
+                        }
+                    },
+                state = textFieldState,
+                inputTransformation = if (directMessageRecipient == null) {
+                    mentionAutoResolveInputTransformation(
+                        participantsProvider = { viewModel.participants },
+                        activeUserPublicKey = activeUserPublicKey,
+                    )
+                } else {
+                    null
+                },
+                outputTransformation = OutputTransformation {
+                    val spans = ChatMentions.findMentionSpans(originalText)
+                    var delta = 0
+                    for (span in spans) {
+                        val display = "@${viewModel.nameFor(span.pubkeyHex)}"
+                        val start = span.startIndex + delta
+                        val end = span.endIndexExclusive + delta
+                        replace(start, end, display)
+                        addStyle(
+                            mentionSpanStyle(span.pubkeyHex),
+                            start,
+                            start + display.length,
+                        )
+                        delta += display.length - (span.endIndexExclusive - span.startIndex)
+                    }
+                },
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = Color.Transparent,
+                    unfocusedBorderColor = Color.Transparent,
+                    disabledBorderColor = Color.Transparent,
+                    focusedContainerColor = if (directMessageRecipient != null) {
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.3f)
+                    } else {
+                        Color.Transparent
+                    },
+                    unfocusedContainerColor = if (directMessageRecipient != null) {
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.3f)
+                    } else {
+                        Color.Transparent
+                    },
+                ),
+                placeholder = {
+                    Text(text = placeholderText)
+                },
+                trailingIcon = {
+                    if (textFieldState.text.isEmpty()) {
+                        IconButton(onClick = {}) {
+                            Icon(
+                                Icons.Default.Mic,
+                                contentDescription = "Voice",
+                            )
+                        }
+                    } else {
+                        IconButton(onClick = onSend) {
+                            Icon(
+                                Icons.AutoMirrored.Filled.Send,
+                                contentDescription = "Send",
+                            )
+                        }
+                    }
+                },
+            )
         }
     }
 }

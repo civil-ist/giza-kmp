@@ -16,12 +16,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.filled.AccountTree
 import mobi.giza.compose.resources.open
 import mobi.giza.compose.resources.the_group_has_its_key_finish_setting_it_up
@@ -48,6 +50,7 @@ import androidx.compose.material.icons.filled.FactCheck
 import androidx.compose.material.icons.filled.Draw
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Groups
@@ -71,6 +74,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -97,10 +101,15 @@ import mobi.giza.compose.ui.view.model.ChatMessageListViewModel
 import mobi.giza.compose.ui.view.state.ChatMessageListUIState
 import mobi.giza.compose.ui.theme.spacing
 import mobi.giza.compose.ui.composable.widgets.Decorative
+import mobi.giza.compose.nostr.ChatThreads
 import mobi.giza.compose.resources.Res
 import mobi.giza.compose.resources.copy_message
 import mobi.giza.compose.resources.message_copied
+import mobi.giza.compose.resources.reply_in_thread
 import mobi.giza.compose.resources.the_key_ceremony_for_needs_you
+import mobi.giza.compose.resources.thread_n_replies
+import mobi.giza.compose.resources.thread_one_reply
+import mobi.giza.compose.resources.thread_reply_summary
 import org.jetbrains.compose.resources.stringResource
 import mobi.giza.compose.resources.currently_no_messages_have_been_shared
 import mobi.giza.compose.resources.loading
@@ -191,6 +200,11 @@ fun ChatTranscript(
                             modifier = Modifier.height(MaterialTheme.spacing.space250)
                         )
                     } else {
+
+                        val partitioned = remember(chatRoomDetailMessageListUIState.chatMessageList) {
+                            ChatThreads.partitionTranscript(chatRoomDetailMessageListUIState.chatMessageList)
+                        }
+                        val isMlsGroup = viewModel.localChatRoom.chatRoom.mlsGroupState != null
 
                         // Which request lines are still asking something of the
                         // reader. Read off the transcript rather than the session
@@ -286,7 +300,7 @@ fun ChatTranscript(
                                 }
                             }
                             items(
-                                items = chatRoomDetailMessageListUIState.chatMessageList,
+                                items = partitioned.mainMessages,
                                 key = { it.chatMessage.id }
                             ) { localChatMessage ->
                                 // Not somebody's words -- see ChatMessage.DKG_TYPES.
@@ -504,11 +518,18 @@ fun ChatTranscript(
                                     // group -- a NIP-17 room has no audience for a
                                     // message to be private from.
                                     val canReplyPrivately =
-                                        viewModel.localChatRoom.chatRoom.mlsGroupState != null &&
+                                        isMlsGroup &&
                                             !localChatMessage.chatMessage.isUserMessage &&
                                             viewModel.participantFor(localChatMessage.chatMessage.senderPublicKey) != null
+                                    val threadRootId = if (ChatThreads.canStartThread(isMlsGroup, localChatMessage.chatMessage)) {
+                                        ChatThreads.normalizeEventIdOrNull(localChatMessage.chatMessage.marmotInnerEventId)
+                                    } else {
+                                        null
+                                    }
+                                    val threadData = threadRootId?.let { partitioned.threadsByRootId[it] }
+                                    val canReplyInThread = threadRootId != null
                                     val canCopy = localChatMessage.chatMessage.content.isNotBlank()
-                                    val canOpenActions = canCopy || canReplyPrivately
+                                    val canOpenActions = canCopy || canReplyPrivately || canReplyInThread
                                     val copyMessage: () -> Unit = {
                                         val plain = formatChatMessageForClipboard(
                                             content = localChatMessage.chatMessage.content,
@@ -522,6 +543,14 @@ fun ChatTranscript(
                                         }
                                     }
 
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalAlignment = if (localChatMessage.chatMessage.isUserMessage) {
+                                            Alignment.End
+                                        } else {
+                                            Alignment.Start
+                                        },
+                                    ) {
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -533,14 +562,26 @@ fun ChatTranscript(
                                         },
                                         verticalAlignment = Alignment.Bottom,
                                     ) {
-                                        if (localChatMessage.chatMessage.isUserMessage && canCopy && isRowHovered) {
-                                            IconButton(onClick = copyMessage) {
-                                                Icon(
-                                                    imageVector = Icons.Default.ContentCopy,
-                                                    contentDescription = stringResource(Res.string.copy_message),
-                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    modifier = Modifier.size(18.dp),
-                                                )
+                                        if (localChatMessage.chatMessage.isUserMessage && isRowHovered) {
+                                            if (canReplyInThread && threadRootId != null) {
+                                                IconButton(onClick = { viewModel.openThread(threadRootId) }) {
+                                                    Icon(
+                                                        imageVector = Icons.AutoMirrored.Filled.Reply,
+                                                        contentDescription = stringResource(Res.string.reply_in_thread),
+                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        modifier = Modifier.size(18.dp),
+                                                    )
+                                                }
+                                            }
+                                            if (canCopy) {
+                                                IconButton(onClick = copyMessage) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.ContentCopy,
+                                                        contentDescription = stringResource(Res.string.copy_message),
+                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        modifier = Modifier.size(18.dp),
+                                                    )
+                                                }
                                             }
                                         }
 
@@ -659,6 +700,17 @@ fun ChatTranscript(
                                                 expanded = viewModel.openMessageActionsFor == localChatMessage.chatMessage.id,
                                                 onDismissRequest = { viewModel.openMessageActions(null) }
                                             ) {
+                                                if (canReplyInThread && threadRootId != null) {
+                                                    DropdownMenuItem(
+                                                        text = {
+                                                            Text(stringResource(Res.string.reply_in_thread))
+                                                        },
+                                                        leadingIcon = {
+                                                            Icon(Icons.AutoMirrored.Filled.Reply, contentDescription = Decorative)
+                                                        },
+                                                        onClick = { viewModel.openThread(threadRootId) },
+                                                    )
+                                                }
                                                 if (canCopy) {
                                                     DropdownMenuItem(
                                                         text = {
@@ -687,16 +739,56 @@ fun ChatTranscript(
                                             }
                                         }
 
-                                        if (!localChatMessage.chatMessage.isUserMessage && canCopy && isRowHovered) {
-                                            IconButton(onClick = copyMessage) {
-                                                Icon(
-                                                    imageVector = Icons.Default.ContentCopy,
-                                                    contentDescription = stringResource(Res.string.copy_message),
-                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    modifier = Modifier.size(18.dp),
-                                                )
+                                        if (!localChatMessage.chatMessage.isUserMessage && isRowHovered) {
+                                            if (canReplyInThread && threadRootId != null) {
+                                                IconButton(onClick = { viewModel.openThread(threadRootId) }) {
+                                                    Icon(
+                                                        imageVector = Icons.AutoMirrored.Filled.Reply,
+                                                        contentDescription = stringResource(Res.string.reply_in_thread),
+                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        modifier = Modifier.size(18.dp),
+                                                    )
+                                                }
+                                            }
+                                            if (canCopy) {
+                                                IconButton(onClick = copyMessage) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.ContentCopy,
+                                                        contentDescription = stringResource(Res.string.copy_message),
+                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        modifier = Modifier.size(18.dp),
+                                                    )
+                                                }
                                             }
                                         }
+                                    }
+
+                                    if (threadData != null && threadRootId != null) {
+                                        val countText = if (threadData.replyCount == 1) {
+                                            stringResource(Res.string.thread_one_reply)
+                                        } else {
+                                            stringResource(Res.string.thread_n_replies, threadData.replyCount)
+                                        }
+                                        val summaryText = stringResource(
+                                            Res.string.thread_reply_summary,
+                                            countText,
+                                            threadData.lastReplyAt.toFormattedTimeAndDateString(),
+                                        )
+                                        TextButton(
+                                            onClick = { viewModel.openThread(threadRootId) },
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Forum,
+                                                contentDescription = Decorative,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                            Spacer(modifier = Modifier.width(MaterialTheme.spacing.relatedGap))
+                                            Text(
+                                                text = summaryText,
+                                                style = MaterialTheme.typography.labelMedium,
+                                            )
+                                        }
+                                    }
                                     }
                                 }
                             }
