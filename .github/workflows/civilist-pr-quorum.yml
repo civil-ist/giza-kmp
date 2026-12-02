@@ -1,17 +1,23 @@
 name: Civilist FROST PR Quorum Check
 
 # Security note:
-# - Once merged onto the protected default branch (`giza`), switch `pull_request`
-#   to `pull_request_target` (which always executes workflow YAML from the
-#   default branch) and protect `.github/workflows/` via branch ruleset.
+# - Production rollout sequence (mandatory before untrusted/non-founder push access):
+#   1) Land this workflow on the protected default branch (`giza`), switch
+#      `pull_request` to `pull_request_target` (so workflow YAML always executes
+#      from `giza`, never from a PR branch), and protect `.github/workflows/`
+#      with a branch ruleset.
+#   2) Only enable `CIVILIST_BOT_APP_ID` / `CIVILIST_BOT_PRIVATE_KEY` for repos
+#      with untrusted collaborators AFTER step (1), since `pull_request` passes
+#      repo secrets to same-repo PR branches during founder-only bootstrap.
+#   3) Enable "Dismiss stale pull request approvals when new commits are pushed"
+#      in branch protection so `civilist-quorum-bot[bot]` approvals auto-expire.
 # - This workflow never executes unpinned PR code: it prefers the verifier from
 #   the trusted base/default branch checkout, and during initial bootstrap (when
 #   base does not yet contain `.github/scripts/verify_pr_quorum.py`) enforces
 #   exact SHA-256 digests before executing Python.
-# - `civilist-quorum-bot` credentials (`CIVILIST_BOT_APP_ID` and
-#   `CIVILIST_BOT_PRIVATE_KEY`) are ONLY read after `verify_pr_quorum.py` exits 0
-#   for the exact live PR `head_sha`, minting a short-lived token scoped solely
-#   to `pull-requests: write` on this repository to post a formal APPROVE review.
+# - `civilist-quorum-bot` credentials are ONLY read after `verify_pr_quorum.py`
+#   exits 0 for the exact live PR `head_sha`, minting a short-lived token scoped
+#   solely to `pull-requests: write` on this repository to post a formal APPROVE.
 
 on:
   pull_request:
