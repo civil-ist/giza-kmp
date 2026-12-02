@@ -15,15 +15,15 @@ interface ProfileDao {
     @Query("SELECT * FROM Profile WHERE createdAt > :createdAt LIMIT :limit")
     suspend fun  getAllProfiles(limit: Int = 21, createdAt: Instant = GENESIS_AT): List<Profile>
 
-    @Query("SELECT * FROM Profile WHERE publicKey NOT IN (:excludedPublicKeys) AND createdAt > :createdAt LIMIT :limit")
+    @Query("SELECT * FROM Profile WHERE publicKey NOT IN (:excludedPublicKeys) AND createdAt > :createdAt ORDER BY createdAt DESC LIMIT :limit")
     suspend fun  getAllProfilesExcludingOnesWithThesePublicKeys(
         excludedPublicKeys: Array<HexKey>,
-        limit: Int = 21, createdAt: Instant = GENESIS_AT
+        limit: Int = 200, createdAt: Instant = GENESIS_AT
     ): List<Profile>
 
 
-    @Query("SELECT * FROM NostrEvent WHERE kind = 0 AND content LIKE '%' || :searchTerm || '%' LIMIT :limit")
-    suspend fun  filterProfiles(searchTerm: String, limit: Int = 21): List<mobi.giza.compose.database.model.intermdiate.LocalProfile>
+    @Query("SELECT * FROM NostrEvent WHERE kind = 0 AND content LIKE '%' || :searchTerm || '%' ORDER BY createdAt DESC LIMIT :limit")
+    suspend fun  filterProfiles(searchTerm: String, limit: Int = 50): List<mobi.giza.compose.database.model.intermdiate.LocalProfile>
 
     @Query("SELECT * FROM Profile WHERE publicKey = :publicKey")
     suspend fun getProfileByPublicKey(publicKey: String): Profile?
