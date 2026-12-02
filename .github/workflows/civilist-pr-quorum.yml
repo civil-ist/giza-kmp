@@ -8,6 +8,10 @@ name: Civilist FROST PR Quorum Check
 #   the trusted base/default branch checkout, and during initial bootstrap (when
 #   base does not yet contain `.github/scripts/verify_pr_quorum.py`) enforces
 #   exact SHA-256 digests before executing Python.
+# - `civilist-quorum-bot` credentials (`CIVILIST_BOT_APP_ID` and
+#   `CIVILIST_BOT_PRIVATE_KEY`) are ONLY read after `verify_pr_quorum.py` exits 0
+#   for the exact live PR `head_sha`, minting a short-lived token scoped solely
+#   to `pull-requests: write` on this repository to post a formal APPROVE review.
 
 on:
   pull_request:
@@ -71,10 +75,13 @@ jobs:
             .github/scripts/test_verify_pr_quorum.py
 
       - name: Self-test and verify BIP-340 FROST threshold approval for exact head SHA
+        id: verify
         env:
           GROUP_PUBKEY: ${{ vars.CIVILIST_REVIEW_GROUP_PUBKEY }}
           BOOTSTRAP_VERIFIER_SHA256: d64828da5e5663c453ede97cd8582d4cd24bc314815d1d800656b65fb6a95108
           BOOTSTRAP_TEST_SHA256: 23ef541378ae0c142701af4fa3d55b19f79d4798984d0d7ef858086f76c1c658
+          PR_NUMBER: ${{ steps.pr.outputs.number }}
+          HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
         run: |
           if [ -z "$GROUP_PUBKEY" ]; then
             echo "Set repository variable CIVILIST_REVIEW_GROUP_PUBKEY to the 64-hex Giza derived group public key." >&2
@@ -91,9 +98,74 @@ jobs:
           fi
 
           python3 "$VERIFIER_DIR/test_verify_pr_quorum.py" -v
-          python3 "$VERIFIER_DIR/verify_pr_quorum.py" \
+          RESULT="$(python3 "$VERIFIER_DIR/verify_pr_quorum.py" \
             --group-pubkey "$GROUP_PUBKEY" \
             --repo "${{ github.repository }}" \
-            --pr "${{ steps.pr.outputs.number }}" \
-            --head-sha "${{ steps.pr.outputs.head_sha }}" \
-            --event-file /tmp/pr-comments.json
+            --pr "$PR_NUMBER" \
+            --head-sha "$HEAD_SHA" \
+            --event-file /tmp/pr-comments.json)"
+          echo "$RESULT"
+          printf 'result<<EOF\n%s\nEOF\n' "$RESULT" >> "$GITHUB_OUTPUT"
+
+      - name: Mint civilist-quorum-bot installation token
+        id: app-token
+        if: ${{ secrets.CIVILIST_BOT_APP_ID != '' && secrets.CIVILIST_BOT_PRIVATE_KEY != '' }}
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ secrets.CIVILIST_BOT_APP_ID }}
+          private-key: ${{ secrets.CIVILIST_BOT_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-pull-requests: write
+
+      - name: Submit formal GitHub PR APPROVE review
+        if: ${{ steps.app-token.outputs.token != '' }}
+        uses: actions/github-script@v7
+        env:
+          PR_NUMBER: ${{ steps.pr.outputs.number }}
+          HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
+          VERIFICATION_LINE: ${{ steps.verify.outputs.result }}
+          GROUP_PUBKEY: ${{ vars.CIVILIST_REVIEW_GROUP_PUBKEY }}
+          APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
+        with:
+          github-token: ${{ steps.app-token.outputs.token }}
+          script: |
+            const owner = context.repo.owner;
+            const repo = context.repo.repo;
+            const pull_number = Number(process.env.PR_NUMBER);
+            const headSha = process.env.HEAD_SHA;
+            const verification = (process.env.VERIFICATION_LINE || '').trim();
+            const groupPubkey = process.env.GROUP_PUBKEY || '';
+            const appSlug = process.env.APP_SLUG || '';
+            const botLogin = appSlug ? `${appSlug}[bot]` : '';
+
+            const reviews = await github.paginate(github.rest.pulls.listReviews, {
+              owner,
+              repo,
+              pull_number,
+              per_page: 100,
+            });
+            const alreadyApproved = reviews.some(
+              (r) =>
+                r.state === 'APPROVED' &&
+                r.commit_id === headSha &&
+                (!botLogin || (r.user && r.user.login === botLogin))
+            );
+            if (alreadyApproved) {
+              core.info(`Already formally approved ${owner}/${repo}#${pull_number}@${headSha}`);
+              return;
+            }
+            await github.rest.pulls.createReview({
+              owner,
+              repo,
+              pull_number,
+              commit_id: headSha,
+              event: 'APPROVE',
+              body: [
+                'Formal approval issued strictly after BIP-340 FROST threshold verification:',
+                '',
+                `\`${verification}\``,
+                '',
+                `Pinned group pubkey: \`${groupPubkey}\``,
+              ].join('\n'),
+            });
+            core.info(`Submitted formal APPROVE review for ${owner}/${repo}#${pull_number}@${headSha}`);
