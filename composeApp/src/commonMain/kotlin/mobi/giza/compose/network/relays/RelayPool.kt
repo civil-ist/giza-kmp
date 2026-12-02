@@ -342,6 +342,17 @@ class RelayPool(
                         }
                     }
 
+                    is mobi.giza.compose.network.sockets.NostrIncomingMessage.ClosedMessage -> {
+                        if (message.message?.contains("auth-required", ignoreCase = true) == true) {
+                            val retryChallenge = authMutex.withLock {
+                                if (attemptedAuthByRelay[key] == null) latestChallengeByRelay[key] else null
+                            }
+                            if (retryChallenge != null) {
+                                scope.launch { attemptNip42Auth(client, key, retryChallenge) }
+                            }
+                        }
+                    }
+
                     else -> Unit
                 }
             }
