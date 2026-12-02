@@ -43,8 +43,11 @@ import mobi.giza.compose.identity.recoverycode.RecoveryCode
 import mobi.giza.compose.identity.remote.DecryptRemoteSignersResult
 import mobi.giza.compose.identity.remote.HostKeySeedStore
 import mobi.giza.compose.identity.remote.RemoteSignerConfig
+import mobi.giza.compose.identity.remote.RemoteSignerKind
 import mobi.giza.compose.identity.remote.RemoteSignerPool
 import mobi.giza.compose.identity.remote.RemoteSignerStore
+import mobi.giza.compose.identity.remote.createNip55Signer
+import mobi.giza.compose.identity.remote.detachNip55Signer
 
 sealed class WritingSeedState {
     data object Init : WritingSeedState()
@@ -163,9 +166,12 @@ class SovereignWalletViewModel(
     private fun transitionActiveIdentity(next: Identity?) {
         val previous = _activeIdentity.value
         if (previous !== next) {
-            (previous?.remoteSigner as? NostrSignerRemote)?.let { oldRemote ->
-                runCatching { oldRemote.closeSubscription() }
-                    .onFailure { log.w("failed to close previous remote signer subscription: ${it.message}") }
+            previous?.remoteSigner?.let { oldSigner ->
+                detachNip55Signer(oldSigner)
+                (oldSigner as? NostrSignerRemote)?.let { oldRemote ->
+                    runCatching { oldRemote.closeSubscription() }
+                        .onFailure { log.w("failed to close previous remote signer subscription: ${it.message}") }
+                }
             }
             (next?.remoteSigner as? NostrSignerRemote)?.let { newRemote ->
                 // Open the kind:24133 response subscription before publishing the identity
@@ -182,27 +188,30 @@ class SovereignWalletViewModel(
 //        scheduleAutoLock()
     }
 
-    /** Builds and activates a NIP-46 remote signer identity from its persisted [stored] config. */
+    /** Builds and activates a NIP-46 or Android NIP-55 external signer identity from its persisted [stored] config. */
     fun activateRemoteSigner(
         stored: StoredIdentity.RemoteSigner,
         userPrefs: fr.acinq.phoenix.utils.preferences.UserPrefs,
         internalPrefs: fr.acinq.phoenix.utils.preferences.InternalPrefs,
     ) {
-        val signer = remoteSignerPool.createSigner(
-            config = stored.config,
-            onRelaysSwitched = { newRelays ->
-                viewModelScope.launch(Dispatchers.IO) {
-                    runCatching {
-                        IdentityWriter.updateRemoteSignerRelays(
-                            log = log,
-                            phoenixGlobal = phoenixGlobal,
-                            nostrPublicKey = stored.nostrPublicKey,
-                            relays = newRelays.map { it.url },
-                        )
-                    }.onFailure { log.w("could not persist switched bunker relays", it) }
-                }
-            },
-        )
+        val signer = when (stored.config.signerKind) {
+            RemoteSignerKind.NIP55 -> createNip55Signer(stored.config)
+            RemoteSignerKind.NIP46 -> remoteSignerPool.createSigner(
+                config = stored.config,
+                onRelaysSwitched = { newRelays ->
+                    viewModelScope.launch(Dispatchers.IO) {
+                        runCatching {
+                            IdentityWriter.updateRemoteSignerRelays(
+                                log = log,
+                                phoenixGlobal = phoenixGlobal,
+                                nostrPublicKey = stored.nostrPublicKey,
+                                relays = newRelays.map { it.url },
+                            )
+                        }.onFailure { log.w("could not persist switched bunker relays", it) }
+                    }
+                },
+            )
+        }
         setActiveIdentity(
             Identity.remoteSigner(
                 id = stored.id,

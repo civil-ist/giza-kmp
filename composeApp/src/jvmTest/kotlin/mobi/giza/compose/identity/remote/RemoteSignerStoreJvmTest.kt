@@ -177,7 +177,8 @@ class RemoteSignerStoreJvmTest {
         val config = sampleConfig(secret = "SuperSecretToken999")
         val rendered = config.toString()
 
-        assertFalse(rendered.contains(config.clientPrivateKey.value.toHex(), ignoreCase = true))
+        val clientPriv = requireNotNull(config.clientPrivateKey)
+        assertFalse(rendered.contains(clientPriv.value.toHex(), ignoreCase = true))
         assertFalse(rendered.contains(config.hostKeySeed.joinToString("") { "%02x".format(it) }, ignoreCase = true))
         assertFalse(rendered.contains("SuperSecretToken999"))
     }

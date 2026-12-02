@@ -112,8 +112,14 @@ class RemoteSignerPool(
         config: RemoteSignerConfig,
         onRelaysSwitched: ((Set<NormalizedRelayUrl>) -> Unit)? = null,
     ): NostrSignerRemote {
+        require(config.signerKind == RemoteSignerKind.NIP46) {
+            "RemoteSignerPool only creates NIP-46 signers (got ${config.signerKind})"
+        }
+        val clientPrivateKey = requireNotNull(config.clientPrivateKey) {
+            "NIP-46 remote signer requires a client private key"
+        }
         if (!client.isActive()) client.connect()
-        val clientKeyPair = KeyPair(privKey = config.clientPrivateKey.value.toByteArray())
+        val clientKeyPair = KeyPair(privKey = clientPrivateKey.value.toByteArray())
         val normalizedRelays = config.relays.mapNotNull { RelayUrlNormalizer.normalizeOrNull(it) }.toSet()
         require(normalizedRelays.isNotEmpty()) { "Remote signer has no valid relay URLs" }
 

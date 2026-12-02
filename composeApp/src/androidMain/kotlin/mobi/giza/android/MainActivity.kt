@@ -9,6 +9,7 @@ import androidx.navigation.compose.rememberNavController
 import mobi.giza.android.background.StayConnectedService
 import mobi.giza.compose.ExperimentalFeatures
 import mobi.giza.compose.GizaApp
+import mobi.giza.compose.identity.remote.Nip55AndroidBridge
 import mobi.giza.compose.notifications.NotificationTaps
 
 class MainActivity : ComponentActivity() {
@@ -16,6 +17,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        Nip55AndroidBridge.bindActivity(this)
 
         // The application's runtime, not one of our own: an activity recreated over a living
         // process used to build a second set of repositories and a second PhoenixGlobal here.

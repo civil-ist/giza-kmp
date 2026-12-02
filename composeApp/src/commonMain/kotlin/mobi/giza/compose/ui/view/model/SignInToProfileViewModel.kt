@@ -75,6 +75,7 @@ class SignInToProfileViewModel(
     private val startNostrConnectPairing: (List<String>) -> NostrConnectPairing = {
         throw IllegalStateException("Remote signer is not configured")
     },
+    private val connectNip55Signer: (suspend () -> RemoteSignerConfig)? = null,
     val signInToProfileFormState: SignInToProfileFormState = SignInToProfileFormState(),
 ) : ViewModel() {
 
@@ -100,6 +101,7 @@ class SignInToProfileViewModel(
             startNostrConnectPairing: (List<String>) -> NostrConnectPairing = {
                 throw IllegalStateException("Remote signer is not configured")
             },
+            connectNip55Signer: (suspend () -> RemoteSignerConfig)? = null,
         ): ViewModelProvider.Factory = viewModelFactory {
             initializer {
                 SignInToProfileViewModel(
@@ -111,6 +113,7 @@ class SignInToProfileViewModel(
                     writeRemoteSigner = writeRemoteSigner,
                     connectBunkerUri = connectBunkerUri,
                     startNostrConnectPairing = startNostrConnectPairing,
+                    connectNip55Signer = connectNip55Signer,
                 )
             }
         }
@@ -216,6 +219,34 @@ class SignInToProfileViewModel(
                 logger.w("NIP-46 nostrconnect pairing failed", e)
                 withContext(Dispatchers.Main) {
                     activePairing = null
+                    uiState.value = SignInToProfileUIState.Error(CredentialProblem.RemoteSignerFailed)
+                }
+            }
+        }
+    }
+
+    /** Launches the same-device Android NIP-55 signer app (e.g., Amber) for one-tap login. */
+    fun startNip55Connect() {
+        val connector = connectNip55Signer ?: return
+        cancelRemoteConnect()
+        inputProblem.value = null
+        typoSuggestion.value = null
+        uiState.value = SignInToProfileUIState.Connecting
+        activeConnectJob = viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val config = connector()
+                withContext(Dispatchers.Main) {
+                    uiState.value = SignInToProfileUIState.Confirm(SignInCredential.RemoteSigner(config))
+                }
+            } catch (e: CancellationException) {
+                withContext(Dispatchers.Main) {
+                    if (uiState.value == SignInToProfileUIState.Connecting) {
+                        uiState.value = SignInToProfileUIState.InputPrompt
+                    }
+                }
+            } catch (e: Throwable) {
+                logger.w("NIP-55 external signer connection failed", e)
+                withContext(Dispatchers.Main) {
                     uiState.value = SignInToProfileUIState.Error(CredentialProblem.RemoteSignerFailed)
                 }
             }
