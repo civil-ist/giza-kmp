@@ -13,14 +13,19 @@ import co.touchlab.kermit.Logger
 import com.vitorpamplona.marmot.groups.currentGroupState
 import com.vitorpamplona.quartz.marmot.mip00KeyPackages.KeyPackageEvent
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
+import com.vitorpamplona.quartz.nip01Core.metadata.MetadataEvent
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.launch
 import mobi.giza.compose.database.model.MarmotKeyPackage
 import mobi.giza.compose.database.model.NegentropySynchronizeRequest
+import mobi.giza.compose.database.model.Profile
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
 import mobi.giza.compose.database.model.types.SynchronizationFilter
 import mobi.giza.compose.exceptions.MarmotCommitPendingException
@@ -80,17 +85,28 @@ class AddMemberToChatRoomConfirmationViewModel(
                 return@launch
             }
 
-            val profile = nostrRepository.getProfileWithPublicKey(profilePublicKey)
-            if (profile == null) {
+            if (profilePublicKey.isBlank()) {
                 addMemberToChatRoomConfirmationUIState =
                     AddMemberToChatRoomConfirmationUIState.Error("Failed to find profile...")
                 return@launch
             }
 
+            // A direct npub/nprofile/hex invitee may not have cached kind:0 metadata yet.
+            // Fall back to a pubkey placeholder while requesting metadata alongside the key
+            // package so confirmation stays usable and upgrades live when metadata arrives.
+            val placeholderProfile = Profile(
+                publicKey = profilePublicKey,
+                nostrEventId = "",
+            )
+            val initialProfile = runCatching {
+                nostrRepository.getProfileWithPublicKey(profilePublicKey)
+            }.getOrNull()
+            var latestProfile = initialProfile ?: placeholderProfile
+
             // Don't depend on the bulk sync the previous screen fired asynchronously — the
             // contact list is tappable long before that relay round-trip can finish. Ask for
-            // this one peer's key package ourselves.
-            scheduleKeyPackageSync()
+            // this one peer's key package (and metadata if unknown) ourselves.
+            scheduleKeyPackageSync(includeMetadata = initialProfile == null)
 
             // Wait for the relays, but don't spin forever with no explanation. Cancelling this
             // job (rather than testing a shared flag) is what keeps the timeout from racing the
@@ -98,7 +114,7 @@ class AddMemberToChatRoomConfirmationViewModel(
             val lookupTimeout = launch {
                 delay(RELAY_LOOKUP_TIMEOUT)
                 addMemberToChatRoomConfirmationUIState =
-                    AddMemberToChatRoomConfirmationUIState.Error("Profile missing key package event. Try again later or tell ${profile.humanReadableNameOrPubkey()} to use Giza.")
+                    AddMemberToChatRoomConfirmationUIState.Error("Profile missing key package event. Try again later or tell ${latestProfile.humanReadableNameOrPubkey()} to use Giza.")
             }
 
             // Observe rather than read once: the key package usually lands a moment after
@@ -107,44 +123,62 @@ class AddMemberToChatRoomConfirmationViewModel(
             // The package has to fit the room: a current-profile room can add only a
             // current-profile leaf, and the newest package of any profile is, while a
             // peer publishes both, deliberately the legacy one.
-            val roomProfile = localChatRoom.chatRoom.toMlsGroup()
+            val roomProfile = runCatching { localChatRoom.chatRoom.toMlsGroup() }.getOrNull()
                 ?.let { if (it.currentGroupState().isCurrentProfile) MarmotProfile.CURRENT else MarmotProfile.LEGACY }
                 ?: MarmotProfile.LEGACY
-            chatRepository.observeMarmotKeyPackageForPublicKey(profilePublicKey, roomProfile)
-                .distinctUntilChanged()
-                .collect { marmotKeyPackage ->
-                    if (marmotKeyPackage != null) {
-                        lookupTimeout.cancel()
-                        addMemberToChatRoomConfirmationUIState =
-                            AddMemberToChatRoomConfirmationUIState.Loaded(
-                                localChatRoom = localChatRoom,
-                                profile = profile,
-                                marmotKeyPackage = marmotKeyPackage
-                            )
-                    }
+            val profileFlow = runCatching {
+                nostrRepository.observeProfileWithPublicKey(profilePublicKey)
+            }.getOrNull()
+                ?.onStart { emit(initialProfile) }
+                ?: flowOf(initialProfile)
+
+            combine(
+                chatRepository.observeMarmotKeyPackageForPublicKey(profilePublicKey, roomProfile)
+                    .distinctUntilChanged(),
+                profileFlow.distinctUntilChanged(),
+            ) { marmotKeyPackage, observedProfile ->
+                marmotKeyPackage to (observedProfile ?: placeholderProfile)
+            }.collect { (marmotKeyPackage, resolvedProfile) ->
+                latestProfile = resolvedProfile
+                if (marmotKeyPackage != null) {
+                    lookupTimeout.cancel()
+                    addMemberToChatRoomConfirmationUIState =
+                        AddMemberToChatRoomConfirmationUIState.Loaded(
+                            localChatRoom = localChatRoom,
+                            profile = resolvedProfile,
+                            marmotKeyPackage = marmotKeyPackage
+                        )
                 }
+            }
         }
     }
 
-    private suspend fun scheduleKeyPackageSync() {
+    private suspend fun scheduleKeyPackageSync(includeMetadata: Boolean) {
+        val kinds = if (includeMetadata) {
+            arrayOf(KeyPackageEvent.KIND, MetadataEvent.KIND)
+        } else {
+            arrayOf(KeyPackageEvent.KIND)
+        }
         val synchronizationFilter = SynchronizationFilter(
             authors = arrayOf(profilePublicKey),
-            kinds = arrayOf(KeyPackageEvent.KIND)
+            kinds = kinds,
         )
-        nostrRepository.queueNegentropySynchronizeRequest(
-            Relays.DefaultDMRelayList.map { relay ->
-                NegentropySynchronizeRequest(
-                    id = NegentropySynchronizeRequest.computeId(
+        runCatching {
+            nostrRepository.queueNegentropySynchronizeRequest(
+                Relays.DefaultDMRelayList.map { relay ->
+                    NegentropySynchronizeRequest(
+                        id = NegentropySynchronizeRequest.computeId(
+                            relayURL = relay.url,
+                            synchronizationFilter = synchronizationFilter
+                        ),
+                        purpose = "key-packages",
+                        synchronizationFilter = synchronizationFilter,
                         relayURL = relay.url,
-                        synchronizationFilter = synchronizationFilter
-                    ),
-                    purpose = "key-packages",
-                    synchronizationFilter = synchronizationFilter,
-                    relayURL = relay.url,
-                    level = 0
-                )
-            }
-        )
+                        level = 0
+                    )
+                }
+            )
+        }
     }
 
     fun inviteToChatRoom(

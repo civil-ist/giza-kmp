@@ -65,7 +65,6 @@ import mobi.giza.compose.resources.invite_new_member_to
 import mobi.giza.compose.resources.invite_new_member_to_chat
 import mobi.giza.compose.resources.no_matching_contacts
 import mobi.giza.compose.resources.ready_to_invite
-import mobi.giza.compose.resources.search
 import mobi.giza.compose.resources.search_member_functionality
 import mobi.giza.compose.resources.search_message_functionality_will_be_here
 import mobi.giza.compose.resources.search_name_nip05_or_npub

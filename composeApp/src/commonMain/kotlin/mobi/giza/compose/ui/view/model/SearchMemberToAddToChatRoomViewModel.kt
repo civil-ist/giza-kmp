@@ -187,7 +187,7 @@ class SearchMemberToAddToChatRoomViewModel(
             }
             excludedKeys = excluded
 
-            val roomProfile = localChatRoom.chatRoom.toMlsGroup()
+            val roomProfile = runCatching { localChatRoom.chatRoom.toMlsGroup() }.getOrNull()
                 ?.let { if (it.currentGroupState().isCurrentProfile) MarmotProfile.CURRENT else MarmotProfile.LEGACY }
                 ?: MarmotProfile.LEGACY
 
