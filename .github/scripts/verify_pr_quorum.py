@@ -9,14 +9,27 @@ threshold public key (`group_pubkey`) cryptographically approves an exact `(repo
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import json
+import os
 import re
+import socket
+import ssl
+import struct
 import sys
+import time
+import urllib.parse
 from pathlib import Path
 from typing import Any
 
 PR_APPROVAL_KIND = 31980
+_WS_MAGIC_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+_MAX_HTTP_HEADER_BYTES = 16 * 1024
+_MAX_WS_FRAME_BYTES = 256 * 1024
+_MAX_WS_FRAGMENTS = 1024
+_MAX_RELAY_EVENTS = 50
+_LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
 
 _P = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEFFFFFC2F
 _N = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141
@@ -228,19 +241,259 @@ def extract_candidate_events_from_text(text: str) -> list[dict[str, Any]]:
     return candidates
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Verify a Civilist FROST-signed PR approval attestation.")
-    parser.add_argument("--group-pubkey", required=True, help="Pinned 64-hex derived Giza group public key")
-    parser.add_argument("--repo", required=True, help="GitHub repo (owner/name)")
-    parser.add_argument("--pr", required=True, type=int, help="Pull request number")
-    parser.add_argument("--head-sha", required=True, help="Exact PR head commit SHA")
-    parser.add_argument(
-        "--event-file",
-        help="Path to a JSON event file OR a JSON array of GitHub PR comment bodies (reads stdin if omitted)",
-    )
-    args = parser.parse_args(argv)
+def parse_relays(relays_arg: str | None) -> list[str]:
+    if not relays_arg:
+        return []
+    seen: set[str] = set()
+    relays: list[str] = []
+    for raw in relays_arg.split(","):
+        url = raw.strip()
+        if url and url not in seen:
+            seen.add(url)
+            relays.append(url)
+    return relays
 
-    raw = Path(args.event_file).read_text(encoding="utf-8") if args.event_file else sys.stdin.read()
+
+def _encode_ws_frame(opcode: int, payload: bytes, *, mask_key: bytes | None = None) -> bytes:
+    """Encode a single FIN=1 client-masked RFC-6455 WebSocket frame."""
+    key = os.urandom(4) if mask_key is None else mask_key
+    if len(key) != 4:
+        raise ValueError("WebSocket mask_key must be exactly 4 bytes")
+    fin_opcode = 0x80 | (opcode & 0x0F)
+    length = len(payload)
+    if length < 126:
+        header = struct.pack("!BB", fin_opcode, 0x80 | length)
+    elif length < 65536:
+        header = struct.pack("!BBH", fin_opcode, 0x80 | 126, length)
+    else:
+        header = struct.pack("!BBQ", fin_opcode, 0x80 | 127, length)
+    masked = bytes(b ^ key[i & 3] for i, b in enumerate(payload))
+    return header + key + masked
+
+
+def _recv_exact(sock: socket.socket, buf: bytearray, n: int, deadline: float) -> bytes:
+    while len(buf) < n:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("WebSocket read timed out")
+        sock.settimeout(remaining)
+        chunk = sock.recv(max(4096, n - len(buf)))
+        if not chunk:
+            raise EOFError("WebSocket connection closed unexpectedly")
+        buf.extend(chunk)
+    out = bytes(buf[:n])
+    del buf[:n]
+    return out
+
+
+def _read_ws_frame(sock: socket.socket, buf: bytearray, deadline: float) -> tuple[bool, int, bytes]:
+    b1, b2 = _recv_exact(sock, buf, 2, deadline)
+    if b1 & 0x70:
+        raise ValueError("unsupported WebSocket RSV bits set")
+    fin = bool(b1 & 0x80)
+    opcode = b1 & 0x0F
+    masked = bool(b2 & 0x80)
+    length = b2 & 0x7F
+    if length == 126:
+        length = struct.unpack("!H", _recv_exact(sock, buf, 2, deadline))[0]
+    elif length == 127:
+        length = struct.unpack("!Q", _recv_exact(sock, buf, 8, deadline))[0]
+    if length > _MAX_WS_FRAME_BYTES:
+        raise ValueError(f"WebSocket frame exceeds {_MAX_WS_FRAME_BYTES} byte limit ({length} bytes)")
+    mask_key = _recv_exact(sock, buf, 4, deadline) if masked else None
+    payload = _recv_exact(sock, buf, length, deadline)
+    if mask_key is not None:
+        payload = bytes(b ^ mask_key[i & 3] for i, b in enumerate(payload))
+    return fin, opcode, payload
+
+
+def _read_ws_message(sock: socket.socket, buf: bytearray, deadline: float) -> tuple[int, bytes] | None:
+    """Read one complete (possibly fragmented) data message, handling interleaved control frames."""
+    data_opcode: int | None = None
+    fragments: list[bytes] = []
+    total_bytes = 0
+    while True:
+        fin, opcode, payload = _read_ws_frame(sock, buf, deadline)
+        if opcode == 0x8:  # Close
+            return None
+        if opcode == 0x9:  # Ping
+            if not fin or len(payload) > 125:
+                raise ValueError("invalid WebSocket ping control frame")
+            sock.sendall(_encode_ws_frame(0xA, payload))
+            continue
+        if opcode == 0xA:  # Pong
+            if not fin or len(payload) > 125:
+                raise ValueError("invalid WebSocket pong control frame")
+            continue
+        if opcode == 0x0:  # Continuation
+            if data_opcode is None:
+                raise ValueError("unexpected WebSocket continuation frame")
+        elif opcode in (0x1, 0x2):  # Text or Binary
+            if data_opcode is not None:
+                raise ValueError("nested WebSocket data frame before previous message completed")
+            data_opcode = opcode
+        else:
+            raise ValueError(f"unsupported WebSocket opcode: 0x{opcode:x}")
+
+        total_bytes += len(payload)
+        if total_bytes > _MAX_WS_FRAME_BYTES:
+            raise ValueError(f"WebSocket message exceeds {_MAX_WS_FRAME_BYTES} byte limit")
+        fragments.append(payload)
+        if len(fragments) > _MAX_WS_FRAGMENTS:
+            raise ValueError(f"WebSocket message exceeds {_MAX_WS_FRAGMENTS} fragment limit")
+        if fin:
+            assert data_opcode is not None
+            return data_opcode, b"".join(fragments)
+
+
+def _read_http_upgrade_response(sock: socket.socket, buf: bytearray, deadline: float) -> tuple[str, dict[str, str]]:
+    while True:
+        header_end = buf.find(b"\r\n\r\n")
+        if header_end != -1:
+            if header_end + 4 > _MAX_HTTP_HEADER_BYTES:
+                raise ValueError("HTTP upgrade response headers exceed size limit")
+            break
+        if len(buf) >= _MAX_HTTP_HEADER_BYTES:
+            raise ValueError("HTTP upgrade response headers exceed size limit")
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("WebSocket handshake timed out")
+        sock.settimeout(remaining)
+        to_read = min(4096, _MAX_HTTP_HEADER_BYTES - len(buf) + 4)
+        chunk = sock.recv(to_read)
+        if not chunk:
+            raise EOFError("relay closed connection during WebSocket handshake")
+        buf.extend(chunk)
+    raw_headers = bytes(buf[:header_end]).decode("iso-8859-1")
+    del buf[: header_end + 4]
+    lines = raw_headers.split("\r\n")
+    status_line = lines[0] if lines else ""
+    headers: dict[str, str] = {}
+    for line in lines[1:]:
+        if ":" in line:
+            k, v = line.split(":", 1)
+            headers[k.strip().lower()] = v.strip()
+    return status_line, headers
+
+
+def fetch_relay_approval_events(
+    relay_url: str,
+    *,
+    group_pubkey: str,
+    d_tags: list[str],
+    timeout_secs: float = 10.0,
+) -> list[dict[str, Any]]:
+    """Query a Nostr relay over RFC-6455 WebSocket for kind:31980 events by group_pubkey & #d."""
+    if not _HEX64.fullmatch(group_pubkey):
+        raise ValueError("group_pubkey must be 64-char hex")
+    if timeout_secs <= 0:
+        raise ValueError("timeout_secs must be positive")
+
+    parsed = urllib.parse.urlparse(relay_url)
+    scheme = parsed.scheme.lower()
+    if scheme not in ("wss", "ws"):
+        raise ValueError(f"unsupported relay scheme {parsed.scheme!r} (expected wss://)")
+    host = parsed.hostname
+    if not host:
+        raise ValueError(f"relay URL missing hostname: {relay_url!r}")
+    if scheme == "ws" and host.lower() not in _LOOPBACK_HOSTS:
+        raise ValueError(f"plaintext ws:// is only allowed for loopback hosts, refusing {relay_url!r}")
+
+    default_port = 443 if scheme == "wss" else 80
+    port = parsed.port or default_port
+    path = parsed.path or "/"
+    if parsed.query:
+        path = f"{path}?{parsed.query}"
+    if "\r" in path or "\n" in path or "\r" in host or "\n" in host:
+        raise ValueError("relay URL must not contain CR or LF characters")
+    host_header = f"[{host}]" if ":" in host else host
+    if port != default_port:
+        host_header = f"{host_header}:{port}"
+
+    deadline = time.monotonic() + timeout_secs
+    raw_sock = socket.create_connection((host, port), timeout=timeout_secs)
+    sock: socket.socket = raw_sock
+    try:
+        if scheme == "wss":
+            ctx = ssl.create_default_context()
+            sock = ctx.wrap_socket(raw_sock, server_hostname=host)
+        sock.settimeout(max(0.1, deadline - time.monotonic()))
+
+        ws_key = base64.b64encode(os.urandom(16)).decode("ascii")
+        expected_accept = base64.b64encode(
+            hashlib.sha1((ws_key + _WS_MAGIC_GUID).encode("ascii")).digest()
+        ).decode("ascii")
+        request = (
+            f"GET {path} HTTP/1.1\r\n"
+            f"Host: {host_header}\r\n"
+            "Upgrade: websocket\r\n"
+            "Connection: Upgrade\r\n"
+            f"Sec-WebSocket-Key: {ws_key}\r\n"
+            "Sec-WebSocket-Version: 13\r\n"
+            "User-Agent: civilist-pr-quorum-verifier/1.0\r\n"
+            "\r\n"
+        ).encode("ascii")
+        sock.sendall(request)
+
+        buf = bytearray()
+        status_line, headers = _read_http_upgrade_response(sock, buf, deadline)
+        status_parts = status_line.split()
+        if len(status_parts) < 2 or status_parts[1] != "101":
+            raise ValueError(f"WebSocket upgrade rejected: {status_line!r}")
+        if headers.get("sec-websocket-accept") != expected_accept:
+            raise ValueError("WebSocket Sec-WebSocket-Accept mismatch")
+
+        sub_id = f"civilist-pr-{os.urandom(6).hex()}"
+        req_payload = json.dumps(
+            [
+                "REQ",
+                sub_id,
+                {
+                    "kinds": [PR_APPROVAL_KIND],
+                    "authors": [group_pubkey.lower()],
+                    "#d": d_tags,
+                    "limit": 10,
+                },
+            ],
+            separators=(",", ":"),
+        ).encode("utf-8")
+        sock.sendall(_encode_ws_frame(0x1, req_payload))
+
+        events: list[dict[str, Any]] = []
+        while len(events) < _MAX_RELAY_EVENTS:
+            msg = _read_ws_message(sock, buf, deadline)
+            if msg is None:
+                break
+            opcode, payload = msg
+            if opcode != 0x1:
+                continue
+            try:
+                frame = json.loads(payload.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError, RecursionError):
+                continue
+            if not isinstance(frame, list) or not frame:
+                continue
+            msg_type = frame[0]
+            if msg_type == "EVENT" and len(frame) >= 3 and frame[1] == sub_id and isinstance(frame[2], dict):
+                events.append(frame[2])
+            elif msg_type in ("EOSE", "CLOSED") and len(frame) >= 2 and frame[1] == sub_id:
+                break
+
+        try:
+            close_req = json.dumps(["CLOSE", sub_id], separators=(",", ":")).encode("utf-8")
+            sock.sendall(_encode_ws_frame(0x1, close_req))
+            sock.sendall(_encode_ws_frame(0x8, b""))
+        except OSError:
+            pass
+        return events
+    finally:
+        try:
+            sock.close()
+        except OSError:
+            pass
+
+
+def _load_candidates_from_text(raw: str) -> list[dict[str, Any]]:
     candidates: list[dict[str, Any]] = []
     try:
         parsed = json.loads(raw)
@@ -256,13 +509,67 @@ def main(argv: list[str] | None = None) -> int:
                     candidates.extend(extract_candidate_events_from_text(entry))
     except (json.JSONDecodeError, RecursionError):
         candidates.extend(extract_candidate_events_from_text(raw))
+    return candidates
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Verify a Civilist FROST-signed PR approval attestation.")
+    parser.add_argument("--group-pubkey", required=True, help="Pinned 64-hex derived Giza group public key")
+    parser.add_argument("--repo", required=True, help="GitHub repo (owner/name)")
+    parser.add_argument("--pr", required=True, type=int, help="Pull request number")
+    parser.add_argument("--head-sha", required=True, help="Exact PR head commit SHA")
+    parser.add_argument(
+        "--relays",
+        default="",
+        help="Optional comma-separated Nostr relay URLs (e.g. wss://relay.twentyone.ist) to query for kind:31980",
+    )
+    parser.add_argument(
+        "--relay-timeout",
+        type=float,
+        default=10.0,
+        help="Per-relay WebSocket timeout in seconds (default: 10.0)",
+    )
+    parser.add_argument(
+        "--event-file",
+        help="Optional path to a JSON event file OR JSON array of GitHub PR comment bodies (reads stdin if both --relays and --event-file are omitted)",
+    )
+    args = parser.parse_args(argv)
+
+    relays = parse_relays(args.relays)
+    candidates: list[tuple[str, dict[str, Any]]] = []
+
+    if relays:
+        sha_lower = args.head_sha.strip().lower()
+        exact_d = f"{args.repo}#{args.pr}:{sha_lower}"
+        d_tags = [exact_d] if exact_d == exact_d.lower() else [exact_d, exact_d.lower()]
+        for relay_url in relays:
+            try:
+                relay_events = fetch_relay_approval_events(
+                    relay_url,
+                    group_pubkey=args.group_pubkey,
+                    d_tags=d_tags,
+                    timeout_secs=args.relay_timeout,
+                )
+                for ev in relay_events:
+                    candidates.append((relay_url, ev))
+            except Exception as exc:  # noqa: BLE001 - fail soft per relay so fallback relay/comments still work
+                print(f"WARN: relay {relay_url} query failed: {exc}", file=sys.stderr)
+
+    if args.event_file:
+        raw = Path(args.event_file).read_text(encoding="utf-8")
+        for ev in _load_candidates_from_text(raw):
+            candidates.append(("event-file", ev))
+    elif not relays:
+        raw = sys.stdin.read()
+        for ev in _load_candidates_from_text(raw):
+            candidates.append(("stdin", ev))
 
     if not candidates:
         print("FAIL: No Civilist kind:31980 PR quorum approval event found.", file=sys.stderr)
         return 1
 
     last_reason = "no valid approval matched"
-    for candidate in candidates:
+    for source, candidate in candidates:
         try:
             ok, detail = verify_pr_approval_event(
                 candidate,
@@ -271,10 +578,10 @@ def main(argv: list[str] | None = None) -> int:
                 expected_pr=args.pr,
                 expected_head_sha=args.head_sha,
             )
-        except Exception as exc:  # noqa: BLE001 - fail closed per candidate, never crash before valid comments
+        except Exception as exc:  # noqa: BLE001 - fail closed per candidate, never crash before valid entries
             ok, detail = False, f"malformed candidate event: {exc}"
         if ok:
-            print(detail)
+            print(f"{detail} (source: {source})")
             return 0
         last_reason = detail
 
