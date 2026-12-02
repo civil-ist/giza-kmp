@@ -37,6 +37,12 @@ interface MarmotKeyPackageDao {
     @Query("SELECT * FROM MarmotKeyPackage WHERE id = :id ORDER BY createdAt DESC")
     suspend fun getMarmotKeyPackageById(id: HexKey): MarmotKeyPackage?
 
+    @Query("SELECT DISTINCT publicKey FROM MarmotKeyPackage WHERE profile = :profile")
+    suspend fun getPublicKeysWithKeyPackageForProfile(profile: String): List<HexKey>
+
+    @Query("SELECT DISTINCT publicKey FROM MarmotKeyPackage")
+    suspend fun getPublicKeysWithKeyPackage(): List<HexKey>
+
     /**
      * How many key packages this device holds, as a signal that one arrived.
      * `CeremonyFollowThrough` watches it to retry a room that was blocked on a

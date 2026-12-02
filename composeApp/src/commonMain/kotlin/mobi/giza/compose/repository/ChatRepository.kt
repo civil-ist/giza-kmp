@@ -241,6 +241,10 @@ interface ChatRepository {
         roomProfile: MarmotProfile = MarmotProfile.LEGACY,
     ): Flow<MarmotKeyPackage?>
 
+    suspend fun getPublicKeysWithMarmotKeyPackage(
+        roomProfile: MarmotProfile = MarmotProfile.CURRENT,
+    ): Set<HexKey> = emptySet()
+
     /**
      * Creates a NIP-17 group: participants and a room, no MLS group. Membership is
      * the p-tag set carried by each message, so there is nothing to invite anyone to.

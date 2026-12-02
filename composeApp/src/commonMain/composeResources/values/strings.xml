@@ -1012,4 +1012,15 @@
     <string name="copy_message">Copy message</string>
     <string name="message_copied">Message copied</string>
     <string name="remove_mention">Remove mention of %1$s</string>
+    <string name="search_name_nip05_or_npub">Search name, NIP-05, or paste npub…</string>
+    <string name="clear_search">Clear search</string>
+    <string name="ready_to_invite">Ready to invite</string>
+    <string name="invite_contact_ready">Ready</string>
+    <string name="invite_contacts_count">%1$d contacts</string>
+    <string name="invite_contacts_count_ready">%1$d contacts · %2$d ready</string>
+    <string name="invite_contacts_showing_of">Showing %1$d of %2$d</string>
+    <string name="invite_contacts_one_match">1 match</string>
+    <string name="invite_contacts_n_matches">%1$d matches</string>
+    <string name="no_matching_contacts">No matching contacts</string>
+    <string name="show_all_contacts">Show all contacts</string>
 </resources>

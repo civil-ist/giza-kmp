@@ -522,6 +522,13 @@ class DatabaseChatRepository(
                 .observeMarmotKeyPackageForPublicKeyAndProfile(publicKey, MarmotProfile.CURRENT.wireName)
         }
 
+    override suspend fun getPublicKeysWithMarmotKeyPackage(roomProfile: MarmotProfile): Set<HexKey> =
+        when (roomProfile) {
+            MarmotProfile.LEGACY -> database.marmotKeyPackageDao().getPublicKeysWithKeyPackage()
+            MarmotProfile.CURRENT -> database.marmotKeyPackageDao()
+                .getPublicKeysWithKeyPackageForProfile(MarmotProfile.CURRENT.wireName)
+        }.map { it.lowercase() }.toSet()
+
     override suspend fun createNip17ChatRoom(
         userPublicKey: HexKey,
         participantPublicKeys: List<HexKey>,
