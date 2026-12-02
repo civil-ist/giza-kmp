@@ -7,8 +7,6 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonObject
 import mobi.giza.compose.nostr.ChatMentions
 import mobi.giza.compose.ui.composable.widgets.profile.ProfileColor
 
@@ -38,17 +36,12 @@ fun formatChatMessageForClipboard(
     content: String,
     resolveName: (HexKey) -> String,
 ): String {
-    val trimmed = content.trim()
-    if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
-        val isRawJsonObject = runCatching { Json.parseToJsonElement(trimmed) is JsonObject }
-            .getOrDefault(false)
-        if (isRawJsonObject) return content
-    }
+    if (ChatMentions.isStandaloneJsonObject(content)) return content
 
     val spans = ChatMentions.findMentionSpans(content)
     if (spans.isEmpty()) return content
 
-    val protectedRanges = protectedClipboardRanges(content)
+    val protectedRanges = ChatMentions.protectedCodeRanges(content)
     val replaceableSpans = if (protectedRanges.isEmpty()) {
         spans
     } else {
@@ -74,95 +67,6 @@ fun formatChatMessageForClipboard(
             append(content, cursor, content.length)
         }
     }
-}
-
-private fun protectedClipboardRanges(content: String): List<IntRange> {
-    val ranges = mutableListOf<IntRange>()
-    val n = content.length
-    var i = 0
-    while (i < n) {
-        val atLineStart = i == 0 || content[i - 1] == '\n'
-        if (atLineStart) {
-            var indent = 0
-            while (i + indent < n && indent < 3 && content[i + indent] == ' ') {
-                indent++
-            }
-            val fenceStart = i + indent
-            if (fenceStart < n && (content[fenceStart] == '`' || content[fenceStart] == '~')) {
-                val fenceChar = content[fenceStart]
-                var fenceLen = 0
-                while (fenceStart + fenceLen < n && content[fenceStart + fenceLen] == fenceChar) {
-                    fenceLen++
-                }
-                if (fenceLen >= 3) {
-                    var lineEnd = content.indexOf('\n', fenceStart + fenceLen)
-                    if (lineEnd == -1) lineEnd = n
-                    val info = content.substring(fenceStart + fenceLen, lineEnd)
-                    val validFence = fenceChar != '`' || !info.contains('`')
-                    if (validFence) {
-                        var cursor = if (lineEnd < n) lineEnd + 1 else n
-                        var blockEnd = n
-                        while (cursor < n) {
-                            var closeIndent = 0
-                            while (cursor + closeIndent < n && closeIndent < 3 && content[cursor + closeIndent] == ' ') {
-                                closeIndent++
-                            }
-                            val closeStart = cursor + closeIndent
-                            var closeLen = 0
-                            while (closeStart + closeLen < n && content[closeStart + closeLen] == fenceChar) {
-                                closeLen++
-                            }
-                            var nextNl = content.indexOf('\n', closeStart + closeLen)
-                            if (nextNl == -1) nextNl = n
-                            val trailing = content.substring(closeStart + closeLen, nextNl)
-                            if (closeLen >= fenceLen && trailing.all { it == ' ' || it == '\t' || it == '\r' }) {
-                                blockEnd = if (nextNl < n) nextNl + 1 else n
-                                break
-                            }
-                            cursor = if (nextNl < n) nextNl + 1 else n
-                        }
-                        ranges.add(i until blockEnd)
-                        i = blockEnd
-                        continue
-                    }
-                }
-            }
-        }
-
-        if (content[i] == '`') {
-            var tickLen = 0
-            while (i + tickLen < n && content[i + tickLen] == '`') {
-                tickLen++
-            }
-            val delimiter = "`".repeat(tickLen)
-            var searchFrom = i + tickLen
-            var closeIndex = -1
-            while (searchFrom < n) {
-                val found = content.indexOf(delimiter, searchFrom)
-                if (found == -1) break
-                val beforeOk = found == i + tickLen || content[found - 1] != '`'
-                val afterOk = found + tickLen >= n || content[found + tickLen] != '`'
-                if (beforeOk && afterOk) {
-                    closeIndex = found
-                    break
-                }
-                var runEnd = found + tickLen
-                while (runEnd < n && content[runEnd] == '`') runEnd++
-                searchFrom = runEnd
-            }
-            if (closeIndex != -1) {
-                val spanEnd = closeIndex + tickLen
-                ranges.add(i until spanEnd)
-                i = spanEnd
-                continue
-            } else {
-                i += tickLen
-                continue
-            }
-        }
-        i++
-    }
-    return ranges
 }
 
 /**

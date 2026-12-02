@@ -15,6 +15,7 @@ import mobi.giza.compose.database.model.Profile
 import mobi.giza.compose.database.model.intermdiate.LocalParticipant
 import mobi.giza.compose.extensions.toNpub
 import mobi.giza.compose.ui.composable.insertMentionIntoComposer
+import mobi.giza.compose.ui.composable.mentionAutoResolveInputTransformation
 import mobi.giza.compose.ui.composable.removeMentionFromComposer
 import mobi.giza.compose.ui.composable.widgets.chat.formatChatContentWithMentions
 import mobi.giza.compose.ui.composable.widgets.chat.formatChatMessageForClipboard
@@ -223,5 +224,107 @@ class ChatMentionsJvmTest {
         val unchanged = TextFieldState("hi $aliceToken")
         removeMentionFromComposer(unchanged, bobPubkey)
         assertEquals("hi $aliceToken", unchanged.text.toString())
+    }
+
+    @Test
+    fun findResolvableHandleMentionsResolvesUnambiguousProseAndProtectsCodeAmbiguousSelfAndEmails() {
+        val kimiPubkey = "1".repeat(64)
+        val glmPubkey = "2".repeat(64)
+        val gptPubkey = "3".repeat(64)
+        val dup1Pubkey = "4".repeat(64)
+        val dup2Pubkey = "5".repeat(64)
+
+        val participants = listOf(
+            localParticipant(alicePubkey, userName = "self-user"),
+            localParticipant(kimiPubkey, userName = "pr-kimi"),
+            localParticipant(glmPubkey, userName = "pr-glm"),
+            localParticipant(gptPubkey, userName = "pr-gpt"),
+            localParticipant(bobPubkey, userName = "deleted-bot", deleted = true),
+            localParticipant(dup1Pubkey, userName = "shared"),
+            localParticipant(dup2Pubkey, userName = "shared"),
+        )
+
+        val pasted = """
+            @pr-kimi @pr-glm, @PR-GPT: review PR #10 (fixing `@pr-kimi` and `@pr-gpt`'s finding)
+            ```kotlin
+            // @pr-kimi inside code fence must stay literal
+            ```
+            email kemal@pr-kimi.ist @self-user @deleted-bot @shared
+        """.trimIndent()
+
+        val spans = ChatMentions.findResolvableHandleMentions(
+            text = pasted,
+            participants = participants,
+            activeUserPublicKey = alicePubkey,
+            requireTrailingBoundary = false,
+        )
+
+        assertEquals(listOf(kimiPubkey, glmPubkey, gptPubkey), spans.map { it.pubkeyHex })
+        assertEquals("@pr-kimi", pasted.substring(spans[0].startIndex, spans[0].endIndexExclusive))
+        assertEquals("@pr-glm", pasted.substring(spans[1].startIndex, spans[1].endIndexExclusive))
+        assertEquals("@PR-GPT", pasted.substring(spans[2].startIndex, spans[2].endIndexExclusive))
+
+        // Standalone raw JSON is never modified even if it contains @pr-kimi
+        val rawJson = """{"note":"@pr-kimi please check"}"""
+        assertEquals(
+            emptyList(),
+            ChatMentions.findResolvableHandleMentions(rawJson, participants, alicePubkey),
+        )
+
+        // With requireTrailingBoundary = true, mid-typing "@pr-kimi" does not convert until whitespace/punctuation
+        assertEquals(
+            emptyList(),
+            ChatMentions.findResolvableHandleMentions("@pr-kimi", participants, alicePubkey, requireTrailingBoundary = true),
+        )
+        assertEquals(
+            listOf(kimiPubkey),
+            ChatMentions.findResolvableHandleMentions("@pr-kimi ", participants, alicePubkey, requireTrailingBoundary = true)
+                .map { it.pubkeyHex },
+        )
+    }
+
+    @Test
+    fun mentionAutoResolveInputTransformationHandlesPasteSpaceTriggerAndMidWordTyping() {
+        val kimiPubkey = "1".repeat(64)
+        val glmPubkey = "2".repeat(64)
+        val participants = listOf(
+            localParticipant(alicePubkey, userName = "self"),
+            localParticipant(kimiPubkey, userName = "pr-kimi"),
+            localParticipant(glmPubkey, userName = "pr-glm"),
+        )
+        val kimiToken = ChatMentions.formatMentionToken(kimiPubkey)
+        val glmToken = ChatMentions.formatMentionToken(glmPubkey)
+        val transformation = mentionAutoResolveInputTransformation(
+            participantsProvider = { participants },
+            activeUserPublicKey = alicePubkey,
+        )
+
+        // Simulate pasting a multi-mention prompt with backticked mentions
+        val pasteState = TextFieldState("")
+        pasteState.edit {
+            append("@pr-kimi @pr-glm Please check `@pr-kimi`")
+            with(transformation) { transformInput() }
+        }
+        assertEquals(
+            "$kimiToken $glmToken Please check `@pr-kimi`",
+            pasteState.text.toString(),
+        )
+        assertEquals(pasteState.text.length, pasteState.selection.start)
+
+        // Simulate typing final character 'i' of "@pr-kimi" -> must NOT convert yet
+        val typingState = TextFieldState("@pr-kim")
+        typingState.edit {
+            append("i")
+            with(transformation) { transformInput() }
+        }
+        assertEquals("@pr-kimi", typingState.text.toString())
+
+        // Simulate typing space after "@pr-kimi" -> converts cleanly right before the space
+        typingState.edit {
+            append(" ")
+            with(transformation) { transformInput() }
+        }
+        assertEquals("$kimiToken ", typingState.text.toString())
+        assertEquals(typingState.text.length, typingState.selection.start)
     }
 }
