@@ -127,13 +127,15 @@ class GizaBridgeIntegrationTest {
         return NostrSignerInternal(KeyPair()).sign(GroupEvent.build(encrypted, routingId))
     }
 
-    private fun decryptChatText(group: MlsGroup, event: GroupEvent): String {
+    private fun decryptChatAppEvent(group: MlsGroup, event: GroupEvent): MarmotAppEvent {
         val mlsBytes = GroupEventEncryption.decrypt(event.encryptedContent(), group.exporterSecret())
         val decrypted = group.decrypt(mlsBytes)
         val json = decrypted.content.decodeToString()
-        val appEvent = MarmotAppEvent.decodeOrNull(json) ?: error("Expected MarmotAppEvent: $json")
-        return appEvent.content
+        return MarmotAppEvent.decodeOrNull(json) ?: error("Expected MarmotAppEvent: $json")
     }
+
+    private fun decryptChatText(group: MlsGroup, event: GroupEvent): String =
+        decryptChatAppEvent(group, event).content
 
     @Test
     fun oneToOneDmAndUnauthorizedWelcomeGating() = runBlocking {
@@ -214,6 +216,34 @@ class GizaBridgeIntegrationTest {
             // 4. Agent replies -> Kemal decrypts reply cleanly.
             val replyEvent = engine.sendMessage(joined.roomId, "pong from hermes")
             assertEquals("pong from hermes", decryptChatText(dmGroup, replyEvent))
+            assertNull(received[0].threadRootEventId)
+
+            // 5. Thread reply inbound + outbound preserves NIP-10 root tag.
+            val rootEventId = received[0].eventId.lowercase()
+            val threadedInbound = buildChatGroupEvent(
+                sender = kemal,
+                group = dmGroup,
+                routingId = dmRouting,
+                text = "follow-up in thread",
+                tags = arrayOf(arrayOf("e", rootEventId, "", "root")),
+            )
+            engine.handleGroupEvent(threadedInbound)
+            assertEquals(2, received.size)
+            assertEquals(rootEventId, received[1].threadRootEventId)
+
+            val threadedReply = engine.sendMessage(
+                roomId = joined.roomId,
+                text = "reply inside thread",
+                threadRootEventId = rootEventId.uppercase(),
+            )
+            val decryptedReply = decryptChatAppEvent(dmGroup, threadedReply)
+            assertEquals("reply inside thread", decryptedReply.content)
+            assertEquals(rootEventId, BridgeProfileEngine.extractThreadRootEventId(decryptedReply.tags))
+
+            val badResult = runCatching {
+                engine.sendMessage(joined.roomId, "bad", threadRootEventId = "not-64-hex")
+            }
+            assertTrue(badResult.isFailure)
         } finally {
             tempDir.toFile().deleteRecursively()
         }

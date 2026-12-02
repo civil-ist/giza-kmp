@@ -64,6 +64,7 @@ data class BridgeInboundMessage(
     @SerialName("event_id") val eventId: String,
     @SerialName("created_at") val createdAt: Long,
     val text: String,
+    @SerialName("thread_root_event_id") val threadRootEventId: String? = null,
 )
 
 @Serializable
@@ -605,6 +606,7 @@ class BridgeProfileEngine(
                         eventId = innerEvent.id,
                         createdAt = innerEvent.createdAt,
                         text = innerEvent.content,
+                        threadRootEventId = extractThreadRootEventId(innerEvent.tags),
                     )
                 }
 
@@ -786,17 +788,30 @@ class BridgeProfileEngine(
         }
     }
 
-    suspend fun sendMessage(roomId: HexKey, text: String): GroupEvent = mutex.withLock {
+    suspend fun sendMessage(
+        roomId: HexKey,
+        text: String,
+        threadRootEventId: HexKey? = null,
+    ): GroupEvent = mutex.withLock {
         ensureRestoredLocked()
         val mapping = stateStore.roomByRoomId(roomId)
             ?: throw IllegalArgumentException("Profile ${config.name} has not joined room $roomId")
+        val normalizedThreadRoot = threadRootEventId?.takeIf { it.isNotBlank() }?.let { raw ->
+            normalizeHex64OrNull(raw)
+                ?: throw IllegalArgumentException("thread_root_event_id must be a 64-char hex event ID")
+        }
+        val tags: Array<Array<String>> = if (normalizedThreadRoot != null) {
+            arrayOf(arrayOf("e", normalizedThreadRoot, "", "root"))
+        } else {
+            emptyArray()
+        }
         val now = TimeUtils.now()
         val rumor = RumorAssembler.assembleRumor(
             pubKey = pubkeyHex,
             ev = EventTemplate(
                 createdAt = now,
                 kind = ChatEvent.KIND,
-                tags = emptyArray(),
+                tags = tags,
                 content = text,
             ),
         )
@@ -804,5 +819,22 @@ class BridgeProfileEngine(
         val groupEvent = outbound.buildGroupEventFromBytes(mapping.routingId, plainTextBytes).signedEvent
         transport.publish(groupEvent, mapping.relays.ifEmpty { config.relays })
         groupEvent
+    }
+
+    companion object {
+        private val HEX_64_REGEX = Regex("^[0-9a-fA-F]{64}$")
+
+        internal fun normalizeHex64OrNull(value: String?): HexKey? =
+            value?.trim()?.takeIf { HEX_64_REGEX.matches(it) }?.lowercase()
+
+        internal fun extractThreadRootEventId(tags: Array<Array<String>>): HexKey? {
+            for (tag in tags) {
+                if (tag.size >= 4 && tag[0] == "e" && tag[3] == "root") {
+                    val normalized = normalizeHex64OrNull(tag[1])
+                    if (normalized != null) return normalized
+                }
+            }
+            return null
+        }
     }
 }
