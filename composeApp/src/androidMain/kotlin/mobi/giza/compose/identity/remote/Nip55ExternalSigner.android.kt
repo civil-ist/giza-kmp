@@ -51,24 +51,16 @@ object Nip55AndroidBridge {
     private var activeLauncherCallback: ((Intent) -> Unit)? = null
 
     /**
-     * Exact permissions Giza requests during one-tap NIP-55 login with Amber:
-     * profile/relay/Marmot KeyPackage/NIP-17 seal/NIP-42 AUTH/NIP-98 HTTP signing + NIP-44.
+     * Exact permissions Giza requests during one-tap NIP-55 login with Amber, derived directly
+     * from [RemoteSignerPool.DEFAULT_SIGNED_EVENT_KINDS] so NIP-55 and NIP-46 never drift.
      */
-    private val DEFAULT_PERMISSIONS: List<Permission> = listOf(
+    internal val DEFAULT_PERMISSIONS: List<Permission> = listOf(
         Permission(CommandType.GET_PUBLIC_KEY),
         Permission(CommandType.NIP44_ENCRYPT),
         Permission(CommandType.NIP44_DECRYPT),
-        Permission(CommandType.SIGN_EVENT, 0),
-        Permission(CommandType.SIGN_EVENT, 3),
-        Permission(CommandType.SIGN_EVENT, 13),
-        Permission(CommandType.SIGN_EVENT, 443),
-        Permission(CommandType.SIGN_EVENT, 10002),
-        Permission(CommandType.SIGN_EVENT, 10044),
-        Permission(CommandType.SIGN_EVENT, 10050),
-        Permission(CommandType.SIGN_EVENT, 10051),
-        Permission(CommandType.SIGN_EVENT, 22242),
-        Permission(CommandType.SIGN_EVENT, 27235),
-    )
+    ) + RemoteSignerPool.DEFAULT_SIGNED_EVENT_KINDS.map { kind ->
+        Permission(CommandType.SIGN_EVENT, kind)
+    }
 
     fun init(applicationContext: Context) {
         appContext = applicationContext.applicationContext

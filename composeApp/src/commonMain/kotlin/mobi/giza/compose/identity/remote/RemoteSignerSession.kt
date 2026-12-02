@@ -307,35 +307,46 @@ class RemoteSignerPool(
         )
 
         /**
+         * Canonical Nostr event kinds Giza signs with the user's personal identity key.
+         * Shared by both NIP-46 (`DEFAULT_PERMISSIONS`) and Android NIP-55 (`Nip55AndroidBridge`)
+         * so external signers such as Amber pre-approve the exact same set of operations without drift.
+         */
+        val DEFAULT_SIGNED_EVENT_KINDS: List<Int> = listOf(
+            0,      // MetadataEvent (profile)
+            3,      // ContactListEvent (follows)
+            13,     // SealEvent (NIP-17 / NIP-59 seal)
+            450,    // Marmot / group event kind
+            10002,  // AdvertisedRelayListEvent (NIP-65)
+            10044,  // EncryptionKeyListEvent (inbox announcement)
+            10050,  // DmRelayListEvent (NIP-17 DM relays)
+            10051,  // KeyPackageRelayListEvent (Marmot KeyPackage relays)
+            22242,  // RelayAuthEvent (NIP-42 relay AUTH)
+            27235,  // HTTPAuthEvent (NIP-98 HTTP auth)
+            30443,  // KeyPackageEvent (Marmot current-profile KeyPackage)
+            // Confederation DKG ceremony (ConfederationRitualEvents.SIGNED)
+            30381,
+            30382,
+            30384,
+            30385,
+            30387,
+            // Confederation threshold signing (ConfederationSigningEvents.SIGNED)
+            30390,
+            30391,
+            30392,
+            30393,
+            30394,
+            30395,
+            30399,
+        )
+
+        /**
          * NIP-46 permissions requested up front so Amber can remember approval cleanly
          * instead of prompting on every event kind.
          */
-        val DEFAULT_PERMISSIONS: String = listOf(
-            "sign_event:0",
-            "sign_event:3",
-            "sign_event:13",
-            "sign_event:450",
-            "sign_event:10002",
-            "sign_event:10050",
-            "sign_event:10051",
-            "sign_event:30443",
-            // Confederation DKG ceremony (ConfederationRitualEvents.SIGNED)
-            "sign_event:30381",
-            "sign_event:30382",
-            "sign_event:30384",
-            "sign_event:30385",
-            "sign_event:30387",
-            // Confederation threshold signing (ConfederationSigningEvents.SIGNED)
-            "sign_event:30390",
-            "sign_event:30391",
-            "sign_event:30392",
-            "sign_event:30393",
-            "sign_event:30394",
-            "sign_event:30395",
-            "sign_event:30399",
-            "nip44_encrypt",
-            "nip44_decrypt",
-        ).joinToString(",")
+        val DEFAULT_PERMISSIONS: String = (
+            DEFAULT_SIGNED_EVENT_KINDS.map { "sign_event:$it" } +
+                listOf("nip44_encrypt", "nip44_decrypt")
+            ).joinToString(",")
 
         private val CONNECT_TIMEOUT = 65.seconds
         private val QR_PAIRING_TIMEOUT = 3.minutes

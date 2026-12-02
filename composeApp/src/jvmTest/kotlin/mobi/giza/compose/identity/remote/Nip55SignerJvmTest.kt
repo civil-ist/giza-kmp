@@ -112,6 +112,24 @@ class Nip55SignerJvmTest {
     }
 
     @Test
+    fun `canonical signed event kinds include kind 30443 KeyPackage and confederation kinds without stale kind 443`() {
+        val kinds = RemoteSignerPool.DEFAULT_SIGNED_EVENT_KINDS.toSet()
+        assertFalse(443 in kinds, "Giza publishes KeyPackages as kind 30443, not 443")
+        val requiredKinds = setOf(
+            0, 3, 13, 450, 10002, 10044, 10050, 10051, 22242, 27235, 30443,
+            30381, 30382, 30384, 30385, 30387,
+            30390, 30391, 30392, 30393, 30394, 30395, 30399,
+        )
+        assertTrue(kinds.containsAll(requiredKinds), "Missing kinds: ${requiredKinds - kinds}")
+        val perms = RemoteSignerPool.DEFAULT_PERMISSIONS.split(",").toSet()
+        for (kind in requiredKinds) {
+            assertTrue("sign_event:$kind" in perms, "DEFAULT_PERMISSIONS missing sign_event:$kind")
+        }
+        assertTrue("nip44_encrypt" in perms)
+        assertTrue("nip44_decrypt" in perms)
+    }
+
+    @Test
     fun `SignInToProfileViewModel startNip55Connect handles confirm with host backup, cancel, and error`(): Unit = runBlocking {
         val nip55Config = RemoteSignerConfig.nip55(
             userPublicKey = validUserKey,
