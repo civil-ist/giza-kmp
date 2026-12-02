@@ -18,6 +18,8 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.text.input.OutputTransformation
 import androidx.compose.foundation.text.input.TextFieldState
@@ -47,6 +49,8 @@ import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.InputChip
+import androidx.compose.material3.InputChipDefaults
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
@@ -68,11 +72,10 @@ import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import mobi.giza.compose.nostr.ChatMentions
+import mobi.giza.compose.ui.composable.widgets.chat.mentionSpanStyle
 import mobi.giza.compose.ui.composable.widgets.profile.ProfileAvatar
 import mobi.giza.compose.ui.composable.widgets.profile.ProfileColor
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -107,6 +110,7 @@ import mobi.giza.compose.resources.direct_message_functionality_will_be_here
 import mobi.giza.compose.resources.say_what_now
 import mobi.giza.compose.resources.private_message_to
 import mobi.giza.compose.resources.private_to
+import mobi.giza.compose.resources.remove_mention
 import androidx.compose.material3.SnackbarHost
 import mobi.giza.compose.ui.composable.widgets.LocalSnackbarHostState
 import mobi.giza.compose.ui.composable.widgets.NavigateBackButton
@@ -445,6 +449,63 @@ fun ChatRoomMessagingScreen(
                                 }
                             }
 
+                            val registeredMentions = if (directMessageRecipient == null) {
+                                ChatMentions.extractMentionedPubKeys(textFieldState.text)
+                            } else {
+                                emptyList()
+                            }
+                            if (registeredMentions.isNotEmpty()) {
+                                LazyRow(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(
+                                            horizontal = MaterialTheme.spacing.space125,
+                                            vertical = MaterialTheme.spacing.space50,
+                                        ),
+                                    horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.space75),
+                                ) {
+                                    items(
+                                        items = registeredMentions,
+                                        key = { it },
+                                    ) { pubkey ->
+                                        val name = chatMessageListViewModel.nameFor(pubkey)
+                                        val accent = ProfileColor.fromPublicKey(pubkey)
+                                        InputChip(
+                                            selected = true,
+                                            onClick = {
+                                                removeMentionFromComposer(
+                                                    textFieldState = textFieldState,
+                                                    pubkeyHex = pubkey,
+                                                )
+                                            },
+                                            label = {
+                                                Text(
+                                                    text = "@$name",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                )
+                                            },
+                                            trailingIcon = {
+                                                Icon(
+                                                    imageVector = Icons.Default.Close,
+                                                    contentDescription = stringResource(Res.string.remove_mention, name),
+                                                    modifier = Modifier.size(InputChipDefaults.IconSize),
+                                                )
+                                            },
+                                            colors = InputChipDefaults.inputChipColors(
+                                                selectedContainerColor = accent.copy(alpha = 0.14f),
+                                                selectedLabelColor = accent,
+                                                selectedTrailingIconColor = accent,
+                                            ),
+                                            border = InputChipDefaults.inputChipBorder(
+                                                enabled = true,
+                                                selected = true,
+                                                selectedBorderColor = accent.copy(alpha = 0.35f),
+                                            ),
+                                        )
+                                    }
+                                }
+                            }
+
                             Box(
                                 modifier = Modifier.fillMaxWidth()
                             ) {
@@ -497,10 +558,7 @@ fun ChatRoomMessagingScreen(
                                             val end = span.endIndexExclusive + delta
                                             replace(start, end, display)
                                             addStyle(
-                                                SpanStyle(
-                                                    color = ProfileColor.fromPublicKey(span.pubkeyHex),
-                                                    fontWeight = FontWeight.Medium,
-                                                ),
+                                                mentionSpanStyle(span.pubkeyHex),
                                                 start,
                                                 start + display.length,
                                             )
@@ -768,6 +826,35 @@ internal fun insertMentionIntoComposer(
     textFieldState.edit {
         replace(query.startIndex, query.endIndexExclusive, insertion)
         selection = TextRange(query.startIndex + insertion.length)
+    }
+}
+
+/**
+ * Removes every registered NIP-27 mention token matching [pubkeyHex] from [textFieldState],
+ * tidying one adjacent horizontal space so removing a mention pill leaves clean text.
+ */
+internal fun removeMentionFromComposer(
+    textFieldState: TextFieldState,
+    pubkeyHex: HexKey,
+) {
+    val spans = ChatMentions.findMentionSpans(textFieldState.text)
+        .filter { it.pubkeyHex.equals(pubkeyHex, ignoreCase = true) }
+    if (spans.isEmpty()) return
+    textFieldState.edit {
+        for (span in spans.asReversed()) {
+            var deleteStart = span.startIndex
+            var deleteEnd = span.endIndexExclusive
+            if (deleteEnd < length && charAt(deleteEnd) == ' ') {
+                deleteEnd += 1
+            } else if (deleteStart > 0 && charAt(deleteStart - 1) == ' ') {
+                deleteStart -= 1
+            }
+            replace(deleteStart, deleteEnd, "")
+        }
+        selection = TextRange(
+            selection.start.coerceIn(0, length),
+            selection.end.coerceIn(0, length),
+        )
     }
 }
 
