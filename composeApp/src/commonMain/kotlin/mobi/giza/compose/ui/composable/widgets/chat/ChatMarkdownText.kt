@@ -370,9 +370,7 @@ internal fun buildMarkdownAnnotatedString(
                             color = inlineCodeFg,
                         )
                     ) {
-                        append('\u00A0')
                         append(node.code)
-                        append('\u00A0')
                     }
                 }
                 is ChatMarkdown.Inline.Link -> {
@@ -388,6 +386,13 @@ internal fun buildMarkdownAnnotatedString(
                         )
                     ) {
                         append(node.label)
+                    }
+                    // Surface the link destination host whenever the label hides a different domain.
+                    val host = ChatMarkdown.extractUrlHostOrNull(node.url)
+                    if (host != null && !node.label.contains(host, ignoreCase = true)) {
+                        withStyle(SpanStyle(color = inlineCodeFg.copy(alpha = 0.7f))) {
+                            append(" ($host)")
+                        }
                     }
                 }
             }

@@ -1,10 +1,13 @@
 package mobi.giza.compose.nostr
 
+import androidx.compose.ui.graphics.Color
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
+import kotlin.time.measureTime
+import mobi.giza.compose.ui.composable.widgets.chat.buildMarkdownAnnotatedString
 
 class ChatMarkdownTest {
 
@@ -66,7 +69,7 @@ class ChatMarkdownTest {
     }
 
     @Test
-    fun `rejects unsafe link schemes and preserves snake_case identifiers`() {
+    fun `rejects unsafe link schemes, preserves snake_case, and surfaces disguised link hosts`() {
         val blocks = ChatMarkdown.parse(
             "Avoid [xss](javascript:alert(1)) and [local](file:///etc/passwd) while keeping my_var_name_here intact."
         )
@@ -77,19 +80,57 @@ class ChatMarkdownTest {
         val fullText = para.inlines.filterIsInstance<ChatMarkdown.Inline.Text>().joinToString("") { it.text }
         assertTrue(fullText.contains("my_var_name_here"))
         assertTrue(fullText.contains("[xss](javascript:alert(1))"))
+
+        // Disguised link host is surfaced in rendered AnnotatedString; inline code has no NBSP leaks.
+        val linkPara = assertIs<ChatMarkdown.Block.Paragraph>(
+            ChatMarkdown.parse("Click [verify here](https://evil.example/phish) or `exact_token`.").single()
+        )
+        val rendered = buildMarkdownAnnotatedString(
+            inlines = linkPara.inlines,
+            resolveName = { it },
+            mentionColor = { Color.Unspecified },
+            inlineCodeBg = Color.LightGray,
+            inlineCodeFg = Color.Black,
+            linkColor = Color.Blue,
+        )
+        assertTrue(rendered.text.contains("verify here (evil.example)"))
+        assertTrue(rendered.text.contains("exact_token"))
+        assertFalse(rendered.text.contains('\u00A0'))
     }
 
     @Test
-    fun `preserves standalone JSON payloads verbatim as json code block`() {
-        val rawJson = """{"id":"${"a".repeat(64)}","kind":31980,"content":"**not markdown**"}"""
+    fun `preserves standalone JSON verbatim with outer whitespace and enforces strict closing fences`() {
+        val rawJson = "  {\"id\":\"${"a".repeat(64)}\",\"kind\":31980,\"content\":\"**not markdown**\"}  \n"
         val blocks = ChatMarkdown.parse(rawJson)
         val code = assertIs<ChatMarkdown.Block.CodeBlock>(blocks.single())
         assertEquals("json", code.language)
         assertEquals(rawJson, code.code)
+
+        // ```suffix inside a code block must NOT close the fence early, and CRLF line endings inside code are preserved.
+        val fenced = "```bash\r\necho ```suffix\r\necho still-inside\r\n```"
+        val fencedBlocks = ChatMarkdown.parse(fenced)
+        val bash = assertIs<ChatMarkdown.Block.CodeBlock>(fencedBlocks.single())
+        assertEquals("bash", bash.language)
+        assertEquals("echo ```suffix\r\necho still-inside", bash.code)
     }
 
     @Test
-    fun `handles unclosed code fence and inline formatting edge cases without crashing`() {
+    fun `preserves C sharp headings, year-prefixed prose, balanced URL parens, and unclosed fences`() {
+        val csharp = assertIs<ChatMarkdown.Block.Heading>(ChatMarkdown.parse("## C#").single())
+        assertEquals("C#", csharp.inlines.filterIsInstance<ChatMarkdown.Inline.Text>().single().text)
+
+        val closedHash = assertIs<ChatMarkdown.Block.Heading>(ChatMarkdown.parse("## Title ##").single())
+        assertEquals("Title", closedHash.inlines.filterIsInstance<ChatMarkdown.Inline.Text>().single().text)
+
+        val yearProse = ChatMarkdown.parse("2024. was a rough year")
+        assertIs<ChatMarkdown.Block.Paragraph>(yearProse.single())
+
+        val wikiPara = assertIs<ChatMarkdown.Block.Paragraph>(
+            ChatMarkdown.parse("See [MLS](https://en.wikipedia.org/wiki/MLS_(protocol)).").single()
+        )
+        val link = wikiPara.inlines.filterIsInstance<ChatMarkdown.Inline.Link>().single()
+        assertEquals("https://en.wikipedia.org/wiki/MLS_(protocol)", link.url)
+
         val unclosed = "Here:\n```kotlin\nval x = 1"
         val blocks = ChatMarkdown.parse(unclosed)
         assertEquals(2, blocks.size)
@@ -97,9 +138,40 @@ class ChatMarkdownTest {
         assertEquals("kotlin", code.language)
         assertEquals("val x = 1", code.code)
 
-        assertTrue(ChatMarkdown.hasRichBlockFormatting("## Heading"))
-        assertTrue(ChatMarkdown.hasRichBlockFormatting("- bullet"))
-        assertTrue(ChatMarkdown.hasRichBlockFormatting("```\ncode\n```"))
+        assertTrue(ChatMarkdown.hasRichBlockFormatting("#### Heading 4"))
+        assertTrue(ChatMarkdown.hasRichBlockFormatting("• bullet"))
+        assertTrue(ChatMarkdown.hasRichBlockFormatting("---"))
+        assertTrue(ChatMarkdown.hasRichBlockFormatting(">quote"))
+        assertFalse(ChatMarkdown.hasRichBlockFormatting("2024. was a rough year"))
         assertFalse(ChatMarkdown.hasRichBlockFormatting("just a plain chat reply"))
+    }
+
+    @Test
+    fun `adversarial 64KiB delimiter and link payloads parse in linear time without UI freeze`() {
+        val payloads = listOf(
+            " _a".repeat(20_000),
+            " __a".repeat(16_000),
+            "[".repeat(32_768) + "](https://example.com)",
+            "[a](".repeat(12_000),
+            "[a](https://example.com/".repeat(2_000) + ")",
+            " _a\n".repeat(15_000) + "_ ",
+            "*a ".repeat(20_000),
+        )
+        val elapsed = measureTime {
+            for (payload in payloads) {
+                val parsed = ChatMarkdown.parse(payload)
+                assertTrue(parsed.isNotEmpty())
+            }
+        }
+        assertTrue(
+            elapsed.inWholeMilliseconds < 1_000L,
+            "Adversarial 64 KiB payloads took ${elapsed.inWholeMilliseconds}ms (expected < 1000ms linear time)",
+        )
+
+        // Messages exceeding MAX_RICH_PARSE_CHARS fall back immediately to plain paragraph text.
+        val huge = " _a".repeat(30_000) // 90 KB > 64 KiB
+        val hugeBlocks = ChatMarkdown.parse(huge)
+        val hugePara = assertIs<ChatMarkdown.Block.Paragraph>(hugeBlocks.single())
+        assertEquals(huge, assertIs<ChatMarkdown.Inline.Text>(hugePara.inlines.single()).text)
     }
 }
