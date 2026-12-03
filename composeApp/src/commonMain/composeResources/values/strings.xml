@@ -1112,4 +1112,6 @@
     <string name="agent_approval_pending_more">+%1$d more</string>
     <string name="agent_approval_open_thread">Open thread</string>
     <string name="agent_approval_view">Review</string>
+    <string name="copy_code">Copy code</string>
+    <string name="code_copied">Code copied</string>
 </resources>
