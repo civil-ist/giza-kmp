@@ -5,12 +5,14 @@ import io.ktor.client.HttpClient
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.timeout
 import io.ktor.client.request.header
-import io.ktor.client.request.post
+import io.ktor.client.request.preparePost
 import io.ktor.client.request.setBody
-import io.ktor.client.statement.readRawBytes
+import io.ktor.client.statement.bodyAsChannel
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
+import io.ktor.http.contentLength
 import io.ktor.http.contentType
+import io.ktor.utils.io.readAvailable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -282,6 +284,7 @@ class KtorHermesHttpTransport(
     private val client: HttpClient = HttpClient(platformHttpClientEngineFactory()) {
         install(HttpTimeout)
     },
+    private val maxResponseBytes: Int = HermesProvisioningClient.MAX_BYTES,
 ) : HermesHttpTransport {
     override suspend fun post(
         url: String,
@@ -289,7 +292,7 @@ class KtorHermesHttpTransport(
         bodyBytes: ByteArray,
         timeoutMs: Long,
     ): HermesHttpResponse {
-        val response = client.post(url) {
+        return client.preparePost(url) {
             timeout {
                 requestTimeoutMillis = timeoutMs
                 connectTimeoutMillis = 15_000L
@@ -298,10 +301,33 @@ class KtorHermesHttpTransport(
             contentType(ContentType.Application.Json)
             header(HttpHeaders.Authorization, authorizationHeader)
             setBody(bodyBytes)
+        }.execute { response ->
+            val statusCode = response.status.value
+            val declaredLength = response.contentLength()
+            if (declaredLength != null && declaredLength > maxResponseBytes) {
+                throw HermesProvisioningException(
+                    "Hermes provisioner response exceeded 64 KiB.",
+                    statusCode = statusCode,
+                )
+            }
+            val channel = response.bodyAsChannel()
+            val buffer = ByteArray(maxResponseBytes + 1)
+            var total = 0
+            while (true) {
+                val read = channel.readAvailable(buffer, total, buffer.size - total)
+                if (read <= 0) break
+                total += read
+                if (total > maxResponseBytes) {
+                    throw HermesProvisioningException(
+                        "Hermes provisioner response exceeded 64 KiB.",
+                        statusCode = statusCode,
+                    )
+                }
+            }
+            HermesHttpResponse(
+                statusCode = statusCode,
+                bodyBytes = buffer.copyOf(total),
+            )
         }
-        return HermesHttpResponse(
-            statusCode = response.status.value,
-            bodyBytes = response.readRawBytes(),
-        )
     }
 }

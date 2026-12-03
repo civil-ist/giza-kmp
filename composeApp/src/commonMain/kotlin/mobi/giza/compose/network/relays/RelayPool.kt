@@ -114,6 +114,7 @@ class RelayPool(
             authMutex.withLock {
                 latestChallengeByRelay.remove(key)
                 attemptedAuthByRelay.remove(key)
+                pendingAuthEventIds.entries.removeAll { it.value == key }
             }
         }
     }

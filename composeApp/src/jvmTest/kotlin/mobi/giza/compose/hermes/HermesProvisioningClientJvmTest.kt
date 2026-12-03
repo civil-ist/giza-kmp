@@ -1,7 +1,9 @@
 package mobi.giza.compose.hermes
 
+import com.sun.net.httpserver.HttpServer
 import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
 import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerInternal
+import java.net.InetSocketAddress
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -113,6 +115,36 @@ class HermesProvisioningClientJvmTest {
             }
         } finally {
             FileSystem.SYSTEM.deleteRecursively(dir)
+        }
+    }
+
+    @Test
+    fun ktorTransportRejectsOversizedChunkedResponseWhileStreaming() = runTest {
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/v1/rpc/list") { exchange ->
+            // Chunked transfer (length = 0) so no Content-Length header is sent; streams > 64 KiB.
+            exchange.sendResponseHeaders(200, 0)
+            exchange.responseBody.use { out ->
+                val chunk = ByteArray(8192) { 'x'.code.toByte() }
+                repeat(12) {
+                    runCatching { out.write(chunk); out.flush() }
+                }
+            }
+        }
+        server.start()
+        try {
+            val signer = NostrSignerInternal(KeyPair())
+            val client = HermesProvisioningClient(
+                endpointUrlProvider = { "http://127.0.0.1:${server.address.port}" },
+                httpTransport = KtorHermesHttpTransport(),
+                allowLoopbackHttp = true,
+            )
+            val err = assertFailsWith<HermesProvisioningException> {
+                client.list(signer)
+            }
+            assertTrue(err.message.orEmpty().contains("64 KiB"))
+        } finally {
+            server.stop(0)
         }
     }
 }

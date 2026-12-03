@@ -34,6 +34,13 @@ data class StoredRoomMapping(
 )
 
 @Serializable
+data class StoredOutboundPublish(
+    val eventId: String,
+    val eventJson: String,
+    val relays: List<String>,
+)
+
+@Serializable
 private data class PersistedBridgeIndex(
     val version: Int = 1,
     val groups: Map<String, String> = emptyMap(),
@@ -42,6 +49,7 @@ private data class PersistedBridgeIndex(
     val bundles: List<StoredKeyPackageBundle> = emptyList(),
     val rooms: Map<String, StoredRoomMapping> = emptyMap(),
     val processedEventIds: List<String> = emptyList(),
+    val pendingPublishes: List<StoredOutboundPublish> = emptyList(),
 )
 
 /**
@@ -60,7 +68,10 @@ class BridgeMlsStateStore(
     private var state: PersistedBridgeIndex = loadIndex()
 
     private fun loadIndex(): PersistedBridgeIndex {
-        if (!Files.isRegularFile(indexFile)) return PersistedBridgeIndex()
+        if (!Files.exists(indexFile)) return PersistedBridgeIndex()
+        if (!Files.isRegularFile(indexFile)) {
+            throw IllegalStateException("MLS state path is not a regular file: $indexFile")
+        }
         return json.decodeFromString(Files.readString(indexFile))
     }
 
@@ -69,12 +80,17 @@ class BridgeMlsStateStore(
         runCatching {
             Files.setPosixFilePermissions(stateDir, PosixFilePermissions.fromString("rwx------"))
         }
-        val tmp = stateDir.resolve(".bridge-state.json.tmp-${ProcessHandle.current().pid()}")
-        Files.writeString(tmp, json.encodeToString(state))
-        runCatching {
-            Files.setPosixFilePermissions(tmp, PosixFilePermissions.fromString("rw-------"))
+        val tmp = Files.createTempFile(stateDir, ".bridge-state.", ".tmp")
+        try {
+            Files.writeString(tmp, json.encodeToString(state))
+            runCatching {
+                Files.setPosixFilePermissions(tmp, PosixFilePermissions.fromString("rw-------"))
+            }
+            Files.move(tmp, indexFile, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+        } catch (err: Exception) {
+            runCatching { Files.deleteIfExists(tmp) }
+            throw err
         }
-        Files.move(tmp, indexFile, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
     }
 
     override suspend fun save(nostrGroupId: String, state: ByteArray) {
@@ -132,6 +148,9 @@ class BridgeMlsStateStore(
 
     fun allBundles(): List<StoredKeyPackageBundle> = state.bundles
 
+    fun unconsumedBundles(): List<StoredKeyPackageBundle> =
+        state.bundles.filterNot { it.consumed }
+
     fun activeBundle(): StoredKeyPackageBundle? =
         state.bundles.lastOrNull { !it.consumed }
 
@@ -156,7 +175,23 @@ class BridgeMlsStateStore(
         persist()
     }
 
+    fun enqueuePendingPublish(item: StoredOutboundPublish) {
+        val updated = (state.pendingPublishes.filterNot { it.eventId == item.eventId } + item)
+            .takeLast(MAX_PENDING_PUBLISHES)
+        state = state.copy(pendingPublishes = updated)
+        persist()
+    }
+
+    fun removePendingPublish(eventId: String) {
+        if (state.pendingPublishes.none { it.eventId == eventId }) return
+        state = state.copy(pendingPublishes = state.pendingPublishes.filterNot { it.eventId == eventId })
+        persist()
+    }
+
+    fun pendingPublishes(): List<StoredOutboundPublish> = state.pendingPublishes
+
     companion object {
         private const val MAX_PROCESSED_EVENTS = 4096
+        private const val MAX_PENDING_PUBLISHES = 512
     }
 }

@@ -42,6 +42,32 @@ class HermesValidationJvmTest {
     }
 
     @Test
+    fun relayOriginValidationAcceptsOnlyWssSchemesMatchingBridge() {
+        assertEquals("wss://relay.twentyone.ist", HermesValidation.normalizeRelayOrigin("wss://relay.twentyone.ist/"))
+        assertEquals("wss://relay.twentyone.ist:8443", HermesValidation.normalizeRelayOrigin("WSS://Relay.TwentyOne.ist:8443"))
+        assertEquals("wss://relay.twentyone.ist", HermesValidation.normalizeRelayOrigin("wss://relay.twentyone.ist:443"))
+        assertNull(HermesValidation.normalizeRelayOrigin("https://relay.twentyone.ist"))
+        assertNull(HermesValidation.normalizeRelayOrigin("http://relay.twentyone.ist"))
+        assertNull(HermesValidation.normalizeRelayOrigin("ws://relay.twentyone.ist"))
+        assertNull(HermesValidation.normalizeRelayOrigin("wss://relay.twentyone.ist/path"))
+        assertNull(HermesValidation.normalizeRelayOrigin("wss://user:pass@relay.twentyone.ist"))
+
+        val httpsDraft = HermesValidation.validateCreateDraft(
+            name = "civilist-ops",
+            relaysInput = "https://relay.twentyone.ist",
+            allowedUsersInput = validHex,
+            allowedGroupsInput = "",
+            requireMention = true,
+            modelPreset = "opencode-go",
+            modelId = "deepseek-v4.1-flash",
+            apiKey = "",
+            requiresApiKey = false,
+        )
+        assertNull(httpsDraft.spec)
+        assertNotNull(httpsDraft.errors.relays)
+    }
+
+    @Test
     fun createDraftValidationDeduplicatesAndEnforcesApiKeyRules() {
         val valid = HermesValidation.validateCreateDraft(
             name = "civilist-ops",

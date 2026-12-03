@@ -259,8 +259,13 @@ object BridgeFrostProtocol {
     }
 
     /**
-     * Checks whether an unsigned `kind:30326` (`GroupKeyStateEvent`) matches a completed DKG
-     * ceremony held by this bridge (exact equivalent of Giza's `GroupKeyStateManager.vouchesFor`).
+     * Checks whether an unsigned `kind:30326` (`GroupKeyStateEvent`) is the exact generation-0
+     * birth statement for a completed DKG ceremony held by this bridge.
+     *
+     * Strictly requires the exact three birth tags (`d`, `frost_key`, `frost_path`) with no
+     * duplicates and no extra/augmented tags (such as generation, member-binding, retirement,
+     * or subgroup parentage claims). Anything outside this exact birth statement requires
+     * explicit owner review.
      */
     fun isSelfVerifiedGroupKeyState(
         events: List<Event>,
@@ -270,13 +275,26 @@ object BridgeFrostProtocol {
     ): Boolean {
         val single = events.singleOrNull() ?: return false
         if (single.kind != GROUP_KEY_STATE_KIND) return false
-        val dTag = tagValue(single.tags, "d")?.lowercase() ?: return false
-        val keyTag = parseFrostKey(single.tags) ?: return false
-        val pathTag = tagValue(single.tags, TAG_FROST_PATH) ?: return false
+        if (single.tags.size != 3) return false
+        if (single.tags.any { it.size != 2 }) return false
+
+        val tagsByName = LinkedHashMap<String, String>(3)
+        for (tag in single.tags) {
+            val name = tag[0]
+            if (name in tagsByName) return false
+            tagsByName[name] = tag[1]
+        }
+        if (tagsByName.keys != BIRTH_KEY_STATE_TAGS) return false
+
+        val dTag = tagsByName["d"]?.lowercase() ?: return false
+        val keyTag = tagsByName[TAG_FROST_KEY] ?: return false
+        val pathTag = tagsByName[TAG_FROST_PATH] ?: return false
         return single.content.equals(thresholdPublicKeyHex, ignoreCase = true) &&
             keyTag == dkgSessionId &&
             dTag == derivedRoomIdHex.lowercase() &&
             pathTag == formatPath(MARMOT_ADMIN_GROUP_PATH) &&
             single.pubKey.equals(derivedRoomIdHex, ignoreCase = true)
     }
+
+    private val BIRTH_KEY_STATE_TAGS = setOf("d", TAG_FROST_KEY, TAG_FROST_PATH)
 }

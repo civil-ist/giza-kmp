@@ -657,12 +657,21 @@ class BridgeFrostEngine(
             }
         }
 
-        val autoVouched = key.derivedRoomId != null && BridgeFrostProtocol.isSelfVerifiedGroupKeyState(
-            events = rebuiltEvents,
-            dkgSessionId = key.id,
-            thresholdPublicKeyHex = key.thresholdPublicKey,
-            derivedRoomIdHex = key.derivedRoomId,
-        )
+        val hasCompletedKeyState = store.allFrost().any { existing ->
+            existing.dkgSessionId == key.id &&
+                existing.stage == BridgeFrostStage.COMPLETE &&
+                existing.items.any { item ->
+                    Event.fromJsonOrNull(item.unsignedEventJson)?.kind == BridgeFrostProtocol.GROUP_KEY_STATE_KIND
+                }
+        }
+        val autoVouched = !hasCompletedKeyState &&
+            key.derivedRoomId != null &&
+            BridgeFrostProtocol.isSelfVerifiedGroupKeyState(
+                events = rebuiltEvents,
+                dkgSessionId = key.id,
+                thresholdPublicKeyHex = key.thresholdPublicKey,
+                derivedRoomIdHex = key.derivedRoomId,
+            )
 
         val items = rebuiltEvents.map { ev ->
             StoredFrostItem(

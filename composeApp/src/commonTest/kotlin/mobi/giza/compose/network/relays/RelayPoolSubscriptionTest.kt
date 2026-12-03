@@ -370,6 +370,29 @@ class RelayPoolSubscriptionTest {
         assertEquals(1, socket.authEvents.size, "pending challenge should be answered after unlock")
     }
 
+    @Test
+    fun `disconnect clears pending NIP-42 AUTH ids so stale OK does not trigger replay`() = runTest {
+        val factory = FakeSocketClientFactory()
+        val signer = NostrSignerInternal(KeyPair())
+        val pool = pool(factory, activeSignerProvider = { signer })
+
+        pool.openLiveSubscription(req("live-giftwrap", kind = 1059), relayUrl)
+        val socket = factory.only()
+        socket.sent.clear()
+
+        socket.deliver(NostrIncomingMessage.AuthMessage("challenge-before-drop"))
+        val authId = socket.authEvents.single()["id"]!!.jsonPrimitive.content
+
+        // Socket disconnects before OK arrives, then receives a stale OK with the old AUTH event id.
+        factory.close(relayUrl)
+        socket.deliver(NostrIncomingMessage.OkMessage(authId, true, ""))
+
+        assertTrue(
+            socket.sent.isEmpty(),
+            "stale AUTH OK after disconnect should not trigger subscription replay",
+        )
+    }
+
     private fun kotlinx.coroutines.test.TestScope.pool(
         factory: FakeSocketClientFactory,
         activeSignerProvider: () -> NostrSigner? = { null },
@@ -386,6 +409,7 @@ class RelayPoolSubscriptionTest {
 
 private class FakeSocketClientFactory : NostrSocketClientFactory {
     private val clients = mutableMapOf<String, FakeNostrSocketClient>()
+    private val closedCallbacks = mutableMapOf<String, SocketConnectionClosedCallback?>()
     private val reopenCallbacks = mutableMapOf<String, SocketConnectionReopenedCallback?>()
 
     override fun create(
@@ -395,6 +419,7 @@ private class FakeSocketClientFactory : NostrSocketClientFactory {
         onSocketConnectionClosed: SocketConnectionClosedCallback?,
         onSocketConnectionReopened: SocketConnectionReopenedCallback?,
     ): NostrSocketClient {
+        closedCallbacks[wssUrl] = onSocketConnectionClosed
         reopenCallbacks[wssUrl] = onSocketConnectionReopened
 
         return FakeNostrSocketClient(wssUrl).also { clients[wssUrl] = it }
@@ -403,6 +428,10 @@ private class FakeSocketClientFactory : NostrSocketClientFactory {
     fun only(): FakeNostrSocketClient = clients.values.single()
 
     fun forUrl(url: String): FakeNostrSocketClient = clients.getValue(url)
+
+    fun close(url: String) {
+        closedCallbacks.getValue(url)?.invoke(url, null)
+    }
 
     /** Stands in for a socket that dropped and re-established its session. */
     fun reopen(url: String) {

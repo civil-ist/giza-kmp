@@ -52,6 +52,7 @@ class HermesProfilesViewModel(
         private set
 
     private var modelGeneration: Long = 0L
+    private var endpointGeneration: Long = 0L
 
     fun loadInitial() {
         refreshProfiles()
@@ -66,12 +67,43 @@ class HermesProfilesViewModel(
         val result = runCatching { saveEndpoint(uiState.endpointDraft) }
         result.fold(
             onSuccess = { normalized ->
-                uiState = uiState.copy(
-                    endpointUrl = normalized,
-                    endpointDraft = normalized,
-                    endpointError = null,
-                    actionError = null,
-                )
+                val endpointChanged = normalized != uiState.endpointUrl
+                if (endpointChanged) {
+                    endpointGeneration += 1
+                    modelGeneration += 1
+                }
+                uiState = if (endpointChanged) {
+                    uiState.copy(
+                        endpointUrl = normalized,
+                        endpointDraft = normalized,
+                        endpointError = null,
+                        inventory = HermesInventoryState.Loading,
+                        refreshError = null,
+                        providersLoading = true,
+                        providersError = null,
+                        providers = emptyList(),
+                        selectedProviderId = "",
+                        modelsLoading = false,
+                        modelsError = null,
+                        modelsStale = false,
+                        models = emptyList(),
+                        selectedModelId = "",
+                        isSubmitting = false,
+                        pendingProfileAction = null,
+                        lastCreatedProfile = null,
+                        profileStatuses = emptyMap(),
+                        profileStarts = emptyMap(),
+                        actionMessage = null,
+                        actionError = null,
+                    )
+                } else {
+                    uiState.copy(
+                        endpointUrl = normalized,
+                        endpointDraft = normalized,
+                        endpointError = null,
+                        actionError = null,
+                    )
+                }
                 onSaved()
                 loadInitial()
             },
@@ -154,6 +186,7 @@ class HermesProfilesViewModel(
             )
             return
         }
+        val reqEndpointGen = endpointGeneration
         val hadProfiles = uiState.inventory is HermesInventoryState.Loaded
         if (!hadProfiles) {
             uiState = uiState.copy(inventory = HermesInventoryState.Loading, refreshError = null)
@@ -163,6 +196,7 @@ class HermesProfilesViewModel(
         viewModelScope.launch(ioDispatcher) {
             val result = runCatching { transport.list(signer) }
             withContext(mainDispatcher) {
+                if (reqEndpointGen != endpointGeneration) return@withContext
                 result.fold(
                     onSuccess = { profiles ->
                         uiState = uiState.copy(
@@ -173,7 +207,7 @@ class HermesProfilesViewModel(
                     onFailure = { error ->
                         val message = error.message ?: "Could not load Hermes profiles."
                         uiState = if (hadProfiles) {
-                            // Failed refreshes preserve the current inventory.
+                            // Failed refreshes on the SAME endpoint preserve the current inventory.
                             uiState.copy(refreshError = message)
                         } else {
                             uiState.copy(inventory = HermesInventoryState.Error(message))
@@ -192,10 +226,12 @@ class HermesProfilesViewModel(
             )
             return
         }
+        val reqEndpointGen = endpointGeneration
         uiState = uiState.copy(providersLoading = true, providersError = null)
         viewModelScope.launch(ioDispatcher) {
             val result = runCatching { transport.providers(signer) }
             withContext(mainDispatcher) {
+                if (reqEndpointGen != endpointGeneration) return@withContext
                 result.fold(
                     onSuccess = { catalog ->
                         val providers = catalog.providers
@@ -225,13 +261,14 @@ class HermesProfilesViewModel(
     fun loadModels(providerId: String = uiState.selectedProviderId) {
         if (providerId.isBlank()) return
         val signer = signerProvider() ?: return
+        val reqEndpointGen = endpointGeneration
         val generation = ++modelGeneration
         val previousModelId = uiState.selectedModelId
         uiState = uiState.copy(modelsLoading = true, modelsError = null, modelsStale = false)
         viewModelScope.launch(ioDispatcher) {
             val result = runCatching { transport.models(signer, providerId) }
             withContext(mainDispatcher) {
-                if (generation != modelGeneration) return@withContext
+                if (reqEndpointGen != endpointGeneration || generation != modelGeneration) return@withContext
                 result.fold(
                     onSuccess = { catalog ->
                         val ids = catalog.models.map { it.id }.toSet()
@@ -272,6 +309,7 @@ class HermesProfilesViewModel(
             uiState = uiState.copy(actionError = "A signing identity is required to create a profile.")
             return
         }
+        val reqEndpointGen = endpointGeneration
         val requiresApiKey = uiState.selectedProvider?.sharedCredentialAvailable != true
         val validation = HermesValidation.validateCreateDraft(
             name = uiState.nameDraft,
@@ -300,6 +338,7 @@ class HermesProfilesViewModel(
         viewModelScope.launch(ioDispatcher) {
             val result = runCatching { transport.create(signer, validation.spec, submittedKey) }
             withContext(mainDispatcher) {
+                if (reqEndpointGen != endpointGeneration) return@withContext
                 result.fold(
                     onSuccess = { profile ->
                         val initialProvider = uiState.providers.firstOrNull()?.id.orEmpty()
@@ -330,11 +369,15 @@ class HermesProfilesViewModel(
 
     fun startProfile(name: String, onStarted: (String) -> Unit = {}) {
         if (uiState.isSubmitting || uiState.pendingProfileAction != null) return
+        val loaded = uiState.inventory as? HermesInventoryState.Loaded ?: return
+        if (loaded.profiles.none { it.name == name }) return
         val signer = signerProvider() ?: return
+        val reqEndpointGen = endpointGeneration
         uiState = uiState.copy(pendingProfileAction = name, actionError = null, actionMessage = null)
         viewModelScope.launch(ioDispatcher) {
             val result = runCatching { transport.start(signer, name) }
             withContext(mainDispatcher) {
+                if (reqEndpointGen != endpointGeneration) return@withContext
                 result.fold(
                     onSuccess = { startResult ->
                         uiState = uiState.copy(
@@ -357,11 +400,15 @@ class HermesProfilesViewModel(
 
     fun checkStatus(name: String) {
         if (uiState.isSubmitting || uiState.pendingProfileAction != null) return
+        val loaded = uiState.inventory as? HermesInventoryState.Loaded ?: return
+        if (loaded.profiles.none { it.name == name }) return
         val signer = signerProvider() ?: return
+        val reqEndpointGen = endpointGeneration
         uiState = uiState.copy(pendingProfileAction = name, actionError = null, actionMessage = null)
         viewModelScope.launch(ioDispatcher) {
             val result = runCatching { transport.status(signer, name) }
             withContext(mainDispatcher) {
+                if (reqEndpointGen != endpointGeneration) return@withContext
                 result.fold(
                     onSuccess = { statusResult ->
                         uiState = uiState.copy(

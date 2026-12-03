@@ -83,10 +83,11 @@ object HermesValidation {
     }
 
     /**
-     * Validates an HTTPS or WSS relay origin (no credentials, path, query, or fragment).
+     * Validates a WSS relay origin (no credentials, path, query, or fragment).
+     * Must match the WebSocket schemes accepted by `giza-agent-bridge`.
      */
     fun normalizeRelayOrigin(value: String): String? =
-        normalizeOrigin(value, allowedSchemes = setOf("wss", "https"), allowLoopbackHttp = false)
+        normalizeOrigin(value, allowedSchemes = setOf("wss"), allowLoopbackHttp = false)
 
     /**
      * Validates the provisioning server base URL. Requires HTTPS in production;
@@ -189,12 +190,12 @@ object HermesValidation {
         val normalizedRelays = LinkedHashSet<String>()
         var relayError: String? = null
         if (rawRelays.isEmpty()) {
-            relayError = "Add at least one WSS or HTTPS relay origin."
+            relayError = "Add at least one WSS relay origin."
         } else {
             for (raw in rawRelays) {
                 val normalized = normalizeRelayOrigin(raw)
                 if (normalized == null) {
-                    relayError = "Use valid WSS or HTTPS relay origins without paths or credentials."
+                    relayError = "Use valid WSS relay origins without paths or credentials."
                     break
                 }
                 normalizedRelays.add(normalized)

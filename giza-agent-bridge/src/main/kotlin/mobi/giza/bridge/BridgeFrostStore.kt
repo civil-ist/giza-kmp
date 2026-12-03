@@ -126,20 +126,36 @@ class BridgeFrostStore(private val stateDir: Path) {
     private var snapshot: BridgeFrostSnapshot = loadFromDisk()
 
     private fun loadFromDisk(): BridgeFrostSnapshot {
-        if (!Files.isRegularFile(file)) return BridgeFrostSnapshot()
-        return runCatching {
+        if (!Files.exists(file)) return BridgeFrostSnapshot()
+        if (!Files.isRegularFile(file)) {
+            throw IllegalStateException("FROST state path is not a regular file: $file")
+        }
+        return try {
             json.decodeFromString<BridgeFrostSnapshot>(Files.readString(file))
-        }.getOrElse { BridgeFrostSnapshot() }
+        } catch (err: Exception) {
+            throw IllegalStateException(
+                "Refusing to overwrite malformed or unreadable FROST state file $file: ${err.message}",
+                err,
+            )
+        }
     }
 
     private fun persist() {
         Files.createDirectories(stateDir)
-        val tmp = stateDir.resolve("frost-state.json.tmp")
-        Files.writeString(tmp, json.encodeToString(snapshot))
         runCatching {
-            Files.setPosixFilePermissions(tmp, PosixFilePermissions.fromString("rw-------"))
+            Files.setPosixFilePermissions(stateDir, PosixFilePermissions.fromString("rwx------"))
         }
-        Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+        val tmp = Files.createTempFile(stateDir, ".frost-state.", ".tmp")
+        try {
+            Files.writeString(tmp, json.encodeToString(snapshot))
+            runCatching {
+                Files.setPosixFilePermissions(tmp, PosixFilePermissions.fromString("rw-------"))
+            }
+            Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+        } catch (err: Exception) {
+            runCatching { Files.deleteIfExists(tmp) }
+            throw err
+        }
     }
 
     fun getDkg(sessionId: String): StoredDkgSession? = snapshot.dkgSessions[sessionId]

@@ -18,6 +18,7 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -56,7 +57,11 @@ data class BridgeSubscriptionFilter(
 interface BridgeNostrTransport {
     fun connectedRelayCount(): Int
     suspend fun ensureRelays(relays: Collection<String>)
-    suspend fun publish(event: Event, relays: Collection<String>): Int
+    suspend fun publish(
+        event: Event,
+        relays: Collection<String>,
+        signer: NostrSigner? = null,
+    ): Int
     suspend fun updateSubscription(
         subscriptionId: String,
         relays: Collection<String>,
@@ -83,6 +88,11 @@ class KtorBridgeNostrTransport(
         val authPubkey: String,
     )
 
+    private data class PublishAck(
+        val accepted: Boolean,
+        val message: String,
+    )
+
     private data class SubscriptionSpec(
         val relays: Set<String>,
         val filters: List<BridgeSubscriptionFilter>,
@@ -90,13 +100,22 @@ class KtorBridgeNostrTransport(
         val onEvent: suspend (Event) -> Unit,
     )
 
+    private class SubscriptionDispatcher(
+        val channel: Channel<Event>,
+        val job: Job,
+    )
+
     private val sessions = ConcurrentHashMap<RelayKey, DefaultClientWebSocketSession>()
     private val signersByKey = ConcurrentHashMap<RelayKey, NostrSigner>()
     private val readySignals = ConcurrentHashMap<RelayKey, CompletableDeferred<Boolean>>()
+    private val authCompletedSignals = ConcurrentHashMap<RelayKey, CompletableDeferred<Boolean>>()
+    private val latestChallenges = ConcurrentHashMap<RelayKey, String>()
     private val relayLoops = ConcurrentHashMap<RelayKey, Job>()
     private val subscriptions = ConcurrentHashMap<String, SubscriptionSpec>()
+    private val subscriptionDispatchers = ConcurrentHashMap<String, SubscriptionDispatcher>()
     private val sendLocks = ConcurrentHashMap<RelayKey, Mutex>()
     private val pendingAuthEvents = ConcurrentHashMap<String, RelayKey>()
+    private val pendingPublishAcks = ConcurrentHashMap<Pair<RelayKey, String>, CompletableDeferred<PublishAck>>()
 
     override fun connectedRelayCount(): Int = sessions.keys.map { it.url }.distinct().size
 
@@ -120,14 +139,19 @@ class KtorBridgeNostrTransport(
         }
     }
 
-    private suspend fun awaitSessionForUrl(url: String, timeoutMs: Long = 10_000L): Pair<RelayKey, DefaultClientWebSocketSession>? {
-        sessions.entries.firstOrNull { it.key.url == url }?.let { return it.key to it.value }
-        val fallbackKey = RelayKey(url, "")
-        ensureRelaysFor(listOf(url), signer = null)
-        val signal = readySignals.computeIfAbsent(fallbackKey) { CompletableDeferred() }
+    private suspend fun awaitSessionForKey(
+        key: RelayKey,
+        signer: NostrSigner?,
+        timeoutMs: Long = CONNECT_TIMEOUT_MS,
+    ): DefaultClientWebSocketSession? {
+        if (signer != null) {
+            signersByKey[key] = signer
+        }
+        sessions[key]?.let { return it }
+        ensureRelaysFor(listOf(key.url), signer = signer)
+        val signal = readySignals.computeIfAbsent(key) { CompletableDeferred() }
         withTimeoutOrNull(timeoutMs) { signal.await() }
-        sessions[fallbackKey]?.let { return fallbackKey to it }
-        return sessions.entries.firstOrNull { it.key.url == url }?.let { it.key to it.value }
+        return sessions[key]
     }
 
     private suspend fun maintainRelay(key: RelayKey) {
@@ -135,6 +159,8 @@ class KtorBridgeNostrTransport(
         while (scope.isActive) {
             try {
                 val session = client.webSocketSession(key.url)
+                authCompletedSignals[key] = CompletableDeferred()
+                latestChallenges.remove(key)
                 sessions[key] = session
                 readySignals.computeIfAbsent(key) { CompletableDeferred() }.complete(true)
                 backoffMs = 1_000L
@@ -151,6 +177,18 @@ class KtorBridgeNostrTransport(
             } finally {
                 sessions.remove(key)
                 readySignals[key] = CompletableDeferred()
+                authCompletedSignals.remove(key)?.complete(false)
+                latestChallenges.remove(key)
+                pendingAuthEvents.entries.removeIf { it.value == key }
+                val disconnectedAck = PublishAck(accepted = false, message = "disconnected")
+                pendingPublishAcks.entries.removeIf { entry ->
+                    if (entry.key.first == key) {
+                        entry.value.complete(disconnectedAck)
+                        true
+                    } else {
+                        false
+                    }
+                }
             }
             delay(backoffMs)
             backoffMs = (backoffMs * 2).coerceAtMost(30_000L)
@@ -165,6 +203,51 @@ class KtorBridgeNostrTransport(
         }
     }
 
+    private suspend fun sendAuthForChallenge(
+        key: RelayKey,
+        session: DefaultClientWebSocketSession,
+        challenge: String,
+    ) {
+        val signer = signersByKey[key] ?: return
+        runCatching {
+            val authEvent = signer.sign(
+                EventTemplate<Event>(
+                    createdAt = TimeUtils.now(),
+                    kind = NIP42_AUTH_KIND,
+                    tags = arrayOf(
+                        arrayOf("relay", key.url),
+                        arrayOf("challenge", challenge),
+                    ),
+                    content = "",
+                ),
+            )
+            pendingAuthEvents[authEvent.id] = key
+            val wire = buildJsonArray {
+                add(JsonPrimitive("AUTH"))
+                add(json.parseToJsonElement(authEvent.toJson()))
+            }.toString()
+            sendLocks.computeIfAbsent(key) { Mutex() }.withLock {
+                session.send(Frame.Text(wire))
+            }
+            logger.i("Sent NIP-42 AUTH ${authEvent.id.take(8)}… to ${key.url} as ${key.authPubkey.take(8)}…")
+        }.onFailure { err ->
+            logger.w("NIP-42 AUTH failed for ${key.url}: ${err.message}")
+        }
+    }
+
+    private fun ensureDispatcher(subId: String): SubscriptionDispatcher =
+        subscriptionDispatchers.computeIfAbsent(subId) {
+            val channel = Channel<Event>(capacity = SUBSCRIPTION_QUEUE_CAPACITY)
+            val job = scope.launch {
+                for (event in channel) {
+                    val spec = subscriptions[subId] ?: continue
+                    runCatching { spec.onEvent(event) }
+                        .onFailure { logger.e("Error handling event ${event.id.take(8)} on sub $subId", it) }
+                }
+            }
+            SubscriptionDispatcher(channel, job)
+        }
+
     private suspend fun handleRelayMessage(key: RelayKey, session: DefaultClientWebSocketSession, raw: String) {
         val array = runCatching { json.parseToJsonElement(raw).jsonArray }.getOrNull() ?: return
         if (array.size < 2) return
@@ -172,31 +255,12 @@ class KtorBridgeNostrTransport(
         when (verb) {
             "AUTH" -> {
                 val challenge = array.getOrNull(1)?.jsonPrimitive?.contentOrNull ?: return
-                val signer = signersByKey[key] ?: return
-                runCatching {
-                    val authEvent = signer.sign(
-                        EventTemplate<Event>(
-                            createdAt = TimeUtils.now(),
-                            kind = NIP42_AUTH_KIND,
-                            tags = arrayOf(
-                                arrayOf("relay", key.url),
-                                arrayOf("challenge", challenge),
-                            ),
-                            content = "",
-                        ),
-                    )
-                    pendingAuthEvents[authEvent.id] = key
-                    val wire = buildJsonArray {
-                        add(JsonPrimitive("AUTH"))
-                        add(json.parseToJsonElement(authEvent.toJson()))
-                    }.toString()
-                    sendLocks.computeIfAbsent(key) { Mutex() }.withLock {
-                        session.send(Frame.Text(wire))
-                    }
-                    logger.i("Sent NIP-42 AUTH ${authEvent.id.take(8)}… to ${key.url} as ${key.authPubkey.take(8)}…")
-                }.onFailure { err ->
-                    logger.w("NIP-42 AUTH failed for ${key.url}: ${err.message}")
+                latestChallenges[key] = challenge
+                val existingSignal = authCompletedSignals[key]
+                if (existingSignal == null || (existingSignal.isCompleted && runCatching { !existingSignal.getCompleted() }.getOrDefault(false))) {
+                    authCompletedSignals[key] = CompletableDeferred()
                 }
+                sendAuthForChallenge(key, session, challenge)
             }
 
             "OK" -> {
@@ -205,13 +269,20 @@ class KtorBridgeNostrTransport(
                 val accepted = array.getOrNull(2)?.jsonPrimitive?.booleanOrNull ?: false
                 val msg = array.getOrNull(3)?.jsonPrimitive?.contentOrNull.orEmpty()
                 val authKey = pendingAuthEvents.remove(fullId)
-                if (accepted) {
-                    if (authKey != null) {
+                if (authKey != null) {
+                    val authSignal = authCompletedSignals.computeIfAbsent(authKey) { CompletableDeferred() }
+                    authSignal.complete(accepted)
+                    if (accepted) {
                         logger.i("Relay ${key.url} authenticated ${key.authPubkey.take(8)}…; resubscribing")
                         resubscribeRelay(key, session)
                     } else {
-                        logger.i("Relay ${key.url} accepted event $eventId… ${if (msg.isNotBlank()) "($msg)" else ""}".trim())
+                        logger.w("Relay ${key.url} rejected NIP-42 AUTH $eventId…: $msg")
                     }
+                    return
+                }
+                pendingPublishAcks.remove(key to fullId)?.complete(PublishAck(accepted, msg))
+                if (accepted) {
+                    logger.i("Relay ${key.url} accepted event $eventId… ${if (msg.isNotBlank()) "($msg)" else ""}".trim())
                 } else {
                     logger.w("Relay ${key.url} rejected event $eventId…: $msg")
                 }
@@ -233,30 +304,82 @@ class KtorBridgeNostrTransport(
                 val subId = array[1].jsonPrimitive.content
                 val eventJson = array[2].toString()
                 val event = Event.fromJsonOrNull(eventJson) ?: return
-                val spec = subscriptions[subId] ?: return
-                runCatching { spec.onEvent(event) }
-                    .onFailure { logger.e("Error handling event ${event.id.take(8)} on sub $subId", it) }
+                if (subscriptions[subId] == null) return
+                val dispatcher = ensureDispatcher(subId)
+                if (dispatcher.channel.trySend(event).isFailure) {
+                    logger.w("Dropped event ${event.id.take(8)}… on saturated sub $subId to keep relay receive loop live")
+                }
             }
         }
     }
 
-    override suspend fun publish(event: Event, relays: Collection<String>): Int {
+    private suspend fun sendEventAndAwaitOk(
+        key: RelayKey,
+        session: DefaultClientWebSocketSession,
+        eventId: String,
+        wire: String,
+    ): PublishAck {
+        val ackDeferred = CompletableDeferred<PublishAck>()
+        val ackKey = key to eventId
+        pendingPublishAcks[ackKey]?.complete(PublishAck(false, "superseded"))
+        pendingPublishAcks[ackKey] = ackDeferred
+        val sent = runCatching {
+            sendLocks.computeIfAbsent(key) { Mutex() }.withLock {
+                session.send(Frame.Text(wire))
+            }
+        }.isSuccess
+        if (!sent) {
+            pendingPublishAcks.remove(ackKey, ackDeferred)
+            return PublishAck(false, "send-failed")
+        }
+        val ack = withTimeoutOrNull(PUBLISH_OK_TIMEOUT_MS) { ackDeferred.await() }
+        if (ack == null) {
+            pendingPublishAcks.remove(ackKey, ackDeferred)
+            return PublishAck(false, "ok-timeout")
+        }
+        return ack
+    }
+
+    private fun isAcceptedAck(ack: PublishAck): Boolean =
+        ack.accepted || ack.message.startsWith("duplicate:", ignoreCase = true)
+
+    override suspend fun publish(
+        event: Event,
+        relays: Collection<String>,
+        signer: NostrSigner?,
+    ): Int {
         val wire = buildJsonArray {
             add(JsonPrimitive("EVENT"))
             add(json.parseToJsonElement(event.toJson()))
         }.toString()
-        var sent = 0
+        val authPub = signer?.pubKey?.lowercase().orEmpty()
+        var acceptedCount = 0
         for (raw in relays.distinct()) {
             val url = raw.trim().trimEnd('/')
-            val (key, session) = awaitSessionForUrl(url) ?: continue
-            val ok = runCatching {
-                sendLocks.computeIfAbsent(key) { Mutex() }.withLock {
-                    session.send(Frame.Text(wire))
+            if (!url.startsWith("wss://") && !url.startsWith("ws://")) continue
+            val key = RelayKey(url, authPub)
+            val session = awaitSessionForKey(key, signer) ?: continue
+            var ack = sendEventAndAwaitOk(key, session, event.id, wire)
+            if (!isAcceptedAck(ack) && signer != null && ack.message.contains("auth-required", ignoreCase = true)) {
+                val authSignal = authCompletedSignals.computeIfAbsent(key) { CompletableDeferred() }
+                if (!authSignal.isCompleted) {
+                    latestChallenges[key]?.let { challenge ->
+                        sendAuthForChallenge(key, session, challenge)
+                    }
                 }
-            }.isSuccess
-            if (ok) sent += 1
+                val authed = withTimeoutOrNull(AUTH_WAIT_TIMEOUT_MS) { authSignal.await() } == true
+                if (authed) {
+                    val liveSession = sessions[key] ?: session
+                    ack = sendEventAndAwaitOk(key, liveSession, event.id, wire)
+                }
+            }
+            if (isAcceptedAck(ack)) {
+                acceptedCount += 1
+            } else {
+                logger.w("Publish of ${event.id.take(8)}… to $url failed: ${ack.message}")
+            }
         }
-        return sent
+        return acceptedCount
     }
 
     override suspend fun updateSubscription(
@@ -269,6 +392,7 @@ class KtorBridgeNostrTransport(
         val normalized = relays.map { it.trim().trimEnd('/') }.toSet()
         val authPub = signer?.pubKey?.lowercase().orEmpty()
         subscriptions[subscriptionId] = SubscriptionSpec(normalized, filters, authPub, onEvent)
+        ensureDispatcher(subscriptionId)
         ensureRelaysFor(normalized, signer = signer)
         for (url in normalized) {
             val key = RelayKey(url, authPub)
@@ -297,6 +421,11 @@ class KtorBridgeNostrTransport(
     override suspend fun close() {
         relayLoops.values.forEach { it.cancel() }
         relayLoops.clear()
+        subscriptionDispatchers.values.forEach {
+            it.channel.close()
+            it.job.cancel()
+        }
+        subscriptionDispatchers.clear()
         sessions.values.forEach { runCatching { it.close() } }
         sessions.clear()
         client.close()
@@ -304,5 +433,9 @@ class KtorBridgeNostrTransport(
 
     companion object {
         private const val NIP42_AUTH_KIND = 22242
+        private const val CONNECT_TIMEOUT_MS = 10_000L
+        private const val PUBLISH_OK_TIMEOUT_MS = 10_000L
+        private const val AUTH_WAIT_TIMEOUT_MS = 5_000L
+        private const val SUBSCRIPTION_QUEUE_CAPACITY = 512
     }
 }

@@ -38,6 +38,8 @@ import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -47,6 +49,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.jsonObject
@@ -56,6 +59,8 @@ import mobi.giza.compose.managers.GovernanceGate
 import mobi.giza.compose.managers.GovernanceMarker
 import mobi.giza.compose.managers.KeyedRoomPathParser
 import mobi.giza.compose.managers.MarmotRoomIdentity
+import mobi.giza.compose.managers.roomId
+import mobi.giza.compose.managers.routingId
 import mobi.giza.compose.nostr.frost.GovernanceCarrierEvent
 import mobi.giza.compose.nostr.frost.GovernanceChange
 import mobi.giza.compose.nostr.frost.GovernanceStatementEvent
@@ -66,9 +71,17 @@ class GizaBridgeIntegrationTest {
 
     private class InMemoryNostrTransport : BridgeNostrTransport {
         val published = CopyOnWriteArrayList<Event>()
+        val publishSigners = CopyOnWriteArrayList<String?>()
+        var acceptPublishes: Boolean = true
         override fun connectedRelayCount(): Int = 1
         override suspend fun ensureRelays(relays: Collection<String>) = Unit
-        override suspend fun publish(event: Event, relays: Collection<String>): Int {
+        override suspend fun publish(
+            event: Event,
+            relays: Collection<String>,
+            signer: com.vitorpamplona.quartz.nip01Core.signers.NostrSigner?,
+        ): Int {
+            publishSigners += signer?.pubKey?.lowercase()
+            if (!acceptPublishes) return 0
             published += event
             return 1
         }
@@ -521,6 +534,190 @@ class GizaBridgeIntegrationTest {
                 val statusResp = json.parseToJsonElement(reader.readLine()).jsonObject
                 assertTrue(statusResp["ok"]!!.jsonPrimitive.boolean)
                 assertTrue(statusResp["key_package_valid"]!!.jsonPrimitive.boolean)
+
+                // Profile path aliases & traversal attempts must be rejected and never create duplicate engines.
+                for (badName in listOf("./ops-ipc", "../ops-ipc", "/tmp/ops-ipc", "ops-ipc/sub", "..", ".")) {
+                    writer.write("""{"id":"bad","op":"reload_profile","profile":"$badName"}""")
+                    writer.newLine()
+                    writer.flush()
+                    val badResp = json.parseToJsonElement(reader.readLine()).jsonObject
+                    assertFalse(badResp["ok"]!!.jsonPrimitive.boolean, "Alias/traversal '$badName' must be rejected")
+                }
+            }
+            ipc.stop()
+        } finally {
+            scope.cancel()
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun replayedWelcomeCannotRollbackLiveMlsGroupAndUnverifiedOuterWrapIsDropped() = runBlocking {
+        val tempDir = Files.createTempDirectory("giza-bridge-welcome-replay")
+        try {
+            val kemal = NostrSignerInternal(KeyPair())
+            val bob = NostrSignerInternal(KeyPair())
+            val agentKey = KeyPair()
+            val transport = InMemoryNostrTransport()
+            val engine = BridgeProfileEngine(
+                config = BridgeProfileConfig(
+                    name = "replay-guard",
+                    privateKeyHex = agentKey.privKey!!.toHexKey(),
+                    relays = listOf("wss://relay.twentyone.ist"),
+                    allowedUsersHex = setOf(kemal.pubKey.lowercase()),
+                    allowedGroupsHex = emptySet(),
+                    requireMention = false,
+                    stateDir = tempDir,
+                ),
+                transport = transport,
+                onInboundMessage = {},
+            )
+            val kpEvent = engine.ensureActiveKeyPackage()!!
+
+            // Kemal creates a 2-party DM with the agent.
+            val kemalGroup = CurrentProfileGroupFactory.createGroup(
+                signer = kemal,
+                nostrGroupId = RandomInstance.bytes(32),
+                relays = listOf("wss://relay.twentyone.ist"),
+                profile = GroupProfileV1(name = "DM", description = ""),
+            )
+            val add = kemalGroup.addMember(kpEvent.decodedKeyPackageTlsBytes())
+            val welcomeBytes = add.welcomeBytes!!
+            val dmRoutingId = kemalGroup.routingId().lowercase()
+            val dmRoomId = kemalGroup.roomId().lowercase()
+
+            val rumor = RumorAssembler.assembleRumor(
+                pubKey = kemal.pubKey,
+                ev = WelcomeEvent.build(
+                    welcomeBase64 = Base64.encode(welcomeBytes),
+                    keyPackageEventId = kpEvent.id,
+                    relays = listOf(RelayUrlNormalizer.normalize("wss://relay.twentyone.ist")),
+                    createdAt = TimeUtils.now(),
+                ),
+            )
+            val seal = SealEvent.create(event = rumor, encryptTo = engine.pubkeyHex, signer = kemal)
+            val validWrap = GiftWrapEvent.create(seal, engine.pubkeyHex)
+
+            // 1. Tampered outer wrap signature must be rejected without poisoning dedup state.
+            val forgedWrap = GiftWrapEvent(
+                id = validWrap.id,
+                pubKey = validWrap.pubKey,
+                createdAt = validWrap.createdAt,
+                tags = validWrap.tags,
+                content = validWrap.content,
+                sig = "0".repeat(128),
+            )
+            assertNull(engine.handleGiftWrap(forgedWrap))
+            assertFalse(engine.stateStore.hasProcessedEvent(validWrap.id))
+
+            // 2. Genuine Welcome joins cleanly and consumes the KeyPackageBundle.
+            val joined = engine.handleGiftWrap(validWrap)
+            assertNotNull(joined)
+            assertEquals(dmRoutingId, joined.routingId)
+            val initialEpoch = engine.status().joinedRooms.single().epoch
+
+            // Advance the live group epoch by adding Bob (so any rollback would drop epoch back down).
+            val bobKp = CurrentProfileGroupFactory.createKeyPackage(bob)
+            val addBob = kemalGroup.addMember(bobKp.keyPackage.toTlsBytes())
+            val commitEvent = NostrSignerInternal(KeyPair()).sign(
+                GroupEvent.build(
+                    encryptedContentBase64 = GroupEventEncryption.encrypt(
+                        addBob.framedCommitBytes,
+                        addBob.preCommitExporterSecret,
+                    ),
+                    nostrGroupId = dmRoutingId,
+                )
+            )
+            engine.handleGroupEvent(commitEvent)
+            val advancedEpoch = engine.status().joinedRooms.single().epoch
+            assertEquals(initialEpoch + 1, advancedEpoch)
+
+            // 3. Replaying the same encrypted seal inside a brand-new valid outer GiftWrap ID must be rejected.
+            val rewrapped = GiftWrapEvent.create(seal, engine.pubkeyHex)
+            assertNull(engine.handleGiftWrap(rewrapped))
+            assertEquals(advancedEpoch, engine.status().joinedRooms.single().epoch)
+
+            // 4. Even a brand-new Welcome for the same consumed bundle/room must be rejected without rolling back.
+            val freshWelcome = buildGiftWrappedWelcome(
+                inviter = kemal,
+                recipientPubkey = engine.pubkeyHex,
+                welcomeBytes = welcomeBytes,
+                keyPackageEventId = kpEvent.id,
+                relays = listOf("wss://relay.twentyone.ist"),
+            )
+            assertNull(engine.handleGiftWrap(freshWelcome))
+            assertEquals(advancedEpoch, engine.status().joinedRooms.single().epoch)
+
+            // 5. sendMessage must fail closed when zero relays accept the event.
+            transport.acceptPublishes = false
+            assertFailsWith<IllegalStateException> {
+                engine.sendMessage(dmRoomId, "should fail when relay rejects")
+            }
+            assertTrue(transport.publishSigners.last() == engine.pubkeyHex)
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun slowNonReadingSubscriberIsEvictedWithoutBlockingHealthySubscriber() = runBlocking {
+        val tempDir = Files.createTempDirectory("giza-bridge-slow-sub")
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val kemal = NostrSignerInternal(KeyPair())
+            val agentKey = KeyPair()
+            val profileDir = tempDir.resolve("profiles").resolve("ops-slow")
+            Files.createDirectories(profileDir)
+            Files.writeString(
+                profileDir.resolve("profile.json"),
+                """{"name":"ops-slow","pubkey":"${agentKey.pubKey.toHexKey()}","platform":"giza","relays":["wss://relay.twentyone.ist"],"allowed_users":["${kemal.pubKey.lowercase()}"],"allowed_groups":[],"require_mention":false}""",
+            )
+            Files.writeString(profileDir.resolve(".env"), "GIZA_PRIVATE_KEY=${agentKey.privKey!!.toHexKey()}\n")
+
+            val socketPath = tempDir.resolve("bridge.sock")
+            val transport = InMemoryNostrTransport()
+            val ipc = BridgeIpcServer(socketPath, tempDir, transport, scope)
+            ipc.startServer()
+            delay(100)
+
+            val json = Json { ignoreUnknownKeys = true }
+            SocketChannel.open(StandardProtocolFamily.UNIX).use { slowClient ->
+                SocketChannel.open(StandardProtocolFamily.UNIX).use { healthyClient ->
+                    slowClient.connect(UnixDomainSocketAddress.of(socketPath))
+                    healthyClient.connect(UnixDomainSocketAddress.of(socketPath))
+
+                    val slowReader = BufferedReader(Channels.newReader(slowClient, StandardCharsets.UTF_8))
+                    val slowWriter = BufferedWriter(Channels.newWriter(slowClient, StandardCharsets.UTF_8))
+                    val healthyReader = BufferedReader(Channels.newReader(healthyClient, StandardCharsets.UTF_8))
+                    val healthyWriter = BufferedWriter(Channels.newWriter(healthyClient, StandardCharsets.UTF_8))
+
+                    // Load profile via healthy client and subscribe both clients.
+                    healthyWriter.write("""{"id":"1","op":"reload_profile","profile":"ops-slow"}""")
+                    healthyWriter.newLine(); healthyWriter.flush()
+                    assertTrue(json.parseToJsonElement(healthyReader.readLine()).jsonObject["ok"]!!.jsonPrimitive.boolean)
+
+                    slowWriter.write("""{"id":"s1","op":"subscribe","profile":"ops-slow"}""")
+                    slowWriter.newLine(); slowWriter.flush()
+                    assertTrue(json.parseToJsonElement(slowReader.readLine()).jsonObject["ok"]!!.jsonPrimitive.boolean)
+
+                    healthyWriter.write("""{"id":"h1","op":"subscribe","profile":"ops-slow"}""")
+                    healthyWriter.newLine(); healthyWriter.flush()
+                    assertTrue(json.parseToJsonElement(healthyReader.readLine()).jsonObject["ok"]!!.jsonPrimitive.boolean)
+
+                    // Trigger a burst of large DKG proposals without reading from slowClient.
+                    // Broadcast must complete rapidly (never wedging) and healthyClient still receives events.
+                    val largePayload = """{"type":"message","profile":"ops-slow","pad":"${"x".repeat(4096)}"}"""
+                    withTimeout(3_000L) {
+                        repeat(BridgeIpcServer.SUBSCRIBER_QUEUE_CAPACITY + 200) {
+                            ipc.broadcastRawLine("ops-slow", largePayload)
+                        }
+                    }
+
+                    // Healthy client must receive at least the first broadcast promptly.
+                    val firstLine = withTimeout(2_000L) { healthyReader.readLine() }
+                    assertNotNull(firstLine)
+                    assertTrue(firstLine.contains("ops-slow"))
+                }
             }
             ipc.stop()
         } finally {

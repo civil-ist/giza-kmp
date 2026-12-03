@@ -33,6 +33,7 @@ import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
@@ -59,6 +60,8 @@ class BridgeFrostIntegrationTest {
      */
     private class InMemoryRelayBus : BridgeNostrTransport {
         val published = CopyOnWriteArrayList<Event>()
+        val publishSigners = CopyOnWriteArrayList<String?>()
+        var acceptPublishes: Boolean = true
         private val subscribers = mutableListOf<suspend (Event) -> Unit>()
         private val queue = ArrayDeque<Event>()
         private var draining = false
@@ -77,7 +80,13 @@ class BridgeFrostIntegrationTest {
             onEvent: suspend (Event) -> Unit,
         ) = Unit
 
-        override suspend fun publish(event: Event, relays: Collection<String>): Int {
+        override suspend fun publish(
+            event: Event,
+            relays: Collection<String>,
+            signer: com.vitorpamplona.quartz.nip01Core.signers.NostrSigner?,
+        ): Int {
+            publishSigners += signer?.pubKey?.lowercase()
+            if (!acceptPublishes) return 0
             published += event
             queue.addLast(event)
             if (!draining) {
@@ -477,5 +486,129 @@ class BridgeFrostIntegrationTest {
             server.stop()
             scope.cancel()
         }
+    }
+
+    @Test
+    fun augmentedKeyStateTagsAreNeverAutoVouched(): Unit = runBlocking {
+        val bus = InMemoryRelayBus()
+        val kpA = KeyPair()
+        val kpB = KeyPair()
+        val pubA = kpA.pubKey.toHexKey()
+        val pubB = kpB.pubKey.toHexKey()
+        val all = setOf(pubA, pubB)
+        val notesA = mutableListOf<BridgeFrostNotification>()
+        val notesB = mutableListOf<BridgeFrostNotification>()
+        val agentA = makeAgent("a", kpA, all, bus, notesA)
+        val agentB = makeAgent("b", kpB, all, bus, notesB)
+        bus.attach(agentA)
+        bus.attach(agentB)
+
+        val nip17RoomId = listOf(pubA, pubB).sorted().joinToString(":")
+        val dkg = agentA.proposeDkg(BridgeFrostTransportKind.NIP17, nip17RoomId, 2, all, "vouch-check")
+        agentB.approveDkg(dkg.id)
+        val doneDkg = agentA.frostStore.getDkg(dkg.id)!!
+        assertEquals(BridgeDkgStage.COMPLETE, doneDkg.stage)
+
+        val derivedRoomId = doneDkg.derivedRoomId!!
+        val thresholdPub = doneDkg.thresholdPublicKey!!
+        val baseTags = arrayOf(
+            arrayOf("d", derivedRoomId),
+            arrayOf(BridgeFrostProtocol.TAG_FROST_KEY, doneDkg.id),
+            arrayOf(BridgeFrostProtocol.TAG_FROST_PATH, BridgeFrostProtocol.formatPath(BridgeFrostProtocol.MARMOT_ADMIN_GROUP_PATH)),
+        )
+        val exactBirth = BridgeFrostProtocol.unsignedEventOf(
+            groupPubKeyHex = derivedRoomId,
+            kind = BridgeFrostProtocol.GROUP_KEY_STATE_KIND,
+            tags = baseTags,
+            content = thresholdPub,
+            createdAt = TimeUtils.now(),
+        )
+        assertTrue(
+            BridgeFrostProtocol.isSelfVerifiedGroupKeyState(listOf(exactBirth), doneDkg.id, thresholdPub, derivedRoomId)
+        )
+
+        val forbiddenExtras = listOf(
+            arrayOf("frost_generation", "1"),
+            arrayOf("frost_member", "0:${"a".repeat(64)}:${"02" + "b".repeat(64)}"),
+            arrayOf("frost_retired", "1"),
+            arrayOf("subgroup_parent", "c".repeat(64)),
+            arrayOf("d", derivedRoomId),
+            arrayOf("extra", "tag"),
+        )
+        for (extra in forbiddenExtras) {
+            val augmented = BridgeFrostProtocol.unsignedEventOf(
+                groupPubKeyHex = derivedRoomId,
+                kind = BridgeFrostProtocol.GROUP_KEY_STATE_KIND,
+                tags = baseTags + extra,
+                content = thresholdPub,
+                createdAt = TimeUtils.now(),
+            )
+            assertFalse(
+                BridgeFrostProtocol.isSelfVerifiedGroupKeyState(listOf(augmented), doneDkg.id, thresholdPub, derivedRoomId),
+                "Augmented key-state with tag ${extra[0]} must never be auto-vouched",
+            )
+        }
+
+        // End-to-end: proposing a key state with a member-binding tag must require manual approval on agentB.
+        val augmentedProposal = agentA.proposeFrostSigning(
+            transportKind = BridgeFrostTransportKind.NIP17,
+            chatRoomId = nip17RoomId,
+            dkgSessionId = doneDkg.id,
+            kind = BridgeFrostProtocol.GROUP_KEY_STATE_KIND,
+            tags = baseTags + arrayOf("frost_member", "0:$pubA:${"02" + "a".repeat(64)}"),
+            content = thresholdPub,
+        )
+        val bSession = agentB.frostStore.getFrost(augmentedProposal.id)
+        assertNotNull(bSession)
+        assertFalse(bSession.approved, "Augmented kind:30326 must NOT be auto-approved")
+        assertEquals(BridgeFrostStage.AWAITING_APPROVAL, bSession.stage)
+    }
+
+    @Test
+    fun malformedFrostStateFailsClosedWithoutOverwritingDisk() {
+        val dir = Files.createTempDirectory("giza-frost-malformed-")
+        try {
+            val file = dir.resolve("frost-state.json")
+            val corruptPayload = """{"dkgSessions":{"secret":"corrupt-truncated"""
+            Files.writeString(file, corruptPayload)
+
+            assertFailsWith<IllegalStateException> {
+                BridgeFrostStore(dir)
+            }
+            assertEquals(corruptPayload, Files.readString(file), "Malformed frost-state.json must be preserved untouched")
+        } finally {
+            dir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun failedFrostPublishStaysInDurableOutboxAndReplaysWhenRelayRecovers(): Unit = runBlocking {
+        val bus = InMemoryRelayBus()
+        val kpA = KeyPair()
+        val kpB = KeyPair()
+        val pubA = kpA.pubKey.toHexKey()
+        val pubB = kpB.pubKey.toHexKey()
+        val all = setOf(pubA, pubB)
+        val notesA = mutableListOf<BridgeFrostNotification>()
+        val notesB = mutableListOf<BridgeFrostNotification>()
+        val agentA = makeAgent("a-outbox", kpA, all, bus, notesA)
+        val agentB = makeAgent("b-outbox", kpB, all, bus, notesB)
+        bus.attach(agentA)
+        bus.attach(agentB)
+
+        // Relay rejects/drops publishes initially.
+        bus.acceptPublishes = false
+        val nip17RoomId = listOf(pubA, pubB).sorted().joinToString(":")
+        val dkg = agentA.proposeDkg(BridgeFrostTransportKind.NIP17, nip17RoomId, 2, all, "outbox-replay")
+        assertTrue(agentA.stateStore.pendingPublishes().isNotEmpty(), "Unaccepted DKG event must stay in durable outbox")
+        assertTrue(agentB.frostStore.allDkg().isEmpty(), "Peer should not have received dropped event yet")
+        assertTrue(bus.publishSigners.all { it == pubA }, "Publishes must carry profile signer identity")
+
+        // Relay recovers: replaying durable outbox delivers the DKG proposal to agentB and drains outbox.
+        bus.acceptPublishes = true
+        val replayed = agentA.flushPendingPublishes()
+        assertTrue(replayed > 0)
+        assertTrue(agentA.stateStore.pendingPublishes().isEmpty(), "Accepted outbox items must be cleared")
+        assertEquals(dkg.id, agentB.frostStore.getDkg(dkg.id)?.id, "Peer must receive replayed DKG proposal")
     }
 }
