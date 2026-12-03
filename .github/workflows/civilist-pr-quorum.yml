@@ -1,26 +1,23 @@
 name: Civilist FROST PR Quorum Check
 
-# Security note:
-# - Production rollout sequence (mandatory before untrusted/non-founder push access):
-#   1) Land this workflow on the protected default branch (`giza`), switch
-#      `pull_request` to `pull_request_target` (so workflow YAML always executes
-#      from `giza`, never from a PR branch), and protect `.github/workflows/`
-#      with a branch ruleset.
-#   2) Only enable `CIVILIST_BOT_APP_ID` / `CIVILIST_BOT_PRIVATE_KEY` for repos
-#      with untrusted collaborators AFTER step (1), since `pull_request` passes
-#      repo secrets to same-repo PR branches during founder-only bootstrap.
-#   3) Enable "Dismiss stale pull request approvals when new commits are pushed"
-#      in branch protection so `civilist-quorum-bot[bot]` approvals auto-expire.
-# - This workflow never executes unpinned PR code: it prefers the verifier from
-#   the trusted base/default branch checkout, and during initial bootstrap (when
-#   base does not yet contain `.github/scripts/verify_pr_quorum.py`) enforces
-#   exact SHA-256 digests before executing Python.
-# - `civilist-quorum-bot` credentials are ONLY read after `verify_pr_quorum.py`
-#   exits 0 for the exact live PR `head_sha`, minting a short-lived token scoped
-#   solely to `pull-requests: write` on this repository to post a formal APPROVE.
+# Security model:
+# - `pull_request_target` (scoped to `branches: [giza]`) executes this workflow
+#   YAML strictly from the protected default branch (`giza`), never from a PR
+#   branch, and NEVER checks out untrusted PR head code.
+# - The verifier scripts are checked out solely from `default_branch` (`giza`),
+#   never from `pull_request.base.sha` or `pull_request.head.sha`.
+# - `civilist-quorum-bot` credentials are ONLY accessed after `verify_pr_quorum.py`
+#   exits 0 for the exact live PR `head_sha` targeting `default_branch`, minting a
+#   short-lived token scoped solely to `pull-requests: write` on this repository to
+#   submit a formal APPROVE pinned to `commit_id: headSha`.
+# - Repository ruleset `Protect giza` enforces `dismiss_stale_reviews_on_push`
+#   and `require_last_push_approval` with no bypass actors so approvals auto-expire
+#   on any subsequent push.
 
 on:
-  pull_request:
+  pull_request_target:
+    branches:
+      - giza
     types: [opened, synchronize, reopened, ready_for_review]
   issue_comment:
     types: [created, edited]
@@ -42,20 +39,22 @@ concurrency:
 jobs:
   verify-quorum:
     if: >-
-      github.event_name == 'pull_request' ||
+      github.event_name == 'pull_request_target' ||
       github.event_name == 'workflow_dispatch' ||
-      (github.event_name == 'issue_comment' && github.event.issue.pull_request)
+      (github.event_name == 'issue_comment' && github.event.issue.pull_request && github.event.issue.state == 'open')
     runs-on: ubuntu-latest
     steps:
       - name: Resolve PR metadata
         id: pr
-        uses: actions/github-script@v7
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
         env:
           INPUT_PR_NUMBER: ${{ inputs.pr_number }}
         with:
           script: |
+            const path = require('path');
+            const fs = require('fs');
             let prNumber;
-            if (context.eventName === 'pull_request') {
+            if (context.eventName === 'pull_request_target') {
               prNumber = context.payload.pull_request.number;
             } else if (context.eventName === 'workflow_dispatch') {
               prNumber = Number(String(process.env.INPUT_PR_NUMBER || '').trim());
@@ -65,37 +64,41 @@ jobs:
             if (!Number.isInteger(prNumber) || prNumber <= 0) {
               throw new Error(`Invalid pull request number: ${prNumber}`);
             }
+            const defaultBranch = context.payload.repository.default_branch;
             const { data: pr } = await github.rest.pulls.get({
               owner: context.repo.owner,
               repo: context.repo.repo,
               pull_number: prNumber,
             });
+            core.setOutput('number', String(prNumber));
+            core.setOutput('head_sha', pr.head.sha);
+
+            if (pr.state !== 'open' || pr.base.ref !== defaultBranch) {
+              const reason = `PR #${prNumber} is not eligible (state=${pr.state}, base=${pr.base.ref}, expected open -> ${defaultBranch})`;
+              if (context.eventName === 'workflow_dispatch') {
+                throw new Error(reason);
+              }
+              core.info(`Skipping quorum check: ${reason}`);
+              core.setOutput('eligible', 'false');
+              return;
+            }
+
             const comments = await github.paginate(github.rest.issues.listComments, {
               owner: context.repo.owner,
               repo: context.repo.repo,
               issue_number: prNumber,
               per_page: 100,
             });
-            const fs = require('fs');
-            fs.writeFileSync('/tmp/pr-comments.json', JSON.stringify(comments));
-            core.setOutput('number', String(prNumber));
-            core.setOutput('head_sha', pr.head.sha);
+            const commentsPath = path.join(process.env.RUNNER_TEMP, 'pr-comments.json');
+            fs.writeFileSync(commentsPath, JSON.stringify(comments));
+            core.setOutput('eligible', 'true');
 
-      - name: Checkout trusted base verifier scripts
-        uses: actions/checkout@v4
+      - name: Checkout trusted default-branch verifier scripts
+        if: steps.pr.outputs.eligible == 'true'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: ${{ github.event.pull_request.base.sha || github.event.repository.default_branch }}
+          ref: refs/heads/${{ github.event.repository.default_branch }}
           path: trusted-base
-          persist-credentials: false
-          sparse-checkout: |
-            .github/scripts/verify_pr_quorum.py
-            .github/scripts/test_verify_pr_quorum.py
-
-      - name: Checkout bootstrap verifier scripts (only when absent on base)
-        if: hashFiles('trusted-base/.github/scripts/verify_pr_quorum.py') == ''
-        uses: actions/checkout@v4
-        with:
-          path: bootstrap-verifier
           persist-credentials: false
           sparse-checkout: |
             .github/scripts/verify_pr_quorum.py
@@ -103,11 +106,11 @@ jobs:
 
       - name: Self-test and verify BIP-340 FROST threshold approval for exact head SHA
         id: verify
+        if: steps.pr.outputs.eligible == 'true'
         env:
           GROUP_PUBKEY: ${{ vars.CIVILIST_REVIEW_GROUP_PUBKEY }}
           QUORUM_RELAYS: ${{ vars.CIVILIST_QUORUM_RELAYS || 'wss://relay.twentyone.ist' }}
-          BOOTSTRAP_VERIFIER_SHA256: ada7214bb1f8d1df50cc4cdf8d87a5643c1be178d42ea5cbe555b521d136bc5a
-          BOOTSTRAP_TEST_SHA256: 6a44c151a0e16ca2991b9ddf5a257c99a30a78e0e47135b59a732eb98ede9ade
+          REPOSITORY: ${{ github.repository }}
           PR_NUMBER: ${{ steps.pr.outputs.number }}
           HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
         run: |
@@ -116,34 +119,32 @@ jobs:
             exit 1
           fi
 
-          if [ -f "trusted-base/.github/scripts/verify_pr_quorum.py" ]; then
-            VERIFIER_DIR="trusted-base/.github/scripts"
-          else
-            VERIFIER_DIR="bootstrap-verifier/.github/scripts"
-            printf '%s  %s/verify_pr_quorum.py\n%s  %s/test_verify_pr_quorum.py\n' \
-              "$BOOTSTRAP_VERIFIER_SHA256" "$VERIFIER_DIR" \
-              "$BOOTSTRAP_TEST_SHA256" "$VERIFIER_DIR" | sha256sum -c -
+          VERIFIER_DIR="trusted-base/.github/scripts"
+          if [ ! -f "$VERIFIER_DIR/verify_pr_quorum.py" ] || [ ! -f "$VERIFIER_DIR/test_verify_pr_quorum.py" ]; then
+            echo "Trusted default-branch verifier scripts not found in $VERIFIER_DIR." >&2
+            exit 1
           fi
 
           python3 "$VERIFIER_DIR/test_verify_pr_quorum.py" -v
           EXTRA_ARGS=()
-          if [ -n "$QUORUM_RELAYS" ] && python3 "$VERIFIER_DIR/verify_pr_quorum.py" --help 2>&1 | grep -q -- '--relays'; then
+          if [ -n "$QUORUM_RELAYS" ]; then
             EXTRA_ARGS+=(--relays "$QUORUM_RELAYS")
-          elif [ -n "$QUORUM_RELAYS" ]; then
-            echo "Note: trusted-base verifier does not yet support --relays; verifying PR comments only until this upgrade lands on the default branch." >&2
           fi
           RESULT="$(python3 "$VERIFIER_DIR/verify_pr_quorum.py" \
             --group-pubkey "$GROUP_PUBKEY" \
-            --repo "${{ github.repository }}" \
+            --repo "$REPOSITORY" \
             --pr "$PR_NUMBER" \
             --head-sha "$HEAD_SHA" \
             "${EXTRA_ARGS[@]}" \
-            --event-file /tmp/pr-comments.json)"
+            --event-file "$RUNNER_TEMP/pr-comments.json")"
           echo "$RESULT"
-          printf 'result<<EOF\n%s\nEOF\n' "$RESULT" >> "$GITHUB_OUTPUT"
+          SAFE_RESULT="$(printf '%s' "$RESULT" | tr '\r\n' '  ')"
+          DELIM="EOF_$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+          printf 'result<<%s\n%s\n%s\n' "$DELIM" "$SAFE_RESULT" "$DELIM" >> "$GITHUB_OUTPUT"
 
       - name: Check bot credentials configured
         id: bot-cfg
+        if: steps.pr.outputs.eligible == 'true'
         env:
           HAS_APP_ID: ${{ secrets.CIVILIST_BOT_APP_ID != '' }}
           HAS_PRIV_KEY: ${{ secrets.CIVILIST_BOT_PRIVATE_KEY != '' }}
@@ -156,8 +157,8 @@ jobs:
 
       - name: Mint civilist-quorum-bot installation token
         id: app-token
-        if: steps.bot-cfg.outputs.enabled == 'true'
-        uses: actions/create-github-app-token@v3
+        if: steps.pr.outputs.eligible == 'true' && steps.bot-cfg.outputs.enabled == 'true'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
         with:
           app-id: ${{ secrets.CIVILIST_BOT_APP_ID }}
           private-key: ${{ secrets.CIVILIST_BOT_PRIVATE_KEY }}
@@ -165,8 +166,8 @@ jobs:
           permission-pull-requests: write
 
       - name: Submit formal GitHub PR APPROVE review
-        if: steps.app-token.outputs.token != ''
-        uses: actions/github-script@v7
+        if: steps.pr.outputs.eligible == 'true' && steps.app-token.outputs.token != ''
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
         env:
           PR_NUMBER: ${{ steps.pr.outputs.number }}
           HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
@@ -178,6 +179,7 @@ jobs:
           script: |
             const owner = context.repo.owner;
             const repo = context.repo.repo;
+            const defaultBranch = context.payload.repository.default_branch;
             const pull_number = Number(process.env.PR_NUMBER);
             const headSha = process.env.HEAD_SHA;
             const verification = (process.env.VERIFICATION_LINE || '').trim();
@@ -187,6 +189,23 @@ jobs:
               throw new Error('Missing app-slug output from actions/create-github-app-token');
             }
             const botLogin = `${appSlug}[bot]`;
+
+            // Re-verify live PR state/base/head immediately before approving (TOCTOU guard)
+            const { data: livePr } = await github.rest.pulls.get({
+              owner,
+              repo,
+              pull_number,
+            });
+            if (livePr.state !== 'open') {
+              core.info(`Skipping APPROVE: PR #${pull_number} is no longer open (state=${livePr.state})`);
+              return;
+            }
+            if (livePr.base.ref !== defaultBranch || livePr.head.sha !== headSha) {
+              core.setFailed(
+                `Refusing APPROVE: live PR changed mid-run (base=${livePr.base.ref}, head=${livePr.head.sha}, expected ${defaultBranch}@${headSha})`
+              );
+              return;
+            }
 
             const reviews = await github.paginate(github.rest.pulls.listReviews, {
               owner,
