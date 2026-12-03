@@ -75,7 +75,6 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -678,43 +677,22 @@ fun ChatTranscript(
                                             Alignment.Start
                                         },
                                     ) {
-                                    Row(
+                                    val isActionsMenuOpen =
+                                        viewModel.openMessageActionsFor == localChatMessage.chatMessage.id
+                                    val isRichMarkdown = remember(localChatMessage.chatMessage.content) {
+                                        ChatMarkdown.hasRichBlockFormatting(localChatMessage.chatMessage.content)
+                                    }
+
+                                    Box(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .hoverable(rowInteractionSource),
-                                        horizontalArrangement = if (localChatMessage.chatMessage.isUserMessage) {
-                                            Arrangement.End
+                                        contentAlignment = if (localChatMessage.chatMessage.isUserMessage) {
+                                            Alignment.BottomEnd
                                         } else {
-                                            Arrangement.Start
+                                            Alignment.BottomStart
                                         },
-                                        verticalAlignment = Alignment.Bottom,
                                     ) {
-                                        if (localChatMessage.chatMessage.isUserMessage && isRowHovered) {
-                                            if (canReplyInThread && threadRootId != null) {
-                                                IconButton(onClick = { viewModel.openThread(threadRootId) }) {
-                                                    Icon(
-                                                        imageVector = Icons.AutoMirrored.Filled.Reply,
-                                                        contentDescription = stringResource(Res.string.reply_in_thread),
-                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                        modifier = Modifier.size(18.dp),
-                                                    )
-                                                }
-                                            }
-                                            if (canCopy) {
-                                                IconButton(onClick = copyMessage) {
-                                                    Icon(
-                                                        imageVector = Icons.Default.ContentCopy,
-                                                        contentDescription = stringResource(Res.string.copy_message),
-                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                        modifier = Modifier.size(18.dp),
-                                                    )
-                                                }
-                                            }
-                                        }
-
-                                        val isRichMarkdown = remember(localChatMessage.chatMessage.content) {
-                                            ChatMarkdown.hasRichBlockFormatting(localChatMessage.chatMessage.content)
-                                        }
                                         Box {
                                             Card(
                                                 modifier = Modifier.widthIn(
@@ -832,8 +810,23 @@ fun ChatTranscript(
                                                 }
                                             }
 
+                                            FloatingMessageHoverActions(
+                                                visible = isRowHovered && !isActionsMenuOpen,
+                                                alignment = if (localChatMessage.chatMessage.isUserMessage) {
+                                                    Alignment.TopStart
+                                                } else {
+                                                    Alignment.TopEnd
+                                                },
+                                                onReplyInThread = if (canReplyInThread && threadRootId != null) {
+                                                    { viewModel.openThread(threadRootId) }
+                                                } else {
+                                                    null
+                                                },
+                                                onCopy = if (canCopy) copyMessage else null,
+                                            )
+
                                             DropdownMenu(
-                                                expanded = viewModel.openMessageActionsFor == localChatMessage.chatMessage.id,
+                                                expanded = isActionsMenuOpen,
                                                 onDismissRequest = { viewModel.openMessageActions(null) }
                                             ) {
                                                 if (canReplyInThread && threadRootId != null) {
@@ -870,29 +863,6 @@ fun ChatTranscript(
                                                             viewModel.participantFor(localChatMessage.chatMessage.senderPublicKey)
                                                                 ?.let { viewModel.startDirectMessage(it) }
                                                         }
-                                                    )
-                                                }
-                                            }
-                                        }
-
-                                        if (!localChatMessage.chatMessage.isUserMessage && isRowHovered) {
-                                            if (canReplyInThread && threadRootId != null) {
-                                                IconButton(onClick = { viewModel.openThread(threadRootId) }) {
-                                                    Icon(
-                                                        imageVector = Icons.AutoMirrored.Filled.Reply,
-                                                        contentDescription = stringResource(Res.string.reply_in_thread),
-                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                        modifier = Modifier.size(18.dp),
-                                                    )
-                                                }
-                                            }
-                                            if (canCopy) {
-                                                IconButton(onClick = copyMessage) {
-                                                    Icon(
-                                                        imageVector = Icons.Default.ContentCopy,
-                                                        contentDescription = stringResource(Res.string.copy_message),
-                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                        modifier = Modifier.size(18.dp),
                                                     )
                                                 }
                                             }
