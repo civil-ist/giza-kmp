@@ -240,7 +240,7 @@ fun ChatRoomMessagingScreen(
                         )
                     }
                 ) { innerPadding ->
-                    key(true) {
+                    LaunchedEffect(chatMessageListViewModel) {
                         chatMessageListViewModel.initiate()
                     }
 
