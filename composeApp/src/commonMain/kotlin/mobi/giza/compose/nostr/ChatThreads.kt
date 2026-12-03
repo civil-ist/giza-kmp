@@ -50,7 +50,13 @@ object ChatThreads {
         val replies: List<LocalChatMessage>,
         val lastReplyAt: Instant,
     ) {
-        val replyCount: Int get() = replies.size
+        /** Count of ordinary conversational replies (excluding compact agent status notices). */
+        val replyCount: Int
+            get() = replies.count { it.chatMessage.messageType !in ChatMessage.AGENT_NOTICE_TYPES }
+
+        /** Count of compact agent system notices attached to this thread. */
+        val noticeCount: Int
+            get() = replies.size - replyCount
     }
 
     data class PartitionedTranscript(
@@ -88,7 +94,7 @@ object ChatThreads {
             val rootId = normalizeEventIdOrNull(msg.threadRootEventId)
             val ownId = normalizeEventIdOrNull(msg.marmotInnerEventId)
             val isAttachedReply = rootId != null &&
-                msg.messageType == "message" &&
+                (msg.messageType == ChatMessage.TYPE_MESSAGE || msg.messageType in ChatMessage.AGENT_NOTICE_TYPES) &&
                 rootId != ownId &&
                 rootId in rootsById
 

@@ -867,6 +867,7 @@ class BridgeProfileEngine(
         roomId: HexKey,
         text: String,
         threadRootEventId: HexKey? = null,
+        noticeKind: String? = null,
     ): GroupEvent {
         val (groupEvent, relays) = mutex.withLock {
             ensureRestoredLocked()
@@ -876,11 +877,18 @@ class BridgeProfileEngine(
                 normalizeHex64OrNull(raw)
                     ?: throw IllegalArgumentException("thread_root_event_id must be a 64-char hex event ID")
             }
-            val tags: Array<Array<String>> = if (normalizedThreadRoot != null) {
-                arrayOf(arrayOf("e", normalizedThreadRoot, "", "root"))
-            } else {
-                emptyArray()
+            val normalizedNoticeKind = noticeKind?.takeIf { it.isNotBlank() }?.let { raw ->
+                normalizeNoticeKindOrNull(raw)
+                    ?: throw IllegalArgumentException("notice_kind must be one of ${VALID_NOTICE_KINDS.joinToString()}")
             }
+            val tagList = ArrayList<Array<String>>(2)
+            if (normalizedThreadRoot != null) {
+                tagList += arrayOf("e", normalizedThreadRoot, "", "root")
+            }
+            if (normalizedNoticeKind != null) {
+                tagList += arrayOf(NOTICE_TAG_NAME, normalizedNoticeKind)
+            }
+            val tags: Array<Array<String>> = tagList.toTypedArray()
             val now = TimeUtils.now()
             val rumor = RumorAssembler.assembleRumor(
                 pubKey = pubkeyHex,
@@ -906,9 +914,14 @@ class BridgeProfileEngine(
 
     companion object {
         private val HEX_64_REGEX = Regex("^[0-9a-fA-F]{64}$")
+        internal const val NOTICE_TAG_NAME = "giza-notice"
+        internal val VALID_NOTICE_KINDS = setOf("lifecycle", "progress", "warning")
 
         internal fun normalizeHex64OrNull(value: String?): HexKey? =
             value?.trim()?.takeIf { HEX_64_REGEX.matches(it) }?.lowercase()
+
+        internal fun normalizeNoticeKindOrNull(value: String?): String? =
+            value?.trim()?.lowercase()?.takeIf { it in VALID_NOTICE_KINDS }
 
         internal fun extractThreadRootEventId(tags: Array<Array<String>>): HexKey? {
             for (tag in tags) {

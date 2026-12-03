@@ -125,6 +125,9 @@ object NotificationClassifier {
         Line.TYPE_FOUNDING_ADMINS_MISSING,
         Line.TYPE_UNDECRYPTABLE_OUTER_LAYER,
         Line.TYPE_PENDING_COMMIT,
+        Line.TYPE_AGENT_LIFECYCLE,
+        Line.TYPE_AGENT_PROGRESS,
+        Line.TYPE_AGENT_WARNING,
     )
 
     /** [line]'s category, or null for a line that never notifies. */

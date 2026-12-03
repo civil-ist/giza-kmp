@@ -203,6 +203,21 @@ data class ChatMessage(
         const val TYPE_DIRECT_MESSAGE = "directMessage"
 
         /**
+         * Select Hermes / agent system notices tagged with `["giza-notice", "<category>"]` on
+         * `kind:9` chat rumors. Rendered as compact borderless system rows (reusing `RitualNotice`)
+         * rather than full message bubbles, and kept silent for notifications and unread badges.
+         */
+        const val TYPE_AGENT_LIFECYCLE = "agentLifecycle"
+        const val TYPE_AGENT_PROGRESS = "agentProgress"
+        const val TYPE_AGENT_WARNING = "agentWarning"
+
+        val AGENT_NOTICE_TYPES = setOf(
+            TYPE_AGENT_LIFECYCLE,
+            TYPE_AGENT_PROGRESS,
+            TYPE_AGENT_WARNING,
+        )
+
+        /**
          * A ChillDKG ritual message, as a line in the group's chat.
          *
          * There is one per protocol message the ritual sends -- every member's host
@@ -1475,16 +1490,19 @@ data class ChatMessage(
                     val threadRoot = mobi.giza.compose.nostr.ChatThreads
                         .extractThreadRootEventId(event.tags)
                         ?.takeUnless { it.equals(marmotInnerEventId, ignoreCase = true) }
+                    val messageType = mobi.giza.compose.nostr.AgentNotices
+                        .extractNoticeMessageType(event.tags)
+                        ?: TYPE_MESSAGE
                     ChatMessage(
                         giftWrapPayloadId = null,
-                        messageType = "message",
+                        messageType = messageType,
                         marmotGroupEventId = marmotGroupEventId,
                         marmotInnerEventId = marmotInnerEventId,
                         senderPublicKey = senderPublicKey,
                         isUserMessage = isUserMessage,
                         chatRoomId = groupId,
                         createdAt = createdAt,
-                        content = event.content, // TODO: Figure out what to do here...
+                        content = event.content,
                         threadRootEventId = threadRoot,
                     )
                 }

@@ -342,11 +342,17 @@ class BridgeIpcServer(
         val text = req["text"]?.jsonPrimitive?.contentOrNull
             ?: return errorJson(id, "missing text")
         val threadRootEventId = req["thread_root_event_id"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+        val noticeKind = req["notice_kind"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
         val (name, engine) = lookupEngine(rawName)
         if (name == null) return errorJson(id, "invalid profile name: $rawName")
         if (engine == null) return errorJson(id, "profile not loaded: $name")
         return runCatching {
-            val sent = engine.sendMessage(roomId, text, threadRootEventId = threadRootEventId)
+            val sent = engine.sendMessage(
+                roomId = roomId,
+                text = text,
+                threadRootEventId = threadRootEventId,
+                noticeKind = noticeKind,
+            )
             buildJsonObject {
                 if (id != null) put("id", id)
                 put("ok", true)

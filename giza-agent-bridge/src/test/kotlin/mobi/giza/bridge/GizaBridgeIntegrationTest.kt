@@ -883,4 +883,63 @@ class GizaBridgeIntegrationTest {
             tempDir.toFile().deleteRecursively()
         }
     }
+
+    @Test
+    fun sendMessageEmitsGizaNoticeTagAlongsideThreadRootAndRejectsUnknownNoticeKind() = runBlocking {
+        val tempDir = Files.createTempDirectory("giza-bridge-notice-tag")
+        try {
+            val kemal = NostrSignerInternal(KeyPair())
+            val agentKey = KeyPair()
+            val transport = InMemoryNostrTransport()
+            val engine = BridgeProfileEngine(
+                config = BridgeProfileConfig(
+                    name = "notice-bot",
+                    privateKeyHex = agentKey.privKey!!.toHexKey(),
+                    relays = listOf("wss://relay.twentyone.ist"),
+                    allowedUsersHex = setOf(kemal.pubKey.lowercase()),
+                    allowedGroupsHex = emptySet(),
+                    requireMention = false,
+                    stateDir = tempDir,
+                ),
+                transport = transport,
+                onInboundMessage = {},
+            )
+            val kpEvent = engine.ensureActiveKeyPackage()!!
+            val kemalGroup = CurrentProfileGroupFactory.createGroup(
+                signer = kemal,
+                nostrGroupId = RandomInstance.bytes(32),
+                relays = listOf("wss://relay.twentyone.ist"),
+                profile = GroupProfileV1(name = "Notice Room", description = ""),
+            )
+            val add = kemalGroup.addMember(kpEvent.decodedKeyPackageTlsBytes())
+            val roomId = kemalGroup.roomId().lowercase()
+            val welcome = buildGiftWrappedWelcome(
+                inviter = kemal,
+                recipientPubkey = engine.pubkeyHex,
+                welcomeBytes = add.welcomeBytes!!,
+                keyPackageEventId = kpEvent.id,
+                relays = listOf("wss://relay.twentyone.ist"),
+            )
+            assertNotNull(engine.handleGiftWrap(welcome))
+
+            val threadRoot = "e".repeat(64)
+            val sent = engine.sendMessage(
+                roomId = roomId,
+                text = "⏳ Working — 3 min",
+                threadRootEventId = threadRoot,
+                noticeKind = "progress",
+            )
+            val appEvent = decryptChatAppEvent(kemalGroup, sent)
+            assertEquals("⏳ Working — 3 min", appEvent.content)
+            assertTrue(appEvent.tags.any { it.size >= 4 && it[0] == "e" && it[1] == threadRoot && it[3] == "root" })
+            assertTrue(appEvent.tags.any { it.size >= 2 && it[0] == "giza-notice" && it[1] == "progress" })
+
+            val err = assertFailsWith<IllegalArgumentException> {
+                engine.sendMessage(roomId = roomId, text = "bad", noticeKind = "bogus")
+            }
+            assertTrue(err.message.orEmpty().contains("notice_kind"))
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
 }

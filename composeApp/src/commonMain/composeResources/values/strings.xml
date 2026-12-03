@@ -1094,4 +1094,9 @@
     <string name="hermes_agent_created">Created %1$s</string>
     <string name="hermes_agent_started">Started %1$s</string>
     <string name="hermes_bridge_not_connected">Giza agent bridge not connected yet</string>
+    <string name="agent_notice_one_earlier_update">1 earlier update</string>
+    <string name="agent_notice_n_earlier_updates">%1$d earlier updates</string>
+    <string name="agent_notice_hide_earlier_updates">Hide earlier updates</string>
+    <string name="thread_one_status_update">1 status update</string>
+    <string name="thread_n_status_updates">%1$d status updates</string>
 </resources>
