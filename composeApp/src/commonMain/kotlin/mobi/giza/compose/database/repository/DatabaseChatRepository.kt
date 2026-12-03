@@ -639,6 +639,93 @@ class DatabaseChatRepository(
         peers = peers
     )
 
+    override suspend fun sendAgentApprovalReply(
+        localChatRoom: LocalChatRoom,
+        request: mobi.giza.compose.nostr.AgentApprovals.ApprovalRequest,
+        promptEventId: HexKey?,
+        targetAgentPubkey: HexKey,
+        choice: mobi.giza.compose.nostr.AgentApprovals.ApprovalChoice,
+        threadRootEventId: HexKey?,
+    ) {
+        require(choice in request.allowedChoices) {
+            "Choice ${choice.wireName} is not allowed for approval ${request.requestId}"
+        }
+        val normalizedTarget = mobi.giza.compose.nostr.ChatThreads.normalizeEventIdOrNull(targetAgentPubkey)
+            ?: throw IllegalArgumentException("Invalid targetAgentPubkey: $targetAgentPubkey")
+        val mlsGroup = localChatRoom.chatRoom.toMlsGroup()
+        if (mlsGroup == null) {
+            val dmText = when (choice) {
+                mobi.giza.compose.nostr.AgentApprovals.ApprovalChoice.ONCE -> "/approve ${request.requestId}"
+                mobi.giza.compose.nostr.AgentApprovals.ApprovalChoice.SESSION -> "/approve ${request.requestId} session"
+                mobi.giza.compose.nostr.AgentApprovals.ApprovalChoice.ALWAYS -> "/approve ${request.requestId} always"
+                mobi.giza.compose.nostr.AgentApprovals.ApprovalChoice.DENY -> "/deny ${request.requestId}"
+            }
+            sendChatMessage(text = dmText, localChatRoom = localChatRoom)
+            return
+        }
+
+        val targetParticipant = localChatRoom.localParticipants
+            .map { it.participant }
+            .firstOrNull { it.participantPublicKey.equals(normalizedTarget, ignoreCase = true) }
+            ?: throw IllegalArgumentException(
+                "Cannot answer approval for $normalizedTarget: not a member of ${localChatRoom.chatRoom.id}"
+            )
+
+        val normalizedRoot = mobi.giza.compose.nostr.ChatThreads.normalizeEventIdOrNull(threadRootEventId)
+        val normalizedPrompt = mobi.giza.compose.nostr.ChatThreads.normalizeEventIdOrNull(promptEventId)
+        val createdAt = Clock.System.now().epochSeconds
+        val fallbackText = mobi.giza.compose.nostr.AgentApprovals.formatFallbackReplyText(choice, request.requestId)
+        val tags = mobi.giza.compose.nostr.AgentApprovals.assembleApprovalReplyTags(
+            requestId = request.requestId,
+            choice = choice,
+            targetAgentPubkey = normalizedTarget,
+            promptEventId = normalizedPrompt,
+            threadRootEventId = normalizedRoot,
+            targetRelayHint = targetParticipant.relayHint,
+        )
+        val marmotInnerEventId = EventHasher.hashId(
+            pubKey = localChatRoom.chatRoom.userPublicKey,
+            createdAt = createdAt,
+            tags = tags,
+            content = fallbackText,
+            kind = ChatEvent.KIND,
+        )
+        val replyPayload = mobi.giza.compose.nostr.AgentApprovals.ApprovalReply(
+            requestId = request.requestId,
+            choice = choice.wireName,
+            targetAgentPubkey = normalizedTarget,
+            promptEventId = normalizedPrompt,
+            fallbackText = fallbackText,
+        )
+
+        database.marmotInnerEventDao().upsert(
+            MarmotInnerEvent(
+                id = marmotInnerEventId,
+                publicKey = localChatRoom.chatRoom.userPublicKey,
+                createdAt = Instant.fromEpochSeconds(createdAt),
+                tags = tags,
+                content = fallbackText,
+                chatRoomId = localChatRoom.chatRoom.id,
+                kind = ChatEvent.KIND,
+                directMessageRecipientPublicKey = null,
+            )
+        )
+        database.chatMessageDao().upsert(
+            ChatMessage(
+                content = mobi.giza.compose.nostr.AgentApprovals.encodeReply(replyPayload),
+                chatRoomId = localChatRoom.chatRoom.id,
+                senderPublicKey = localChatRoom.chatRoom.userPublicKey,
+                isUserMessage = true,
+                giftWrapPayloadId = null,
+                marmotGroupEventId = null,
+                marmotInnerEventId = marmotInnerEventId,
+                messageType = ChatMessage.TYPE_AGENT_APPROVAL_REPLY,
+                directMessageRecipientPublicKey = null,
+                threadRootEventId = normalizedRoot,
+            )
+        )
+    }
+
     override suspend fun sendChatMessage(
         text: String,
         localChatRoom: LocalChatRoom,

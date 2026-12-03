@@ -218,6 +218,19 @@ data class ChatMessage(
         )
 
         /**
+         * Structured Hermes / agent command approval requests (`["giza-approval", "<request_id>"]`)
+         * and directed human decisions (`["giza-approval-reply", "<request_id>", "<choice>"]`)
+         * carried on standard `kind:9` Marmot rumors.
+         */
+        const val TYPE_AGENT_APPROVAL = "agentApproval"
+        const val TYPE_AGENT_APPROVAL_REPLY = "agentApprovalReply"
+
+        val AGENT_APPROVAL_TYPES = setOf(
+            TYPE_AGENT_APPROVAL,
+            TYPE_AGENT_APPROVAL_REPLY,
+        )
+
+        /**
          * A ChillDKG ritual message, as a line in the group's chat.
          *
          * There is one per protocol message the ritual sends -- every member's host
@@ -1490,9 +1503,25 @@ data class ChatMessage(
                     val threadRoot = mobi.giza.compose.nostr.ChatThreads
                         .extractThreadRootEventId(event.tags)
                         ?.takeUnless { it.equals(marmotInnerEventId, ignoreCase = true) }
-                    val messageType = mobi.giza.compose.nostr.AgentNotices
-                        .extractNoticeMessageType(event.tags)
-                        ?: TYPE_MESSAGE
+                    val approvalRequest = mobi.giza.compose.nostr.AgentApprovals
+                        .extractApprovalRequest(event.tags, event.content)
+                    val approvalReply = if (approvalRequest == null) {
+                        mobi.giza.compose.nostr.AgentApprovals
+                            .extractApprovalReply(event.tags, event.content)
+                    } else {
+                        null
+                    }
+                    val (messageType, storedContent) = when {
+                        approvalRequest != null -> TYPE_AGENT_APPROVAL to
+                            mobi.giza.compose.nostr.AgentApprovals.encodeRequest(approvalRequest)
+                        approvalReply != null -> TYPE_AGENT_APPROVAL_REPLY to
+                            mobi.giza.compose.nostr.AgentApprovals.encodeReply(approvalReply)
+                        else -> (
+                            mobi.giza.compose.nostr.AgentNotices
+                                .extractNoticeMessageType(event.tags)
+                                ?: TYPE_MESSAGE
+                            ) to event.content
+                    }
                     ChatMessage(
                         giftWrapPayloadId = null,
                         messageType = messageType,
@@ -1502,7 +1531,7 @@ data class ChatMessage(
                         isUserMessage = isUserMessage,
                         chatRoomId = groupId,
                         createdAt = createdAt,
-                        content = event.content,
+                        content = storedContent,
                         threadRootEventId = threadRoot,
                     )
                 }

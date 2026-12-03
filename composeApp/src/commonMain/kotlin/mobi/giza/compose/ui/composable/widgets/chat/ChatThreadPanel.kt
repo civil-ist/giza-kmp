@@ -37,6 +37,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -48,12 +49,16 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
+import kotlin.time.Clock
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import mobi.giza.compose.database.model.ChatMessage
 import mobi.giza.compose.database.model.intermdiate.LocalChatMessage
 import mobi.giza.compose.extensions.toFormattedTimeAndDateString
+import mobi.giza.compose.nostr.AgentApprovals
 import mobi.giza.compose.nostr.AgentNotices
 import mobi.giza.compose.nostr.ChatThreads
+import mobi.giza.compose.ui.view.state.ChatMessageListUIState
 import mobi.giza.compose.resources.Res
 import mobi.giza.compose.resources.close_thread
 import mobi.giza.compose.resources.copy_message
@@ -94,9 +99,59 @@ fun ChatThreadPanel(
     val clipboardManager = LocalClipboardManager.current
     val snackbarHostState = LocalSnackbarHostState.current
     val coroutineScope = rememberCoroutineScope()
-    val collapsedReplies = remember(thread.replies) {
-        AgentNotices.collapseConsecutiveAgentNotices(
+    val allRoomMessages = (viewModel.chatMessageListUIState as? ChatMessageListUIState.Loaded)
+        ?.chatMessageList
+        ?: thread.replies
+    val approvalDecisions = remember(allRoomMessages) {
+        AgentApprovals.resolveDecisions(allRoomMessages)
+    }
+    var nowEpochSec by remember(rootEventId) { mutableLongStateOf(Clock.System.now().epochSeconds) }
+    val pendingInThread = remember(thread.replies, approvalDecisions, nowEpochSec) {
+        AgentApprovals.pendingApprovals(
             messages = thread.replies,
+            decisions = approvalDecisions,
+            nowEpochSec = nowEpochSec,
+        )
+    }
+    val nextExpiry = remember(pendingInThread) {
+        pendingInThread.mapNotNull { it.request.expiresAtEpochSec }.minOrNull()
+    }
+    LaunchedEffect(nextExpiry) {
+        val target = nextExpiry ?: return@LaunchedEffect
+        val waitMs = ((target - Clock.System.now().epochSeconds).coerceAtLeast(0L) + 1L) * 1000L
+        delay(waitMs)
+        nowEpochSec = Clock.System.now().epochSeconds
+    }
+    val threadPromptKeys = remember(thread.replies) {
+        thread.replies
+            .asSequence()
+            .filter { it.chatMessage.messageType == ChatMessage.TYPE_AGENT_APPROVAL }
+            .mapNotNull { msg ->
+                AgentApprovals.decodeRequestOrNull(msg.chatMessage.content)?.let { req ->
+                    AgentApprovals.ApprovalKey(
+                        requestId = req.requestId,
+                        agentPubkey = msg.chatMessage.senderPublicKey.lowercase(),
+                    )
+                }
+            }
+            .toSet()
+    }
+    val visibleReplies = remember(thread.replies, threadPromptKeys) {
+        thread.replies.filterNot { item ->
+            if (item.chatMessage.messageType != ChatMessage.TYPE_AGENT_APPROVAL_REPLY) {
+                false
+            } else {
+                val reply = AgentApprovals.decodeReplyOrNull(item.chatMessage.content)
+                reply != null && AgentApprovals.ApprovalKey(
+                    requestId = reply.requestId,
+                    agentPubkey = reply.targetAgentPubkey.lowercase(),
+                ) in threadPromptKeys
+            }
+        }
+    }
+    val collapsedReplies = remember(visibleReplies) {
+        AgentNotices.collapseConsecutiveAgentNotices(
+            messages = visibleReplies,
             newestFirst = false,
         )
     }
@@ -240,21 +295,50 @@ fun ChatThreadPanel(
                             }
                             is AgentNotices.TranscriptDisplayEntry.Single -> {
                                 val reply = entry.message
-                                if (reply.chatMessage.messageType in ChatMessage.AGENT_NOTICE_TYPES) {
-                                    RitualNotice(
-                                        localChatMessage = reply,
-                                        isAnswered = true,
-                                        isSettled = true,
-                                        onClick = null,
-                                        opens = null,
-                                    )
+                                val approvalRequest = if (reply.chatMessage.messageType == ChatMessage.TYPE_AGENT_APPROVAL) {
+                                    AgentApprovals.decodeRequestOrNull(reply.chatMessage.content)
                                 } else {
-                                    ThreadMessageCard(
-                                        localChatMessage = reply,
-                                        viewModel = viewModel,
-                                        isRoot = false,
-                                        onCopy = { copyMessage(reply) },
-                                    )
+                                    null
+                                }
+                                when {
+                                    approvalRequest != null -> {
+                                        val resolution = AgentApprovals.resolutionFor(
+                                            promptMessage = reply,
+                                            request = approvalRequest,
+                                            decisions = approvalDecisions,
+                                            nowEpochSec = nowEpochSec,
+                                        )
+                                        AgentApprovalCard(
+                                            localChatMessage = reply,
+                                            request = approvalRequest,
+                                            resolution = resolution,
+                                            onDecide = { choice ->
+                                                viewModel.sendAgentApprovalDecision(
+                                                    promptMessage = reply,
+                                                    request = approvalRequest,
+                                                    choice = choice,
+                                                )
+                                            },
+                                        )
+                                    }
+                                    reply.chatMessage.messageType in ChatMessage.AGENT_NOTICE_TYPES ||
+                                        reply.chatMessage.messageType == ChatMessage.TYPE_AGENT_APPROVAL_REPLY -> {
+                                        RitualNotice(
+                                            localChatMessage = reply,
+                                            isAnswered = true,
+                                            isSettled = true,
+                                            onClick = null,
+                                            opens = null,
+                                        )
+                                    }
+                                    else -> {
+                                        ThreadMessageCard(
+                                            localChatMessage = reply,
+                                            viewModel = viewModel,
+                                            isRoot = false,
+                                            onCopy = { copyMessage(reply) },
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -270,6 +354,28 @@ fun ChatThreadPanel(
                     modifier = Modifier
                         .align(Alignment.CenterEnd)
                         .fillMaxHeight(),
+                )
+            }
+
+            // Pinned pending approvals strip above the thread composer (never buried in scrollback)
+            if (pendingInThread.isNotEmpty()) {
+                PendingApprovalStrip(
+                    pending = pendingInThread,
+                    onOpenItem = { item ->
+                        val targetIdx = collapsedReplies.indexOfFirst { it.stableKey == item.message.chatMessage.id }
+                        if (targetIdx >= 0) {
+                            coroutineScope.launch {
+                                listState.animateScrollToItem(targetIdx + 1)
+                            }
+                        }
+                    },
+                    onDeny = { item ->
+                        viewModel.sendAgentApprovalDecision(
+                            promptMessage = item.message,
+                            request = item.request,
+                            choice = AgentApprovals.ApprovalChoice.DENY,
+                        )
+                    },
                 )
             }
 

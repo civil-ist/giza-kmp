@@ -107,8 +107,14 @@ import mobi.giza.compose.ui.view.model.ChatMessageListViewModel
 import mobi.giza.compose.ui.view.state.ChatMessageListUIState
 import mobi.giza.compose.ui.theme.spacing
 import mobi.giza.compose.ui.composable.widgets.Decorative
+import mobi.giza.compose.nostr.AgentApprovals
 import mobi.giza.compose.nostr.AgentNotices
 import mobi.giza.compose.nostr.ChatThreads
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.setValue
+import kotlin.time.Clock
+import kotlinx.coroutines.delay
 import mobi.giza.compose.resources.Res
 import mobi.giza.compose.resources.agent_notice_hide_earlier_updates
 import mobi.giza.compose.resources.agent_notice_n_earlier_updates
@@ -236,9 +242,53 @@ fun ChatTranscript(
                         // be composed at the time.
                         val awaitingYou = viewModel.proposalsAwaitingYou
                         val ceremoniesAwaitingYou = viewModel.ceremoniesAwaitingYou
-                        val collapsedMainEntries = remember(partitioned.mainMessages) {
-                            AgentNotices.collapseConsecutiveAgentNotices(
+                        val approvalDecisions = remember(chatRoomDetailMessageListUIState.chatMessageList) {
+                            AgentApprovals.resolveDecisions(chatRoomDetailMessageListUIState.chatMessageList)
+                        }
+                        var nowEpochSec by remember { mutableLongStateOf(Clock.System.now().epochSeconds) }
+                        val nextApprovalExpiry = remember(partitioned.mainMessages, approvalDecisions, nowEpochSec) {
+                            AgentApprovals.pendingApprovals(
                                 messages = partitioned.mainMessages,
+                                decisions = approvalDecisions,
+                                nowEpochSec = nowEpochSec,
+                            ).mapNotNull { it.request.expiresAtEpochSec }.minOrNull()
+                        }
+                        LaunchedEffect(nextApprovalExpiry) {
+                            val target = nextApprovalExpiry ?: return@LaunchedEffect
+                            val waitMs = ((target - Clock.System.now().epochSeconds).coerceAtLeast(0L) + 1L) * 1000L
+                            delay(waitMs)
+                            nowEpochSec = Clock.System.now().epochSeconds
+                        }
+                        val mainApprovalPromptKeys = remember(partitioned.mainMessages) {
+                            partitioned.mainMessages
+                                .asSequence()
+                                .filter { it.chatMessage.messageType == ChatMessage.TYPE_AGENT_APPROVAL }
+                                .mapNotNull { msg ->
+                                    AgentApprovals.decodeRequestOrNull(msg.chatMessage.content)?.let { req ->
+                                        AgentApprovals.ApprovalKey(
+                                            requestId = req.requestId,
+                                            agentPubkey = msg.chatMessage.senderPublicKey.lowercase(),
+                                        )
+                                    }
+                                }
+                                .toSet()
+                        }
+                        val visibleMainMessages = remember(partitioned.mainMessages, mainApprovalPromptKeys) {
+                            partitioned.mainMessages.filterNot { item ->
+                                if (item.chatMessage.messageType != ChatMessage.TYPE_AGENT_APPROVAL_REPLY) {
+                                    false
+                                } else {
+                                    val reply = AgentApprovals.decodeReplyOrNull(item.chatMessage.content)
+                                    reply != null && AgentApprovals.ApprovalKey(
+                                        requestId = reply.requestId,
+                                        agentPubkey = reply.targetAgentPubkey.lowercase(),
+                                    ) in mainApprovalPromptKeys
+                                }
+                            }
+                        }
+                        val collapsedMainEntries = remember(visibleMainMessages) {
+                            AgentNotices.collapseConsecutiveAgentNotices(
+                                messages = visibleMainMessages,
                                 newestFirst = true,
                             )
                         }
@@ -335,6 +385,40 @@ fun ChatTranscript(
                                     return@items
                                 }
                                 val localChatMessage = (entry as AgentNotices.TranscriptDisplayEntry.Single).message
+                                if (localChatMessage.chatMessage.messageType == ChatMessage.TYPE_AGENT_APPROVAL) {
+                                    val request = AgentApprovals.decodeRequestOrNull(localChatMessage.chatMessage.content)
+                                    if (request != null) {
+                                        val resolution = AgentApprovals.resolutionFor(
+                                            promptMessage = localChatMessage,
+                                            request = request,
+                                            decisions = approvalDecisions,
+                                            nowEpochSec = nowEpochSec,
+                                        )
+                                        AgentApprovalCard(
+                                            localChatMessage = localChatMessage,
+                                            request = request,
+                                            resolution = resolution,
+                                            onDecide = { choice ->
+                                                viewModel.sendAgentApprovalDecision(
+                                                    promptMessage = localChatMessage,
+                                                    request = request,
+                                                    choice = choice,
+                                                )
+                                            },
+                                        )
+                                        return@items
+                                    }
+                                }
+                                if (localChatMessage.chatMessage.messageType == ChatMessage.TYPE_AGENT_APPROVAL_REPLY) {
+                                    RitualNotice(
+                                        localChatMessage = localChatMessage,
+                                        isAnswered = true,
+                                        isSettled = true,
+                                        onClick = null,
+                                        opens = null,
+                                    )
+                                    return@items
+                                }
                                 if (localChatMessage.chatMessage.messageType in ChatMessage.AGENT_NOTICE_TYPES) {
                                     RitualNotice(
                                         localChatMessage = localChatMessage,
@@ -1253,6 +1337,7 @@ internal fun RitualNotice(
         ChatMessage.TYPE_AGENT_LIFECYCLE -> Icons.Default.PowerSettingsNew
         ChatMessage.TYPE_AGENT_PROGRESS -> Icons.Default.Schedule
         ChatMessage.TYPE_AGENT_WARNING -> Icons.Default.WarningAmber
+        ChatMessage.TYPE_AGENT_APPROVAL_REPLY -> Icons.Default.CheckCircle
 
         else -> Icons.Default.PanTool
     }
@@ -1308,7 +1393,8 @@ internal fun RitualNotice(
                     // placeholder a member is given the moment they are first seen.
                     if (chatMessage.messageType in ChatMessage.DKG_AUTHORED_TYPES ||
                         chatMessage.messageType in ChatMessage.FROST_AUTHORED_TYPES ||
-                        chatMessage.messageType in ChatMessage.AGENT_NOTICE_TYPES
+                        chatMessage.messageType in ChatMessage.AGENT_NOTICE_TYPES ||
+                        chatMessage.messageType == ChatMessage.TYPE_AGENT_APPROVAL_REPLY
                     ) {
                         withStyle(
                             SpanStyle(color = ProfileColor.fromPublicKey(chatMessage.senderPublicKey))
@@ -1325,10 +1411,12 @@ internal fun RitualNotice(
                         append(" ")
                     }
 
-                    val bodyText = if (chatMessage.messageType in ChatMessage.AGENT_NOTICE_TYPES) {
-                        AgentNotices.stripLeadingStatusEmoji(chatMessage.content)
-                    } else {
-                        chatMessage.content
+                    val bodyText = when (chatMessage.messageType) {
+                        in ChatMessage.AGENT_NOTICE_TYPES ->
+                            AgentNotices.stripLeadingStatusEmoji(chatMessage.content)
+                        ChatMessage.TYPE_AGENT_APPROVAL_REPLY ->
+                            AgentApprovals.replyPreviewText(chatMessage.content)
+                        else -> chatMessage.content
                     }
                     append(bodyText)
                 },

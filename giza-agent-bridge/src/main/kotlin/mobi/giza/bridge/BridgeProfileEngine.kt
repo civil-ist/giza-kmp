@@ -54,6 +54,28 @@ import mobi.giza.compose.nostr.frost.GovernanceCarrierEvent
 import mobi.giza.compose.nostr.frost.OwnCommitEvent
 
 @Serializable
+data class BridgeApprovalPrompt(
+    @SerialName("request_id") val requestId: String,
+    val command: String,
+    val reason: String = "",
+    val choices: List<String> = listOf("once", "session", "always", "deny"),
+    @SerialName("expires_at") val expiresAt: Long? = null,
+)
+
+@Serializable
+data class BridgeApprovalReply(
+    @SerialName("request_id") val requestId: String,
+    val choice: String,
+    @SerialName("target_pubkey") val targetPubkey: String,
+    @SerialName("prompt_event_id") val promptEventId: String? = null,
+)
+
+data class BridgeSentMessage(
+    val groupEvent: GroupEvent,
+    val rumorId: HexKey,
+)
+
+@Serializable
 data class BridgeInboundMessage(
     val type: String = "message",
     val profile: String,
@@ -65,6 +87,9 @@ data class BridgeInboundMessage(
     @SerialName("created_at") val createdAt: Long,
     val text: String,
     @SerialName("thread_root_event_id") val threadRootEventId: String? = null,
+    @SerialName("reply_to_event_id") val replyToEventId: String? = null,
+    @SerialName("is_mentioned") val isMentioned: Boolean = false,
+    @SerialName("approval_reply") val approvalReply: BridgeApprovalReply? = null,
 )
 
 @Serializable
@@ -652,7 +677,16 @@ class BridgeProfileEngine(
                         logger.d("Ignoring chat message from non-allowlisted sender ${senderIdentity.take(8)}…")
                         return result
                     }
-                    if (!mapping.isDm && config.requireMention && !mentionsSelf(innerEvent)) {
+                    val replyToEventId = extractReplyToEventId(innerEvent.tags)
+                    val approvalReply = extractApprovalReply(innerEvent.tags, replyToEventId)
+                    if (approvalReply != null && !approvalReply.targetPubkey.equals(pubkeyHex, ignoreCase = true)) {
+                        // Explicitly directed approval decision for a different agent; never deliver here.
+                        return result
+                    }
+                    val mentioned = mentionsSelf(innerEvent)
+                    val directedApprovalForSelf = approvalReply != null ||
+                        isDirectedTextApprovalCandidate(innerEvent.content, replyToEventId)
+                    if (!mapping.isDm && config.requireMention && !mentioned && !directedApprovalForSelf) {
                         return result
                     }
                     deliveries += BridgeInboundMessage(
@@ -665,6 +699,9 @@ class BridgeProfileEngine(
                         createdAt = innerEvent.createdAt,
                         text = innerEvent.content,
                         threadRootEventId = extractThreadRootEventId(innerEvent.tags),
+                        replyToEventId = replyToEventId,
+                        isMentioned = mentioned,
+                        approvalReply = approvalReply,
                     )
                 }
 
@@ -868,8 +905,23 @@ class BridgeProfileEngine(
         text: String,
         threadRootEventId: HexKey? = null,
         noticeKind: String? = null,
-    ): GroupEvent {
-        val (groupEvent, relays) = mutex.withLock {
+        approval: BridgeApprovalPrompt? = null,
+    ): GroupEvent = sendMessageWithReceipt(
+        roomId = roomId,
+        text = text,
+        threadRootEventId = threadRootEventId,
+        noticeKind = noticeKind,
+        approval = approval,
+    ).groupEvent
+
+    suspend fun sendMessageWithReceipt(
+        roomId: HexKey,
+        text: String,
+        threadRootEventId: HexKey? = null,
+        noticeKind: String? = null,
+        approval: BridgeApprovalPrompt? = null,
+    ): BridgeSentMessage {
+        val (sent, relays) = mutex.withLock {
             ensureRestoredLocked()
             val mapping = stateStore.roomByRoomId(roomId)
                 ?: throw IllegalArgumentException("Profile ${config.name} has not joined room $roomId")
@@ -881,12 +933,25 @@ class BridgeProfileEngine(
                 normalizeNoticeKindOrNull(raw)
                     ?: throw IllegalArgumentException("notice_kind must be one of ${VALID_NOTICE_KINDS.joinToString()}")
             }
-            val tagList = ArrayList<Array<String>>(2)
+            if (normalizedNoticeKind != null && approval != null) {
+                throw IllegalArgumentException("notice_kind and approval cannot both be set on the same message")
+            }
+            val normalizedApproval = approval?.let { validateApprovalPrompt(it) }
+            val tagList = ArrayList<Array<String>>(8)
             if (normalizedThreadRoot != null) {
                 tagList += arrayOf("e", normalizedThreadRoot, "", "root")
             }
             if (normalizedNoticeKind != null) {
                 tagList += arrayOf(NOTICE_TAG_NAME, normalizedNoticeKind)
+            }
+            if (normalizedApproval != null) {
+                tagList += arrayOf(APPROVAL_TAG_NAME, normalizedApproval.requestId)
+                tagList += arrayOf(APPROVAL_CHOICES_TAG_NAME, normalizedApproval.choices.joinToString(","))
+                tagList += arrayOf(APPROVAL_REASON_TAG_NAME, normalizedApproval.reason)
+                tagList += arrayOf(APPROVAL_COMMAND_TAG_NAME, normalizedApproval.command)
+                normalizedApproval.expiresAt?.let { exp ->
+                    tagList += arrayOf(APPROVAL_EXPIRES_TAG_NAME, exp.toString())
+                }
             }
             val tags: Array<Array<String>> = tagList.toTypedArray()
             val now = TimeUtils.now()
@@ -903,25 +968,74 @@ class BridgeProfileEngine(
             val built = outbound.buildGroupEventFromBytes(mapping.routingId, plainTextBytes).signedEvent
             val encoded = groupManager.readGroup(mapping.routingId) { it.saveState().encodeTls() }
             if (encoded != null) stateStore.save(mapping.routingId, encoded)
-            built to mapping.relays.ifEmpty { config.relays }
+            BridgeSentMessage(groupEvent = built, rumorId = rumor.id) to mapping.relays.ifEmpty { config.relays }
         }
-        val accepted = transport.publish(groupEvent, relays, signer = signer)
+        val accepted = transport.publish(sent.groupEvent, relays, signer = signer)
         if (accepted <= 0) {
-            throw IllegalStateException("Relay rejected or did not accept message ${groupEvent.id.take(8)}…")
+            throw IllegalStateException("Relay rejected or did not accept message ${sent.groupEvent.id.take(8)}…")
         }
-        return groupEvent
+        return sent
     }
 
     companion object {
         private val HEX_64_REGEX = Regex("^[0-9a-fA-F]{64}$")
+        private val APPROVAL_REQUEST_ID_REGEX = Regex("^[A-Za-z0-9._:-]{1,128}$")
+        private const val MAX_APPROVAL_COMMAND_CHARS = 16_384
+        private const val MAX_APPROVAL_REASON_CHARS = 512
+
         internal const val NOTICE_TAG_NAME = "giza-notice"
         internal val VALID_NOTICE_KINDS = setOf("lifecycle", "progress", "warning")
+
+        internal const val APPROVAL_TAG_NAME = "giza-approval"
+        internal const val APPROVAL_CHOICES_TAG_NAME = "giza-approval-choices"
+        internal const val APPROVAL_REASON_TAG_NAME = "giza-approval-reason"
+        internal const val APPROVAL_COMMAND_TAG_NAME = "giza-approval-command"
+        internal const val APPROVAL_EXPIRES_TAG_NAME = "giza-approval-expires"
+        internal const val APPROVAL_REPLY_TAG_NAME = "giza-approval-reply"
+        internal val VALID_APPROVAL_CHOICES = listOf("once", "session", "always", "deny")
+        private val VALID_APPROVAL_CHOICE_SET = VALID_APPROVAL_CHOICES.toSet()
 
         internal fun normalizeHex64OrNull(value: String?): HexKey? =
             value?.trim()?.takeIf { HEX_64_REGEX.matches(it) }?.lowercase()
 
         internal fun normalizeNoticeKindOrNull(value: String?): String? =
             value?.trim()?.lowercase()?.takeIf { it in VALID_NOTICE_KINDS }
+
+        internal fun validateApprovalPrompt(raw: BridgeApprovalPrompt): BridgeApprovalPrompt {
+            val requestId = raw.requestId.trim()
+            if (!APPROVAL_REQUEST_ID_REGEX.matches(requestId)) {
+                throw IllegalArgumentException("approval.request_id must match [A-Za-z0-9._:-]{1,128}")
+            }
+            val command = raw.command
+            if (command.isBlank() || command.length > MAX_APPROVAL_COMMAND_CHARS) {
+                throw IllegalArgumentException("approval.command must be 1..$MAX_APPROVAL_COMMAND_CHARS characters")
+            }
+            val reason = raw.reason.trim()
+            if (reason.length > MAX_APPROVAL_REASON_CHARS) {
+                throw IllegalArgumentException("approval.reason must be at most $MAX_APPROVAL_REASON_CHARS characters")
+            }
+            val normalizedChoices = raw.choices
+                .map { it.trim().lowercase() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+            if (normalizedChoices.isEmpty() || normalizedChoices.any { it !in VALID_APPROVAL_CHOICE_SET }) {
+                throw IllegalArgumentException("approval.choices must be a non-empty subset of ${VALID_APPROVAL_CHOICES.joinToString()}")
+            }
+            if ("deny" !in normalizedChoices) {
+                throw IllegalArgumentException("approval.choices must include deny")
+            }
+            val expiresAt = raw.expiresAt
+            if (expiresAt != null && expiresAt <= 0L) {
+                throw IllegalArgumentException("approval.expires_at must be a positive unix timestamp")
+            }
+            return BridgeApprovalPrompt(
+                requestId = requestId,
+                command = command,
+                reason = reason,
+                choices = normalizedChoices,
+                expiresAt = expiresAt,
+            )
+        }
 
         internal fun extractThreadRootEventId(tags: Array<Array<String>>): HexKey? {
             for (tag in tags) {
@@ -931,6 +1045,59 @@ class BridgeProfileEngine(
                 }
             }
             return null
+        }
+
+        internal fun extractReplyToEventId(tags: Array<Array<String>>): HexKey? {
+            for (tag in tags) {
+                if (tag.size >= 4 && tag[0] == "e" && tag[3] == "reply") {
+                    val normalized = normalizeHex64OrNull(tag[1])
+                    if (normalized != null) return normalized
+                }
+            }
+            return null
+        }
+
+        internal fun extractApprovalReply(
+            tags: Array<Array<String>>,
+            replyToEventId: HexKey? = extractReplyToEventId(tags),
+        ): BridgeApprovalReply? {
+            var requestId: String? = null
+            var choice: String? = null
+            val targetPubkeys = LinkedHashSet<HexKey>()
+            for (tag in tags) {
+                if (tag.size >= 3 && tag[0] == APPROVAL_REPLY_TAG_NAME) {
+                    val candidateId = tag[1].trim()
+                    val candidateChoice = tag[2].trim().lowercase()
+                    if (APPROVAL_REQUEST_ID_REGEX.matches(candidateId) && candidateChoice in VALID_APPROVAL_CHOICE_SET) {
+                        requestId = candidateId
+                        choice = candidateChoice
+                    }
+                } else if (tag.size >= 2 && tag[0] == "p") {
+                    normalizeHex64OrNull(tag[1])?.let { targetPubkeys += it }
+                }
+            }
+            val resolvedId = requestId ?: return null
+            val resolvedChoice = choice ?: return null
+            // Require a single unambiguous target agent pubkey so multi-p messages cannot settle two agents.
+            val singleTarget = targetPubkeys.singleOrNull() ?: return null
+            return BridgeApprovalReply(
+                requestId = resolvedId,
+                choice = resolvedChoice,
+                targetPubkey = singleTarget,
+                promptEventId = replyToEventId,
+            )
+        }
+
+        internal fun isDirectedTextApprovalCandidate(text: String, replyToEventId: HexKey?): Boolean {
+            val tokens = text.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+            if (tokens.isEmpty()) return false
+            val cmd = tokens[0].lowercase()
+            if (cmd != "/approve" && cmd != "/deny") return false
+            if (replyToEventId != null) return true
+            // Bare `/approve`, `/approve session`, `/approve always`, or `/deny` without reply-to
+            // is ambiguous in multi-agent rooms; only forward when an explicit request-id token is present.
+            val nonChoiceArgs = tokens.drop(1).filter { it.lowercase() !in VALID_APPROVAL_CHOICE_SET }
+            return nonChoiceArgs.isNotEmpty()
         }
     }
 }

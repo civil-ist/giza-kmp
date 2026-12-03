@@ -382,6 +382,19 @@ interface ChatRepository {
         threadRootEventId: HexKey? = null,
     )
 
+    /**
+     * Sends an unambiguous, agent-addressed decision (`once`, `session`, `always`, or `deny`) in
+     * response to a structured [mobi.giza.compose.nostr.AgentApprovals.ApprovalRequest].
+     */
+    suspend fun sendAgentApprovalReply(
+        localChatRoom: LocalChatRoom,
+        request: mobi.giza.compose.nostr.AgentApprovals.ApprovalRequest,
+        promptEventId: HexKey?,
+        targetAgentPubkey: HexKey,
+        choice: mobi.giza.compose.nostr.AgentApprovals.ApprovalChoice,
+        threadRootEventId: HexKey? = null,
+    ) {}
+
     fun updateChatRoomSubject(publicKey: String, subject: String): ChatRoom?
 
     /**

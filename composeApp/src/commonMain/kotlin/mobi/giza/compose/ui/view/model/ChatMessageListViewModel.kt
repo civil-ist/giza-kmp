@@ -25,6 +25,7 @@ import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.launch
 import mobi.giza.compose.database.model.NegentropySynchronizeRequest
 import mobi.giza.compose.database.model.Participant
+import mobi.giza.compose.database.model.intermdiate.LocalChatMessage
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
 import mobi.giza.compose.database.model.intermdiate.LocalParticipant
 import mobi.giza.compose.database.model.types.DkgApprovalStep
@@ -542,6 +543,28 @@ class ChatMessageListViewModel(
                     directMessageRecipientPublicKey = null,
                     threadRootEventId = normalizedRoot,
                 )
+            }
+        }
+    }
+
+    fun sendAgentApprovalDecision(
+        promptMessage: LocalChatMessage,
+        request: mobi.giza.compose.nostr.AgentApprovals.ApprovalRequest,
+        choice: mobi.giza.compose.nostr.AgentApprovals.ApprovalChoice,
+    ) {
+        if (choice !in request.allowedChoices) return
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                chatRepository.sendAgentApprovalReply(
+                    localChatRoom = localChatRoom,
+                    request = request,
+                    promptEventId = promptMessage.chatMessage.marmotInnerEventId,
+                    targetAgentPubkey = promptMessage.chatMessage.senderPublicKey,
+                    choice = choice,
+                    threadRootEventId = promptMessage.chatMessage.threadRootEventId,
+                )
+            }.onFailure { err ->
+                logger.w("Failed to send agent approval decision for ${request.requestId}: ${err.message}")
             }
         }
     }

@@ -1099,4 +1099,17 @@
     <string name="agent_notice_hide_earlier_updates">Hide earlier updates</string>
     <string name="thread_one_status_update">1 status update</string>
     <string name="thread_n_status_updates">%1$d status updates</string>
+    <string name="agent_approval_wants_to_run">wants to run a command</string>
+    <string name="agent_approval_approve_once">Approve once</string>
+    <string name="agent_approval_allow_session">Session</string>
+    <string name="agent_approval_allow_always">Always</string>
+    <string name="agent_approval_deny">Deny</string>
+    <string name="agent_approval_copy_command">Copy command</string>
+    <string name="agent_approval_command_copied">Command copied</string>
+    <string name="agent_approval_decided_by">%1$s by %2$s</string>
+    <string name="agent_approval_timed_out">Timed out — command did not run</string>
+    <string name="agent_approval_pending_title">%1$s needs approval</string>
+    <string name="agent_approval_pending_more">+%1$d more</string>
+    <string name="agent_approval_open_thread">Open thread</string>
+    <string name="agent_approval_view">Review</string>
 </resources>

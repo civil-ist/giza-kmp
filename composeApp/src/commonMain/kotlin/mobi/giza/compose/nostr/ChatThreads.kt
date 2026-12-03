@@ -50,9 +50,12 @@ object ChatThreads {
         val replies: List<LocalChatMessage>,
         val lastReplyAt: Instant,
     ) {
-        /** Count of ordinary conversational replies (excluding compact agent status notices). */
+        /** Count of ordinary conversational replies (excluding compact agent status notices and approval receipts). */
         val replyCount: Int
-            get() = replies.count { it.chatMessage.messageType !in ChatMessage.AGENT_NOTICE_TYPES }
+            get() = replies.count {
+                it.chatMessage.messageType !in ChatMessage.AGENT_NOTICE_TYPES &&
+                    it.chatMessage.messageType != ChatMessage.TYPE_AGENT_APPROVAL_REPLY
+            }
 
         /** Count of compact agent system notices attached to this thread. */
         val noticeCount: Int
@@ -94,7 +97,11 @@ object ChatThreads {
             val rootId = normalizeEventIdOrNull(msg.threadRootEventId)
             val ownId = normalizeEventIdOrNull(msg.marmotInnerEventId)
             val isAttachedReply = rootId != null &&
-                (msg.messageType == ChatMessage.TYPE_MESSAGE || msg.messageType in ChatMessage.AGENT_NOTICE_TYPES) &&
+                (
+                    msg.messageType == ChatMessage.TYPE_MESSAGE ||
+                        msg.messageType in ChatMessage.AGENT_NOTICE_TYPES ||
+                        msg.messageType in ChatMessage.AGENT_APPROVAL_TYPES
+                    ) &&
                 rootId != ownId &&
                 rootId in rootsById
 
