@@ -63,11 +63,18 @@ class BridgeFrostIntegrationTest {
         val publishSigners = CopyOnWriteArrayList<String?>()
         var acceptPublishes: Boolean = true
         private val subscribers = mutableListOf<suspend (Event) -> Unit>()
+        private val reconnectHooks = CopyOnWriteArrayList<suspend () -> Unit>()
         private val queue = ArrayDeque<Event>()
         private var draining = false
 
         fun attach(engine: BridgeProfileEngine) {
             subscribers += { event -> engine.handleRelayEvent(event) }
+        }
+
+        suspend fun simulateReconnect() {
+            for (hook in reconnectHooks) {
+                hook()
+            }
         }
 
         override fun connectedRelayCount(): Int = 1
@@ -77,8 +84,13 @@ class BridgeFrostIntegrationTest {
             relays: Collection<String>,
             filters: List<BridgeSubscriptionFilter>,
             signer: com.vitorpamplona.quartz.nip01Core.signers.NostrSigner?,
+            onReconnect: (suspend () -> Unit)?,
             onEvent: suspend (Event) -> Unit,
-        ) = Unit
+        ) {
+            if (onReconnect != null) {
+                reconnectHooks += onReconnect
+            }
+        }
 
         override suspend fun publish(
             event: Event,
@@ -596,7 +608,8 @@ class BridgeFrostIntegrationTest {
         bus.attach(agentA)
         bus.attach(agentB)
 
-        // Relay rejects/drops publishes initially.
+        // Register subscriptions so reconnect hook is wired, then fail publishes initially.
+        agentA.prepareStart()
         bus.acceptPublishes = false
         val nip17RoomId = listOf(pubA, pubB).sorted().joinToString(":")
         val dkg = agentA.proposeDkg(BridgeFrostTransportKind.NIP17, nip17RoomId, 2, all, "outbox-replay")
@@ -604,11 +617,10 @@ class BridgeFrostIntegrationTest {
         assertTrue(agentB.frostStore.allDkg().isEmpty(), "Peer should not have received dropped event yet")
         assertTrue(bus.publishSigners.all { it == pubA }, "Publishes must carry profile signer identity")
 
-        // Relay recovers: replaying durable outbox delivers the DKG proposal to agentB and drains outbox.
+        // Relay recovers and reconnects: reconnect hook automatically replays durable outbox to agentB!
         bus.acceptPublishes = true
-        val replayed = agentA.flushPendingPublishes()
-        assertTrue(replayed > 0)
-        assertTrue(agentA.stateStore.pendingPublishes().isEmpty(), "Accepted outbox items must be cleared")
-        assertEquals(dkg.id, agentB.frostStore.getDkg(dkg.id)?.id, "Peer must receive replayed DKG proposal")
+        bus.simulateReconnect()
+        assertTrue(agentA.stateStore.pendingPublishes().isEmpty(), "Accepted outbox items must be cleared on reconnect")
+        assertEquals(dkg.id, agentB.frostStore.getDkg(dkg.id)?.id, "Peer must receive replayed DKG proposal on reconnect")
     }
 }

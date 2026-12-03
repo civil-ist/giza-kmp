@@ -358,6 +358,7 @@ class BridgeProfileEngine(
                 BridgeSubscriptionFilter(kinds = listOf(GiftWrapEvent.KIND), pTags = listOf(pubkeyHex)),
             ),
             signer = signer,
+            onReconnect = { flushPendingPublishes() },
         ) { event ->
             handleRelayEvent(event)
         }

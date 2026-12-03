@@ -11,10 +11,13 @@ import io.ktor.client.engine.cio.CIO
 import io.ktor.client.plugins.websocket.DefaultClientWebSocketSession
 import io.ktor.client.plugins.websocket.WebSockets
 import io.ktor.client.plugins.websocket.webSocketSession
+import io.ktor.websocket.CloseReason
 import io.ktor.websocket.Frame
 import io.ktor.websocket.close
 import io.ktor.websocket.readText
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -67,13 +70,115 @@ interface BridgeNostrTransport {
         relays: Collection<String>,
         filters: List<BridgeSubscriptionFilter>,
         signer: NostrSigner? = null,
+        onReconnect: (suspend () -> Unit)? = null,
         onEvent: suspend (Event) -> Unit,
     )
     suspend fun close()
 }
 
+/**
+ * Ordered, bounded per-subscription event dispatcher with explicit gap detection and
+ * drain-then-reconnect catch-up.
+ *
+ * Keeps the WebSocket receive loop responsive to NIP-42 `AUTH` and NIP-01 `OK` frames while
+ * guaranteeing ordered protocol events (MLS commits, DKG/FROST messages) are NEVER silently
+ * skipped: once [capacity] is exhausted, the dispatcher latches [overflowed], refuses any
+ * post-gap events (preventing out-of-order application), and triggers [onOverflow] so the
+ * relay session closes, waits for [awaitDrainedAndReset], and reconnects to replay the stream.
+ */
+internal class BridgeSubscriptionDispatcher(
+    private val scope: CoroutineScope,
+    capacity: Int,
+    private val onEvent: suspend (Event) -> Unit,
+    private val onOverflow: () -> Unit,
+) {
+    private val logger = Logger.withTag("BridgeSubscriptionDispatcher")
+    private val channel = Channel<Event>(capacity = capacity)
+    private val pendingCount = AtomicInteger(0)
+    private val overflowed = AtomicBoolean(false)
+    private val drainMutex = Mutex()
+    private var drainedSignal: CompletableDeferred<Unit> = CompletableDeferred<Unit>().apply { complete(Unit) }
+
+    private val workerJob: Job = scope.launch {
+        for (event in channel) {
+            try {
+                onEvent(event)
+            } catch (err: Exception) {
+                logger.e("Error handling dispatched event ${event.id.take(8)}…", err)
+            } finally {
+                if (pendingCount.decrementAndGet() == 0) {
+                    drainMutex.withLock {
+                        if (pendingCount.get() == 0) {
+                            drainedSignal.complete(Unit)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Attempts to enqueue [event] in FIFO order. Returns `true` if queued, or `false` if the
+     * queue is saturated or already latched in overflow (in which case [onOverflow] is invoked
+     * once to close the relay stream for lossless catch-up replay).
+     */
+    fun tryEnqueue(event: Event): Boolean {
+        if (overflowed.get()) return false
+        pendingCount.incrementAndGet()
+        if (drainMutex.tryLock()) {
+            try {
+                if (drainedSignal.isCompleted) {
+                    drainedSignal = CompletableDeferred()
+                }
+            } finally {
+                drainMutex.unlock()
+            }
+        }
+        val sent = channel.trySend(event)
+        if (sent.isSuccess) return true
+
+        if (pendingCount.decrementAndGet() == 0 && drainMutex.tryLock()) {
+            try {
+                if (pendingCount.get() == 0) drainedSignal.complete(Unit)
+            } finally {
+                drainMutex.unlock()
+            }
+        }
+        if (overflowed.compareAndSet(false, true)) {
+            onOverflow()
+        }
+        return false
+    }
+
+    fun isOverflowed(): Boolean = overflowed.get()
+
+    /** Waits for every already-queued event to finish processing, then clears the overflow latch. */
+    suspend fun awaitDrainedAndReset() {
+        while (pendingCount.get() > 0) {
+            val signal = drainMutex.withLock {
+                if (pendingCount.get() == 0) {
+                    null
+                } else {
+                    if (drainedSignal.isCompleted) {
+                        drainedSignal = CompletableDeferred()
+                    }
+                    drainedSignal
+                }
+            }
+            signal?.await()
+        }
+        overflowed.set(false)
+    }
+
+    fun close() {
+        channel.close()
+        workerJob.cancel()
+    }
+}
+
 class KtorBridgeNostrTransport(
     private val scope: CoroutineScope,
+    private val subscriptionQueueCapacity: Int = SUBSCRIPTION_QUEUE_CAPACITY,
 ) : BridgeNostrTransport {
     private val logger = Logger.withTag("KtorBridgeNostrTransport")
     private val json = Json { ignoreUnknownKeys = true }
@@ -97,12 +202,8 @@ class KtorBridgeNostrTransport(
         val relays: Set<String>,
         val filters: List<BridgeSubscriptionFilter>,
         val authPubkey: String,
+        val onReconnect: (suspend () -> Unit)?,
         val onEvent: suspend (Event) -> Unit,
-    )
-
-    private class SubscriptionDispatcher(
-        val channel: Channel<Event>,
-        val job: Job,
     )
 
     private val sessions = ConcurrentHashMap<RelayKey, DefaultClientWebSocketSession>()
@@ -112,7 +213,7 @@ class KtorBridgeNostrTransport(
     private val latestChallenges = ConcurrentHashMap<RelayKey, String>()
     private val relayLoops = ConcurrentHashMap<RelayKey, Job>()
     private val subscriptions = ConcurrentHashMap<String, SubscriptionSpec>()
-    private val subscriptionDispatchers = ConcurrentHashMap<String, SubscriptionDispatcher>()
+    private val subscriptionDispatchers = ConcurrentHashMap<String, BridgeSubscriptionDispatcher>()
     private val sendLocks = ConcurrentHashMap<RelayKey, Mutex>()
     private val pendingAuthEvents = ConcurrentHashMap<String, RelayKey>()
     private val pendingPublishAcks = ConcurrentHashMap<Pair<RelayKey, String>, CompletableDeferred<PublishAck>>()
@@ -154,6 +255,20 @@ class KtorBridgeNostrTransport(
         return sessions[key]
     }
 
+    private suspend fun drainOverflowedSubscriptionsFor(key: RelayKey): Boolean {
+        var hadOverflow = false
+        for ((subId, spec) in subscriptions) {
+            if (key.url !in spec.relays || key.authPubkey != spec.authPubkey) continue
+            val dispatcher = subscriptionDispatchers[subId] ?: continue
+            if (dispatcher.isOverflowed()) {
+                hadOverflow = true
+                logger.w("Waiting for saturated subscription $subId to drain before catch-up reconnect on ${key.url}")
+                dispatcher.awaitDrainedAndReset()
+            }
+        }
+        return hadOverflow
+    }
+
     private suspend fun maintainRelay(key: RelayKey) {
         var backoffMs = 1_000L
         while (scope.isActive) {
@@ -190,15 +305,28 @@ class KtorBridgeNostrTransport(
                     }
                 }
             }
-            delay(backoffMs)
-            backoffMs = (backoffMs * 2).coerceAtMost(30_000L)
+            val recoveredFromOverflow = drainOverflowedSubscriptionsFor(key)
+            if (recoveredFromOverflow) {
+                backoffMs = 1_000L
+            } else {
+                delay(backoffMs)
+                backoffMs = (backoffMs * 2).coerceAtMost(30_000L)
+            }
         }
     }
 
     private suspend fun resubscribeRelay(key: RelayKey, session: DefaultClientWebSocketSession) {
+        val reconnectCallbacks = LinkedHashSet<suspend () -> Unit>()
         subscriptions.forEach { (subId, spec) ->
             if (key.url in spec.relays && key.authPubkey == spec.authPubkey) {
                 sendReq(key, session, subId, spec.filters)
+                spec.onReconnect?.let { reconnectCallbacks += it }
+            }
+        }
+        reconnectCallbacks.forEach { callback ->
+            scope.launch {
+                runCatching { callback() }
+                    .onFailure { logger.w("Reconnect hook failed on ${key.url}: ${it.message}") }
             }
         }
     }
@@ -235,17 +363,33 @@ class KtorBridgeNostrTransport(
         }
     }
 
-    private fun ensureDispatcher(subId: String): SubscriptionDispatcher =
-        subscriptionDispatchers.computeIfAbsent(subId) {
-            val channel = Channel<Event>(capacity = SUBSCRIPTION_QUEUE_CAPACITY)
-            val job = scope.launch {
-                for (event in channel) {
-                    val spec = subscriptions[subId] ?: continue
-                    runCatching { spec.onEvent(event) }
-                        .onFailure { logger.e("Error handling event ${event.id.take(8)} on sub $subId", it) }
+    private fun closeRelaySessionsForSubscription(subId: String) {
+        val spec = subscriptions[subId] ?: return
+        for (url in spec.relays) {
+            val key = RelayKey(url, spec.authPubkey)
+            val session = sessions[key] ?: continue
+            scope.launch {
+                runCatching {
+                    session.close(CloseReason(CloseReason.Codes.TRY_AGAIN_LATER, "subscription-backpressure"))
                 }
             }
-            SubscriptionDispatcher(channel, job)
+        }
+    }
+
+    private fun ensureDispatcher(subId: String): BridgeSubscriptionDispatcher =
+        subscriptionDispatchers.computeIfAbsent(subId) {
+            BridgeSubscriptionDispatcher(
+                scope = scope,
+                capacity = subscriptionQueueCapacity,
+                onEvent = { event ->
+                    val spec = subscriptions[subId] ?: return@BridgeSubscriptionDispatcher
+                    spec.onEvent(event)
+                },
+                onOverflow = {
+                    logger.w("Subscription $subId saturated (capacity=$subscriptionQueueCapacity); closing relay session for lossless catch-up replay")
+                    closeRelaySessionsForSubscription(subId)
+                },
+            )
         }
 
     private suspend fun handleRelayMessage(key: RelayKey, session: DefaultClientWebSocketSession, raw: String) {
@@ -306,9 +450,7 @@ class KtorBridgeNostrTransport(
                 val event = Event.fromJsonOrNull(eventJson) ?: return
                 if (subscriptions[subId] == null) return
                 val dispatcher = ensureDispatcher(subId)
-                if (dispatcher.channel.trySend(event).isFailure) {
-                    logger.w("Dropped event ${event.id.take(8)}… on saturated sub $subId to keep relay receive loop live")
-                }
+                dispatcher.tryEnqueue(event)
             }
         }
     }
@@ -387,11 +529,12 @@ class KtorBridgeNostrTransport(
         relays: Collection<String>,
         filters: List<BridgeSubscriptionFilter>,
         signer: NostrSigner?,
+        onReconnect: (suspend () -> Unit)?,
         onEvent: suspend (Event) -> Unit,
     ) {
         val normalized = relays.map { it.trim().trimEnd('/') }.toSet()
         val authPub = signer?.pubKey?.lowercase().orEmpty()
-        subscriptions[subscriptionId] = SubscriptionSpec(normalized, filters, authPub, onEvent)
+        subscriptions[subscriptionId] = SubscriptionSpec(normalized, filters, authPub, onReconnect, onEvent)
         ensureDispatcher(subscriptionId)
         ensureRelaysFor(normalized, signer = signer)
         for (url in normalized) {
@@ -421,10 +564,7 @@ class KtorBridgeNostrTransport(
     override suspend fun close() {
         relayLoops.values.forEach { it.cancel() }
         relayLoops.clear()
-        subscriptionDispatchers.values.forEach {
-            it.channel.close()
-            it.job.cancel()
-        }
+        subscriptionDispatchers.values.forEach { it.close() }
         subscriptionDispatchers.clear()
         sessions.values.forEach { runCatching { it.close() } }
         sessions.clear()
@@ -436,6 +576,6 @@ class KtorBridgeNostrTransport(
         private const val CONNECT_TIMEOUT_MS = 10_000L
         private const val PUBLISH_OK_TIMEOUT_MS = 10_000L
         private const val AUTH_WAIT_TIMEOUT_MS = 5_000L
-        private const val SUBSCRIPTION_QUEUE_CAPACITY = 512
+        private const val SUBSCRIPTION_QUEUE_CAPACITY = 2048
     }
 }

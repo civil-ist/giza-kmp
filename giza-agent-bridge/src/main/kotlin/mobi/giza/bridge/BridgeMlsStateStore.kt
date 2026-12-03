@@ -76,21 +76,12 @@ class BridgeMlsStateStore(
     }
 
     private fun persist() {
-        Files.createDirectories(stateDir)
-        runCatching {
-            Files.setPosixFilePermissions(stateDir, PosixFilePermissions.fromString("rwx------"))
-        }
-        val tmp = Files.createTempFile(stateDir, ".bridge-state.", ".tmp")
-        try {
-            Files.writeString(tmp, json.encodeToString(state))
-            runCatching {
-                Files.setPosixFilePermissions(tmp, PosixFilePermissions.fromString("rw-------"))
-            }
-            Files.move(tmp, indexFile, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
-        } catch (err: Exception) {
-            runCatching { Files.deleteIfExists(tmp) }
-            throw err
-        }
+        BridgeDurableFiles.atomicWriteDurable(
+            dir = stateDir,
+            target = indexFile,
+            tmpPrefix = ".bridge-state.",
+            content = json.encodeToString(state),
+        )
     }
 
     override suspend fun save(nostrGroupId: String, state: ByteArray) {

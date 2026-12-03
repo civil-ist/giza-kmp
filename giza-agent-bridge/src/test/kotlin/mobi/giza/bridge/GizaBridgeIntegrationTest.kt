@@ -33,7 +33,9 @@ import java.nio.channels.Channels
 import java.nio.channels.SocketChannel
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
+import java.nio.file.attribute.PosixFilePermissions
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
 import kotlin.test.Test
@@ -43,6 +45,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -90,6 +93,7 @@ class GizaBridgeIntegrationTest {
             relays: Collection<String>,
             filters: List<BridgeSubscriptionFilter>,
             signer: com.vitorpamplona.quartz.nip01Core.signers.NostrSigner?,
+            onReconnect: (suspend () -> Unit)?,
             onEvent: suspend (Event) -> Unit,
         ) = Unit
         override suspend fun close() = Unit
@@ -722,6 +726,160 @@ class GizaBridgeIntegrationTest {
             ipc.stop()
         } finally {
             scope.cancel()
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun saturatedSubscriptionTriggersLosslessCatchUpForOrderedMlsCommitsAndMessages() = runBlocking {
+        val tempDir = Files.createTempDirectory("giza-bridge-sub-saturation")
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val kemal = NostrSignerInternal(KeyPair())
+            val agentKey = KeyPair()
+            val transport = InMemoryNostrTransport()
+            val delivered = CopyOnWriteArrayList<String>()
+            val engine = BridgeProfileEngine(
+                config = BridgeProfileConfig(
+                    name = "sat-guard",
+                    privateKeyHex = agentKey.privKey!!.toHexKey(),
+                    relays = listOf("wss://relay.twentyone.ist"),
+                    allowedUsersHex = setOf(kemal.pubKey.lowercase()),
+                    allowedGroupsHex = emptySet(),
+                    requireMention = false,
+                    stateDir = tempDir,
+                ),
+                transport = transport,
+                onInboundMessage = { delivered += it.text },
+            )
+            val kpEvent = engine.ensureActiveKeyPackage()!!
+
+            val kemalGroup = CurrentProfileGroupFactory.createGroup(
+                signer = kemal,
+                nostrGroupId = RandomInstance.bytes(32),
+                relays = listOf("wss://relay.twentyone.ist"),
+                profile = GroupProfileV1(name = "Sat Room", description = ""),
+            )
+            val addAgent = kemalGroup.addMember(kpEvent.decodedKeyPackageTlsBytes())
+            val routingId = kemalGroup.routingId().lowercase()
+            val welcome = buildGiftWrappedWelcome(
+                inviter = kemal,
+                recipientPubkey = engine.pubkeyHex,
+                welcomeBytes = addAgent.welcomeBytes!!,
+                keyPackageEventId = kpEvent.id,
+                relays = listOf("wss://relay.twentyone.ist"),
+            )
+            assertNotNull(engine.handleGiftWrap(welcome))
+            val initialEpoch = engine.status().joinedRooms.single().epoch
+
+            // Build 4 sequential MLS commits interleaved with 4 chat messages (8 ordered protocol events).
+            val orderedStream = mutableListOf<Event>()
+            repeat(4) { step ->
+                val newcomer = NostrSignerInternal(KeyPair())
+                val newcomerKp = CurrentProfileGroupFactory.createKeyPackage(newcomer)
+                val commitRes = kemalGroup.addMember(newcomerKp.keyPackage.toTlsBytes())
+                orderedStream += NostrSignerInternal(KeyPair()).sign(
+                    GroupEvent.build(
+                        encryptedContentBase64 = GroupEventEncryption.encrypt(
+                            commitRes.framedCommitBytes,
+                            commitRes.preCommitExporterSecret,
+                        ),
+                        nostrGroupId = routingId,
+                    )
+                )
+                orderedStream += buildChatGroupEvent(
+                    sender = kemal,
+                    group = kemalGroup,
+                    routingId = routingId,
+                    text = "msg-epoch-${step + 1}",
+                )
+            }
+
+            // Pause consumer on event #1 with tight queue capacity=2 so saturation is guaranteed.
+            val firstStarted = CompletableDeferred<Unit>()
+            val resumeConsumer = CompletableDeferred<Unit>()
+            val overflowCount = AtomicInteger(0)
+            val dispatcher = BridgeSubscriptionDispatcher(
+                scope = scope,
+                capacity = 2,
+                onEvent = { ev ->
+                    if (!firstStarted.isCompleted) {
+                        firstStarted.complete(Unit)
+                        resumeConsumer.await()
+                    }
+                    engine.handleRelayEvent(ev)
+                },
+                onOverflow = { overflowCount.incrementAndGet() },
+            )
+            try {
+                var rejected = 0
+                for (ev in orderedStream) {
+                    if (!dispatcher.tryEnqueue(ev)) {
+                        rejected += 1
+                    } else if (ev === orderedStream.first()) {
+                        withTimeout(2_000L) { firstStarted.await() }
+                    }
+                }
+                assertTrue(rejected > 0, "Burst must saturate capacity=2 queue")
+                assertEquals(1, overflowCount.get(), "Overflow latch must fire exactly once to trigger catch-up")
+                assertTrue(dispatcher.isOverflowed())
+
+                // Drain pre-gap events, reset overflow, then replay the full ordered stream (as REQ on reconnect does).
+                resumeConsumer.complete(Unit)
+                withTimeout(5_000L) { dispatcher.awaitDrainedAndReset() }
+                assertFalse(dispatcher.isOverflowed())
+
+                for (ev in orderedStream) {
+                    assertTrue(dispatcher.tryEnqueue(ev), "Post-recovery replay should enqueue cleanly")
+                    withTimeout(5_000L) { dispatcher.awaitDrainedAndReset() }
+                }
+
+                assertEquals(initialEpoch + 4, engine.status().joinedRooms.single().epoch)
+                assertEquals(listOf("msg-epoch-1", "msg-epoch-2", "msg-epoch-3", "msg-epoch-4"), delivered.toList())
+            } finally {
+                dispatcher.close()
+            }
+        } finally {
+            scope.cancel()
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun durableAtomicPersistenceForcesFileAndDirectoryBeforeReturning() = runBlocking {
+        val tempDir = Files.createTempDirectory("giza-bridge-durable-fsync")
+        try {
+            val target = tempDir.resolve("state.json")
+            val events = mutableListOf<String>()
+            BridgeDurableFiles.atomicWriteDurable(
+                dir = tempDir,
+                target = target,
+                tmpPrefix = ".durable.",
+                content = """{"ok":true}""",
+                onFileSynced = { tmp ->
+                    assertTrue(Files.exists(tmp))
+                    events += "file-fsync"
+                },
+                onDirSynced = { dir ->
+                    assertEquals(tempDir, dir)
+                    assertTrue(Files.exists(target))
+                    events += "dir-fsync"
+                },
+            )
+            assertEquals(listOf("file-fsync", "dir-fsync"), events)
+            assertEquals("""{"ok":true}""", Files.readString(target))
+            assertEquals("rw-------", PosixFilePermissions.toString(Files.getPosixFilePermissions(target)))
+            val leftovers = Files.list(tempDir).use { s -> s.filter { it.fileName.toString().endsWith(".tmp") }.count() }
+            assertEquals(0L, leftovers)
+
+            // Verify BridgeMlsStateStore sender-ratchet persists cleanly across reload.
+            val storeDir = tempDir.resolve("mls")
+            val store1 = BridgeMlsStateStore(storeDir)
+            store1.save("group-1", byteArrayOf(1, 2, 3))
+            assertTrue(store1.saveSenderRatchet("group-1", byteArrayOf(9, 8, 7)))
+            val store2 = BridgeMlsStateStore(storeDir)
+            assertEquals("090807", store2.loadSenderRatchet("group-1")!!.toHexKey())
+        } finally {
             tempDir.toFile().deleteRecursively()
         }
     }

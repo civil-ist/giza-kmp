@@ -141,21 +141,12 @@ class BridgeFrostStore(private val stateDir: Path) {
     }
 
     private fun persist() {
-        Files.createDirectories(stateDir)
-        runCatching {
-            Files.setPosixFilePermissions(stateDir, PosixFilePermissions.fromString("rwx------"))
-        }
-        val tmp = Files.createTempFile(stateDir, ".frost-state.", ".tmp")
-        try {
-            Files.writeString(tmp, json.encodeToString(snapshot))
-            runCatching {
-                Files.setPosixFilePermissions(tmp, PosixFilePermissions.fromString("rw-------"))
-            }
-            Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
-        } catch (err: Exception) {
-            runCatching { Files.deleteIfExists(tmp) }
-            throw err
-        }
+        BridgeDurableFiles.atomicWriteDurable(
+            dir = stateDir,
+            target = file,
+            tmpPrefix = ".frost-state.",
+            content = json.encodeToString(snapshot),
+        )
     }
 
     fun getDkg(sessionId: String): StoredDkgSession? = snapshot.dkgSessions[sessionId]
