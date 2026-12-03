@@ -970,9 +970,31 @@ class BridgeProfileEngine(
             if (encoded != null) stateStore.save(mapping.routingId, encoded)
             BridgeSentMessage(groupEvent = built, rumorId = rumor.id) to mapping.relays.ifEmpty { config.relays }
         }
-        val accepted = transport.publish(sent.groupEvent, relays, signer = signer)
-        if (accepted <= 0) {
-            throw IllegalStateException("Relay rejected or did not accept message ${sent.groupEvent.id.take(8)}…")
+        val outcome = transport.publishWithOutcome(sent.groupEvent, relays, signer = signer)
+        if (outcome.acceptedCount <= 0) {
+            if (outcome.timedOutCount > 0) {
+                mutex.withLock {
+                    stateStore.enqueuePendingPublish(
+                        StoredOutboundPublish(
+                            eventId = sent.groupEvent.id,
+                            eventJson = sent.groupEvent.toJson(),
+                            relays = relays.ifEmpty { config.relays },
+                        ),
+                    )
+                }
+                throw IllegalStateException(
+                    "Relay publish timed out waiting for OK for message ${sent.groupEvent.id.take(8)}… " +
+                        "(ok-timeout; queued for idempotent retry)"
+                )
+            }
+            val detail = outcome.failureReasons.takeIf { it.isNotEmpty() }?.joinToString("; ")
+            throw IllegalStateException(
+                if (detail != null) {
+                    "Relay rejected or did not accept message ${sent.groupEvent.id.take(8)}… ($detail)"
+                } else {
+                    "Relay rejected or did not accept message ${sent.groupEvent.id.take(8)}…"
+                }
+            )
         }
         return sent
     }

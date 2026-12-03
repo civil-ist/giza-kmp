@@ -18,10 +18,14 @@ import io.ktor.websocket.readText
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -54,6 +58,20 @@ data class BridgeSubscriptionFilter(
 }
 
 /**
+ * Detailed result of publishing one Nostr event across a set of relays.
+ *
+ * Distinguishes definite acceptance ([acceptedCount]), ambiguous in-flight
+ * timeouts where the event frame was already written onto a live WebSocket
+ * ([timedOutCount]), and explicit per-relay rejection/disconnect reasons
+ * ([failureReasons]).
+ */
+data class BridgePublishOutcome(
+    val acceptedCount: Int,
+    val timedOutCount: Int = 0,
+    val failureReasons: List<String> = emptyList(),
+)
+
+/**
  * Minimal Nostr relay transport seam for `giza-agent-bridge`, allowing deterministic
  * in-memory relay tests alongside the production Ktor CIO WebSocket client.
  */
@@ -65,6 +83,11 @@ interface BridgeNostrTransport {
         relays: Collection<String>,
         signer: NostrSigner? = null,
     ): Int
+    suspend fun publishWithOutcome(
+        event: Event,
+        relays: Collection<String>,
+        signer: NostrSigner? = null,
+    ): BridgePublishOutcome = BridgePublishOutcome(acceptedCount = publish(event, relays, signer))
     suspend fun updateSubscription(
         subscriptionId: String,
         relays: Collection<String>,
@@ -485,44 +508,84 @@ class KtorBridgeNostrTransport(
     private fun isAcceptedAck(ack: PublishAck): Boolean =
         ack.accepted || ack.message.startsWith("duplicate:", ignoreCase = true)
 
-    override suspend fun publish(
+    override suspend fun publishWithOutcome(
         event: Event,
         relays: Collection<String>,
         signer: NostrSigner?,
-    ): Int {
+    ): BridgePublishOutcome {
+        val validUrls = relays
+            .map { it.trim().trimEnd('/') }
+            .filter { it.startsWith("wss://") || it.startsWith("ws://") }
+            .distinct()
+        if (validUrls.isEmpty()) {
+            return BridgePublishOutcome(acceptedCount = 0, failureReasons = listOf("no-relays"))
+        }
         val wire = buildJsonArray {
             add(JsonPrimitive("EVENT"))
             add(json.parseToJsonElement(event.toJson()))
         }.toString()
         val authPub = signer?.pubKey?.lowercase().orEmpty()
-        var acceptedCount = 0
-        for (raw in relays.distinct()) {
-            val url = raw.trim().trimEnd('/')
-            if (!url.startsWith("wss://") && !url.startsWith("ws://")) continue
-            val key = RelayKey(url, authPub)
-            val session = awaitSessionForKey(key, signer) ?: continue
-            var ack = sendEventAndAwaitOk(key, session, event.id, wire)
-            if (!isAcceptedAck(ack) && signer != null && ack.message.contains("auth-required", ignoreCase = true)) {
-                val authSignal = authCompletedSignals.computeIfAbsent(key) { CompletableDeferred() }
-                if (!authSignal.isCompleted) {
-                    latestChallenges[key]?.let { challenge ->
-                        sendAuthForChallenge(key, session, challenge)
+        val results = coroutineScope {
+            validUrls.map { url ->
+                async {
+                    val ack = try {
+                        val key = RelayKey(url, authPub)
+                        val session = awaitSessionForKey(key, signer)
+                        if (session == null) {
+                            PublishAck(false, "connect-timeout")
+                        } else {
+                            var res = sendEventAndAwaitOk(key, session, event.id, wire)
+                            if (!isAcceptedAck(res) && signer != null && res.message.contains("auth-required", ignoreCase = true)) {
+                                val authSignal = authCompletedSignals.computeIfAbsent(key) { CompletableDeferred() }
+                                if (!authSignal.isCompleted) {
+                                    latestChallenges[key]?.let { challenge ->
+                                        sendAuthForChallenge(key, session, challenge)
+                                    }
+                                }
+                                val authed = withTimeoutOrNull(AUTH_WAIT_TIMEOUT_MS) { authSignal.await() } == true
+                                if (authed) {
+                                    val liveSession = sessions[key] ?: session
+                                    res = sendEventAndAwaitOk(key, liveSession, event.id, wire)
+                                }
+                            }
+                            res
+                        }
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (err: Exception) {
+                        PublishAck(false, err.message ?: "publish-error")
                     }
+                    url to ack
                 }
-                val authed = withTimeoutOrNull(AUTH_WAIT_TIMEOUT_MS) { authSignal.await() } == true
-                if (authed) {
-                    val liveSession = sessions[key] ?: session
-                    ack = sendEventAndAwaitOk(key, liveSession, event.id, wire)
-                }
-            }
+            }.awaitAll()
+        }
+        var acceptedCount = 0
+        var timedOutCount = 0
+        val failureReasons = mutableListOf<String>()
+        for ((url, ack) in results) {
             if (isAcceptedAck(ack)) {
                 acceptedCount += 1
             } else {
-                logger.w("Publish of ${event.id.take(8)}… to $url failed: ${ack.message}")
+                if (ack.message == "ok-timeout") {
+                    timedOutCount += 1
+                }
+                val reason = ack.message.ifBlank { "rejected" }
+                failureReasons += "$url: $reason"
+                logger.w("Publish of ${event.id.take(8)}… to $url failed: $reason")
             }
         }
-        return acceptedCount
+        return BridgePublishOutcome(
+            acceptedCount = acceptedCount,
+            timedOutCount = timedOutCount,
+            failureReasons = failureReasons,
+        )
     }
+
+    override suspend fun publish(
+        event: Event,
+        relays: Collection<String>,
+        signer: NostrSigner?,
+    ): Int = publishWithOutcome(event, relays, signer).acceptedCount
 
     override suspend fun updateSubscription(
         subscriptionId: String,
@@ -574,7 +637,7 @@ class KtorBridgeNostrTransport(
     companion object {
         private const val NIP42_AUTH_KIND = 22242
         private const val CONNECT_TIMEOUT_MS = 10_000L
-        private const val PUBLISH_OK_TIMEOUT_MS = 10_000L
+        private const val PUBLISH_OK_TIMEOUT_MS = 25_000L
         private const val AUTH_WAIT_TIMEOUT_MS = 5_000L
         private const val SUBSCRIPTION_QUEUE_CAPACITY = 2048
     }

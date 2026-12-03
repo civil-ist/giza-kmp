@@ -76,6 +76,7 @@ class GizaBridgeIntegrationTest {
         val published = CopyOnWriteArrayList<Event>()
         val publishSigners = CopyOnWriteArrayList<String?>()
         var acceptPublishes: Boolean = true
+        var nextOutcome: BridgePublishOutcome? = null
         override fun connectedRelayCount(): Int = 1
         override suspend fun ensureRelays(relays: Collection<String>) = Unit
         override suspend fun publish(
@@ -87,6 +88,18 @@ class GizaBridgeIntegrationTest {
             if (!acceptPublishes) return 0
             published += event
             return 1
+        }
+        override suspend fun publishWithOutcome(
+            event: Event,
+            relays: Collection<String>,
+            signer: com.vitorpamplona.quartz.nip01Core.signers.NostrSigner?,
+        ): BridgePublishOutcome {
+            nextOutcome?.let { forced ->
+                publishSigners += signer?.pubKey?.lowercase()
+                if (forced.acceptedCount > 0) published += event
+                return forced
+            }
+            return super.publishWithOutcome(event, relays, signer)
         }
         override suspend fun updateSubscription(
             subscriptionId: String,
@@ -1086,6 +1099,84 @@ class GizaBridgeIntegrationTest {
         } finally {
             tempDirA.toFile().deleteRecursively()
             tempDirB.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `sendMessageWithReceipt enqueues durable outbox on ok-timeout and distinguishes hard rejections`(): Unit = runBlocking {
+        val tempDir = Files.createTempDirectory("giza-bridge-ok-timeout-")
+        try {
+            val transport = InMemoryNostrTransport()
+            val kemal = NostrSignerInternal(KeyPair())
+            val kemalHex = kemal.pubKey.lowercase()
+            val g = CurrentProfileGroupFactory.createGroup(
+                signer = kemal,
+                nostrGroupId = RandomInstance.bytes(32),
+                relays = listOf("wss://relay.twentyone.ist"),
+                profile = GroupProfileV1(name = "Civilist PR Review", description = ""),
+            )
+            val roomId = g.roomId().lowercase()
+            val engine = BridgeProfileEngine(
+                config = BridgeProfileConfig(
+                    name = "pr-gpt",
+                    privateKeyHex = KeyPair().privKey!!.toHexKey(),
+                    relays = listOf("wss://relay.twentyone.ist"),
+                    allowedUsersHex = setOf(kemalHex),
+                    allowedGroupsHex = setOf(roomId),
+                    stateDir = tempDir,
+                ),
+                transport = transport,
+                onInboundMessage = {},
+            )
+            val kpEvent = engine.ensureActiveKeyPackage()!!
+            val addRes = g.addMembers(listOf(kpEvent.decodedKeyPackageTlsBytes()))
+            assertNotNull(
+                engine.handleGiftWrap(
+                    buildGiftWrappedWelcome(
+                        inviter = kemal,
+                        recipientPubkey = engine.pubkeyHex,
+                        welcomeBytes = addRes.welcomeBytes!!,
+                        keyPackageEventId = kpEvent.id,
+                        relays = listOf("wss://relay.twentyone.ist"),
+                    )
+                )
+            )
+
+            // 1. Ambiguous ok-timeout: must surface ok-timeout/timed out AND persist the exact event for idempotent retry.
+            transport.nextOutcome = BridgePublishOutcome(
+                acceptedCount = 0,
+                timedOutCount = 1,
+                failureReasons = listOf("wss://relay.twentyone.ist: ok-timeout"),
+            )
+            val timeoutErr = assertFailsWith<IllegalStateException> {
+                engine.sendMessageWithReceipt(roomId, "Verified proposal")
+            }
+            assertTrue(timeoutErr.message.orEmpty().contains("ok-timeout"), "Expected ok-timeout marker: ${timeoutErr.message}")
+            assertTrue(timeoutErr.message.orEmpty().contains("timed out"), "Expected timed out wording: ${timeoutErr.message}")
+
+            // Flushing pending publishes once the relay recovers delivers the exact queued event and drains the outbox.
+            transport.nextOutcome = null
+            transport.acceptPublishes = true
+            val publishedBeforeFlush = transport.published.size
+            assertEquals(1, engine.flushPendingPublishes())
+            assertEquals(publishedBeforeFlush + 1, transport.published.size)
+            assertEquals(0, engine.flushPendingPublishes())
+
+            // 2. Definite rejection (not a timeout): must include failure reason and NOT queue a retry.
+            transport.nextOutcome = BridgePublishOutcome(
+                acceptedCount = 0,
+                timedOutCount = 0,
+                failureReasons = listOf("wss://relay.twentyone.ist: blocked: rate limit"),
+            )
+            val rejectErr = assertFailsWith<IllegalStateException> {
+                engine.sendMessageWithReceipt(roomId, "Second message")
+            }
+            assertTrue(rejectErr.message.orEmpty().contains("blocked: rate limit"), "Expected rejection reason: ${rejectErr.message}")
+            assertFalse(rejectErr.message.orEmpty().contains("ok-timeout"))
+            transport.nextOutcome = null
+            assertEquals(0, engine.flushPendingPublishes())
+        } finally {
+            tempDir.toFile().deleteRecursively()
         }
     }
 }
