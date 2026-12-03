@@ -73,10 +73,12 @@ import mobi.giza.compose.resources.recognised_as_a_public_key_you_will_see
 import mobi.giza.compose.resources.once_restored_here_stop_using_this_phrase
 import mobi.giza.compose.resources.recognised_as_a_recovery_phrase_it_also
 import mobi.giza.compose.resources.recognised_as_a_remote_signer
+import mobi.giza.compose.resources.recognised_as_an_external_signer
 import mobi.giza.compose.resources.recovery_phrase_nsec_npub_or_bunker
 import mobi.giza.compose.resources.remote_signer_relays
 import mobi.giza.compose.resources.scan_with_amber_or_remote_signer
 import mobi.giza.compose.resources.sign_in
+import mobi.giza.compose.resources.sign_in_with_external_signer
 import mobi.giza.compose.resources.signed_in
 import mobi.giza.compose.resources.switch_to_it
 import mobi.giza.compose.resources.signing_you_in
@@ -101,6 +103,7 @@ import mobi.giza.compose.identity.IdentityWriter
 import mobi.giza.compose.identity.SignInCredential
 import mobi.giza.compose.identity.remote.NostrConnectPairing
 import mobi.giza.compose.identity.remote.RemoteSignerConfig
+import mobi.giza.compose.identity.remote.RemoteSignerKind
 import mobi.giza.compose.repository.NostrRepository
 import mobi.giza.compose.ui.composable.widgets.Decorative
 import mobi.giza.compose.ui.composable.widgets.ErrorState
@@ -145,6 +148,7 @@ fun SignInToProfileScreen(
         throw IllegalStateException("Remote signer is not configured")
     },
     startNostrConnectPairing: ((List<String>) -> NostrConnectPairing)? = null,
+    connectNip55Signer: (suspend () -> RemoteSignerConfig)? = null,
     onNavigateBack: () -> Unit,
     /**
      * The tail: re-list, select, go to startup. Also what "switch to it" does when the key
@@ -165,6 +169,7 @@ fun SignInToProfileScreen(
             startNostrConnectPairing = startNostrConnectPairing ?: {
                 throw IllegalStateException("Remote signer is not configured")
             },
+            connectNip55Signer = connectNip55Signer,
         )
     )
 
@@ -193,6 +198,7 @@ fun SignInToProfileScreen(
                 is SignInToProfileUIState.InputPrompt -> InputPrompt(
                     viewModel = viewModel,
                     showRemoteSignerQr = startNostrConnectPairing != null,
+                    showNip55Signer = connectNip55Signer != null,
                 )
 
                 is SignInToProfileUIState.Connecting -> Column(
@@ -260,6 +266,7 @@ fun SignInToProfileScreen(
 private fun InputPrompt(
     viewModel: SignInToProfileViewModel,
     showRemoteSignerQr: Boolean,
+    showNip55Signer: Boolean,
 ) {
     val field = viewModel.signInToProfileFormState.textFieldForm.textFieldState
     val problem = viewModel.inputProblem.value
@@ -334,8 +341,22 @@ private fun InputPrompt(
             Text(text = stringResource(Res.string.next))
         }
 
-        if (showRemoteSignerQr) {
+        if (showNip55Signer || showRemoteSignerQr) {
             HorizontalDivider()
+        }
+
+        if (showNip55Signer) {
+            Button(
+                modifier = Modifier.fillMaxWidth(),
+                onClick = { viewModel.startNip55Connect() },
+            ) {
+                Icon(Icons.Default.Key, contentDescription = Decorative)
+                Spacer(modifier = Modifier.width(MaterialTheme.spacing.relatedGap))
+                Text(text = stringResource(Res.string.sign_in_with_external_signer))
+            }
+        }
+
+        if (showRemoteSignerQr) {
             OutlinedButton(
                 modifier = Modifier.fillMaxWidth(),
                 onClick = { viewModel.startQrConnect() },
@@ -493,16 +514,33 @@ private fun Confirm(
                     )
                 }
                 is SignInCredential.RemoteSigner -> {
-                    Icon(Icons.Default.QrCode, contentDescription = Decorative)
+                    val isNip55 = credential.config.signerKind == RemoteSignerKind.NIP55
+                    Icon(
+                        if (isNip55) Icons.Default.Key else Icons.Default.QrCode,
+                        contentDescription = Decorative,
+                    )
                     Text(
-                        text = stringResource(Res.string.recognised_as_a_remote_signer),
+                        text = stringResource(
+                            if (isNip55) {
+                                Res.string.recognised_as_an_external_signer
+                            } else {
+                                Res.string.recognised_as_a_remote_signer
+                            }
+                        ),
                         style = MaterialTheme.typography.bodyMedium,
                     )
-                    Text(
-                        text = credential.config.relays.joinToString("\n"),
-                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    val transportDetail = if (isNip55) {
+                        credential.config.signerPackageName.orEmpty()
+                    } else {
+                        credential.config.relays.joinToString("\n")
+                    }
+                    if (transportDetail.isNotBlank()) {
+                        Text(
+                            text = transportDetail,
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                     TextField(
                         modifier = Modifier.fillMaxWidth(),
                         value = hostKeyBackup,

@@ -14,6 +14,15 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
 
+    <!-- Android 11+ package visibility for NIP-55 external signers such as Amber. -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.BROWSABLE" />
+            <data android:scheme="nostrsigner" />
+        </intent>
+    </queries>
+
     <!-- No backups and no device-to-device transfer: aux.db holds FROST shares in
          plaintext, and a copied share cannot be rotated away from. See
          res/xml/data_extraction_rules.xml and docs/frost-share-refresh.md, Phase 5. -->

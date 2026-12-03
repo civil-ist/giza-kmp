@@ -28,35 +28,55 @@ import okio.SYSTEM
 import okio.buffer
 import okio.use
 
+/** Transport backing an external Nostr signer identity. */
+enum class RemoteSignerKind {
+    /** Remote NIP-46 Nostr Connect signer over kind:24133 bunker relays (`bunker://` or QR). */
+    NIP46,
+    /** Same-device Android NIP-55 signer app (e.g., Amber) over ContentResolver / Intents. */
+    NIP55,
+}
+
 /**
- * Everything this device needs to talk to a NIP-46 remote signer (such as Amber) for one
- * Nostr identity, plus its device-local [hostKeySeed] for ChillDKG, NIP-4E inbox DKG, and
- * confederation host keys.
+ * Everything this device needs to talk to an external Nostr signer (NIP-46 remote bunker or
+ * Android NIP-55 signer app such as Amber) for one Nostr identity, plus its device-local
+ * [hostKeySeed] for ChillDKG, NIP-4E inbox DKG, and confederation host keys.
  *
- * Separating [clientPrivateKey] (the NIP-46 transport key) from [hostKeySeed] lets a user
- * restore their explicit host-key backup after re-pairing or rotating the bunker connection.
- * Without that backup, a fresh pairing is a new host identity by design.
+ * Separating transport credentials ([clientPrivateKey] / [signerPackageName]) from [hostKeySeed]
+ * lets a user restore their explicit host-key backup after re-pairing or switching signer
+ * transport. Without that backup, a fresh pairing is a new host identity by design.
  */
 data class RemoteSignerConfig(
     /** The user's actual Nostr x-only public key (64 lowercase hex), returned by `get_public_key`. */
     val userPublicKey: HexKey,
-    /** The remote signer's pubkey (64 lowercase hex), which may differ from [userPublicKey]. */
-    val remoteSignerPublicKey: HexKey,
-    /** Bunker relay URLs used to exchange kind:24133 RPC events with the remote signer. */
-    val relays: List<String>,
-    /** Ephemeral/local client keypair used to encrypt and sign kind:24133 RPC requests. */
-    val clientPrivateKey: PrivateKey,
+    /** The remote signer's pubkey (64 lowercase hex), which may differ from [userPublicKey] for NIP-46. */
+    val remoteSignerPublicKey: HexKey = userPublicKey,
+    /** Bunker relay URLs used to exchange kind:24133 RPC events (required for [RemoteSignerKind.NIP46]). */
+    val relays: List<String> = emptyList(),
+    /** Ephemeral/local client keypair used for NIP-46 kind:24133 RPC (null for [RemoteSignerKind.NIP55]). */
+    val clientPrivateKey: PrivateKey? = null,
     /** 32-byte device-local secret used to derive ChillDKG / Inbox / Confederation host keys. */
     val hostKeySeed: ByteArray,
     /** Optional pairing secret from a `bunker://` URI or `nostrconnect://` handshake. */
     val secret: String? = null,
+    /** Signer transport kind; defaults to [RemoteSignerKind.NIP46] for backward compatibility. */
+    val signerKind: RemoteSignerKind = RemoteSignerKind.NIP46,
+    /** Android package name of the installed NIP-55 signer app (required for [RemoteSignerKind.NIP55]). */
+    val signerPackageName: String? = null,
 ) {
     init {
         require(isValidPublicKey(userPublicKey)) { "userPublicKey must be a valid lowercase secp256k1 x-only public key" }
-        require(isValidPublicKey(remoteSignerPublicKey)) { "remoteSignerPublicKey must be a valid lowercase secp256k1 x-only public key" }
-        require(relays.isNotEmpty()) { "remote signer must have at least one relay" }
-        require(clientPrivateKey.isValid()) { "clientPrivateKey must be a valid secp256k1 private key" }
         require(hostKeySeed.size == 32) { "hostKeySeed must be 32 bytes" }
+        when (signerKind) {
+            RemoteSignerKind.NIP46 -> {
+                require(isValidPublicKey(remoteSignerPublicKey)) { "remoteSignerPublicKey must be a valid lowercase secp256k1 x-only public key" }
+                require(relays.isNotEmpty()) { "NIP-46 remote signer must have at least one relay" }
+                require(clientPrivateKey != null && clientPrivateKey.isValid()) { "clientPrivateKey must be a valid secp256k1 private key" }
+                require(signerPackageName == null) { "NIP-46 remote signer must not carry a NIP-55 package name" }
+            }
+            RemoteSignerKind.NIP55 -> {
+                require(!signerPackageName.isNullOrBlank()) { "NIP-55 external signer requires a non-blank Android package name" }
+            }
+        }
     }
 
     override fun equals(other: Any?): Boolean {
@@ -67,24 +87,47 @@ data class RemoteSignerConfig(
             relays == other.relays &&
             clientPrivateKey == other.clientPrivateKey &&
             hostKeySeed.contentEquals(other.hostKeySeed) &&
-            secret == other.secret
+            secret == other.secret &&
+            signerKind == other.signerKind &&
+            signerPackageName == other.signerPackageName
     }
 
     override fun hashCode(): Int {
         var result = userPublicKey.hashCode()
         result = 31 * result + remoteSignerPublicKey.hashCode()
         result = 31 * result + relays.hashCode()
-        result = 31 * result + clientPrivateKey.hashCode()
+        result = 31 * result + (clientPrivateKey?.hashCode() ?: 0)
         result = 31 * result + hostKeySeed.contentHashCode()
         result = 31 * result + (secret?.hashCode() ?: 0)
+        result = 31 * result + signerKind.hashCode()
+        result = 31 * result + (signerPackageName?.hashCode() ?: 0)
         return result
     }
 
     /** Secrets must never reach a log. */
-    override fun toString(): String =
-        "RemoteSignerConfig(user=$userPublicKey, remote=$remoteSignerPublicKey, relays=${relays.size}, keys=<redacted>)"
+    override fun toString(): String = when (signerKind) {
+        RemoteSignerKind.NIP46 ->
+            "RemoteSignerConfig(kind=NIP46, user=$userPublicKey, remote=$remoteSignerPublicKey, relays=${relays.size}, keys=<redacted>)"
+        RemoteSignerKind.NIP55 ->
+            "RemoteSignerConfig(kind=NIP55, user=$userPublicKey, package=$signerPackageName, keys=<redacted>)"
+    }
 
     companion object {
+        fun nip55(
+            userPublicKey: HexKey,
+            signerPackageName: String,
+            hostKeySeed: ByteArray,
+        ): RemoteSignerConfig = RemoteSignerConfig(
+            userPublicKey = userPublicKey.lowercase(),
+            remoteSignerPublicKey = userPublicKey.lowercase(),
+            relays = emptyList(),
+            clientPrivateKey = null,
+            hostKeySeed = hostKeySeed,
+            secret = null,
+            signerKind = RemoteSignerKind.NIP55,
+            signerPackageName = signerPackageName.trim(),
+        )
+
         internal fun isValidHex32(hex: String): Boolean =
             hex.length == 64 && hex.all { it in '0'..'9' || it in 'a'..'f' }
 
@@ -132,27 +175,48 @@ class EncryptedRemoteSigners(
             require(RemoteSignerConfig.isValidPublicKey(publicKeyHex)) {
                 "stored remote signer is not filed under a valid x-only public key"
             }
-            require(RemoteSignerConfig.isValidPublicKey(entry.remoteSignerPublicKey)) {
-                "stored remoteSignerPublicKey is not a valid x-only public key"
-            }
-            val normalizedRelays = entry.relays
-                .map { it.trim() }
-                .filter { RelayUrlNormalizer.normalizeOrNull(it) != null }
-                .distinct()
-            require(normalizedRelays.isNotEmpty()) { "stored remote signer has no valid relays" }
-            val clientKey = PrivateKey.fromHex(entry.clientPrivateKey)
-            require(clientKey.isValid()) { "stored NIP-46 client key is not a valid secp256k1 secret" }
             require(RemoteSignerConfig.isValidHex32(entry.hostKeySeed)) {
                 "stored hostKeySeed is not 32-byte lowercase hex"
             }
-            publicKeyHex to RemoteSignerConfig(
-                userPublicKey = publicKeyHex,
-                remoteSignerPublicKey = entry.remoteSignerPublicKey,
-                relays = normalizedRelays,
-                clientPrivateKey = clientKey,
-                hostKeySeed = entry.hostKeySeed.hexToByteArray(),
-                secret = entry.secret,
-            )
+            val kind = runCatching { RemoteSignerKind.valueOf(entry.signerKind) }
+                .getOrElse { throw IllegalArgumentException("unknown remote signer kind=${entry.signerKind}") }
+            when (kind) {
+                RemoteSignerKind.NIP46 -> {
+                    val remotePub = entry.remoteSignerPublicKey
+                        ?: throw IllegalArgumentException("stored NIP-46 signer missing remoteSignerPublicKey")
+                    require(RemoteSignerConfig.isValidPublicKey(remotePub)) {
+                        "stored remoteSignerPublicKey is not a valid x-only public key"
+                    }
+                    val normalizedRelays = entry.relays
+                        .map { it.trim() }
+                        .filter { RelayUrlNormalizer.normalizeOrNull(it) != null }
+                        .distinct()
+                    require(normalizedRelays.isNotEmpty()) { "stored remote signer has no valid relays" }
+                    val clientKeyHex = entry.clientPrivateKey
+                        ?: throw IllegalArgumentException("stored NIP-46 signer missing clientPrivateKey")
+                    val clientKey = PrivateKey.fromHex(clientKeyHex)
+                    require(clientKey.isValid()) { "stored NIP-46 client key is not a valid secp256k1 secret" }
+                    publicKeyHex to RemoteSignerConfig(
+                        userPublicKey = publicKeyHex,
+                        remoteSignerPublicKey = remotePub,
+                        relays = normalizedRelays,
+                        clientPrivateKey = clientKey,
+                        hostKeySeed = entry.hostKeySeed.hexToByteArray(),
+                        secret = entry.secret,
+                        signerKind = RemoteSignerKind.NIP46,
+                        signerPackageName = null,
+                    )
+                }
+                RemoteSignerKind.NIP55 -> {
+                    val pkg = entry.signerPackageName?.trim()
+                    require(!pkg.isNullOrEmpty()) { "stored NIP-55 signer missing signerPackageName" }
+                    publicKeyHex to RemoteSignerConfig.nip55(
+                        userPublicKey = publicKeyHex,
+                        signerPackageName = pkg,
+                        hostKeySeed = entry.hostKeySeed.hexToByteArray(),
+                    )
+                }
+            }
         }.toMap()
     }
 
@@ -181,11 +245,13 @@ class EncryptedRemoteSigners(
 
     @Serializable
     private data class Entry(
-        val remoteSignerPublicKey: String,
-        val relays: List<String>,
-        val clientPrivateKey: String,
+        val remoteSignerPublicKey: String? = null,
+        val relays: List<String> = emptyList(),
+        val clientPrivateKey: String? = null,
         val hostKeySeed: String,
         val secret: String? = null,
+        val signerKind: String = RemoteSignerKind.NIP46.name,
+        val signerPackageName: String? = null,
     )
 
     companion object {
@@ -251,9 +317,11 @@ class EncryptedRemoteSigners(
                 Entry(
                     remoteSignerPublicKey = config.remoteSignerPublicKey,
                     relays = config.relays,
-                    clientPrivateKey = config.clientPrivateKey.value.toHex(),
+                    clientPrivateKey = config.clientPrivateKey?.value?.toHex(),
                     hostKeySeed = config.hostKeySeed.toHexKey(),
                     secret = config.secret,
+                    signerKind = config.signerKind.name,
+                    signerPackageName = config.signerPackageName,
                 )
             }
             val payload = json.encodeToString(entries)

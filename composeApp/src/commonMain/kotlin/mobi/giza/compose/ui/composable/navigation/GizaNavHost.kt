@@ -725,6 +725,11 @@ fun GizaNavHost(
                     writeRemoteSigner = { config -> sovereignWalletViewModel.writeRemoteSigner(config) },
                     connectBunkerUri = { uri -> runtime.remoteSignerPool.connectBunkerUri(uri) },
                     startNostrConnectPairing = { relays -> runtime.remoteSignerPool.startNostrConnectPairing(relays) },
+                    connectNip55Signer = if (mobi.giza.compose.identity.remote.isNip55SignerAvailable()) {
+                        { mobi.giza.compose.identity.remote.connectNip55Signer() }
+                    } else {
+                        null
+                    },
                     onNavigateBack = {
                         navController.popBackStack()
                     },

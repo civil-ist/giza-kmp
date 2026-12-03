@@ -1032,4 +1032,6 @@
     <string name="back_up_group_host_key_description">Keep this 64-character secret with your personal-key backup. It restores existing threshold-group host keys after re-pairing or converting this profile to a local key.</string>
     <string name="copy_group_host_key">Copy group host key</string>
     <string name="group_host_key_copied">Group host key copied</string>
+    <string name="sign_in_with_external_signer">Sign in with external signer</string>
+    <string name="recognised_as_an_external_signer">External signer on this device. Your key stays in the signer app and never enters Giza.</string>
 </resources>
