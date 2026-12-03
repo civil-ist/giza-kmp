@@ -40,11 +40,11 @@ object ConfederationChangeFollowThrough {
     private val LOOK_AGAIN: Duration = 1.minutes
 
     /** Looks at every change this device holds, every [LOOK_AGAIN], for as long as it runs. */
-    suspend fun observe(database: GizaDatabase, keyPair: KeyPair) {
-        val secret = keyPair.privKey ?: return
+    suspend fun observe(database: GizaDatabase, keyPair: KeyPair, actor: ConfederationActor? = null) {
+        val activeActor = actor ?: keyPair.privKey?.let(ConfederationActor::local) ?: return
         val me = keyPair.pubKey.toHexKey()
         while (true) {
-            runCatching { sweep(database, me, secret) }.onFailure {
+            runCatching { sweep(database, me, activeActor) }.onFailure {
                 if (it is CancellationException) throw it
                 logger.e("Could not follow proposals through", it)
             }
@@ -54,8 +54,12 @@ object ConfederationChangeFollowThrough {
 
     /** One look at every change this device holds. Returns the attempts it started. */
     suspend fun sweep(database: GizaDatabase, userPublicKey: HexKey, nostrPrivateKey: ByteArray, now: Instant = Clock.System.now()): List<ConfederationSigningAttempt> =
+        sweep(database, userPublicKey, ConfederationActor.local(nostrPrivateKey), now)
+
+    /** Suspending [ConfederationActor] variant supporting both local keys and NIP-46 remote signers. */
+    suspend fun sweep(database: GizaDatabase, userPublicKey: HexKey, actor: ConfederationActor, now: Instant = Clock.System.now()): List<ConfederationSigningAttempt> =
         database.confederationDao().getChanges().mapNotNull { row ->
-            runCatching { takeNextStep(database, row.id, userPublicKey, nostrPrivateKey, now) }
+            runCatching { takeNextStep(database, row.id, userPublicKey, actor, now) }
                 .onFailure { if (it is CancellationException) throw it; logger.e("Could not follow ${row.id.take(8)} through", it) }
                 .getOrNull()
         }
@@ -69,6 +73,15 @@ object ConfederationChangeFollowThrough {
         changeId: HexKey,
         userPublicKey: HexKey,
         nostrPrivateKey: ByteArray,
+        now: Instant = Clock.System.now(),
+    ): ConfederationSigningAttempt? = takeNextStep(database, changeId, userPublicKey, ConfederationActor.local(nostrPrivateKey), now)
+
+    /** Suspending [ConfederationActor] variant of [takeNextStep]. */
+    suspend fun takeNextStep(
+        database: GizaDatabase,
+        changeId: HexKey,
+        userPublicKey: HexKey,
+        actor: ConfederationActor,
         now: Instant = Clock.System.now(),
     ): ConfederationSigningAttempt? = mutex.withLock {
         val change = ConfederationProfileManager.change(database, changeId) ?: return@withLock null
@@ -94,7 +107,7 @@ object ConfederationChangeFollowThrough {
 
         logger.i("Starting the confederation's signing of change ${changeId.take(8)}, place $place, after ${failures.size} failed attempt(s)")
         ConfederationSigningManager.propose(
-            database, held.confederation.id, userPublicKey, change.event.kind, change.event.tags, change.event.content, nostrPrivateKey,
+            database, held.confederation.id, userPublicKey, change.event.kind, change.event.tags, change.event.content, actor,
             createdAt = change.event.createdAt, vouchers = vouchers,
         )
     }

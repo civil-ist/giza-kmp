@@ -2,6 +2,14 @@ package mobi.giza.compose.managers
 
 import androidx.room3.Room
 import com.vitorpamplona.quartz.nip01Core.core.Event
+import com.vitorpamplona.quartz.nip01Core.core.hexToByteArray
+import com.vitorpamplona.quartz.nip01Core.crypto.EventHasher
+import com.vitorpamplona.quartz.nip01Core.crypto.Nip01Crypto
+import com.vitorpamplona.quartz.nip01Core.relay.normalizer.NormalizedRelayUrl
+import kotlin.time.Instant
+import mobi.giza.compose.database.model.GroupSignedEvent
+import mobi.giza.compose.extensions.toHex
+import mobi.giza.compose.nostr.inbox.InboxAnnouncement
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -212,5 +220,142 @@ class ConfederationStorageJvmTest {
         assertEquals(emptyList(), dao.getCeremonyHeardForSession("3".repeat(64)), "no ceremony here claimed it within the floor")
         kotlin.test.assertNotNull(dao.getCeremonyHeardForSession("4".repeat(64)).singleOrNull(), "no ceremony yet, but recent: its owner may still join")
         assertEquals(2, dao.getCeremonyHeardForProposal(proposal.id).size)
+    }
+
+    private fun signedAnnouncement(groupKey: fr.acinq.bitcoin.PrivateKey, inboxKeyHex: String, createdAt: Long): Event {
+        val pubKey = groupKey.xOnlyPublicKey().value.toHex()
+        val template = InboxAnnouncement.keyTemplate(inboxKeyHex, createdAt)
+        val id = EventHasher.hashId(pubKey, template.createdAt, template.kind, template.tags, template.content)
+        val sig = Nip01Crypto.sign(id.hexToByteArray(), groupKey.value.toByteArray()).toHex()
+        return Event(id, pubKey, template.createdAt, template.kind, template.tags, template.content, sig)
+    }
+
+    private fun signedRelays(groupKey: fr.acinq.bitcoin.PrivateKey, relay: String, createdAt: Long): Event {
+        val pubKey = groupKey.xOnlyPublicKey().value.toHex()
+        val template = InboxAnnouncement.relaysTemplate(listOf(NormalizedRelayUrl(relay)), createdAt)
+        val id = EventHasher.hashId(pubKey, template.createdAt, template.kind, template.tags, template.content)
+        val sig = Nip01Crypto.sign(id.hexToByteArray(), groupKey.value.toByteArray()).toHex()
+        return Event(id, pubKey, template.createdAt, template.kind, template.tags, template.content, sig)
+    }
+
+    @Test
+    fun `InboxReplies recipientOf prefers newer verified GroupSignedEvent 10044 over stale NostrEvent`() = runBlocking {
+        room(npub(1))
+        val gen0Key = npub(91)
+        val gen1Key = npub(92)
+        val old10044 = signedAnnouncement(agora, gen0Key, createdAt = 1_795_400_000)
+        val new10044 = signedAnnouncement(agora, gen1Key, createdAt = 1_795_500_000)
+
+        db.nostrEventDao().upsert(NostrEvent.fromEvent(old10044)!!)
+        assertEquals(gen0Key, InboxReplies.recipientOf(db, npub(1)).encryptionKey)
+
+        db.groupSignedEventDao().upsert(
+            GroupSignedEvent(
+                id = new10044.id,
+                chatRoomId = npub(1),
+                publicKey = new10044.pubKey,
+                kind = new10044.kind,
+                tags = new10044.tags,
+                content = new10044.content,
+                signature = new10044.sig,
+                createdAt = Instant.fromEpochSeconds(new10044.createdAt),
+            )
+        )
+        val recipient = InboxReplies.recipientOf(db, npub(1))
+        assertEquals(gen1Key, recipient.encryptionKey, "newer rotated GroupSignedEvent 10044 must override stale NostrEvent")
+        assertEquals(new10044.id, recipient.announcement?.id)
+    }
+
+    @Test
+    fun `InboxReplies recipientOf skips an invalid newest relay announcement`() = runBlocking {
+        val valid = signedAnnouncement(agora, npub(91), createdAt = 1_795_400_000)
+        val invalidNewest = signedAnnouncement(agora, npub(92), createdAt = 1_795_500_000).let {
+            Event(it.id, it.pubKey, it.createdAt, it.kind, it.tags, it.content, valid.sig)
+        }
+        db.nostrEventDao().upsert(NostrEvent.fromEvent(valid)!!)
+        db.nostrEventDao().upsert(
+            NostrEvent(
+                id = invalidNewest.id,
+                pubKey = invalidNewest.pubKey,
+                kind = invalidNewest.kind,
+                tags = invalidNewest.tags,
+                content = invalidNewest.content,
+                sig = invalidNewest.sig,
+                createdAt = Instant.fromEpochSeconds(invalidNewest.createdAt),
+            )
+        )
+
+        assertEquals(npub(91), InboxReplies.recipientOf(db, npub(1)).encryptionKey)
+    }
+
+    @Test
+    fun `InboxReplies recipientOf skips an invalid newest local announcement`() = runBlocking {
+        room(npub(1))
+        val valid = signedAnnouncement(agora, npub(91), createdAt = 1_795_400_000)
+        val invalidNewest = signedAnnouncement(agora, npub(92), createdAt = 1_795_500_000).let {
+            Event(it.id, it.pubKey, it.createdAt, it.kind, it.tags, it.content, valid.sig)
+        }
+        listOf(valid, invalidNewest).forEach { event ->
+            db.groupSignedEventDao().upsert(
+                GroupSignedEvent(
+                    id = event.id,
+                    chatRoomId = npub(1),
+                    publicKey = event.pubKey,
+                    kind = event.kind,
+                    tags = event.tags,
+                    content = event.content,
+                    signature = event.sig,
+                    createdAt = Instant.fromEpochSeconds(event.createdAt),
+                )
+            )
+        }
+
+        assertEquals(npub(91), InboxReplies.recipientOf(db, npub(1)).encryptionKey)
+    }
+
+    @Test
+    fun `InboxReplies recipientOf breaks equal timestamp ties by event id`() = runBlocking {
+        val first = signedAnnouncement(agora, npub(91), createdAt = 1_795_400_000)
+        val second = signedAnnouncement(agora, npub(92), createdAt = 1_795_400_000)
+        listOf(first, second).forEach { db.nostrEventDao().upsert(NostrEvent.fromEvent(it)!!) }
+        val expected = listOf(first, second).maxBy { it.id }
+
+        assertEquals(expected.let { InboxAnnouncement.announcedKeyOf(it) }, InboxReplies.recipientOf(db, npub(1)).encryptionKey)
+    }
+
+    @Test
+    fun `InboxReplies announcedRelaysOf uses the newer relay generation over a stale local one`() = runBlocking {
+        room(npub(1))
+        val oldLocal = signedRelays(agora, "wss://old.example", createdAt = 1_795_400_000)
+        val newRelay = signedRelays(agora, "wss://new.example", createdAt = 1_795_500_000)
+        db.groupSignedEventDao().upsert(
+            GroupSignedEvent(
+                id = oldLocal.id,
+                chatRoomId = npub(1),
+                publicKey = oldLocal.pubKey,
+                kind = oldLocal.kind,
+                tags = oldLocal.tags,
+                content = oldLocal.content,
+                signature = oldLocal.sig,
+                createdAt = Instant.fromEpochSeconds(oldLocal.createdAt),
+            )
+        )
+        db.nostrEventDao().upsert(NostrEvent.fromEvent(newRelay)!!)
+
+        assertEquals(listOf("wss://new.example/"), InboxReplies.announcedRelaysOf(db, npub(1)).map { it.url })
+    }
+
+    @Test
+    fun `askAboutGroups still refreshes relays when an older 10044 is already cached`() = runBlocking {
+        val stale10044 = signedAnnouncement(agora, npub(91), createdAt = 1_795_400_000)
+        db.nostrEventDao().upsert(NostrEvent.fromEvent(stale10044)!!)
+        assertTrue(InboxReplies.hasAnnouncedKey(db, npub(1)))
+
+        file(agora, proposal)
+        ConfederationManager.askAboutGroups(db, proposal.id, npub(9))
+        val authors = db.synchronizeNostrEventRequestDao().getAll()
+            .flatMap { it.synchronizationFilters.flatMap { f -> f.authors.orEmpty().toList() } }
+            .toSet()
+        assertTrue(npub(1) in authors, "askAboutGroups must still refresh groups with cached 10044 in case of inbox key rotation")
     }
 }

@@ -13,6 +13,7 @@ import mobi.giza.compose.AppLifecycle
 import mobi.giza.compose.ExperimentalFeatures
 import mobi.giza.compose.GizaGlobal
 import mobi.giza.compose.GizaRuntime
+import mobi.giza.compose.identity.remote.Nip55AndroidBridge
 
 /** This datastore persists preferences across node ids. */
 val Context.globalPrefs: DataStore<Preferences> by preferencesDataStore(name = "globalprefs")
@@ -36,6 +37,7 @@ class GizaApplication: Application() {
         // Nobody is looking until an activity says so. A process started for the background sync
         // has no activity at all, and the pass declines to run while the app is "visible".
         AppLifecycle.enteredBackground()
+        Nip55AndroidBridge.init(applicationContext)
 
         phoenixGlobal = PhoenixGlobal(PlatformContext(applicationContext))
         globalPrefs = GlobalPrefs(applicationContext.globalPrefs)

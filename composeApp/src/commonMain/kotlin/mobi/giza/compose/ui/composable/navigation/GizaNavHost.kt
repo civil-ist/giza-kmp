@@ -1,5 +1,6 @@
 package mobi.giza.compose.ui.composable.navigation
 
+import com.vitorpamplona.quartz.nip46RemoteSigner.signer.NostrSignerRemote
 import mobi.giza.compose.ui.composable.navigation.routes.DisappearingMessagesRoute
 import mobi.giza.compose.ui.composable.DisappearingMessagesScreen
 import mobi.giza.compose.database.repository.DisappearingSettingsStore
@@ -203,6 +204,7 @@ fun GizaNavHost(
         factory = SovereignWalletViewModel.factory(
             phoenixGlobal = phoenixGlobal,
             activeIdentityState = runtime.activeIdentity,
+            remoteSignerPool = runtime.remoteSignerPool,
         )
     )
 
@@ -395,6 +397,7 @@ fun GizaNavHost(
             activeIdentityStateFlow = sovereignWalletViewModel.activeIdentity,
             forgetNostrCredential = { identity -> sovereignWalletViewModel.forgetNostrCredential(identity) },
             hideIdentityMetadata = { identity -> sovereignWalletViewModel.hideIdentityMetadata(identity) },
+            logoutRemoteSigner = { identity -> (identity.remoteSigner as? NostrSignerRemote)?.logout() },
             onSignedOut = {
                 sovereignWalletViewModel.forgetDefaultIdentity()
                 sovereignWalletViewModel.listIdentities {
@@ -719,6 +722,14 @@ fun GizaNavHost(
                         )
                     },
                     writeRecoveryCode = { code -> sovereignWalletViewModel.writeRecoveryCode(code) },
+                    writeRemoteSigner = { config -> sovereignWalletViewModel.writeRemoteSigner(config) },
+                    connectBunkerUri = { uri -> runtime.remoteSignerPool.connectBunkerUri(uri) },
+                    startNostrConnectPairing = { relays -> runtime.remoteSignerPool.startNostrConnectPairing(relays) },
+                    connectNip55Signer = if (mobi.giza.compose.identity.remote.isNip55SignerAvailable()) {
+                        { mobi.giza.compose.identity.remote.connectNip55Signer() }
+                    } else {
+                        null
+                    },
                     onNavigateBack = {
                         navController.popBackStack()
                     },

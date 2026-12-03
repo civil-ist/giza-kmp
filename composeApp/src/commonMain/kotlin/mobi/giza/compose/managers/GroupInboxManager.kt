@@ -1,5 +1,6 @@
 package mobi.giza.compose.managers
 
+import mobi.giza.compose.nostr.DirectMessagePeerSync
 import mobi.giza.compose.nostr.DisappearingMessages
 import co.touchlab.kermit.Logger
 import com.vitorpamplona.quartz.nip01Core.core.Event
@@ -48,6 +49,8 @@ object GroupInboxManager {
         userPublicKey: HexKey,
         /** The identity's key, to act on a confederation's signing at once (docs/confederation-room-removal.md, D4); without it, what comes is only filed. */
         nostrPrivateKey: ByteArray? = null,
+        /** Optional async actor for remote-signer identities when [nostrPrivateKey] is null. */
+        actor: ConfederationActor? = null,
     ): GroupInboxMessage? {
         if (wrap.kind != InboxWrap.KIND) return null
         val tagged = InboxWrap.recipientOf(wrap)?.lowercase() ?: return null
@@ -65,7 +68,7 @@ object GroupInboxManager {
             GroupInboxWrap(id = wrap.id, chatRoomId = roomId, wrapJson = wrap.toJson(), wrapCreatedAt = wrap.createdAt)
         )
         if (inserted < 0 && database.groupInboxDao().getWrap(wrap.id)?.openedGeneration != null) return null
-        return open(database, roomId, userPublicKey, wrap, keys, nostrPrivateKey)
+        return open(database, roomId, userPublicKey, wrap, keys, actor ?: nostrPrivateKey?.let(ConfederationActor::local))
     }
 
     /**
@@ -88,7 +91,7 @@ object GroupInboxManager {
         userPublicKey: HexKey,
         wrap: Event,
         keys: List<InboxKey>,
-        nostrPrivateKey: ByteArray? = null,
+        actor: ConfederationActor? = null,
     ): GroupInboxMessage? {
         val secrets = keys.map { it.secretKey!!.hexToByteArray() }
         val (index, seal) = InboxWrap.open(wrap, secrets) ?: return null
@@ -106,23 +109,27 @@ object GroupInboxManager {
         // A confederation's signing, carried here by another group's admin: the confederation's to
         // act on, not a conversation in the inbox (docs/confederation-room-removal.md, D4).
         if (rumor.kind == ConfederationSigningEvents.CARRIED) {
-            ConfederationSigningManager.receiveFromInbox(database, roomId, rumor, userPublicKey, nostrPrivateKey)
+            ConfederationSigningManager.receiveFromInbox(database, roomId, rumor, userPublicKey, actor)
             database.groupInboxDao().markOpened(wrap.id, key.generation)
             return null
         }
         // A confederation's key ceremony, carried here by another group's admin: the ceremony's to
         // act on, not a conversation in the inbox (docs/confederation-dkg-inboxes.md, Phase 4).
         if (rumor.kind == ConfederationRitualEvents.CARRIED) {
-            ConfederationRitualManager.receiveFromInbox(database, roomId, rumor, userPublicKey, nostrPrivateKey)
+            ConfederationRitualManager.receiveFromInbox(database, roomId, rumor, userPublicKey, actor)
             database.groupInboxDao().markOpened(wrap.id, key.generation)
             return null
         }
         // A confederation's statement, from one group to the others it names: the confederation's
         // to file, not a conversation in the inbox (docs/confederation-without-coordinator.md, D7).
         if (ConfederationStatements.isStatementKind(rumor.kind)) {
-            if (ConfederationManager.recordStatement(database, rumor, opened.seal, roomId) && rumor.kind == ConfederationKinds.PROPOSAL) {
-                runCatching { ConfederationManager.askAboutGroups(database, rumor.id, userPublicKey) }
-                    .onFailure { logger.w(throwable = it) { "Could not ask about the groups of ${rumor.id.take(8)}" } }
+            if (ConfederationManager.recordStatement(database, rumor, opened.seal, roomId)) {
+                if (rumor.kind == ConfederationKinds.PROPOSAL) {
+                    runCatching { ConfederationManager.askAboutGroups(database, rumor.id, userPublicKey) }
+                        .onFailure { logger.w(throwable = it) { "Could not ask about the groups of ${rumor.id.take(8)}" } }
+                } else {
+                    refreshSenderInboxIfRotated(database, opened, userPublicKey)
+                }
             }
             database.groupInboxDao().markOpened(wrap.id, key.generation)
             return null
@@ -130,7 +137,9 @@ object GroupInboxManager {
         // A formed confederation's groups deciding its profile: the confederation's to file, as
         // the formation's statements are (docs/confederation-profile.md, D2 and D3).
         if (rumor.kind in ConfederationKinds.CHANGE_KINDS) {
-            ConfederationProfileManager.recordStatement(database, rumor, opened.seal, roomId)
+            if (ConfederationProfileManager.recordStatement(database, rumor, opened.seal, roomId)) {
+                refreshSenderInboxIfRotated(database, opened, userPublicKey)
+            }
             database.groupInboxDao().markOpened(wrap.id, key.generation)
             return null
         }
@@ -185,5 +194,25 @@ object GroupInboxManager {
             )
         )
         logger.i("Forgot the inbox of ${chatRoomId.take(8)}: no longer an admin")
+    }
+
+    /**
+     * When a group sends a sealed statement with a newer `n` inbox key than this device cached,
+     * queues a `kind:0/10044/10050` refresh so replies and endorsements seal to its rotated key.
+     */
+    private suspend fun refreshSenderInboxIfRotated(
+        database: GizaDatabase,
+        opened: InboxSeal.Opened,
+        ownerPublicKey: HexKey?,
+    ) {
+        val sender = opened.seal.pubKey
+        val cached = InboxReplies.recipientOf(database, sender)
+        if (cached.announcement != null && cached.encryptionKey.equals(opened.senderEncryptionKey, ignoreCase = true)) return
+        runCatching {
+            database.synchronizeNostrEventRequestDao().insert(
+                DirectMessagePeerSync.profileRequests(sender, DirectMessagePeerSync.GROUP_KINDS)
+                    .map { it.copy(ownerPublicKey = it.ownerPublicKey ?: ownerPublicKey) }
+            )
+        }.onFailure { logger.w(throwable = it) { "Could not refresh inbox announcement for ${sender.take(8)}" } }
     }
 }

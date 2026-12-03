@@ -11,11 +11,22 @@ import com.vitorpamplona.quartz.nip01Core.core.Kind
 import com.vitorpamplona.quartz.nip01Core.core.toHexKey
 import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
 import com.vitorpamplona.quartz.nip01Core.relay.normalizer.NormalizedRelayUrl
+import com.vitorpamplona.quartz.nip01Core.signers.NostrSigner
 import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerInternal
 import com.vitorpamplona.quartz.nip01Core.tags.people.PTag
 import com.vitorpamplona.quartz.nip59Giftwrap.wraps.GiftWrapEvent
 import kotlin.time.Clock
 import kotlin.time.Instant
+
+/**
+ * A gift wrap that was already unsealed and decrypted outside a Room `@Transaction`
+ * (e.g., via a NIP-46 remote signer so SQLite write locks are never held across network waits).
+ */
+data class PreOpenedGiftWrap(
+    val giftWrapMessageId: HexKey,
+    val seal: GiftWrapSeal,
+    val payload: GiftWrapPayload,
+)
 
 @Entity(
     foreignKeys = [
@@ -114,6 +125,14 @@ data class GiftWrapMessage(
     suspend fun decryptGiftWrapSeal(
         keyPair: KeyPair
     ): GiftWrapSeal? {
+        val priv = keyPair.privKey ?: return null
+        return decryptGiftWrapSeal(NostrSignerInternal(keyPair = KeyPair(privKey = priv)))
+    }
+
+    /** Suspending [NostrSigner] variant supporting both local keys and NIP-46 remote signers. */
+    suspend fun decryptGiftWrapSeal(
+        signer: NostrSigner
+    ): GiftWrapSeal? {
         if (kind == GiftWrapEvent.KIND) {
             val giftWrapEvent = GiftWrapEvent(
                 id = id,
@@ -133,19 +152,11 @@ data class GiftWrapMessage(
             giftWrapEvent.recipientPubKey()?.let { recipientPublicKey ->
                 logger.d("Recipient PublicKey: $recipientPublicKey")
 
-                if (!recipientPublicKey.equals(keyPair.pubKey.toHexKey(), ignoreCase = true)) {
-                    // Not ours to open, and no key we hold ever will be: the wrap is
-                    // encrypted to the recipient with a one-off key that
-                    // GiftWrapEvent.create() discards, so not even the sender can
-                    // unwrap their own gift wrap.
+                if (!recipientPublicKey.equals(signer.pubKey, ignoreCase = true)) {
                     logger.d("GiftWrap $id is addressed to $recipientPublicKey, not to us")
                 } else {
-                    val nostrSigner = NostrSignerInternal(
-                        keyPair = KeyPair(privKey = keyPair.privKey)
-                    )
-
                     giftWrapEvent.unwrapOrNull(
-                        nostrSigner
+                        signer
                     )?.let { giftWrapSeal ->
 
                         logger.d("giftWrapSeal: ${giftWrapSeal.toJson()}")
@@ -156,10 +167,6 @@ data class GiftWrapMessage(
                             tags = giftWrapSeal.tags,
                             createdAt = Instant.fromEpochSeconds(giftWrapSeal.createdAt),
                             signature = giftWrapSeal.sig,
-                            // The wrap this came out of. The column existed and was never
-                            // written, so nothing could say which wraps had been opened;
-                            // the inbox sweep asks exactly that. A seal from before this
-                            // reads back null, is swept once, and comes back with the link.
                             giftWrapMessageId = id,
                         )
                     }

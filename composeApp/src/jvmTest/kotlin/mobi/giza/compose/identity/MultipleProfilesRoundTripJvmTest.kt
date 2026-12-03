@@ -145,6 +145,7 @@ class MultipleProfilesRoundTripJvmTest {
             userPrefs = dataStoreManager.loadUserPrefsForWallet(stored.id),
             internalPrefs = dataStoreManager.loadInternalPrefsForWallet(stored.id),
         )
+        is StoredIdentity.RemoteSigner -> error("unexpected remote signer in mnemonic/secret round-trip test")
     }
 
     /** Whether a navigation state is about [publicKey]'s account, whichever step it is at. */

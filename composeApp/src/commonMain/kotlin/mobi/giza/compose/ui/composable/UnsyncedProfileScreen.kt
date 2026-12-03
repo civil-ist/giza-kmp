@@ -103,6 +103,7 @@ fun UnsyncedProfileScreen(
                 nostrRepository = nostrRepository,
                 forgetNostrCredential = it.forgetNostrCredential,
                 hideIdentityMetadata = it.hideIdentityMetadata,
+                logoutRemoteSigner = it.logoutRemoteSigner,
             ),
         )
     }

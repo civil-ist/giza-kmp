@@ -71,6 +71,7 @@ import mobi.giza.compose.ui.composable.navigation.routes.ProfilesRoute
 import mobi.giza.compose.resources.sign_out_of_this_profile_question
 import mobi.giza.compose.resources.could_not_sign_out_please_try_again
 import mobi.giza.compose.identity.Identity
+import mobi.giza.compose.identity.IdentityKind
 import mobi.giza.compose.identity.IdentityWriter
 import mobi.giza.compose.ui.composable.widgets.dialogs.SignOutOfReadOnlyDialog
 import mobi.giza.compose.ui.composable.widgets.rememberNotifier
@@ -115,6 +116,7 @@ fun ActiveProfileScreen(
                 nostrRepository = nostrRepository,
                 forgetNostrCredential = it.forgetNostrCredential,
                 hideIdentityMetadata = it.hideIdentityMetadata,
+                logoutRemoteSigner = it.logoutRemoteSigner,
             ),
         )
     }
@@ -438,13 +440,15 @@ fun ActiveProfileScreen(
                                 // keeps routing to the pending screen -- removing a seed is
                                 // a wallet question, and an nsec has its own forget under
                                 // key recovery.
+                                val activeKind = signOut?.activeIdentityStateFlow?.collectAsState()?.value?.kind
+                                val canSignOut = !canSign || activeKind == IdentityKind.RemoteSigner
                                 TextButton(
                                     colors = ButtonDefaults.textButtonColors(
                                         contentColor = MaterialTheme.colorScheme.error
                                     ),
                                     enabled = signOutState !is SignOutViewModel.State.InProgress,
                                     onClick = {
-                                        if (!canSign && signOutViewModel != null) {
+                                        if (canSignOut && signOutViewModel != null) {
                                             signOutViewModel.askToSignOut()
                                         } else {
                                             onNavigateToRoute.invoke(
@@ -500,6 +504,7 @@ class SignOutDependencies(
     val activeIdentityStateFlow: StateFlow<Identity?>,
     val forgetNostrCredential: suspend (Identity) -> IdentityWriter.ForgetNostrCredentialResult,
     val hideIdentityMetadata: suspend (Identity) -> Unit,
+    val logoutRemoteSigner: suspend (Identity) -> Unit = {},
     /** The nav host's tail: re-list, and clear the active identity so startup shows the selector or Landing. */
     val onSignedOut: () -> Unit,
 )

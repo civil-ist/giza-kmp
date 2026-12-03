@@ -58,13 +58,24 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import mobi.giza.compose.ExperimentalFeatures
 import mobi.giza.compose.managers.ChillDkgRitualManager
+import mobi.giza.compose.managers.ConfederationActor
+import mobi.giza.compose.managers.ConfederationRitualManager
+import mobi.giza.compose.managers.ConfederationSigningManager
 import mobi.giza.compose.managers.FrostSigningManager
 import mobi.giza.compose.managers.ShareRefreshManager
 import mobi.giza.compose.managers.InboxKeyRitualManager
 import mobi.giza.compose.managers.InboxRotation
 import com.vitorpamplona.quartz.nip01Core.core.toHexKey
+import com.vitorpamplona.quartz.nip01Core.signers.NostrSigner
+import com.vitorpamplona.quartz.nip59Giftwrap.wraps.GiftWrapEvent
+import kotlinx.coroutines.CancellationException
+import mobi.giza.compose.database.model.PreOpenedGiftWrap
+import mobi.giza.compose.database.model.PendingMarmotDirectMessage
+import mobi.giza.compose.database.model.deferredRemoteDirectMessageMutex
 import mobi.giza.compose.identity.Identity
+import mobi.giza.compose.nostr.MarmotDirectMessage
 
 /**
  * @param activeIdentity whose requests the two fetch queues are stamped with. Every
@@ -85,6 +96,9 @@ class DatabaseNostrRepository(
         private const val DEFAULT_NEGENTROPY_LIMIT = 50
 
         private val storeNostrEventMutex = Mutex()
+
+        /** Serializes remote pre-open attempts; the stored/seal checks run again after waiting. */
+        private val remotePreOpenMutex = Mutex()
     }
 
     val logger = Logger.withTag(TAG)
@@ -135,15 +149,117 @@ class DatabaseNostrRepository(
         return database.negentropySynchronizeRequestDao().observeNegentropySynchronizeRequestsByStatusFor("pending", ownerPublicKey)
     }
 
-    override suspend fun reopenInbox(activeKeyPair: KeyPair): Int {
-        // Under the same lock as every other write through indexNostrEvent.
-        return storeNostrEventMutex.withLock {
-            database.nostrDao().reopenInbox(activeKeyPair)
+    private fun signerOf(activeKeyPair: KeyPair): NostrSigner? =
+        activeIdentity.value
+            ?.takeIf { it.nostrPublicKey.equals(activeKeyPair.pubKey.toHexKey(), ignoreCase = true) }
+            ?.signer
+
+    private fun hostKeySeedOf(activeKeyPair: KeyPair): ByteArray? =
+        activeIdentity.value
+            ?.takeIf { it.nostrPublicKey.equals(activeKeyPair.pubKey.toHexKey(), ignoreCase = true) }
+            ?.hostKeySeed
+            ?: activeKeyPair.privKey
+
+    /**
+     * When running with a NIP-46 remote signer (`activeKeyPair.privKey == null` and a [NostrSigner]
+     * is active for this identity), unwraps and unseals a gift wrap BEFORE acquiring
+     * [storeNostrEventMutex] or starting a Room `@Transaction`, so SQLite locks are never held
+     * while waiting on remote signer relays or user approval.
+     */
+    private suspend fun preOpenIfRemote(
+        nostrEvent: NostrEvent,
+        activeKeyPair: KeyPair,
+    ): PreOpenedGiftWrap? {
+        if (nostrEvent.kind != GiftWrapEvent.KIND || activeKeyPair.privKey != null) return null
+        val signer = signerOf(activeKeyPair) ?: return null
+        val wrap = nostrEvent.toGiftWrapMessageWithReceiverPTag() ?: return null
+        if (!wrap.isAddressedTo(activeKeyPair)) return null
+        if (database.disappearingDao().isTombstoned(nostrEvent.id)) return null
+        // An existing wrap without a seal is exactly the retry case after Amber was offline or
+        // denied an earlier attempt. The seal check, repeated after this mutex waits, is also
+        // what prevents a concurrent live/backfill pair from issuing the same two RPC calls.
+        if (database.giftWrapSealDao().countForMessage(wrap.id) > 0) return null
+
+        return try {
+            val seal = wrap.decryptGiftWrapSeal(signer) ?: return null
+            val payload = seal.decryptGiftWrapPayload(signer) ?: return null
+            PreOpenedGiftWrap(
+                giftWrapMessageId = wrap.id,
+                seal = seal,
+                payload = payload,
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            logger.w("Remote signer could not pre-open gift wrap ${nostrEvent.id}: ${e.message}")
+            null
         }
     }
 
+    override suspend fun reopenInbox(activeKeyPair: KeyPair): Int {
+        if (activeKeyPair.privKey != null) {
+            val hostKeySeed = hostKeySeedOf(activeKeyPair)
+            val signer = signerOf(activeKeyPair)
+            // Under the same lock as every other write through indexNostrEvent.
+            val opened = storeNostrEventMutex.withLock {
+                database.nostrDao().reopenInbox(
+                    activeKeyPair = activeKeyPair,
+                    hostKeySeed = hostKeySeed,
+                    signer = signer,
+                )
+            }
+            // A remote profile converted to local signing keeps the same deferred MLS work.
+            signer?.let { activeSigner ->
+                database.nostrDao().deferredRemoteDirectMessages().forEach { pending ->
+                    completeDirectMessageIfRemote(pending, activeKeyPair, activeSigner)
+                }
+            }
+            return opened
+        }
+        val signer = signerOf(activeKeyPair) ?: return 0
+        val hostKeySeed = hostKeySeedOf(activeKeyPair)
+        val me = activeKeyPair.pubKey.toHex()
+        val unopened = database.giftWrapMessageDao().getUnopenedAddressedTo(me)
+        // An empty personal inbox does not mean there is no deferred MLS work to reopen.
+        logger.i("Reopening ${unopened.size} gift wrap(s) addressed to $me via remote signer")
+
+        var opened = 0
+        for (wrap in unopened) {
+            val nostrEvent = database.nostrEventDao().getNostrEventById(wrap.nostrEventId) ?: continue
+            val relayURL = database.nostrEventRelayDao().getRelayUrls(nostrEvent.id).firstOrNull()
+                ?: Relays.DefaultDMRelayList.first().url
+            remotePreOpenMutex.withLock {
+                val preOpened = preOpenIfRemote(nostrEvent, activeKeyPair)
+                if (preOpened != null) {
+                    try {
+                        storeNostrEventMutex.withLock {
+                            database.nostrDao().reopenGiftWrap(
+                                nostrEvent = nostrEvent,
+                                relayURL = relayURL,
+                                activeKeyPair = activeKeyPair,
+                                preOpened = preOpened,
+                                hostKeySeed = hostKeySeed,
+                                signer = signer,
+                            )
+                        }
+                        if (database.giftWrapSealDao().countForMessage(wrap.id) > 0) opened++
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        logger.w("Gift wrap ${wrap.id} could not be reopened via remote signer", e)
+                    }
+                }
+            }
+        }
+        database.nostrDao().deferredRemoteDirectMessages().forEach { pending ->
+            completeDirectMessageIfRemote(pending, activeKeyPair, signer)
+        }
+        logger.i("Reopened $opened of ${unopened.size} gift wrap(s) for $me via remote signer")
+        return opened
+    }
+
     override suspend fun resumeRunningCeremonies(activeKeyPair: KeyPair): Int {
-        val privateKey = activeKeyPair.privKey ?: return 0
+        val privateKey = hostKeySeedOf(activeKeyPair) ?: return 0
 
         // Under the same lock as the inbound path that otherwise drives a ritual, so
         // a message arriving mid-sweep is not acted on twice at once.
@@ -687,23 +803,83 @@ class DatabaseNostrRepository(
         )
     }
 
+    /** Runs deferred NIP-46 work outside both the store mutex and Room, then files atomically. */
+    private suspend fun completeDirectMessageIfRemote(
+        pending: PendingMarmotDirectMessage?,
+        activeKeyPair: KeyPair,
+        signer: NostrSigner?,
+        groupEventId: HexKey? = null,
+    ) = deferredRemoteDirectMessageMutex.withLock {
+        if (signer == null) return@withLock
+        val work = pending ?: groupEventId?.let { id ->
+            database.nostrDao().deferredRemoteDirectMessages().firstOrNull { it.groupEventId == id }
+        } ?: return@withLock
+        if (!database.nostrDao().isDeferredRemoteDirectMessage(work)) return@withLock
+        try {
+            val delivery = MarmotDirectMessage.classify(work.wrap, signer, work.senderIdentity)
+            storeNostrEventMutex.withLock {
+                database.nostrDao().persistRemoteDirectMessage(work, activeKeyPair, delivery)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            // No final chat row is written, so signer-aware reindexing can retry this event.
+            logger.w("Could not open MLS direct message ${work.wrap.id} with the remote signer: ${e.message}")
+        }
+    }
+
+    /**
+     * For remote-signer identities (`activeKeyPair.privKey == null`), `NostrDao.storeNostrEvent`
+     * records carried confederation messages inside its `@Transaction` without making any NIP-46
+     * calls. This drains and advances any heard confederation ceremony or signing rounds AFTER
+     * both the Room transaction and [storeNostrEventMutex] have been released.
+     */
+    private suspend fun drainConfederationIfRemote(
+        nostrEvent: NostrEvent,
+        activeKeyPair: KeyPair,
+        hostKeySeed: ByteArray?,
+        signer: NostrSigner?,
+    ) {
+        if (!ExperimentalFeatures.confederation) return
+        if (activeKeyPair.privKey != null || nostrEvent.kind != GroupEvent.KIND) return
+        if (hostKeySeed == null || signer == null) return
+        val userPublicKey = activeKeyPair.pubKey.toHex()
+        val actor = ConfederationActor(hostKeySeed, signer)
+        try {
+            ConfederationRitualManager.drainHeard(database, userPublicKey, actor)
+            ConfederationSigningManager.drainHeard(database, userPublicKey, actor)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            logger.w("Could not drain confederation messages for remote signer: ${e.message}")
+        }
+    }
+
     override suspend fun saveNostrEvent(
         nostrEvent: NostrEvent,
         synchronizeNostrEventRequest: mobi.giza.compose.database.model.SynchronizeNostrEventRequest,
         synchronizationRelayURLs: List<String>,
         activeKeyPair: KeyPair,
     ) {
+        val hostKeySeed = hostKeySeedOf(activeKeyPair)
+        val signer = signerOf(activeKeyPair)
+        var pendingDirectMessage: PendingMarmotDirectMessage? = null
+        remotePreOpenMutex.withLock {
+            val preOpened = preOpenIfRemote(nostrEvent, activeKeyPair)
         storeNostrEventMutex.withLock {
             logger.d("saveNostrEvent: $nostrEvent")
             try {
-                database.nostrDao().storeNostrEvent(
+                pendingDirectMessage = database.nostrDao().storeNostrEvent(
                     nostrEvent.copy(
                         broadcastedAt = nostrEvent.createdAt,
                     ),
                     synchronizationRelayURLs = synchronizationRelayURLs,
                     relayURL = synchronizeNostrEventRequest.relayURL,
                     level = synchronizeNostrEventRequest.level,
-                    activeKeyPair = activeKeyPair
+                    activeKeyPair = activeKeyPair,
+                    preOpened = preOpened,
+                    hostKeySeed = hostKeySeed,
+                    signer = signer,
                 )
 
                 database.synchronizeNostrEventRequestDao().upsert(
@@ -717,6 +893,9 @@ class DatabaseNostrRepository(
             }
 
         }
+        }
+        completeDirectMessageIfRemote(pendingDirectMessage, activeKeyPair, signer, nostrEvent.id)
+        drainConfederationIfRemote(nostrEvent, activeKeyPair, hostKeySeed, signer)
     }
 
     override suspend fun saveNostrEvent(
@@ -725,20 +904,28 @@ class DatabaseNostrRepository(
         synchronizationRelayURLs: List<String>,
         activeKeyPair: KeyPair
     ) {
+        val hostKeySeed = hostKeySeedOf(activeKeyPair)
+        val signer = signerOf(activeKeyPair)
         // Under the same lock as the other overloads. storeNostrEvent reads the event, then
         // writes it and its indexes; two of those interleaving is a lost update. This path
         // used to skip the lock, which was survivable only while a single queue was the one
         // thing writing — a live subscription writing alongside a backfill is not that.
+        var pendingDirectMessage: PendingMarmotDirectMessage? = null
+        remotePreOpenMutex.withLock {
+            val preOpened = preOpenIfRemote(nostrEvent, activeKeyPair)
         storeNostrEventMutex.withLock {
             logger.d("saveNostrEvent: $nostrEvent")
 
             try {
-                database.nostrDao().storeNostrEvent(
+                pendingDirectMessage = database.nostrDao().storeNostrEvent(
                     nostrEvent,
                     relayURL = negentropySynchronizeRequest.relayURL,
                     synchronizationRelayURLs = synchronizationRelayURLs,
                     level = negentropySynchronizeRequest.level,
-                    activeKeyPair = activeKeyPair
+                    activeKeyPair = activeKeyPair,
+                    preOpened = preOpened,
+                    hostKeySeed = hostKeySeed,
+                    signer = signer,
                 )
 
                 database.negentropySynchronizeRequestDao().upsert(
@@ -750,6 +937,9 @@ class DatabaseNostrRepository(
                 logger.e("Failed to save nostr event ${nostrEvent.id}", e)
             }
         }
+        }
+        completeDirectMessageIfRemote(pendingDirectMessage, activeKeyPair, signer, nostrEvent.id)
+        drainConfederationIfRemote(nostrEvent, activeKeyPair, hostKeySeed, signer)
     }
 
     override suspend fun saveNostrEvent(
@@ -759,21 +949,32 @@ class DatabaseNostrRepository(
         level: Int,
         activeKeyPair: KeyPair
     ) {
+        val hostKeySeed = hostKeySeedOf(activeKeyPair)
+        val signer = signerOf(activeKeyPair)
+        var pendingDirectMessage: PendingMarmotDirectMessage? = null
+        remotePreOpenMutex.withLock {
+            val preOpened = preOpenIfRemote(nostrEvent, activeKeyPair)
         storeNostrEventMutex.withLock {
             logger.d("saveNostrEvent (live): $nostrEvent")
 
             try {
-                database.nostrDao().storeNostrEvent(
+                pendingDirectMessage = database.nostrDao().storeNostrEvent(
                     nostrEvent,
                     relayURL = relayURL,
                     synchronizationRelayURLs = synchronizationRelayURLs,
                     level = level,
-                    activeKeyPair = activeKeyPair
+                    activeKeyPair = activeKeyPair,
+                    preOpened = preOpened,
+                    hostKeySeed = hostKeySeed,
+                    signer = signer,
                 )
             } catch (e: Throwable) {
                 logger.e("Failed to save nostr event ${nostrEvent.id}", e)
             }
         }
+        }
+        completeDirectMessageIfRemote(pendingDirectMessage, activeKeyPair, signer, nostrEvent.id)
+        drainConfederationIfRemote(nostrEvent, activeKeyPair, hostKeySeed, signer)
     }
 
     /**

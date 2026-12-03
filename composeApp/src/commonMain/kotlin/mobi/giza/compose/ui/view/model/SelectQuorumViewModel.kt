@@ -195,9 +195,9 @@ class SelectQuorumViewModel(
             return
         }
 
-        // The ceremony needs the secret itself, not a key pair: the ChillDKG host key
-        // is derived from it rather than being it.
-        val nostrPrivateKey = activeIdentityStateFlow.value?.nostrPrivateKey?.value?.toByteArray()
+        // The ceremony needs the 32-byte host-key seed: the raw nostr secret for local
+        // identities, or the device-local hostKeySeed for a NIP-46 remote signer.
+        val nostrPrivateKey = activeIdentityStateFlow.value?.hostKeySeed
         if (nostrPrivateKey == null) {
             selectQuorumUIState = SelectQuorumUIState.Error(
                 "Couldn't read your keys. Please try again."

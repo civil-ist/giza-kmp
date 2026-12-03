@@ -483,8 +483,8 @@ class DkgRitualViewModel(
         val loaded = dkgRitualUIState as? DkgRitualUIState.Loaded ?: return
         val session = loaded.session
 
-        val nostrPrivateKey = activeIdentityStateFlow.value?.nostrPrivateKey
-        if (nostrPrivateKey == null) {
+        val hostKeySeed = activeIdentityStateFlow.value?.hostKeySeed
+        if (hostKeySeed == null) {
             dkgRitualUIState = DkgRitualUIState.Error("Couldn't read your keys. Please try again.")
             return
         }
@@ -496,7 +496,7 @@ class DkgRitualViewModel(
                 localChatRoom = loaded.localChatRoom,
                 sessionId = session.id,
                 step = step,
-                nostrPrivateKey = nostrPrivateKey.value.toByteArray()
+                nostrPrivateKey = hostKeySeed
             )
 
             isActionPending.value = false
@@ -539,13 +539,13 @@ class DkgRitualViewModel(
         // guard rather than a path anybody takes.
         if (!loaded.isKeyStateSigned) return
 
-        val nostrPrivateKey = activeIdentityStateFlow.value?.nostrPrivateKey
-        if (nostrPrivateKey == null) {
+        val identity = activeIdentityStateFlow.value?.takeIf { it.canSign }
+        if (identity == null) {
             dkgRitualUIState = DkgRitualUIState.Error("Couldn't read your keys. Please try again.")
             return
         }
 
-        val keyPair = KeyPair(privKey = nostrPrivateKey.value.toByteArray())
+        val keyPair = identity.toKeyPair()
 
         isActionPending.value = true
         adminGroupBlockedOn.value = emptyList()

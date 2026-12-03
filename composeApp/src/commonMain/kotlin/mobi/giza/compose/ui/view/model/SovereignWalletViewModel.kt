@@ -34,11 +34,20 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import com.vitorpamplona.quartz.nip46RemoteSigner.signer.NostrSignerRemote
 import mobi.giza.compose.identity.Identity
 import mobi.giza.compose.identity.IdentityWriter
 import mobi.giza.compose.identity.SeedCredentials
 import mobi.giza.compose.identity.StoredIdentity
 import mobi.giza.compose.identity.recoverycode.RecoveryCode
+import mobi.giza.compose.identity.remote.DecryptRemoteSignersResult
+import mobi.giza.compose.identity.remote.HostKeySeedStore
+import mobi.giza.compose.identity.remote.RemoteSignerConfig
+import mobi.giza.compose.identity.remote.RemoteSignerKind
+import mobi.giza.compose.identity.remote.RemoteSignerPool
+import mobi.giza.compose.identity.remote.RemoteSignerStore
+import mobi.giza.compose.identity.remote.createNip55Signer
+import mobi.giza.compose.identity.remote.detachNip55Signer
 
 sealed class WritingSeedState {
     data object Init : WritingSeedState()
@@ -73,6 +82,7 @@ class SovereignWalletViewModel(
      * that outlive this view model follow the identity it sets; a test passes nothing.
      */
     activeIdentityState: MutableStateFlow<Identity?> = MutableStateFlow(null),
+    val remoteSignerPool: RemoteSignerPool = RemoteSignerPool(),
 ): ViewModel() {
     private val log = Logger.withTag("SovereignWalletViewModel")
 
@@ -93,6 +103,11 @@ class SovereignWalletViewModel(
      */
     private val _availableIdentities = MutableStateFlow<Map<WalletId, StoredIdentity>>(emptyMap())
     val availableIdentities = _availableIdentities.asStateFlow()
+
+    /** Recovered host seeds for identities converted from remote to local signing. */
+    private var hostKeySeedOverrides: Map<HexKey, ByteArray> = emptyMap()
+
+    fun hostKeySeedOverrideFor(publicKey: HexKey): ByteArray? = hostKeySeedOverrides[publicKey]
 
     private val _desiredWalletId = MutableStateFlow<WalletId?>(null)
     val desiredWalletId = _desiredWalletId.asStateFlow()
@@ -136,7 +151,7 @@ class SovereignWalletViewModel(
         // The flow it writes now outlives it (it is the runtime's), so an activity recreated
         // over a living process would otherwise begin with the last activity's identity set
         // and skip the startup that decides it. Null first is what every start did before.
-        _activeIdentity.value = null
+        transitionActiveIdentity(null)
         listIdentities(onDone = {})
     }
 
@@ -148,10 +163,64 @@ class SovereignWalletViewModel(
      * opens that one. It was read by startup and written by nothing, which made every
      * cold boot with two profiles the selector.
      */
+    private fun transitionActiveIdentity(next: Identity?) {
+        val previous = _activeIdentity.value
+        if (previous !== next) {
+            previous?.remoteSigner?.let { oldSigner ->
+                detachNip55Signer(oldSigner)
+                (oldSigner as? NostrSignerRemote)?.let { oldRemote ->
+                    runCatching { oldRemote.closeSubscription() }
+                        .onFailure { log.w("failed to close previous remote signer subscription: ${it.message}") }
+                }
+            }
+            (next?.remoteSigner as? NostrSignerRemote)?.let { newRemote ->
+                // Open the kind:24133 response subscription before publishing the identity
+                // so NotaryViewModel and SynchronizationViewModel never race ahead of it.
+                newRemote.openSubscription()
+            }
+        }
+        _activeIdentity.value = next
+    }
+
     fun setActiveIdentity(identity: Identity) {
-        _activeIdentity.value = identity
+        transitionActiveIdentity(identity)
         rememberDefault { saveDefaultWallet(identity.id) }
 //        scheduleAutoLock()
+    }
+
+    /** Builds and activates a NIP-46 or Android NIP-55 external signer identity from its persisted [stored] config. */
+    fun activateRemoteSigner(
+        stored: StoredIdentity.RemoteSigner,
+        userPrefs: fr.acinq.phoenix.utils.preferences.UserPrefs,
+        internalPrefs: fr.acinq.phoenix.utils.preferences.InternalPrefs,
+    ) {
+        val signer = when (stored.config.signerKind) {
+            RemoteSignerKind.NIP55 -> createNip55Signer(stored.config)
+            RemoteSignerKind.NIP46 -> remoteSignerPool.createSigner(
+                config = stored.config,
+                onRelaysSwitched = { newRelays ->
+                    viewModelScope.launch(Dispatchers.IO) {
+                        runCatching {
+                            IdentityWriter.updateRemoteSignerRelays(
+                                log = log,
+                                phoenixGlobal = phoenixGlobal,
+                                nostrPublicKey = stored.nostrPublicKey,
+                                relays = newRelays.map { it.url },
+                            )
+                        }.onFailure { log.w("could not persist switched bunker relays", it) }
+                    }
+                },
+            )
+        }
+        setActiveIdentity(
+            Identity.remoteSigner(
+                id = stored.id,
+                config = stored.config,
+                signer = signer,
+                userPrefs = userPrefs,
+                internalPrefs = internalPrefs,
+            )
+        )
     }
 
     /**
@@ -293,7 +362,33 @@ class SovereignWalletViewModel(
                 }
             }
 
-            val identities = StoredIdentity.merge(wallets, credentials, codes)
+            val remoteSigners: Map<HexKey, RemoteSignerConfig> = when (val result = RemoteSignerStore.loadAndDecrypt(phoenixGlobal)) {
+                is DecryptRemoteSignersResult.Failure.SerializationError -> {
+                    log.e { "cannot deserialize remote signers file" }
+                    _listWalletState.value = ListWalletState.Error.Serialization
+                    return@launch
+                }
+                is DecryptRemoteSignersResult.Failure.DecryptionError -> {
+                    log.e("cannot decrypt remote signers file: ", throwable = result.cause)
+                    _listWalletState.value = ListWalletState.Error.DecryptionError.GeneralException(result.cause)
+                    return@launch
+                }
+                is DecryptRemoteSignersResult.Failure.KeyStoreFailure -> {
+                    log.e("key store failure reading remote signers: ", throwable = result.cause)
+                    _listWalletState.value = ListWalletState.Error.DecryptionError.KeystoreFailure(result.cause)
+                    return@launch
+                }
+                is DecryptRemoteSignersResult.Failure.FileUnreadable -> {
+                    log.e("aborting, unreadable remote signers file")
+                    _listWalletState.value = ListWalletState.Error.Generic(null)
+                    return@launch
+                }
+                is DecryptRemoteSignersResult.Failure.FileNotFound -> emptyMap()
+                is DecryptRemoteSignersResult.Success -> result.configs
+            }
+
+            hostKeySeedOverrides = HostKeySeedStore.loadAndDecrypt(phoenixGlobal)
+            val identities = StoredIdentity.merge(wallets, credentials, codes = codes, remoteSigners = remoteSigners)
 
             val metadataMap = getAvailableWalletsMeta(phoenixGlobal).first()
             identities.keys.forEach { walletId ->
@@ -349,22 +444,23 @@ class SovereignWalletViewModel(
     fun switchToIdentity(id: WalletId) {
         _desiredWalletId.value = id
         startWalletImmediately.value = true
-        _activeIdentity.value = null
+        transitionActiveIdentity(null)
     }
 
     /** Clears the active identity. It does not affect [desiredWalletId]. The UI may still auto-open a specific wallet, if [desiredWalletId] is not null. */
     fun clearActiveWallet() {
-        _activeIdentity.value = null
+        transitionActiveIdentity(null)
     }
 
     /** Resets the active identity and [desiredWalletId]. The UI will redirect to the startup screen with the wallets selector prompt. */
     fun resetToSelector() {
         _desiredWalletId.value = null
-        _activeIdentity.value = null
+        transitionActiveIdentity(null)
         startWalletImmediately.value = false
     }
 
     override fun onCleared() {
+        transitionActiveIdentity(null)
         super.onCleared()
         log.i("AppViewModel cleared")
     }
@@ -458,14 +554,30 @@ class SovereignWalletViewModel(
             customElectrumServer = customElectrumServer.value,
         )
 
+    /** Writes a paired NIP-46 remote signer identity to `remote-signers.dat`. */
+    suspend fun writeRemoteSigner(config: RemoteSignerConfig): IdentityWriter.WriteNostrCredentialResult =
+        IdentityWriter.writeRemoteSigner(
+            log = log,
+            phoenixGlobal = phoenixGlobal,
+            globalPrefs = getGlobalPrefs(),
+            config = config,
+            isTorEnabled = isTorEnabled.value,
+            customElectrumServer = customElectrumServer.value,
+        )
+
     /** The inverse of both writers above. Only for a credential; see [IdentityWriter.forgetNostrCredential]. */
-    suspend fun forgetNostrCredential(identity: Identity): IdentityWriter.ForgetNostrCredentialResult =
-        IdentityWriter.forgetNostrCredential(
+    suspend fun forgetNostrCredential(identity: Identity): IdentityWriter.ForgetNostrCredentialResult {
+        val result = IdentityWriter.forgetNostrCredential(
             log = log,
             phoenixGlobal = phoenixGlobal,
             id = identity.id,
             nostrPublicKey = identity.nostrPublicKey,
         )
+        if (result is IdentityWriter.ForgetNostrCredentialResult.Forgotten) {
+            hostKeySeedOverrides = hostKeySeedOverrides - identity.nostrPublicKey
+        }
+        return result
+    }
 
     /**
      * Hides a forgotten identity's entry in the wallet metadata rather than deleting it:
@@ -487,11 +599,13 @@ class SovereignWalletViewModel(
         fun factory(
             phoenixGlobal: PhoenixGlobal,
             activeIdentityState: MutableStateFlow<Identity?> = MutableStateFlow(null),
+            remoteSignerPool: RemoteSignerPool = RemoteSignerPool(),
         ): ViewModelProvider.Factory = viewModelFactory {
             initializer {
                 SovereignWalletViewModel(
                     phoenixGlobal = phoenixGlobal,
                     activeIdentityState = activeIdentityState,
+                    remoteSignerPool = remoteSignerPool,
                 )
             }
         }

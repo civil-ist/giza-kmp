@@ -7,9 +7,7 @@ import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.core.Kind
 import com.vitorpamplona.quartz.nip01Core.crypto.EventHasher
-import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
 import com.vitorpamplona.quartz.nip01Core.crypto.verify
-import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerSync
 import fr.acinq.bitcoin.ByteVector
 import fr.acinq.bitcoin.ByteVector32
 import fr.acinq.bitcoin.ByteVector64
@@ -105,6 +103,7 @@ object ConfederationRitualManager {
      * different signed host-key messages from one person fail the ceremony as an equivocation.
      */
     private val joining = Mutex()
+    private val advancing = Mutex()
 
     // ---- what a ceremony is built from ------------------------------------------------------
 
@@ -249,14 +248,18 @@ object ConfederationRitualManager {
      * when this device cannot take part.
      */
     suspend fun join(database: GizaDatabase, proposalId: HexKey, userPublicKey: HexKey, nostrPrivateKey: ByteArray): ConfederationCeremony =
-        joining.withLock { joinLocked(database, proposalId, userPublicKey, nostrPrivateKey) }
+        join(database, proposalId, userPublicKey, ConfederationActor.local(nostrPrivateKey))
 
-    private suspend fun joinLocked(database: GizaDatabase, proposalId: HexKey, userPublicKey: HexKey, nostrPrivateKey: ByteArray): ConfederationCeremony {
+    /** Suspending [ConfederationActor] variant supporting both local keys and NIP-46 remote signers. */
+    suspend fun join(database: GizaDatabase, proposalId: HexKey, userPublicKey: HexKey, actor: ConfederationActor): ConfederationCeremony =
+        joining.withLock { joinLocked(database, proposalId, userPublicKey, actor) }
+
+    private suspend fun joinLocked(database: GizaDatabase, proposalId: HexKey, userPublicKey: HexKey, actor: ConfederationActor): ConfederationCeremony {
         val latest = database.confederationCeremonyDao().getLatestForProposal(proposalId)?.takeIf { it.userPublicKey == userPublicKey }
         if (latest != null && latest.stage == ConfederationCeremonyStage.COMPLETE) return latest
         if (latest != null && latest.isRunning) {
             if (latest.approvedAt == null) update(database, latest) { it.copy(approvedAt = Clock.System.now()) }
-            advance(database, latest.id, nostrPrivateKey)
+            advance(database, latest.id, actor)
             return database.confederationCeremonyDao().getCeremony(latest.id)!!
         }
 
@@ -277,9 +280,9 @@ object ConfederationRitualManager {
             database, ceremony, ChatMessage.TYPE_CONFEDERATION_CEREMONY_STARTED,
             if (attempt == 1) "The confederation's key ceremony started" else "The confederation's key ceremony started again, as attempt $attempt",
         )
-        replayStoredMessages(database, ceremony, nostrPrivateKey)
+        replayStoredMessages(database, ceremony, actor)
         database.confederationCeremonyDao().getCeremony(ceremony.id)?.takeIf { it.isRunning }?.let {
-            advance(database, it.id, nostrPrivateKey)
+            advance(database, it.id, actor)
         }
         return database.confederationCeremonyDao().getCeremony(ceremony.id)!!
     }
@@ -291,7 +294,11 @@ object ConfederationRitualManager {
      * Joins on its own for as long as it runs (docs/confederation-auto-join.md): whenever a statement
      * is filed, a ceremony message is heard or a ceremony ends, and every [LOOK_AGAIN] besides.
      */
-    suspend fun observeAndJoin(database: GizaDatabase, userPublicKey: HexKey, nostrPrivateKey: ByteArray) {
+    suspend fun observeAndJoin(database: GizaDatabase, userPublicKey: HexKey, nostrPrivateKey: ByteArray) =
+        observeAndJoin(database, userPublicKey, ConfederationActor.local(nostrPrivateKey))
+
+    /** Suspending [ConfederationActor] variant of [observeAndJoin]. */
+    suspend fun observeAndJoin(database: GizaDatabase, userPublicKey: HexKey, actor: ConfederationActor) {
         val ticks: Flow<Unit> = flow { while (true) { emit(Unit); delay(LOOK_AGAIN) } }
         merge(
             ticks,
@@ -299,7 +306,8 @@ object ConfederationRitualManager {
             database.confederationCeremonyDao().observeCeremonyActivity().map { },
         ).conflate().collect {
             try {
-                joinOnItsOwn(database, userPublicKey, nostrPrivateKey)
+                joinOnItsOwn(database, userPublicKey, actor)
+                drainHeard(database, userPublicKey, actor)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
@@ -314,10 +322,14 @@ object ConfederationRitualManager {
      * for which. A join that fails is logged and left for the next pass or the button.
      */
     suspend fun joinOnItsOwn(database: GizaDatabase, userPublicKey: HexKey, nostrPrivateKey: ByteArray): List<ConfederationCeremony> =
+        joinOnItsOwn(database, userPublicKey, ConfederationActor.local(nostrPrivateKey))
+
+    /** Suspending [ConfederationActor] variant of [joinOnItsOwn]. */
+    suspend fun joinOnItsOwn(database: GizaDatabase, userPublicKey: HexKey, actor: ConfederationActor): List<ConfederationCeremony> =
         database.confederationDao().getProposals().mapNotNull { row ->
             try {
                 if (!shouldJoinOnItsOwn(database, row.id, userPublicKey)) return@mapNotNull null
-                join(database, row.id, userPublicKey, nostrPrivateKey).also {
+                join(database, row.id, userPublicKey, actor).also {
                     logger.i { "Joined the key ceremony for ${row.id.take(8)} on its own, as attempt ${it.attempt}" }
                 }
             } catch (e: CancellationException) {
@@ -377,22 +389,71 @@ object ConfederationRitualManager {
     }
 
     /** Ends a running ceremony for everybody, as any participant may: the failure is signed, so it takes the key. */
-    suspend fun abandon(database: GizaDatabase, sessionId: String, nostrPrivateKey: ByteArray) {
+    suspend fun abandon(database: GizaDatabase, sessionId: String, nostrPrivateKey: ByteArray) =
+        abandon(database, sessionId, ConfederationActor.local(nostrPrivateKey))
+
+    /** Suspending [ConfederationActor] variant of [abandon]. */
+    suspend fun abandon(database: GizaDatabase, sessionId: String, actor: ConfederationActor) {
         val ceremony = database.confederationCeremonyDao().getCeremony(sessionId)?.takeIf { it.isRunning } ?: return
-        failOut(database, ceremony, ABANDONED, culprit = null, nostrPrivateKey)
+        failOut(database, ceremony, ABANDONED, culprit = null, actor)
     }
 
     /** Moves every running ceremony [userPublicKey] is in as far as its stored messages allow. */
-    suspend fun resumeRunning(database: GizaDatabase, userPublicKey: HexKey, nostrPrivateKey: ByteArray): Int {
+    suspend fun resumeRunning(database: GizaDatabase, userPublicKey: HexKey, nostrPrivateKey: ByteArray): Int =
+        resumeRunning(database, userPublicKey, ConfederationActor.local(nostrPrivateKey))
+
+    /** Suspending [ConfederationActor] variant of [resumeRunning]. */
+    suspend fun resumeRunning(database: GizaDatabase, userPublicKey: HexKey, actor: ConfederationActor): Int {
         val running = database.confederationCeremonyDao().getRunning(userPublicKey)
         running.forEach { ceremony ->
-            runCatching { advance(database, ceremony.id, nostrPrivateKey) }
-                .onFailure { logger.e("Could not resume ceremony ${ceremony.id}", it) }
+            runCatching { advance(database, ceremony.id, actor) }
+                .onFailure { if (it is CancellationException) throw it; logger.e("Could not resume ceremony ${ceremony.id}", it) }
+        }
+        return running.size
+    }
+
+    /**
+     * Replays stored heard events for every running ceremony of [userPublicKey] and advances each,
+     * outside any Room `@Transaction` so NIP-46 remote signing never holds SQLite write locks.
+     */
+    suspend fun drainHeard(database: GizaDatabase, userPublicKey: HexKey, actor: ConfederationActor): Int {
+        val running = database.confederationCeremonyDao().getRunning(userPublicKey)
+        running.forEach { ceremony ->
+            runCatching {
+                replayStoredMessages(database, ceremony, actor)
+                database.confederationCeremonyDao().getCeremony(ceremony.id)?.takeIf { it.isRunning }?.let {
+                    advance(database, it.id, actor)
+                }
+            }.onFailure {
+                if (it is CancellationException) throw it
+                logger.e("Could not advance ceremony ${ceremony.id} from heard messages", it)
+            }
         }
         return running.size
     }
 
     // ---- inbound ---------------------------------------------------------------------------
+
+    /**
+     * Records an envelope heard in [groupRoom] without signing or advancing any ceremony step.
+     * Safe to invoke inside a Room `@Transaction` (e.g. `NostrDao.storeNostrEvent`) for remote
+     * signers; follow up with [drainHeard] after the transaction releases.
+     */
+    suspend fun recordFromRoomOnly(
+        database: GizaDatabase,
+        groupRoom: LocalChatRoom,
+        envelope: Event,
+        userPublicKey: HexKey,
+    ): Boolean {
+        if (envelope.kind != ConfederationRitualEvents.CARRIED) return false
+        val roomId = groupRoom.chatRoom.id
+        if (RoomAdmins.of(database, roomId)?.admins?.contains(userPublicKey) != true) return false
+        val proposalId = ConfederationRitualEvents.parseProposalId(envelope.tags) ?: return false
+        val events = verifiedEvents(envelope) ?: return false
+        ConfederationBridge.heardInRoom(database, roomId, ConfederationBridge.CarryScope.Ceremony(proposalId), events, userPublicKey)
+        events.forEach { event -> ConfederationRitualEvents.parseSessionId(event.tags)?.let { hear(database, it, event) } }
+        return events.isNotEmpty()
+    }
 
     /**
      * An envelope heard in [groupRoom], a group's own Marmot room (docs/confederation-dkg-inboxes.md,
@@ -406,6 +467,15 @@ object ConfederationRitualManager {
         envelope: Event,
         userPublicKey: HexKey,
         nostrPrivateKey: ByteArray,
+    ) = processFromRoom(database, groupRoom, envelope, userPublicKey, ConfederationActor.local(nostrPrivateKey))
+
+    /** Suspending [ConfederationActor] variant of [processFromRoom]. */
+    suspend fun processFromRoom(
+        database: GizaDatabase,
+        groupRoom: LocalChatRoom,
+        envelope: Event,
+        userPublicKey: HexKey,
+        actor: ConfederationActor,
     ) {
         if (envelope.kind != ConfederationRitualEvents.CARRIED) return
         val roomId = groupRoom.chatRoom.id
@@ -413,7 +483,7 @@ object ConfederationRitualManager {
         val proposalId = ConfederationRitualEvents.parseProposalId(envelope.tags) ?: return
         val events = verifiedEvents(envelope) ?: return
         ConfederationBridge.heardInRoom(database, roomId, ConfederationBridge.CarryScope.Ceremony(proposalId), events, userPublicKey)
-        receive(database, events, userPublicKey, nostrPrivateKey)
+        receive(database, events, userPublicKey, actor)
     }
 
     /**
@@ -421,15 +491,19 @@ object ConfederationRitualManager {
      * has crossed, so nobody of this group need carry it out. With [nostrPrivateKey] it is acted on at
      * once; without, it is only filed, and replayed when its owner joins or the next message comes.
      */
-    suspend fun receiveFromInbox(database: GizaDatabase, inboxRoomId: String, envelope: Event, userPublicKey: HexKey, nostrPrivateKey: ByteArray?) {
+    suspend fun receiveFromInbox(database: GizaDatabase, inboxRoomId: String, envelope: Event, userPublicKey: HexKey, nostrPrivateKey: ByteArray?) =
+        receiveFromInbox(database, inboxRoomId, envelope, userPublicKey, nostrPrivateKey?.let(ConfederationActor::local))
+
+    /** Suspending [ConfederationActor] variant of [receiveFromInbox]. */
+    suspend fun receiveFromInbox(database: GizaDatabase, inboxRoomId: String, envelope: Event, userPublicKey: HexKey, actor: ConfederationActor?) {
         val proposalId = ConfederationRitualEvents.parseProposalId(envelope.tags) ?: return
         val events = verifiedEvents(envelope) ?: return
         ConfederationBridge.heardInInbox(database, inboxRoomId, ConfederationBridge.CarryScope.Ceremony(proposalId), events, userPublicKey)
-        if (nostrPrivateKey == null) {
+        if (actor == null) {
             events.forEach { event -> ConfederationRitualEvents.parseSessionId(event.tags)?.let { hear(database, it, event) } }
             return
         }
-        receive(database, events, userPublicKey, nostrPrivateKey)
+        receive(database, events, userPublicKey, actor)
     }
 
     /** Queues [events] for [groupRoomId]'s room as one envelope from [userPublicKey]: a carrier's, carrying in. */
@@ -440,15 +514,15 @@ object ConfederationRitualManager {
     }
 
     /** Each of [events], verified already, filed as heard and read by the ceremony this device's owner has joined, if any. */
-    private suspend fun receive(database: GizaDatabase, events: List<Event>, userPublicKey: HexKey, nostrPrivateKey: ByteArray) {
+    private suspend fun receive(database: GizaDatabase, events: List<Event>, userPublicKey: HexKey, actor: ConfederationActor) {
         events.forEach { event ->
             val sessionId = ConfederationRitualEvents.parseSessionId(event.tags) ?: return@forEach
             hear(database, sessionId, event)
             val ceremony = database.confederationCeremonyDao().getCeremony(sessionId)?.takeIf { it.userPublicKey == userPublicKey }
                 ?: return@forEach
             if (!ceremony.isRunning) return@forEach
-            if (!record(database, ceremony, event, nostrPrivateKey)) return@forEach
-            advance(database, ceremony.id, nostrPrivateKey)
+            if (!record(database, ceremony, event, actor)) return@forEach
+            advance(database, ceremony.id, actor)
         }
     }
 
@@ -495,7 +569,7 @@ object ConfederationRitualManager {
      * only from a person the roster names, carrying a value for exactly the roles they hold; a
      * failure only from someone in the ceremony.
      */
-    private suspend fun record(database: GizaDatabase, ceremony: ConfederationCeremony, innerEvent: Event, nostrPrivateKey: ByteArray): Boolean {
+    private suspend fun record(database: GizaDatabase, ceremony: ConfederationCeremony, innerEvent: Event, actor: ConfederationActor): Boolean {
         val plan = planOf(ceremony) ?: return true
         val sender = innerEvent.pubKey
 
@@ -516,7 +590,7 @@ object ConfederationRitualManager {
                             failOut(
                                 database, ceremony,
                                 "${ConfederationManager.nameOf(database, sender)} holds a different statement from ${named.joinToString()} than this device does",
-                                culprit = null, nostrPrivateKey,
+                                culprit = null, actor,
                             )
                             return false
                         }
@@ -534,7 +608,7 @@ object ConfederationRitualManager {
                 // it is sent. Two different ones, each signed, are proof the person said two things.
                 val held = database.confederationCeremonyDao().getMessage(ceremony.id, sender, innerEvent.kind)
                 if (held != null && held.payload != innerEvent.content) {
-                    failOut(database, ceremony, describeEquivocation(database, ceremony, sender, innerEvent), culprit = sender, nostrPrivateKey)
+                    failOut(database, ceremony, describeEquivocation(database, ceremony, sender, innerEvent), culprit = sender, actor)
                     return false
                 }
                 database.confederationCeremonyDao().insertMessage(
@@ -558,14 +632,25 @@ object ConfederationRitualManager {
      * still waiting on somebody. Each step asks whether its output exists, not what the stage
      * says, so re-entering after a crash or a redelivery repeats no work and skips none.
      */
-    private suspend fun advance(database: GizaDatabase, sessionId: String, nostrPrivateKey: ByteArray) {
+    private suspend fun advance(database: GizaDatabase, sessionId: String, actor: ConfederationActor) {
+        // Local inbound processing already holds Room's writer. Taking another advancement
+        // mutex there would invert the order against resume/join. Remote ingestion is split
+        // out of Room first, so only that path needs serialization against duplicate RPCs.
+        if (actor.isLocalSigner) {
+            advanceLocked(database, sessionId, actor)
+        } else {
+            advancing.withLock { advanceLocked(database, sessionId, actor) }
+        }
+    }
+
+    private suspend fun advanceLocked(database: GizaDatabase, sessionId: String, actor: ConfederationActor) {
         var ceremony = database.confederationCeremonyDao().getCeremony(sessionId) ?: return
         if (!ceremony.isRunning || ceremony.approvedAt == null) return
 
         val plan = planOf(ceremony) ?: return fail(database, ceremony, "The statements it was built from no longer read", null)
         val me = ceremony.userPublicKey
         val seats = plan.seatsOf(me)
-        val host = seats.associate { it.roleId to ConfederationRosterBuilder.hostSecretKey(nostrPrivateKey, it.group, plan.proposal.id) }
+        val host = seats.associate { it.roleId to ConfederationRosterBuilder.hostSecretKey(actor.hostKeySeed, it.group, plan.proposal.id) }
 
         // 1. This person's host keys, one per role, with their part of the seed and the attestation.
         if (own(database, ceremony, ConfederationRitualEvents.HOST_KEYS) == null) {
@@ -577,7 +662,7 @@ object ConfederationRitualManager {
                     attestation = ceremony.attestationRef!!,
                     statements = plan.acceptanceIds,
                 ).encode(),
-                nostrPrivateKey,
+                actor,
             )
         }
         val hostMessages = plan.people.associateWith { person ->
@@ -587,7 +672,7 @@ object ConfederationRitualManager {
         }
         val hostKeys = plan.seats.associate { seat -> seat.roleId to PublicKey(ByteVector(hostMessages.getValue(seat.admin).keys.getValue(seat.group))) }
         val roster = when (val built = plan.roster(hostKeys)) {
-            is Either.Left -> return failOut(database, ceremony, "The roster cannot be built: ${built.value.message}", null, nostrPrivateKey)
+            is Either.Left -> return failOut(database, ceremony, "The roster cannot be built: ${built.value.message}", null, actor)
             is Either.Right -> built.value
         }
         // D9: everybody's seed, in roster order, after every host key is in and before anybody deals.
@@ -596,13 +681,13 @@ object ConfederationRitualManager {
         // 2. This person's dealings. The seeds go once the dealings are stored.
         if (own(database, ceremony, ConfederationRitualEvents.DEALINGS) == null) {
             val seeds = ceremony.dealerSeeds?.let(ConfederationRitualEvents::decodeByGroup)
-                ?: return failOut(database, ceremony, "This device lost its dealer seed before dealing", me, nostrPrivateKey)
+                ?: return failOut(database, ceremony, "This device lost its dealer seed before dealing", me, actor)
             val dealings = seats.associate { seat ->
                 val dealing = ConfederationDkg.participantStep1(roster, seat.roleId, host.getValue(seat.roleId), ByteVector32(seeds.getValue(seat.group)), sessionSeed)
-                    .rightOrFail { return failOut(database, ceremony, "Dealing failed: $it", null, nostrPrivateKey) }
+                    .rightOrFail { return failOut(database, ceremony, "Dealing failed: $it", null, actor) }
                 seat.group to ConfederationRitualEvents.Dealing(dealing.record.data.toHex(), dealing.ciphertexts.data.toHex())
             }
-            publishOwn(database, ceremony, plan, ConfederationRitualEvents.DEALINGS, ConfederationRitualEvents.encodeDealings(dealings), nostrPrivateKey)
+            publishOwn(database, ceremony, plan, ConfederationRitualEvents.DEALINGS, ConfederationRitualEvents.encodeDealings(dealings), actor)
         }
         if (ceremony.dealerSeeds != null) ceremony = update(database, ceremony) { it.copy(dealerSeeds = null) }
 
@@ -610,8 +695,8 @@ object ConfederationRitualManager {
         val dealings = perRoleDealings(database, ceremony, plan)
             ?: return moveTo(database, ceremony, ConfederationCeremonyStage.DEALING)
         val combined = ConfederationDkg.coordinatorStep1(roster, sessionSeed, dealings)
-            .rightOrFail { return failOut(database, ceremony, "Combining the dealings failed: $it", null, nostrPrivateKey) }
-        combined.fault?.let { return failOut(database, ceremony, describe(database, plan, it), culpritOf(plan, it), nostrPrivateKey) }
+            .rightOrFail { return failOut(database, ceremony, "Combining the dealings failed: $it", null, actor) }
+        combined.fault?.let { return failOut(database, ceremony, describe(database, plan, it), culpritOf(plan, it), actor) }
         val broadcast = ConfederationBroadcast(ByteVector(combined.broadcast!!.toByteArray()))
         val broadcastHash = Crypto.sha256(broadcast.toByteArray()).toHex()
         val ownDealings = ConfederationRitualEvents.decodeDealings(own(database, ceremony, ConfederationRitualEvents.DEALINGS)!!.payload)!!
@@ -623,8 +708,8 @@ object ConfederationRitualManager {
             var transitionHash: ByteVector32? = null
             val authorizations = seats.associate { seat ->
                 val step = ConfederationDkg.participantStep2(roster, seat.roleId, host.getValue(seat.roleId), sessionSeed, ownRecord(seat.group), broadcast)
-                    .rightOrFail { return failOut(database, ceremony, "Checking the broadcast failed: $it", null, nostrPrivateKey) }
-                step.fault?.let { return failOut(database, ceremony, describe(database, plan, it), culpritOf(plan, it), nostrPrivateKey) }
+                    .rightOrFail { return failOut(database, ceremony, "Checking the broadcast failed: $it", null, actor) }
+                step.fault?.let { return failOut(database, ceremony, describe(database, plan, it), culpritOf(plan, it), actor) }
                 keyState = step.keyState
                 transitionHash = step.transitionHash
                 seat.group to step.authorization!!.toHex()
@@ -639,7 +724,7 @@ object ConfederationRitualManager {
             publishOwn(
                 database, ceremony, plan, ConfederationRitualEvents.AUTHORIZATIONS,
                 ConfederationRitualEvents.Authorizations(authorizations, broadcastHash).encode(),
-                nostrPrivateKey,
+                actor,
             )
         }
         val authorizationMessages = plan.people.associateWith { person ->
@@ -650,41 +735,41 @@ object ConfederationRitualManager {
         // Two devices dealt different things computed different broadcasts: say who, before a signature fails on it.
         authorizationMessages.filterValues { it.broadcast != broadcastHash }.keys.takeIf { it.isNotEmpty() }?.let { others ->
             val names = others.map { ConfederationManager.nameOf(database, it) }
-            return failOut(database, ceremony, "${names.joinToString()} received different dealings than this device did", null, nostrPrivateKey)
+            return failOut(database, ceremony, "${names.joinToString()} received different dealings than this device did", null, actor)
         }
         val keyState = ConfederationKeyState.fromData(ByteVector(ceremony.keyState!!), roster)
-            .rightOrFail { return failOut(database, ceremony, "This device's key state no longer reads: $it", null, nostrPrivateKey) }
+            .rightOrFail { return failOut(database, ceremony, "This device's key state no longer reads: $it", null, actor) }
         val transitionHash = ByteVector32(ceremony.transitionHash!!)
         val authorizations = plan.seats.associate { seat ->
             seat.roleId to ByteVector64(authorizationMessages.getValue(seat.admin).values.getValue(seat.group))
         }
         val authorizationList = ConfederationDkg.evidenceList(roster, authorizations)
-            .rightOrFail { return failOut(database, ceremony, "The authorizations cannot be listed: $it", null, nostrPrivateKey) }
+            .rightOrFail { return failOut(database, ceremony, "The authorizations cannot be listed: $it", null, actor) }
 
         // 5. Each role acknowledges, having stored what its share is recomputed from.
         if (own(database, ceremony, ConfederationRitualEvents.ACKNOWLEDGMENTS) == null) {
             val acknowledgments = seats.associate { seat ->
                 val step = ConfederationDkg.participantAcknowledge(roster, seat.roleId, host.getValue(seat.roleId), transitionHash, authorizationList)
-                    .rightOrFail { return failOut(database, ceremony, "Acknowledging failed: $it", null, nostrPrivateKey) }
-                step.fault?.let { return failOut(database, ceremony, describe(database, plan, it), culpritOf(plan, it), nostrPrivateKey) }
+                    .rightOrFail { return failOut(database, ceremony, "Acknowledging failed: $it", null, actor) }
+                step.fault?.let { return failOut(database, ceremony, describe(database, plan, it), culpritOf(plan, it), actor) }
                 seat.group to step.acknowledgment!!.toHex()
             }
-            publishOwn(database, ceremony, plan, ConfederationRitualEvents.ACKNOWLEDGMENTS, ConfederationRitualEvents.encodeByGroup(acknowledgments), nostrPrivateKey)
+            publishOwn(database, ceremony, plan, ConfederationRitualEvents.ACKNOWLEDGMENTS, ConfederationRitualEvents.encodeByGroup(acknowledgments), actor)
         }
         val acknowledgments = perRole(database, ceremony, plan, ConfederationRitualEvents.ACKNOWLEDGMENTS) { ByteVector64(it) }
             ?: return moveTo(database, ceremony, ConfederationCeremonyStage.ACKNOWLEDGING)
         val acknowledgmentList = ConfederationDkg.evidenceList(roster, acknowledgments)
-            .rightOrFail { return failOut(database, ceremony, "The acknowledgments cannot be listed: $it", null, nostrPrivateKey) }
+            .rightOrFail { return failOut(database, ceremony, "The acknowledgments cannot be listed: $it", null, actor) }
 
         // 6. The certified genesis, assembled here: no secret is needed, and nobody can hand one over.
         if (ceremony.genesis == null) {
             val step = ConfederationDkg.coordinatorFinalize(keyState, authorizationList, acknowledgmentList)
-                .rightOrFail { return failOut(database, ceremony, "Certifying the genesis failed: $it", null, nostrPrivateKey) }
-            step.fault?.let { return failOut(database, ceremony, describe(database, plan, it), culpritOf(plan, it), nostrPrivateKey) }
+                .rightOrFail { return failOut(database, ceremony, "Certifying the genesis failed: $it", null, actor) }
+            step.fault?.let { return failOut(database, ceremony, describe(database, plan, it), culpritOf(plan, it), actor) }
             ceremony = update(database, ceremony) { it.copy(genesis = step.genesis!!.data.toHex()) }
         }
         val genesis = ConfederationTransition.fromData(ByteVector(ceremony.genesis!!), null, keyState)
-            .rightOrFail { return failOut(database, ceremony, "The genesis does not verify: $it", null, nostrPrivateKey) }
+            .rightOrFail { return failOut(database, ceremony, "The genesis does not verify: $it", null, actor) }
 
         // 7. Each role's share, kept as its recovery package.
         if (ceremony.recoveryPackages == null) {
@@ -692,7 +777,7 @@ object ConfederationRitualManager {
             val packages = seats.associate { seat ->
                 val result = ConfederationDkg.participantFinalize(
                     genesis, keyState, seat.roleId, host.getValue(seat.roleId), ownRecord(seat.group), broadcast, ByteVector32(nonces.getValue(seat.group)),
-                ).rightOrFail { return failOut(database, ceremony, "Finalizing this device's share failed: $it", null, nostrPrivateKey) }
+                ).rightOrFail { return failOut(database, ceremony, "Finalizing this device's share failed: $it", null, actor) }
                 seat.group to result.recovery.data.toHex()
             }
             ceremony = update(database, ceremony) {
@@ -804,8 +889,8 @@ object ConfederationRitualManager {
     }
 
     /** Says the ceremony is over to everybody, then ends it here. */
-    private suspend fun failOut(database: GizaDatabase, ceremony: ConfederationCeremony, reason: String, culprit: HexKey?, nostrPrivateKey: ByteArray) {
-        broadcast(database, ceremony, planOf(ceremony), ConfederationRitualEvents.FAILURE, reason, nostrPrivateKey)
+    private suspend fun failOut(database: GizaDatabase, ceremony: ConfederationCeremony, reason: String, culprit: HexKey?, actor: ConfederationActor) {
+        broadcast(database, ceremony, planOf(ceremony), ConfederationRitualEvents.FAILURE, reason, actor)
         fail(database, ceremony, reason, culprit)
     }
 
@@ -817,8 +902,8 @@ object ConfederationRitualManager {
         announce(database, current, ChatMessage.TYPE_CONFEDERATION_CEREMONY_FAILED, "The confederation's key ceremony ended: $reason")
     }
 
-    private suspend fun publishOwn(database: GizaDatabase, ceremony: ConfederationCeremony, plan: Plan, kind: Kind, content: String, nostrPrivateKey: ByteArray) {
-        broadcast(database, ceremony, plan, kind, content, nostrPrivateKey)
+    private suspend fun publishOwn(database: GizaDatabase, ceremony: ConfederationCeremony, plan: Plan, kind: Kind, content: String, actor: ConfederationActor) {
+        broadcast(database, ceremony, plan, kind, content, actor)
         database.confederationCeremonyDao().insertMessage(ConfederationCeremonyMessage(ceremony.id, ceremony.userPublicKey, kind, content))
     }
 
@@ -834,14 +919,14 @@ object ConfederationRitualManager {
         plan: Plan?,
         kind: Kind,
         content: String,
-        nostrPrivateKey: ByteArray,
+        actor: ConfederationActor,
     ) {
         val ceremonyTags = arrayOf(
             ConfederationRitualEvents.sessionTag(ceremony.id),
             arrayOf(ConfederationRitualEvents.PROPOSAL_TAG, ceremony.proposalId),
             arrayOf(ConfederationRitualEvents.ATTEMPT_TAG, ceremony.attempt.toString()),
         )
-        val signed = NostrSignerSync(KeyPair(nostrPrivateKey)).sign<Event>(Clock.System.now().epochSeconds, kind, ceremonyTags, content)
+        val signed = actor.signer.sign<Event>(Clock.System.now().epochSeconds, kind, ceremonyTags, content)
         check(signed.pubKey == ceremony.userPublicKey) { "A ceremony message has to be signed by the person whose ceremony it is" }
         hear(database, ceremony.id, signed)
 
@@ -878,14 +963,14 @@ object ConfederationRitualManager {
      * Feeds in what arrived before this device's owner joined: what was heard, by any path, verified
      * again (docs/confederation-dkg-inboxes.md, Phase 2).
      */
-    private suspend fun replayStoredMessages(database: GizaDatabase, ceremony: ConfederationCeremony, nostrPrivateKey: ByteArray) {
+    private suspend fun replayStoredMessages(database: GizaDatabase, ceremony: ConfederationCeremony, actor: ConfederationActor) {
         database.confederationCeremonyDao().getCeremonyHeardForSession(ceremony.id)
             .mapNotNull { Event.fromJsonOrNull(it.eventJson) }
             .distinctBy { it.id }
             .filter { it.pubKey != ceremony.userPublicKey && it.kind in ConfederationRitualEvents.SIGNED && it.verify() }
             .sortedBy { it.createdAt }
             .forEach { event ->
-                if (!record(database, database.confederationCeremonyDao().getCeremony(ceremony.id) ?: return, event, nostrPrivateKey)) return
+                if (!record(database, database.confederationCeremonyDao().getCeremony(ceremony.id) ?: return, event, actor)) return
             }
     }
 

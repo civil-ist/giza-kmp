@@ -2,6 +2,7 @@ package mobi.giza.compose.identity
 
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip19Bech32.bech32.Bech32
+import com.vitorpamplona.quartz.nip46RemoteSigner.NostrConnectURI
 import fr.acinq.bitcoin.ByteVector32
 import fr.acinq.bitcoin.MnemonicCode
 import fr.acinq.bitcoin.PrivateKey
@@ -11,6 +12,7 @@ import fr.acinq.phoenix.utils.MnemonicLanguage
 import mobi.giza.compose.identity.recoverycode.RecoveryCode as Code
 import mobi.giza.compose.identity.recoverycode.RecoveryCodeKeys
 import mobi.giza.compose.identity.recoverycode.RecoveryCodeProblem
+import mobi.giza.compose.identity.remote.RemoteSignerConfig
 
 /**
  * What a user pasted into the sign-in field, once it has been recognised.
@@ -52,6 +54,14 @@ sealed interface SignInCredential {
     data class NostrPublicKey(
         override val nostrPublicKey: HexKey,
     ) : SignInCredential
+
+    /** A paired NIP-46 remote signer (e.g., Amber) whose user pubkey was verified via `get_public_key`. */
+    data class RemoteSigner(
+        val config: RemoteSignerConfig,
+    ) : SignInCredential {
+        override val nostrPublicKey: HexKey get() = config.userPublicKey
+        override fun toString(): String = "RemoteSigner(npub=$nostrPublicKey, relays=${config.relays.size})"
+    }
 }
 
 /** Why an input was not accepted. The screen turns each into a sentence. */
@@ -67,6 +77,12 @@ enum class CredentialProblem {
 
     /** An nsec or hex that does not decode to a valid secp256k1 secret, or an npub that does not decode to a point on the curve. */
     InvalidKey,
+
+    /** A `bunker://` URI that is malformed or carries no valid relay URL. */
+    InvalidBunkerUri,
+
+    /** Could not complete the NIP-46 handshake with the remote signer (timed out, rejected, or relay unreachable). */
+    RemoteSignerFailed,
 
     /** An ncryptsec (NIP-49). Decrypting one is a follow-on; say so rather than fail opaquely. */
     EncryptedKey,
@@ -110,6 +126,12 @@ object CredentialParser {
 
     sealed interface Result {
         data class Recognised(val credential: SignInCredential) : Result
+        data class BunkerUri(
+            val uri: String,
+            val remoteSignerPublicKey: HexKey,
+            val relays: List<String>,
+            val secret: String?,
+        ) : Result
         /**
          * @param suggestion for [CredentialProblem.RecoveryCodeTypo], the one code a single
          *   symbol away, when there is exactly one. A suggestion and nothing more: it becomes
@@ -134,6 +156,11 @@ object CredentialParser {
         val text = raw.trim()
         if (text.isEmpty()) return Result.Refused(CredentialProblem.Empty)
 
+        // Check bunker:// before lowercasing: the pairing secret query parameter is case-sensitive.
+        if (text.startsWith(NostrConnectURI.BUNKER_SCHEME, ignoreCase = true)) {
+            return bunkerUri(text)
+        }
+
         // Before the words: a code typed by hand arrives as `LBZC MYTK …` as often as with
         // dashes, and would otherwise read as a phrase that failed its checksum.
         if (recoveryCodeShape.matches(text)) return recoveryCode(text)
@@ -153,6 +180,22 @@ object CredentialParser {
             hex64.matches(token) -> secret(runCatching { PrivateKey.fromHex(token) }.getOrNull())
             else -> Result.Refused(CredentialProblem.NotRecognised)
         }
+    }
+
+    private fun bunkerUri(text: String): Result {
+        val parsed = runCatching { NostrConnectURI.parseBunker(text) }.getOrNull()
+            ?: return Result.Refused(CredentialProblem.InvalidBunkerUri)
+        if (parsed.relays.isEmpty()) return Result.Refused(CredentialProblem.InvalidBunkerUri)
+        val remoteKey = parsed.remoteSignerPubKey.lowercase()
+        if (!hex64.matches(remoteKey)) return Result.Refused(CredentialProblem.InvalidBunkerUri)
+        val validPoint = runCatching { XonlyPublicKey(ByteVector32(remoteKey)).publicKey.isValid() }.getOrDefault(false)
+        if (!validPoint) return Result.Refused(CredentialProblem.InvalidBunkerUri)
+        return Result.BunkerUri(
+            uri = text,
+            remoteSignerPublicKey = remoteKey,
+            relays = parsed.relays.map { it.url },
+            secret = parsed.secret,
+        )
     }
 
     private fun recoveryPhrase(words: List<String>): Result = try {

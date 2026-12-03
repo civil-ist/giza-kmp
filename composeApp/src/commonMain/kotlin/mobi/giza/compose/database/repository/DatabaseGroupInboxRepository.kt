@@ -2,7 +2,9 @@ package mobi.giza.compose.database.repository
 
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
+import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
 import com.vitorpamplona.quartz.nip01Core.relay.normalizer.NormalizedRelayUrl
+import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerInternal
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -18,6 +20,7 @@ import mobi.giza.compose.database.model.GroupInboxPublication
 import mobi.giza.compose.database.model.InboxKeyCeremony
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
 import mobi.giza.compose.identity.Identity
+import mobi.giza.compose.managers.ConfederationActor
 import mobi.giza.compose.managers.GroupInboxManager
 import mobi.giza.compose.managers.InboxAnnouncements
 import mobi.giza.compose.managers.InboxKeyRitualManager
@@ -44,8 +47,14 @@ class DatabaseGroupInboxRepository(
             .distinctUntilChanged()
             .map { byRoom -> byRoom.map { (room, keys) -> GroupInboxRepository.Route(room, keys, InboxAnnouncements.relaysOf(database, room)) } }
 
-    override suspend fun receive(wrap: Event, userPublicKey: HexKey, nostrPrivateKey: ByteArray?): GroupInboxMessage? =
-        GroupInboxManager.receive(database, wrap, userPublicKey, nostrPrivateKey)
+    override suspend fun receive(wrap: Event, userPublicKey: HexKey, nostrPrivateKey: ByteArray?): GroupInboxMessage? {
+        val matchingIdentity = activeIdentity.value
+            ?.takeIf { it.nostrPublicKey.equals(userPublicKey, ignoreCase = true) }
+        val hostSeed = matchingIdentity?.hostKeySeed ?: nostrPrivateKey
+        val signer = matchingIdentity?.signer ?: nostrPrivateKey?.let { NostrSignerInternal(KeyPair(privKey = it)) }
+        val actor = if (hostSeed != null && signer != null) ConfederationActor(hostSeed, signer) else null
+        return GroupInboxManager.receive(database, wrap, userPublicKey, nostrPrivateKey, actor)
+    }
 
     override fun observeConversations(chatRoomId: String): Flow<List<GroupInboxRepository.ConversationSummary>> =
         database.groupInboxDao().observeMessages(chatRoomId).map { messages ->
@@ -105,7 +114,7 @@ class DatabaseGroupInboxRepository(
         database.profileDao().getProfileByPublicKeys(publicKeys).associate { it.publicKey to it.humanReadableNameOrPubkey() }
 
     private fun secret(): ByteArray =
-        activeIdentity.value?.nostrPrivateKey?.value?.toByteArray() ?: throw IllegalStateException("This identity cannot sign")
+        activeIdentity.value?.hostKeySeed ?: throw IllegalStateException("This identity cannot sign")
 
     override suspend fun setUp(localChatRoom: LocalChatRoom, relays: List<NormalizedRelayUrl>): InboxKeyCeremony =
         InboxKeyRitualManager.propose(database, localChatRoom, localChatRoom.chatRoom.userPublicKey, secret(), relays)

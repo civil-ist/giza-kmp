@@ -3,6 +3,8 @@ package mobi.giza.compose.identity
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.core.hexToByteArray
 import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
+import com.vitorpamplona.quartz.nip01Core.signers.NostrSigner
+import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerInternal
 import fr.acinq.bitcoin.Crypto
 import fr.acinq.bitcoin.PrivateKey
 import fr.acinq.bitcoin.XonlyPublicKey
@@ -11,6 +13,7 @@ import fr.acinq.phoenix.data.WalletId
 import fr.acinq.phoenix.managers.nostrPublicKeyHex
 import fr.acinq.phoenix.utils.preferences.InternalPrefs
 import fr.acinq.phoenix.utils.preferences.UserPrefs
+import mobi.giza.compose.identity.remote.RemoteSignerConfig
 
 /**
  * What the device holds beside an identity's key, which decides what else it can have.
@@ -39,6 +42,13 @@ enum class IdentityKind {
 
     /** A bare nostr secret. Nothing else can be derived from it. */
     NostrSecret,
+
+    /**
+     * A NIP-46 remote signer (e.g., Amber). The personal nsec never enters this device:
+     * signing and NIP-44 operations run over kind:24133 RPC, while a separate device-local
+     * seed derives ChillDKG / Inbox / Confederation host keys.
+     */
+    RemoteSigner,
 
     /** A bare nostr public key. Nothing can be signed, opened or derived from it. */
     NostrPublic,
@@ -88,22 +98,88 @@ data class Identity(
     val nostrPrivateKey: PrivateKey?,
     val userPrefs: UserPrefs,
     val internalPrefs: InternalPrefs,
+    /** Active NIP-46 signer, non-null only for [IdentityKind.RemoteSigner]. */
+    val remoteSigner: NostrSigner? = null,
+    /** Persisted NIP-46 pairing & device-local host-key seed, non-null only for [IdentityKind.RemoteSigner]. */
+    val remoteSignerConfig: RemoteSignerConfig? = null,
+    /** A recovered host seed retained when a remote identity becomes a local one. */
+    val hostKeySeedOverride: ByteArray? = null,
 ) {
+    private val localSigner: NostrSigner? = nostrPrivateKey?.let {
+        NostrSignerInternal(KeyPair(privKey = it.value.toByteArray()))
+    }
+
+    /**
+     * Unified suspending Nostr signer for this identity: local for [IdentityKind.Mnemonic] and
+     * [IdentityKind.NostrSecret], NIP-46 remote for [IdentityKind.RemoteSigner], null for
+     * [IdentityKind.NostrPublic].
+     */
+    val signer: NostrSigner? get() = localSigner ?: remoteSigner
+
+    /**
+     * 32-byte secret seed used to derive ChillDKG, NIP-4E inbox DKG, and confederation host keys.
+     *
+     * For local identities this defaults to the raw nostr private key bytes (preserving
+     * deterministic recovery with existing Giza and Bennu backups), with an explicit recovered
+     * override when a remote identity becomes local. For [IdentityKind.RemoteSigner] it is a
+     * separate device-local 32-byte seed stored in `remote-signers.dat`.
+     */
+    val hostKeySeed: ByteArray? get() = hostKeySeedOverride ?: nostrPrivateKey?.value?.toByteArray() ?: remoteSignerConfig?.hostKeySeed
+
+    /** Whether the device holds the personal secret key locally (as opposed to delegating to a remote signer). */
+    val hasLocalSecret: Boolean get() = nostrPrivateKey != null
+
     /**
      * What the notary, the pumps and every write entrance ask.
      *
-     * A property of the identity rather than `nostrPrivateKey != null` repeated at each
-     * site, so that a signer that holds no local key -- a remote one, some day -- has
-     * one place to answer *true*.
+     * True for local signing keys and for [IdentityKind.RemoteSigner]; false only for
+     * [IdentityKind.NostrPublic].
      */
-    val canSign: Boolean get() = nostrPrivateKey != null
+    val canSign: Boolean get() = signer != null
+
+    /**
+     * Public-key-bearing [KeyPair] for APIs that still take a [KeyPair] (with `privKey` null for
+     * read-only and remote-signer identities).
+     */
+    fun toKeyPair(): KeyPair = KeyPair(
+        privKey = nostrPrivateKey?.value?.toByteArray(),
+        pubKey = nostrPublicKey.hexToByteArray(),
+    )
 
     init {
-        require((nostrPrivateKey == null) == (kind == IdentityKind.NostrPublic)) {
-            "identity kind $kind and its key disagree about whether there is one"
-        }
-        require(nostrPrivateKey == null || nostrPrivateKey.nostrPublicKeyHex() == nostrPublicKey) {
-            "identity key does not derive the public key it was given"
+        when (kind) {
+            IdentityKind.Mnemonic,
+            IdentityKind.RecoveryCode,
+            IdentityKind.NostrSecret -> {
+                require(nostrPrivateKey != null) {
+                    "identity kind $kind and its key disagree about whether there is one"
+                }
+                require(remoteSigner == null && remoteSignerConfig == null) {
+                    "local identity kind $kind cannot carry a remote signer"
+                }
+                require(nostrPrivateKey.nostrPublicKeyHex() == nostrPublicKey) {
+                    "identity key does not derive the public key it was given"
+                }
+            }
+            IdentityKind.RemoteSigner -> {
+                require(nostrPrivateKey == null) {
+                    "remote signer identity must not carry a local personal private key"
+                }
+                require(remoteSigner != null && remoteSignerConfig != null) {
+                    "remote signer identity requires both a signer and its configuration"
+                }
+                require(hostKeySeedOverride == null) {
+                    "a remote identity takes its host seed from its remote configuration"
+                }
+                require(remoteSignerConfig.userPublicKey == nostrPublicKey && remoteSigner.pubKey == nostrPublicKey) {
+                    "remote signer public key disagrees with identity public key"
+                }
+            }
+            IdentityKind.NostrPublic -> {
+                require(nostrPrivateKey == null && remoteSigner == null && remoteSignerConfig == null && hostKeySeedOverride == null) {
+                    "identity kind $kind and its key disagree about whether there is one"
+                }
+            }
         }
     }
 
@@ -118,8 +194,15 @@ data class Identity(
             nostrPrivateKey: PrivateKey,
             userPrefs: UserPrefs,
             internalPrefs: InternalPrefs,
+            hostKeySeed: ByteArray? = null,
         ): Identity {
-            require(kind != IdentityKind.NostrPublic) { "a read-only identity has no secret to sign with" }
+            require(
+                kind == IdentityKind.Mnemonic ||
+                    kind == IdentityKind.RecoveryCode ||
+                    kind == IdentityKind.NostrSecret
+            ) {
+                "a $kind identity has no local personal secret to sign with"
+            }
             return Identity(
                 id = id,
                 kind = kind,
@@ -127,8 +210,27 @@ data class Identity(
                 nostrPrivateKey = nostrPrivateKey,
                 userPrefs = userPrefs,
                 internalPrefs = internalPrefs,
+                hostKeySeedOverride = hostKeySeed,
             )
         }
+
+        /** An identity backed by a NIP-46 remote signer (e.g., Amber) plus a device-local host-key seed. */
+        fun remoteSigner(
+            id: WalletId,
+            config: RemoteSignerConfig,
+            signer: NostrSigner,
+            userPrefs: UserPrefs,
+            internalPrefs: InternalPrefs,
+        ): Identity = Identity(
+            id = id,
+            kind = IdentityKind.RemoteSigner,
+            nostrPublicKey = config.userPublicKey,
+            nostrPrivateKey = null,
+            userPrefs = userPrefs,
+            internalPrefs = internalPrefs,
+            remoteSigner = signer,
+            remoteSignerConfig = config,
+        )
 
         /** An identity the device holds only the public key of. No secret. */
         fun readOnly(

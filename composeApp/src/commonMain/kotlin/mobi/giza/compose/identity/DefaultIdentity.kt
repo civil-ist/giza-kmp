@@ -11,6 +11,7 @@ import fr.acinq.phoenix.managers.RecoveryCodeManager
 import fr.acinq.phoenix.data.DecryptRecoveryCodesResult
 import kotlinx.coroutines.flow.first
 import mobi.giza.compose.extensions.getGlobalPrefs
+import mobi.giza.compose.identity.remote.HostKeySeedStore
 
 import mobi.giza.compose.ui.view.model.loadAndDecryptSeed
 
@@ -59,6 +60,7 @@ object DefaultIdentity {
             ?: wallets[defaultId]?.let { StoredIdentity.mnemonic(it) }
             ?: return null
 
+        val hostSeeds = HostKeySeedStore.loadAndDecrypt(phoenixGlobal)
         val dataStoreManager = DataStoreManager(ctx = phoenixGlobal.ctx, chain = PROFILE_CHAIN)
         return when (stored) {
             is StoredIdentity.Mnemonic -> Identity.signing(
@@ -67,6 +69,7 @@ object DefaultIdentity {
                 nostrPrivateKey = stored.privateKey,
                 userPrefs = dataStoreManager.loadUserPrefsForWallet(stored.id),
                 internalPrefs = dataStoreManager.loadInternalPrefsForWallet(stored.id),
+                hostKeySeed = hostSeeds[stored.nostrPublicKey],
             )
             is StoredIdentity.RecoveryCode -> Identity.signing(
                 id = stored.id,
@@ -74,6 +77,7 @@ object DefaultIdentity {
                 nostrPrivateKey = stored.privateKey,
                 userPrefs = dataStoreManager.loadUserPrefsForWallet(stored.id),
                 internalPrefs = dataStoreManager.loadInternalPrefsForWallet(stored.id),
+                hostKeySeed = hostSeeds[stored.nostrPublicKey],
             )
             is StoredIdentity.NostrSecret -> Identity.signing(
                 id = stored.id,
@@ -81,7 +85,11 @@ object DefaultIdentity {
                 nostrPrivateKey = stored.privateKey,
                 userPrefs = dataStoreManager.loadUserPrefsForWallet(stored.id),
                 internalPrefs = dataStoreManager.loadInternalPrefsForWallet(stored.id),
+                hostKeySeed = hostSeeds[stored.nostrPublicKey],
             )
+            // Headless background sync skips remote-signer identities: Amber cannot be
+            // prompted interactively while the app is off-screen.
+            is StoredIdentity.RemoteSigner,
             is StoredIdentity.NostrPublic -> null
         }
     }

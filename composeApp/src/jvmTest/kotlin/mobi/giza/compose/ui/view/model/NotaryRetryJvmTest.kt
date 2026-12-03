@@ -1,0 +1,380 @@
+package mobi.giza.compose.ui.view.model
+
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import com.vitorpamplona.quartz.nip01Core.core.Event
+import com.vitorpamplona.quartz.nip01Core.core.HexKey
+import com.vitorpamplona.quartz.nip01Core.core.toHexKey
+import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
+import com.vitorpamplona.quartz.nip01Core.signers.NostrSigner
+import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerInternal
+import com.vitorpamplona.quartz.nip01Core.signers.SignerExceptions
+import com.vitorpamplona.quartz.nip17Dm.messages.ChatMessageEvent
+import com.vitorpamplona.quartz.nip57Zaps.PrivateZapEvent
+import com.vitorpamplona.quartz.nip57Zaps.ZapRequestEvent
+import com.vitorpamplona.quartz.nip59Giftwrap.seals.SealEvent
+import fr.acinq.bitcoin.PrivateKey
+import fr.acinq.phoenix.utils.preferences.InternalPrefs
+import fr.acinq.phoenix.utils.preferences.UserPrefs
+import java.nio.file.Files
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.test.AfterTest
+import kotlin.test.BeforeTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.Instant
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import mobi.giza.compose.database.model.GiftWrapPayload
+import mobi.giza.compose.database.model.MarmotInnerEvent
+import mobi.giza.compose.database.model.MarmotKeyPackageBundle
+import mobi.giza.compose.database.model.NostrEvent
+import mobi.giza.compose.database.model.UnsignedNostrEvent
+import mobi.giza.compose.identity.Identity
+import mobi.giza.compose.identity.remote.RemoteSignerConfig
+import mobi.giza.compose.identity.toWalletId
+import mobi.giza.compose.nostr.MarmotDirectMessage
+import mobi.giza.compose.nostr.MarmotProfile
+import mobi.giza.compose.repository.ChatRepository
+import mobi.giza.compose.repository.MarmotRepository
+import mobi.giza.compose.repository.NostrRepository
+import okio.Path.Companion.toPath
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class NotaryRetryJvmTest {
+
+    private lateinit var prefsDir: java.io.File
+    private val keyPair = KeyPair()
+    private val pubKey = keyPair.pubKey.toHexKey()
+
+    @BeforeTest
+    fun setUp() {
+        prefsDir = Files.createTempDirectory("giza-notary-retry").toFile()
+    }
+
+    @AfterTest
+    fun tearDown() {
+        prefsDir.deleteRecursively()
+    }
+
+    private fun remoteIdentity(signer: NostrSigner): Identity {
+        val id = PrivateKey(keyPair.privKey!!).publicKey().xOnly().toWalletId()
+        val config = RemoteSignerConfig(
+            userPublicKey = pubKey,
+            remoteSignerPublicKey = pubKey,
+            relays = listOf("wss://relay.example"),
+            clientPrivateKey = PrivateKey(ByteArray(32) { 1 }),
+            hostKeySeed = ByteArray(32) { 2 },
+        )
+        return Identity.remoteSigner(
+            id = id,
+            config = config,
+            signer = signer,
+            userPrefs = UserPrefs(PreferenceDataStoreFactory.createWithPath { prefsDir.resolve("user.preferences_pb").path.toPath() }),
+            internalPrefs = InternalPrefs(PreferenceDataStoreFactory.createWithPath { prefsDir.resolve("internal.preferences_pb").path.toPath() }),
+        )
+    }
+
+    private class ScriptedSigner(
+        private val delegate: NostrSignerInternal,
+        private val onSign: suspend (createdAt: Long, kind: Int, tags: Array<Array<String>>, content: String) -> Event = { c, k, t, content ->
+            delegate.sign(c, k, t, content)
+        },
+    ) : NostrSigner(delegate.pubKey) {
+        override fun isWriteable(): Boolean = true
+
+        @Suppress("UNCHECKED_CAST")
+        override suspend fun <T : Event> sign(
+            createdAt: Long,
+            kind: Int,
+            tags: Array<Array<String>>,
+            content: String,
+        ): T = onSign(createdAt, kind, tags, content) as T
+
+        override suspend fun nip04Encrypt(plaintext: String, toPublicKey: HexKey): String = delegate.nip04Encrypt(plaintext, toPublicKey)
+        override suspend fun nip04Decrypt(ciphertext: String, fromPublicKey: HexKey): String = delegate.nip04Decrypt(ciphertext, fromPublicKey)
+        override suspend fun nip44Encrypt(plaintext: String, toPublicKey: HexKey): String = delegate.nip44Encrypt(plaintext, toPublicKey)
+        override suspend fun nip44Decrypt(ciphertext: String, fromPublicKey: HexKey): String = delegate.nip44Decrypt(ciphertext, fromPublicKey)
+        override suspend fun decryptZapEvent(event: ZapRequestEvent): PrivateZapEvent = delegate.decryptZapEvent(event)
+        override suspend fun deriveKey(nonce: HexKey): HexKey = throw UnsupportedOperationException()
+        override suspend fun signPsbt(psbtHex: String): String = delegate.signPsbt(psbtHex)
+        override fun hasForegroundSupport(): Boolean = true
+    }
+
+    @Test
+    fun `lone transient timeout on unsigned event is automatically retried with backoff until it succeeds`() = runTest {
+        val delegate = NostrSignerInternal(keyPair)
+        val signAttempts = AtomicInteger(0)
+        val signer = ScriptedSigner(delegate) { c, k, t, content ->
+            val attempt = signAttempts.incrementAndGet()
+            if (attempt <= 2) throw SignerExceptions.TimedOutException("remote bunker offline #$attempt")
+            delegate.sign(c, k, t, content)
+        }
+        val unsignedRow = UnsignedNostrEvent(
+            id = 42L,
+            pubKey = pubKey,
+            kind = 1,
+            tags = emptyArray(),
+            content = "retry me",
+            createdAt = Instant.fromEpochSeconds(1_700_000_000),
+        )
+        val unsignedQueue = MutableStateFlow(listOf(unsignedRow))
+        val published = mutableListOf<Long>()
+
+        val nostrRepo = object : NostrRepository by NostrRepository.NO_OP_NOSTR_REPOSITORY {
+            override suspend fun observeUnsignedNostrEvents(publicKey: HexKey): Flow<List<UnsignedNostrEvent>> = unsignedQueue
+            override suspend fun publishNostrEvent(
+                unsignedNostrEvent: UnsignedNostrEvent,
+                nostrEvent: NostrEvent,
+                relayURLs: List<String>,
+                activeKeyPair: KeyPair,
+            ) {
+                published += unsignedNostrEvent.id
+                unsignedQueue.value = emptyList()
+            }
+        }
+        val chatRepo = object : ChatRepository by ChatRepository.NO_OP_CHAT_REPOSITORY {
+            override suspend fun observeUnsealedGiftWrapPayloads(publicKey: HexKey): Flow<List<GiftWrapPayload>> = emptyFlow()
+        }
+        val marmotRepo = object : MarmotRepository by MarmotRepository.NO_OP_MARMOT_KEY_PACKAGE_BUNDLE {
+            override suspend fun observeUnprocessedMarmotInnerEvents(publicKey: HexKey): Flow<List<MarmotInnerEvent>> = emptyFlow()
+            override suspend fun observeActiveMarmotKeyPackageBundles(publicKey: HexKey): Flow<List<MarmotKeyPackageBundle>> = emptyFlow()
+        }
+
+        val notaryScope = CoroutineScope(coroutineContext + Job())
+        try {
+            NotaryViewModel(
+                activeIdentityStateFlow = MutableStateFlow(remoteIdentity(signer)),
+                nostrRepository = nostrRepo,
+                chatRepository = chatRepo,
+                marmotRepository = marmotRepo,
+                scope = notaryScope,
+                initialRetryBackoff = 5.seconds,
+                maxRetryBackoff = 60.seconds,
+                maxTransientRetries = 5,
+                initialKeyPackageDelay = Duration.ZERO,
+                elapsedMillis = { testScheduler.currentTime },
+            )
+
+            runCurrent()
+            assertEquals(1, signAttempts.get(), "initial attempt runs immediately")
+            assertEquals(emptyList(), published)
+
+            // Backoff 1: 5s -> attempt 2 (still times out)
+            advanceTimeBy(4.seconds)
+            runCurrent()
+            assertEquals(1, signAttempts.get(), "must not retry before 5s backoff elapses")
+
+            advanceTimeBy(1.seconds)
+            runCurrent()
+            assertEquals(2, signAttempts.get(), "second attempt runs after 5s backoff")
+            assertEquals(emptyList(), published)
+
+            // Backoff 2: 10s -> attempt 3 succeeds without any external Room emission
+            advanceTimeBy(9.seconds)
+            runCurrent()
+            assertEquals(2, signAttempts.get(), "exponential backoff holds until 10s")
+
+            advanceTimeBy(1.seconds)
+            runCurrent()
+            assertEquals(3, signAttempts.get())
+            assertEquals(listOf(42L), published)
+        } finally {
+            notaryScope.cancel()
+        }
+    }
+
+    @Test
+    fun `lone transient failures on gift wrap, marmot inner event, and key package bundle are automatically retried`() = runTest {
+        val signer = ScriptedSigner(NostrSignerInternal(keyPair))
+        val giftWrapAttempts = AtomicInteger(0)
+        val marmotAttempts = AtomicInteger(0)
+        val keyPackageAttempts = AtomicInteger(0)
+
+        val giftWrapRow = GiftWrapPayload(
+            id = "gw-1",
+            publicKey = pubKey,
+            chatRoomId = "room-1",
+            kind = ChatMessageEvent.KIND,
+            tags = emptyArray(),
+            content = "hello",
+            createdAt = Instant.fromEpochSeconds(1_700_000_000),
+        )
+        val marmotRow = MarmotInnerEvent(
+            id = "marmot-1",
+            publicKey = pubKey,
+            chatRoomId = "room-1",
+            tags = emptyArray(),
+            content = "hello group",
+            createdAt = Instant.fromEpochSeconds(1_700_000_000),
+        )
+
+        val giftWrapQueue = MutableStateFlow(listOf(giftWrapRow))
+        val marmotQueue = MutableStateFlow(listOf(marmotRow))
+        val activeBundles = MutableStateFlow<List<MarmotKeyPackageBundle>>(emptyList())
+        val completed = mutableSetOf<String>()
+
+        val nostrRepo = object : NostrRepository by NostrRepository.NO_OP_NOSTR_REPOSITORY {
+            override suspend fun observeUnsignedNostrEvents(publicKey: HexKey): Flow<List<UnsignedNostrEvent>> = emptyFlow()
+        }
+        val chatRepo = object : ChatRepository by ChatRepository.NO_OP_CHAT_REPOSITORY {
+            override suspend fun observeUnsealedGiftWrapPayloads(publicKey: HexKey): Flow<List<GiftWrapPayload>> = giftWrapQueue
+            override suspend fun sealGiftWrapPayload(giftWrapPayload: GiftWrapPayload, signer: NostrSigner) {
+                if (giftWrapAttempts.incrementAndGet() == 1) {
+                    throw SignerExceptions.TimedOutException("gift wrap timeout")
+                }
+                completed += "gift-wrap"
+                giftWrapQueue.value = emptyList()
+            }
+        }
+        val marmotRepo = object : MarmotRepository by MarmotRepository.NO_OP_MARMOT_KEY_PACKAGE_BUNDLE {
+            override suspend fun observeUnprocessedMarmotInnerEvents(publicKey: HexKey): Flow<List<MarmotInnerEvent>> = marmotQueue
+            override suspend fun observeActiveMarmotKeyPackageBundles(publicKey: HexKey): Flow<List<MarmotKeyPackageBundle>> = activeBundles
+            override suspend fun encryptAndSendMarmotInnerEvent(marmotInnerEvent: MarmotInnerEvent, signer: NostrSigner) {
+                if (marmotAttempts.incrementAndGet() == 1) {
+                    throw SignerExceptions.TimedOutException("marmot timeout")
+                }
+                completed += "marmot"
+                marmotQueue.value = emptyList()
+            }
+            override suspend fun publishMarmotKeyPackageBundle(signer: NostrSigner, profiles: Set<MarmotProfile>) {
+                if (keyPackageAttempts.incrementAndGet() == 1) {
+                    throw SignerExceptions.TimedOutException("key package timeout")
+                }
+                completed += "key-package"
+            }
+        }
+
+        val notaryScope = CoroutineScope(coroutineContext + Job())
+        try {
+            NotaryViewModel(
+                activeIdentityStateFlow = MutableStateFlow(remoteIdentity(signer)),
+                nostrRepository = nostrRepo,
+                chatRepository = chatRepo,
+                marmotRepository = marmotRepo,
+                scope = notaryScope,
+                initialRetryBackoff = 5.seconds,
+                maxRetryBackoff = 60.seconds,
+                maxTransientRetries = 3,
+                initialKeyPackageDelay = Duration.ZERO,
+                elapsedMillis = { testScheduler.currentTime },
+            )
+
+            runCurrent()
+            assertEquals(1, giftWrapAttempts.get())
+            assertEquals(1, marmotAttempts.get())
+            assertEquals(1, keyPackageAttempts.get())
+            assertEquals(emptySet(), completed)
+
+            advanceTimeBy(5.seconds)
+            runCurrent()
+            assertEquals(2, giftWrapAttempts.get())
+            assertEquals(2, marmotAttempts.get())
+            assertEquals(2, keyPackageAttempts.get())
+            assertEquals(setOf("gift-wrap", "marmot", "key-package"), completed)
+        } finally {
+            notaryScope.cancel()
+        }
+    }
+
+    @Test
+    fun `manual rejection is not auto-retried and does not block subsequent rows, and cancellation stops pending retries`() = runTest {
+        val delegate = NostrSignerInternal(keyPair)
+        val attemptsByContent = mutableMapOf<String, Int>()
+        val signer = ScriptedSigner(delegate) { c, k, t, content ->
+            attemptsByContent[content] = (attemptsByContent[content] ?: 0) + 1
+            when (content) {
+                "rejected-row" -> throw SignerExceptions.ManuallyUnauthorizedException("user tapped reject")
+                "timeout-row" -> throw SignerExceptions.TimedOutException("always offline")
+                else -> delegate.sign(c, k, t, content)
+            }
+        }
+
+        val rowRejected = UnsignedNostrEvent(id = 1L, pubKey = pubKey, kind = 1, tags = emptyArray(), content = "rejected-row", createdAt = Instant.fromEpochSeconds(1_700_000_001))
+        val rowAllowed = UnsignedNostrEvent(id = 2L, pubKey = pubKey, kind = 1, tags = emptyArray(), content = "allowed-row", createdAt = Instant.fromEpochSeconds(1_700_000_002))
+        val rowTimeout = UnsignedNostrEvent(id = 3L, pubKey = pubKey, kind = 1, tags = emptyArray(), content = "timeout-row", createdAt = Instant.fromEpochSeconds(1_700_000_003))
+        val unsignedQueue = MutableStateFlow(listOf(rowRejected, rowAllowed, rowTimeout))
+        val published = mutableListOf<Long>()
+
+        val nostrRepo = object : NostrRepository by NostrRepository.NO_OP_NOSTR_REPOSITORY {
+            override suspend fun observeUnsignedNostrEvents(publicKey: HexKey): Flow<List<UnsignedNostrEvent>> = unsignedQueue
+            override suspend fun publishNostrEvent(
+                unsignedNostrEvent: UnsignedNostrEvent,
+                nostrEvent: NostrEvent,
+                relayURLs: List<String>,
+                activeKeyPair: KeyPair,
+            ) {
+                published += unsignedNostrEvent.id
+                unsignedQueue.value = unsignedQueue.value.filterNot { it.id == unsignedNostrEvent.id }
+            }
+        }
+        val chatRepo = object : ChatRepository by ChatRepository.NO_OP_CHAT_REPOSITORY {
+            override suspend fun observeUnsealedGiftWrapPayloads(publicKey: HexKey): Flow<List<GiftWrapPayload>> = emptyFlow()
+        }
+        val marmotRepo = object : MarmotRepository by MarmotRepository.NO_OP_MARMOT_KEY_PACKAGE_BUNDLE {
+            override suspend fun observeUnprocessedMarmotInnerEvents(publicKey: HexKey): Flow<List<MarmotInnerEvent>> = emptyFlow()
+            override suspend fun observeActiveMarmotKeyPackageBundles(publicKey: HexKey): Flow<List<MarmotKeyPackageBundle>> = emptyFlow()
+        }
+
+        val notaryScope = CoroutineScope(coroutineContext + Job())
+        NotaryViewModel(
+            activeIdentityStateFlow = MutableStateFlow(remoteIdentity(signer)),
+            nostrRepository = nostrRepo,
+            chatRepository = chatRepo,
+            marmotRepository = marmotRepo,
+            scope = notaryScope,
+            initialRetryBackoff = 5.seconds,
+            maxRetryBackoff = 60.seconds,
+            maxTransientRetries = 5,
+            initialKeyPackageDelay = Duration.ZERO,
+            elapsedMillis = { testScheduler.currentTime },
+        )
+
+        runCurrent()
+        assertEquals(listOf(2L), published, "allowed row still publishes behind a rejected row")
+        assertEquals(1, attemptsByContent["rejected-row"], "manual rejection must not be retried on the table write from row 2")
+        assertEquals(1, attemptsByContent["timeout-row"])
+
+        // Advance past first retry backoff (5s): timeout-row retries once, rejected-row stays at 1.
+        advanceTimeBy(5.seconds)
+        runCurrent()
+        assertEquals(1, attemptsByContent["rejected-row"], "manually rejected row must never auto-retry")
+        assertEquals(2, attemptsByContent["timeout-row"])
+
+        // Cancel scope while timeout-row has a pending 10s retry: no further retries may fire.
+        notaryScope.cancel()
+        advanceTimeBy(120.seconds)
+        runCurrent()
+        assertEquals(1, attemptsByContent["rejected-row"])
+        assertEquals(2, attemptsByContent["timeout-row"])
+    }
+
+    @Test
+    fun `MarmotDirectMessage wrap rejects a mismatched seal returned by remote signer`() = runTest {
+        val delegate = NostrSignerInternal(keyPair)
+        val tamperedSigner = ScriptedSigner(delegate) { c, k, t, content ->
+            delegate.sign<SealEvent>(c + 1, k, t, content)
+        }
+
+        assertFailsWith<IllegalArgumentException> {
+            MarmotDirectMessage.wrap(
+                signer = tamperedSigner,
+                recipientPublicKey = KeyPair().pubKey.toHexKey(),
+                kind = ChatMessageEvent.KIND,
+                createdAt = 1_700_000_000L,
+                tags = emptyArray(),
+                content = "secret",
+            )
+        }
+    }
+}

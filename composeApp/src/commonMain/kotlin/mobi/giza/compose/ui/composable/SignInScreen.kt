@@ -11,14 +11,20 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Password
+import androidx.compose.material.icons.filled.QrCode
 import androidx.compose.material.icons.filled.Spellcheck
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -35,13 +41,24 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.lifecycle.viewmodel.compose.viewModel
 import mobi.giza.compose.resources.Res
 import mobi.giza.compose.resources.a_password_protected_key_ncryptsec_is_not
+import mobi.giza.compose.resources.cancel
+import mobi.giza.compose.resources.connect_with_remote_signer
+import mobi.giza.compose.resources.connecting_to_remote_signer
+import mobi.giza.compose.resources.connection_link_copied
+import mobi.giza.compose.resources.copy_connection_link
+import mobi.giza.compose.resources.could_not_connect_to_remote_signer
 import mobi.giza.compose.resources.enter_a_recovery_phrase_or_an_nsec_to_sign_in
+import mobi.giza.compose.resources.host_key_backup_description
+import mobi.giza.compose.resources.host_key_backup_invalid
+import mobi.giza.compose.resources.host_key_backup_optional
 import mobi.giza.compose.resources.next
 import mobi.giza.compose.resources.block_character_looks_wrong_did_you_mean
 import mobi.giza.compose.resources.recognised_as_a_recovery_code
@@ -55,19 +72,26 @@ import mobi.giza.compose.resources.recognised_as_a_nostr_secret_key_no_wallet
 import mobi.giza.compose.resources.recognised_as_a_public_key_you_will_see
 import mobi.giza.compose.resources.once_restored_here_stop_using_this_phrase
 import mobi.giza.compose.resources.recognised_as_a_recovery_phrase_it_also
-import mobi.giza.compose.resources.recovery_phrase_nsec_or_npub
+import mobi.giza.compose.resources.recognised_as_a_remote_signer
+import mobi.giza.compose.resources.recognised_as_an_external_signer
+import mobi.giza.compose.resources.recovery_phrase_nsec_npub_or_bunker
+import mobi.giza.compose.resources.remote_signer_relays
+import mobi.giza.compose.resources.scan_with_amber_or_remote_signer
 import mobi.giza.compose.resources.sign_in
+import mobi.giza.compose.resources.sign_in_with_external_signer
 import mobi.giza.compose.resources.signed_in
 import mobi.giza.compose.resources.switch_to_it
 import mobi.giza.compose.resources.signing_you_in
+import mobi.giza.compose.resources.that_bunker_link_is_not_valid
 import mobi.giza.compose.resources.that_is_not_a_recovery_phrase_or_a_nostr_key
 import mobi.giza.compose.resources.that_nostr_secret_key_is_not_valid
 import mobi.giza.compose.resources.that_recovery_phrase_is_not_valid_check
 import mobi.giza.compose.resources.the_key_could_not_be_saved_on_this_device
 import mobi.giza.compose.resources.the_words_or_the_key_never_leave_this_device
 import mobi.giza.compose.resources.this_key_is_already_on_this_device
-import mobi.giza.compose.resources.twelve_words_nsec1_or_npub1
+import mobi.giza.compose.resources.twelve_words_nsec1_npub1_or_bunker
 import mobi.giza.compose.resources.use_a_different_key
+import mobi.giza.compose.resources.waiting_for_remote_signer
 import mobi.giza.compose.resources.you_are_signing_in_as
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import fr.acinq.bitcoin.PrivateKey
@@ -77,11 +101,15 @@ import mobi.giza.compose.extensions.hexToNpubHrp
 import mobi.giza.compose.identity.CredentialProblem
 import mobi.giza.compose.identity.IdentityWriter
 import mobi.giza.compose.identity.SignInCredential
+import mobi.giza.compose.identity.remote.NostrConnectPairing
+import mobi.giza.compose.identity.remote.RemoteSignerConfig
+import mobi.giza.compose.identity.remote.RemoteSignerKind
 import mobi.giza.compose.repository.NostrRepository
 import mobi.giza.compose.ui.composable.widgets.Decorative
 import mobi.giza.compose.ui.composable.widgets.ErrorState
 import mobi.giza.compose.ui.composable.widgets.LoadingDataIndicator
 import mobi.giza.compose.ui.composable.widgets.LocalSnackbarHostState
+import mobi.giza.compose.ui.composable.widgets.QRCodeView
 import mobi.giza.compose.ui.composable.widgets.ScreenStateTransition
 import mobi.giza.compose.ui.composable.widgets.rememberNotifier
 import mobi.giza.compose.ui.composable.widgets.NavigateBackButton
@@ -113,6 +141,14 @@ fun SignInToProfileScreen(
         onError: (WritingSeedState.Error) -> Unit,
     ) -> Unit,
     writeRecoveryCode: suspend (RecoveryCode) -> IdentityWriter.WriteRecoveryCodeResult,
+    writeRemoteSigner: suspend (RemoteSignerConfig) -> IdentityWriter.WriteNostrCredentialResult = {
+        IdentityWriter.WriteNostrCredentialResult.CannotLoadKeys
+    },
+    connectBunkerUri: suspend (String) -> RemoteSignerConfig = {
+        throw IllegalStateException("Remote signer is not configured")
+    },
+    startNostrConnectPairing: ((List<String>) -> NostrConnectPairing)? = null,
+    connectNip55Signer: (suspend () -> RemoteSignerConfig)? = null,
     onNavigateBack: () -> Unit,
     /**
      * The tail: re-list, select, go to startup. Also what "switch to it" does when the key
@@ -128,12 +164,19 @@ fun SignInToProfileScreen(
             writeNostrPublicKey = writeNostrPublicKey,
             writeRecoveryPhrase = writeRecoveryPhrase,
             writeRecoveryCode = writeRecoveryCode,
+            writeRemoteSigner = writeRemoteSigner,
+            connectBunkerUri = connectBunkerUri,
+            startNostrConnectPairing = startNostrConnectPairing ?: {
+                throw IllegalStateException("Remote signer is not configured")
+            },
+            connectNip55Signer = connectNip55Signer,
         )
     )
 
     // Both composable, and the handler that shows this is not: read above it.
     val notify = rememberNotifier(rememberCoroutineScope())
     val signedIn = stringResource(Res.string.signed_in)
+    val linkCopied = stringResource(Res.string.connection_link_copied)
 
     // imePadding: there is a text field, and without it the keyboard covers it.
     Scaffold(
@@ -152,10 +195,40 @@ fun SignInToProfileScreen(
             label = "sign in",
         ) { uiState ->
             when (val state = uiState) {
-                is SignInToProfileUIState.InputPrompt -> InputPrompt(viewModel)
+                is SignInToProfileUIState.InputPrompt -> InputPrompt(
+                    viewModel = viewModel,
+                    showRemoteSignerQr = startNostrConnectPairing != null,
+                    showNip55Signer = connectNip55Signer != null,
+                )
+
+                is SignInToProfileUIState.Connecting -> Column(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    LoadingDataIndicator(
+                        text = stringResource(Res.string.connecting_to_remote_signer)
+                    )
+                    TextButton(onClick = { viewModel.cancelQrConnect() }) {
+                        Text(stringResource(Res.string.cancel))
+                    }
+                }
+
+                is SignInToProfileUIState.RemoteConnectQr -> RemoteConnectQr(
+                    uri = state.uri,
+                    relays = state.relays,
+                    onCopied = { notify(linkCopied) },
+                    onCancel = { viewModel.cancelQrConnect() },
+                )
 
                 is SignInToProfileUIState.Confirm -> Confirm(
                     credential = state.credential,
+                    hostKeyBackup = viewModel.hostKeyBackup.value,
+                    hostKeyBackupInvalid = viewModel.hostKeyBackupInvalid.value,
+                    onHostKeyBackupChange = {
+                        viewModel.hostKeyBackup.value = it
+                        viewModel.hostKeyBackupInvalid.value = false
+                    },
                     onConfirm = {
                         viewModel.confirm(state.credential) { id ->
                             notify(signedIn)
@@ -190,7 +263,11 @@ fun SignInToProfileScreen(
 }
 
 @Composable
-private fun InputPrompt(viewModel: SignInToProfileViewModel) {
+private fun InputPrompt(
+    viewModel: SignInToProfileViewModel,
+    showRemoteSignerQr: Boolean,
+    showNip55Signer: Boolean,
+) {
     val field = viewModel.signInToProfileFormState.textFieldForm.textFieldState
     val problem = viewModel.inputProblem.value
     val suggestion = viewModel.typoSuggestion.value
@@ -225,8 +302,8 @@ private fun InputPrompt(viewModel: SignInToProfileViewModel) {
                 keyboardType = KeyboardType.Ascii,
             ),
             textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = FontFamily.Monospace),
-            label = { Text(text = stringResource(Res.string.recovery_phrase_nsec_or_npub), maxLines = 1) },
-            placeholder = { Text(text = stringResource(Res.string.twelve_words_nsec1_or_npub1), maxLines = 1) },
+            label = { Text(text = stringResource(Res.string.recovery_phrase_nsec_npub_or_bunker), maxLines = 1) },
+            placeholder = { Text(text = stringResource(Res.string.twelve_words_nsec1_npub1_or_bunker), maxLines = 1) },
             trailingIcon = {
                 IconButton(
                     onClick = {
@@ -263,12 +340,114 @@ private fun InputPrompt(viewModel: SignInToProfileViewModel) {
         ) {
             Text(text = stringResource(Res.string.next))
         }
+
+        if (showNip55Signer || showRemoteSignerQr) {
+            HorizontalDivider()
+        }
+
+        if (showNip55Signer) {
+            Button(
+                modifier = Modifier.fillMaxWidth(),
+                onClick = { viewModel.startNip55Connect() },
+            ) {
+                Icon(Icons.Default.Key, contentDescription = Decorative)
+                Spacer(modifier = Modifier.width(MaterialTheme.spacing.relatedGap))
+                Text(text = stringResource(Res.string.sign_in_with_external_signer))
+            }
+        }
+
+        if (showRemoteSignerQr) {
+            OutlinedButton(
+                modifier = Modifier.fillMaxWidth(),
+                onClick = { viewModel.startQrConnect() },
+            ) {
+                Icon(Icons.Default.QrCode, contentDescription = Decorative)
+                Spacer(modifier = Modifier.width(MaterialTheme.spacing.relatedGap))
+                Text(text = stringResource(Res.string.connect_with_remote_signer))
+            }
+        }
+    }
+}
+
+@Composable
+private fun RemoteConnectQr(
+    uri: String,
+    relays: List<String>,
+    onCopied: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    val clipboardManager = LocalClipboardManager.current
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .readableContent()
+            .padding(MaterialTheme.spacing.screenMargin),
+        verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.sectionGap),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text(
+            text = stringResource(Res.string.scan_with_amber_or_remote_signer),
+            style = MaterialTheme.typography.bodyMedium,
+            textAlign = TextAlign.Center,
+        )
+
+        Row(
+            modifier = Modifier.padding(horizontal = MaterialTheme.spacing.space500),
+            horizontalArrangement = Arrangement.Center,
+        ) {
+            QRCodeView(
+                data = uri,
+                showLogo = false,
+            )
+        }
+
+        Text(
+            text = stringResource(Res.string.waiting_for_remote_signer),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+        )
+
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.relatedGap),
+        ) {
+            Text(
+                text = stringResource(Res.string.remote_signer_relays),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                text = relays.joinToString("\n"),
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+            )
+        }
+
+        OutlinedButton(
+            onClick = {
+                clipboardManager.setText(buildAnnotatedString { append(uri) })
+                onCopied()
+            },
+        ) {
+            Icon(Icons.Default.ContentCopy, contentDescription = Decorative)
+            Spacer(modifier = Modifier.width(MaterialTheme.spacing.relatedGap))
+            Text(text = stringResource(Res.string.copy_connection_link))
+        }
+
+        TextButton(onClick = onCancel) {
+            Text(text = stringResource(Res.string.cancel))
+        }
     }
 }
 
 @Composable
 private fun Confirm(
     credential: SignInCredential,
+    hostKeyBackup: String,
+    hostKeyBackupInvalid: Boolean,
+    onHostKeyBackupChange: (String) -> Unit,
     onConfirm: () -> Unit,
     onUseADifferentKey: () -> Unit,
 ) {
@@ -334,6 +513,55 @@ private fun Confirm(
                         style = MaterialTheme.typography.bodyMedium,
                     )
                 }
+                is SignInCredential.RemoteSigner -> {
+                    val isNip55 = credential.config.signerKind == RemoteSignerKind.NIP55
+                    Icon(
+                        if (isNip55) Icons.Default.Key else Icons.Default.QrCode,
+                        contentDescription = Decorative,
+                    )
+                    Text(
+                        text = stringResource(
+                            if (isNip55) {
+                                Res.string.recognised_as_an_external_signer
+                            } else {
+                                Res.string.recognised_as_a_remote_signer
+                            }
+                        ),
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    val transportDetail = if (isNip55) {
+                        credential.config.signerPackageName.orEmpty()
+                    } else {
+                        credential.config.relays.joinToString("\n")
+                    }
+                    if (transportDetail.isNotBlank()) {
+                        Text(
+                            text = transportDetail,
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    TextField(
+                        modifier = Modifier.fillMaxWidth(),
+                        value = hostKeyBackup,
+                        onValueChange = onHostKeyBackupChange,
+                        label = { Text(stringResource(Res.string.host_key_backup_optional)) },
+                        supportingText = {
+                            Text(
+                                stringResource(
+                                    if (hostKeyBackupInvalid) {
+                                        Res.string.host_key_backup_invalid
+                                    } else {
+                                        Res.string.host_key_backup_description
+                                    }
+                                )
+                            )
+                        },
+                        isError = hostKeyBackupInvalid,
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = FontFamily.Monospace),
+                    )
+                }
             }
         }
 
@@ -380,6 +608,8 @@ private fun problemMessageOf(problem: CredentialProblem): String = stringResourc
         CredentialProblem.RecoveryCodeTypo -> Res.string.there_s_a_typo_in_this_code_check_each_block
         CredentialProblem.UnsupportedRecoveryCode -> Res.string.that_is_an_older_eight_block_code
         CredentialProblem.EncryptedKey -> Res.string.a_password_protected_key_ncryptsec_is_not
+        CredentialProblem.InvalidBunkerUri -> Res.string.that_bunker_link_is_not_valid
+        CredentialProblem.RemoteSignerFailed -> Res.string.could_not_connect_to_remote_signer
         CredentialProblem.AlreadyOnThisDevice -> Res.string.this_key_is_already_on_this_device
         CredentialProblem.CouldNotWrite -> Res.string.the_key_could_not_be_saved_on_this_device
     }

@@ -25,16 +25,16 @@ import fr.acinq.bitcoin.crypto.confederation.ConfederationSigning
 import fr.acinq.bitcoin.crypto.confederation.ConfederationSigningSession
 import fr.acinq.bitcoin.crypto.confederation.ConfederationTweak
 import fr.acinq.bitcoin.utils.Either
+import kotlin.coroutines.cancellation.CancellationException
 import kotlin.time.Clock
 import kotlin.time.Instant
 import androidx.room3.useWriterConnection
+import androidx.room3.withWriteTransaction
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.model.ChatMessage
 import mobi.giza.compose.database.model.Confederation
-import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
-import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerSync
 import com.vitorpamplona.quartz.nip01Core.crypto.verify
 import mobi.giza.compose.database.model.ConfederationEvent
 import mobi.giza.compose.database.model.ConfederationSigningAttempt
@@ -97,8 +97,19 @@ object ConfederationSigningManager {
      * writer is the transaction's own, re-entered; elsewhere this waits for it, and each statement
      * inside commits as it did before, since holding the connection opens no transaction.
      */
-    private suspend fun <T> locked(database: GizaDatabase, block: suspend () -> T): T =
+    private suspend fun <T> locked(
+        database: GizaDatabase,
+        holdWriter: Boolean = true,
+        block: suspend () -> T,
+    ): T = if (holdWriter) {
         database.useWriterConnection { mutex.withLock { lockedForTest?.invoke(); block() } }
+    } else {
+        // Remote signers (NIP-46) never enter receive() from inside NostrDao's @Transaction
+        // (they record in the room via recordFromRoomOnly and drain afterward via drainHeard),
+        // so holding Room's single writer connection across user-approved signing round-trips
+        // is unnecessary and would starve concurrent DB writers while waiting for approval.
+        mutex.withLock { lockedForTest?.invoke(); block() }
+    }
 
     /** Run by [locked] with the lock held, before its block: where a test holds one path while another moves. */
     internal var lockedForTest: (suspend () -> Unit)? = null
@@ -141,8 +152,11 @@ object ConfederationSigningManager {
         val key: XonlyPublicKey,
     )
 
-    /** The key this device's messages for an attempt are signed with. */
-    private class Sender(val nostrPrivateKey: ByteArray)
+    /** The host-key seed and async signer this device uses for a signing attempt. */
+    private class Sender(val actor: ConfederationActor) {
+        val hostKeySeed: ByteArray get() = actor.hostKeySeed
+        val signer get() = actor.signer
+    }
 
     /**
      * Where [userPublicKey]'s messages about a confederation go (docs/confederation-room-removal.md,
@@ -240,10 +254,33 @@ object ConfederationSigningManager {
         createdAt: Long = Clock.System.now().epochSeconds,
         /** The groups' vouchers it is signed on, carried on the proposal (D5). */
         vouchers: List<Event>,
-    ): ConfederationSigningAttempt = locked(database) {
+    ): ConfederationSigningAttempt = propose(
+        database = database,
+        confederationId = confederationId,
+        userPublicKey = userPublicKey,
+        kind = kind,
+        tags = tags,
+        content = content,
+        actor = ConfederationActor.local(nostrPrivateKey),
+        createdAt = createdAt,
+        vouchers = vouchers,
+    )
+
+    /** Suspending [ConfederationActor] variant of [propose] supporting both local keys and NIP-46 remote signers. */
+    suspend fun propose(
+        database: GizaDatabase,
+        confederationId: HexKey,
+        userPublicKey: HexKey,
+        kind: Kind,
+        tags: Array<Array<String>>,
+        content: String,
+        actor: ConfederationActor,
+        createdAt: Long = Clock.System.now().epochSeconds,
+        vouchers: List<Event>,
+    ): ConfederationSigningAttempt = locked(database, holdWriter = actor.isLocalSigner) {
         val roomId = confederationId
         val held = held(database, roomId) ?: throw IllegalStateException("This device holds no record of this confederation")
-        val sender = Sender(nostrPrivateKey)
+        val sender = Sender(actor)
         check(held.plan.seatsOf(userPublicKey).isNotEmpty()) { "Only someone who holds a role in the confederation can propose for it" }
         check(roomsFor(database, held, userPublicKey).isNotEmpty()) { "This device holds none of your groups' rooms, so nobody would hear the proposal" }
         val id = EventHasher.hashId(roomId, createdAt, kind, tags, content)
@@ -260,10 +297,20 @@ object ConfederationSigningManager {
             approvedAt = Clock.System.now(),
             stage = ConfederationSigningStage.SELECTING,
         )
-        database.confederationCeremonyDao().upsertAttempt(attempt)
         val carried = vouchersFor(database, held, event.id)
-        announce(database, attempt, ChatMessage.TYPE_CONFEDERATION_SIGNING_PROPOSED, endorsedLine(database, event, carried))
-        broadcast(database, sender, attempt, ConfederationSigningEvents.PROPOSAL, event.toJson(), carried.map { arrayOf(ConfederationSigningEvents.VOUCHER_TAG, it.toJson()) })
+        val proposalContent = event.toJson()
+        val proposal = sign(
+            sender, attempt, ConfederationSigningEvents.PROPOSAL, proposalContent,
+            carried.map { arrayOf(ConfederationSigningEvents.VOUCHER_TAG, it.toJson()) },
+        )
+        database.withWriteTransaction {
+            database.confederationCeremonyDao().upsertAttempt(attempt)
+            announce(database, attempt, ChatMessage.TYPE_CONFEDERATION_SIGNING_PROPOSED, endorsedLine(database, event, carried))
+            queue(database, attempt, proposal)
+            database.confederationCeremonyDao().insertSigningMessage(
+                ConfederationSigningMessage(attempt.id, attempt.userPublicKey, ConfederationSigningEvents.PROPOSAL, proposalContent)
+            )
+        }
         publishAvailabilityByGroup(database, sender, attempt, held, carried.map { it.pubKey }.toSet())
         settleCrossing(database, sender, held, attempt, event.id)
         advance(database, sender, attempt.id)
@@ -307,6 +354,36 @@ object ConfederationSigningManager {
     // ---- inbound ---------------------------------------------------------------------------
 
     /**
+     * Records a carried signing envelope heard in [localChatRoom] without signing or advancing
+     * any attempt. Safe to invoke inside a Room `@Transaction` (e.g. `NostrDao.storeNostrEvent`)
+     * for remote signers; follow up with [drainHeard] after the transaction releases.
+     */
+    suspend fun recordFromRoomOnly(
+        database: GizaDatabase,
+        localChatRoom: LocalChatRoom,
+        innerEvent: Event,
+        userPublicKey: HexKey,
+    ): Boolean {
+        if (innerEvent.kind != ConfederationSigningEvents.CARRIED) return false
+        val confederationId = ConfederationSigningEvents.parseConfederation(innerEvent.tags) ?: return false
+        val carried = ConfederationSigningEvents.decodeCarried(innerEvent.content) ?: return false
+        val verified = carried.filter { it.verify() }
+        if (verified.isEmpty()) return false
+        ConfederationBridge.heardInRoom(database, localChatRoom.chatRoom.id, ConfederationBridge.CarryScope.Signing(confederationId), verified, userPublicKey)
+        verified.forEach { signed ->
+            if (signed.kind == ConfederationKinds.VOUCHER) {
+                val held = held(database, confederationId) ?: return@forEach
+                if (signed.pubKey in held.plan.groups && ConfederationChangeStatements.parseVoucher(signed)?.confederation == held.confederation.id) {
+                    ConfederationProfileManager.recordVoucher(database, signed)
+                }
+            } else {
+                hear(database, confederationId, signed)
+            }
+        }
+        return true
+    }
+
+    /**
      * A message heard in the confederation's room. Only an envelope of signed events is read (D3): a
      * bare rumor of a signing kind, or a voucher in the retired 30396 wrapper, is from a build that no
      * longer speaks for anyone, and is dropped.
@@ -317,6 +394,15 @@ object ConfederationSigningManager {
         innerEvent: Event,
         userPublicKey: HexKey,
         nostrPrivateKey: ByteArray,
+    ) = process(database, localChatRoom, innerEvent, userPublicKey, ConfederationActor.local(nostrPrivateKey))
+
+    /** Suspending [ConfederationActor] variant of [process]. */
+    suspend fun process(
+        database: GizaDatabase,
+        localChatRoom: LocalChatRoom,
+        innerEvent: Event,
+        userPublicKey: HexKey,
+        actor: ConfederationActor,
     ) {
         if (innerEvent.kind != ConfederationSigningEvents.CARRIED) {
             logger.w("Signing message kind ${innerEvent.kind} from ${innerEvent.pubKey.take(8)} is not a carried, signed one; dropping")
@@ -333,7 +419,7 @@ object ConfederationSigningManager {
         val verified = carried.filter { it.verify() }
         // What the group's admins owe the other groups' inboxes (D4).
         ConfederationBridge.heardInRoom(database, localChatRoom.chatRoom.id, ConfederationBridge.CarryScope.Signing(confederationId), verified, userPublicKey)
-        val sender = Sender(nostrPrivateKey)
+        val sender = Sender(actor)
         carried.forEach { receive(database, sender, confederationId, it, userPublicKey) }
     }
 
@@ -343,15 +429,28 @@ object ConfederationSigningManager {
      * read no inbox it is owed into its room. With [nostrPrivateKey] it is acted on at once; without,
      * it is only filed, and acted on when its proposal, or the next message, arrives with a key.
      */
-    suspend fun receiveFromInbox(database: GizaDatabase, inboxRoomId: String, rumor: Event, userPublicKey: HexKey, nostrPrivateKey: ByteArray?) {
+    suspend fun receiveFromInbox(database: GizaDatabase, inboxRoomId: String, rumor: Event, userPublicKey: HexKey, nostrPrivateKey: ByteArray?) =
+        receiveFromInbox(database, inboxRoomId, rumor, userPublicKey, nostrPrivateKey?.let(ConfederationActor::local))
+
+    /** Suspending [ConfederationActor] variant of [receiveFromInbox]. */
+    suspend fun receiveFromInbox(database: GizaDatabase, inboxRoomId: String, rumor: Event, userPublicKey: HexKey, actor: ConfederationActor?) {
         val confederationId = ConfederationSigningEvents.parseConfederation(rumor.tags) ?: return
         val carried = ConfederationSigningEvents.decodeCarried(rumor.content)?.filter { it.verify() } ?: return
         ConfederationBridge.heardInInbox(database, inboxRoomId, ConfederationBridge.CarryScope.Signing(confederationId), carried, userPublicKey)
-        if (nostrPrivateKey == null) {
-            carried.forEach { hear(database, confederationId, it) }
+        if (actor == null) {
+            carried.forEach { signed ->
+                if (signed.kind == ConfederationKinds.VOUCHER) {
+                    val held = held(database, confederationId) ?: return@forEach
+                    if (signed.pubKey in held.plan.groups && ConfederationChangeStatements.parseVoucher(signed)?.confederation == held.confederation.id) {
+                        ConfederationProfileManager.recordVoucher(database, signed)
+                    }
+                } else {
+                    hear(database, confederationId, signed)
+                }
+            }
             return
         }
-        val sender = Sender(nostrPrivateKey)
+        val sender = Sender(actor)
         carried.forEach { receive(database, sender, confederationId, it, userPublicKey) }
     }
 
@@ -378,7 +477,7 @@ object ConfederationSigningManager {
      * One signed event out of an envelope about [confederationId]: verified before anything else, then
      * filed as a voucher, or as a message of the attempt it names.
      */
-    private suspend fun receive(database: GizaDatabase, sender: Sender, confederationId: HexKey, signed: Event, userPublicKey: HexKey) = locked(database) {
+    private suspend fun receive(database: GizaDatabase, sender: Sender, confederationId: HexKey, signed: Event, userPublicKey: HexKey) = locked(database, holdWriter = sender.actor.isLocalSigner) {
         if (!signed.verify()) {
             logger.w("A carried event ${signed.id.take(8)} does not verify as ${signed.pubKey.take(8)}'s; dropping")
             return@locked
@@ -472,13 +571,19 @@ object ConfederationSigningManager {
 
     /**
      * This person's answer for each of their seats, from what their groups said: yes where the seat's
-     * group vouched for the event, no where it did not. Says it as approved or declined, so nobody
-     * is asked.
+     * group vouched for the event and this device can actually open its share for that seat, no
+     * otherwise. Says it as approved or declined, so nobody is asked and a device whose host key
+     * rotated (e.g. after re-pairing without restoring the old host seed) never volunteers for a
+     * round it would later fail.
      */
     private suspend fun publishAvailabilityByGroup(database: GizaDatabase, sender: Sender, attempt: ConfederationSigningAttempt, held: Held, vouched: Set<HexKey>) {
         if (own(database, attempt, ConfederationSigningEvents.AVAILABILITY) != null) return
         val seats = held.plan.seatsOf(attempt.userPublicKey)
-        val answers = seats.associate { it.group to if (it.group in vouched) ConfederationSigningEvents.YES else ConfederationSigningEvents.NO }
+        val answers = seats.associate { seat ->
+            val canOpenShare = seat.group in vouched &&
+                shareOf(held, seat, ConfederationRosterBuilder.hostSecretKey(sender.hostKeySeed, seat.group, held.plan.proposal.id)) != null
+            seat.group to if (canOpenShare) ConfederationSigningEvents.YES else ConfederationSigningEvents.NO
+        }
         val now = Clock.System.now()
         update(database, attempt) { if (answers.values.any { it == ConfederationSigningEvents.YES }) it.copy(approvedAt = now) else it.copy(declinedAt = now) }
         publishOwn(database, sender, attempt, ConfederationSigningEvents.AVAILABILITY, ConfederationRitualEvents.encodeByGroup(answers))
@@ -523,25 +628,75 @@ object ConfederationSigningManager {
      * After a restart: an attempt this device sent nonces in and has not finished cannot finish
      * now, since the nonces went with the process. Ends each out loud. Others are moved on.
      */
-    suspend fun resumeRunning(database: GizaDatabase, userPublicKey: HexKey, nostrPrivateKey: ByteArray): Int = locked(database) {
+    suspend fun resumeRunning(database: GizaDatabase, userPublicKey: HexKey, nostrPrivateKey: ByteArray): Int =
+        resumeRunning(database, userPublicKey, ConfederationActor.local(nostrPrivateKey))
+
+    /** Suspending [ConfederationActor] variant of [resumeRunning]. */
+    suspend fun resumeRunning(database: GizaDatabase, userPublicKey: HexKey, actor: ConfederationActor): Int = locked(database, holdWriter = actor.isLocalSigner) {
+        val sender = Sender(actor)
         val running = database.confederationCeremonyDao().getRunningAttempts(userPublicKey)
         running.forEach { attempt ->
-            runCatching { advance(database, Sender(nostrPrivateKey), attempt.id) }
-                .onFailure { logger.e("Could not resume signing attempt ${attempt.id}", it) }
+            runCatching { advance(database, sender, attempt.id) }
+                .onFailure { if (it is CancellationException) throw it; logger.e("Could not resume signing attempt ${attempt.id}", it) }
         }
         running.size
+    }
+
+    /**
+     * Opens any heard proposals that do not yet have an attempt and advances every running attempt
+     * of [userPublicKey] from stored heard messages, outside any Room `@Transaction`.
+     */
+    suspend fun drainHeard(database: GizaDatabase, userPublicKey: HexKey, actor: ConfederationActor): Int {
+        val sender = Sender(actor)
+        val dao = database.confederationCeremonyDao()
+        var acted = 0
+
+        dao.getUnopenedHeardProposals(ConfederationSigningEvents.PROPOSAL).forEach { heard ->
+            val event = Event.fromJsonOrNull(heard.eventJson) ?: return@forEach
+            runCatching {
+                receive(database, sender, heard.confederationId, event, userPublicKey)
+                acted++
+            }.onFailure {
+                if (it is CancellationException) throw it
+                logger.e("Could not open heard signing proposal ${heard.sessionId}", it)
+            }
+        }
+
+        locked(database, holdWriter = actor.isLocalSigner) {
+            dao.getRunningAttempts(userPublicKey).forEach { attempt ->
+                runCatching {
+                    val held = held(database, attempt.confederationId) ?: return@forEach
+                    replayStoredMessages(database, held, attempt)
+                    advance(database, sender, attempt.id)
+                    acted++
+                }.onFailure {
+                    if (it is CancellationException) throw it
+                    logger.e("Could not advance signing attempt ${attempt.id} from heard messages", it)
+                }
+            }
+        }
+        return acted
     }
 
     // ---- the rounds ----------------------------------------------------------------------------
 
     private suspend fun advance(database: GizaDatabase, sender: Sender, attemptId: String) {
-        val nostrPrivateKey = sender.nostrPrivateKey
+        val hostKeySeed = sender.hostKeySeed
         val attempt = database.confederationCeremonyDao().getAttempt(attemptId)?.takeIf { it.isRunning } ?: return
         val held = held(database, attempt.confederationId) ?: return
         val me = attempt.userPublicKey
         val plan = held.plan
         val event = Event.fromJson(attempt.eventJson)
         val message = ByteVector32(event.id)
+
+        if (own(database, attempt, ConfederationSigningEvents.AVAILABILITY) == null) {
+            if (attempt.failureReason != null && attempt.declinedAt != null) {
+                publishAvailability(database, sender, attempt, held, available = false)
+            } else {
+                val vouched = vouchersFor(database, held, event.id).map { it.pubKey }.toSet()
+                publishAvailabilityByGroup(database, sender, attempt, held, vouched)
+            }
+        }
 
         // 1. The proposer fixes the selection from the yeses, once there are enough.
         if (me == attempt.proposerPublicKey && own(database, attempt, ConfederationSigningEvents.SESSION) == null) {
@@ -570,7 +725,7 @@ object ConfederationSigningManager {
         val selected = session.signers.mapNotNull { plan.seatOf(it) }
         val people = selected.map { it.admin }.distinct()
         val mine = selected.filter { it.admin == me }
-        val host = { seat: ConfederationRosterBuilder.Seat -> ConfederationRosterBuilder.hostSecretKey(nostrPrivateKey, seat.group, plan.proposal.id) }
+        val host = { seat: ConfederationRosterBuilder.Seat -> ConfederationRosterBuilder.hostSecretKey(hostKeySeed, seat.group, plan.proposal.id) }
 
         // 2. Each selected role's nonce, made now and held in memory only.
         if (mine.isNotEmpty() && own(database, attempt, ConfederationSigningEvents.NONCES) == null) {
@@ -753,33 +908,46 @@ object ConfederationSigningManager {
         database.confederationCeremonyDao().getSigningMessage(attempt.id, attempt.userPublicKey, kind)
 
     private suspend fun publishOwn(database: GizaDatabase, sender: Sender, attempt: ConfederationSigningAttempt, kind: Kind, content: String) {
-        broadcast(database, sender, attempt, kind, content)
-        database.confederationCeremonyDao().insertSigningMessage(ConfederationSigningMessage(attempt.id, attempt.userPublicKey, kind, content))
+        val signed = sign(sender, attempt, kind, content)
+        database.withWriteTransaction {
+            queue(database, attempt, signed)
+            database.confederationCeremonyDao().insertSigningMessage(ConfederationSigningMessage(attempt.id, attempt.userPublicKey, kind, content))
+        }
     }
 
-    /**
-     * Signs one message as this device's owner and sends it, carried (D3): tagged with its attempt and
-     * its confederation, so it means the same wherever it is carried to.
-     */
+    private suspend fun sign(
+        sender: Sender,
+        attempt: ConfederationSigningAttempt,
+        kind: Kind,
+        content: String,
+        extraTags: List<Array<String>> = emptyList(),
+    ): Event {
+        val tags = (listOf(ConfederationSigningEvents.sessionTag(attempt.id), ConfederationSigningEvents.confederationTag(attempt.confederationId)) + extraTags).toTypedArray()
+        val signed = sender.signer.sign<Event>(Clock.System.now().epochSeconds, kind, tags, content)
+        check(signed.pubKey == attempt.userPublicKey) { "A signing message has to be signed by the person whose attempt it is" }
+        return signed
+    }
+
+    private suspend fun queue(database: GizaDatabase, attempt: ConfederationSigningAttempt, signed: Event) {
+        val held = held(database, attempt.confederationId) ?: return
+        val rooms = roomsFor(database, held, attempt.userPublicKey)
+        if (rooms.isEmpty()) logger.w("Signing message kind ${signed.kind} for ${attempt.id.take(8)}: this device holds none of its owner's groups' rooms, so it goes nowhere")
+        rooms.forEach { room ->
+            carry(database, room, attempt.confederationId, attempt.userPublicKey, listOf(signed))
+            // This device's owner may be one of the group's admins, who carry it on (D4).
+            ConfederationBridge.heardInRoom(database, room.chatRoom.id, ConfederationBridge.CarryScope.Signing(attempt.confederationId), listOf(signed), attempt.userPublicKey)
+        }
+    }
+
     private suspend fun broadcast(
         database: GizaDatabase,
         sender: Sender,
         attempt: ConfederationSigningAttempt,
         kind: Kind,
         content: String,
-        extraTags: List<Array<String>> = emptyList(),
     ) {
-        val tags = (listOf(ConfederationSigningEvents.sessionTag(attempt.id), ConfederationSigningEvents.confederationTag(attempt.confederationId)) + extraTags).toTypedArray()
-        val signed = NostrSignerSync(KeyPair(sender.nostrPrivateKey)).sign<Event>(Clock.System.now().epochSeconds, kind, tags, content)
-        check(signed.pubKey == attempt.userPublicKey) { "A signing message has to be signed by the person whose attempt it is" }
-        val held = held(database, attempt.confederationId) ?: return
-        val rooms = roomsFor(database, held, attempt.userPublicKey)
-        if (rooms.isEmpty()) logger.w("Signing message kind $kind for ${attempt.id.take(8)}: this device holds none of its owner's groups' rooms, so it goes nowhere")
-        rooms.forEach { room ->
-            carry(database, room, attempt.confederationId, attempt.userPublicKey, listOf(signed))
-            // This device's owner may be one of the group's admins, who carry it on (D4).
-            ConfederationBridge.heardInRoom(database, room.chatRoom.id, ConfederationBridge.CarryScope.Signing(attempt.confederationId), listOf(signed), attempt.userPublicKey)
-        }
+        val signed = sign(sender, attempt, kind, content)
+        database.withWriteTransaction { queue(database, attempt, signed) }
     }
 
     /** Queues an envelope of [events] for [room], encrypted to the room as a group event: a seat group's room, or the confederation's. */
@@ -834,8 +1002,11 @@ object ConfederationSigningManager {
     }
 
     private suspend fun failOut(database: GizaDatabase, sender: Sender, attempt: ConfederationSigningAttempt, reason: String) {
-        broadcast(database, sender, attempt, ConfederationSigningEvents.FAILURE, reason)
-        fail(database, attempt, reason)
+        try {
+            broadcast(database, sender, attempt, ConfederationSigningEvents.FAILURE, reason)
+        } finally {
+            fail(database, attempt, reason)
+        }
     }
 
     private suspend fun fail(database: GizaDatabase, attempt: ConfederationSigningAttempt, reason: String) {

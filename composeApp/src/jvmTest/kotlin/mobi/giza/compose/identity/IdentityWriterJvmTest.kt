@@ -39,6 +39,9 @@ import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withTimeout
 import mobi.giza.compose.identity.recoverycode.RecoveryCode
 import mobi.giza.compose.identity.recoverycode.RecoveryCodeKeys
+import mobi.giza.compose.identity.remote.HostKeySeedStore
+import mobi.giza.compose.identity.remote.RemoteSignerConfig
+import mobi.giza.compose.identity.remote.RemoteSignerStore
 import mobi.giza.compose.ui.view.model.WritingSeedState
 import okio.FileSystem
 import okio.SYSTEM
@@ -347,6 +350,24 @@ class IdentityWriterJvmTest {
         customElectrumServer = null,
     )
 
+    private fun remoteConfigFor(key: PrivateKey) = RemoteSignerConfig(
+        userPublicKey = key.nostrPublicKeyHex(),
+        remoteSignerPublicKey = PrivateKey(RandomInstance.bytes(32)).nostrPublicKeyHex(),
+        relays = listOf("wss://relay.twentyone.ist"),
+        clientPrivateKey = PrivateKey(RandomInstance.bytes(32)),
+        hostKeySeed = RandomInstance.bytes(32),
+        secret = "pair-secret",
+    )
+
+    private suspend fun writeRemote(config: RemoteSignerConfig) = IdentityWriter.writeRemoteSigner(
+        log = log,
+        phoenixGlobal = phoenixGlobal,
+        globalPrefs = globalPrefs,
+        config = config,
+        isTorEnabled = false,
+        customElectrumServer = null,
+    )
+
     private fun codes() = RecoveryCodeManager.loadAndDecryptOrNull(phoenixGlobal)
 
     @Test
@@ -499,5 +520,88 @@ class IdentityWriterJvmTest {
         )
         assertEquals(made.id, withTimeout(15_000) { outcome.await() }.getOrThrow())
         assertEquals(setOf(npub), credentials()!!.keys)
+    }
+
+    @Test
+    fun `a remote signer is written once, upgrades read-only, upgrades to local nsec, and can be forgotten`() = runBlocking<Unit> {
+        val config = remoteConfigFor(first)
+        val stored = StoredIdentity.remoteSigner(config)
+
+        // Start from read-only npub -> upgrade to remote signer keeps the exact same id.
+        val readOnlyId = assertIs<IdentityWriter.WriteNostrCredentialResult.Written>(writePublic(first)).id
+        val written = assertIs<IdentityWriter.WriteNostrCredentialResult.Written>(writeRemote(config))
+        assertEquals(readOnlyId, written.id)
+        assertEquals(stored.id, written.id)
+        assertEquals(mapOf(config.userPublicKey to config), RemoteSignerStore.loadAndDecryptOrNull(phoenixGlobal))
+        assertFalse(credentials().orEmpty().containsKey(config.userPublicKey), "public entry removed on remote-signer upgrade")
+        assertTrue(FileSystem.SYSTEM.exists(userPrefsFile(stored)))
+
+        // Duplicate remote signer is refused with the same id.
+        assertEquals(
+            stored.id,
+            assertIs<IdentityWriter.WriteNostrCredentialResult.AlreadyExists>(writeRemote(config)).id,
+        )
+
+        // Relay update preserves hostKeySeed and clientPrivateKey.
+        val updatedRelays = listOf("wss://relay.twentyone.ist", "wss://relay.nsec.app")
+        IdentityWriter.updateRemoteSignerRelays(log, phoenixGlobal, config.userPublicKey, updatedRelays)
+        val afterUpdate = RemoteSignerStore.loadAndDecryptOrNull(phoenixGlobal)?.get(config.userPublicKey)
+        assertEquals(updatedRelays, afterUpdate?.relays)
+        assertTrue(config.hostKeySeed.contentEquals(afterUpdate?.hostKeySeed))
+
+        // Forgetting removes the remote signer entry and its preferences.
+        assertIs<IdentityWriter.ForgetNostrCredentialResult.Forgotten>(
+            IdentityWriter.forgetNostrCredential(log, phoenixGlobal, stored.id, config.userPublicKey)
+        )
+        assertEquals(emptyMap(), RemoteSignerStore.loadAndDecryptOrNull(phoenixGlobal))
+        assertFalse(FileSystem.SYSTEM.exists(userPrefsFile(stored)))
+
+        // Re-adding remote signer, then importing its local nsec upgrades and removes remote-signer entry.
+        assertIs<IdentityWriter.WriteNostrCredentialResult.Written>(writeRemote(config))
+        val secretUpgrade = assertIs<IdentityWriter.WriteNostrCredentialResult.Written>(write(first))
+        assertEquals(stored.id, secretUpgrade.id)
+        assertEquals(emptyMap(), RemoteSignerStore.loadAndDecryptOrNull(phoenixGlobal))
+        assertEquals(NostrCredential.Secret(first), credentials()?.get(config.userPublicKey))
+        assertTrue(
+            HostKeySeedStore.loadAndDecrypt(phoenixGlobal)[config.userPublicKey]?.contentEquals(config.hostKeySeed) == true,
+            "local upgrade preserves the remote profile's host identity",
+        )
+
+        assertIs<IdentityWriter.ForgetNostrCredentialResult.Forgotten>(
+            IdentityWriter.forgetNostrCredential(log, phoenixGlobal, stored.id, config.userPublicKey)
+        )
+        assertFalse(HostKeySeedStore.loadAndDecrypt(phoenixGlobal).containsKey(config.userPublicKey))
+    }
+
+    @Test
+    fun `writeRecoveryCode preserves remote host seed before converting and aborts without writing when remote store is unreadable`() = runBlocking<Unit> {
+        val coded = Coded()
+        val config = remoteConfigFor(coded.nostrKey)
+        assertIs<IdentityWriter.WriteNostrCredentialResult.Written>(writeRemote(config))
+
+        // Corrupt remote-signers.dat: writeRecoveryCode must fail closed with CannotLoadKeys
+        // and leave nostr-credentials.dat, seed.dat, and recovery-codes.dat untouched.
+        val remoteFile = SeedManager.getDatadir(phoenixGlobal.ctx).resolve("remote-signers.dat")
+        val savedBytes = FileSystem.SYSTEM.read(remoteFile) { readByteArray() }
+        FileSystem.SYSTEM.write(remoteFile) { write(ByteArray(savedBytes.size) { 0x5A }) }
+
+        assertIs<IdentityWriter.WriteRecoveryCodeResult.CannotLoadKeys>(writeCode(coded))
+        assertEquals(emptyMap(), credentials(), "failed recovery-code conversion must not write local credentials")
+        assertEquals(emptyMap(), seeds(), "failed recovery-code conversion must not write seed.dat")
+        assertEquals(emptyMap(), codes(), "failed recovery-code conversion must not write recovery-codes.dat")
+        assertFalse(HostKeySeedStore.loadAndDecrypt(phoenixGlobal).containsKey(coded.nostrPublicKey))
+
+        // Restore valid remote-signers.dat: writeRecoveryCode now preserves hostKeySeed, writes
+        // the local secret + seed + code, and removes the remote entry.
+        FileSystem.SYSTEM.write(remoteFile) { write(savedBytes) }
+        val converted = assertIs<IdentityWriter.WriteRecoveryCodeResult.Written>(writeCode(coded))
+        assertEquals(coded.walletId, converted.id)
+        assertTrue(
+            HostKeySeedStore.loadAndDecrypt(phoenixGlobal)[coded.nostrPublicKey]?.contentEquals(config.hostKeySeed) == true,
+            "recovery-code conversion must preserve the remote profile's hostKeySeed",
+        )
+        assertEquals(emptyMap(), RemoteSignerStore.loadAndDecryptOrNull(phoenixGlobal))
+        assertEquals(NostrCredential.Secret(coded.nostrKey), credentials()?.get(coded.nostrPublicKey))
+        assertEquals(coded.code.canonical, codes()?.get(coded.walletId))
     }
 }

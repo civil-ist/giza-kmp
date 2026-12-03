@@ -4,18 +4,21 @@ import com.vitorpamplona.marmot.foundation.appEvents.MarmotAppEvent
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.core.Kind
+import com.vitorpamplona.quartz.nip01Core.core.firstTagValue
 import com.vitorpamplona.quartz.nip01Core.core.hexToByteArray
 import com.vitorpamplona.quartz.nip01Core.core.toHexKey
 import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
 import com.vitorpamplona.quartz.nip01Core.crypto.verify
 import com.vitorpamplona.quartz.nip01Core.relay.normalizer.NormalizedRelayUrl
 import com.vitorpamplona.quartz.nip01Core.signers.EventTemplate
+import com.vitorpamplona.quartz.nip01Core.signers.NostrSigner
 import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerSync
 import com.vitorpamplona.quartz.nip17Dm.messages.ChatMessageEvent
 import com.vitorpamplona.quartz.nip44Encryption.Nip44
 import com.vitorpamplona.quartz.nip59Giftwrap.rumors.RumorAssembler
 import com.vitorpamplona.quartz.nip59Giftwrap.seals.SealEvent
 import com.vitorpamplona.quartz.nip59Giftwrap.wraps.GiftWrapEvent
+import mobi.giza.compose.ui.view.model.matchesSigningRequest
 
 /**
  * A one-to-one message carried inside a Marmot group, as the application payload of a
@@ -150,6 +153,51 @@ object MarmotDirectMessage {
         return Delivery.Readable(opened)
     }
 
+    /** Suspending variant of [classify] that works with any [NostrSigner], including NIP-46 remote signers. */
+    suspend fun classify(
+        wrap: Event,
+        signer: NostrSigner,
+        senderIdentity: HexKey?,
+    ): Delivery {
+        if (senderIdentity == null) {
+            return Delivery.Rejected("no MLS sender identity to attribute it to")
+        }
+
+        if (senderIdentity == signer.pubKey) return Delivery.Ours
+
+        // A NIP-59 p tag is a routing hint rather than the authority, but it is enough to
+        // avoid asking every bystander's Amber to decrypt every private message in a room.
+        // The opened seal and MLS sender checks below still decide attribution.
+        val recipient = wrap.tags.firstTagValue("p")
+        if (recipient != null && !recipient.equals(signer.pubKey, ignoreCase = true)) {
+            return Delivery.Unreadable
+        }
+
+        val opened = open(wrap, signer) ?: return Delivery.Rejected("the direct message layers are malformed")
+
+        if (opened.seal.pubKey != senderIdentity) {
+            return Delivery.Rejected(
+                "sealed by ${opened.seal.pubKey} but sent by $senderIdentity",
+            )
+        }
+
+        if (!opened.seal.verify()) {
+            return Delivery.Rejected("the seal's signature does not verify")
+        }
+
+        if (opened.rumor.pubKey != opened.seal.pubKey) {
+            return Delivery.Rejected(
+                "rumor by ${opened.rumor.pubKey} inside a seal by ${opened.seal.pubKey}",
+            )
+        }
+
+        if (opened.rumor.kind != ChatMessageEvent.KIND) {
+            return Delivery.Rejected("unsupported rumor kind ${opened.rumor.kind}")
+        }
+
+        return Delivery.Readable(opened)
+    }
+
     /**
      * Builds the payload for a direct message to [recipientPublicKey].
      *
@@ -192,6 +240,41 @@ object MarmotDirectMessage {
         // create() mints and discards its own random key -- "GiftWrap is always a random
         // key" -- which is the point: nothing in the wrap names the sender. Who sent it
         // comes from the MLS frame instead, which is authenticated and cannot be forged.
+        return GiftWrapEvent.create(
+            event = seal,
+            recipientPubKey = recipientPublicKey,
+            createdAt = createdAt,
+            recipientRelayHint = recipientRelayHint,
+        )
+    }
+
+    /** Suspending variant of [wrap] that works with any [NostrSigner], including NIP-46 remote signers. */
+    suspend fun wrap(
+        signer: NostrSigner,
+        recipientPublicKey: HexKey,
+        kind: Kind,
+        createdAt: Long,
+        tags: Array<Array<String>>,
+        content: String,
+        recipientRelayHint: NormalizedRelayUrl? = null,
+    ): GiftWrapEvent {
+        val rumor = rumor(signer.pubKey, kind, createdAt, tags, content)
+        val encryptedRumor = signer.nip44Encrypt(rumor.toJson(), recipientPublicKey)
+        val seal: SealEvent = signer.sign(
+            createdAt = createdAt,
+            kind = SealEvent.KIND,
+            tags = emptyArray(),
+            content = encryptedRumor,
+        )
+        require(
+            seal.verify() && seal.matchesSigningRequest(
+                requestedPublicKey = signer.pubKey,
+                requestedCreatedAt = createdAt,
+                requestedKind = SealEvent.KIND,
+                requestedTags = emptyArray(),
+                requestedContent = encryptedRumor,
+            )
+        ) { "Signer returned a seal event that does not match the signing request" }
         return GiftWrapEvent.create(
             event = seal,
             recipientPubKey = recipientPublicKey,
@@ -290,6 +373,23 @@ object MarmotDirectMessage {
 
         val rumor = decryptEvent(seal.content, privateKey, seal.pubKey) ?: return null
 
+        return Opened(seal = seal, rumor = rumor)
+    }
+
+    /** Suspending variant of [open] that works with any [NostrSigner], including NIP-46 remote signers. */
+    suspend fun open(
+        wrap: Event,
+        signer: NostrSigner,
+    ): Opened? {
+        if (wrap.kind != GiftWrapEvent.KIND) return null
+        // Do not turn a timeout, rejection, offline signer, or coroutine cancellation into
+        // "unreadable": the caller leaves the event unresolved so a later replay can retry.
+        val sealJson = signer.nip44Decrypt(wrap.content, wrap.pubKey)
+        val seal = Event.fromJsonOrNull(sealJson) ?: return null
+        if (seal.kind != SealEvent.KIND) return null
+
+        val rumorJson = signer.nip44Decrypt(seal.content, seal.pubKey)
+        val rumor = Event.fromJsonOrNull(rumorJson) ?: return null
         return Opened(seal = seal, rumor = rumor)
     }
 

@@ -11,6 +11,7 @@ import com.vitorpamplona.quartz.nip01Core.core.toHexKey
 import com.vitorpamplona.quartz.nip01Core.crypto.EventHasher
 import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
 import com.vitorpamplona.quartz.nip01Core.signers.EventTemplate
+import com.vitorpamplona.quartz.nip01Core.signers.NostrSigner
 import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerInternal
 import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerSync
 import com.vitorpamplona.quartz.utils.TimeUtils
@@ -23,6 +24,7 @@ import mobi.giza.compose.database.model.MarmotKeyPackageBundle
 import mobi.giza.compose.database.model.UnsignedNostrEvent
 import mobi.giza.compose.exceptions.MarmotMissingChatGroupException
 import mobi.giza.compose.extensions.toHex
+import mobi.giza.compose.nostr.MarmotDirectMessage
 import mobi.giza.compose.nostr.MarmotProfile
 import mobi.giza.compose.repository.MarmotRepository
 
@@ -62,14 +64,22 @@ class DatabaseMarmotRepository(
         profiles: Set<MarmotProfile>,
     ) {
         requireNotNull(keyPair.privKey) { "Publishing a key package needs an identity that can sign" }
+        publishMarmotKeyPackageBundle(NostrSignerInternal(keyPair), profiles)
+    }
+
+    override suspend fun publishMarmotKeyPackageBundle(
+        signer: NostrSigner,
+        profiles: Set<MarmotProfile>,
+    ) {
+        require(signer.isWriteable()) { "Publishing a key package needs an identity that can sign" }
         require(profiles.all { it in MarmotProfile.PUBLISHED }) { "This app no longer publishes ${profiles - MarmotProfile.PUBLISHED} key packages" }
-        val publicKey = keyPair.pubKey.toHexKey()
+        val publicKey = signer.pubKey
         logger.d("publishMarmotKeyPackageBundle: $publicKey $profiles")
 
         val now = TimeUtils.now()
 
         if (MarmotProfile.CURRENT in profiles) {
-            val bundle = CurrentProfileGroupFactory.createKeyPackage(NostrSignerInternal(keyPair))
+            val bundle = CurrentProfileGroupFactory.createKeyPackage(signer)
             val dTag = slotDTagFor(publicKey, MarmotProfile.CURRENT)
             val template = KeyPackageEvent.buildCurrentProfileFrom(
                 keyPackage = bundle.keyPackage,
@@ -186,6 +196,13 @@ class DatabaseMarmotRepository(
         marmotInnerEvent: MarmotInnerEvent,
         nostrSignerSync: NostrSignerSync
     ) {
+        encryptAndSendMarmotInnerEvent(marmotInnerEvent, NostrSignerInternal(nostrSignerSync.keyPair))
+    }
+
+    override suspend fun encryptAndSendMarmotInnerEvent(
+        marmotInnerEvent: MarmotInnerEvent,
+        signer: NostrSigner,
+    ) {
         val localChatRoom = database.chatRoomDao().findChatRoomById(marmotInnerEvent.chatRoomId)
             ?: throw MarmotMissingChatGroupException(
                 "Cannot send ${marmotInnerEvent.id}: no chat room ${marmotInnerEvent.chatRoomId}"
@@ -198,11 +215,25 @@ class DatabaseMarmotRepository(
 
         logger.d("mlsGroup: $mlsGroup")
 
+        // Pre-wrap in-group 1-to-1 DMs OUTSIDE the Room @Transaction so a NIP-46 remote
+        // signer call never holds a SQLite write lock across network/approval waits.
+        val preWrappedDirectMessage = marmotInnerEvent.directMessageRecipientPublicKey?.let { recipient ->
+            MarmotDirectMessage.wrap(
+                signer = signer,
+                recipientPublicKey = recipient,
+                kind = marmotInnerEvent.kind,
+                createdAt = marmotInnerEvent.createdAt.epochSeconds,
+                tags = marmotInnerEvent.tags,
+                content = marmotInnerEvent.content,
+            )
+        }
+
         database.marmotOutboundDao().encryptAndSendMarmotInnerEvent(
             localChatRoom = localChatRoom,
             mlsGroup = mlsGroup,
             marmotInnerEvent = marmotInnerEvent,
-            nostrSignerSync = nostrSignerSync
+            senderPublicKey = signer.pubKey,
+            preWrappedDirectMessage = preWrappedDirectMessage,
         )
     }
 

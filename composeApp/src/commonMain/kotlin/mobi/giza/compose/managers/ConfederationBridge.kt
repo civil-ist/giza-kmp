@@ -1,12 +1,14 @@
 package mobi.giza.compose.managers
 
+import androidx.room3.withWriteTransaction
 import co.touchlab.kermit.Logger
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.core.toHexKey
 import com.vitorpamplona.quartz.nip01Core.crypto.EventHasher
 import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
-import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerSync
+import com.vitorpamplona.quartz.nip01Core.signers.NostrSigner
+import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerInternal
 import com.vitorpamplona.quartz.nip01Core.relay.normalizer.NormalizedRelayUrl
 import com.vitorpamplona.quartz.nip59Giftwrap.seals.SealEvent
 import com.vitorpamplona.quartz.utils.TimeUtils
@@ -109,11 +111,11 @@ object ConfederationBridge {
     private val LOOK_AGAIN: Duration = 5.seconds
 
     /** Sweeps every [LOOK_AGAIN] for as long as it runs. */
-    suspend fun observe(database: GizaDatabase, keyPair: KeyPair) {
-        val secret = keyPair.privKey ?: return
+    suspend fun observe(database: GizaDatabase, keyPair: KeyPair, signer: NostrSigner? = null) {
+        val activeSigner = signer ?: keyPair.privKey?.let { NostrSignerInternal(KeyPair(privKey = it)) } ?: return
         val me = keyPair.pubKey.toHexKey()
         while (true) {
-            runCatching { sweep(database, me, secret) }.onFailure {
+            runCatching { sweep(database, me, activeSigner) }.onFailure {
                 if (it is CancellationException) throw it
                 logger.e("Could not carry confederation messages", it)
             }
@@ -186,7 +188,11 @@ object ConfederationBridge {
      * Carries everything due, in envelopes per group, scope and direction, each up to the byte budget.
      * Returns how many envelopes went.
      */
-    suspend fun sweep(database: GizaDatabase, userPublicKey: HexKey, nostrPrivateKey: ByteArray, now: Instant = Clock.System.now()): Int = mutex.withLock {
+    suspend fun sweep(database: GizaDatabase, userPublicKey: HexKey, nostrPrivateKey: ByteArray, now: Instant = Clock.System.now()): Int =
+        sweep(database, userPublicKey, NostrSignerInternal(KeyPair(privKey = nostrPrivateKey)), now)
+
+    /** Suspending [NostrSigner] variant supporting both local keys and NIP-46 remote signers. */
+    suspend fun sweep(database: GizaDatabase, userPublicKey: HexKey, signer: NostrSigner, now: Instant = Clock.System.now()): Int = mutex.withLock {
         val dao = database.confederationCeremonyDao()
         val due = dao.getDueCarries(now)
         var sent = 0
@@ -194,12 +200,12 @@ object ConfederationBridge {
             val (groupRoomId, scope, direction) = key
             envelopes(rows.mapNotNull { Event.fromJsonOrNull(it.eventJson) }).forEach { events ->
                 val carried = runCatching {
-                    if (direction == ConfederationCarry.OUT) carryOut(database, groupRoomId, scope, events, userPublicKey, nostrPrivateKey)
+                    if (direction == ConfederationCarry.OUT) carryOut(database, groupRoomId, scope, events, userPublicKey, signer, now)
                     else carryIn(database, groupRoomId, scope, events, userPublicKey)
                 }.onFailure { if (it is CancellationException) throw it; logger.w(throwable = it) { "Could not carry ${events.size} event(s) for ${groupRoomId.take(8)}" } }
                     .getOrDefault(false)
                 if (carried) {
-                    events.forEach { markCarried(database, it.id, groupRoomId, direction, now) }
+                    if (direction != ConfederationCarry.OUT) events.forEach { markCarried(database, it.id, groupRoomId, direction, now) }
                     sent++
                 }
             }
@@ -238,7 +244,8 @@ object ConfederationBridge {
         scope: CarryScope,
         events: List<Event>,
         userPublicKey: HexKey,
-        nostrPrivateKey: ByteArray,
+        signer: NostrSigner,
+        completedAt: Instant,
     ): Boolean {
         val plan = planOf(database, scope) ?: return false
         val createdAt = TimeUtils.now()
@@ -247,36 +254,38 @@ object ConfederationBridge {
         val id = EventHasher.hashId(userPublicKey, createdAt, scope.envelopeKind, tags, content)
         val rumor = Event(id, userPublicKey, createdAt, scope.envelopeKind, tags, content, "")
         val rumorExpiry = DisappearingMessages.expirationOf(tags, createdAt)
-        val signer = NostrSignerSync(KeyPair(nostrPrivateKey))
-        var owed = 0
-        plan.groups.forEach { group ->
+        val rumorJson = InboxSeal.rumorJson(rumor)
+        val publications = plan.groups.mapNotNull { group ->
             val key = inboxKeyOf(database, group) ?: run {
                 logger.w("${group.take(8)} has announced no inbox here; its admins will not hear this envelope from ${groupRoomId.take(8)}")
-                return@forEach
+                return@mapNotNull null
             }
+            val encrypted = signer.nip44Encrypt(rumorJson, key)
             val seal = signer.sign<SealEvent>(
                 TimeUtils.randomWithTwoDays(), InboxSeal.KIND, emptyArray(),
-                InboxWire.encrypt(InboxSeal.rumorJson(rumor), InboxWire.conversationKey(nostrPrivateKey, key)),
+                encrypted,
             )
             val relays = relaysOf(database, group)
             val wrapCreatedAt = TimeUtils.randomWithTwoDays()
             val wrap = InboxWrap.wrap(seal, group, key, relays.firstOrNull(), createdAt = wrapCreatedAt,
                 expiration = DisappearingMessages.wrapExpiration(rumorExpiry, createdAt, wrapCreatedAt))
-            database.groupInboxDao().upsertPublication(
-                GroupInboxPublication(
-                    eventId = wrap.id,
-                    chatRoomId = groupRoomId,
-                    kind = wrap.kind,
-                    eventJson = wrap.toJson(),
-                    relays = relays.joinToString(",") { it.url },
-                    signingSessionId = null,
-                    recipientPublicKey = group,
-                )
+            GroupInboxPublication(
+                eventId = wrap.id,
+                chatRoomId = groupRoomId,
+                kind = wrap.kind,
+                eventJson = wrap.toJson(),
+                relays = relays.joinToString(",") { it.url },
+                signingSessionId = null,
+                recipientPublicKey = group,
             )
-            owed++
         }
-        if (owed > 0) logger.i("Carried ${events.size} event(s) of ${scope.name.lowercase()} ${scope.id.take(8)} out of ${groupRoomId.take(8)} to $owed inbox(es)")
-        return owed > 0
+        if (publications.isEmpty()) return false
+        database.withWriteTransaction {
+            publications.forEach { database.groupInboxDao().upsertPublication(it) }
+            events.forEach { markCarried(database, it.id, groupRoomId, ConfederationCarry.OUT, completedAt) }
+        }
+        logger.i("Carried ${events.size} event(s) of ${scope.name.lowercase()} ${scope.id.take(8)} out of ${groupRoomId.take(8)} to ${publications.size} inbox(es)")
+        return true
     }
 
     /** One envelope into [groupRoomId]'s room, from this person, for its seated members who read no inbox. */
@@ -292,12 +301,11 @@ object ConfederationBridge {
 
     /** The key [group]'s inbox reads with: its own announcement, signed by the group, as this device last heard it. */
     private suspend fun inboxKeyOf(database: GizaDatabase, group: HexKey): HexKey? =
-        InboxAnnouncements.announcedKey(database, group)
-            ?: InboxReplies.recipientOf(database, group).takeIf { it.announcement != null }?.encryptionKey
+        InboxReplies.recipientOf(database, group).takeIf { it.announcement != null }?.encryptionKey
 
     /** Where [group] reads its inbox: the relays it announced in its 10050, or the app's defaults. */
     private suspend fun relaysOf(database: GizaDatabase, group: HexKey): List<NormalizedRelayUrl> =
-        InboxAnnouncements.relaysOf(database, group).ifEmpty { null }
+        InboxReplies.announcedRelaysOf(database, group).ifEmpty { null }
             ?: database.nostrEventDao().getNostrEventByPublicKeyAndKind(group, InboxAnnouncement.RELAYS_KIND)
                 ?.toEvent()?.let { InboxAnnouncement.announcedRelaysOf(it) }?.ifEmpty { null }
             ?: Relays.DefaultDMRelayList

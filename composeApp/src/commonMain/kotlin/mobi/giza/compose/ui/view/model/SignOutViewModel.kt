@@ -6,18 +6,22 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import co.touchlab.kermit.Logger
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import mobi.giza.compose.identity.ForgetIdentity
 import mobi.giza.compose.identity.Identity
 import mobi.giza.compose.identity.IdentityWriter
 import mobi.giza.compose.repository.NostrRepository
+import kotlin.time.Duration.Companion.seconds
 
 /**
  * Signing out of a read-only identity, which is forgetting it: there is nothing on the
@@ -34,6 +38,7 @@ class SignOutViewModel(
     private val nostrRepository: NostrRepository,
     private val forgetNostrCredential: suspend (Identity) -> IdentityWriter.ForgetNostrCredentialResult,
     private val hideIdentityMetadata: suspend (Identity) -> Unit,
+    private val logoutRemoteSigner: suspend (Identity) -> Unit = {},
 ) : ViewModel() {
 
     sealed interface State {
@@ -71,6 +76,15 @@ class SignOutViewModel(
             logger.e("could not sign out", throwable)
             _state.value = State.Failed
         }) {
+            try {
+                withTimeout(REMOTE_LOGOUT_TIMEOUT) { logoutRemoteSigner(identity) }
+            } catch (e: TimeoutCancellationException) {
+                logger.w("remote signer logout timed out; continuing local sign-out")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                logger.w("remote signer logout failed; continuing local sign-out: ${e.message}")
+            }
             when (ForgetIdentity.forget(identity, nostrRepository, forgetNostrCredential, hideIdentityMetadata)) {
                 is ForgetIdentity.Outcome.Forgotten -> {
                     _state.value = State.Idle
@@ -86,12 +100,14 @@ class SignOutViewModel(
 
     companion object {
         private const val TAG = "SignOutViewModel"
+        private val REMOTE_LOGOUT_TIMEOUT = 3.seconds
 
         fun factory(
             activeIdentityStateFlow: StateFlow<Identity?>,
             nostrRepository: NostrRepository,
             forgetNostrCredential: suspend (Identity) -> IdentityWriter.ForgetNostrCredentialResult,
             hideIdentityMetadata: suspend (Identity) -> Unit,
+            logoutRemoteSigner: suspend (Identity) -> Unit = {},
         ): ViewModelProvider.Factory = viewModelFactory {
             initializer {
                 SignOutViewModel(
@@ -99,6 +115,7 @@ class SignOutViewModel(
                     nostrRepository = nostrRepository,
                     forgetNostrCredential = forgetNostrCredential,
                     hideIdentityMetadata = hideIdentityMetadata,
+                    logoutRemoteSigner = logoutRemoteSigner,
                 )
             }
         }

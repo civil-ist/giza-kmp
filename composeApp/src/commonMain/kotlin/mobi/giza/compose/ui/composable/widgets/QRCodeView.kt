@@ -23,6 +23,8 @@ import io.github.alexzhirkevich.qrose.rememberQrCodePainter
 import org.jetbrains.compose.resources.painterResource
 import mobi.giza.compose.resources.Res
 import mobi.giza.compose.resources.compose_multiplatform
+import mobi.giza.compose.resources.qr_code
+import org.jetbrains.compose.resources.stringResource
 
 class QRCodeBackgroundPainter(
     private val painter: Painter,
@@ -64,6 +66,7 @@ class QRCodeBackgroundPainter(
 @Composable
 fun QRCodeView(
     data: String,
+    showLogo: Boolean = true,
 ) {
     // m3-color-exempt: a QR code is read by a camera, not a person. Scanners need
     // maximum luminance contrast between the modules and their background, so these
@@ -75,21 +78,25 @@ fun QRCodeView(
         Color.Black
     }
 
-    val logoPainter = QRCodeBackgroundPainter(
-        painter = painterResource(
-            Res.drawable.compose_multiplatform
-        ),
-        backgroundColor = LocalExtendedColors.current.bluePill.color,
-    )
+    val logoPainter = if (showLogo) {
+        QRCodeBackgroundPainter(
+            painter = painterResource(
+                Res.drawable.compose_multiplatform
+            ),
+            backgroundColor = LocalExtendedColors.current.bluePill.color,
+        )
+    } else null
 
     val painter = rememberQrCodePainter(
         data = data,
     ) {
-        logo {
-            painter = logoPainter
-            padding = QrLogoPadding.Natural(.1f)
-            shape = QrLogoShape.Default
-            size = 0.3f
+        if (logoPainter != null) {
+            logo {
+                painter = logoPainter
+                padding = QrLogoPadding.Natural(.1f)
+                shape = QrLogoShape.Default
+                size = 0.3f
+            }
         }
         colors {
             dark = QrBrush.solid(
@@ -104,7 +111,11 @@ fun QRCodeView(
         Image(
             modifier = Modifier.fillMaxWidth().aspectRatio(1f),
             painter = painter,
-            contentDescription = data,
+            contentDescription = if (data.startsWith("nostrconnect://")) {
+                stringResource(Res.string.qr_code)
+            } else {
+                data
+            },
         )
     }
 }

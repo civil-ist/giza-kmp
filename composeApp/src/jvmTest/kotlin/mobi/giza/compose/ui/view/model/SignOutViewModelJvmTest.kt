@@ -8,6 +8,7 @@ import fr.acinq.phoenix.managers.nostrPublicKeyHex
 import fr.acinq.phoenix.utils.preferences.InternalPrefs
 import fr.acinq.phoenix.utils.preferences.UserPrefs
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -53,17 +54,26 @@ class SignOutViewModelJvmTest {
         }
     }
 
-    private fun viewModel(recorder: Recorder, outcome: IdentityWriter.ForgetNostrCredentialResult) = SignOutViewModel(
+    private fun viewModel(
+        recorder: Recorder,
+        outcome: IdentityWriter.ForgetNostrCredentialResult,
+        logoutRemoteSigner: suspend (Identity) -> Unit = {},
+    ) = SignOutViewModel(
         activeIdentityStateFlow = MutableStateFlow<Identity?>(identity()),
         nostrRepository = recorder,
         forgetNostrCredential = { recorder.effects += "forgetNostrCredential"; outcome },
         hideIdentityMetadata = { recorder.effects += "hideIdentityMetadata" },
+        logoutRemoteSigner = logoutRemoteSigner,
     )
 
     @Test
     fun `asking, then confirming, forgets and tells the caller, and the state is idle again`() = runBlocking<Unit> {
         val recorder = Recorder()
-        val viewModel = viewModel(recorder, IdentityWriter.ForgetNostrCredentialResult.Forgotten)
+        val viewModel = viewModel(
+            recorder,
+            IdentityWriter.ForgetNostrCredentialResult.Forgotten,
+            logoutRemoteSigner = { recorder.effects += "logoutRemoteSigner" },
+        )
         val told = CompletableDeferred<Unit>()
 
         assertEquals(SignOutViewModel.State.Idle, viewModel.state.value)
@@ -74,8 +84,46 @@ class SignOutViewModelJvmTest {
         viewModel.signOut { told.complete(Unit) }
         withTimeout(10_000) { told.await() }
 
-        assertEquals(listOf("forgetNostrCredential", "hideIdentityMetadata", "forgetLocalAccount"), recorder.effects)
+        assertEquals(listOf("logoutRemoteSigner", "forgetNostrCredential", "hideIdentityMetadata", "forgetLocalAccount"), recorder.effects)
         withTimeout(10_000) { viewModel.state.first { it == SignOutViewModel.State.Idle } }
+    }
+
+    @Test
+    fun `a denied remote logout does not prevent local sign out`() = runBlocking<Unit> {
+        val recorder = Recorder()
+        val viewModel = viewModel(
+            recorder,
+            IdentityWriter.ForgetNostrCredentialResult.Forgotten,
+            logoutRemoteSigner = {
+                recorder.effects += "logoutRemoteSigner"
+                error("denied")
+            },
+        )
+        val told = CompletableDeferred<Unit>()
+
+        viewModel.signOut { told.complete(Unit) }
+        withTimeout(10_000) { told.await() }
+
+        assertEquals(listOf("logoutRemoteSigner", "forgetNostrCredential", "hideIdentityMetadata", "forgetLocalAccount"), recorder.effects)
+    }
+
+    @Test
+    fun `an offline remote logout times out and still permits local sign out`() = runBlocking<Unit> {
+        val recorder = Recorder()
+        val viewModel = viewModel(
+            recorder,
+            IdentityWriter.ForgetNostrCredentialResult.Forgotten,
+            logoutRemoteSigner = {
+                recorder.effects += "logoutRemoteSigner"
+                awaitCancellation()
+            },
+        )
+        val told = CompletableDeferred<Unit>()
+
+        viewModel.signOut { told.complete(Unit) }
+        withTimeout(10_000) { told.await() }
+
+        assertEquals(listOf("logoutRemoteSigner", "forgetNostrCredential", "hideIdentityMetadata", "forgetLocalAccount"), recorder.effects)
     }
 
     @Test

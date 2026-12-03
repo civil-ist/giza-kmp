@@ -14,6 +14,7 @@ import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.core.hexToByteArray
 import com.vitorpamplona.quartz.nip01Core.core.toHexKey
 import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
+import com.vitorpamplona.quartz.nip01Core.signers.NostrSigner
 import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerInternal
 import mobi.giza.compose.nostr.MarmotProfile
 
@@ -65,8 +66,33 @@ object MarmotGroupFactory {
         adminPublicKeys: Collection<HexKey>,
         relays: List<String>,
         profile: MarmotProfile = MarmotProfile.DEFAULT_FOR_NEW_ROOMS,
+        signer: NostrSigner? = null,
     ): Created {
         val creatorHex = creator.pubKey.toHexKey()
+        val effectiveSigner = signer ?: creator.privKey?.let { NostrSignerInternal(creator) }
+        return create(
+            creatorPublicKey = creatorHex,
+            signer = effectiveSigner,
+            roomId = roomId,
+            name = name,
+            description = description,
+            adminPublicKeys = adminPublicKeys,
+            relays = relays,
+            profile = profile,
+        )
+    }
+
+    suspend fun create(
+        creatorPublicKey: HexKey,
+        signer: NostrSigner?,
+        roomId: HexKey,
+        name: String?,
+        description: String?,
+        adminPublicKeys: Collection<HexKey>,
+        relays: List<String>,
+        profile: MarmotProfile = MarmotProfile.DEFAULT_FOR_NEW_ROOMS,
+    ): Created {
+        val creatorHex = creatorPublicKey
         val admins = (listOf(creatorHex) + adminPublicKeys.filterNot { it == creatorHex }).distinct()
 
         return when (profile) {
@@ -88,7 +114,7 @@ object MarmotGroupFactory {
             }
 
             MarmotProfile.CURRENT -> {
-                requireNotNull(creator.privKey) {
+                val activeSigner = requireNotNull(signer) {
                     "A current-profile room needs an identity that can sign: its leaf carries an account identity proof"
                 }
                 val routingId = RandomInstance.bytes(32)
@@ -97,7 +123,7 @@ object MarmotGroupFactory {
                 // description, as the derivation path does -- see MarmotRoomIdentity.
                 val describedRoom = MarmotRoomIdentity.describe(description, roomId)
                 val group = CurrentProfileGroupFactory.createGroup(
-                    signer = NostrSignerInternal(creator),
+                    signer = activeSigner,
                     nostrGroupId = routingId,
                     relays = relays,
                     // Byte-capped by the component (256 and 4096); a name is an `&name`
