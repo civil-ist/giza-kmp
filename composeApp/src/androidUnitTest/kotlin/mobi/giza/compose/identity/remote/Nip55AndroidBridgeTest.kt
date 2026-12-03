@@ -7,6 +7,7 @@ import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
@@ -65,28 +66,28 @@ class Nip55AndroidBridgeTest {
     }
 
     @Test
-    fun `single-flight queue serializes concurrent signing requests and advances on completion`() {
+    fun `single-flight queue serializes concurrent signing requests with distinct generations`() {
         val queue = Nip55AndroidBridge.SingleFlightSigningQueue<String, String>()
-        val req1 = Nip55AndroidBridge.QueuedSigningRequest("signer-A", "req-1", "intent-1", deadlineMs = 30_000L)
-        val req2 = Nip55AndroidBridge.QueuedSigningRequest("signer-B", "req-2", "intent-2", deadlineMs = 35_000L)
-        queue.enqueue(req1)
-        queue.enqueue(req2)
+        val req1 = queue.enqueue("signer-A", "req-1", "intent-1", deadlineMs = 30_000L)
+        val req2 = queue.enqueue("signer-B", "req-2", "intent-2", deadlineMs = 35_000L)
+        assertNotEquals(req1.generation, req2.generation)
+        assertNotEquals(req1.registryKey, req2.registryKey)
 
-        val poll1 = queue.advanceAndPollNext(nowMs = 0L)
+        val poll1 = queue.advanceAndPollNext(nowMs = 0L, canLaunch = true)
         assertTrue(poll1.expired.isEmpty())
         assertSame(req1, poll1.nextToLaunch)
         assertSame(req1, queue.inFlight)
         assertEquals(1, queue.pendingCount)
 
         // While req1 is still live, polling does not launch req2.
-        val pollBlocked = queue.advanceAndPollNext(nowMs = 10_000L)
+        val pollBlocked = queue.advanceAndPollNext(nowMs = 10_000L, canLaunch = true)
         assertTrue(pollBlocked.expired.isEmpty())
         assertNull(pollBlocked.nextToLaunch)
 
-        // Completing req1 with its exact ID clears inFlight and allows req2 to launch next.
-        assertSame(req1, queue.completeInFlight(responseId = "req-1"))
+        // Completing req1 with its exact generation + ID clears inFlight and allows req2 to launch next.
+        assertSame(req1, queue.completeInFlight(generation = req1.generation, responseId = "req-1"))
         assertNull(queue.inFlight)
-        val poll2 = queue.advanceAndPollNext(nowMs = 10_500L)
+        val poll2 = queue.advanceAndPollNext(nowMs = 10_500L, canLaunch = true)
         assertTrue(poll2.expired.isEmpty())
         assertSame(req2, poll2.nextToLaunch)
         assertSame(req2, queue.inFlight)
@@ -94,32 +95,41 @@ class Nip55AndroidBridgeTest {
     }
 
     @Test
-    fun `timed-out in-flight and expired queued entries are evicted so queue never wedges`() {
+    fun `watchdog eviction isolates late ID-less cancellations and defers next launch until foreground`() {
         val queue = Nip55AndroidBridge.SingleFlightSigningQueue<String, String>()
-        val req1 = Nip55AndroidBridge.QueuedSigningRequest("signer-A", "req-1", "intent-1", deadlineMs = 30_000L)
-        val req2Expired = Nip55AndroidBridge.QueuedSigningRequest("signer-B", "req-2", "intent-2", deadlineMs = 30_000L)
-        val req3Live = Nip55AndroidBridge.QueuedSigningRequest("signer-C", "req-3", "intent-3", deadlineMs = 45_000L)
-        queue.enqueue(req1)
-        queue.enqueue(req2Expired)
-        queue.enqueue(req3Live)
+        val req1 = queue.enqueue("signer-A", "req-1", "intent-1", deadlineMs = 30_000L)
+        val req2Expired = queue.enqueue("signer-B", "req-2", "intent-2", deadlineMs = 30_000L)
+        val req3Live = queue.enqueue("signer-C", "req-3", "intent-3", deadlineMs = 45_000L)
 
-        assertSame(req1, queue.advanceAndPollNext(nowMs = 0L).nextToLaunch)
+        assertSame(req1, queue.advanceAndPollNext(nowMs = 0L, canLaunch = true).nextToLaunch)
 
-        // At req1's 30s deadline: req1 AND already-expired req2 are evicted; live req3 launches immediately.
-        val recovery = queue.advanceAndPollNext(nowMs = 30_000L)
-        assertEquals(listOf(req1, req2Expired), recovery.expired)
-        assertSame(req3Live, recovery.nextToLaunch)
+        // At req1's 30s deadline while external signer is still covering Giza (canLaunch = false):
+        // req1 AND already-expired req2 are evicted, while live req3 waits safely instead of colliding.
+        val bgEviction = queue.advanceAndPollNext(nowMs = 30_000L, canLaunch = false)
+        assertEquals(listOf(req1, req2Expired), bgEviction.expired)
+        assertNull(bgEviction.nextToLaunch)
+        assertNull(queue.inFlight)
+        assertEquals(1, queue.pendingCount)
+
+        // Giza returns to foreground (onStart -> canLaunch = true): req3 launches on its own generation.
+        val fgPoll = queue.advanceAndPollNext(nowMs = 31_000L, canLaunch = true)
+        assertTrue(fgPoll.expired.isEmpty())
+        assertSame(req3Live, fgPoll.nextToLaunch)
         assertSame(req3Live, queue.inFlight)
-        assertEquals(0, queue.pendingCount)
 
-        // If req3 also times out with nothing queued, evictExpired clears inFlight cleanly.
-        assertEquals(listOf(req3Live), queue.evictExpired(nowMs = 45_000L))
+        // A late ID-less cancellation or late response from evicted req1's generation MUST NOT affect req3!
+        assertNull(queue.completeInFlight(generation = req1.generation, responseId = null))
+        assertNull(queue.completeInFlight(generation = req1.generation, responseId = "req-1"))
+        assertNull(queue.completeInFlight(generation = req1.generation, responseId = "req-3"))
+        assertSame(req3Live, queue.inFlight)
+
+        // Only req3's own generation can complete req3.
+        assertSame(req3Live, queue.completeInFlight(generation = req3Live.generation, responseId = "req-3"))
         assertNull(queue.inFlight)
 
-        // Subsequent fresh request launches immediately (queue is unblocked).
-        val req4 = Nip55AndroidBridge.QueuedSigningRequest("signer-D", "req-4", "intent-4", deadlineMs = 80_000L)
-        queue.enqueue(req4)
-        val poll4 = queue.advanceAndPollNext(nowMs = 50_000L)
+        // Fresh request launches immediately (queue is unblocked).
+        val req4 = queue.enqueue("signer-D", "req-4", "intent-4", deadlineMs = 80_000L)
+        val poll4 = queue.advanceAndPollNext(nowMs = 50_000L, canLaunch = true)
         assertTrue(poll4.expired.isEmpty())
         assertSame(req4, poll4.nextToLaunch)
     }
@@ -127,58 +137,78 @@ class Nip55AndroidBridgeTest {
     @Test
     fun `strict response ID and batch validation rejects unmatched IDs even when active requestId is null`() {
         val queue = Nip55AndroidBridge.SingleFlightSigningQueue<String, String>()
-        val req1 = Nip55AndroidBridge.QueuedSigningRequest("signer-A", "req-1", "intent-1", deadlineMs = 30_000L)
-        val req2 = Nip55AndroidBridge.QueuedSigningRequest("signer-B", "req-2", "intent-2", deadlineMs = 35_000L)
-        queue.enqueue(req1)
-        queue.enqueue(req2)
-        assertSame(req1, queue.advanceAndPollNext(nowMs = 0L).nextToLaunch)
+        val req1 = queue.enqueue("signer-A", "req-1", "intent-1", deadlineMs = 30_000L)
+        val req2 = queue.enqueue("signer-B", "req-2", "intent-2", deadlineMs = 35_000L)
+        assertSame(req1, queue.advanceAndPollNext(nowMs = 0L, canLaunch = true).nextToLaunch)
 
         // Unmatched single IDs and batch payloads missing req-1 are rejected without disturbing queue.
-        assertNull(queue.completeInFlight(responseId = "stale-999"))
-        assertNull(queue.completeInFlight(responseId = "req-2"))
-        assertNull(queue.completeInFlight(responseId = null, hasBatchPayload = true, batchResponseIds = emptySet()))
-        assertNull(queue.completeInFlight(responseId = null, hasBatchPayload = true, batchResponseIds = setOf("req-2")))
+        assertNull(queue.completeInFlight(generation = req1.generation, responseId = "stale-999"))
+        assertNull(queue.completeInFlight(generation = req1.generation, responseId = "req-2"))
+        assertNull(
+            queue.completeInFlight(
+                generation = req1.generation,
+                responseId = null,
+                hasBatchPayload = true,
+                batchResponseIds = emptySet(),
+            )
+        )
+        assertNull(
+            queue.completeInFlight(
+                generation = req1.generation,
+                responseId = null,
+                hasBatchPayload = true,
+                batchResponseIds = setOf("req-2"),
+            )
+        )
         assertSame(req1, queue.inFlight)
         assertEquals(1, queue.pendingCount)
 
-        // Batch payload containing req-1 resolves req-1.
+        // Batch payload containing req-1 resolves req-1 on matching generation.
         assertSame(
             req1,
-            queue.completeInFlight(responseId = null, hasBatchPayload = true, batchResponseIds = setOf("other", "req-1")),
+            queue.completeInFlight(
+                generation = req1.generation,
+                responseId = null,
+                hasBatchPayload = true,
+                batchResponseIds = setOf("other", "req-1"),
+            ),
         )
 
         // Active request with null requestId must reject any nonblank responseId and any batch payload,
-        // accepting only an ID-less cancellation.
-        val idLess = Nip55AndroidBridge.QueuedSigningRequest("signer-Z", null, "intent-z", deadlineMs = 60_000L)
+        // accepting only an ID-less cancellation on its own generation.
         queue.drainAll()
-        queue.enqueue(idLess)
-        assertSame(idLess, queue.advanceAndPollNext(nowMs = 0L).nextToLaunch)
-        assertNull(queue.completeInFlight(responseId = "unexpected-id"))
-        assertNull(queue.completeInFlight(responseId = null, hasBatchPayload = true, batchResponseIds = setOf("any")))
+        val idLess = queue.enqueue("signer-Z", null, "intent-z", deadlineMs = 60_000L)
+        assertSame(idLess, queue.advanceAndPollNext(nowMs = 0L, canLaunch = true).nextToLaunch)
+        assertNull(queue.completeInFlight(generation = idLess.generation, responseId = "unexpected-id"))
+        assertNull(
+            queue.completeInFlight(
+                generation = idLess.generation,
+                responseId = null,
+                hasBatchPayload = true,
+                batchResponseIds = setOf("any"),
+            )
+        )
         assertSame(idLess, queue.inFlight)
-        assertSame(idLess, queue.completeInFlight(responseId = null, hasBatchPayload = false))
+        assertSame(idLess, queue.completeInFlight(generation = idLess.generation, responseId = null, hasBatchPayload = false))
     }
 
     @Test
     fun `launch failure and terminal drainAll handle in-flight and queued requests cleanly`() {
         val queue = Nip55AndroidBridge.SingleFlightSigningQueue<String, String>()
-        val req1 = Nip55AndroidBridge.QueuedSigningRequest("signer-A", "req-1", "intent-1", deadlineMs = 30_000L)
-        val req2 = Nip55AndroidBridge.QueuedSigningRequest("signer-B", "req-2", "intent-2", deadlineMs = 35_000L)
-        val req3 = Nip55AndroidBridge.QueuedSigningRequest("signer-C", "req-3", "intent-3", deadlineMs = 40_000L)
-        queue.enqueue(req1)
-        queue.enqueue(req2)
-        queue.enqueue(req3)
+        val req1 = queue.enqueue("signer-A", "req-1", "intent-1", deadlineMs = 30_000L)
+        val req2 = queue.enqueue("signer-B", "req-2", "intent-2", deadlineMs = 35_000L)
+        val req3 = queue.enqueue("signer-C", "req-3", "intent-3", deadlineMs = 40_000L)
 
         // Launch failure clears req1 and lets req2 launch immediately.
-        assertSame(req1, queue.advanceAndPollNext(nowMs = 0L).nextToLaunch)
+        assertSame(req1, queue.advanceAndPollNext(nowMs = 0L, canLaunch = true).nextToLaunch)
         assertTrue(queue.clearFailedLaunch(req1))
         assertNull(queue.inFlight)
-        assertSame(req2, queue.advanceAndPollNext(nowMs = 1_000L).nextToLaunch)
+        assertSame(req2, queue.advanceAndPollNext(nowMs = 1_000L, canLaunch = true).nextToLaunch)
 
         // Terminal drain returns in-flight + remaining queued entries and empties the queue.
         assertEquals(listOf(req2, req3), queue.drainAll())
         assertNull(queue.inFlight)
         assertEquals(0, queue.pendingCount)
-        assertNull(queue.completeInFlight(responseId = "req-2"))
+        assertNull(queue.completeInFlight(generation = req2.generation, responseId = "req-2"))
     }
 }

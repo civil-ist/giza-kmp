@@ -7,9 +7,11 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import androidx.activity.ComponentActivity
+import androidx.activity.result.ActivityResult
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import co.touchlab.kermit.Logger
 import com.vitorpamplona.crypto.random.RandomInstance
@@ -48,11 +50,14 @@ object Nip55AndroidBridge {
     internal const val SIGNING_REQUEST_TIMEOUT_MS: Long = 30_000L
 
     internal data class QueuedSigningRequest<T, P>(
+        val generation: Long,
         val target: T,
         val requestId: String?,
         val payload: P,
         val deadlineMs: Long,
-    )
+    ) {
+        val registryKey: String get() = "$SIGNING_KEY_PREFIX$generation"
+    }
 
     internal data class PollResult<T, P>(
         val expired: List<QueuedSigningRequest<T, P>>,
@@ -60,24 +65,41 @@ object Nip55AndroidBridge {
     )
 
     /**
-     * Single-flight, deadline-aware foreground signing queue:
-     * - Ensures at most one `ActivityResultLauncher.launch` is active at a time so concurrent
-     *   signing requests queue instead of colliding.
+     * Single-flight, generation-isolated, deadline-aware foreground signing queue:
+     * - Assigns each request a monotonic [QueuedSigningRequest.generation] and unique
+     *   `ActivityResultRegistry` key so late results (including ID-less cancellations) from
+     *   a timed-out Activity can NEVER match or disrupt a newer in-flight request.
+     * - Ensures at most one foreground signing Activity is active at a time, and only launches
+     *   the next queued request when the host Activity is in the foreground (`STARTED`).
      * - Evicts timed-out in-flight and queued requests at Quartz's 30s deadline so one hung
      *   signer prompt can never wedge the queue or launch an already-expired request.
-     * - Enforces strict response-ID matching for both single and batch (`"results"`) payloads,
-     *   never falling back to FIFO on an unmatched non-blank ID or accepting an arbitrary ID
-     *   when the active request has no ID.
+     * - Enforces strict generation + response-ID matching for both single and batch (`"results"`)
+     *   payloads, never falling back to FIFO on an unmatched non-blank ID or accepting an
+     *   arbitrary ID when the active request has no ID.
      */
     internal class SingleFlightSigningQueue<T, P> {
+        private var nextGeneration: Long = 1L
         var inFlight: QueuedSigningRequest<T, P>? = null
             private set
         private val pending = ArrayDeque<QueuedSigningRequest<T, P>>()
 
         val pendingCount: Int get() = pending.size
 
-        fun enqueue(request: QueuedSigningRequest<T, P>) {
+        fun enqueue(
+            target: T,
+            requestId: String?,
+            payload: P,
+            deadlineMs: Long,
+        ): QueuedSigningRequest<T, P> {
+            val request = QueuedSigningRequest(
+                generation = nextGeneration++,
+                target = target,
+                requestId = requestId,
+                payload = payload,
+                deadlineMs = deadlineMs,
+            )
             pending.addLast(request)
+            return request
         }
 
         /** Evicts any expired in-flight and queued requests as of [nowMs]. */
@@ -104,10 +126,17 @@ object Nip55AndroidBridge {
             return expired
         }
 
-        /** Evicts expired requests as of [nowMs], then pops the next live request if idle. */
-        fun advanceAndPollNext(nowMs: Long): PollResult<T, P> {
+        /**
+         * Evicts expired requests as of [nowMs]; if [canLaunch] is true and idle, pops the next
+         * live request into [inFlight]. Passing `canLaunch = false` (e.g. while an external signer
+         * Activity is covering Giza and our Activity is `STOPPED`) evicts expired entries without
+         * colliding a new launch on top of the still-open signer Activity.
+         */
+        fun advanceAndPollNext(nowMs: Long, canLaunch: Boolean = true): PollResult<T, P> {
             val expired = evictExpired(nowMs)
-            if (inFlight != null) return PollResult(expired = expired, nextToLaunch = null)
+            if (!canLaunch || inFlight != null) {
+                return PollResult(expired = expired, nextToLaunch = null)
+            }
             val next = pending.removeFirstOrNull()
             inFlight = next
             return PollResult(expired = expired, nextToLaunch = next)
@@ -122,11 +151,13 @@ object Nip55AndroidBridge {
         }
 
         fun completeInFlight(
+            generation: Long,
             responseId: String?,
             hasBatchPayload: Boolean = false,
             batchResponseIds: Set<String> = emptySet(),
         ): QueuedSigningRequest<T, P>? {
             val current = inFlight ?: return null
+            if (current.generation != generation) return null
             if (hasBatchPayload) {
                 val activeId = current.requestId ?: return null
                 if (activeId !in batchResponseIds) return null
@@ -149,8 +180,11 @@ object Nip55AndroidBridge {
     }
 
     private var loginLauncher: ActivityResultLauncher<Intent>? = null
-    private var signingLauncher: ActivityResultLauncher<Intent>? = null
+    private var activeSigningLauncher: ActivityResultLauncher<Intent>? = null
+    private var activeSigningGeneration: Long? = null
+    private var boundActivity: ComponentActivity? = null
     private var boundOwner: LifecycleOwner? = null
+    private var isActivityStarted: Boolean = false
     private var pendingLogin: CompletableDeferred<RemoteSignerConfig>? = null
     private var activeSigner: NostrSignerExternal? = null
     private var activeLauncherCallback: ((Intent) -> Unit)? = null
@@ -243,66 +277,128 @@ object Nip55AndroidBridge {
             }
         }
 
-        val newSigningLauncher = activity.registerForActivityResult(
-            ActivityResultContracts.StartActivityForResult()
-        ) { result ->
-            val responseId = result.data?.getStringExtra(EXTRA_REQUEST_ID)?.takeIf { it.isNotBlank() }
-            val batchJson = result.data?.getStringExtra(EXTRA_BATCH_RESULTS)?.takeIf { it.isNotBlank() }
-            val batchResponseIds = if (batchJson != null) {
-                runCatching {
-                    IntentResult.fromJsonArray(batchJson)
-                        .mapNotNull { it.id?.takeIf(String::isNotBlank) }
-                        .toSet()
-                }.getOrDefault(emptySet())
-            } else {
-                emptySet()
-            }
-            val matched = synchronized(lock) {
-                val resolved = signingQueue.completeInFlight(
-                    responseId = responseId,
-                    hasBatchPayload = batchJson != null,
-                    batchResponseIds = batchResponseIds,
-                )
-                if (resolved != null) {
-                    cancelWatchdogLocked()
-                }
-                resolved
-            }
-            if (matched == null) {
-                if (!responseId.isNullOrBlank() || batchJson != null) {
-                    logger.w("Ignoring NIP-55 signing response with unmatched id=$responseId batchIds=$batchResponseIds")
-                }
-                return@registerForActivityResult
-            }
-            val responseIntent = buildSigningResponseIntent(
-                resultCode = result.resultCode,
-                data = result.data,
-                fallbackRequestId = matched.requestId,
-            )
-            runCatching { matched.target.newResponse(responseIntent) }
-                .onFailure { err -> logger.w("Failed delivering NIP-55 signing response", err) }
-            scheduleDispatchNextSigning()
-        }
-
         val nowMs = SystemClock.elapsedRealtime()
+        val oldSigningLauncher: ActivityResultLauncher<Intent>?
+        val inFlightToRebind: QueuedSigningRequest<NostrSignerExternal, Intent>?
         synchronized(lock) {
             // Detach any prior launcher callback before replacing.
             detachCallbackLocked()
+            oldSigningLauncher = takeActiveSigningLauncherLocked()
+            boundActivity = activity
             boundOwner = activity
+            isActivityStarted = activity.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
             loginLauncher = newLoginLauncher
-            signingLauncher = newSigningLauncher
             attachCallbackLocked()
-            // Re-arm watchdog for any in-flight request preserved across rotation.
-            signingQueue.inFlight?.let { armWatchdogLocked(it, nowMs) }
+            inFlightToRebind = signingQueue.inFlight?.also { armWatchdogLocked(it, nowMs) }
         }
-        // Evict any requests expired during rotation and resume queued launches.
+        oldSigningLauncher?.let { runCatching { it.unregister() } }
+
+        // Re-register the exact ActivityResultRegistry key for any in-flight signing request
+        // preserved across Activity rotation so Android delivers its pending result to the new
+        // Activity without colliding with or misdelivering to newer generations.
+        if (inFlightToRebind != null) {
+            val rebound = registerSigningLauncher(activity, inFlightToRebind)
+            var staleRebound = false
+            synchronized(lock) {
+                if (boundActivity === activity && signingQueue.inFlight?.generation == inFlightToRebind.generation) {
+                    activeSigningLauncher = rebound
+                    activeSigningGeneration = inFlightToRebind.generation
+                } else {
+                    staleRebound = true
+                }
+            }
+            if (staleRebound) {
+                runCatching { rebound.unregister() }
+            }
+        }
+        // Evict any requests expired during rotation and resume queued launches when foregrounded.
         scheduleDispatchNextSigning()
 
         activity.lifecycle.addObserver(object : DefaultLifecycleObserver {
+            override fun onStart(owner: LifecycleOwner) {
+                val shouldDispatch = synchronized(lock) {
+                    if (boundOwner === owner) {
+                        isActivityStarted = true
+                        true
+                    } else {
+                        false
+                    }
+                }
+                if (shouldDispatch) {
+                    scheduleDispatchNextSigning()
+                }
+            }
+
+            override fun onStop(owner: LifecycleOwner) {
+                synchronized(lock) {
+                    if (boundOwner === owner) {
+                        isActivityStarted = false
+                    }
+                }
+            }
+
             override fun onDestroy(owner: LifecycleOwner) {
                 handleOwnerDestroyed(owner, isChangingConfigurations = activity.isChangingConfigurations)
             }
         })
+    }
+
+    private fun registerSigningLauncher(
+        activity: ComponentActivity,
+        request: QueuedSigningRequest<NostrSignerExternal, Intent>,
+    ): ActivityResultLauncher<Intent> {
+        val generation = request.generation
+        return activity.activityResultRegistry.register(
+            request.registryKey,
+            ActivityResultContracts.StartActivityForResult(),
+        ) { result ->
+            handleSigningActivityResult(generation, result)
+        }
+    }
+
+    private fun handleSigningActivityResult(generation: Long, result: ActivityResult) {
+        val responseId = result.data?.getStringExtra(EXTRA_REQUEST_ID)?.takeIf { it.isNotBlank() }
+        val batchJson = result.data?.getStringExtra(EXTRA_BATCH_RESULTS)?.takeIf { it.isNotBlank() }
+        val batchResponseIds = if (batchJson != null) {
+            runCatching {
+                IntentResult.fromJsonArray(batchJson)
+                    .mapNotNull { it.id?.takeIf(String::isNotBlank) }
+                    .toSet()
+            }.getOrDefault(emptySet())
+        } else {
+            emptySet()
+        }
+        val matched: QueuedSigningRequest<NostrSignerExternal, Intent>?
+        val launcherToUnregister: ActivityResultLauncher<Intent>?
+        synchronized(lock) {
+            matched = signingQueue.completeInFlight(
+                generation = generation,
+                responseId = responseId,
+                hasBatchPayload = batchJson != null,
+                batchResponseIds = batchResponseIds,
+            )
+            if (matched != null) {
+                cancelWatchdogLocked()
+                launcherToUnregister = takeActiveSigningLauncherLocked(expectedGeneration = generation)
+            } else {
+                launcherToUnregister = null
+            }
+        }
+        launcherToUnregister?.let { runCatching { it.unregister() } }
+        if (matched == null) {
+            logger.w(
+                "Ignoring stale/unmatched NIP-55 signing response (gen=$generation, id=$responseId, batchIds=$batchResponseIds)"
+            )
+            return
+        }
+        val responseIntent = buildSigningResponseIntent(
+            resultCode = result.resultCode,
+            data = result.data,
+            fallbackRequestId = matched.requestId,
+        )
+        runCatching { matched.target.newResponse(responseIntent) }
+            .onFailure { err -> logger.w("Failed delivering NIP-55 signing response", err) }
+        scheduleDispatchNextSigning()
     }
 
     /**
@@ -316,12 +412,15 @@ object Nip55AndroidBridge {
      */
     internal fun handleOwnerDestroyed(owner: LifecycleOwner, isChangingConfigurations: Boolean) {
         val abandonedSignings: List<QueuedSigningRequest<NostrSignerExternal, Intent>>
+        val launcherToUnregister: ActivityResultLauncher<Intent>?
         synchronized(lock) {
             if (boundOwner !== owner) return
             detachCallbackLocked()
+            launcherToUnregister = takeActiveSigningLauncherLocked()
+            boundActivity = null
             boundOwner = null
+            isActivityStarted = false
             loginLauncher = null
-            signingLauncher = null
             if (!isChangingConfigurations) {
                 cancelWatchdogLocked()
                 pendingLogin?.completeExceptionally(
@@ -333,6 +432,9 @@ object Nip55AndroidBridge {
                 abandonedSignings = emptyList()
             }
         }
+        // Unregistering drops the old Activity callback reference while AndroidX ActivityResultRegistry
+        // preserves launchedKeys' request-code mapping for the recreated Activity to re-register.
+        launcherToUnregister?.let { runCatching { it.unregister() } }
         cancelRequests(abandonedSignings, reason = "abandoned on Activity destroy")
     }
 
@@ -411,18 +513,16 @@ object Nip55AndroidBridge {
 
     private fun attachCallbackLocked() {
         val signer = activeSigner ?: return
-        if (signingLauncher == null) return
+        if (boundActivity == null) return
         val callback: (Intent) -> Unit = { intent ->
             val requestId = intent.getStringExtra(EXTRA_REQUEST_ID)?.takeIf { it.isNotBlank() }
             val deadlineMs = SystemClock.elapsedRealtime() + SIGNING_REQUEST_TIMEOUT_MS
             synchronized(lock) {
                 signingQueue.enqueue(
-                    QueuedSigningRequest(
-                        target = signer,
-                        requestId = requestId,
-                        payload = intent,
-                        deadlineMs = deadlineMs,
-                    )
+                    target = signer,
+                    requestId = requestId,
+                    payload = intent,
+                    deadlineMs = deadlineMs,
                 )
             }
             scheduleDispatchNextSigning()
@@ -435,42 +535,76 @@ object Nip55AndroidBridge {
         mainHandler.post {
             val nowMs = SystemClock.elapsedRealtime()
             val expired: List<QueuedSigningRequest<NostrSignerExternal, Intent>>
-            val launcher: ActivityResultLauncher<Intent>?
+            val activity: ComponentActivity?
             val next: QueuedSigningRequest<NostrSignerExternal, Intent>?
+            val expiredLauncher: ActivityResultLauncher<Intent>?
             synchronized(lock) {
-                launcher = signingLauncher
-                if (launcher == null) {
-                    expired = signingQueue.evictExpired(nowMs)
-                    if (signingQueue.inFlight == null) cancelWatchdogLocked()
-                    next = null
+                activity = boundActivity
+                val canLaunch = activity != null && isActivityStarted
+                val inFlightBefore = signingQueue.inFlight?.generation
+                val poll = signingQueue.advanceAndPollNext(nowMs, canLaunch = canLaunch)
+                expired = poll.expired
+                next = poll.nextToLaunch
+                expiredLauncher = if (inFlightBefore != null && signingQueue.inFlight?.generation != inFlightBefore) {
+                    takeActiveSigningLauncherLocked(expectedGeneration = inFlightBefore)
                 } else {
-                    val poll = signingQueue.advanceAndPollNext(nowMs)
-                    expired = poll.expired
-                    next = poll.nextToLaunch
-                    if (next != null) {
-                        armWatchdogLocked(next, nowMs)
-                    } else if (signingQueue.inFlight == null) {
-                        cancelWatchdogLocked()
-                    }
+                    null
+                }
+                if (next != null) {
+                    armWatchdogLocked(next, nowMs)
+                } else if (signingQueue.inFlight == null) {
+                    cancelWatchdogLocked()
                 }
             }
+            expiredLauncher?.let { runCatching { it.unregister() } }
             if (expired.isNotEmpty()) {
                 cancelRequests(expired, reason = "timed out waiting for external signer")
             }
-            if (launcher != null && next != null) {
-                runCatching { launcher.launch(next.payload) }
+            if (activity != null && next != null) {
+                val registeredLauncher = registerSigningLauncher(activity, next)
+                val stillActive = synchronized(lock) {
+                    if (boundActivity === activity && signingQueue.inFlight === next) {
+                        activeSigningLauncher = registeredLauncher
+                        activeSigningGeneration = next.generation
+                        true
+                    } else {
+                        false
+                    }
+                }
+                if (!stillActive) {
+                    runCatching { registeredLauncher.unregister() }
+                    return@post
+                }
+                runCatching { registeredLauncher.launch(next.payload) }
                     .onFailure { err ->
-                        synchronized(lock) {
-                            if (signingQueue.clearFailedLaunch(next)) {
+                        val failedLauncher = synchronized(lock) {
+                            val cleared = signingQueue.clearFailedLaunch(next)
+                            if (cleared) {
                                 cancelWatchdogLocked()
+                                takeActiveSigningLauncherLocked(expectedGeneration = next.generation)
+                            } else {
+                                null
                             }
                         }
+                        failedLauncher?.let { runCatching { it.unregister() } }
                         logger.w("Could not launch NIP-55 foreground signing intent", err)
                         cancelRequests(listOf(next), reason = "launch failure")
                         scheduleDispatchNextSigning()
                     }
             }
         }
+    }
+
+    private fun takeActiveSigningLauncherLocked(
+        expectedGeneration: Long? = null,
+    ): ActivityResultLauncher<Intent>? {
+        if (expectedGeneration != null && activeSigningGeneration != expectedGeneration) {
+            return null
+        }
+        val launcher = activeSigningLauncher
+        activeSigningLauncher = null
+        activeSigningGeneration = null
+        return launcher
     }
 
     private fun armWatchdogLocked(
@@ -491,12 +625,22 @@ object Nip55AndroidBridge {
 
     private fun onSigningWatchdogFired() {
         val nowMs = SystemClock.elapsedRealtime()
-        val expired = synchronized(lock) {
+        val expired: List<QueuedSigningRequest<NostrSignerExternal, Intent>>
+        val expiredLauncher: ActivityResultLauncher<Intent>?
+        synchronized(lock) {
             activeWatchdog = null
-            val evicted = signingQueue.evictExpired(nowMs)
+            val inFlightBefore = signingQueue.inFlight?.generation
+            expired = signingQueue.evictExpired(nowMs)
+            expiredLauncher = if (inFlightBefore != null && signingQueue.inFlight?.generation != inFlightBefore) {
+                takeActiveSigningLauncherLocked(expectedGeneration = inFlightBefore)
+            } else {
+                null
+            }
             signingQueue.inFlight?.let { armWatchdogLocked(it, nowMs) }
-            evicted
         }
+        // Unregistering the timed-out generation's ActivityResultRegistry callback isolates
+        // any late result (including ID-less cancellation) from future signing generations.
+        expiredLauncher?.let { runCatching { it.unregister() } }
         if (expired.isNotEmpty()) {
             logger.w("NIP-55 foreground signing timed out; evicting ${expired.size} expired request(s)")
             cancelRequests(expired, reason = "watchdog timeout")
@@ -553,16 +697,20 @@ object Nip55AndroidBridge {
         owner: LifecycleOwner?,
         loginDeferred: CompletableDeferred<RemoteSignerConfig>?,
     ) {
+        val oldLauncher: ActivityResultLauncher<Intent>?
         synchronized(lock) {
             detachCallbackLocked()
             cancelWatchdogLocked()
+            oldLauncher = takeActiveSigningLauncherLocked()
+            boundActivity = null
             boundOwner = owner
+            isActivityStarted = false
             loginLauncher = null
-            signingLauncher = null
             pendingLogin = loginDeferred
             activeSigner = null
             signingQueue.drainAll()
         }
+        oldLauncher?.let { runCatching { it.unregister() } }
     }
 
     internal fun pendingLoginForTest(): CompletableDeferred<RemoteSignerConfig>? =
@@ -571,6 +719,7 @@ object Nip55AndroidBridge {
     internal fun boundOwnerForTest(): LifecycleOwner? =
         synchronized(lock) { boundOwner }
 
+    private const val SIGNING_KEY_PREFIX = "giza-nip55-sign-"
     private const val EXTRA_REQUEST_ID = "id"
     private const val EXTRA_REJECTED = "rejected"
     private const val EXTRA_BATCH_RESULTS = "results"
