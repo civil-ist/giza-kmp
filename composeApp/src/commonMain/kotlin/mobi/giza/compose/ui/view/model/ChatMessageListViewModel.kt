@@ -227,7 +227,11 @@ class ChatMessageListViewModel(
     var participants: List<LocalParticipant> by mutableStateOf(localChatRoom.localParticipants)
         private set
 
+    private var initiated: Boolean = false
     private var participantsObserver: Job? = null
+    private var feedObserver: Job? = null
+    private var proposalsObserver: Job? = null
+    private var ceremoniesObserver: Job? = null
 
     /** The member behind a pubkey, if they are in this room. */
     fun participantFor(publicKey: HexKey?): Participant? =
@@ -255,6 +259,8 @@ class ChatMessageListViewModel(
     }
 
     fun initiate() {
+        if (initiated) return
+        initiated = true
         logger.d("init")
         scheduleSynchronization()
         observeParticipants()
@@ -289,7 +295,8 @@ class ChatMessageListViewModel(
      * proposals still have a decision in them.
      */
     private fun observeProposalsAwaitingYou() {
-        viewModelScope.launch(Dispatchers.IO) {
+        if (proposalsObserver != null) return
+        proposalsObserver = viewModelScope.launch(Dispatchers.IO) {
             frostSigningRepository
                 .observeSessionsForChatRoom(localChatRoom.chatRoom.id)
                 .collect { sessions ->
@@ -332,8 +339,9 @@ class ChatMessageListViewModel(
      * permanent furniture in every room that has ever held a ceremony.
      */
     private fun observeCeremoniesAwaitingYou() {
+        if (ceremoniesObserver != null) return
         val roomId = localChatRoom.chatRoom.id
-        viewModelScope.launch(Dispatchers.IO) {
+        ceremoniesObserver = viewModelScope.launch(Dispatchers.IO) {
             dkgRepository.observeSessionsForChatRoom(roomId).collect { sessions ->
                 val sharedKey = sessions
                     .filter { it.stage != DkgRitualStage.FAILED }
@@ -405,12 +413,13 @@ class ChatMessageListViewModel(
     }
 
     fun observeChatRoomFeed() {
+        if (feedObserver != null) return
         logger.d("observeChatRoomFeed")
-        viewModelScope.launch(Dispatchers.IO) {
+        feedObserver = viewModelScope.launch(Dispatchers.IO) {
             chatRepository.observeChatMessageListByChatRoomId(
                 localChatRoom.chatRoom.id
             ).distinctUntilChanged().collect { chatMessages ->
-                logger.d("getChatMessageListByChatRoomId: $chatMessages")
+                logger.d("getChatMessageListByChatRoomId: ${chatMessages.size} message(s)")
                 chatMessageListUIState = ChatMessageListUIState.Loaded(
                     chatMessageList = chatMessages
                 )

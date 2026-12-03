@@ -33,13 +33,19 @@ class HomeViewModel(
     var homeScreenUIState: HomeScreenUIState by mutableStateOf(initialHomeScreenUIState)
         private set
 
+    private var initiated: Boolean = false
+    private var profileObserver: kotlinx.coroutines.Job? = null
+
     fun initiate() {
+        if (initiated) return
+        initiated = true
         observeActiveUserProfileWithFollowing()
     }
 
     fun observeActiveUserProfileWithFollowing() {
+        if (profileObserver != null) return
         logger.d("observeActiveUserProfileWithFollowing")
-        viewModelScope.launch(Dispatchers.IO) {
+        profileObserver = viewModelScope.launch(Dispatchers.IO) {
             nostrRepository.observeProfileWithFollowing(
                 activeUserPublicKey
             ).collect { profileWithFollowing ->

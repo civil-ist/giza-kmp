@@ -60,14 +60,20 @@ class ChatRoomListViewModel(
     var chatRoomListUIState: ChatRoomListUIState by mutableStateOf(initialChatRoomListUIState)
         private set
 
+    private var initiated: Boolean = false
+    private var feedObserver: kotlinx.coroutines.Job? = null
+
     fun initiate() {
+        if (initiated) return
+        initiated = true
         logger.d("init")
         observeChatRoomFeed()
     }
 
     fun observeChatRoomFeed() {
+        if (feedObserver != null) return
         logger.d("observeChatRoomFeed")
-        viewModelScope.launch(Dispatchers.IO) {
+        feedObserver = viewModelScope.launch(Dispatchers.IO) {
             chatRepository.observeChatRoomListByPublicKey(
                 publicKey
             ).combine(chatRepository.observeUnreadCounts(publicKey)) { chatRooms, unread ->

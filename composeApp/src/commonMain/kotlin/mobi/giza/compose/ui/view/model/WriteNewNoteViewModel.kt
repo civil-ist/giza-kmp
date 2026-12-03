@@ -65,7 +65,12 @@ class WriteNewNoteViewModel(
 
     var atSymbolRange = mutableStateOf<TextRange?>(null)
 
+    private var initiated: Boolean = false
+    private var profileObserver: kotlinx.coroutines.Job? = null
+
     fun initiate() {
+        if (initiated) return
+        initiated = true
         observeActiveUserProfileWithFollowing()
         loadSearchableProfiles()
     }
@@ -99,8 +104,9 @@ class WriteNewNoteViewModel(
     }
 
     fun observeActiveUserProfileWithFollowing() {
+        if (profileObserver != null) return
         logger.d("observeActiveUserProfileWithFollowing")
-        viewModelScope.launch(Dispatchers.IO) {
+        profileObserver = viewModelScope.launch(Dispatchers.IO) {
             val nostrEventBeingRepliedTo = replyToNostrEventId?.let {
                 nostrRepository.observeLocalNostrEventById(
                     it

@@ -58,7 +58,12 @@ class MetadataEventDetailViewModel(
 
     val logger = Logger.withTag("MetadataEventDetailViewModel")
 
+    private var initiated: Boolean = false
+    private var relationObserver: kotlinx.coroutines.Job? = null
+
     fun initiate() {
+        if (initiated) return
+        initiated = true
         observeMetadataEventRelationWithActiveUser()
         scheduleSynchronization()
     }
@@ -90,8 +95,9 @@ class MetadataEventDetailViewModel(
     }
 
     fun observeMetadataEventRelationWithActiveUser() {
+        if (relationObserver != null) return
         logger.d("observeLocalNostrFeed")
-        viewModelScope.launch(Dispatchers.IO) {
+        relationObserver = viewModelScope.launch(Dispatchers.IO) {
 
             nostrRepository.observeRelation(
                 eventPublicKey,
