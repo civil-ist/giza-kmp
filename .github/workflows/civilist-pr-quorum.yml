@@ -1,6 +1,13 @@
 name: Civilist FROST PR Quorum Check
 
-# Security model:
+# Security model & prerequisites:
+# - GitHub Actions event policy prerequisite (enforced on public repos since
+#   2026-12-02): repository Actions policy #21594 ("Allow pull_request_target
+#   for Civilist FROST PR Quorum Check", enforcement=active, scoped strictly to
+#   workflow_path `.github/workflows/civilist-pr-quorum.yml`) explicitly allows
+#   `["pull_request_target", "issue_comment", "workflow_dispatch"]`. Any fork or
+#   mirror of this public repo must configure an equivalent scoped event policy
+#   before `pull_request_target` runs will execute.
 # - `pull_request_target` (scoped to `branches: [giza]`) executes this workflow
 #   YAML strictly from the protected default branch (`giza`), never from a PR
 #   branch, and NEVER checks out untrusted PR head code.
@@ -75,7 +82,7 @@ jobs:
 
             if (pr.state !== 'open' || pr.base.ref !== defaultBranch) {
               const reason = `PR #${prNumber} is not eligible (state=${pr.state}, base=${pr.base.ref}, expected open -> ${defaultBranch})`;
-              if (context.eventName === 'workflow_dispatch') {
+              if (context.eventName !== 'issue_comment') {
                 throw new Error(reason);
               }
               core.info(`Skipping quorum check: ${reason}`);
