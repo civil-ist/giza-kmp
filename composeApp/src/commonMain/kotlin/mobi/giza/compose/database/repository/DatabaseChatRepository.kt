@@ -18,6 +18,8 @@ import com.vitorpamplona.quartz.nip01Core.core.Kind
 import com.vitorpamplona.quartz.nip01Core.core.hexToByteArray
 import com.vitorpamplona.quartz.nip01Core.crypto.EventHasher
 import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
+import com.vitorpamplona.quartz.nip01Core.crypto.verify
+import mobi.giza.compose.ui.view.model.matchesSigningRequest
 import mobi.giza.compose.managers.AdminGovernance
 import mobi.giza.compose.managers.GovernanceGate
 import mobi.giza.compose.managers.PromotionManager
@@ -211,7 +213,7 @@ class DatabaseChatRepository(
     override suspend fun followThroughCeremonies(keyPair: KeyPair) = kotlinx.coroutines.coroutineScope {
         val matchingIdentity = activeIdentity.value
             ?.takeIf { it.nostrPublicKey.equals(keyPair.pubKey.toHex(), ignoreCase = true) }
-        val hostSeed = keyPair.privKey ?: matchingIdentity?.hostKeySeed
+        val hostSeed = matchingIdentity?.hostKeySeed ?: keyPair.privKey
         val signer = matchingIdentity?.signer ?: keyPair.privKey?.let { NostrSignerInternal(KeyPair(privKey = it)) }
         val confederationActor = if (hostSeed != null && signer != null) {
             mobi.giza.compose.managers.ConfederationActor(hostSeed, signer)
@@ -889,12 +891,22 @@ class DatabaseChatRepository(
                 plaintext = giftWrapPayloadRumor.toJson(),
                 toPublicKey = participant.participantPublicKey,
             )
+            val sealCreatedAt = TimeUtils.randomWithTwoDays()
             val sealedRumorEvent: SealEvent = signer.sign(
-                createdAt = TimeUtils.randomWithTwoDays(),
+                createdAt = sealCreatedAt,
                 kind = SealEvent.KIND,
                 tags = emptyArray(),
                 content = encryptedRumor,
             )
+            require(
+                sealedRumorEvent.verify() && sealedRumorEvent.matchesSigningRequest(
+                    requestedPublicKey = signer.pubKey,
+                    requestedCreatedAt = sealCreatedAt,
+                    requestedKind = SealEvent.KIND,
+                    requestedTags = emptyArray(),
+                    requestedContent = encryptedRumor,
+                )
+            ) { "Signer returned a seal event that does not match the signing request" }
             logger.d("SealEvent: ${sealedRumorEvent.id}")
 
             val wrapCreatedAt = TimeUtils.randomWithTwoDays()

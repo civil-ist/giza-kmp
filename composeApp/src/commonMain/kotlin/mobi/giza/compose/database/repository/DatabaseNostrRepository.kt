@@ -155,9 +155,10 @@ class DatabaseNostrRepository(
             ?.signer
 
     private fun hostKeySeedOf(activeKeyPair: KeyPair): ByteArray? =
-        activeKeyPair.privKey ?: activeIdentity.value
+        activeIdentity.value
             ?.takeIf { it.nostrPublicKey.equals(activeKeyPair.pubKey.toHexKey(), ignoreCase = true) }
             ?.hostKeySeed
+            ?: activeKeyPair.privKey
 
     /**
      * When running with a NIP-46 remote signer (`activeKeyPair.privKey == null` and a [NostrSigner]
@@ -197,14 +198,20 @@ class DatabaseNostrRepository(
 
     override suspend fun reopenInbox(activeKeyPair: KeyPair): Int {
         if (activeKeyPair.privKey != null) {
+            val hostKeySeed = hostKeySeedOf(activeKeyPair)
+            val signer = signerOf(activeKeyPair)
             // Under the same lock as every other write through indexNostrEvent.
             val opened = storeNostrEventMutex.withLock {
-                database.nostrDao().reopenInbox(activeKeyPair)
+                database.nostrDao().reopenInbox(
+                    activeKeyPair = activeKeyPair,
+                    hostKeySeed = hostKeySeed,
+                    signer = signer,
+                )
             }
             // A remote profile converted to local signing keeps the same deferred MLS work.
-            signerOf(activeKeyPair)?.let { signer ->
+            signer?.let { activeSigner ->
                 database.nostrDao().deferredRemoteDirectMessages().forEach { pending ->
-                    completeDirectMessageIfRemote(pending, activeKeyPair, signer)
+                    completeDirectMessageIfRemote(pending, activeKeyPair, activeSigner)
                 }
             }
             return opened

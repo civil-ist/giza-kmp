@@ -2,7 +2,9 @@ package mobi.giza.compose.database.repository
 
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
+import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
 import com.vitorpamplona.quartz.nip01Core.relay.normalizer.NormalizedRelayUrl
+import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerInternal
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -46,10 +48,11 @@ class DatabaseGroupInboxRepository(
             .map { byRoom -> byRoom.map { (room, keys) -> GroupInboxRepository.Route(room, keys, InboxAnnouncements.relaysOf(database, room)) } }
 
     override suspend fun receive(wrap: Event, userPublicKey: HexKey, nostrPrivateKey: ByteArray?): GroupInboxMessage? {
-        val actor = nostrPrivateKey?.let(ConfederationActor::local)
-            ?: activeIdentity.value
-                ?.takeIf { it.nostrPublicKey.equals(userPublicKey, ignoreCase = true) }
-                ?.let { id -> id.hostKeySeed?.let { seed -> id.signer?.let { ConfederationActor(seed, it) } } }
+        val matchingIdentity = activeIdentity.value
+            ?.takeIf { it.nostrPublicKey.equals(userPublicKey, ignoreCase = true) }
+        val hostSeed = matchingIdentity?.hostKeySeed ?: nostrPrivateKey
+        val signer = matchingIdentity?.signer ?: nostrPrivateKey?.let { NostrSignerInternal(KeyPair(privKey = it)) }
+        val actor = if (hostSeed != null && signer != null) ConfederationActor(hostSeed, signer) else null
         return GroupInboxManager.receive(database, wrap, userPublicKey, nostrPrivateKey, actor)
     }
 

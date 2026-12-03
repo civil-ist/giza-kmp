@@ -15,17 +15,24 @@ import com.vitorpamplona.quartz.nip01Core.signers.NostrSigner
 import com.vitorpamplona.quartz.nip01Core.signers.SignerExceptions
 import com.vitorpamplona.quartz.nip51Lists.encryption.PrivateTagsInContent
 import com.vitorpamplona.quartz.nip65RelayList.AdvertisedRelayListEvent
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
+import kotlin.time.TimeSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
 import mobi.giza.compose.database.model.NostrEvent
 import mobi.giza.compose.identity.Identity
@@ -52,10 +59,20 @@ class NotaryViewModel(
     val chatRepository: mobi.giza.compose.repository.ChatRepository,
     val marmotRepository: MarmotRepository,
     val scope: CoroutineScope,
+    private val initialRetryBackoff: Duration = 5.seconds,
+    private val maxRetryBackoff: Duration = 60.seconds,
+    private val maxTransientRetries: Int = 5,
+    private val initialKeyPackageDelay: Duration = 3.seconds,
+    private val elapsedMillis: () -> Long = defaultElapsedMillis(),
 ): ViewModel() {
 
     companion object {
         private const val TAG = "NotaryViewModel"
+
+        private fun defaultElapsedMillis(): () -> Long {
+            val origin = TimeSource.Monotonic.markNow()
+            return { origin.elapsedNow().inWholeMilliseconds }
+        }
 
 
         fun factory(
@@ -135,25 +152,132 @@ class NotaryViewModel(
         ).map { it.url }
     }
 
-    // Keeps one failing item from killing the collector for the rest of the session.
-    // Backs off briefly when a remote signer times out or rejects, so an offline phone
-    // does not spin-loop retries.
-    private suspend inline fun guardNotarization(what: String, block: () -> Unit) {
+    private enum class NotarizationOutcome {
+        SUCCEEDED,
+        TRANSIENT_FAILURE,
+        REJECTED,
+    }
+
+    private sealed interface QueueSignal<out T> {
+        data class Snapshot<T>(val rows: List<T>) : QueueSignal<T>
+        data object Retry : QueueSignal<Nothing>
+    }
+
+    private fun backoffForAttempt(attempt: Int): Duration {
+        val shift = (attempt - 1).coerceIn(0, 10)
+        val factor = 1L shl shift
+        val baseMs = initialRetryBackoff.inWholeMilliseconds.coerceAtLeast(1L)
+        val maxMs = maxRetryBackoff.inWholeMilliseconds.coerceAtLeast(baseMs)
+        val computed = if (baseMs > maxMs / factor) maxMs else baseMs * factor
+        return computed.milliseconds
+    }
+
+    // Keeps one failing item from killing the collector for the rest of the session, and
+    // classifies the failure so transient timeouts/errors retry with backoff while explicit
+    // user/policy rejections do not spam the remote signer.
+    private suspend inline fun guardNotarization(what: String, block: () -> Unit): NotarizationOutcome =
         try {
             block()
+            NotarizationOutcome.SUCCEEDED
         } catch (e: CancellationException) {
             throw e
         } catch (e: SignerExceptions.TimedOutException) {
-            logger.w("Remote signer timed out during $what; backing off")
-            delay(5.seconds)
+            logger.w("Remote signer timed out during $what; scheduling retry")
+            NotarizationOutcome.TRANSIENT_FAILURE
         } catch (e: SignerExceptions.ManuallyUnauthorizedException) {
-            logger.w("Remote signer rejected $what")
-            delay(5.seconds)
+            logger.w("Remote signer rejected $what; not auto-retrying")
+            NotarizationOutcome.REJECTED
         } catch (e: SignerExceptions.AutomaticallyUnauthorizedException) {
-            logger.w("Remote signer denied $what automatically")
-            delay(5.seconds)
+            logger.w("Remote signer denied $what automatically; not auto-retrying")
+            NotarizationOutcome.REJECTED
         } catch (e: Throwable) {
             logger.e("Notarization failed: $what", e)
+            NotarizationOutcome.TRANSIENT_FAILURE
+        }
+
+    /**
+     * Processes each queue emission serially while retrying rows that fail transiently with
+     * per-row exponential backoff — so a lone timed-out item recovers without waiting for
+     * unrelated Room activity or an app restart, without cancelling an in-flight publish on
+     * Room writes, and without auto-retrying rows explicitly rejected by the signer.
+     */
+    private suspend fun <T> collectQueueWithRetry(
+        source: Flow<List<T>>,
+        rowKey: (T) -> Any,
+        processRow: suspend (T) -> NotarizationOutcome,
+    ) = coroutineScope {
+        val retryTriggers = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+        var latestRows: List<T> = emptyList()
+        var scheduledRetry: Job? = null
+        val attemptsByRow = mutableMapOf<Any, Int>()
+        val nextRetryAt = mutableMapOf<Any, Long>()
+        val rejectedRows = mutableSetOf<Any>()
+
+        merge(
+            source.map { QueueSignal.Snapshot(it) },
+            retryTriggers.map { QueueSignal.Retry },
+        ).collect { signal ->
+            val now = elapsedMillis()
+            val rowsToProcess = when (signal) {
+                is QueueSignal.Snapshot -> {
+                    latestRows = signal.rows
+                    val activeKeys = latestRows.map(rowKey).toSet()
+                    attemptsByRow.keys.retainAll(activeKeys)
+                    nextRetryAt.keys.retainAll(activeKeys)
+                    rejectedRows.retainAll(activeKeys)
+                    latestRows.filter { row ->
+                        val key = rowKey(row)
+                        if (key in rejectedRows) return@filter false
+                        val dueAt = nextRetryAt[key]
+                        dueAt == null || now >= dueAt
+                    }
+                }
+                QueueSignal.Retry -> {
+                    latestRows.filter { row ->
+                        val key = rowKey(row)
+                        if (key in rejectedRows) return@filter false
+                        val dueAt = nextRetryAt[key] ?: return@filter false
+                        now >= dueAt
+                    }
+                }
+            }
+
+            for (row in rowsToProcess) {
+                val key = rowKey(row)
+                when (processRow(row)) {
+                    NotarizationOutcome.SUCCEEDED -> {
+                        attemptsByRow.remove(key)
+                        nextRetryAt.remove(key)
+                        rejectedRows.remove(key)
+                    }
+                    NotarizationOutcome.REJECTED -> {
+                        attemptsByRow.remove(key)
+                        nextRetryAt.remove(key)
+                        rejectedRows.add(key)
+                    }
+                    NotarizationOutcome.TRANSIENT_FAILURE -> {
+                        val attempt = (attemptsByRow[key] ?: 0) + 1
+                        attemptsByRow[key] = attempt
+                        if (attempt <= maxTransientRetries) {
+                            nextRetryAt[key] = elapsedMillis() + backoffForAttempt(attempt).inWholeMilliseconds
+                        } else {
+                            nextRetryAt.remove(key)
+                            logger.w("Exhausted $maxTransientRetries automatic retries for row $key")
+                        }
+                    }
+                }
+            }
+
+            scheduledRetry?.cancel()
+            scheduledRetry = null
+            val earliestDueAt = nextRetryAt.values.minOrNull()
+            if (earliestDueAt != null) {
+                val waitMs = (earliestDueAt - elapsedMillis()).coerceAtLeast(0L)
+                scheduledRetry = launch {
+                    delay(waitMs.milliseconds)
+                    retryTriggers.tryEmit(Unit)
+                }
+            }
         }
     }
 
@@ -180,50 +304,49 @@ class NotaryViewModel(
         keyPair: KeyPair,
     ) {
         logger.i { "observeUnsignedNostrEvents: ${signer.pubKey}" }
-        nostrRepository.observeUnsignedNostrEvents(
-            publicKey = signer.pubKey
-        ).collect { unsignedNostrEvents ->
-            unsignedNostrEvents.forEach { unsignedNostrEvent ->
-                // Per row: a publish that throws rolls back its own transaction and
-                // nothing else, so the row stays queued for the next pass and the rest of
-                // the account's events still go out.
-                guardNotarization("unsigned event ${unsignedNostrEvent.id} (kind ${unsignedNostrEvent.kind})") {
-                    logger.d("Unsigned: ${unsignedNostrEvent.kind}")
-                    val content = unsignedNostrEvent.privateTags?.let {
-                        PrivateTagsInContent.encryptNip44(it, signer)
-                    } ?: unsignedNostrEvent.content
-                    val createdAt = unsignedNostrEvent.createdAt.epochSeconds
-                    val event: Event = signer.sign(
-                        createdAt = createdAt,
-                        kind = unsignedNostrEvent.kind,
-                        tags = unsignedNostrEvent.tags,
-                        content = content,
-                    )
-                    require(event.verify() && event.matchesSigningRequest(
-                        requestedPublicKey = unsignedNostrEvent.pubKey,
-                        requestedCreatedAt = createdAt,
-                        requestedKind = unsignedNostrEvent.kind,
-                        requestedTags = unsignedNostrEvent.tags,
-                        requestedContent = content,
-                    )) { "Signer returned an event that does not match the signing request" }
-                    logger.d("Signed: ${event.toJson()}")
+        collectQueueWithRetry(
+            source = nostrRepository.observeUnsignedNostrEvents(publicKey = signer.pubKey),
+            rowKey = { it.id },
+        ) { unsignedNostrEvent ->
+            // Per row: a publish that throws rolls back its own transaction and
+            // nothing else, so the row stays queued for the next pass and the rest of
+            // the account's events still go out.
+            guardNotarization("unsigned event ${unsignedNostrEvent.id} (kind ${unsignedNostrEvent.kind})") {
+                logger.d("Unsigned: ${unsignedNostrEvent.kind}")
+                val content = unsignedNostrEvent.privateTags?.let {
+                    PrivateTagsInContent.encryptNip44(it, signer)
+                } ?: unsignedNostrEvent.content
+                val createdAt = unsignedNostrEvent.createdAt.epochSeconds
+                val event: Event = signer.sign(
+                    createdAt = createdAt,
+                    kind = unsignedNostrEvent.kind,
+                    tags = unsignedNostrEvent.tags,
+                    content = content,
+                )
+                require(event.verify() && event.matchesSigningRequest(
+                    requestedPublicKey = unsignedNostrEvent.pubKey,
+                    requestedCreatedAt = createdAt,
+                    requestedKind = unsignedNostrEvent.kind,
+                    requestedTags = unsignedNostrEvent.tags,
+                    requestedContent = content,
+                )) { "Signer returned an event that does not match the signing request" }
+                logger.d("Signed: ${event.toJson()}")
 
-                    nostrRepository.publishNostrEvent(
-                        unsignedNostrEvent,
-                        NostrEvent(
-                            id = event.id,
-                            pubKey = event.pubKey,
-                            kind = event.kind,
-                            tags = event.tags,
-                            content = event.content,
-                            createdAt = Instant.fromEpochSeconds(event.createdAt),
-                            sig = event.sig,
-                            unsignedNostrEventId = unsignedNostrEvent.id
-                        ),
-                        relayURLs = publishRelaysFor(event),
-                        activeKeyPair = keyPair
-                    )
-                }
+                nostrRepository.publishNostrEvent(
+                    unsignedNostrEvent,
+                    NostrEvent(
+                        id = event.id,
+                        pubKey = event.pubKey,
+                        kind = event.kind,
+                        tags = event.tags,
+                        content = event.content,
+                        createdAt = Instant.fromEpochSeconds(event.createdAt),
+                        sig = event.sig,
+                        unsignedNostrEventId = unsignedNostrEvent.id
+                    ),
+                    relayURLs = publishRelaysFor(event),
+                    activeKeyPair = keyPair
+                )
             }
         }
     }
@@ -243,18 +366,17 @@ class NotaryViewModel(
         signer: NostrSigner,
     ) {
         logger.i { "observeUnsealedGiftWrapPayloads: ${signer.pubKey}" }
-        chatRepository.observeUnsealedGiftWrapPayloads(
-            publicKey = signer.pubKey
-        ).collect { giftWrapPayloads ->
-            giftWrapPayloads.forEach { giftWrapPayload ->
-                guardNotarization("gift wrap payload ${giftWrapPayload.id}") {
-                    logger.d("seal and deliver giftWrapPayload: $giftWrapPayload")
+        collectQueueWithRetry(
+            source = chatRepository.observeUnsealedGiftWrapPayloads(publicKey = signer.pubKey),
+            rowKey = { it.id },
+        ) { giftWrapPayload ->
+            guardNotarization("gift wrap payload ${giftWrapPayload.id}") {
+                logger.d("seal and deliver giftWrapPayload: $giftWrapPayload")
 
-                    chatRepository.sealGiftWrapPayload(
-                        giftWrapPayload,
-                        signer = signer,
-                    )
-                }
+                chatRepository.sealGiftWrapPayload(
+                    giftWrapPayload,
+                    signer = signer,
+                )
             }
         }
     }
@@ -285,22 +407,21 @@ class NotaryViewModel(
         signer: NostrSigner,
     ) {
         logger.i { "observeUnprocessedMarmotInnerEvents: ${signer.pubKey}" }
-        marmotRepository.observeUnprocessedMarmotInnerEvents(
-            publicKey = signer.pubKey
-        ).collect { marmotInnerEvents ->
-            marmotInnerEvents.forEach { marmotInnerEvent ->
-                // Per row, so one that cannot be encrypted costs only itself. It stays
-                // queued and is tried again on the next pass -- a room whose state has
-                // not caught up yet is worth retrying, and one that never will is at
-                // least no longer standing in front of anybody.
-                guardNotarization("marmot inner event ${marmotInnerEvent.id}") {
-                    logger.d("encrypt and broadcast: $marmotInnerEvent")
+        collectQueueWithRetry(
+            source = marmotRepository.observeUnprocessedMarmotInnerEvents(publicKey = signer.pubKey),
+            rowKey = { it.id },
+        ) { marmotInnerEvent ->
+            // Per row, so one that cannot be encrypted costs only itself. It stays
+            // queued and is tried again on the next pass -- a room whose state has
+            // not caught up yet is worth retrying, and one that never will is at
+            // least no longer standing in front of anybody.
+            guardNotarization("marmot inner event ${marmotInnerEvent.id}") {
+                logger.d("encrypt and broadcast: $marmotInnerEvent")
 
-                    marmotRepository.encryptAndSendMarmotInnerEvent(
-                        marmotInnerEvent,
-                        signer = signer,
-                    )
-                }
+                marmotRepository.encryptAndSendMarmotInnerEvent(
+                    marmotInnerEvent,
+                    signer = signer,
+                )
             }
         }
     }
@@ -322,23 +443,27 @@ class NotaryViewModel(
         signer: NostrSigner,
     ) {
         logger.i { "observeActiveMarmotKeyPackageBundles: ${signer.pubKey}" }
-        marmotRepository.observeActiveMarmotKeyPackageBundles(
+        val missingProfileBatches = marmotRepository.observeActiveMarmotKeyPackageBundles(
             publicKey = signer.pubKey
-        ).distinctUntilChanged().collect { activeBundles ->
+        ).distinctUntilChanged().map { activeBundles ->
             val covered = activeBundles.map { it.profileOrLegacy }.toSet()
             val missing = MarmotProfile.PUBLISHED.filterNot { it in covered }.toSet()
+            if (missing.isEmpty()) emptyList() else listOf(missing)
+        }
 
-            if (missing.isNotEmpty()) {
-                guardNotarization("key package bundle for ${signer.pubKey}") {
-                    delay(3.seconds)
-                    // TODO: We shouldn't try to create a key package without profile
-                    //  we should be check profile in the query to get updates
-                    logger.d("Need to create new key package bundle(s): $missing")
-                    marmotRepository.publishMarmotKeyPackageBundle(
-                        signer = signer,
-                        profiles = missing,
-                    )
-                }
+        collectQueueWithRetry(
+            source = missingProfileBatches,
+            rowKey = { it },
+        ) { missing ->
+            guardNotarization("key package bundle for ${signer.pubKey}") {
+                delay(initialKeyPackageDelay)
+                // TODO: We shouldn't try to create a key package without profile
+                //  we should be check profile in the query to get updates
+                logger.d("Need to create new key package bundle(s): $missing")
+                marmotRepository.publishMarmotKeyPackageBundle(
+                    signer = signer,
+                    profiles = missing,
+                )
             }
         }
     }

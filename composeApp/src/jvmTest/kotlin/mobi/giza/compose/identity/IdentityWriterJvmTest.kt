@@ -572,4 +572,36 @@ class IdentityWriterJvmTest {
         )
         assertFalse(HostKeySeedStore.loadAndDecrypt(phoenixGlobal).containsKey(config.userPublicKey))
     }
+
+    @Test
+    fun `writeRecoveryCode preserves remote host seed before converting and aborts without writing when remote store is unreadable`() = runBlocking<Unit> {
+        val coded = Coded()
+        val config = remoteConfigFor(coded.nostrKey)
+        assertIs<IdentityWriter.WriteNostrCredentialResult.Written>(writeRemote(config))
+
+        // Corrupt remote-signers.dat: writeRecoveryCode must fail closed with CannotLoadKeys
+        // and leave nostr-credentials.dat, seed.dat, and recovery-codes.dat untouched.
+        val remoteFile = SeedManager.getDatadir(phoenixGlobal.ctx).resolve("remote-signers.dat")
+        val savedBytes = FileSystem.SYSTEM.read(remoteFile) { readByteArray() }
+        FileSystem.SYSTEM.write(remoteFile) { write(ByteArray(savedBytes.size) { 0x5A }) }
+
+        assertIs<IdentityWriter.WriteRecoveryCodeResult.CannotLoadKeys>(writeCode(coded))
+        assertEquals(emptyMap(), credentials(), "failed recovery-code conversion must not write local credentials")
+        assertEquals(emptyMap(), seeds(), "failed recovery-code conversion must not write seed.dat")
+        assertEquals(emptyMap(), codes(), "failed recovery-code conversion must not write recovery-codes.dat")
+        assertFalse(HostKeySeedStore.loadAndDecrypt(phoenixGlobal).containsKey(coded.nostrPublicKey))
+
+        // Restore valid remote-signers.dat: writeRecoveryCode now preserves hostKeySeed, writes
+        // the local secret + seed + code, and removes the remote entry.
+        FileSystem.SYSTEM.write(remoteFile) { write(savedBytes) }
+        val converted = assertIs<IdentityWriter.WriteRecoveryCodeResult.Written>(writeCode(coded))
+        assertEquals(coded.walletId, converted.id)
+        assertTrue(
+            HostKeySeedStore.loadAndDecrypt(phoenixGlobal)[coded.nostrPublicKey]?.contentEquals(config.hostKeySeed) == true,
+            "recovery-code conversion must preserve the remote profile's hostKeySeed",
+        )
+        assertEquals(emptyMap(), RemoteSignerStore.loadAndDecryptOrNull(phoenixGlobal))
+        assertEquals(NostrCredential.Secret(coded.nostrKey), credentials()?.get(coded.nostrPublicKey))
+        assertEquals(coded.code.canonical, codes()?.get(coded.walletId))
+    }
 }

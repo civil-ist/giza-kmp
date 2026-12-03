@@ -38,14 +38,20 @@ import org.junit.rules.TemporaryFolder
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.builder.getRoomDatabase
 import mobi.giza.compose.database.model.ChatMessage
+import mobi.giza.compose.database.model.DkgParticipantMessage
 import mobi.giza.compose.database.model.NostrEvent
 import mobi.giza.compose.database.model.PendingMarmotDirectMessage
 import mobi.giza.compose.database.repository.DatabaseMarmotRepository
 import mobi.giza.compose.database.repository.DatabaseNostrRepository
+import mobi.giza.compose.extensions.toHex
 import mobi.giza.compose.identity.Identity
 import mobi.giza.compose.identity.remote.RemoteSignerConfig
 import mobi.giza.compose.identity.toWalletId
 import mobi.giza.compose.nostr.MarmotDirectMessage
+import mobi.giza.compose.nostr.dkg.DkgRitualEvents
+import com.vitorpamplona.marmot.foundation.appEvents.MarmotAppEvent
+import com.vitorpamplona.quartz.nip01Core.crypto.EventHasher
+import com.vitorpamplona.quartz.nip01Core.tags.people.PTag
 
 /** Real MLS + Room coverage for the deferred NIP-46 direct-message boundary. */
 class RemoteMarmotInboundJvmTest {
@@ -308,5 +314,69 @@ class RemoteMarmotInboundJvmTest {
         val line = transcript(roomId).single { it.content.isEmpty() && it.directMessageRecipientPublicKey == other }
         assertEquals(ChatMessage.TYPE_DIRECT_MESSAGE, line.messageType)
         assertTrue(db.nostrDao().deferredRemoteDirectMessages(roomId).isEmpty())
+    }
+
+    @Test
+    fun `converted local profile uses preserved hostKeySeed on inbound MLS DKG and resumeRunningCeremonies`() = runBlocking {
+        val roomId = joinedRoom()
+        val localRepository = repository(NostrSignerInternal(user), local = true)
+        val sessionId = "converted-local-dkg-session"
+        val now = TimeUtils.now()
+        val proposalTags = DkgRitualEvents.assembleTags(sessionId = sessionId, threshold = 2, parentChatRoomId = roomId) +
+            arrayOf(PTag.assemble(amethyst.hex, null), PTag.assemble(userHex, null))
+        val proposalAppEvent = MarmotAppEvent(
+            id = EventHasher.hashId(amethyst.hex, now, DkgRitualEvents.PROPOSAL, proposalTags, ""),
+            pubKey = amethyst.hex,
+            createdAt = now,
+            kind = DkgRitualEvents.PROPOSAL,
+            tags = proposalTags,
+            content = "",
+        )
+        val groupEvent = amethyst.outbound.buildAppEvent(roomId, proposalAppEvent).signedEvent
+
+        localRepository.saveNostrEvent(
+            nostrEvent = asNostrEvent(groupEvent),
+            relayURL = "wss://relay.example",
+            synchronizationRelayURLs = listOf("wss://relay.example"),
+            level = 0,
+            activeKeyPair = user,
+        )
+
+        val expectedHostPubKey = ChillDkgRitualManager.deriveHostPublicKey(hostSeed).value.toHex()
+        val wrongPersonalHostPubKey = ChillDkgRitualManager.deriveHostPublicKey(user.privKey!!).value.toHex()
+        val session = assertNotNull(db.dkgSessionDao().getSessionById(sessionId))
+        assertEquals(
+            expectedHostPubKey,
+            session.hostPublicKey,
+            "inbound MLS DKG must derive hostPublicKey from preserved hostKeySeed rather than personal privKey",
+        )
+        assertTrue(session.hostPublicKey != wrongPersonalHostPubKey)
+
+        // Approve host key + round 1 and supply the peer's host key, then resume: ChillDKG
+        // round 1 requires the secret matching session.hostPublicKey, so resumeRunningCeremonies
+        // must also pass preserved hostKeySeed.
+        val approvedAt = Instant.fromEpochSeconds(now + 1)
+        db.dkgSessionDao().upsert(
+            session.copy(
+                hostKeyApprovedAt = approvedAt,
+                round1ApprovedAt = approvedAt,
+            )
+        )
+        val peerHostPubKey = ChillDkgRitualManager.deriveHostPublicKey(amethyst.signer.keyPair.privKey!!).value.toHex()
+        db.dkgSessionDao().upsert(
+            DkgParticipantMessage(
+                sessionId = sessionId,
+                participantPublicKey = amethyst.hex,
+                kind = DkgRitualEvents.HOST_KEY,
+                payload = peerHostPubKey,
+            )
+        )
+        val resumed = localRepository.resumeRunningCeremonies(user)
+        assertEquals(1, resumed)
+        val round1Messages = db.dkgSessionDao().getMessagesByKind(sessionId, DkgRitualEvents.ROUND_1)
+        assertTrue(
+            round1Messages.any { it.participantPublicKey == userHex },
+            "resumeRunningCeremonies must advance ChillDKG round 1 using the preserved hostKeySeed",
+        )
     }
 }

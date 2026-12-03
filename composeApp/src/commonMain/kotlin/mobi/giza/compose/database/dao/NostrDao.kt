@@ -30,6 +30,8 @@ import com.vitorpamplona.quartz.nip01Core.core.firstTagValue
 import com.vitorpamplona.quartz.nip01Core.core.toHexKey
 import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
 import com.vitorpamplona.quartz.nip01Core.signers.NostrSigner
+import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerInternal
+import mobi.giza.compose.managers.ConfederationActor
 import com.vitorpamplona.quartz.nip01Core.metadata.MetadataEvent
 import com.vitorpamplona.quartz.nip01Core.relay.normalizer.NormalizedRelayUrl
 import com.vitorpamplona.quartz.nip01Core.tags.events.taggedEvents
@@ -204,7 +206,11 @@ abstract class NostrDao(
      *
      * @return how many were opened.
      */
-    open suspend fun reopenInbox(activeKeyPair: KeyPair): Int {
+    open suspend fun reopenInbox(
+        activeKeyPair: KeyPair,
+        hostKeySeed: ByteArray? = null,
+        signer: NostrSigner? = null,
+    ): Int {
         if (activeKeyPair.privKey == null) return 0
         val me = activeKeyPair.pubKey.toHex()
         val unopened = database.giftWrapMessageDao().getUnopenedAddressedTo(me)
@@ -217,7 +223,14 @@ abstract class NostrDao(
             val relayURL = database.nostrEventRelayDao().getRelayUrls(nostrEvent.id).firstOrNull()
                 ?: Relays.DefaultDMRelayList.first().url
             try {
-                reopenGiftWrap(nostrEvent, relayURL, activeKeyPair)
+                reopenGiftWrap(
+                    nostrEvent = nostrEvent,
+                    relayURL = relayURL,
+                    activeKeyPair = activeKeyPair,
+                    preOpened = null,
+                    hostKeySeed = hostKeySeed,
+                    signer = signer,
+                )
                 if (database.giftWrapSealDao().countForMessage(wrap.id) > 0) opened++
             } catch (e: CancellationException) {
                 throw e
@@ -1799,13 +1812,19 @@ abstract class NostrDao(
                         ConfederationSigningEvents.isSigningKind(innerEvent.kind) -> {
                             val localSecret = activeKeyPair.privKey
                             if (ExperimentalFeatures.confederation) {
-                                if (localSecret != null) {
+                                if (localSecret != null && effectiveHostSeed != null) {
+                                    // Converted remote→local profiles keep their preserved
+                                    // device-local hostKeySeed while signing locally in-process.
+                                    val localActor = ConfederationActor(
+                                        hostKeySeed = effectiveHostSeed,
+                                        signer = NostrSignerInternal(KeyPair(privKey = localSecret)),
+                                    )
                                     ConfederationSigningManager.process(
                                         database = database,
                                         localChatRoom = localChatRoom,
                                         innerEvent = innerEvent,
                                         userPublicKey = activeKeyPair.pubKey.toHex(),
-                                        nostrPrivateKey = localSecret,
+                                        actor = localActor,
                                     )
                                 } else if (signer != null && effectiveHostSeed != null) {
                                     // Remote signer: record inside the transaction without any
@@ -1826,13 +1845,17 @@ abstract class NostrDao(
                         ConfederationRitualEvents.isRitualKind(innerEvent.kind) -> {
                             val localSecret = activeKeyPair.privKey
                             if (ExperimentalFeatures.confederation) {
-                                if (localSecret != null) {
+                                if (localSecret != null && effectiveHostSeed != null) {
+                                    val localActor = ConfederationActor(
+                                        hostKeySeed = effectiveHostSeed,
+                                        signer = NostrSignerInternal(KeyPair(privKey = localSecret)),
+                                    )
                                     ConfederationRitualManager.processFromRoom(
                                         database = database,
                                         groupRoom = localChatRoom,
                                         envelope = innerEvent,
                                         userPublicKey = activeKeyPair.pubKey.toHex(),
-                                        nostrPrivateKey = localSecret,
+                                        actor = localActor,
                                     )
                                 } else if (signer != null && effectiveHostSeed != null) {
                                     ConfederationRitualManager.recordFromRoomOnly(

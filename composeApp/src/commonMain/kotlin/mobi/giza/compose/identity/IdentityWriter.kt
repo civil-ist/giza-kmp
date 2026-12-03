@@ -222,7 +222,7 @@ object IdentityWriter {
         /** This code is already on the device, under [id]. */
         data class AlreadyExists(val id: WalletId) : WriteRecoveryCodeResult()
 
-        /** One of the three stores exists and could not be read; nothing was written. */
+        /** One of the existing key stores exists and could not be read; nothing was written. */
         data object CannotLoadKeys : WriteRecoveryCodeResult()
     }
 
@@ -260,7 +260,8 @@ object IdentityWriter {
         val seeds = SeedManager.loadAndDecryptOrNull(phoenixGlobal)?.mapValues { it.value.words }
         val credentials = NostrCredentialManager.loadAndDecryptOrNull(phoenixGlobal)
         val codes = RecoveryCodeManager.loadAndDecryptOrNull(phoenixGlobal)
-        if (seeds == null || credentials == null || codes == null) {
+        val existingRemoteSigners = RemoteSignerStore.loadAndDecryptOrNull(phoenixGlobal)
+        if (seeds == null || credentials == null || codes == null || existingRemoteSigners == null) {
             log.e("could not load the existing keys, aborting...")
             return WriteRecoveryCodeResult.CannotLoadKeys
         }
@@ -271,15 +272,18 @@ object IdentityWriter {
 
         val phraseHere = seeds.containsKey(id)
         val existingEntry = credentials[publicKey]
+        // Preserve the host identity before any local credential can take precedence
+        // over the remote config. A failure here leaves the remote profile intact.
+        existingRemoteSigners[publicKey]?.let { existingRemote ->
+            preserveRemoteHostSeed(phoenixGlobal, publicKey, existingRemote)
+        }
         if (existingEntry !is NostrCredential.Secret) {
             NostrCredentialManager.writeToDisk(
                 phoenixGlobal,
                 EncryptedNostrCredentials.encrypt(credentials + (publicKey to NostrCredential.Secret(privateKey))),
             )
         }
-        val existingRemoteSigners = RemoteSignerStore.loadAndDecryptOrNull(phoenixGlobal)
-        existingRemoteSigners?.get(publicKey)?.let { existingRemote ->
-            preserveRemoteHostSeed(phoenixGlobal, publicKey, existingRemote)
+        if (existingRemoteSigners.containsKey(publicKey)) {
             RemoteSignerStore.writeToDisk(
                 phoenixGlobal,
                 EncryptedRemoteSigners.encrypt(existingRemoteSigners - publicKey),

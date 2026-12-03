@@ -1,5 +1,6 @@
 package mobi.giza.compose.managers
 
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.room3.useWriterConnection
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
@@ -12,6 +13,10 @@ import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerInternal
 import com.vitorpamplona.quartz.nip10Notes.TextNoteEvent
 import com.vitorpamplona.quartz.nip57Zaps.PrivateZapEvent
 import com.vitorpamplona.quartz.nip57Zaps.ZapRequestEvent
+import fr.acinq.bitcoin.PrivateKey
+import fr.acinq.phoenix.utils.preferences.InternalPrefs
+import fr.acinq.phoenix.utils.preferences.UserPrefs
+import java.nio.file.Files
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -29,7 +34,9 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import mobi.giza.compose.database.model.Confederation
@@ -38,7 +45,14 @@ import mobi.giza.compose.database.model.ConfederationCeremonyStage
 import mobi.giza.compose.database.model.ConfederationSigningAttempt
 import mobi.giza.compose.database.model.ConfederationSigningStage
 import mobi.giza.compose.database.model.NostrEvent
+import mobi.giza.compose.database.repository.DatabaseChatRepository
+import mobi.giza.compose.database.repository.DatabaseGroupInboxRepository
+import mobi.giza.compose.database.repository.DatabaseNostrRepository
 import mobi.giza.compose.extensions.toHex
+import mobi.giza.compose.identity.Identity
+import mobi.giza.compose.identity.IdentityKind
+import mobi.giza.compose.identity.toKeyPair
+import mobi.giza.compose.identity.toWalletId
 import mobi.giza.compose.nostr.confederation.ConfederationChangeStatements
 import mobi.giza.compose.nostr.confederation.ConfederationRitualEvents
 import mobi.giza.compose.nostr.confederation.ConfederationSigningEvents
@@ -47,6 +61,7 @@ import mobi.giza.compose.nostr.inbox.InboxAnnouncement
 import mobi.giza.compose.nostr.inbox.InboxSeal
 import mobi.giza.compose.nostr.inbox.InboxWire
 import mobi.giza.compose.nostr.inbox.InboxWrap
+import okio.Path.Companion.toPath
 
 /**
  * End-to-end Milestone 2 integration test:
@@ -626,5 +641,150 @@ class ConfederationRemoteSignerJvmTest {
         val signedEvents = attempts.values.map { Event.fromJson(it!!.signedEventJson!!) }
         assertEquals(1, signedEvents.map { it.sig }.toSet().size)
         assertTrue(GroupKeyStateEvent.isSignedByRoom(signedEvents.first(), confederation.id))
+    }
+
+    @Test
+    fun `remote-to-local converted admin preserves hostKeySeed across group inbox receive and followThroughCeremonies`() = runBlocking {
+        val fixture = formedRemoteFixture()
+        val convertedDevice = fixture.device
+        val preservedHostSeed = fixture.actor.hostKeySeed
+        val confederation = fixture.confederation
+        assertFalse(preservedHostSeed.contentEquals(convertedDevice.nsec))
+
+        // Build the converted local Identity: personal nsec is now held locally (toKeyPair().privKey != null),
+        // while hostKeySeedOverride preserves the device-local seed used while remote.
+        val prefsDir = Files.createTempDirectory("giza-converted-local-prefs").toFile()
+        try {
+            val privKey = PrivateKey(convertedDevice.nsec)
+            val convertedIdentity = Identity.signing(
+                id = privKey.publicKey().xOnly().toWalletId(),
+                kind = IdentityKind.NostrSecret,
+                nostrPrivateKey = privKey,
+                userPrefs = UserPrefs(PreferenceDataStoreFactory.createWithPath { prefsDir.resolve("user.preferences_pb").path.toPath() }),
+                internalPrefs = InternalPrefs(PreferenceDataStoreFactory.createWithPath { prefsDir.resolve("internal.preferences_pb").path.toPath() }),
+                hostKeySeed = preservedHostSeed,
+            )
+            val convertedKeyPair = convertedIdentity.toKeyPair()
+            assertNotNull(convertedKeyPair.privKey)
+            assertTrue(convertedIdentity.hostKeySeed!!.contentEquals(preservedHostSeed))
+
+            val activeIdentity = MutableStateFlow<Identity?>(convertedIdentity)
+            val inboxRepo = DatabaseGroupInboxRepository(convertedDevice.db, this, activeIdentity)
+            val chatRepo = DatabaseChatRepository(convertedDevice.db, this, activeIdentity)
+            val convertedActor = ConfederationActor(preservedHostSeed, NostrSignerInternal(convertedKeyPair))
+
+            // 1. Group inbox receive path: device 21 (group 1) proposes a confederation signing attempt
+            //    and bridges it to group 0's NIP-4E inbox. Delivering the wrap through
+            //    DatabaseGroupInboxRepository.receive with non-null nostrPrivateKey must still prefer
+            //    Identity.hostKeySeed so device 11 opens its share and answers YES.
+            val (change1, vouchers1) = endorsedChange(confederation.id, "Converted local admin inbox path")
+            val proposer = network.device(21)
+            val attempt1 = ConfederationSigningManager.propose(
+                database = proposer.db,
+                confederationId = confederation.id,
+                userPublicKey = proposer.person,
+                kind = TextNoteEvent.KIND,
+                tags = emptyArray(),
+                content = change1.event.content,
+                nostrPrivateKey = proposer.nsec,
+                createdAt = change1.event.createdAt,
+                vouchers = vouchers1,
+            )
+            // Deliver proposer's queued group-1 room envelopes (proposal + availability) to a
+            // group-1 admin so ConfederationBridge records the outbound carry owed to group 0's inbox.
+            val group1Peer = network.device(22)
+            val group1Room = assertNotNull(group1Peer.db.chatRoomDao().findChatRoomById(network.groups[1]))
+            proposer.db.marmotInnerEventDao()
+                .getByChatRoomAndKinds(network.groups[1], listOf(ConfederationSigningEvents.CARRIED))
+                .filter { it.publicKey == proposer.person }
+                .sortedWith(compareBy({ it.createdAt }, { it.id }))
+                .forEach { row ->
+                    val env = Event(row.id, row.publicKey, row.createdAt.epochSeconds, row.kind, row.tags, row.content, "")
+                    ConfederationSigningManager.process(group1Peer.db, group1Room, env, group1Peer.person, group1Peer.nsec)
+                }
+            assertEquals(1, ConfederationBridge.sweep(group1Peer.db, group1Peer.person, group1Peer.nsec, Clock.System.now()))
+            val publishedWrap = group1Peer.db.groupInboxDao().observeUnpublished().first()
+                .single { it.recipientPublicKey == network.groups[0] }
+            inboxRepo.receive(Event.fromJson(publishedWrap.eventJson), convertedDevice.person, convertedKeyPair.privKey)
+
+            val availability1 = assertNotNull(
+                convertedDevice.db.confederationCeremonyDao()
+                    .getSigningMessage(attempt1.id, convertedDevice.person, ConfederationSigningEvents.AVAILABILITY),
+                "converted admin must answer availability on inbound group inbox wrap",
+            )
+            assertEquals(
+                mapOf(network.groups[0] to ConfederationSigningEvents.YES),
+                ConfederationRitualEvents.decodeByGroup(availability1.payload),
+                "DatabaseGroupInboxRepository.receive must use preserved hostKeySeed rather than personal nsec",
+            )
+
+            // Finish signing round with device 11 running as converted local actor; all 6 devices must complete.
+            group1Peer.db.groupInboxDao().markPublished(publishedWrap.eventId, Clock.System.now())
+            network.devices.values.filter { it !== convertedDevice }.forEach { other ->
+                GroupInboxManager.receive(other.db, Event.fromJson(publishedWrap.eventJson), other.person, other.nsec)
+            }
+            pumpWithRemoteDevice(convertedDevice, convertedActor, fixture.signer)
+            val completed1 = assertNotNull(convertedDevice.db.confederationCeremonyDao().getAttempt(attempt1.id))
+            assertEquals(ConfederationSigningStage.COMPLETE, completed1.stage, completed1.failureReason)
+            assertTrue(GroupKeyStateEvent.isSignedByRoom(Event.fromJson(completed1.signedEventJson!!), confederation.id))
+
+            // 2. followThroughCeremonies path: record a second proposal as heard on convertedDevice.db,
+            //    then run DatabaseChatRepository.followThroughCeremonies(convertedKeyPair). It must
+            //    drain using preservedHostSeed and answer YES rather than NO.
+            val (change2, vouchers2) = endorsedChange(confederation.id, "Converted local admin followThrough path")
+            val attempt2 = ConfederationSigningManager.propose(
+                database = proposer.db,
+                confederationId = confederation.id,
+                userPublicKey = proposer.person,
+                kind = TextNoteEvent.KIND,
+                tags = emptyArray(),
+                content = change2.event.content,
+                nostrPrivateKey = proposer.nsec,
+                createdAt = change2.event.createdAt,
+                vouchers = vouchers2,
+            )
+            val group0Room = assertNotNull(convertedDevice.db.chatRoomDao().findChatRoomById(network.groups[0]))
+            proposer.db.marmotInnerEventDao()
+                .getByChatRoomAndKinds(network.groups[1], listOf(ConfederationSigningEvents.CARRIED))
+                .filter { it.publicKey == proposer.person }
+                .sortedWith(compareBy({ it.createdAt }, { it.id }))
+                .forEach { carriedRow ->
+                    val carriedEnvelope = Event(
+                        carriedRow.id, carriedRow.publicKey, carriedRow.createdAt.epochSeconds,
+                        carriedRow.kind, carriedRow.tags, carriedRow.content, "",
+                    )
+                    ConfederationSigningManager.recordFromRoomOnly(
+                        database = convertedDevice.db,
+                        localChatRoom = group0Room,
+                        innerEvent = carriedEnvelope,
+                        userPublicKey = convertedDevice.person,
+                    )
+                }
+
+            val followJob = launch { chatRepo.followThroughCeremonies(convertedKeyPair) }
+            try {
+                withTimeout(5_000) {
+                    while (
+                        convertedDevice.db.confederationCeremonyDao()
+                            .getSigningMessage(attempt2.id, convertedDevice.person, ConfederationSigningEvents.AVAILABILITY) == null
+                    ) {
+                        delay(20)
+                    }
+                }
+            } finally {
+                followJob.cancel()
+            }
+            val availability2 = assertNotNull(
+                convertedDevice.db.confederationCeremonyDao()
+                    .getSigningMessage(attempt2.id, convertedDevice.person, ConfederationSigningEvents.AVAILABILITY)
+            )
+            assertEquals(
+                mapOf(network.groups[0] to ConfederationSigningEvents.YES),
+                ConfederationRitualEvents.decodeByGroup(availability2.payload),
+                "DatabaseChatRepository.followThroughCeremonies must use preserved hostKeySeed rather than personal nsec",
+            )
+        } finally {
+            prefsDir.deleteRecursively()
+        }
     }
 }

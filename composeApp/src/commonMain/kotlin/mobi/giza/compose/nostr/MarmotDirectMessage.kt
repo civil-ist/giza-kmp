@@ -18,6 +18,7 @@ import com.vitorpamplona.quartz.nip44Encryption.Nip44
 import com.vitorpamplona.quartz.nip59Giftwrap.rumors.RumorAssembler
 import com.vitorpamplona.quartz.nip59Giftwrap.seals.SealEvent
 import com.vitorpamplona.quartz.nip59Giftwrap.wraps.GiftWrapEvent
+import mobi.giza.compose.ui.view.model.matchesSigningRequest
 
 /**
  * A one-to-one message carried inside a Marmot group, as the application payload of a
@@ -265,6 +266,15 @@ object MarmotDirectMessage {
             tags = emptyArray(),
             content = encryptedRumor,
         )
+        require(
+            seal.verify() && seal.matchesSigningRequest(
+                requestedPublicKey = signer.pubKey,
+                requestedCreatedAt = createdAt,
+                requestedKind = SealEvent.KIND,
+                requestedTags = emptyArray(),
+                requestedContent = encryptedRumor,
+            )
+        ) { "Signer returned a seal event that does not match the signing request" }
         return GiftWrapEvent.create(
             event = seal,
             recipientPubKey = recipientPublicKey,
