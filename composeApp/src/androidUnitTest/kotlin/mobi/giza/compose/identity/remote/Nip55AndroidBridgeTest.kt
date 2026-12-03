@@ -1,5 +1,10 @@
 package mobi.giza.compose.identity.remote
 
+import android.content.Intent
+import androidx.activity.result.ActivityResultLauncher
+import androidx.activity.result.contract.ActivityResultContract
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.app.ActivityOptionsCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
@@ -107,6 +112,43 @@ class Nip55AndroidBridgeTest {
         assertSame(second, slot.active)
         assertTrue(slot.clearIfMatching(second))
         assertNull(slot.active)
+    }
+
+    @Test
+    fun `cancelPendingLogin clears matching login and dispatches launcher unregister without touching stale generations`() {
+        val fakeLauncher = object : ActivityResultLauncher<Intent>() {
+            override fun launch(input: Intent, options: ActivityOptionsCompat?) = Unit
+            override fun unregister() = Unit
+            override val contract: ActivityResultContract<Intent, *> = ActivityResultContracts.StartActivityForResult()
+        }
+        val deferred = CompletableDeferred<RemoteSignerConfig>()
+        val active = requireNotNull(
+            Nip55AndroidBridge.installStateForTest(
+                owner = FakeOwner(),
+                loginDeferred = deferred,
+                loginLauncher = fakeLauncher,
+            )
+        )
+
+        val unregistered = mutableListOf<ActivityResultLauncher<Intent>>()
+        val stale = Nip55AndroidBridge.PendingLoginRequest(
+            generation = active.generation + 10L,
+            deferred = CompletableDeferred(),
+        )
+
+        // Cancelling a stale/non-matching request must leave the active login and launcher intact.
+        assertFalse(Nip55AndroidBridge.cancelPendingLogin(stale, unregister = { unregistered += it }))
+        assertTrue(unregistered.isEmpty())
+        assertSame(deferred, Nip55AndroidBridge.pendingLoginForTest())
+
+        // Cancelling the matching active login clears the slot and invokes the unregister callback once.
+        assertTrue(Nip55AndroidBridge.cancelPendingLogin(active, unregister = { unregistered += it }))
+        assertEquals(listOf<ActivityResultLauncher<Intent>>(fakeLauncher), unregistered)
+        assertNull(Nip55AndroidBridge.pendingLoginForTest())
+
+        // Second cancellation is a no-op.
+        assertFalse(Nip55AndroidBridge.cancelPendingLogin(active, unregister = { unregistered += it }))
+        assertEquals(1, unregistered.size)
     }
 
     @Test

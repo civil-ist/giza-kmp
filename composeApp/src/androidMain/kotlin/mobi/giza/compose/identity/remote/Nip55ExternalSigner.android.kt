@@ -610,15 +610,45 @@ object Nip55AndroidBridge {
         return try {
             request.deferred.await()
         } catch (e: CancellationException) {
-            val launcherToUnregister = synchronized(lock) {
-                if (loginSlot.clearIfMatching(request)) {
-                    takeActiveLoginLauncherLocked(expectedGeneration = request.generation)
-                } else {
-                    null
-                }
-            }
-            launcherToUnregister?.let { runCatching { it.unregister() } }
+            cancelPendingLogin(request)
             throw e
+        }
+    }
+
+    /**
+     * Clears [request] from [loginSlot] if it is still the active login and schedules
+     * `@MainThread` cleanup of its `ActivityResultLauncher` without suspending inside a
+     * cancelled coroutine context.
+     */
+    internal fun cancelPendingLogin(
+        request: PendingLoginRequest,
+        unregister: (ActivityResultLauncher<Intent>) -> Unit = ::unregisterOnMain,
+    ): Boolean {
+        val cleared: Boolean
+        val launcherToUnregister: ActivityResultLauncher<Intent>?
+        synchronized(lock) {
+            cleared = loginSlot.clearIfMatching(request)
+            launcherToUnregister = if (cleared) {
+                takeActiveLoginLauncherLocked(expectedGeneration = request.generation)
+            } else {
+                null
+            }
+        }
+        launcherToUnregister?.let(unregister)
+        return cleared
+    }
+
+    private fun unregisterOnMain(launcher: ActivityResultLauncher<Intent>?) {
+        if (launcher == null) return
+        val mainLooper = runCatching { Looper.getMainLooper() }.getOrNull()
+        if (mainLooper != null && Looper.myLooper() === mainLooper) {
+            runCatching { launcher.unregister() }
+                .onFailure { err -> logger.w("Failed unregistering NIP-55 launcher", err) }
+        } else {
+            mainHandler.post {
+                runCatching { launcher.unregister() }
+                    .onFailure { err -> logger.w("Failed unregistering NIP-55 launcher on main", err) }
+            }
         }
     }
 
@@ -851,9 +881,11 @@ object Nip55AndroidBridge {
     internal fun installStateForTest(
         owner: LifecycleOwner?,
         loginDeferred: CompletableDeferred<RemoteSignerConfig>?,
-    ) {
+        loginLauncher: ActivityResultLauncher<Intent>? = null,
+    ): PendingLoginRequest? {
         val oldLoginLauncher: ActivityResultLauncher<Intent>?
         val oldSigningLauncher: ActivityResultLauncher<Intent>?
+        val installedLogin = loginDeferred?.let { PendingLoginRequest(generation = 1L, deferred = it) }
         synchronized(lock) {
             detachCallbackLocked()
             cancelWatchdogLocked()
@@ -862,14 +894,17 @@ object Nip55AndroidBridge {
             boundActivity = null
             boundOwner = owner
             isActivityStarted = false
-            loginSlot.setForTest(
-                loginDeferred?.let { PendingLoginRequest(generation = 1L, deferred = it) }
-            )
+            loginSlot.setForTest(installedLogin)
+            if (installedLogin != null && loginLauncher != null) {
+                activeLoginLauncher = loginLauncher
+                activeLoginGeneration = installedLogin.generation
+            }
             activeSigner = null
             signingQueue.drainAll()
         }
-        oldLoginLauncher?.let { runCatching { it.unregister() } }
-        oldSigningLauncher?.let { runCatching { it.unregister() } }
+        unregisterOnMain(oldLoginLauncher)
+        unregisterOnMain(oldSigningLauncher)
+        return installedLogin
     }
 
     internal fun pendingLoginForTest(): CompletableDeferred<RemoteSignerConfig>? =
