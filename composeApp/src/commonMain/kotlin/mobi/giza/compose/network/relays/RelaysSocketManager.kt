@@ -39,9 +39,10 @@ class RelaysSocketManager(
     /**
      * Concrete relay pool
      */
-    private val relayPool =  RelayPool(
+    private val relayPool = RelayPool(
         nostrSocketClientFactory = nostrSocketClientFactory,
         cachingImportRepository = cachingImportRepository,
+        activeSignerProvider = { activeIdentityStateFlow.value?.signer },
     )
 
     /**
@@ -71,6 +72,9 @@ class RelaysSocketManager(
         scope.launch {
             activeIdentityStateFlow.collectLatest { identity ->
                 val publicKey = identity?.nostrPublicKey ?: return@collectLatest
+                if (identity.canSign) {
+                    relayPool.authenticatePendingRelays()
+                }
                 try {
                     relayRepository.observePublicKeyRelays(publicKey = publicKey).collect { relays ->
                         val userRelays = relays.filter { it.type == "user" }.map { it.mapToRelayDTO() }

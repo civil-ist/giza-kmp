@@ -1,0 +1,59 @@
+package mobi.giza.bridge
+
+import co.touchlab.kermit.Logger
+import java.nio.file.Path
+import java.util.concurrent.CountDownLatch
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
+
+fun main(args: Array<String>) {
+    var profilesRoot = Path.of("/var/lib/hermes-profiles")
+    var socketPath = Path.of("/run/giza-agent-bridge/bridge.sock")
+
+    var i = 0
+    while (i < args.size) {
+        when (args[i]) {
+            "--profiles-root" -> {
+                profilesRoot = Path.of(args.getOrNull(i + 1) ?: error("Missing value for --profiles-root"))
+                i += 2
+            }
+            "--socket" -> {
+                socketPath = Path.of(args.getOrNull(i + 1) ?: error("Missing value for --socket"))
+                i += 2
+            }
+            else -> error("Unknown argument: ${args[i]}")
+        }
+    }
+
+    val logger = Logger.withTag("giza-agent-bridge")
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    val transport = KtorBridgeNostrTransport(scope)
+    val ipcServer = BridgeIpcServer(
+        socketPath = socketPath,
+        profilesRoot = profilesRoot,
+        transport = transport,
+        scope = scope,
+    )
+
+    val shutdownLatch = CountDownLatch(1)
+    Runtime.getRuntime().addShutdownHook(
+        Thread {
+            runBlocking {
+                ipcServer.stop()
+                transport.close()
+            }
+            scope.cancel()
+            shutdownLatch.countDown()
+        }
+    )
+
+    runBlocking {
+        ipcServer.loadExistingProfiles()
+        ipcServer.startServer()
+    }
+    logger.i("giza-agent-bridge running (profilesRoot=$profilesRoot, socket=$socketPath)")
+    shutdownLatch.await()
+}

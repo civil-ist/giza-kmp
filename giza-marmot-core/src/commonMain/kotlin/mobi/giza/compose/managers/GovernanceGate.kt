@@ -41,7 +41,7 @@ object GovernanceGate {
 
     /** The floor a governed room's state sets, or null when the room is not governed. */
     fun minimumAdmins(group: MlsGroup): Int? =
-        if (AdminGovernance.isKeyedRoom(group)) GovernanceMarker.minimumAdmins(group.roomDescription()) else null
+        if (KeyedRoomPathParser.isKeyedRoom(group)) GovernanceMarker.minimumAdmins(group.roomDescription()) else null
 
     fun isGoverned(group: MlsGroup): Boolean = minimumAdmins(group) != null
 
@@ -157,7 +157,7 @@ object GovernanceGate {
      * thrown away; this is how the app is told what a commit does without the
      * library being changed to say.
      */
-    internal class RecordingPolicy : MlsGroupPolicy by MarmotGroupPolicy {
+    class RecordingPolicy : MlsGroupPolicy by MarmotGroupPolicy {
         var seen: Triple<GroupView, List<PendingProposal>, Int>? = null
 
         override fun authorizeCommit(group: GroupView, proposals: List<PendingProposal>, committerLeafIndex: Int) {

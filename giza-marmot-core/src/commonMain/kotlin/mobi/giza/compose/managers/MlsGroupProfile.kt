@@ -5,7 +5,7 @@ import com.vitorpamplona.marmot.groups.currentMarmotData
 import com.vitorpamplona.marmot.groups.currentNostrGroupId
 import com.vitorpamplona.mls.group.MlsGroup
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
-import mobi.giza.compose.extensions.toHex
+import com.vitorpamplona.quartz.nip01Core.core.toHexKey
 
 /**
  * The fields of a group's Marmot state, read from whichever profile the group is on.
@@ -39,14 +39,14 @@ import mobi.giza.compose.extensions.toHex
 fun MlsGroup.roomId(): HexKey =
     MarmotRoomIdentity.parse(currentGroupState().profile?.description)
         ?: currentNostrGroupId()
-        ?: groupId.toHex()
+        ?: groupId.toHexKey()
 
 /**
  * The `h` tag this group's kind:445 traffic carries: its `nostr_group_id` from either
  * profile, which for a current-profile room is a random address and for a legacy one
  * is the room id itself. Same fallback as [roomId] for a group with no Marmot state.
  */
-fun MlsGroup.routingId(): HexKey = currentNostrGroupId() ?: groupId.toHex()
+fun MlsGroup.routingId(): HexKey = currentNostrGroupId() ?: groupId.toHexKey()
 
 /** The group's display name, or null when it has none or it is blank. */
 fun MlsGroup.roomName(): String? =

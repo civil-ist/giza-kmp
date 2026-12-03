@@ -1,9 +1,14 @@
 package mobi.giza.compose.network.relays
 
+import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
 import com.vitorpamplona.quartz.nip01Core.relay.commands.toRelay.CloseCmd
 import com.vitorpamplona.quartz.nip01Core.relay.commands.toRelay.ReqCmd
 import com.vitorpamplona.quartz.nip01Core.relay.filters.Filter
+import com.vitorpamplona.quartz.nip01Core.signers.NostrSigner
+import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerInternal
 import com.vitorpamplona.quartz.nip77Negentropy.NegOpenCmd
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -321,18 +326,90 @@ class RelayPoolSubscriptionTest {
         collecting.cancel()
     }
 
-    private fun kotlinx.coroutines.test.TestScope.pool(factory: FakeSocketClientFactory) =
+    @Test
+    fun `a NIP-42 AUTH challenge signs kind 22242 and replays retained subscriptions on OK`() = runTest {
+        val signer = NostrSignerInternal(KeyPair())
+        val factory = FakeSocketClientFactory()
+        val pool = pool(factory, activeSignerProvider = { signer })
+
+        pool.openLiveSubscription(req("live-giftwrap", kind = 1059), relayUrl)
+        val socket = factory.only()
+        assertEquals(1, socket.sent.size)
+        socket.sent.clear()
+
+        socket.deliver(NostrIncomingMessage.AuthMessage(challenge = "chal-123"))
+
+        assertEquals(1, socket.authEvents.size, "AUTH event should be sent once for the challenge")
+        val authEvent = socket.authEvents.single()
+        assertEquals(22242, authEvent["kind"]?.jsonPrimitive?.content?.toInt())
+        val tags = authEvent["tags"]!!.jsonArray.map { row -> row.jsonArray.map { it.jsonPrimitive.content } }
+        assertTrue(tags.contains(listOf("relay", relayUrl)))
+        assertTrue(tags.contains(listOf("challenge", "chal-123")))
+
+        val authId = authEvent["id"]!!.jsonPrimitive.content
+        socket.deliver(NostrIncomingMessage.OkMessage(eventId = authId, success = true))
+
+        assertEquals(1, socket.sent.size, "retained subscription should replay after AUTH OK")
+        assertTrue(socket.sent.single().contains("live-giftwrap"))
+    }
+
+    @Test
+    fun `a challenge received before signer unlock is answered when authenticatePendingRelays runs`() = runTest {
+        var currentSigner: NostrSigner? = null
+        val factory = FakeSocketClientFactory()
+        val pool = pool(factory, activeSignerProvider = { currentSigner })
+
+        pool.openLiveSubscription(req("live-giftwrap", kind = 1059), relayUrl)
+        val socket = factory.only()
+        socket.deliver(NostrIncomingMessage.AuthMessage(challenge = "early-chal"))
+        assertTrue(socket.authEvents.isEmpty(), "cannot sign before identity unlocks")
+
+        currentSigner = NostrSignerInternal(KeyPair())
+        pool.authenticatePendingRelays()
+
+        assertEquals(1, socket.authEvents.size, "pending challenge should be answered after unlock")
+    }
+
+    @Test
+    fun `disconnect clears pending NIP-42 AUTH ids so stale OK does not trigger replay`() = runTest {
+        val factory = FakeSocketClientFactory()
+        val signer = NostrSignerInternal(KeyPair())
+        val pool = pool(factory, activeSignerProvider = { signer })
+
+        pool.openLiveSubscription(req("live-giftwrap", kind = 1059), relayUrl)
+        val socket = factory.only()
+        socket.sent.clear()
+
+        socket.deliver(NostrIncomingMessage.AuthMessage("challenge-before-drop"))
+        val authId = socket.authEvents.single()["id"]!!.jsonPrimitive.content
+
+        // Socket disconnects before OK arrives, then receives a stale OK with the old AUTH event id.
+        factory.close(relayUrl)
+        socket.deliver(NostrIncomingMessage.OkMessage(authId, true, ""))
+
+        assertTrue(
+            socket.sent.isEmpty(),
+            "stale AUTH OK after disconnect should not trigger subscription replay",
+        )
+    }
+
+    private fun kotlinx.coroutines.test.TestScope.pool(
+        factory: FakeSocketClientFactory,
+        activeSignerProvider: () -> NostrSigner? = { null },
+    ) =
         RelayPool(
             nostrSocketClientFactory = factory,
             cachingImportRepository = CachingImportRepository.NO_OP_CACHING_IMPORT_REPOSITORY,
             // Unconfined so the pool's launched work — status updates, and the replay a
             // reconnect triggers — has run by the time the call that started it returns.
             scope = CoroutineScope(UnconfinedTestDispatcher(testScheduler)),
+            activeSignerProvider = activeSignerProvider,
         )
 }
 
 private class FakeSocketClientFactory : NostrSocketClientFactory {
     private val clients = mutableMapOf<String, FakeNostrSocketClient>()
+    private val closedCallbacks = mutableMapOf<String, SocketConnectionClosedCallback?>()
     private val reopenCallbacks = mutableMapOf<String, SocketConnectionReopenedCallback?>()
 
     override fun create(
@@ -342,6 +419,7 @@ private class FakeSocketClientFactory : NostrSocketClientFactory {
         onSocketConnectionClosed: SocketConnectionClosedCallback?,
         onSocketConnectionReopened: SocketConnectionReopenedCallback?,
     ): NostrSocketClient {
+        closedCallbacks[wssUrl] = onSocketConnectionClosed
         reopenCallbacks[wssUrl] = onSocketConnectionReopened
 
         return FakeNostrSocketClient(wssUrl).also { clients[wssUrl] = it }
@@ -351,6 +429,10 @@ private class FakeSocketClientFactory : NostrSocketClientFactory {
 
     fun forUrl(url: String): FakeNostrSocketClient = clients.getValue(url)
 
+    fun close(url: String) {
+        closedCallbacks.getValue(url)?.invoke(url, null)
+    }
+
     /** Stands in for a socket that dropped and re-established its session. */
     fun reopen(url: String) {
         reopenCallbacks.getValue(url)?.invoke(url)
@@ -359,6 +441,7 @@ private class FakeSocketClientFactory : NostrSocketClientFactory {
 
 private class FakeNostrSocketClient(override val socketUrl: String) : NostrSocketClient {
     val sent = mutableListOf<String>()
+    val authEvents = mutableListOf<JsonObject>()
     var failSends = false
 
     private val _incomingMessages = MutableSharedFlow<NostrIncomingMessage>(extraBufferCapacity = 64)
@@ -375,7 +458,9 @@ private class FakeNostrSocketClient(override val socketUrl: String) : NostrSocke
         sent += text
     }
 
-    override suspend fun sendAUTH(signedEvent: JsonObject) = Unit
+    override suspend fun sendAUTH(signedEvent: JsonObject) {
+        authEvents += signedEvent
+    }
 
     override suspend fun sendCLOSE(subscriptionId: String) = Unit
 

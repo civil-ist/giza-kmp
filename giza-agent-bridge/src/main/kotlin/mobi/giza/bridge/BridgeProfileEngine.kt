@@ -1,0 +1,923 @@
+package mobi.giza.bridge
+
+import co.touchlab.kermit.Logger
+import com.vitorpamplona.marmot.GroupEventResult
+import com.vitorpamplona.marmot.MarmotInboundProcessor
+import com.vitorpamplona.marmot.MarmotOutboundProcessor
+import com.vitorpamplona.marmot.appComponents.CurrentProfileGroupFactory
+import com.vitorpamplona.marmot.foundation.appEvents.MarmotAppEvent
+import com.vitorpamplona.marmot.groups.MarmotGroupPolicy
+import com.vitorpamplona.marmot.groups.MlsGroupManager
+import com.vitorpamplona.marmot.mip00KeyPackages.KeyPackageRotationManager
+import com.vitorpamplona.marmot.mip00KeyPackages.KeyPackageUtils
+import com.vitorpamplona.marmot.mip00KeyPackages.buildCurrentProfileFrom
+import com.vitorpamplona.mls.group.MlsGroup
+import com.vitorpamplona.mls.messages.KeyPackageBundle
+import com.vitorpamplona.quartz.marmot.mip00KeyPackages.KeyPackageEvent
+import com.vitorpamplona.quartz.marmot.mip00KeyPackages.KeyPackageRelayListEvent
+import com.vitorpamplona.quartz.marmot.mip02Welcome.WelcomeEvent
+import com.vitorpamplona.quartz.marmot.mip03GroupMessages.GroupEvent
+import com.vitorpamplona.quartz.nip01Core.core.Event
+import com.vitorpamplona.quartz.nip01Core.core.HexKey
+import com.vitorpamplona.quartz.nip01Core.core.hexToByteArray
+import com.vitorpamplona.quartz.nip01Core.core.toHexKey
+import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
+import com.vitorpamplona.quartz.nip01Core.crypto.verify
+import com.vitorpamplona.quartz.nip01Core.metadata.MetadataEvent
+import com.vitorpamplona.quartz.nip01Core.signers.EventTemplate
+import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerInternal
+import com.vitorpamplona.quartz.nip17Dm.settings.DmRelayListEvent
+import com.vitorpamplona.quartz.nip19Bech32.Nip19Parser
+import com.vitorpamplona.quartz.nip19Bech32.entities.NProfile
+import com.vitorpamplona.quartz.nip19Bech32.entities.NPub
+import com.vitorpamplona.quartz.nip59Giftwrap.rumors.RumorAssembler
+import com.vitorpamplona.quartz.nip59Giftwrap.seals.SealEvent
+import com.vitorpamplona.quartz.nip59Giftwrap.wraps.GiftWrapEvent
+import com.vitorpamplona.quartz.nip65RelayList.AdvertisedRelayListEvent
+import com.vitorpamplona.quartz.nipC7Chats.ChatEvent
+import com.vitorpamplona.quartz.utils.TimeUtils
+import kotlin.io.encoding.Base64
+import kotlin.io.encoding.ExperimentalEncodingApi
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import mobi.giza.compose.extensions.exporterSecret
+import mobi.giza.compose.managers.GovernanceGate
+import mobi.giza.compose.managers.WelcomeBundleMatch
+import mobi.giza.compose.managers.roomId
+import mobi.giza.compose.managers.roomRelays
+import mobi.giza.compose.managers.routingId
+import mobi.giza.compose.nostr.frost.GovernanceCarrierEvent
+import mobi.giza.compose.nostr.frost.OwnCommitEvent
+
+@Serializable
+data class BridgeInboundMessage(
+    val type: String = "message",
+    val profile: String,
+    @SerialName("room_id") val roomId: String,
+    @SerialName("routing_id") val routingId: String,
+    @SerialName("is_dm") val isDm: Boolean,
+    @SerialName("sender_pubkey") val senderPubkey: String,
+    @SerialName("event_id") val eventId: String,
+    @SerialName("created_at") val createdAt: Long,
+    val text: String,
+    @SerialName("thread_root_event_id") val threadRootEventId: String? = null,
+)
+
+@Serializable
+data class BridgeJoinedRoomStatus(
+    @SerialName("room_id") val roomId: String,
+    @SerialName("routing_id") val routingId: String,
+    val epoch: Long,
+    val governed: Boolean,
+    val members: Int,
+)
+
+@Serializable
+data class BridgeProfileStatus(
+    val profile: String,
+    val pubkey: String,
+    @SerialName("connected_relays") val connectedRelays: Int,
+    @SerialName("key_package_valid") val keyPackageValid: Boolean,
+    @SerialName("joined_rooms") val joinedRooms: List<BridgeJoinedRoomStatus>,
+)
+
+/**
+ * Headless Giza Marmot v2 engine for a single Hermes agent profile.
+ *
+ * Uses Giza's exact `marmot-kmp` engine + `GovernanceGate` from `:giza-marmot-core`, so
+ * bare commits in governed rooms are dropped, `30373`/`30370` group-signed commits and
+ * `30371` exempt commits advance the agent's MLS epoch in lockstep with Giza clients,
+ * and Welcomes are gated strictly on `allowedUsersHex` + `allowedGroupsHex`.
+ */
+class BridgeProfileEngine(
+    val config: BridgeProfileConfig,
+    private val transport: BridgeNostrTransport,
+    private val onInboundMessage: suspend (BridgeInboundMessage) -> Unit,
+    private val onFrostNotification: suspend (BridgeFrostNotification) -> Unit = {},
+) {
+    private val logger = Logger.withTag("BridgeProfileEngine[${config.name}]")
+    private val keyPair = KeyPair(privKey = config.privateKeyHex.hexToByteArray())
+    val signer = NostrSignerInternal(keyPair)
+    val pubkeyHex: HexKey = signer.pubKey.lowercase()
+
+    val stateStore = BridgeMlsStateStore(config.stateDir)
+    val frostStore = BridgeFrostStore(config.stateDir)
+    val groupManager = MlsGroupManager(stateStore)
+    val inbound = MarmotInboundProcessor(groupManager, KeyPackageRotationManager())
+    val outbound = MarmotOutboundProcessor(groupManager)
+
+    private val mutex = Mutex()
+    private var restored = false
+    private val pendingOutboundPublishes = mutableListOf<Pair<Event, List<String>>>()
+    private val pendingFrostNotifications = mutableListOf<BridgeFrostNotification>()
+
+    val frostEngine = BridgeFrostEngine(
+        profileName = config.name,
+        pubkeyHex = pubkeyHex,
+        privateKeyBytes = config.privateKeyHex.hexToByteArray(),
+        allowedUsersHex = config.allowedUsersHex,
+        store = frostStore,
+        sendRumor = { transportKind, chatRoomId, recipients, kind, tags, content ->
+            queueFrostRumorLocked(transportKind, chatRoomId, recipients, kind, tags, content)
+        },
+        publishSignedEvent = { signedEvent ->
+            enqueueDurablePublishLocked(signedEvent, config.relays)
+        },
+        onNotify = { note ->
+            pendingFrostNotifications += note
+        },
+    )
+    private val mentionRegex = Regex("(?i)(^|\\s)@${Regex.escape(config.name)}(\\b|:|,|\\s|$)")
+    private val nip27ProfileRegex = Regex(
+        "nostr:(?:npub1|nprofile1)[023456789acdefghjklmnpqrstuvwxyz]+",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private fun mentionsSelf(innerEvent: Event): Boolean {
+        if (innerEvent.tags.any { it.size >= 2 && it[0] == "p" && it[1].equals(pubkeyHex, ignoreCase = true) }) {
+            return true
+        }
+        val hasNip27Mention = nip27ProfileRegex.findAll(innerEvent.content).any { match ->
+            when (val entity = runCatching { Nip19Parser.parseAll(match.value).firstOrNull() }.getOrNull()) {
+                is NPub -> entity.hex.equals(pubkeyHex, ignoreCase = true)
+                is NProfile -> entity.hex.equals(pubkeyHex, ignoreCase = true)
+                else -> false
+            }
+        }
+        if (hasNip27Mention) return true
+        return mentionRegex.containsMatchIn(innerEvent.content)
+    }
+
+    suspend fun prepareStart(): Pair<BridgeProfileStatus, List<Event>> = mutex.withLock {
+        ensureRestoredLocked()
+        val events = mutableListOf<Event>()
+        events += buildProfileMetadataEventsLocked()
+        ensureActiveKeyPackageEventLocked()?.let { events += it }
+        refreshSubscriptionsLocked()
+        statusLocked() to events
+    }
+
+    suspend fun publishEvents(events: List<Event>) {
+        for (ev in events) {
+            val accepted = transport.publish(ev, config.relays, signer = signer)
+            if (accepted <= 0) {
+                logger.w("Startup publish of kind=${ev.kind} ${ev.id.take(8)}… was not accepted by any relay")
+            }
+        }
+        flushPendingPublishes()
+    }
+
+    /**
+     * Replays any persisted protocol events (DKG/FROST rumors, signed FROST events, KeyPackages)
+     * whose previous relay publication failed or was interrupted before relay acceptance.
+     */
+    suspend fun flushPendingPublishes(): Int {
+        val persisted = mutex.withLock { stateStore.pendingPublishes() }
+        var acceptedEvents = 0
+        for (item in persisted) {
+            val ev = Event.fromJsonOrNull(item.eventJson)
+            if (ev == null) {
+                mutex.withLock { stateStore.removePendingPublish(item.eventId) }
+                continue
+            }
+            val relays = item.relays.ifEmpty { config.relays }
+            val accepted = transport.publish(ev, relays, signer = signer)
+            if (accepted > 0) {
+                mutex.withLock { stateStore.removePendingPublish(item.eventId) }
+                acceptedEvents += 1
+            } else {
+                logger.w("Deferred durable publish ${item.eventId.take(8)}… (kind=${ev.kind}) not yet accepted by any relay")
+            }
+        }
+        return acceptedEvents
+    }
+
+    suspend fun start(): BridgeProfileStatus {
+        val (status, toPublish) = prepareStart()
+        publishEvents(toPublish)
+        return status
+    }
+
+    suspend fun status(): BridgeProfileStatus = mutex.withLock {
+        ensureRestoredLocked()
+        statusLocked()
+    }
+
+    private suspend fun ensureRestoredLocked() {
+        if (restored) return
+        groupManager.restoreAll()
+        groupManager.activeGroupIds().forEach { routingId ->
+            inbound.trackGroup(routingId)
+        }
+        restored = true
+    }
+
+    private fun statusLocked(): BridgeProfileStatus {
+        val rooms = stateStore.allRooms().mapNotNull { mapping ->
+            val group = groupManager.getGroup(mapping.routingId) ?: return@mapNotNull null
+            BridgeJoinedRoomStatus(
+                roomId = mapping.roomId,
+                routingId = mapping.routingId,
+                epoch = group.epoch,
+                governed = GovernanceGate.isGoverned(group),
+                members = group.members().size,
+            )
+        }
+        return BridgeProfileStatus(
+            profile = config.name,
+            pubkey = pubkeyHex,
+            connectedRelays = transport.connectedRelayCount(),
+            keyPackageValid = stateStore.activeBundle() != null,
+            joinedRooms = rooms,
+        )
+    }
+
+    private suspend fun buildProfileMetadataEventsLocked(): List<Event> {
+        val now = TimeUtils.now()
+        val metadataContent = buildJsonObject {
+            put("name", config.name)
+            put("display_name", config.name)
+        }.toString()
+        val metadataEvent = signer.sign(
+            EventTemplate<Event>(
+                createdAt = now,
+                kind = MetadataEvent.KIND,
+                tags = emptyArray(),
+                content = metadataContent,
+            )
+        )
+
+        val relayListTags = config.relays.map { arrayOf("r", it) }.toTypedArray()
+        val relayListEvent = signer.sign(
+            EventTemplate<Event>(
+                createdAt = now,
+                kind = AdvertisedRelayListEvent.KIND,
+                tags = relayListTags,
+                content = "",
+            )
+        )
+
+        val dmRelayTags = config.relays.map { arrayOf("relay", it) }.toTypedArray()
+        val dmRelayListEvent = signer.sign(
+            EventTemplate<Event>(
+                createdAt = now,
+                kind = DmRelayListEvent.KIND,
+                tags = dmRelayTags,
+                content = "",
+            )
+        )
+
+        val kpRelayListEvent = signer.sign(
+            EventTemplate<Event>(
+                createdAt = now,
+                kind = KeyPackageRelayListEvent.KIND,
+                tags = dmRelayTags,
+                content = "",
+            )
+        )
+        return listOf(metadataEvent, relayListEvent, dmRelayListEvent, kpRelayListEvent)
+    }
+
+    /**
+     * Ensures this agent has an unconsumed current-profile `kind:30443` KeyPackage published
+     * on its configured relays. Returns the signed `KeyPackageEvent` if newly published.
+     */
+    suspend fun ensureActiveKeyPackage(forceRotate: Boolean = false): KeyPackageEvent? {
+        val (newlyCreated, toPublish) = mutex.withLock {
+            ensureRestoredLocked()
+            val pair = ensureActiveKeyPackagePairLocked(forceRotate = forceRotate)
+            pair
+        }
+        toPublish?.let { transport.publish(it, config.relays, signer = signer) }
+        return newlyCreated
+    }
+
+    private suspend fun ensureActiveKeyPackageEventLocked(forceRotate: Boolean = false): Event? =
+        ensureActiveKeyPackagePairLocked(forceRotate = forceRotate).second
+
+    private suspend fun ensureActiveKeyPackageLocked(forceRotate: Boolean = false): KeyPackageEvent? {
+        val (newlyCreated, toPublish) = ensureActiveKeyPackagePairLocked(forceRotate = forceRotate)
+        if (toPublish != null) {
+            enqueueDurablePublishLocked(toPublish, config.relays)
+        }
+        return newlyCreated
+    }
+
+    private suspend fun ensureActiveKeyPackagePairLocked(forceRotate: Boolean = false): Pair<KeyPackageEvent?, Event?> {
+        val existing = if (!forceRotate) stateStore.activeBundle() else null
+        if (existing != null && existing.signedEventJson != null) {
+            val existingEvent = Event.fromJsonOrNull(existing.signedEventJson)
+            if (existingEvent != null) {
+                logger.i("Queued active KeyPackage ${existingEvent.id.take(8)}… (slot ${existing.dTag}) for publish")
+                return null to existingEvent
+            }
+        }
+        val now = TimeUtils.now()
+        val bundle = CurrentProfileGroupFactory.createKeyPackage(signer)
+        val dTag = stateStore.allBundles().lastOrNull()?.dTag ?: KeyPackageUtils.generateRandomDTag()
+        val template = KeyPackageEvent.buildCurrentProfileFrom(
+            keyPackage = bundle.keyPackage,
+            dTagSlot = dTag,
+            clientName = "giza-hermes-bridge",
+            createdAt = now,
+        )
+        val signedEvent: KeyPackageEvent = signer.sign(template)
+        stateStore.saveBundle(
+            StoredKeyPackageBundle(
+                eventId = signedEvent.id,
+                dTag = dTag,
+                keyPackageTlsHex = bundle.keyPackage.toTlsBytes().toHexKey(),
+                initPrivateKeyHex = bundle.initPrivateKey.toHexKey(),
+                encryptionPrivateKeyHex = bundle.encryptionPrivateKey.toHexKey(),
+                signaturePrivateKeyHex = bundle.signaturePrivateKey.toHexKey(),
+                createdAt = now,
+                consumed = false,
+                signedEventJson = signedEvent.toJson(),
+            )
+        )
+        logger.i("Created current-profile KeyPackage ${signedEvent.id.take(8)}… (slot $dTag)")
+        return signedEvent to signedEvent
+    }
+
+    private suspend fun refreshSubscriptionsLocked() {
+        val allRelays = LinkedHashSet<String>().apply {
+            addAll(config.relays)
+            stateStore.allRooms().forEach { addAll(it.relays) }
+        }
+        // Keep restricted kind:1059 gift wraps in their own REQ so NIP-42 relays (e.g. wok)
+        // always trigger AUTH challenges instead of silently dropping kind:1059 inside a
+        // mixed REQ alongside unrestricted kind:445 filters.
+        transport.updateSubscription(
+            subscriptionId = "giza-${config.name}",
+            relays = allRelays,
+            filters = listOf(
+                BridgeSubscriptionFilter(kinds = listOf(GiftWrapEvent.KIND), pTags = listOf(pubkeyHex)),
+            ),
+            signer = signer,
+            onReconnect = { flushPendingPublishes() },
+        ) { event ->
+            handleRelayEvent(event)
+        }
+        val routingIds = stateStore.allRooms().map { it.routingId }.distinct()
+        if (routingIds.isNotEmpty()) {
+            transport.updateSubscription(
+                subscriptionId = "giza-${config.name}-groups",
+                relays = allRelays,
+                filters = listOf(
+                    BridgeSubscriptionFilter(kinds = listOf(GroupEvent.KIND), hTags = routingIds),
+                ),
+                signer = signer,
+            ) { event ->
+                handleRelayEvent(event)
+            }
+        }
+    }
+
+    suspend fun handleRelayEvent(event: Event) {
+        when (event.kind) {
+            GiftWrapEvent.KIND -> handleGiftWrap(event)
+            GroupEvent.KIND -> {
+                val groupEvent = event as? GroupEvent ?: GroupEvent(
+                    id = event.id,
+                    pubKey = event.pubKey,
+                    createdAt = event.createdAt,
+                    tags = event.tags,
+                    content = event.content,
+                    sig = event.sig,
+                )
+                handleGroupEvent(groupEvent, authorized = false)
+            }
+        }
+    }
+
+    /**
+     * Unwraps a NIP-59 gift wrap (`kind:1059 -> kind:13 -> rumor`), dispatching:
+     * - `kind:444` Marmot Welcomes (gated on `allowedUsersHex` + `allowedGroupsHex`),
+     * - `30310..30316` ChillDKG ritual rumors (gated on allowlisted coordinator / active participants),
+     * - `30320..30325, 30330` FROST signing rumors (for ceremonies held by this profile).
+     */
+    @OptIn(ExperimentalEncodingApi::class)
+    suspend fun handleGiftWrap(wrapEvent: Event): StoredRoomMapping? {
+        val (mapping, toPublish, notes) = mutex.withLock {
+            ensureRestoredLocked()
+            val joined = processGiftWrapLocked(wrapEvent)
+            Triple(joined, drainOutboundPublishesLocked(), drainFrostNotificationsLocked())
+        }
+        flushSideEffects(toPublish, notes)
+        return mapping
+    }
+
+    private fun isKnownFrostPeerLocked(pubkey: HexKey): Boolean {
+        val lower = pubkey.lowercase()
+        if (lower in config.allowedUsersHex || lower == pubkeyHex) return true
+        return frostStore.allDkg().any { lower in it.participants }
+    }
+
+    private fun markGiftWrapProcessedLocked(wrapEvent: Event, seal: Event? = null, rumor: Event? = null) {
+        stateStore.markEventProcessed(wrapEvent.id)
+        seal?.let { stateStore.markEventProcessed(it.id) }
+        rumor?.let { stateStore.markEventProcessed(it.id) }
+    }
+
+    @OptIn(ExperimentalEncodingApi::class)
+    private suspend fun processGiftWrapLocked(wrapEvent: Event): StoredRoomMapping? {
+        if (wrapEvent.kind != GiftWrapEvent.KIND) return null
+        if (!wrapEvent.verify()) {
+            logger.w("Dropping gift wrap with invalid outer signature ${wrapEvent.id.take(8)}…")
+            return null
+        }
+        if (stateStore.hasProcessedEvent(wrapEvent.id)) return null
+
+        val sealJson = runCatching { signer.nip44Decrypt(wrapEvent.content, wrapEvent.pubKey) }.getOrNull()
+            ?: return null
+        val seal = Event.fromJsonOrNull(sealJson) ?: return null
+        if (seal.kind != SealEvent.KIND || !seal.verify()) {
+            logger.w("Dropping gift wrap with invalid seal ${wrapEvent.id.take(8)}…")
+            return null
+        }
+        if (stateStore.hasProcessedEvent(seal.id)) {
+            stateStore.markEventProcessed(wrapEvent.id)
+            return null
+        }
+
+        val senderPubkey = seal.pubKey.lowercase()
+        val rumorJson = runCatching { signer.nip44Decrypt(seal.content, seal.pubKey) }.getOrNull()
+            ?: return null
+        val rumor = Event.fromJsonOrNull(rumorJson) ?: return null
+        if (!rumor.pubKey.equals(senderPubkey, ignoreCase = true)) {
+            logger.w("Refusing gift wrap whose rumor pubkey disagrees with seal")
+            markGiftWrapProcessedLocked(wrapEvent, seal, rumor)
+            return null
+        }
+        if (stateStore.hasProcessedEvent(rumor.id)) {
+            markGiftWrapProcessedLocked(wrapEvent, seal, rumor)
+            return null
+        }
+
+        if (BridgeFrostProtocol.isDkgKind(rumor.kind)) {
+            if (!isKnownFrostPeerLocked(senderPubkey)) {
+                logger.w("Refusing NIP-17 DKG rumor from unauthorized sender ${senderPubkey.take(8)}…")
+                markGiftWrapProcessedLocked(wrapEvent, seal, rumor)
+                return null
+            }
+            val participants = BridgeFrostProtocol.parseParticipantsFromPTags(rumor).sorted()
+            val nip17RoomId = participants.joinToString(":")
+            markGiftWrapProcessedLocked(wrapEvent, seal, rumor)
+            frostEngine.handleDkgRumor(BridgeFrostTransportKind.NIP17, nip17RoomId, rumor)
+            return null
+        }
+
+        if (BridgeFrostProtocol.isFrostKind(rumor.kind)) {
+            if (!isKnownFrostPeerLocked(senderPubkey)) {
+                logger.w("Refusing NIP-17 FROST rumor from unauthorized sender ${senderPubkey.take(8)}…")
+                markGiftWrapProcessedLocked(wrapEvent, seal, rumor)
+                return null
+            }
+            val participants = BridgeFrostProtocol.parseParticipantsFromPTags(rumor).sorted()
+            val nip17RoomId = participants.joinToString(":")
+            markGiftWrapProcessedLocked(wrapEvent, seal, rumor)
+            frostEngine.handleFrostRumor(BridgeFrostTransportKind.NIP17, nip17RoomId, rumor)
+            return null
+        }
+
+        if (senderPubkey !in config.allowedUsersHex) {
+            logger.w("Refusing Welcome from unauthorized inviter ${senderPubkey.take(8)}…")
+            markGiftWrapProcessedLocked(wrapEvent, seal, rumor)
+            return null
+        }
+        if (rumor.kind != WelcomeEvent.KIND) return null
+
+        val welcomeEvent = WelcomeEvent(
+            id = rumor.id,
+            pubKey = rumor.pubKey,
+            createdAt = rumor.createdAt,
+            tags = rumor.tags,
+            content = rumor.content,
+            sig = "",
+        )
+        val welcomeBytes = runCatching { Base64.decode(welcomeEvent.welcomeBase64()) }.getOrNull()
+            ?: return null
+
+        val unconsumedBundles = stateStore.unconsumedBundles()
+        val matchedBundle = WelcomeBundleMatch.select(
+            welcomeBytes = welcomeBytes,
+            candidates = unconsumedBundles,
+            keyPackageBytesOf = { it.keyPackageTlsHex.hexToByteArray() },
+        ) ?: welcomeEvent.keyPackageEventId()?.let { refId ->
+            unconsumedBundles.firstOrNull { it.eventId == refId }
+        } ?: run {
+            logger.w("No matching unconsumed KeyPackageBundle for Welcome ${welcomeEvent.id.take(8)}…")
+            return null
+        }
+
+        val group = MlsGroup.processWelcome(
+            welcomeBytes = welcomeBytes,
+            bundle = KeyPackageBundle(
+                keyPackage = KeyPackageUtils.decodeKeyPackage(matchedBundle.keyPackageTlsHex.hexToByteArray()),
+                initPrivateKey = matchedBundle.initPrivateKeyHex.hexToByteArray(),
+                encryptionPrivateKey = matchedBundle.encryptionPrivateKeyHex.hexToByteArray(),
+                signaturePrivateKey = matchedBundle.signaturePrivateKeyHex.hexToByteArray(),
+            ),
+            policy = MarmotGroupPolicy,
+        )
+
+        val roomId = group.roomId().lowercase()
+        val routingId = group.routingId().lowercase()
+        if (stateStore.roomByRoutingId(routingId) != null ||
+            groupManager.getGroup(routingId) != null ||
+            stateStore.roomByRoomId(roomId) != null
+        ) {
+            logger.w("Refusing Welcome replay for already-active room ${roomId.take(8)}… (routing=${routingId.take(8)}…)")
+            markGiftWrapProcessedLocked(wrapEvent, seal, rumor)
+            return null
+        }
+
+        val isGoverned = GovernanceGate.isGoverned(group)
+        val members = group.members().mapNotNull { group.memberIdentityHex(it.first)?.lowercase() }.toSet()
+        val isDm = !isGoverned && members.size == 2 && members.contains(pubkeyHex) &&
+            members.any { it != pubkeyHex && it in config.allowedUsersHex }
+
+        val allowedByCompletedDkg = frostStore.findCompletedDkgForRoom(roomId) != null
+        if (!isDm && roomId !in config.allowedGroupsHex && !allowedByCompletedDkg) {
+            logger.w("Refusing Welcome into unallowlisted group ${roomId.take(8)}… (governed=$isGoverned)")
+            markGiftWrapProcessedLocked(wrapEvent, seal, rumor)
+            return null
+        }
+
+        val roomRelays = group.roomRelays().ifEmpty { config.relays }
+        val mapping = StoredRoomMapping(
+            routingId = routingId,
+            roomId = roomId,
+            isDm = isDm,
+            relays = roomRelays,
+        )
+        stateStore.saveRoomMapping(mapping)
+        stateStore.save(routingId, group.saveState().encodeTls())
+        groupManager.adoptGroup(routingId, group)
+        inbound.trackGroup(routingId)
+        stateStore.markBundleConsumed(matchedBundle.eventId)
+        markGiftWrapProcessedLocked(wrapEvent, seal, rumor)
+
+        // Immediately publish a replacement current-profile KeyPackage for future invites.
+        ensureActiveKeyPackageLocked(forceRotate = true)
+        refreshSubscriptionsLocked()
+        logger.i("Joined room ${roomId.take(8)}… (routing=${routingId.take(8)}…, governed=$isGoverned, isDm=$isDm)")
+        return mapping
+    }
+
+    suspend fun handleGroupEvent(groupEvent: GroupEvent, authorized: Boolean = false): GroupEventResult? {
+        val outboundDeliveries = mutableListOf<BridgeInboundMessage>()
+        val (result, toPublish, notes) = mutex.withLock {
+            ensureRestoredLocked()
+            val res = processGroupEventLocked(groupEvent, authorized = authorized, deliveries = outboundDeliveries)
+            Triple(res, drainOutboundPublishesLocked(), drainFrostNotificationsLocked())
+        }
+        flushSideEffects(toPublish, notes)
+        for (delivery in outboundDeliveries) {
+            onInboundMessage(delivery)
+        }
+        return result
+    }
+
+    private suspend fun processGroupEventLocked(
+        groupEvent: GroupEvent,
+        authorized: Boolean,
+        deliveries: MutableList<BridgeInboundMessage>,
+    ): GroupEventResult? {
+        val routingId = groupEvent.groupId()?.lowercase() ?: return null
+        val mapping = stateStore.roomByRoutingId(routingId) ?: return null
+        val group = groupManager.getGroup(routingId) ?: return null
+
+        // In a governed room, bare commits are dropped before MLS sees them (Giza R2).
+        if (!authorized && GovernanceGate.isGoverned(group)) {
+            val outerKeys = listOf(group.exporterSecret()) + groupManager.retainedExporterSecrets(routingId)
+            if (GovernanceGate.isBareCommit(groupEvent, outerKeys)) {
+                logger.w("Dropped bare commit ${groupEvent.id.take(8)}… in governed room ${mapping.roomId.take(8)}…")
+                return null
+            }
+        }
+
+        val result = inbound.processGroupEvent(groupEvent)
+        if (result is GroupEventResult.ApplicationMessage) {
+            val encoded = groupManager.readGroup(result.groupId) { it.saveState().encodeTls() }
+            if (encoded != null) stateStore.save(result.groupId, encoded)
+
+            val currentGroup = groupManager.getGroup(routingId) ?: group
+            val senderIdentity = currentGroup.memberIdentityHex(result.senderLeafIndex)?.lowercase() ?: return result
+            val innerEvent = MarmotAppEvent.decodeOrNull(result.innerEventJson)?.let { app ->
+                Event(app.id, app.pubKey, app.createdAt, app.kind, app.tags, app.content, "")
+            } ?: Event.fromJsonOrNull(result.innerEventJson) ?: return result
+
+            // MIP-03 author binding: inner pubkey must match the MLS-authenticated leaf.
+            if (!innerEvent.pubKey.equals(senderIdentity, ignoreCase = true)) {
+                logger.w("Dropping inner event with author mismatch (inner=${innerEvent.pubKey.take(8)} vs leaf=${senderIdentity.take(8)})")
+                return result
+            }
+
+            when (innerEvent.kind) {
+                GovernanceCarrierEvent.KIND -> {
+                    val statement = GovernanceCarrierEvent.statementOf(innerEvent) ?: return result
+                    val admitted = GovernanceGate.admit(currentGroup, mapping.roomId, statement)
+                    admitted.fold(
+                        onSuccess = { innerCommit ->
+                            logger.i("Admitted governed commit ${innerCommit.id.take(8)}… in room ${mapping.roomId.take(8)}…")
+                            processGroupEventLocked(innerCommit, authorized = true, deliveries = deliveries)
+                        },
+                        onFailure = { err ->
+                            logger.w("Refused governed commit in ${mapping.roomId.take(8)}…: ${err.message}")
+                        },
+                    )
+                }
+
+                OwnCommitEvent.KIND -> {
+                    val admitted = GovernanceGate.admit(currentGroup, mapping.roomId, innerEvent)
+                    admitted.fold(
+                        onSuccess = { innerCommit ->
+                            logger.i("Admitted exempt own-commit ${innerCommit.id.take(8)}… in room ${mapping.roomId.take(8)}…")
+                            processGroupEventLocked(innerCommit, authorized = true, deliveries = deliveries)
+                        },
+                        onFailure = { err ->
+                            logger.w("Refused own-commit in ${mapping.roomId.take(8)}…: ${err.message}")
+                        },
+                    )
+                }
+
+                ChatEvent.KIND -> {
+                    if (senderIdentity == pubkeyHex) return result
+                    if (senderIdentity !in config.allowedUsersHex) {
+                        logger.d("Ignoring chat message from non-allowlisted sender ${senderIdentity.take(8)}…")
+                        return result
+                    }
+                    if (!mapping.isDm && config.requireMention && !mentionsSelf(innerEvent)) {
+                        return result
+                    }
+                    deliveries += BridgeInboundMessage(
+                        profile = config.name,
+                        roomId = mapping.roomId,
+                        routingId = routingId,
+                        isDm = mapping.isDm,
+                        senderPubkey = senderIdentity,
+                        eventId = innerEvent.id,
+                        createdAt = innerEvent.createdAt,
+                        text = innerEvent.content,
+                        threadRootEventId = extractThreadRootEventId(innerEvent.tags),
+                    )
+                }
+
+                else -> {
+                    if (BridgeFrostProtocol.isDkgKind(innerEvent.kind)) {
+                        frostEngine.handleDkgRumor(BridgeFrostTransportKind.MARMOT, mapping.roomId, innerEvent)
+                    } else if (BridgeFrostProtocol.isFrostKind(innerEvent.kind)) {
+                        frostEngine.handleFrostRumor(BridgeFrostTransportKind.MARMOT, mapping.roomId, innerEvent)
+                    }
+                }
+            }
+        }
+        return result
+    }
+
+    suspend fun proposeDkg(
+        transportKind: BridgeFrostTransportKind,
+        chatRoomId: String,
+        threshold: Int,
+        participantPubkeys: Set<HexKey>,
+        subject: String? = null,
+        parentChatRoomId: String? = null,
+    ): StoredDkgSession {
+        val (session, toPublish, notes) = mutex.withLock {
+            ensureRestoredLocked()
+            val s = frostEngine.proposeDkg(
+                transport = transportKind,
+                chatRoomId = chatRoomId,
+                threshold = threshold,
+                participantPubkeys = participantPubkeys,
+                subject = subject,
+                parentChatRoomId = parentChatRoomId,
+            )
+            Triple(s, drainOutboundPublishesLocked(), drainFrostNotificationsLocked())
+        }
+        flushSideEffects(toPublish, notes)
+        return session
+    }
+
+    suspend fun approveDkg(sessionId: String): StoredDkgSession {
+        val (session, toPublish, notes) = mutex.withLock {
+            ensureRestoredLocked()
+            val s = frostEngine.approveDkg(sessionId)
+            Triple(s, drainOutboundPublishesLocked(), drainFrostNotificationsLocked())
+        }
+        flushSideEffects(toPublish, notes)
+        return session
+    }
+
+    suspend fun listDkgSessions(): List<StoredDkgSession> = mutex.withLock {
+        frostStore.allDkg()
+    }
+
+    suspend fun proposeFrostSigning(
+        transportKind: BridgeFrostTransportKind,
+        chatRoomId: String,
+        dkgSessionId: String? = null,
+        kind: Int,
+        tags: Array<Array<String>>,
+        content: String,
+        createdAt: Long = TimeUtils.now(),
+    ): StoredFrostSession {
+        val (session, toPublish, notes) = mutex.withLock {
+            ensureRestoredLocked()
+            val s = frostEngine.proposeFrostSigning(
+                transport = transportKind,
+                chatRoomId = chatRoomId,
+                dkgSessionId = dkgSessionId,
+                kind = kind,
+                tags = tags,
+                content = content,
+                createdAt = createdAt,
+            )
+            Triple(s, drainOutboundPublishesLocked(), drainFrostNotificationsLocked())
+        }
+        flushSideEffects(toPublish, notes)
+        return session
+    }
+
+    suspend fun approveFrostSigning(sessionId: String): StoredFrostSession {
+        val (session, toPublish, notes) = mutex.withLock {
+            ensureRestoredLocked()
+            val s = frostEngine.approveFrostSigning(sessionId)
+            Triple(s, drainOutboundPublishesLocked(), drainFrostNotificationsLocked())
+        }
+        flushSideEffects(toPublish, notes)
+        return session
+    }
+
+    suspend fun declineFrostSigning(sessionId: String, reason: String): StoredFrostSession {
+        val (session, toPublish, notes) = mutex.withLock {
+            ensureRestoredLocked()
+            val s = frostEngine.declineFrostSigning(sessionId, reason)
+            Triple(s, drainOutboundPublishesLocked(), drainFrostNotificationsLocked())
+        }
+        flushSideEffects(toPublish, notes)
+        return session
+    }
+
+    suspend fun listFrostSessions(): List<StoredFrostSession> = mutex.withLock {
+        frostStore.allFrost()
+    }
+
+    private fun enqueueDurablePublishLocked(event: Event, relays: List<String>) {
+        val targetRelays = relays.ifEmpty { config.relays }
+        stateStore.enqueuePendingPublish(
+            StoredOutboundPublish(
+                eventId = event.id,
+                eventJson = event.toJson(),
+                relays = targetRelays,
+            ),
+        )
+        pendingOutboundPublishes += event to targetRelays
+    }
+
+    private suspend fun queueFrostRumorLocked(
+        transportKind: BridgeFrostTransportKind,
+        chatRoomId: String,
+        recipients: List<HexKey>,
+        kind: Int,
+        tags: Array<Array<String>>,
+        content: String,
+    ) {
+        val now = TimeUtils.now()
+        val rumor = RumorAssembler.assembleRumor(
+            pubKey = pubkeyHex,
+            ev = EventTemplate(
+                createdAt = now,
+                kind = kind,
+                tags = tags,
+                content = content,
+            ),
+        )
+        when (transportKind) {
+            BridgeFrostTransportKind.MARMOT -> {
+                val mapping = stateStore.roomByRoomId(chatRoomId)
+                    ?: throw IllegalStateException("Profile ${config.name} has not joined Marmot room $chatRoomId")
+                val plainTextBytes = MarmotAppEvent.fromEvent(rumor).encodeToPayload()
+                val groupEvent = outbound.buildGroupEventFromBytes(mapping.routingId, plainTextBytes).signedEvent
+                val encoded = groupManager.readGroup(mapping.routingId) { it.saveState().encodeTls() }
+                if (encoded != null) stateStore.save(mapping.routingId, encoded)
+                enqueueDurablePublishLocked(groupEvent, mapping.relays.ifEmpty { config.relays })
+            }
+
+            BridgeFrostTransportKind.NIP17 -> {
+                val rumorJson = rumor.toJson()
+                for (recipient in recipients.distinct()) {
+                    val encryptedRumor = signer.nip44Encrypt(rumorJson, recipient)
+                    val seal: SealEvent = signer.sign(
+                        EventTemplate(
+                            createdAt = now,
+                            kind = SealEvent.KIND,
+                            tags = emptyArray(),
+                            content = encryptedRumor,
+                        ),
+                    )
+                    val wrap = GiftWrapEvent.create(
+                        event = seal,
+                        recipientPubKey = recipient,
+                        createdAt = now,
+                    )
+                    enqueueDurablePublishLocked(wrap, config.relays)
+                }
+            }
+        }
+    }
+
+    private fun drainOutboundPublishesLocked(): List<Pair<Event, List<String>>> {
+        if (pendingOutboundPublishes.isEmpty()) return emptyList()
+        val copy = pendingOutboundPublishes.toList()
+        pendingOutboundPublishes.clear()
+        return copy
+    }
+
+    private fun drainFrostNotificationsLocked(): List<BridgeFrostNotification> {
+        if (pendingFrostNotifications.isEmpty()) return emptyList()
+        val copy = pendingFrostNotifications.toList()
+        pendingFrostNotifications.clear()
+        return copy
+    }
+
+    private suspend fun flushSideEffects(
+        toPublish: List<Pair<Event, List<String>>>,
+        notes: List<BridgeFrostNotification>,
+    ) {
+        for ((ev, relays) in toPublish) {
+            val accepted = transport.publish(ev, relays, signer = signer)
+            if (accepted > 0) {
+                mutex.withLock { stateStore.removePendingPublish(ev.id) }
+            } else {
+                logger.w("Relay did not accept event ${ev.id.take(8)}… (kind=${ev.kind}); retained in durable outbox for retry")
+            }
+        }
+        for (note in notes) {
+            onFrostNotification(note)
+        }
+    }
+
+    suspend fun sendMessage(
+        roomId: HexKey,
+        text: String,
+        threadRootEventId: HexKey? = null,
+    ): GroupEvent {
+        val (groupEvent, relays) = mutex.withLock {
+            ensureRestoredLocked()
+            val mapping = stateStore.roomByRoomId(roomId)
+                ?: throw IllegalArgumentException("Profile ${config.name} has not joined room $roomId")
+            val normalizedThreadRoot = threadRootEventId?.takeIf { it.isNotBlank() }?.let { raw ->
+                normalizeHex64OrNull(raw)
+                    ?: throw IllegalArgumentException("thread_root_event_id must be a 64-char hex event ID")
+            }
+            val tags: Array<Array<String>> = if (normalizedThreadRoot != null) {
+                arrayOf(arrayOf("e", normalizedThreadRoot, "", "root"))
+            } else {
+                emptyArray()
+            }
+            val now = TimeUtils.now()
+            val rumor = RumorAssembler.assembleRumor(
+                pubKey = pubkeyHex,
+                ev = EventTemplate(
+                    createdAt = now,
+                    kind = ChatEvent.KIND,
+                    tags = tags,
+                    content = text,
+                ),
+            )
+            val plainTextBytes = MarmotAppEvent.fromEvent(rumor).encodeToPayload()
+            val built = outbound.buildGroupEventFromBytes(mapping.routingId, plainTextBytes).signedEvent
+            val encoded = groupManager.readGroup(mapping.routingId) { it.saveState().encodeTls() }
+            if (encoded != null) stateStore.save(mapping.routingId, encoded)
+            built to mapping.relays.ifEmpty { config.relays }
+        }
+        val accepted = transport.publish(groupEvent, relays, signer = signer)
+        if (accepted <= 0) {
+            throw IllegalStateException("Relay rejected or did not accept message ${groupEvent.id.take(8)}…")
+        }
+        return groupEvent
+    }
+
+    companion object {
+        private val HEX_64_REGEX = Regex("^[0-9a-fA-F]{64}$")
+
+        internal fun normalizeHex64OrNull(value: String?): HexKey? =
+            value?.trim()?.takeIf { HEX_64_REGEX.matches(it) }?.lowercase()
+
+        internal fun extractThreadRootEventId(tags: Array<Array<String>>): HexKey? {
+            for (tag in tags) {
+                if (tag.size >= 4 && tag[0] == "e" && tag[3] == "root") {
+                    val normalized = normalizeHex64OrNull(tag[1])
+                    if (normalized != null) return normalized
+                }
+            }
+            return null
+        }
+    }
+}

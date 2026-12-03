@@ -3,6 +3,9 @@ package mobi.giza.compose.ui.composable.navigation
 import com.vitorpamplona.quartz.nip46RemoteSigner.signer.NostrSignerRemote
 import mobi.giza.compose.ui.composable.navigation.routes.DisappearingMessagesRoute
 import mobi.giza.compose.ui.composable.DisappearingMessagesScreen
+import mobi.giza.compose.ui.composable.navigation.routes.HermesProfilesRoute
+import mobi.giza.compose.ui.composable.HermesProfilesScreen
+import mobi.giza.compose.ui.view.model.HermesProfilesViewModel
 import mobi.giza.compose.database.repository.DisappearingSettingsStore
 import mobi.giza.compose.ui.composable.navigation.routes.ProposeGroupEventRoute
 import mobi.giza.compose.ui.composable.ProposeGroupEventScreen
@@ -1592,6 +1595,47 @@ fun GizaNavHost(
                     onNavigateBack = {
                         navController.popBackStack()
                     }
+                )
+            }
+            composable<HermesProfilesRoute> { backStackEntry ->
+                val route = backStackEntry.toRoute<HermesProfilesRoute>()
+                val hermesViewModel: HermesProfilesViewModel = viewModel(
+                    factory = HermesProfilesViewModel.factory(
+                        signerProvider = { runtime.activeIdentity.value?.signer },
+                        transport = runtime.hermesClient,
+                        endpointStore = runtime.hermesEndpointStore,
+                        initialAllowedUsers = route.prefillAllowedUsersCsv.ifBlank { route.activeUserPublicKey },
+                        initialAllowedGroups = route.groupChatRoomId.orEmpty(),
+                        initialRelays = route.prefillRelaysCsv,
+                    )
+                )
+
+                HermesProfilesScreen(
+                    viewModel = hermesViewModel,
+                    groupChatRoomId = route.groupChatRoomId,
+                    onStartDirectMessage = { agentPubkey ->
+                        navController.navigate(
+                            ProfilePreviewRoute(
+                                activeUserPublicKey = route.activeUserPublicKey,
+                                profilePublicKey = agentPubkey,
+                            )
+                        )
+                    },
+                    onInviteToGroup = route.groupChatRoomId?.let { roomId ->
+                        { agentPubkey ->
+                            navController.navigate(
+                                AddMemberToChatRoomConfirmationRoute(
+                                    activeUserPublicKey = route.activeUserPublicKey,
+                                    chatRoomId = roomId,
+                                    profilePublicKey = agentPubkey,
+                                    relayHint = route.relayHint,
+                                )
+                            )
+                        }
+                    },
+                    onNavigateBack = {
+                        navController.popBackStack()
+                    },
                 )
             }
             composable<ImplementationPendingRoute> { backStackEntry ->

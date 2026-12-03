@@ -65,6 +65,16 @@ object ExperimentalFeatures {
      */
     val backgroundSync: Boolean
         get() = backgroundSyncOverride ?: isDevelopmentBuild()
+
+    /** Set by a test that has to see the build a release would be. */
+    var hermesProfilesOverride: Boolean? = null
+
+    /**
+     * Provisioning and managing Hermes AI agents over NIP-98 HTTPS (`agents.civil.ist`).
+     * Off in release builds until the Giza Marmot agent bridge (Milestone 2) ships.
+     */
+    val hermesProfiles: Boolean
+        get() = hermesProfilesOverride ?: isDevelopmentBuild()
 }
 
 /** Whether this is a debug or development build of the app, rather than a release. */

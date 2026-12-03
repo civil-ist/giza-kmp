@@ -19,6 +19,8 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import mobi.giza.compose.identity.DefaultIdentity
 import mobi.giza.compose.identity.remote.RemoteSignerPool
+import mobi.giza.compose.hermes.HermesEndpointStore
+import mobi.giza.compose.hermes.HermesProvisioningClient
 import mobi.giza.compose.managers.BackgroundSyncPass
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -80,6 +82,16 @@ class GizaRuntime(
     /** Dedicated NIP-46 bunker client & signer factory, isolated from Giza's DM/outbox relay pool. */
     val remoteSignerPool: RemoteSignerPool by lazy {
         RemoteSignerPool(scope = ioScope)
+    }
+
+    /** Non-secret endpoint configuration for the Hermes provisioning server (`agents.civil.ist`). */
+    val hermesEndpointStore: HermesEndpointStore by lazy {
+        HermesEndpointStore(phoenixGlobal)
+    }
+
+    /** Dedicated Ktor + NIP-98 client for Hermes profile provisioning, isolated from Giza's relay pool. */
+    val hermesClient: HermesProvisioningClient by lazy {
+        HermesProvisioningClient(endpointUrlProvider = { hermesEndpointStore.loadEndpointUrl() })
     }
 
     val auxDatabaseManager: AuxDatabaseManager = AuxDatabaseManager(gizaGlobal)
