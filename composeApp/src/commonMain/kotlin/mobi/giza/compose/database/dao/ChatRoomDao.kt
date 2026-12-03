@@ -30,11 +30,16 @@ private const val CHAT_ROOM_WITH_LAST_MESSAGE =
         "lastMessage.directMessageRecipientPublicKey AS lastMessage_directMessageRecipientPublicKey, " +
         "lastMessage.createdAt AS lastMessage_createdAt " +
         "FROM ChatRoom " +
-        "LEFT JOIN ChatMessage AS lastMessage ON lastMessage.id = (" +
+        "LEFT JOIN ChatMessage AS lastMessage ON lastMessage.id = COALESCE((" +
+        "SELECT id FROM ChatMessage " +
+        "WHERE chatRoomId = ChatRoom.id AND deletedAt IS NULL " +
+        "AND messageType NOT IN ('agentLifecycle', 'agentProgress') " +
+        "ORDER BY createdAt DESC, id DESC LIMIT 1" +
+        "), (" +
         "SELECT id FROM ChatMessage " +
         "WHERE chatRoomId = ChatRoom.id AND deletedAt IS NULL " +
         "ORDER BY createdAt DESC, id DESC LIMIT 1" +
-        ") "
+        ")) "
 
 private const val ORDER_BY_LAST_ACTIVITY =
     "ORDER BY COALESCE(lastMessage.createdAt, ChatRoom.createdAt) DESC, ChatRoom.createdAt DESC"

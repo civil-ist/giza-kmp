@@ -36,6 +36,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -48,16 +49,20 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import kotlinx.coroutines.launch
+import mobi.giza.compose.database.model.ChatMessage
 import mobi.giza.compose.database.model.intermdiate.LocalChatMessage
 import mobi.giza.compose.extensions.toFormattedTimeAndDateString
+import mobi.giza.compose.nostr.AgentNotices
 import mobi.giza.compose.nostr.ChatThreads
 import mobi.giza.compose.resources.Res
 import mobi.giza.compose.resources.close_thread
 import mobi.giza.compose.resources.copy_message
 import mobi.giza.compose.resources.message_copied
 import mobi.giza.compose.resources.thread_n_replies
+import mobi.giza.compose.resources.thread_n_status_updates
 import mobi.giza.compose.resources.thread_no_replies_yet
 import mobi.giza.compose.resources.thread_one_reply
+import mobi.giza.compose.resources.thread_one_status_update
 import mobi.giza.compose.resources.thread_reply_placeholder
 import mobi.giza.compose.resources.thread_title
 import mobi.giza.compose.resources.you
@@ -89,12 +94,19 @@ fun ChatThreadPanel(
     val clipboardManager = LocalClipboardManager.current
     val snackbarHostState = LocalSnackbarHostState.current
     val coroutineScope = rememberCoroutineScope()
+    val collapsedReplies = remember(thread.replies) {
+        AgentNotices.collapseConsecutiveAgentNotices(
+            messages = thread.replies,
+            newestFirst = false,
+        )
+    }
+    val expandedNoticeRuns = remember(rootEventId) { mutableStateMapOf<Long, Boolean>() }
     val copiedMessageNotice = stringResource(Res.string.message_copied)
 
-    LaunchedEffect(rootEventId, thread.replies.size) {
-        if (thread.replies.isNotEmpty()) {
+    LaunchedEffect(rootEventId, thread.replies.size, collapsedReplies.size) {
+        if (collapsedReplies.isNotEmpty()) {
             // Item 0 is the root message + divider, replies start at index 1.
-            listState.animateScrollToItem(thread.replies.size)
+            listState.animateScrollToItem(collapsedReplies.size)
         }
     }
 
@@ -141,11 +153,12 @@ fun ChatThreadPanel(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    if (thread.replyCount > 0) {
-                        val replyLabel = if (thread.replyCount == 1) {
-                            stringResource(Res.string.thread_one_reply)
-                        } else {
-                            stringResource(Res.string.thread_n_replies, thread.replyCount)
+                    if (thread.replyCount > 0 || thread.noticeCount > 0) {
+                        val replyLabel = when {
+                            thread.replyCount == 1 -> stringResource(Res.string.thread_one_reply)
+                            thread.replyCount > 1 -> stringResource(Res.string.thread_n_replies, thread.replyCount)
+                            thread.noticeCount == 1 -> stringResource(Res.string.thread_one_status_update)
+                            else -> stringResource(Res.string.thread_n_status_updates, thread.noticeCount)
                         }
                         Text(
                             text = replyLabel,
@@ -193,10 +206,12 @@ fun ChatThreadPanel(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.space100),
                         ) {
-                            val dividerLabel = when (thread.replyCount) {
-                                0 -> stringResource(Res.string.thread_no_replies_yet)
-                                1 -> stringResource(Res.string.thread_one_reply)
-                                else -> stringResource(Res.string.thread_n_replies, thread.replyCount)
+                            val dividerLabel = when {
+                                thread.replyCount == 1 -> stringResource(Res.string.thread_one_reply)
+                                thread.replyCount > 1 -> stringResource(Res.string.thread_n_replies, thread.replyCount)
+                                thread.noticeCount == 1 -> stringResource(Res.string.thread_one_status_update)
+                                thread.noticeCount > 1 -> stringResource(Res.string.thread_n_status_updates, thread.noticeCount)
+                                else -> stringResource(Res.string.thread_no_replies_yet)
                             }
                             Text(
                                 text = dividerLabel,
@@ -208,15 +223,41 @@ fun ChatThreadPanel(
                     }
 
                     items(
-                        items = thread.replies,
-                        key = { it.chatMessage.id },
-                    ) { reply ->
-                        ThreadMessageCard(
-                            localChatMessage = reply,
-                            viewModel = viewModel,
-                            isRoot = false,
-                            onCopy = { copyMessage(reply) },
-                        )
+                        items = collapsedReplies,
+                        key = { it.stableKey },
+                    ) { entry ->
+                        when (entry) {
+                            is AgentNotices.TranscriptDisplayEntry.AgentNoticeRun -> {
+                                val expanded = expandedNoticeRuns[entry.stableKey] == true
+                                AgentNoticeRunRow(
+                                    run = entry,
+                                    expanded = expanded,
+                                    newestFirst = false,
+                                    onToggle = {
+                                        expandedNoticeRuns[entry.stableKey] = !expanded
+                                    },
+                                )
+                            }
+                            is AgentNotices.TranscriptDisplayEntry.Single -> {
+                                val reply = entry.message
+                                if (reply.chatMessage.messageType in ChatMessage.AGENT_NOTICE_TYPES) {
+                                    RitualNotice(
+                                        localChatMessage = reply,
+                                        isAnswered = true,
+                                        isSettled = true,
+                                        onClick = null,
+                                        opens = null,
+                                    )
+                                } else {
+                                    ThreadMessageCard(
+                                        localChatMessage = reply,
+                                        viewModel = viewModel,
+                                        isRoot = false,
+                                        onCopy = { copyMessage(reply) },
+                                    )
+                                }
+                            }
+                        }
                     }
 
                     item(key = "thread-bottom-spacer") {

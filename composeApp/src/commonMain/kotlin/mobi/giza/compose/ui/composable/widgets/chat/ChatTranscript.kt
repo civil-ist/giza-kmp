@@ -42,6 +42,8 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.RemoveModerator
 import androidx.compose.material.icons.filled.CallMerge
@@ -64,6 +66,9 @@ import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.KeyOff
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Pending
+import androidx.compose.material.icons.filled.PowerSettingsNew
+import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenuItem
@@ -78,6 +83,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
@@ -101,14 +107,20 @@ import mobi.giza.compose.ui.view.model.ChatMessageListViewModel
 import mobi.giza.compose.ui.view.state.ChatMessageListUIState
 import mobi.giza.compose.ui.theme.spacing
 import mobi.giza.compose.ui.composable.widgets.Decorative
+import mobi.giza.compose.nostr.AgentNotices
 import mobi.giza.compose.nostr.ChatThreads
 import mobi.giza.compose.resources.Res
+import mobi.giza.compose.resources.agent_notice_hide_earlier_updates
+import mobi.giza.compose.resources.agent_notice_n_earlier_updates
+import mobi.giza.compose.resources.agent_notice_one_earlier_update
 import mobi.giza.compose.resources.copy_message
 import mobi.giza.compose.resources.message_copied
 import mobi.giza.compose.resources.reply_in_thread
 import mobi.giza.compose.resources.the_key_ceremony_for_needs_you
 import mobi.giza.compose.resources.thread_n_replies
+import mobi.giza.compose.resources.thread_n_status_updates
 import mobi.giza.compose.resources.thread_one_reply
+import mobi.giza.compose.resources.thread_one_status_update
 import mobi.giza.compose.resources.thread_reply_summary
 import org.jetbrains.compose.resources.stringResource
 import mobi.giza.compose.resources.currently_no_messages_have_been_shared
@@ -224,6 +236,13 @@ fun ChatTranscript(
                         // be composed at the time.
                         val awaitingYou = viewModel.proposalsAwaitingYou
                         val ceremoniesAwaitingYou = viewModel.ceremoniesAwaitingYou
+                        val collapsedMainEntries = remember(partitioned.mainMessages) {
+                            AgentNotices.collapseConsecutiveAgentNotices(
+                                messages = partitioned.mainMessages,
+                                newestFirst = true,
+                            )
+                        }
+                        val expandedNoticeRuns = remember { mutableStateMapOf<Long, Boolean>() }
 
                         LazyColumn(
                             modifier = Modifier.fillMaxWidth().padding(MaterialTheme.spacing.space50),
@@ -300,9 +319,32 @@ fun ChatTranscript(
                                 }
                             }
                             items(
-                                items = partitioned.mainMessages,
-                                key = { it.chatMessage.id }
-                            ) { localChatMessage ->
+                                items = collapsedMainEntries,
+                                key = { it.stableKey }
+                            ) { entry ->
+                                if (entry is AgentNotices.TranscriptDisplayEntry.AgentNoticeRun) {
+                                    val expanded = expandedNoticeRuns[entry.stableKey] == true
+                                    AgentNoticeRunRow(
+                                        run = entry,
+                                        expanded = expanded,
+                                        newestFirst = true,
+                                        onToggle = {
+                                            expandedNoticeRuns[entry.stableKey] = !expanded
+                                        },
+                                    )
+                                    return@items
+                                }
+                                val localChatMessage = (entry as AgentNotices.TranscriptDisplayEntry.Single).message
+                                if (localChatMessage.chatMessage.messageType in ChatMessage.AGENT_NOTICE_TYPES) {
+                                    RitualNotice(
+                                        localChatMessage = localChatMessage,
+                                        isAnswered = true,
+                                        isSettled = true,
+                                        onClick = null,
+                                        opens = null,
+                                    )
+                                    return@items
+                                }
                                 // Not somebody's words -- see ChatMessage.DKG_TYPES.
                                 // A bubble would attribute "a shared key ceremony
                                 // started" to the coordinator as if they had said it.
@@ -764,10 +806,11 @@ fun ChatTranscript(
                                     }
 
                                     if (threadData != null && threadRootId != null) {
-                                        val countText = if (threadData.replyCount == 1) {
-                                            stringResource(Res.string.thread_one_reply)
-                                        } else {
-                                            stringResource(Res.string.thread_n_replies, threadData.replyCount)
+                                        val countText = when {
+                                            threadData.replyCount == 1 -> stringResource(Res.string.thread_one_reply)
+                                            threadData.replyCount > 1 -> stringResource(Res.string.thread_n_replies, threadData.replyCount)
+                                            threadData.noticeCount == 1 -> stringResource(Res.string.thread_one_status_update)
+                                            else -> stringResource(Res.string.thread_n_status_updates, threadData.noticeCount)
                                         }
                                         val summaryText = stringResource(
                                             Res.string.thread_reply_summary,
@@ -1063,7 +1106,64 @@ private fun PrivateMessageNotice(
  * who it is waiting on lives on the shared-key screen.
  */
 @Composable
-private fun RitualNotice(
+internal fun AgentNoticeRunRow(
+    run: AgentNotices.TranscriptDisplayEntry.AgentNoticeRun,
+    expanded: Boolean,
+    newestFirst: Boolean,
+    onToggle: () -> Unit,
+) {
+    val toggleLabel = when {
+        expanded -> stringResource(Res.string.agent_notice_hide_earlier_updates)
+        run.earlier.size == 1 -> stringResource(Res.string.agent_notice_one_earlier_update)
+        else -> stringResource(Res.string.agent_notice_n_earlier_updates, run.earlier.size)
+    }
+    // Inside a single Column, top-to-bottom is always chronological (oldest -> newest),
+    // matching both LazyColumn(reverseLayout = true) and chronological thread panels.
+    val chronologicalEarlier = remember(run.earlier, newestFirst) {
+        if (newestFirst) run.earlier.asReversed() else run.earlier
+    }
+    Column(modifier = Modifier.fillMaxWidth()) {
+        if (expanded) {
+            chronologicalEarlier.forEach { older ->
+                RitualNotice(
+                    localChatMessage = older,
+                    isAnswered = true,
+                    isSettled = true,
+                    onClick = null,
+                    opens = null,
+                )
+            }
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = MaterialTheme.spacing.space250),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            TextButton(onClick = onToggle) {
+                Icon(
+                    imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                    contentDescription = Decorative,
+                )
+                Spacer(modifier = Modifier.width(MaterialTheme.spacing.space50))
+                Text(
+                    text = toggleLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                )
+            }
+        }
+        RitualNotice(
+            localChatMessage = run.latest,
+            isAnswered = true,
+            isSettled = true,
+            onClick = null,
+            opens = null,
+        )
+    }
+}
+
+@Composable
+internal fun RitualNotice(
     localChatMessage: LocalChatMessage,
     isAnswered: Boolean,
     isSettled: Boolean,
@@ -1150,6 +1250,9 @@ private fun RitualNotice(
         ChatMessage.TYPE_CONFEDERATION_PROFILE_OBJECTED -> Icons.Default.Block
         ChatMessage.TYPE_CONFEDERATION_PROFILE_PUBLISHED -> Icons.Default.Hub
 
+        ChatMessage.TYPE_AGENT_LIFECYCLE -> Icons.Default.PowerSettingsNew
+        ChatMessage.TYPE_AGENT_PROGRESS -> Icons.Default.Schedule
+        ChatMessage.TYPE_AGENT_WARNING -> Icons.Default.WarningAmber
 
         else -> Icons.Default.PanTool
     }
@@ -1204,7 +1307,8 @@ private fun RitualNotice(
                     // so it follows a rename and is not stuck on the "LOADING..."
                     // placeholder a member is given the moment they are first seen.
                     if (chatMessage.messageType in ChatMessage.DKG_AUTHORED_TYPES ||
-                        chatMessage.messageType in ChatMessage.FROST_AUTHORED_TYPES
+                        chatMessage.messageType in ChatMessage.FROST_AUTHORED_TYPES ||
+                        chatMessage.messageType in ChatMessage.AGENT_NOTICE_TYPES
                     ) {
                         withStyle(
                             SpanStyle(color = ProfileColor.fromPublicKey(chatMessage.senderPublicKey))
@@ -1221,7 +1325,12 @@ private fun RitualNotice(
                         append(" ")
                     }
 
-                    append(chatMessage.content)
+                    val bodyText = if (chatMessage.messageType in ChatMessage.AGENT_NOTICE_TYPES) {
+                        AgentNotices.stripLeadingStatusEmoji(chatMessage.content)
+                    } else {
+                        chatMessage.content
+                    }
+                    append(bodyText)
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = tint
