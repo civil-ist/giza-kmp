@@ -109,6 +109,7 @@ import mobi.giza.compose.ui.theme.spacing
 import mobi.giza.compose.ui.composable.widgets.Decorative
 import mobi.giza.compose.nostr.AgentApprovals
 import mobi.giza.compose.nostr.AgentNotices
+import mobi.giza.compose.nostr.ChatMarkdown
 import mobi.giza.compose.nostr.ChatThreads
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableLongStateOf
@@ -711,11 +712,25 @@ fun ChatTranscript(
                                             }
                                         }
 
+                                        val isRichMarkdown = remember(localChatMessage.chatMessage.content) {
+                                            ChatMarkdown.hasRichBlockFormatting(localChatMessage.chatMessage.content)
+                                        }
                                         Box {
                                             Card(
                                                 modifier = Modifier.widthIn(
-                                                    max = screenWidth * 0.8f
+                                                    max = if (!localChatMessage.chatMessage.isUserMessage && isRichMarkdown) {
+                                                        screenWidth * 0.92f
+                                                    } else {
+                                                        screenWidth * 0.8f
+                                                    }
                                                 ).wrapContentWidth(),
+                                                colors = if (!localChatMessage.chatMessage.isUserMessage && isRichMarkdown) {
+                                                    CardDefaults.cardColors(
+                                                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                                                    )
+                                                } else {
+                                                    CardDefaults.cardColors()
+                                                },
                                                 onClick = {
                                                     if (canOpenActions) {
                                                         viewModel.openMessageActions(localChatMessage.chatMessage.id)
@@ -770,15 +785,10 @@ fun ChatTranscript(
                                                     }
 
                                                     SelectionContainer {
-
-                                                        Text(
-                                                            text = formatChatContentWithMentions(
-                                                                content = localChatMessage.chatMessage.content,
-                                                                resolveName = viewModel::nameFor,
-                                                            ),
-                                                            style = MaterialTheme.typography.bodyMedium
+                                                        ChatMarkdownText(
+                                                            content = localChatMessage.chatMessage.content,
+                                                            resolveName = viewModel::nameFor,
                                                         )
-
                                                     }
 
                                                     Row(

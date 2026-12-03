@@ -422,34 +422,24 @@ private fun ThreadMessageCard(
         ProfileColor.fromPublicKey(localChatMessage.chatMessage.senderPublicKey)
     }
 
+    val isFlatIncomingReply = !isRoot && !localChatMessage.chatMessage.isUserMessage
+
     Box(modifier = Modifier.fillMaxWidth()) {
-        Card(
-            modifier = Modifier
-                .fillMaxWidth()
-                .hoverable(interactionSource),
-            onClick = {
-                if (canCopy) {
-                    menuExpanded = true
-                }
-            },
-            colors = CardDefaults.cardColors(
-                containerColor = if (isRoot) {
-                    MaterialTheme.colorScheme.surfaceContainerHigh
-                } else {
-                    MaterialTheme.colorScheme.surfaceContainerLow
-                },
-            ),
-        ) {
+        if (isFlatIncomingReply) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(MaterialTheme.spacing.space125),
-                verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.space50),
+                    .hoverable(interactionSource)
+                    .padding(
+                        horizontal = MaterialTheme.spacing.space50,
+                        vertical = MaterialTheme.spacing.space75,
+                    ),
+                verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.space75),
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.space75),
                 ) {
                     Text(
                         text = authorName,
@@ -457,9 +447,14 @@ private fun ThreadMessageCard(
                         style = MaterialTheme.typography.labelMedium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = localChatMessage.chatMessage.createdAt.toFormattedTimeAndDateString(),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.weight(1f),
                     )
-                    if (canCopy && isHovered) {
+                    if (canCopy) {
                         IconButton(onClick = onCopy) {
                             Icon(
                                 imageVector = Icons.Default.ContentCopy,
@@ -472,20 +467,75 @@ private fun ThreadMessageCard(
                 }
 
                 SelectionContainer {
-                    Text(
-                        text = formatChatContentWithMentions(
-                            content = localChatMessage.chatMessage.content,
-                            resolveName = viewModel::nameFor,
-                        ),
-                        style = MaterialTheme.typography.bodyMedium,
+                    ChatMarkdownText(
+                        content = localChatMessage.chatMessage.content,
+                        resolveName = viewModel::nameFor,
+                        modifier = Modifier.fillMaxWidth(),
                     )
                 }
+            }
+        } else {
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .hoverable(interactionSource),
+                onClick = {
+                    if (canCopy) {
+                        menuExpanded = true
+                    }
+                },
+                colors = CardDefaults.cardColors(
+                    containerColor = if (isRoot) {
+                        MaterialTheme.colorScheme.surfaceContainerHigh
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerLow
+                    },
+                ),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(MaterialTheme.spacing.space125),
+                    verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.space50),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = authorName,
+                            color = authorColor,
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (canCopy && isHovered) {
+                            IconButton(onClick = onCopy) {
+                                Icon(
+                                    imageVector = Icons.Default.ContentCopy,
+                                    contentDescription = stringResource(Res.string.copy_message),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                    }
 
-                Text(
-                    text = localChatMessage.chatMessage.createdAt.toFormattedTimeAndDateString(),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                    SelectionContainer {
+                        ChatMarkdownText(
+                            content = localChatMessage.chatMessage.content,
+                            resolveName = viewModel::nameFor,
+                        )
+                    }
+
+                    Text(
+                        text = localChatMessage.chatMessage.createdAt.toFormattedTimeAndDateString(),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
         }
 
