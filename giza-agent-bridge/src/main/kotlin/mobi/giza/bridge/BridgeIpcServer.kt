@@ -32,6 +32,7 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 
 /**
@@ -343,21 +344,50 @@ class BridgeIpcServer(
             ?: return errorJson(id, "missing text")
         val threadRootEventId = req["thread_root_event_id"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
         val noticeKind = req["notice_kind"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+        val approval = req["approval"]?.let { elem ->
+            runCatching {
+                val obj = elem.jsonObject
+                val requestId = obj["request_id"]?.jsonPrimitive?.contentOrNull
+                    ?: throw IllegalArgumentException("approval.request_id is required")
+                val command = obj["command"]?.jsonPrimitive?.contentOrNull
+                    ?: throw IllegalArgumentException("approval.command is required")
+                val reason = obj["reason"]?.jsonPrimitive?.contentOrNull ?: ""
+                val choices = obj["choices"]?.jsonArray?.map {
+                    it.jsonPrimitive.contentOrNull
+                        ?: throw IllegalArgumentException("approval.choices entries must be strings")
+                } ?: BridgeProfileEngine.VALID_APPROVAL_CHOICES
+                val expiresAt = obj["expires_at"]?.let { expElem ->
+                    expElem.jsonPrimitive.longOrNull
+                        ?: throw IllegalArgumentException("approval.expires_at must be an integer unix timestamp")
+                }
+                BridgeApprovalPrompt(
+                    requestId = requestId,
+                    command = command,
+                    reason = reason,
+                    choices = choices,
+                    expiresAt = expiresAt,
+                )
+            }.getOrElse { err ->
+                return errorJson(id, "invalid approval payload: ${err.message}")
+            }
+        }
         val (name, engine) = lookupEngine(rawName)
         if (name == null) return errorJson(id, "invalid profile name: $rawName")
         if (engine == null) return errorJson(id, "profile not loaded: $name")
         return runCatching {
-            val sent = engine.sendMessage(
+            val sent = engine.sendMessageWithReceipt(
                 roomId = roomId,
                 text = text,
                 threadRootEventId = threadRootEventId,
                 noticeKind = noticeKind,
+                approval = approval,
             )
             buildJsonObject {
                 if (id != null) put("id", id)
                 put("ok", true)
                 put("type", "ack")
-                put("event_id", sent.id)
+                put("event_id", sent.groupEvent.id)
+                put("rumor_id", sent.rumorId)
             }
         }.getOrElse { err -> errorJson(id, err.message ?: "send failed") }
     }

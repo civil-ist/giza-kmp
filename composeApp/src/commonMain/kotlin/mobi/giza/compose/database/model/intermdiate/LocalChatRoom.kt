@@ -159,6 +159,20 @@ data class LocalChatRoom(
             }
         }
 
+        if (lastChatMessage.messageType == ChatMessage.TYPE_AGENT_APPROVAL) {
+            val summary = mobi.giza.compose.nostr.AgentApprovals.previewText(lastChatMessage.content)
+            return "${nameFor(lastChatMessage.senderPublicKey)}: $summary"
+        }
+
+        if (lastChatMessage.messageType == ChatMessage.TYPE_AGENT_APPROVAL_REPLY) {
+            val summary = mobi.giza.compose.nostr.AgentApprovals.replyPreviewText(lastChatMessage.content)
+            return if (lastChatMessage.isUserMessage) {
+                "You: $summary"
+            } else {
+                "${nameFor(lastChatMessage.senderPublicKey)}: $summary"
+            }
+        }
+
         if (lastChatMessage.messageType == ChatMessage.TYPE_DIRECT_MESSAGE &&
             lastChatMessage.content.isBlank()
         ) {

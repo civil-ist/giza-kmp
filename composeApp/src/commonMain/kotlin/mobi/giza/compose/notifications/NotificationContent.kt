@@ -101,7 +101,12 @@ object NotificationContent {
                     messageId = line.id,
                     senderPublicKey = line.senderPublicKey,
                     senderName = senderName(room, line.senderPublicKey) ?: knownNames[line.senderPublicKey] ?: strings.unknownSender.takeIf { category == NotificationCategory.Messages },
-                    text = if (category == NotificationCategory.Messages && !showMessageText) strings.newMessage else line.content,
+                    text = when {
+                        category == NotificationCategory.Messages && !showMessageText -> strings.newMessage
+                        line.messageType == ChatMessage.TYPE_AGENT_APPROVAL ->
+                            mobi.giza.compose.nostr.AgentApprovals.previewText(line.content)
+                        else -> line.content
+                    },
                     at = line.createdAt,
                 )
             },

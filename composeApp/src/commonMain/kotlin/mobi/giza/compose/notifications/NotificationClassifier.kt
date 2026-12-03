@@ -40,6 +40,7 @@ object NotificationClassifier {
         Line.TYPE_SHARE_REFRESH_APPROVAL_NEEDED,
         Line.TYPE_SHARE_REPAIR_APPROVAL_NEEDED,
         Line.TYPE_FROST_APPROVAL_NEEDED,
+        Line.TYPE_AGENT_APPROVAL,
     )
 
     /** The end of something, or a change in who is in the group. Not the steps in between. */
@@ -128,6 +129,7 @@ object NotificationClassifier {
         Line.TYPE_AGENT_LIFECYCLE,
         Line.TYPE_AGENT_PROGRESS,
         Line.TYPE_AGENT_WARNING,
+        Line.TYPE_AGENT_APPROVAL_REPLY,
     )
 
     /** [line]'s category, or null for a line that never notifies. */

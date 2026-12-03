@@ -33,7 +33,7 @@ private const val CHAT_ROOM_WITH_LAST_MESSAGE =
         "LEFT JOIN ChatMessage AS lastMessage ON lastMessage.id = COALESCE((" +
         "SELECT id FROM ChatMessage " +
         "WHERE chatRoomId = ChatRoom.id AND deletedAt IS NULL " +
-        "AND messageType NOT IN ('agentLifecycle', 'agentProgress') " +
+        "AND messageType NOT IN ('agentLifecycle', 'agentProgress', 'agentApprovalReply') " +
         "ORDER BY createdAt DESC, id DESC LIMIT 1" +
         "), (" +
         "SELECT id FROM ChatMessage " +

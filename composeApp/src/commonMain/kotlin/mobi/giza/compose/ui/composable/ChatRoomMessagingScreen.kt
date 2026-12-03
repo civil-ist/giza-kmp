@@ -111,7 +111,12 @@ import mobi.giza.compose.ui.view.model.ChatRoomMessagingViewModel
 import mobi.giza.compose.ui.view.state.ChatRoomMessagingUIState
 import mobi.giza.compose.ui.view.state.ProposalFilter
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
+import mobi.giza.compose.nostr.AgentApprovals
 import mobi.giza.compose.ui.composable.widgets.chat.ChatTranscript
+import mobi.giza.compose.ui.composable.widgets.chat.PendingApprovalStrip
+import androidx.compose.runtime.mutableLongStateOf
+import kotlin.time.Clock
+import kotlinx.coroutines.delay
 import mobi.giza.compose.ui.theme.spacing
 import mobi.giza.compose.ui.composable.widgets.Decorative
 import mobi.giza.compose.resources.Res
@@ -318,6 +323,46 @@ fun ChatRoomMessagingScreen(
                                         }
                                     )
                                 }
+                            }
+
+                            val roomMessages = (chatMessageListViewModel.chatMessageListUIState as? ChatMessageListUIState.Loaded)
+                                ?.chatMessageList
+                                .orEmpty()
+                            val roomApprovalDecisions = remember(roomMessages) {
+                                AgentApprovals.resolveDecisions(roomMessages)
+                            }
+                            var approvalClockEpochSec by remember { mutableLongStateOf(Clock.System.now().epochSeconds) }
+                            val pendingRoomApprovals = remember(roomMessages, roomApprovalDecisions, approvalClockEpochSec) {
+                                AgentApprovals.pendingApprovals(
+                                    messages = roomMessages,
+                                    decisions = roomApprovalDecisions,
+                                    nowEpochSec = approvalClockEpochSec,
+                                )
+                            }
+                            val nextRoomApprovalExpiry = remember(pendingRoomApprovals) {
+                                pendingRoomApprovals.mapNotNull { it.request.expiresAtEpochSec }.minOrNull()
+                            }
+                            LaunchedEffect(nextRoomApprovalExpiry) {
+                                val target = nextRoomApprovalExpiry ?: return@LaunchedEffect
+                                val waitMs = ((target - Clock.System.now().epochSeconds).coerceAtLeast(0L) + 1L) * 1000L
+                                delay(waitMs)
+                                approvalClockEpochSec = Clock.System.now().epochSeconds
+                            }
+                            if (pendingRoomApprovals.isNotEmpty()) {
+                                val firstThreadRoot = pendingRoomApprovals.first().message.chatMessage.threadRootEventId
+                                PendingApprovalStrip(
+                                    pending = pendingRoomApprovals,
+                                    onOpenItem = firstThreadRoot?.let { root ->
+                                        { chatMessageListViewModel.openThread(root) }
+                                    },
+                                    onDeny = { item ->
+                                        chatMessageListViewModel.sendAgentApprovalDecision(
+                                            promptMessage = item.message,
+                                            request = item.request,
+                                            choice = AgentApprovals.ApprovalChoice.DENY,
+                                        )
+                                    },
+                                )
                             }
 
                             val directMessageRecipient = chatMessageListViewModel.directMessageRecipient

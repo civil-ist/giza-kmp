@@ -942,4 +942,150 @@ class GizaBridgeIntegrationTest {
             tempDir.toFile().deleteRecursively()
         }
     }
+
+    @Test
+    fun `approval prompts emit structured tags and directed approval replies route strictly to addressed agent`(): Unit = runBlocking {
+        val tempDirA = Files.createTempDirectory("giza-bridge-approval-a-")
+        val tempDirB = Files.createTempDirectory("giza-bridge-approval-b-")
+        try {
+            val transport = InMemoryNostrTransport()
+            val kemal = NostrSignerInternal(KeyPair())
+            val kemalHex = kemal.pubKey.lowercase()
+            val deliveredA = mutableListOf<BridgeInboundMessage>()
+            val deliveredB = mutableListOf<BridgeInboundMessage>()
+
+            val g = CurrentProfileGroupFactory.createGroup(
+                signer = kemal,
+                nostrGroupId = RandomInstance.bytes(32),
+                relays = listOf("wss://relay.twentyone.ist"),
+                profile = GroupProfileV1(name = "Panel Room", description = ""),
+            )
+            val panelRoomId = g.roomId().lowercase()
+
+            val agentA = BridgeProfileEngine(
+                config = BridgeProfileConfig(
+                    name = "pr-gpt",
+                    privateKeyHex = KeyPair().privKey!!.toHexKey(),
+                    relays = listOf("wss://relay.twentyone.ist"),
+                    allowedUsersHex = setOf(kemalHex),
+                    allowedGroupsHex = setOf(panelRoomId),
+                    requireMention = true,
+                    stateDir = tempDirA,
+                ),
+                transport = transport,
+                onInboundMessage = { deliveredA += it },
+            )
+            val agentB = BridgeProfileEngine(
+                config = BridgeProfileConfig(
+                    name = "pr-glm",
+                    privateKeyHex = KeyPair().privKey!!.toHexKey(),
+                    relays = listOf("wss://relay.twentyone.ist"),
+                    allowedUsersHex = setOf(kemalHex),
+                    allowedGroupsHex = setOf(panelRoomId),
+                    requireMention = true,
+                    stateDir = tempDirB,
+                ),
+                transport = transport,
+                onInboundMessage = { deliveredB += it },
+            )
+            val kp1 = agentA.ensureActiveKeyPackage()!!
+            val kp2 = agentB.ensureActiveKeyPackage()!!
+            val addBoth = g.addMembers(listOf(kp1.decodedKeyPackageTlsBytes(), kp2.decodedKeyPackageTlsBytes()))
+            assertNotNull(agentA.handleGiftWrap(buildGiftWrappedWelcome(kemal, agentA.pubkeyHex, addBoth.welcomeBytes!!, kp1.id, listOf("wss://relay.twentyone.ist"))))
+            assertNotNull(agentB.handleGiftWrap(buildGiftWrappedWelcome(kemal, agentB.pubkeyHex, addBoth.welcomeBytes!!, kp2.id, listOf("wss://relay.twentyone.ist"))))
+
+            val threadRoot = "c".repeat(64)
+            val prompt = BridgeApprovalPrompt(
+                requestId = "req-a7c3-9901",
+                command = "python3 -c \"print('ok')\"",
+                reason = "script execution via -e/-c flag",
+                choices = listOf("once", "session", "deny"),
+                expiresAt = 1_900_000_000L,
+            )
+            val receipt = agentA.sendMessageWithReceipt(
+                roomId = panelRoomId,
+                text = "Approval needed (req-a7c3)",
+                threadRootEventId = threadRoot,
+                approval = prompt,
+            )
+            assertTrue(receipt.rumorId.length == 64)
+            val appEvent = decryptChatAppEvent(g, receipt.groupEvent)
+            assertTrue(appEvent.tags.any { it.size >= 2 && it[0] == "giza-approval" && it[1] == "req-a7c3-9901" })
+            assertTrue(appEvent.tags.any { it.size >= 2 && it[0] == "giza-approval-choices" && it[1] == "once,session,deny" })
+            assertTrue(appEvent.tags.any { it.size >= 2 && it[0] == "giza-approval-command" && it[1] == "python3 -c \"print('ok')\"" })
+            assertTrue(appEvent.tags.any { it.size >= 2 && it[0] == "giza-approval-expires" && it[1] == "1900000000" })
+
+            // Reject mutually exclusive notice_kind + approval and choices missing deny.
+            assertFailsWith<IllegalArgumentException> {
+                agentA.sendMessageWithReceipt(panelRoomId, "bad", noticeKind = "warning", approval = prompt)
+            }
+            assertFailsWith<IllegalArgumentException> {
+                agentA.sendMessageWithReceipt(panelRoomId, "bad", approval = prompt.copy(choices = listOf("once")))
+            }
+
+            // Feed agentA's outbound message to agentB too so MLS epochs stay aligned.
+            agentB.handleGroupEvent(receipt.groupEvent)
+
+            // Human sends a structured giza-approval-reply addressed strictly to agentA (no @mention text).
+            val replyRumor = RumorAssembler.assembleRumor(
+                pubKey = kemalHex,
+                ev = EventTemplate(
+                    createdAt = TimeUtils.now(),
+                    kind = ChatEvent.KIND,
+                    tags = arrayOf(
+                        arrayOf("e", threadRoot, "", "root"),
+                        arrayOf("e", receipt.rumorId, "", "reply"),
+                        arrayOf("p", agentA.pubkeyHex),
+                        arrayOf("giza-approval-reply", "req-a7c3-9901", "once"),
+                    ),
+                    content = "Approved once (req-a7c3)",
+                ),
+            )
+            val replyGroupEvent = NostrSignerInternal(KeyPair()).sign(
+                GroupEvent.build(
+                    encryptedContentBase64 = GroupEventEncryption.encrypt(
+                        g.encrypt(MarmotAppEvent.fromEvent(replyRumor).encodeToPayload()),
+                        g.exporterSecret(),
+                    ),
+                    nostrGroupId = g.routingId(),
+                )
+            )
+            agentA.handleGroupEvent(replyGroupEvent)
+            agentB.handleGroupEvent(replyGroupEvent)
+
+            assertEquals(1, deliveredA.size)
+            assertEquals(0, deliveredB.size)
+            assertEquals("req-a7c3-9901", deliveredA.single().approvalReply?.requestId)
+            assertEquals("once", deliveredA.single().approvalReply?.choice)
+            assertEquals(agentA.pubkeyHex, deliveredA.single().approvalReply?.targetPubkey)
+            assertEquals(receipt.rumorId, deliveredA.single().replyToEventId)
+
+            // Bare "/approve" in a multi-agent room with requireMention=true must NOT be delivered to either agent.
+            val bareApproveRumor = RumorAssembler.assembleRumor(
+                pubKey = kemalHex,
+                ev = EventTemplate(
+                    createdAt = TimeUtils.now(),
+                    kind = ChatEvent.KIND,
+                    tags = arrayOf(arrayOf("e", threadRoot, "", "root")),
+                    content = "/approve",
+                ),
+            )
+            val bareEvent = NostrSignerInternal(KeyPair()).sign(
+                GroupEvent.build(
+                    encryptedContentBase64 = GroupEventEncryption.encrypt(
+                        g.encrypt(MarmotAppEvent.fromEvent(bareApproveRumor).encodeToPayload()),
+                        g.exporterSecret(),
+                    ),
+                    nostrGroupId = g.routingId(),
+                )
+            )
+            agentA.handleGroupEvent(bareEvent)
+            agentB.handleGroupEvent(bareEvent)
+            assertEquals(1, deliveredA.size)
+            assertEquals(0, deliveredB.size)
+        } finally {
+            tempDirA.toFile().deleteRecursively()
+            tempDirB.toFile().deleteRecursively()
+        }
+    }
 }
