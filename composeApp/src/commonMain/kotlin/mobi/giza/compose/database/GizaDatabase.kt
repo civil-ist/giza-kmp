@@ -242,7 +242,7 @@ val GENESIS_AT = Instant.fromEpochMilliseconds(1231006505000L)
         UnsignedNostrEvent::class,
         Zap::class
     ],
-    version = 55,
+    version = 56,
     autoMigrations = [
         // v2 only adds the DkgSession/DkgParticipantMessage tables, so Room can
         // generate the migration itself — nothing existing changes shape.
@@ -572,6 +572,9 @@ val GENESIS_AT = Instant.fromEpochMilliseconds(1231006505000L)
         // draws as `{name}` (docs/group-name-braces.md, Phase 3). v53's body again, since v53
         // has already run on every device that is at 54.
         AutoMigration(from = 54, to = 55, spec = MarmotGroupBareNameMigrationSpec::class),
+        // v56 adds the nullable indexed ChatMessage.threadRootEventId column so kind:9
+        // group replies carrying a NIP-10 root marker group into Slack-style threads.
+        AutoMigration(from = 55, to = 56),
     ]
 )
 @ConstructedBy(GizaDatabaseConstructor::class)

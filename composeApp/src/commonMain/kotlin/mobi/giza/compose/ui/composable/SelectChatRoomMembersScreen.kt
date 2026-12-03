@@ -11,14 +11,18 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.NavigateNext
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.BottomAppBar
 import androidx.compose.material3.Card
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -160,6 +164,33 @@ fun SelectChatRoomMembersScreen(
                     Column(
                         modifier = Modifier.padding(innerPadding).readableContent().fillMaxSize()
                     ) {
+                        OutlinedTextField(
+                            value = selectChatRoomMembersViewModel.searchQuery,
+                            onValueChange = { selectChatRoomMembersViewModel.updateSearchQuery(it) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(
+                                    horizontal = MaterialTheme.spacing.space125,
+                                    vertical = MaterialTheme.spacing.space100,
+                                ),
+                            singleLine = true,
+                            placeholder = { Text("Search name or paste npub...") },
+                            leadingIcon = { Icon(Icons.Default.Search, contentDescription = "Search") },
+                            trailingIcon = if (selectChatRoomMembersViewModel.searchQuery.isNotEmpty()) {
+                                {
+                                    IconButton(onClick = { selectChatRoomMembersViewModel.updateSearchQuery("") }) {
+                                        Icon(Icons.Default.Close, contentDescription = "Clear search")
+                                    }
+                                }
+                            } else {
+                                null
+                            },
+                        )
+
+                        val displayedProfiles = selectChatRoomMembersViewModel.visibleProfiles(
+                            selectChatRoomMembersUIState.profiles
+                        )
+
                         if (!selectChatRoomMembersViewModel.canMakeAGroup()) {
                             Column(
                                 modifier = Modifier.weight(1f).fillMaxWidth().padding(MaterialTheme.spacing.space250),
@@ -205,7 +236,7 @@ fun SelectChatRoomMembersScreen(
                                 verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.space125)
                             ) {
                                 items(
-                                    items = selectChatRoomMembersUIState.profiles,
+                                    items = displayedProfiles,
                                     key = { it.publicKey }
                                 ) { profile ->
                                     val isSelected = selectChatRoomMembersViewModel.isSelected(profile.publicKey)

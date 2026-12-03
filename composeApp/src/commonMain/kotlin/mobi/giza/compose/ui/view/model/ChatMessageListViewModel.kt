@@ -19,17 +19,21 @@ import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip17Dm.settings.DmRelayListEvent
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.launch
 import mobi.giza.compose.database.model.NegentropySynchronizeRequest
 import mobi.giza.compose.database.model.Participant
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
+import mobi.giza.compose.database.model.intermdiate.LocalParticipant
 import mobi.giza.compose.database.model.types.DkgApprovalStep
 import mobi.giza.compose.database.model.types.DkgRitualStage
 import mobi.giza.compose.database.model.types.FrostSigningSubject
 import mobi.giza.compose.database.model.types.SynchronizationFilter
 import mobi.giza.compose.extensions.shortened
 import mobi.giza.compose.managers.FrostSigningManager
+import mobi.giza.compose.nostr.ChatThreads
 import mobi.giza.compose.nostr.MemberProfileSync
 import mobi.giza.compose.nostr.Nip17Filters
 import mobi.giza.compose.nostr.Relays
@@ -67,6 +71,10 @@ class ChatMessageListViewModel(
 
     /** The message whose actions are open, or null. One at a time. */
     var openMessageActionsFor: Long? by mutableStateOf(null)
+        private set
+
+    /** The root `marmotInnerEventId` of the currently open Slack-style thread pane, or null. */
+    var activeThreadRootEventId: HexKey? by mutableStateOf(null)
         private set
 
     /**
@@ -186,10 +194,45 @@ class ChatMessageListViewModel(
         openMessageActionsFor = chatMessageId
     }
 
+    fun openThread(rootEventId: HexKey) {
+        val normalized = ChatThreads.normalizeEventIdOrNull(rootEventId) ?: return
+        activeThreadRootEventId = normalized
+        openMessageActionsFor = null
+    }
+
+    fun closeThread() {
+        activeThreadRootEventId = null
+    }
+
+    /**
+     * Resolves the currently open thread (including a brand-new thread with zero replies)
+     * from a loaded transcript snapshot.
+     */
+    fun resolveActiveThread(
+        partitioned: ChatThreads.PartitionedTranscript,
+    ): ChatThreads.ThreadData? {
+        val rootId = activeThreadRootEventId ?: return null
+        partitioned.threadsByRootId[rootId]?.let { return it }
+        val root = partitioned.mainMessages.firstOrNull {
+            ChatThreads.normalizeEventIdOrNull(it.chatMessage.marmotInnerEventId) == rootId
+        } ?: return null
+        return ChatThreads.ThreadData(
+            root = root,
+            replies = emptyList(),
+            lastReplyAt = root.chatMessage.createdAt,
+        )
+    }
+
+    /** Live room membership and profiles, updated while this conversation stays open. */
+    var participants: List<LocalParticipant> by mutableStateOf(localChatRoom.localParticipants)
+        private set
+
+    private var participantsObserver: Job? = null
+
     /** The member behind a pubkey, if they are in this room. */
     fun participantFor(publicKey: HexKey?): Participant? =
         publicKey?.let { key ->
-            localChatRoom.localParticipants
+            participants
                 .map { it.participant }
                 .firstOrNull { it.participantPublicKey == key }
         }
@@ -204,7 +247,7 @@ class ChatMessageListViewModel(
     fun nameFor(publicKey: HexKey?): String {
         if (publicKey == null) return "someone"
 
-        return localChatRoom.localParticipants
+        return participants
             .firstOrNull { it.participant.participantPublicKey == publicKey }
             ?.profile
             ?.humanReadableNameOrPubkey()
@@ -214,11 +257,26 @@ class ChatMessageListViewModel(
     fun initiate() {
         logger.d("init")
         scheduleSynchronization()
+        observeParticipants()
         observeChatRoomFeed()
         observeProposalsAwaitingYou()
         observeCeremoniesAwaitingYou()
         askForGroupHistory()
         resumeSigningSessions()
+    }
+
+    private fun observeParticipants() {
+        if (participantsObserver != null) return
+        participantsObserver = viewModelScope.launch(Dispatchers.IO) {
+            chatRepository.observeChatRoomListByPublicKey(localChatRoom.chatRoom.userPublicKey)
+                .mapNotNull { rooms ->
+                    rooms.firstOrNull { it.chatRoom.id == localChatRoom.chatRoom.id }?.localParticipants
+                }
+                .distinctUntilChanged()
+                .collect { updated ->
+                    participants = updated
+                }
+        }
     }
 
     /**
@@ -457,6 +515,23 @@ class ChatMessageListViewModel(
                     text = text,
                     localChatRoom = localChatRoom,
                     directMessageRecipientPublicKey = recipient?.participantPublicKey
+                )
+            }
+        }
+    }
+
+    fun sendThreadReply(rootEventId: HexKey, textFieldState: TextFieldState) {
+        val normalizedRoot = ChatThreads.normalizeEventIdOrNull(rootEventId) ?: return
+        if (textFieldState.text.isNotBlank()) {
+            val text = textFieldState.text.toString()
+            textFieldState.clearText()
+
+            viewModelScope.launch(Dispatchers.IO) {
+                chatRepository.sendChatMessage(
+                    text = text,
+                    localChatRoom = localChatRoom,
+                    directMessageRecipientPublicKey = null,
+                    threadRootEventId = normalizedRoot,
                 )
             }
         }

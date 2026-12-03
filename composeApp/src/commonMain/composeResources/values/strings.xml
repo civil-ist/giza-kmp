@@ -1034,4 +1034,26 @@
     <string name="group_host_key_copied">Group host key copied</string>
     <string name="sign_in_with_external_signer">Sign in with external signer</string>
     <string name="recognised_as_an_external_signer">External signer on this device. Your key stays in the signer app and never enters Giza.</string>
+    <string name="copy_message">Copy message</string>
+    <string name="message_copied">Message copied</string>
+    <string name="remove_mention">Remove mention of %1$s</string>
+    <string name="search_name_nip05_or_npub">Search name, NIP-05, or paste npub…</string>
+    <string name="clear_search">Clear search</string>
+    <string name="ready_to_invite">Ready to invite</string>
+    <string name="invite_contact_ready">Ready</string>
+    <string name="invite_contacts_count">%1$d contacts</string>
+    <string name="invite_contacts_count_ready">%1$d contacts · %2$d ready</string>
+    <string name="invite_contacts_showing_of">Showing %1$d of %2$d</string>
+    <string name="invite_contacts_one_match">1 match</string>
+    <string name="invite_contacts_n_matches">%1$d matches</string>
+    <string name="no_matching_contacts">No matching contacts</string>
+    <string name="show_all_contacts">Show all contacts</string>
+    <string name="reply_in_thread">Reply in thread</string>
+    <string name="thread_title">Thread</string>
+    <string name="close_thread">Close thread</string>
+    <string name="thread_one_reply">1 reply</string>
+    <string name="thread_n_replies">%1$d replies</string>
+    <string name="thread_reply_placeholder">Reply in thread…</string>
+    <string name="thread_no_replies_yet">No replies yet. Start the thread below.</string>
+    <string name="thread_reply_summary">%1$s · %2$s</string>
 </resources>

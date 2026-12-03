@@ -242,6 +242,10 @@ interface ChatRepository {
         roomProfile: MarmotProfile = MarmotProfile.LEGACY,
     ): Flow<MarmotKeyPackage?>
 
+    suspend fun getPublicKeysWithMarmotKeyPackage(
+        roomProfile: MarmotProfile = MarmotProfile.CURRENT,
+    ): Set<HexKey> = emptySet()
+
     /**
      * Creates a NIP-17 group: participants and a room, no MLS group. Membership is
      * the p-tag set carried by each message, so there is nothing to invite anyone to.
@@ -374,7 +378,8 @@ interface ChatRepository {
         text: String,
         localChatRoom: LocalChatRoom,
         messageType: Kind = ChatMessageEvent.KIND,
-        directMessageRecipientPublicKey: HexKey? = null
+        directMessageRecipientPublicKey: HexKey? = null,
+        threadRootEventId: HexKey? = null,
     )
 
     fun updateChatRoomSubject(publicKey: String, subject: String): ChatRoom?
@@ -695,7 +700,8 @@ interface ChatRepository {
                 text: String,
                 localChatRoom: LocalChatRoom,
                 messageType: Kind,
-                directMessageRecipientPublicKey: HexKey?
+                directMessageRecipientPublicKey: HexKey?,
+                threadRootEventId: HexKey?,
             ) {
                 // TODO("Not yet implemented")
             }

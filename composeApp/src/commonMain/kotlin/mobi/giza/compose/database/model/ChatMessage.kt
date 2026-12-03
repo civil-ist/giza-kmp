@@ -98,7 +98,7 @@ internal val deferredRemoteDirectMessageMutex = Mutex()
     // room, and re-reads all of them each time a message lands anywhere. Without
     // this that is a scan of every message this device holds, per room, per
     // arrival -- work that grows with the whole history rather than with the room.
-    indices = [Index("chatRoomId"), Index("expiresAt")],
+    indices = [Index("chatRoomId"), Index("expiresAt"), Index("threadRootEventId")],
 )
 data class ChatMessage(
     @PrimaryKey(autoGenerate = true)
@@ -114,6 +114,13 @@ data class ChatMessage(
 
     val replyToMessageId: Long? = null,
     val quotedMessageId: Long? = null,
+
+    /**
+     * The `marmotInnerEventId` of the root group message this reply belongs to,
+     * parsed from a NIP-10 `["e", <root>, "", "root"]` tag on `kind:9` rumors,
+     * or null for top-level channel messages.
+     */
+    val threadRootEventId: HexKey? = null,
 
     val content: String,
     val messageType: String = "message",
@@ -1465,6 +1472,9 @@ data class ChatMessage(
                 com.vitorpamplona.quartz.nip59Giftwrap.seals.SealEvent.KIND -> null
 
                 ChatEvent.KIND -> {
+                    val threadRoot = mobi.giza.compose.nostr.ChatThreads
+                        .extractThreadRootEventId(event.tags)
+                        ?.takeUnless { it.equals(marmotInnerEventId, ignoreCase = true) }
                     ChatMessage(
                         giftWrapPayloadId = null,
                         messageType = "message",
@@ -1475,6 +1485,7 @@ data class ChatMessage(
                         chatRoomId = groupId,
                         createdAt = createdAt,
                         content = event.content, // TODO: Figure out what to do here...
+                        threadRootEventId = threadRoot,
                     )
                 }
                 // The group saying what key one of its rooms signs with, arriving

@@ -107,4 +107,24 @@ class SelectChatRoomMembersViewModelJvmTest {
         assertEquals(listOf(bob), loaded.profiles.map { it.publicKey })
         assertFalse(viewModel.canMakeAGroup(), "one other person is not enough for a group")
     }
+
+    @Test
+    fun `pasting an npub finds and selects a member outside the initial list`(): Unit = runBlocking {
+        val kimiNpub = "npub1qge04segrz06ytk563zajs6ujthf00pyhrnjnf8vj4dgnrzpxffqkms0cm"
+        val kimiHex = "0232fac328189fa22ed4d445d9435c92ee97bc24b8e729a4ec955a898c413252"
+        val viewModel = viewModel(bob)
+        viewModel.initiate()
+        viewModel.awaitLoaded()
+
+        viewModel.updateSearchQuery(kimiNpub)
+        withTimeout(5_000) {
+            while (viewModel.searchResults.isEmpty()) delay(10)
+        }
+        assertEquals(listOf(kimiHex), viewModel.searchResults.map { it.publicKey })
+
+        viewModel.toggleMember(kimiHex)
+        viewModel.updateSearchQuery("")
+        val visible = viewModel.visibleProfiles((viewModel.selectChatRoomMembersUIState as SelectChatRoomMembersUIState.Loaded).profiles)
+        assertEquals(kimiHex, visible.first().publicKey, "selected member stays pinned at top after clearing search")
+    }
 }

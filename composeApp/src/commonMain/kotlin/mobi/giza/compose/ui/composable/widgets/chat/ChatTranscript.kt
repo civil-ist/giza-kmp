@@ -3,7 +3,11 @@ package mobi.giza.compose.ui.composable.widgets.chat
 import mobi.giza.compose.ui.composable.DisappearsIcon
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -12,12 +16,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.filled.AccountTree
 import mobi.giza.compose.resources.open
 import mobi.giza.compose.resources.the_group_has_its_key_finish_setting_it_up
@@ -34,6 +40,7 @@ import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.RemoveModerator
@@ -43,6 +50,7 @@ import androidx.compose.material.icons.filled.FactCheck
 import androidx.compose.material.icons.filled.Draw
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Groups
@@ -62,30 +70,46 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
 import mobi.giza.compose.database.model.ChatMessage
 import mobi.giza.compose.database.model.intermdiate.LocalChatMessage
 import mobi.giza.compose.extensions.shortened
 import mobi.giza.compose.extensions.toFormattedTimeAndDateString
+import mobi.giza.compose.ui.composable.widgets.LocalSnackbarHostState
 import mobi.giza.compose.ui.composable.widgets.profile.ProfileColor
 import mobi.giza.compose.ui.view.model.ChatMessageListViewModel
 import mobi.giza.compose.ui.view.state.ChatMessageListUIState
 import mobi.giza.compose.ui.theme.spacing
 import mobi.giza.compose.ui.composable.widgets.Decorative
+import mobi.giza.compose.nostr.ChatThreads
 import mobi.giza.compose.resources.Res
+import mobi.giza.compose.resources.copy_message
+import mobi.giza.compose.resources.message_copied
+import mobi.giza.compose.resources.reply_in_thread
 import mobi.giza.compose.resources.the_key_ceremony_for_needs_you
+import mobi.giza.compose.resources.thread_n_replies
+import mobi.giza.compose.resources.thread_one_reply
+import mobi.giza.compose.resources.thread_reply_summary
 import org.jetbrains.compose.resources.stringResource
 import mobi.giza.compose.resources.currently_no_messages_have_been_shared
 import mobi.giza.compose.resources.loading
@@ -138,6 +162,10 @@ fun ChatTranscript(
     /** Opens the room's proposals, all of them, whatever their state. */
     onOpenProposals: () -> Unit,
 ) {
+    val clipboardManager = LocalClipboardManager.current
+    val snackbarHostState = LocalSnackbarHostState.current
+    val coroutineScope = rememberCoroutineScope()
+    val copiedMessageNotice = stringResource(Res.string.message_copied)
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -172,6 +200,11 @@ fun ChatTranscript(
                             modifier = Modifier.height(MaterialTheme.spacing.space250)
                         )
                     } else {
+
+                        val partitioned = remember(chatRoomDetailMessageListUIState.chatMessageList) {
+                            ChatThreads.partitionTranscript(chatRoomDetailMessageListUIState.chatMessageList)
+                        }
+                        val isMlsGroup = viewModel.localChatRoom.chatRoom.mlsGroupState != null
 
                         // Which request lines are still asking something of the
                         // reader. Read off the transcript rather than the session
@@ -267,7 +300,7 @@ fun ChatTranscript(
                                 }
                             }
                             items(
-                                items = chatRoomDetailMessageListUIState.chatMessageList,
+                                items = partitioned.mainMessages,
                                 key = { it.chatMessage.id }
                             ) { localChatMessage ->
                                 // Not somebody's words -- see ChatMessage.DKG_TYPES.
@@ -478,147 +511,284 @@ fun ChatTranscript(
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     val screenWidth = maxWidth
+                                    val rowInteractionSource = remember { MutableInteractionSource() }
+                                    val isRowHovered by rowInteractionSource.collectIsHoveredAsState()
 
-                                    Row(
+                                    // Only somebody else's message, and only in a
+                                    // group -- a NIP-17 room has no audience for a
+                                    // message to be private from.
+                                    val canReplyPrivately =
+                                        isMlsGroup &&
+                                            !localChatMessage.chatMessage.isUserMessage &&
+                                            viewModel.participantFor(localChatMessage.chatMessage.senderPublicKey) != null
+                                    val threadRootId = if (ChatThreads.canStartThread(isMlsGroup, localChatMessage.chatMessage)) {
+                                        ChatThreads.normalizeEventIdOrNull(localChatMessage.chatMessage.marmotInnerEventId)
+                                    } else {
+                                        null
+                                    }
+                                    val threadData = threadRootId?.let { partitioned.threadsByRootId[it] }
+                                    val canReplyInThread = threadRootId != null
+                                    val canCopy = localChatMessage.chatMessage.content.isNotBlank()
+                                    val canOpenActions = canCopy || canReplyPrivately || canReplyInThread
+                                    val copyMessage: () -> Unit = {
+                                        val plain = formatChatMessageForClipboard(
+                                            content = localChatMessage.chatMessage.content,
+                                            resolveName = viewModel::nameFor,
+                                        )
+                                        clipboardManager.setText(AnnotatedString(plain))
+                                        viewModel.openMessageActions(null)
+                                        coroutineScope.launch {
+                                            snackbarHostState.currentSnackbarData?.dismiss()
+                                            snackbarHostState.showSnackbar(copiedMessageNotice)
+                                        }
+                                    }
+
+                                    Column(
                                         modifier = Modifier.fillMaxWidth(),
+                                        horizontalAlignment = if (localChatMessage.chatMessage.isUserMessage) {
+                                            Alignment.End
+                                        } else {
+                                            Alignment.Start
+                                        },
+                                    ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .hoverable(rowInteractionSource),
                                         horizontalArrangement = if (localChatMessage.chatMessage.isUserMessage) {
                                             Arrangement.End
                                         } else {
                                             Arrangement.Start
-                                        }
+                                        },
+                                        verticalAlignment = Alignment.Bottom,
                                     ) {
-                                        // Only somebody else's message, and only in a
-                                        // group -- a NIP-17 room has no audience for a
-                                        // message to be private from.
-                                        val canReplyPrivately =
-                                            viewModel.localChatRoom.chatRoom.mlsGroupState != null &&
-                                                !localChatMessage.chatMessage.isUserMessage &&
-                                                viewModel.participantFor(localChatMessage.chatMessage.senderPublicKey) != null
-
-                                        Card(
-                                            modifier = Modifier.widthIn(
-                                                max = screenWidth * 0.8f
-                                            ).wrapContentWidth(),
-                                            onClick = {
-                                                if (canReplyPrivately) {
-                                                    viewModel.openMessageActions(localChatMessage.chatMessage.id)
-                                                }
-                                            },
-                                        ) {
-                                            Column(
-                                                modifier = Modifier.padding(MaterialTheme.spacing.space125),
-                                                horizontalAlignment = if (localChatMessage.chatMessage.isUserMessage) {
-                                                    Alignment.End
-                                                } else {
-                                                    Alignment.Start
-                                                },
-                                                verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.space75)
-                                            ) {
-                                                if (localChatMessage.chatMessage.isUserMessage.not()) {
-                                                    Text(
-                                                        text = localChatMessage.profile?.humanReadableNameOrPubkey() ?: localChatMessage.chatMessage.senderPublicKey,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.MiddleEllipsis,
-                                                        color = ProfileColor.fromPublicKey(localChatMessage.chatMessage.senderPublicKey),
-                                                        style = MaterialTheme.typography.labelSmall
+                                        if (localChatMessage.chatMessage.isUserMessage && isRowHovered) {
+                                            if (canReplyInThread && threadRootId != null) {
+                                                IconButton(onClick = { viewModel.openThread(threadRootId) }) {
+                                                    Icon(
+                                                        imageVector = Icons.AutoMirrored.Filled.Reply,
+                                                        contentDescription = stringResource(Res.string.reply_in_thread),
+                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        modifier = Modifier.size(18.dp),
                                                     )
                                                 }
-
-                                                // A readable direct message must never
-                                                // pass for a public one. The label says
-                                                // who the other party is, since that is
-                                                // the thing a reader would otherwise
-                                                // assume was the whole room.
-                                                if (localChatMessage.chatMessage.messageType == ChatMessage.TYPE_DIRECT_MESSAGE) {
-                                                    Row(
-                                                        horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.relatedGap),
-                                                        verticalAlignment = Alignment.CenterVertically
-                                                    ) {
-                                                        Icon(
-                                                            Icons.Default.Lock,
-                                                            contentDescription = Decorative,
-                                                            modifier = Modifier.size(12.dp),
-                                                            tint = MaterialTheme.colorScheme.primary
-                                                        )
-                                                        Text(
-                                                            text = if (localChatMessage.chatMessage.isUserMessage) {
-                                                                stringResource(Res.string.private_to, viewModel.nameFor(localChatMessage.chatMessage.directMessageRecipientPublicKey))
-                                                            } else {
-                                                                stringResource(Res.string.private_to_you)
-                                                            },
-                                                            color = MaterialTheme.colorScheme.primary,
-                                                            style = MaterialTheme.typography.labelSmall
-                                                        )
-                                                    }
-                                                }
-
-                                                SelectionContainer {
-
-                                                    Text(
-                                                        text = localChatMessage.chatMessage.content,
-                                                        style = MaterialTheme.typography.bodyMedium
+                                            }
+                                            if (canCopy) {
+                                                IconButton(onClick = copyMessage) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.ContentCopy,
+                                                        contentDescription = stringResource(Res.string.copy_message),
+                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        modifier = Modifier.size(18.dp),
                                                     )
-
-                                                }
-
-                                                Row(
-                                                    horizontalArrangement = Arrangement.spacedBy(
-                                                        MaterialTheme.spacing.space125,
-                                                        Alignment.End
-                                                    ),
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                ) {
-                                                    Text(
-                                                        text = localChatMessage.chatMessage.createdAt.toFormattedTimeAndDateString(),
-                                                        style = MaterialTheme.typography.labelSmall
-                                                    )
-                                                    localChatMessage.chatMessage.expiresAt?.let { DisappearsIcon(it) }
-                                                    if (localChatMessage.chatMessage.isUserMessage) {
-                                                        if (localChatMessage.chatMessageBroadcastNostrEventReceiptRelation != null) {
-                                                            Icon(
-                                                                Icons.Default.Check,
-                                                                contentDescription = "Message sent"
-                                                            )
-                                                        } else if (localChatMessage.chatMessageBroadcastNostrEventRequestRelation != null) {
-                                                            Icon(
-                                                                Icons.Default.AccessTime,
-                                                                contentDescription = "Message sent"
-                                                            )
-                                                        } else if (localChatMessage.chatMessageNostrEventRelation != null) {
-                                                            Icon(
-                                                                Icons.Default.Pending,
-                                                                contentDescription = "Message signed and sealed status"
-                                                            )
-                                                        } else {
-                                                            Icon(
-                                                                Icons.Default.KeyOff,
-                                                                contentDescription = "Unsealed message status"
-                                                            )
-                                                        }
-
-                                                    }
-
                                                 }
                                             }
                                         }
 
-                                        DropdownMenu(
-                                            expanded = viewModel.openMessageActionsFor == localChatMessage.chatMessage.id,
-                                            onDismissRequest = { viewModel.openMessageActions(null) }
-                                        ) {
-                                            DropdownMenuItem(
-                                                text = {
-                                                    Text(stringResource(Res.string.reply_privately_to, viewModel.nameFor(localChatMessage.chatMessage.senderPublicKey)))
-                                                },
-                                                leadingIcon = {
-                                                    Icon(Icons.Default.Lock, contentDescription = Decorative)
-                                                },
+                                        Box {
+                                            Card(
+                                                modifier = Modifier.widthIn(
+                                                    max = screenWidth * 0.8f
+                                                ).wrapContentWidth(),
                                                 onClick = {
-                                                    viewModel.participantFor(localChatMessage.chatMessage.senderPublicKey)
-                                                        ?.let { viewModel.startDirectMessage(it) }
+                                                    if (canOpenActions) {
+                                                        viewModel.openMessageActions(localChatMessage.chatMessage.id)
+                                                    }
+                                                },
+                                            ) {
+                                                Column(
+                                                    modifier = Modifier.padding(MaterialTheme.spacing.space125),
+                                                    horizontalAlignment = if (localChatMessage.chatMessage.isUserMessage) {
+                                                        Alignment.End
+                                                    } else {
+                                                        Alignment.Start
+                                                    },
+                                                    verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.space75)
+                                                ) {
+                                                    if (localChatMessage.chatMessage.isUserMessage.not()) {
+                                                        Text(
+                                                            text = localChatMessage.profile?.humanReadableNameOrPubkey() ?: localChatMessage.chatMessage.senderPublicKey,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.MiddleEllipsis,
+                                                            color = ProfileColor.fromPublicKey(localChatMessage.chatMessage.senderPublicKey),
+                                                            style = MaterialTheme.typography.labelSmall
+                                                        )
+                                                    }
+
+                                                    // A readable direct message must never
+                                                    // pass for a public one. The label says
+                                                    // who the other party is, since that is
+                                                    // the thing a reader would otherwise
+                                                    // assume was the whole room.
+                                                    if (localChatMessage.chatMessage.messageType == ChatMessage.TYPE_DIRECT_MESSAGE) {
+                                                        Row(
+                                                            horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.relatedGap),
+                                                            verticalAlignment = Alignment.CenterVertically
+                                                        ) {
+                                                            Icon(
+                                                                Icons.Default.Lock,
+                                                                contentDescription = Decorative,
+                                                                modifier = Modifier.size(12.dp),
+                                                                tint = MaterialTheme.colorScheme.primary
+                                                            )
+                                                            Text(
+                                                                text = if (localChatMessage.chatMessage.isUserMessage) {
+                                                                    stringResource(Res.string.private_to, viewModel.nameFor(localChatMessage.chatMessage.directMessageRecipientPublicKey))
+                                                                } else {
+                                                                    stringResource(Res.string.private_to_you)
+                                                                },
+                                                                color = MaterialTheme.colorScheme.primary,
+                                                                style = MaterialTheme.typography.labelSmall
+                                                            )
+                                                        }
+                                                    }
+
+                                                    SelectionContainer {
+
+                                                        Text(
+                                                            text = formatChatContentWithMentions(
+                                                                content = localChatMessage.chatMessage.content,
+                                                                resolveName = viewModel::nameFor,
+                                                            ),
+                                                            style = MaterialTheme.typography.bodyMedium
+                                                        )
+
+                                                    }
+
+                                                    Row(
+                                                        horizontalArrangement = Arrangement.spacedBy(
+                                                            MaterialTheme.spacing.space125,
+                                                            Alignment.End
+                                                        ),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                    ) {
+                                                        Text(
+                                                            text = localChatMessage.chatMessage.createdAt.toFormattedTimeAndDateString(),
+                                                            style = MaterialTheme.typography.labelSmall
+                                                        )
+                                                        localChatMessage.chatMessage.expiresAt?.let { DisappearsIcon(it) }
+                                                        if (localChatMessage.chatMessage.isUserMessage) {
+                                                            if (localChatMessage.chatMessageBroadcastNostrEventReceiptRelation != null) {
+                                                                Icon(
+                                                                    Icons.Default.Check,
+                                                                    contentDescription = "Message sent"
+                                                                )
+                                                            } else if (localChatMessage.chatMessageBroadcastNostrEventRequestRelation != null) {
+                                                                Icon(
+                                                                    Icons.Default.AccessTime,
+                                                                    contentDescription = "Message sent"
+                                                                )
+                                                            } else if (localChatMessage.chatMessageNostrEventRelation != null) {
+                                                                Icon(
+                                                                    Icons.Default.Pending,
+                                                                    contentDescription = "Message signed and sealed status"
+                                                                )
+                                                            } else {
+                                                                Icon(
+                                                                    Icons.Default.KeyOff,
+                                                                    contentDescription = "Unsealed message status"
+                                                                )
+                                                            }
+
+                                                        }
+
+                                                    }
                                                 }
+                                            }
+
+                                            DropdownMenu(
+                                                expanded = viewModel.openMessageActionsFor == localChatMessage.chatMessage.id,
+                                                onDismissRequest = { viewModel.openMessageActions(null) }
+                                            ) {
+                                                if (canReplyInThread && threadRootId != null) {
+                                                    DropdownMenuItem(
+                                                        text = {
+                                                            Text(stringResource(Res.string.reply_in_thread))
+                                                        },
+                                                        leadingIcon = {
+                                                            Icon(Icons.AutoMirrored.Filled.Reply, contentDescription = Decorative)
+                                                        },
+                                                        onClick = { viewModel.openThread(threadRootId) },
+                                                    )
+                                                }
+                                                if (canCopy) {
+                                                    DropdownMenuItem(
+                                                        text = {
+                                                            Text(stringResource(Res.string.copy_message))
+                                                        },
+                                                        leadingIcon = {
+                                                            Icon(Icons.Default.ContentCopy, contentDescription = Decorative)
+                                                        },
+                                                        onClick = copyMessage,
+                                                    )
+                                                }
+                                                if (canReplyPrivately) {
+                                                    DropdownMenuItem(
+                                                        text = {
+                                                            Text(stringResource(Res.string.reply_privately_to, viewModel.nameFor(localChatMessage.chatMessage.senderPublicKey)))
+                                                        },
+                                                        leadingIcon = {
+                                                            Icon(Icons.Default.Lock, contentDescription = Decorative)
+                                                        },
+                                                        onClick = {
+                                                            viewModel.participantFor(localChatMessage.chatMessage.senderPublicKey)
+                                                                ?.let { viewModel.startDirectMessage(it) }
+                                                        }
+                                                    )
+                                                }
+                                            }
+                                        }
+
+                                        if (!localChatMessage.chatMessage.isUserMessage && isRowHovered) {
+                                            if (canReplyInThread && threadRootId != null) {
+                                                IconButton(onClick = { viewModel.openThread(threadRootId) }) {
+                                                    Icon(
+                                                        imageVector = Icons.AutoMirrored.Filled.Reply,
+                                                        contentDescription = stringResource(Res.string.reply_in_thread),
+                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        modifier = Modifier.size(18.dp),
+                                                    )
+                                                }
+                                            }
+                                            if (canCopy) {
+                                                IconButton(onClick = copyMessage) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.ContentCopy,
+                                                        contentDescription = stringResource(Res.string.copy_message),
+                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        modifier = Modifier.size(18.dp),
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    if (threadData != null && threadRootId != null) {
+                                        val countText = if (threadData.replyCount == 1) {
+                                            stringResource(Res.string.thread_one_reply)
+                                        } else {
+                                            stringResource(Res.string.thread_n_replies, threadData.replyCount)
+                                        }
+                                        val summaryText = stringResource(
+                                            Res.string.thread_reply_summary,
+                                            countText,
+                                            threadData.lastReplyAt.toFormattedTimeAndDateString(),
+                                        )
+                                        TextButton(
+                                            onClick = { viewModel.openThread(threadRootId) },
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Forum,
+                                                contentDescription = Decorative,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                            Spacer(modifier = Modifier.width(MaterialTheme.spacing.relatedGap))
+                                            Text(
+                                                text = summaryText,
+                                                style = MaterialTheme.typography.labelMedium,
                                             )
                                         }
+                                    }
                                     }
                                 }
                             }
