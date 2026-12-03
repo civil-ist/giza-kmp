@@ -6,6 +6,7 @@ import androidx.lifecycle.LifecycleRegistry
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
@@ -63,6 +64,49 @@ class Nip55AndroidBridgeTest {
         assertSame(newOwner, Nip55AndroidBridge.boundOwnerForTest())
         assertSame(deferred, Nip55AndroidBridge.pendingLoginForTest())
         assertFalse(deferred.isCancelled)
+    }
+
+    @Test
+    fun `SingleFlightLoginSlot enforces foreground single-flight and generation-isolated completion`() {
+        val slot = Nip55AndroidBridge.SingleFlightLoginSlot()
+
+        // Requires a foreground (STARTED) Activity at dispatch time.
+        assertFailsWith<IllegalStateException> {
+            slot.tryStart(hasForegroundActivity = false)
+        }
+        assertNull(slot.active)
+
+        val first = slot.tryStart(hasForegroundActivity = true)
+        assertSame(first, slot.active)
+
+        // Overlapping connect() must be rejected without overwriting or cancelling the active login.
+        assertFailsWith<IllegalStateException> {
+            slot.tryStart(hasForegroundActivity = true)
+        }
+        assertSame(first, slot.active)
+        assertFalse(first.deferred.isCancelled)
+
+        // Stale/wrong generation result cannot complete the active login.
+        assertNull(slot.complete(generation = first.generation + 99L))
+        assertSame(first, slot.active)
+
+        // Matching generation resolves and frees the slot; next login gets a distinct generation + key.
+        assertSame(first, slot.complete(generation = first.generation))
+        assertNull(slot.active)
+
+        val second = slot.tryStart(hasForegroundActivity = true)
+        assertNotEquals(first.generation, second.generation)
+        assertNotEquals(first.registryKey, second.registryKey)
+
+        // Late result from generation 1 cannot resolve generation 2.
+        assertNull(slot.complete(generation = first.generation))
+        assertSame(second, slot.active)
+
+        // clearIfMatching only clears the matching request and frees the slot cleanly.
+        assertFalse(slot.clearIfMatching(first))
+        assertSame(second, slot.active)
+        assertTrue(slot.clearIfMatching(second))
+        assertNull(slot.active)
     }
 
     @Test

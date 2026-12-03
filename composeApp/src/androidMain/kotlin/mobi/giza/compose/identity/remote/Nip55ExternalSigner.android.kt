@@ -179,16 +179,79 @@ object Nip55AndroidBridge {
         }
     }
 
-    private var loginLauncher: ActivityResultLauncher<Intent>? = null
+    internal data class PendingLoginRequest(
+        val generation: Long,
+        val deferred: CompletableDeferred<RemoteSignerConfig>,
+    ) {
+        val registryKey: String get() = "$LOGIN_KEY_PREFIX$generation"
+    }
+
+    /**
+     * Single-flight, generation-isolated login state: prevents overlapping `connect()` calls
+     * from overwriting an active deferred or cross-completing callers, requires a foreground
+     * (`STARTED`) Activity at dispatch time, and ensures late results from a superseded or
+     * cancelled generation cannot resolve a newer login.
+     */
+    internal class SingleFlightLoginSlot {
+        private var nextGeneration: Long = 1L
+        var active: PendingLoginRequest? = null
+            private set
+
+        fun tryStart(hasForegroundActivity: Boolean): PendingLoginRequest {
+            if (active != null) {
+                throw IllegalStateException("An external signer login is already in progress")
+            }
+            if (!hasForegroundActivity) {
+                throw IllegalStateException("Activity must be in the foreground to launch external signer")
+            }
+            val request = PendingLoginRequest(
+                generation = nextGeneration++,
+                deferred = CompletableDeferred(),
+            )
+            active = request
+            return request
+        }
+
+        fun complete(generation: Long): PendingLoginRequest? {
+            val current = active ?: return null
+            if (current.generation != generation) return null
+            active = null
+            return current
+        }
+
+        fun clearIfMatching(request: PendingLoginRequest): Boolean {
+            if (active === request) {
+                active = null
+                return true
+            }
+            return false
+        }
+
+        fun drain(): PendingLoginRequest? {
+            val current = active
+            active = null
+            return current
+        }
+
+        internal fun setForTest(request: PendingLoginRequest?) {
+            active = request
+            if (request != null && nextGeneration <= request.generation) {
+                nextGeneration = request.generation + 1L
+            }
+        }
+    }
+
+    private var activeLoginLauncher: ActivityResultLauncher<Intent>? = null
+    private var activeLoginGeneration: Long? = null
     private var activeSigningLauncher: ActivityResultLauncher<Intent>? = null
     private var activeSigningGeneration: Long? = null
     private var boundActivity: ComponentActivity? = null
     private var boundOwner: LifecycleOwner? = null
     private var isActivityStarted: Boolean = false
-    private var pendingLogin: CompletableDeferred<RemoteSignerConfig>? = null
     private var activeSigner: NostrSignerExternal? = null
     private var activeLauncherCallback: ((Intent) -> Unit)? = null
     private var activeWatchdog: Runnable? = null
+    private val loginSlot = SingleFlightLoginSlot()
     private val signingQueue = SingleFlightSigningQueue<NostrSignerExternal, Intent>()
 
     /**
@@ -208,90 +271,50 @@ object Nip55AndroidBridge {
     }
 
     /**
-     * Registers NIP-55 ActivityResult launchers on [activity] (must be called in `onCreate`
-     * before `STARTED`) and automatically unbinds in `onDestroy`.
+     * Binds [activity] to the NIP-55 bridge (call in `onCreate` before `STARTED`), re-registering
+     * any in-flight login or signing `ActivityResultRegistry` keys preserved across rotation and
+     * automatically unbinding in `onDestroy`.
      */
     fun bindActivity(activity: ComponentActivity) {
         init(activity.applicationContext)
 
-        val newLoginLauncher = activity.registerForActivityResult(
-            ActivityResultContracts.StartActivityForResult()
-        ) { result ->
-            val deferred = synchronized(lock) {
-                val current = pendingLogin
-                pendingLogin = null
-                current
-            } ?: return@registerForActivityResult
-
-            if (result.resultCode != Activity.RESULT_OK || result.data == null) {
-                deferred.completeExceptionally(CancellationException("External signer login cancelled"))
-                return@registerForActivityResult
-            }
-
-            val parsed = runCatching { ExternalSignerLogin.parseResult(result.data!!) }
-                .getOrElse { err ->
-                    deferred.completeExceptionally(IllegalStateException("Failed to parse NIP-55 login response", err))
-                    return@registerForActivityResult
-                }
-
-            when (parsed) {
-                is SignerResult.RequestAddressed.Successful -> {
-                    val pubkeyHex = normalizeNip55PubkeyHexOrNull(parsed.result.pubkey)
-                    if (pubkeyHex == null) {
-                        deferred.completeExceptionally(
-                            IllegalStateException("External signer returned an invalid public key")
-                        )
-                        return@registerForActivityResult
-                    }
-                    val resolvedPackage = parsed.result.packageName
-                        .takeIf { it.isNotBlank() }
-                        ?: appContext?.let { ctx ->
-                            runCatching { getExternalSignersInstalled(ctx) }
-                                .getOrNull()
-                                ?.singleOrNull()
-                                ?.activityInfo
-                                ?.packageName
-                        }
-                    if (resolvedPackage.isNullOrBlank()) {
-                        deferred.completeExceptionally(
-                            IllegalStateException("External signer did not report its package name")
-                        )
-                        return@registerForActivityResult
-                    }
-                    deferred.complete(
-                        RemoteSignerConfig.nip55(
-                            userPublicKey = pubkeyHex,
-                            signerPackageName = resolvedPackage,
-                            hostKeySeed = RandomInstance.bytes(32),
-                        )
-                    )
-                }
-                is SignerResult.RequestAddressed.ManuallyRejected -> {
-                    deferred.completeExceptionally(CancellationException("External signer login rejected"))
-                }
-                else -> {
-                    deferred.completeExceptionally(
-                        IllegalStateException("External signer login failed: $parsed")
-                    )
-                }
-            }
-        }
-
         val nowMs = SystemClock.elapsedRealtime()
+        val oldLoginLauncher: ActivityResultLauncher<Intent>?
         val oldSigningLauncher: ActivityResultLauncher<Intent>?
+        val loginToRebind: PendingLoginRequest?
         val inFlightToRebind: QueuedSigningRequest<NostrSignerExternal, Intent>?
         synchronized(lock) {
             // Detach any prior launcher callback before replacing.
             detachCallbackLocked()
+            oldLoginLauncher = takeActiveLoginLauncherLocked()
             oldSigningLauncher = takeActiveSigningLauncherLocked()
             boundActivity = activity
             boundOwner = activity
             isActivityStarted = activity.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
-            loginLauncher = newLoginLauncher
             attachCallbackLocked()
+            loginToRebind = loginSlot.active
             inFlightToRebind = signingQueue.inFlight?.also { armWatchdogLocked(it, nowMs) }
         }
+        oldLoginLauncher?.let { runCatching { it.unregister() } }
         oldSigningLauncher?.let { runCatching { it.unregister() } }
+
+        // Re-register the exact ActivityResultRegistry key for any in-flight login preserved
+        // across Activity rotation so Android delivers Amber's result to the recreated Activity.
+        if (loginToRebind != null) {
+            val reboundLogin = registerLoginLauncher(activity, loginToRebind)
+            var staleLoginRebound = false
+            synchronized(lock) {
+                if (boundActivity === activity && loginSlot.active?.generation == loginToRebind.generation) {
+                    activeLoginLauncher = reboundLogin
+                    activeLoginGeneration = loginToRebind.generation
+                } else {
+                    staleLoginRebound = true
+                }
+            }
+            if (staleLoginRebound) {
+                runCatching { reboundLogin.unregister() }
+            }
+        }
 
         // Re-register the exact ActivityResultRegistry key for any in-flight signing request
         // preserved across Activity rotation so Android delivers its pending result to the new
@@ -341,6 +364,90 @@ object Nip55AndroidBridge {
                 handleOwnerDestroyed(owner, isChangingConfigurations = activity.isChangingConfigurations)
             }
         })
+    }
+
+    private fun registerLoginLauncher(
+        activity: ComponentActivity,
+        request: PendingLoginRequest,
+    ): ActivityResultLauncher<Intent> {
+        val generation = request.generation
+        return activity.activityResultRegistry.register(
+            request.registryKey,
+            ActivityResultContracts.StartActivityForResult(),
+        ) { result ->
+            handleLoginActivityResult(generation, result)
+        }
+    }
+
+    private fun handleLoginActivityResult(generation: Long, result: ActivityResult) {
+        val matched: PendingLoginRequest?
+        val launcherToUnregister: ActivityResultLauncher<Intent>?
+        synchronized(lock) {
+            matched = loginSlot.complete(generation)
+            launcherToUnregister = if (matched != null) {
+                takeActiveLoginLauncherLocked(expectedGeneration = generation)
+            } else {
+                null
+            }
+        }
+        launcherToUnregister?.let { runCatching { it.unregister() } }
+        val deferred = matched?.deferred ?: run {
+            logger.w("Ignoring stale/unmatched NIP-55 login response (gen=$generation)")
+            return
+        }
+
+        if (result.resultCode != Activity.RESULT_OK || result.data == null) {
+            deferred.completeExceptionally(CancellationException("External signer login cancelled"))
+            return
+        }
+
+        val parsed = runCatching { ExternalSignerLogin.parseResult(result.data!!) }
+            .getOrElse { err ->
+                deferred.completeExceptionally(IllegalStateException("Failed to parse NIP-55 login response", err))
+                return
+            }
+
+        when (parsed) {
+            is SignerResult.RequestAddressed.Successful -> {
+                val pubkeyHex = normalizeNip55PubkeyHexOrNull(parsed.result.pubkey)
+                if (pubkeyHex == null) {
+                    deferred.completeExceptionally(
+                        IllegalStateException("External signer returned an invalid public key")
+                    )
+                    return
+                }
+                val resolvedPackage = parsed.result.packageName
+                    .takeIf { it.isNotBlank() }
+                    ?: appContext?.let { ctx ->
+                        runCatching { getExternalSignersInstalled(ctx) }
+                            .getOrNull()
+                            ?.singleOrNull()
+                            ?.activityInfo
+                            ?.packageName
+                    }
+                if (resolvedPackage.isNullOrBlank()) {
+                    deferred.completeExceptionally(
+                        IllegalStateException("External signer did not report its package name")
+                    )
+                    return
+                }
+                deferred.complete(
+                    RemoteSignerConfig.nip55(
+                        userPublicKey = pubkeyHex,
+                        signerPackageName = resolvedPackage,
+                        hostKeySeed = RandomInstance.bytes(32),
+                    )
+                )
+            }
+            is SignerResult.RequestAddressed.ManuallyRejected -> {
+                deferred.completeExceptionally(CancellationException("External signer login rejected"))
+            }
+            else -> {
+                deferred.completeExceptionally(
+                    IllegalStateException("External signer login failed: $parsed")
+                )
+            }
+        }
     }
 
     private fun registerSigningLauncher(
@@ -412,29 +519,33 @@ object Nip55AndroidBridge {
      */
     internal fun handleOwnerDestroyed(owner: LifecycleOwner, isChangingConfigurations: Boolean) {
         val abandonedSignings: List<QueuedSigningRequest<NostrSignerExternal, Intent>>
-        val launcherToUnregister: ActivityResultLauncher<Intent>?
+        val abandonedLogin: PendingLoginRequest?
+        val loginLauncherToUnregister: ActivityResultLauncher<Intent>?
+        val signingLauncherToUnregister: ActivityResultLauncher<Intent>?
         synchronized(lock) {
             if (boundOwner !== owner) return
             detachCallbackLocked()
-            launcherToUnregister = takeActiveSigningLauncherLocked()
+            loginLauncherToUnregister = takeActiveLoginLauncherLocked()
+            signingLauncherToUnregister = takeActiveSigningLauncherLocked()
             boundActivity = null
             boundOwner = null
             isActivityStarted = false
-            loginLauncher = null
             if (!isChangingConfigurations) {
                 cancelWatchdogLocked()
-                pendingLogin?.completeExceptionally(
-                    CancellationException("Activity destroyed during NIP-55 login")
-                )
-                pendingLogin = null
+                abandonedLogin = loginSlot.drain()
                 abandonedSignings = signingQueue.drainAll()
             } else {
+                abandonedLogin = null
                 abandonedSignings = emptyList()
             }
         }
-        // Unregistering drops the old Activity callback reference while AndroidX ActivityResultRegistry
-        // preserves launchedKeys' request-code mapping for the recreated Activity to re-register.
-        launcherToUnregister?.let { runCatching { it.unregister() } }
+        // Unregistering drops the old Activity callback references while AndroidX ActivityResultRegistry
+        // preserves launchedKeys' request-code mappings for the recreated Activity to re-register.
+        loginLauncherToUnregister?.let { runCatching { it.unregister() } }
+        signingLauncherToUnregister?.let { runCatching { it.unregister() } }
+        abandonedLogin?.deferred?.completeExceptionally(
+            CancellationException("Activity destroyed during NIP-55 login")
+        )
         cancelRequests(abandonedSignings, reason = "abandoned on Activity destroy")
     }
 
@@ -448,33 +559,65 @@ object Nip55AndroidBridge {
         if (!isAvailable()) {
             throw IllegalStateException("No NIP-55 external signer app (such as Amber) is installed")
         }
-        val launcher = synchronized(lock) { loginLauncher }
-            ?: throw IllegalStateException("No foreground Activity available to launch external signer")
-
-        val deferred = CompletableDeferred<RemoteSignerConfig>()
-        synchronized(lock) {
-            pendingLogin?.completeExceptionally(CancellationException("Superseded by a new NIP-55 login"))
-            pendingLogin = deferred
-        }
-
         val intent = ExternalSignerLogin.createIntent(DEFAULT_PERMISSIONS)
-        withContext(Dispatchers.Main) {
-            runCatching { launcher.launch(intent) }.onFailure { err ->
-                synchronized(lock) {
-                    if (pendingLogin === deferred) pendingLogin = null
-                }
-                deferred.completeExceptionally(
-                    IllegalStateException("Could not launch external signer", err)
-                )
+        val request: PendingLoginRequest = withContext(Dispatchers.Main) {
+            val activity: ComponentActivity
+            val created: PendingLoginRequest
+            synchronized(lock) {
+                val currentActivity = boundActivity
+                val hasForeground = currentActivity != null && isActivityStarted
+                created = loginSlot.tryStart(hasForegroundActivity = hasForeground)
+                activity = currentActivity!!
             }
+
+            val registeredLauncher = registerLoginLauncher(activity, created)
+            val stillActive = synchronized(lock) {
+                if (boundActivity === activity && loginSlot.active === created) {
+                    activeLoginLauncher = registeredLauncher
+                    activeLoginGeneration = created.generation
+                    true
+                } else {
+                    false
+                }
+            }
+            if (!stillActive) {
+                runCatching { registeredLauncher.unregister() }
+                val cleared = synchronized(lock) { loginSlot.clearIfMatching(created) }
+                if (cleared) {
+                    created.deferred.completeExceptionally(
+                        CancellationException("Activity changed before external signer could launch")
+                    )
+                }
+                throw CancellationException("Activity changed before external signer could launch")
+            }
+
+            runCatching { registeredLauncher.launch(intent) }.onFailure { err ->
+                val failedLauncher = synchronized(lock) {
+                    if (loginSlot.clearIfMatching(created)) {
+                        takeActiveLoginLauncherLocked(expectedGeneration = created.generation)
+                    } else {
+                        null
+                    }
+                }
+                failedLauncher?.let { runCatching { it.unregister() } }
+                val failure = IllegalStateException("Could not launch external signer", err)
+                created.deferred.completeExceptionally(failure)
+                throw failure
+            }
+            created
         }
 
         return try {
-            deferred.await()
+            request.deferred.await()
         } catch (e: CancellationException) {
-            synchronized(lock) {
-                if (pendingLogin === deferred) pendingLogin = null
+            val launcherToUnregister = synchronized(lock) {
+                if (loginSlot.clearIfMatching(request)) {
+                    takeActiveLoginLauncherLocked(expectedGeneration = request.generation)
+                } else {
+                    null
+                }
             }
+            launcherToUnregister?.let { runCatching { it.unregister() } }
             throw e
         }
     }
@@ -595,6 +738,18 @@ object Nip55AndroidBridge {
         }
     }
 
+    private fun takeActiveLoginLauncherLocked(
+        expectedGeneration: Long? = null,
+    ): ActivityResultLauncher<Intent>? {
+        if (expectedGeneration != null && activeLoginGeneration != expectedGeneration) {
+            return null
+        }
+        val launcher = activeLoginLauncher
+        activeLoginLauncher = null
+        activeLoginGeneration = null
+        return launcher
+    }
+
     private fun takeActiveSigningLauncherLocked(
         expectedGeneration: Long? = null,
     ): ActivityResultLauncher<Intent>? {
@@ -697,28 +852,33 @@ object Nip55AndroidBridge {
         owner: LifecycleOwner?,
         loginDeferred: CompletableDeferred<RemoteSignerConfig>?,
     ) {
-        val oldLauncher: ActivityResultLauncher<Intent>?
+        val oldLoginLauncher: ActivityResultLauncher<Intent>?
+        val oldSigningLauncher: ActivityResultLauncher<Intent>?
         synchronized(lock) {
             detachCallbackLocked()
             cancelWatchdogLocked()
-            oldLauncher = takeActiveSigningLauncherLocked()
+            oldLoginLauncher = takeActiveLoginLauncherLocked()
+            oldSigningLauncher = takeActiveSigningLauncherLocked()
             boundActivity = null
             boundOwner = owner
             isActivityStarted = false
-            loginLauncher = null
-            pendingLogin = loginDeferred
+            loginSlot.setForTest(
+                loginDeferred?.let { PendingLoginRequest(generation = 1L, deferred = it) }
+            )
             activeSigner = null
             signingQueue.drainAll()
         }
-        oldLauncher?.let { runCatching { it.unregister() } }
+        oldLoginLauncher?.let { runCatching { it.unregister() } }
+        oldSigningLauncher?.let { runCatching { it.unregister() } }
     }
 
     internal fun pendingLoginForTest(): CompletableDeferred<RemoteSignerConfig>? =
-        synchronized(lock) { pendingLogin }
+        synchronized(lock) { loginSlot.active?.deferred }
 
     internal fun boundOwnerForTest(): LifecycleOwner? =
         synchronized(lock) { boundOwner }
 
+    private const val LOGIN_KEY_PREFIX = "giza-nip55-login-"
     private const val SIGNING_KEY_PREFIX = "giza-nip55-sign-"
     private const val EXTRA_REQUEST_ID = "id"
     private const val EXTRA_REJECTED = "rejected"
