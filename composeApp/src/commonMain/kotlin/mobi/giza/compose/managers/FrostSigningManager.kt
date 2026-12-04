@@ -911,6 +911,14 @@ object FrostSigningManager {
 
             FrostSigningEvents.NONCE,
             FrostSigningEvents.PARTIAL_SIGNATURE -> {
+                if (!isParticipant(database, session, innerEvent.pubKey)) {
+                    logger.w(
+                        "Session ${session.id}: kind ${innerEvent.kind} from ${innerEvent.pubKey.take(8)}, " +
+                            "who holds no share of key ${session.dkgSessionId}; ignoring"
+                    )
+                    return true
+                }
+
                 val known = database.frostSigningSessionDao()
                     .getMessage(session.id, innerEvent.kind, innerEvent.pubKey) != null
 
@@ -974,6 +982,20 @@ object FrostSigningManager {
             }
 
             FrostSigningEvents.FAILURE -> {
+                if (!isParticipant(database, session, innerEvent.pubKey)) {
+                    logger.w(
+                        "Session ${session.id}: FAILURE from ${innerEvent.pubKey.take(8)}, " +
+                            "who holds no share of key ${session.dkgSessionId}; ignoring"
+                    )
+                    return true
+                }
+                if (hasVerifiedSignatures(database, session)) {
+                    logger.w(
+                        "Session ${session.id}: ignoring FAILURE from ${innerEvent.pubKey.take(8)} " +
+                            "because verified signatures are already stored"
+                    )
+                    return true
+                }
                 fail(
                     database = database,
                     session = session,
@@ -1034,6 +1056,13 @@ object FrostSigningManager {
             logger.w(
                 "Session ${session.id}: refusal from ${member.take(8)}, who holds no share of " +
                     "key ${key.id}; ignoring"
+            )
+            return true
+        }
+        if (hasVerifiedSignatures(database, session)) {
+            logger.w(
+                "Session ${session.id}: ignoring decline from ${member.take(8)} " +
+                    "because verified signatures are already stored"
             )
             return true
         }
@@ -1743,6 +1772,43 @@ object FrostSigningManager {
         return total > 0 && database.frostSigningSessionDao().countSignedItems(session.id) == total
     }
 
+    /**
+     * Whether [member] holds a non-retired share participation in [session]'s key generation.
+     */
+    private suspend fun isParticipant(
+        database: GizaDatabase,
+        session: FrostSigningSession,
+        member: HexKey,
+    ): Boolean {
+        val key = database.dkgSessionDao().getSessionById(session.dkgSessionId) ?: return false
+        return member in participantIds(database, key, session).keys
+    }
+
+    /**
+     * Whether all items of [session] already hold valid Schnorr signatures for the group key.
+     * Once valid signatures are stored, late FAILURE or DECLINE messages must not overwrite
+     * the session to FAILED before [advance] completes it.
+     */
+    private suspend fun hasVerifiedSignatures(
+        database: GizaDatabase,
+        session: FrostSigningSession,
+    ): Boolean {
+        if (session.subject != FrostSigningSubject.EVENTS) return false
+        val items = database.frostSigningSessionDao().getItems(session.id)
+        if (items.isEmpty() || items.any { !it.isSigned() }) return false
+        return items.all { item ->
+            runCatching {
+                val sig = item.signature ?: return@runCatching false
+                val signedEvent = signedEvent(item, sig)
+                Nip01Crypto.verify(
+                    signature = sig.hexToByteArray(),
+                    hash = item.eventId.hexToByteArray(),
+                    pubKey = signedEvent.pubKey.hexToByteArray(),
+                )
+            }.getOrDefault(false)
+        }
+    }
+
     /** "the event" or "3 events", for a transcript line that reads the same at either size. */
     private fun describe(count: Int): String = if (count == 1) "the event" else "$count events"
 
@@ -2265,6 +2331,7 @@ object FrostSigningManager {
         // a signature that exists as one that does not.
         val current = database.frostSigningSessionDao().getSessionById(session.id) ?: session
         if (current.stage == FrostSigningStage.FAILED || current.stage == FrostSigningStage.COMPLETE) return
+        if (hasVerifiedSignatures(database, current)) return
 
         update(database, current) {
             it.copy(stage = FrostSigningStage.FAILED, failureReason = reason)

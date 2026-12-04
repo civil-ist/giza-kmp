@@ -46,12 +46,14 @@ import mobi.giza.compose.database.model.MarmotInnerEvent
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
 import mobi.giza.compose.extensions.toHex
 import mobi.giza.compose.nostr.confederation.ConfederationCharterEvent
+import mobi.giza.compose.nostr.confederation.ConfederationChangeState
 import mobi.giza.compose.nostr.confederation.ConfederationKinds
 import mobi.giza.compose.nostr.confederation.ConfederationChangeStatements
 import mobi.giza.compose.nostr.confederation.ConfederationRitualEvents
 import mobi.giza.compose.nostr.confederation.ConfederationRosterBuilder
 import mobi.giza.compose.nostr.confederation.ConfederationRosterBuilder.Plan
 import mobi.giza.compose.nostr.confederation.ConfederationSigningEvents
+import mobi.giza.compose.nostr.frost.GroupKeyStateEvent
 
 /**
  * A confederation signing an event as itself, one person per device (docs/confederation.md,
@@ -113,6 +115,11 @@ object ConfederationSigningManager {
 
     /** Run by [locked] with the lock held, before its block: where a test holds one path while another moves. */
     internal var lockedForTest: (suspend () -> Unit)? = null
+
+    /** Wall clock used for expiry checks; overridable in tests. */
+    internal var clock: () -> Instant = { Clock.System.now() }
+
+    private fun nowEpochSeconds(): Long = clock().epochSeconds
 
     /** Live signer states, by user, attempt and role. In memory only, by design. */
     private val signers = mutableMapOf<String, ConfederationSigner>()
@@ -183,17 +190,48 @@ object ConfederationSigningManager {
     suspend fun canSign(database: GizaDatabase, confederationId: HexKey, userPublicKey: HexKey): Boolean =
         held(database, confederationId)?.plan?.seatsOf(userPublicKey)?.isNotEmpty() == true
 
-    /** Why this device would not sign [event] for [held]'s confederation, or null. */
-    private suspend fun refusalOf(database: GizaDatabase, held: Held, event: Event): String? =
-        basicRefusalOf(held, event) ?: groupsRefusalOf(database, held, event)
+    /** Why this device would not sign [event] for [held]'s confederation under [changeId], or null. */
+    private suspend fun refusalOf(
+        database: GizaDatabase,
+        held: Held,
+        event: Event,
+        changeId: HexKey?,
+        now: Long = nowEpochSeconds(),
+    ): String? =
+        basicRefusalOf(held, event) ?: groupsRefusalOf(database, held, event, changeId, now)
 
     /**
-     * Everything is signed only on its groups' word: vouchers from at least `T` member groups, each
-     * for exactly this event and not expired (docs/confederation-profile.md, D5). And nothing that
-     * would change nothing: no profile older than one signed since, no second charter.
+     * Everything is signed only on its groups' word: an exact change that is currently
+     * [ConfederationChangeState.ENDORSED] (neither withdrawn nor expired), backed by signed
+     * vouchers from at least `T` member groups matching that exact `changeId`, `eventId`, and
+     * `expiresAt` (docs/confederation-profile.md, D5). And nothing that would change nothing:
+     * no profile older than one signed since, no second charter.
      */
-    private suspend fun groupsRefusalOf(database: GizaDatabase, held: Held, event: Event): String? {
-        if (vouchedGroups(database, held, event.id).size < held.plan.proposal.threshold) return THROUGH_GROUPS
+    private suspend fun groupsRefusalOf(
+        database: GizaDatabase,
+        held: Held,
+        event: Event,
+        changeId: HexKey?,
+        now: Long = nowEpochSeconds(),
+    ): String? {
+        if (changeId == null) return THROUGH_GROUPS
+        val status = ConfederationProfileManager.status(database, changeId, now) ?: return THROUGH_GROUPS
+        val change = status.change
+        if (change.confederation != held.confederation.id ||
+            change.eventId != event.id ||
+            change.threshold != held.plan.proposal.threshold ||
+            change.groups.toSet() != held.plan.groups.toSet()
+        ) {
+            return THROUGH_GROUPS
+        }
+        when (status.state) {
+            ConfederationChangeState.ENDORSED -> Unit
+            ConfederationChangeState.WITHDRAWN -> return "The proposing group withdrew this change"
+            ConfederationChangeState.EXPIRED -> return "This change has expired"
+            ConfederationChangeState.SUPERSEDED -> return if (event.kind == ConfederationCharterEvent.KIND) CHARTERED else SUPERSEDED
+            else -> return THROUGH_GROUPS
+        }
+        if (vouchersFor(database, held, change, now).size < held.plan.proposal.threshold) return THROUGH_GROUPS
         val signed = ConfederationProfileManager.signed(database, held.confederation.id)
         if (event.kind == MetadataEvent.KIND) {
             val newest = signed.profiles.newest
@@ -203,20 +241,53 @@ object ConfederationSigningManager {
         return null
     }
 
-    /** The member groups whose unexpired voucher for [eventId] this device holds. */
-    internal suspend fun vouchedGroups(database: GizaDatabase, held: Held, eventId: HexKey, now: Long = Clock.System.now().epochSeconds): Set<HexKey> =
-        vouchersFor(database, held, eventId, now).map { it.pubKey }.toSet()
-
-    /** The vouchers for [eventId] this device holds, one per member group, unexpired. */
-    internal suspend fun vouchersFor(database: GizaDatabase, held: Held, eventId: HexKey, now: Long = Clock.System.now().epochSeconds): List<Event> =
-        database.confederationDao().getEventsForConfederation(held.confederation.id)
+    /** The vouchers for exactly [change] this device holds, one per member group, matching expiry and unexpired. */
+    internal suspend fun vouchersFor(
+        database: GizaDatabase,
+        held: Held,
+        change: ConfederationChangeStatements.Change,
+        now: Long = nowEpochSeconds(),
+    ): List<Event> {
+        if (change.isExpiredAt(now)) return emptyList()
+        return database.confederationDao().getEventsForProposal(change.id)
             .filter { it.kind == ConfederationKinds.VOUCHER }
             .map { it.toEvent() }
             .filter { voucher ->
                 val parsed = ConfederationChangeStatements.parseVoucher(voucher)
-                parsed != null && parsed.eventId == eventId && parsed.expiresAt >= now && voucher.pubKey in held.plan.groups
+                parsed != null &&
+                    parsed.vouchesFor(change) &&
+                    voucher.pubKey in held.plan.groups &&
+                    GroupKeyStateEvent.isSignedByRoom(voucher, voucher.pubKey)
             }
             .distinctBy { it.pubKey }
+    }
+
+    private fun resolveChangeIdForProposal(
+        vouchers: List<Event>,
+        explicitChangeId: HexKey? = null,
+    ): HexKey? {
+        val parsedIds = mutableSetOf<HexKey>()
+        for (voucher in vouchers) {
+            val parsed = ConfederationChangeStatements.parseVoucher(voucher) ?: return null
+            parsedIds += parsed.changeId
+        }
+        if (explicitChangeId != null) {
+            if (parsedIds.any { it != explicitChangeId }) return null
+            return explicitChangeId
+        }
+        return parsedIds.singleOrNull()
+    }
+
+    private suspend fun resolveAttemptChangeId(database: GizaDatabase, attemptId: String): HexKey? {
+        val proposal = database.confederationCeremonyDao().getHeardForSession(attemptId)
+            .firstOrNull { it.kind == ConfederationSigningEvents.PROPOSAL }
+            ?.let { Event.fromJsonOrNull(it.eventJson) }
+            ?: return null
+        return resolveChangeIdForProposal(
+            vouchers = ConfederationSigningEvents.parseVouchers(proposal.tags),
+            explicitChangeId = ConfederationSigningEvents.parseChangeId(proposal.tags),
+        )
+    }
 
     private fun basicRefusalOf(held: Held, event: Event): String? = when {
         event.pubKey != held.confederation.id -> "The event is not authored by the confederation"
@@ -254,6 +325,7 @@ object ConfederationSigningManager {
         createdAt: Long = Clock.System.now().epochSeconds,
         /** The groups' vouchers it is signed on, carried on the proposal (D5). */
         vouchers: List<Event>,
+        changeId: HexKey? = null,
     ): ConfederationSigningAttempt = propose(
         database = database,
         confederationId = confederationId,
@@ -264,6 +336,7 @@ object ConfederationSigningManager {
         actor = ConfederationActor.local(nostrPrivateKey),
         createdAt = createdAt,
         vouchers = vouchers,
+        changeId = changeId,
     )
 
     /** Suspending [ConfederationActor] variant of [propose] supporting both local keys and NIP-46 remote signers. */
@@ -277,6 +350,7 @@ object ConfederationSigningManager {
         actor: ConfederationActor,
         createdAt: Long = Clock.System.now().epochSeconds,
         vouchers: List<Event>,
+        changeId: HexKey? = null,
     ): ConfederationSigningAttempt = locked(database, holdWriter = actor.isLocalSigner) {
         val roomId = confederationId
         val held = held(database, roomId) ?: throw IllegalStateException("This device holds no record of this confederation")
@@ -285,8 +359,24 @@ object ConfederationSigningManager {
         check(roomsFor(database, held, userPublicKey).isNotEmpty()) { "This device holds none of your groups' rooms, so nobody would hear the proposal" }
         val id = EventHasher.hashId(roomId, createdAt, kind, tags, content)
         val event = Event(id, roomId, createdAt, kind, tags, content, "")
-        vouchers.forEach { ConfederationProfileManager.recordVoucher(database, it) }
-        refusalOf(database, held, event)?.let { throw IllegalArgumentException(it) }
+        val resolvedChangeId = resolveChangeIdForProposal(vouchers, changeId)
+        if (resolvedChangeId != null) {
+            vouchers.forEach { voucher ->
+                val parsed = ConfederationChangeStatements.parseVoucher(voucher)
+                if (parsed != null &&
+                    parsed.changeId == resolvedChangeId &&
+                    parsed.eventId == event.id &&
+                    parsed.confederation == held.confederation.id &&
+                    voucher.pubKey in held.plan.groups
+                ) {
+                    ConfederationProfileManager.recordVoucher(database, voucher)
+                }
+            }
+        }
+        val now = nowEpochSeconds()
+        refusalOf(database, held, event, resolvedChangeId, now)?.let { throw IllegalArgumentException(it) }
+        val change = ConfederationProfileManager.change(database, resolvedChangeId!!)
+            ?: throw IllegalArgumentException(THROUGH_GROUPS)
 
         val attempt = ConfederationSigningAttempt(
             id = RandomInstance.bytes(32).toHex(),
@@ -294,19 +384,30 @@ object ConfederationSigningManager {
             proposerPublicKey = userPublicKey,
             userPublicKey = userPublicKey,
             eventJson = event.toJson(),
-            approvedAt = Clock.System.now(),
+            approvedAt = clock(),
             stage = ConfederationSigningStage.SELECTING,
         )
-        val carried = vouchersFor(database, held, event.id)
+        val carried = vouchersFor(database, held, change, now)
         val proposalContent = event.toJson()
         val proposal = sign(
             sender, attempt, ConfederationSigningEvents.PROPOSAL, proposalContent,
-            carried.map { arrayOf(ConfederationSigningEvents.VOUCHER_TAG, it.toJson()) },
+            listOf(ConfederationSigningEvents.changeTag(resolvedChangeId)) +
+                carried.map { arrayOf(ConfederationSigningEvents.VOUCHER_TAG, it.toJson()) },
         )
         database.withWriteTransaction {
             database.confederationCeremonyDao().upsertAttempt(attempt)
             announce(database, attempt, ChatMessage.TYPE_CONFEDERATION_SIGNING_PROPOSED, endorsedLine(database, event, carried))
             queue(database, attempt, proposal)
+            database.confederationCeremonyDao().insertHeard(
+                ConfederationSigningHeard(
+                    id = proposal.id,
+                    confederationId = held.confederation.id,
+                    sessionId = attempt.id,
+                    kind = proposal.kind,
+                    pubKey = proposal.pubKey,
+                    eventJson = proposal.toJson(),
+                )
+            )
             database.confederationCeremonyDao().insertSigningMessage(
                 ConfederationSigningMessage(attempt.id, attempt.userPublicKey, ConfederationSigningEvents.PROPOSAL, proposalContent)
             )
@@ -548,20 +649,39 @@ object ConfederationSigningManager {
             userPublicKey = userPublicKey,
             eventJson = event.toJson(),
         )
-        ConfederationSigningEvents.parseVouchers(innerEvent.tags).forEach { ConfederationProfileManager.recordVoucher(database, it) }
-        val refusal = refusalOf(database, held, event)
+        val carriedVouchers = ConfederationSigningEvents.parseVouchers(innerEvent.tags)
+        val resolvedChangeId = resolveChangeIdForProposal(
+            vouchers = carriedVouchers,
+            explicitChangeId = ConfederationSigningEvents.parseChangeId(innerEvent.tags),
+        )
+        if (resolvedChangeId != null) {
+            carriedVouchers.forEach { voucher ->
+                val parsed = ConfederationChangeStatements.parseVoucher(voucher)
+                if (parsed != null &&
+                    parsed.changeId == resolvedChangeId &&
+                    parsed.eventId == event.id &&
+                    parsed.confederation == held.confederation.id &&
+                    voucher.pubKey in held.plan.groups
+                ) {
+                    ConfederationProfileManager.recordVoucher(database, voucher)
+                }
+            }
+        }
+        val now = nowEpochSeconds()
+        val refusal = refusalOf(database, held, event, resolvedChangeId, now)
         if (refusal != null) {
             // Declined out loud, as a FROST member declines what it cannot check: this person's
             // roles will not sign, and the group can tell that from a phone in a pocket.
             logger.w("Signing proposal $attemptId refused: $refusal")
-            database.confederationCeremonyDao().upsertAttempt(attempt.copy(declinedAt = Clock.System.now(), failureReason = refusal))
+            database.confederationCeremonyDao().upsertAttempt(attempt.copy(declinedAt = clock(), failureReason = refusal))
             publishAvailability(database, sender, attempt, held, available = false)
             return database.confederationCeremonyDao().getAttempt(attemptId)
         }
+        val change = ConfederationProfileManager.change(database, resolvedChangeId!!) ?: return null
         database.confederationCeremonyDao().upsertAttempt(attempt)
         // Nobody is asked: each seat's group has already said, by its voucher or by not giving one
         // (docs/confederation-profile.md, D5; docs/confederation-proposals.md).
-        val vouchers = vouchersFor(database, held, event.id)
+        val vouchers = vouchersFor(database, held, change, now)
         announce(database, attempt, ChatMessage.TYPE_CONFEDERATION_SIGNING_PROPOSED, endorsedLine(database, event, vouchers))
         publishAvailabilityByGroup(database, sender, attempt, held, vouchers.map { it.pubKey }.toSet())
         replayStoredMessages(database, held, attempt)
@@ -688,14 +808,24 @@ object ConfederationSigningManager {
         val plan = held.plan
         val event = Event.fromJson(attempt.eventJson)
         val message = ByteVector32(event.id)
+        val now = nowEpochSeconds()
+        val changeId = resolveAttemptChangeId(database, attempt.id)
+        val refusal = refusalOf(database, held, event, changeId, now)
+        if (refusal != null) {
+            if (attempt.declinedAt != null && attempt.failureReason != null) {
+                if (own(database, attempt, ConfederationSigningEvents.AVAILABILITY) == null) {
+                    publishAvailability(database, sender, attempt, held, available = false)
+                }
+                return
+            }
+            return failOut(database, sender, attempt, refusal)
+        }
+        val change = ConfederationProfileManager.change(database, changeId!!)
+            ?: return failOut(database, sender, attempt, THROUGH_GROUPS)
 
         if (own(database, attempt, ConfederationSigningEvents.AVAILABILITY) == null) {
-            if (attempt.failureReason != null && attempt.declinedAt != null) {
-                publishAvailability(database, sender, attempt, held, available = false)
-            } else {
-                val vouched = vouchersFor(database, held, event.id).map { it.pubKey }.toSet()
-                publishAvailabilityByGroup(database, sender, attempt, held, vouched)
-            }
+            val vouched = vouchersFor(database, held, change, now).map { it.pubKey }.toSet()
+            publishAvailabilityByGroup(database, sender, attempt, held, vouched)
         }
 
         // 1. The proposer fixes the selection from the yeses, once there are enough.
@@ -789,6 +919,10 @@ object ConfederationSigningManager {
         event: Event,
         partials: Map<ConfederationRoleId, ByteVector32>,
     ) {
+        val changeId = resolveAttemptChangeId(database, attempt.id)
+        refusalOf(database, held, event, changeId, nowEpochSeconds())?.let { refusal ->
+            return failOut(database, sender, attempt, refusal)
+        }
         val groupPartials = session.groups.associateWith { groupId ->
             ConfederationSigning.aggregateGroup(session, transcript, message, certificate, groupId, partials.filterKeys { it.groupId == groupId })
                 .rightOrFail { culprit -> return failOut(database, sender, attempt, "Group ${held.plan.groups.getOrNull(groupId.toInt())?.let { ConfederationManager.nameOf(database, it) }}'s partial does not add up: $culprit") }
@@ -837,7 +971,6 @@ object ConfederationSigningManager {
         // A profile its groups decided: filed under the confederation beside the change it came from,
         // and owed to relays by the device that started the signing (docs/confederation-profile.md, D7).
         if (signed.kind == MetadataEvent.KIND) {
-            val changeId = vouchersFor(database, held, signed.id, now = 0).firstNotNullOfOrNull { ConfederationChangeStatements.parseVoucher(it)?.changeId }
             ConfederationProfileManager.recordProfile(database, signed, changeId)
             // Owed by every device that signed it, not only the one that started it: the same event
             // from several devices is one event to a relay, and nobody waits on one phone (D7, as built).

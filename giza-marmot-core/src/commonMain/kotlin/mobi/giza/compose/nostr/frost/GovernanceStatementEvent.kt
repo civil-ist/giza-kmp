@@ -2,6 +2,7 @@ package mobi.giza.compose.nostr.frost
 
 import com.vitorpamplona.crypto.sha2.sha256
 import com.vitorpamplona.marmot.appComponents.AdminPolicyV1
+import com.vitorpamplona.marmot.groups.MarmotGroupPolicy
 import com.vitorpamplona.mls.group.GroupView
 import com.vitorpamplona.mls.group.PendingProposal
 import com.vitorpamplona.mls.messages.Proposal
@@ -137,9 +138,15 @@ data class GovernanceChange(
             val removes = mutableSetOf<HexKey>()
             var admins: Set<HexKey>? = null
             val components = mutableMapOf<Int, String>()
+            val currentAdmins = MarmotGroupPolicy.adminIdentitiesIn(group.extensions)
             for (pending in proposals) {
                 when (val proposal = pending.proposal) {
-                    is Proposal.SelfRemove -> Unit
+                    is Proposal.SelfRemove -> {
+                        val leaver = group.memberIdentityHex(pending.senderLeafIndex) ?: return null
+                        if (currentAdmins.any { it.equals(leaver, ignoreCase = true) }) {
+                            removes += leaver
+                        }
+                    }
                     is Proposal.Add -> {
                         val account = (proposal.keyPackage.leafNode.credential as? Credential.Basic)?.identity?.toHexKey() ?: return null
                         adds += AddedMember(account, proposal.keyPackage.reference().toHexKey())
@@ -164,12 +171,26 @@ data class GovernanceChange(
         }
 
         /**
-         * Whether a commit needs nobody's signature (D6): one made only of members'
-         * own SelfRemoves, or a committer's own key update with no proposals at all.
-         * MIP-03 lets any member make exactly these, and neither changes who governs
-         * the room or who is in it beyond the leaver.
+         * Whether [pending] is a [Proposal.SelfRemove] from an active admin (or an
+         * unresolvable leaf, failing closed). Active-admin leaves change governance
+         * and are never exempt from group authorization.
          */
-        fun isExempt(proposals: List<PendingProposal>): Boolean =
-            proposals.all { it.proposal is Proposal.SelfRemove }
+        fun isAdminSelfRemove(group: GroupView, pending: PendingProposal): Boolean {
+            if (pending.proposal !is Proposal.SelfRemove) return false
+            val leaver = group.memberIdentityHex(pending.senderLeafIndex) ?: return true
+            val currentAdmins = MarmotGroupPolicy.adminIdentitiesIn(group.extensions)
+            return currentAdmins.any { it.equals(leaver, ignoreCase = true) }
+        }
+
+        /**
+         * Whether a commit needs nobody's signature (D6): one made only of non-admin
+         * members' own SelfRemoves, or a committer's own key update with no proposals
+         * at all. Active-admin SelfRemoves are never exempt because they alter the
+         * governing admin set and can violate the admin floor or leave stale admin entries.
+         */
+        fun isExempt(group: GroupView, proposals: List<PendingProposal>): Boolean =
+            proposals.all { pending ->
+                pending.proposal is Proposal.SelfRemove && !isAdminSelfRemove(group, pending)
+            }
     }
 }

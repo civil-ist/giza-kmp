@@ -4,6 +4,7 @@ import androidx.room3.Room
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.core.Kind
+import com.vitorpamplona.quartz.nip01Core.core.hexToByteArray
 import fr.acinq.bitcoin.ByteVector32
 import fr.acinq.bitcoin.PrivateKey
 import fr.acinq.bitcoin.crypto.frost.Frost
@@ -467,5 +468,93 @@ class FrostSigningDeclineJvmTest {
         assertNotNull(after.signApprovedAt)
         assertNull(after.signDeclinedAt)
         assertEquals(emptyList(), queued(FrostSigningEvents.DECLINE))
+    }
+
+    @Test
+    fun `M3 - nonparticipant FAILURE, NONCE, and PARTIAL_SIGNATURE are ignored by FROST signing`() = runBlocking {
+        openDevice()
+        val session = propose()
+
+        receive(session.id, FrostSigningEvents.NONCE, stranger, "00".repeat(66))
+        receive(session.id, FrostSigningEvents.PARTIAL_SIGNATURE, stranger, "11".repeat(32))
+        receive(session.id, FrostSigningEvents.FAILURE, stranger, "Spoofed abort")
+
+        assertEquals(FrostSigningStage.COLLECTING_NONCES, session(session.id).stage)
+        assertNull(session(session.id).failureReason)
+        assertNull(db.frostSigningSessionDao().getMessage(session.id, FrostSigningEvents.NONCE, stranger))
+        assertNull(db.frostSigningSessionDao().getMessage(session.id, FrostSigningEvents.PARTIAL_SIGNATURE, stranger))
+        assertTrue(transcript(ChatMessage.TYPE_FROST_FAILED).isEmpty())
+    }
+
+    @Test
+    fun `M3 - nonparticipant HOST_KEY, ROUND_1, and ROUND_2 are ignored by ChillDKG`() = runBlocking {
+        openDevice()
+        val dkgId = "dkg".padEnd(64, '0')
+        val aliceSecret = ByteArray(32) { 7 }
+        val activeSession = DkgSession(
+            id = dkgId,
+            chatRoomId = roomId,
+            coordinatorPublicKey = alice,
+            userPublicKey = alice,
+            threshold = 2,
+            participantCount = 3,
+            participantPublicKeys = DkgSession.formatParticipants(setOf(alice, bob, carol)),
+            stage = DkgRitualStage.COLLECTING_HOST_KEYS,
+            hostPublicKey = hostKeys[0],
+            round1Random = "1".repeat(64),
+            round2AuxRandom = "2".repeat(64),
+        )
+        db.dkgSessionDao().upsert(activeSession)
+
+        for (kind in listOf(DkgRitualEvents.HOST_KEY, DkgRitualEvents.ROUND_1, DkgRitualEvents.ROUND_2)) {
+            ChillDkgRitualManager.processRitualPayload(
+                database = db,
+                localChatRoom = room,
+                innerEvent = Event(
+                    id = "s$kind".hashCode().toUInt().toString(16).padStart(64, '0'),
+                    pubKey = stranger,
+                    createdAt = Clock.System.now().epochSeconds,
+                    kind = kind,
+                    tags = DkgRitualEvents.assembleTags(dkgId),
+                    content = "02" + "9".repeat(64),
+                    sig = "",
+                ),
+                userPublicKey = alice,
+                nostrPrivateKey = aliceSecret,
+            )
+            assertNull(
+                db.dkgSessionDao().getMessage(dkgId, kind, stranger),
+                "nonparticipant DKG message kind $kind should not be stored",
+            )
+        }
+        assertEquals(DkgRitualStage.COLLECTING_HOST_KEYS, db.dkgSessionDao().getSessionById(dkgId)!!.stage)
+    }
+
+    @Test
+    fun `M3 - late FAILURE or DECLINE cannot override an open FROST session with verified signatures`() = runBlocking {
+        openDevice()
+        val session = propose()
+        val item = db.frostSigningSessionDao().getItems(session.id).single()
+
+        // Produce a valid Schnorr signature under the room's derived threshold key and store it
+        // on the item while the session row is still in COLLECTING_NONCES (before advance/complete).
+        val derived = SharedKeyDerivation.derive(thresholdPublicKey)
+        val groupSecret = PrivateKey(ByteVector32("1c0ffee0000000000000000000000000000000000000000000000000000000a1"))
+        val tweakedSecret = derived.tweaks.fold(groupSecret) { key, tweak ->
+            val evenKey = if (key.publicKey().isEven()) key else -key
+            evenKey + PrivateKey(tweak)
+        }
+        val validSig = com.vitorpamplona.quartz.nip01Core.crypto.Nip01Crypto.sign(
+            data = item.eventId.hexToByteArray(),
+            privKey = tweakedSecret.value.toByteArray(),
+        ).toHex()
+        db.frostSigningSessionDao().upsertItems(listOf(item.copy(signature = validSig)))
+
+        // A participant's late FAILURE or threshold-crossing DECLINE must NOT mark the session FAILED;
+        // instead advance() completes it cleanly.
+        receive(session.id, FrostSigningEvents.FAILURE, bob, "Late abort")
+        assertEquals(FrostSigningStage.COMPLETE, session(session.id).stage)
+        assertNull(session(session.id).failureReason)
+        assertTrue(transcript(ChatMessage.TYPE_FROST_FAILED).isEmpty())
     }
 }

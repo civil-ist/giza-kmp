@@ -12,6 +12,7 @@ import com.vitorpamplona.quartz.nip01Core.core.toHexKey
 import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
 import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerSync
 import kotlin.test.AfterTest
+import mobi.giza.compose.extensions.exporterSecret
 import mobi.giza.compose.extensions.toHex
 import mobi.giza.compose.ui.view.state.GovernanceStatus
 import mobi.giza.compose.database.repository.DatabaseNostrRepository
@@ -844,5 +845,261 @@ class GovernanceGateJvmTest {
         assertTrue(appGroup().isLocalAdmin())
         assertTrue(report.recovered >= 1, "expected post-commit message to recover: $report")
         assertTrue(lines("message").any { it.content == "hello from epoch ${epoch + 1}" })
+    }
+
+    // --- H2 & M2: admin self-removal, floor boundary, re-invitation, and non-member admin guards ---
+
+    /**
+     * Sets up a governed room with [minimumAdmins], adding [extraPeers] and setting [initialAdmins]
+     * in a single signed founding commit so the post-commit admin set already meets [minimumAdmins].
+     */
+    private suspend fun governedRoomWithFloor(
+        minimumAdmins: Int,
+        initialAdmins: List<String>,
+        vararg extraPeers: Pair<MarmotStandIn, String>,
+    ) {
+        MarmotStandIn.seedProfile(db, userHex, "us")
+        MarmotStandIn.seedProfile(db, dana.hex, "Dana")
+        val keyed = MarmotRoomIdentity.describe(SharedKeyDerivation.describe("Admins."), roomId)
+        routingId = dana.createGroup("keyed", GovernanceMarker.describe(keyed, minimumAdmins = minimumAdmins))
+        dana.inviteApp(db, marmotRepository, user, routingId, roomId = roomId)
+        extraPeers.forEach { (peer, label) ->
+            MarmotStandIn.seedProfile(db, peer.hex, label)
+            peer.makeBundle()
+        }
+        val epoch = appGroup().epoch
+        val prepared = GovernanceManager.prepare(dana.manager.getGroup(routingId)!!, routingId) { copy ->
+            extraPeers.forEach { (peer, _) -> copy.proposeAdd(peer.bundle.keyPackage.toTlsBytes()) }
+            copy.proposeAppDataUpdate(AdminPolicyV1.COMPONENT_ID, AdminPolicyV1.ofHex(initialAdmins).encode())
+        }
+        danaCarries(statement(prepared.commitEvent, prepared.change, epoch))
+        dana.manager.installState(routingId, prepared.staged.pendingState)
+        val welcomeBytes = assertNotNull(prepared.staged.result.welcomeBytes)
+        extraPeers.forEach { (peer, _) ->
+            peer.manager.processWelcome(welcomeBytes, peer.bundle)
+            peer.inbound.trackGroup(routingId)
+        }
+    }
+
+    @Test
+    fun `H2 - direct and folded admin self-remove are rejected, preserving the 3-admin floor and preventing silent restoration`() = runBlocking {
+        val frank = MarmotStandIn()
+        governedRoomWithFloor(
+            minimumAdmins = 3,
+            initialAdmins = listOf(dana.hex, userHex, erin.hex),
+            erin to "Erin",
+            frank to "Frank",
+        )
+        assertEquals(setOf(dana.hex, userHex, erin.hex), appGroup().currentAdminIdentities())
+
+        // Craft an active-admin SelfRemove from Erin using a permissive policy (simulating a
+        // modified peer that bypasses client-side authorizeSelfRemove).
+        val rogueErin = com.vitorpamplona.mls.group.MlsGroup.restore(
+            erin.manager.getGroup(routingId)!!.saveState(),
+            object : com.vitorpamplona.mls.group.MlsGroupPolicy {},
+        )
+        val (erinSelfRemoveBytes, _) = rogueErin.buildSelfRemoveProposalMessage()
+        val erinExporter = rogueErin.exporterSecret()
+        val erinSelfRemoveEvent = com.vitorpamplona.quartz.nip01Core.signers.NostrSignerInternal(KeyPair()).sign(
+            GroupEvent.build(
+                encryptedContentBase64 = com.vitorpamplona.marmot.mip03GroupMessages.GroupEventEncryption.encrypt(
+                    erinSelfRemoveBytes,
+                    erinExporter,
+                ),
+                nostrGroupId = routingId,
+            )
+        )
+        // Pool Erin's SelfRemove on Dana and on the app's group without auto-committing.
+        dana.inbound.processGroupEvent(erinSelfRemoveEvent)
+        db.marmotEngine.inbound.processGroupEvent(erinSelfRemoveEvent)
+
+        val epoch = appGroup().epoch
+
+        // 1. Direct commit of Erin's SelfRemove inside OwnCommitEvent MUST be rejected (not exempt + breaks floor + stale admin).
+        val directCommit = dana.manager.stageCommit(routingId)
+        val directCommitEvent = commitEvent(directCommit.result)
+        val ownEnvelope = Event(
+            id = "1".repeat(64),
+            pubKey = dana.hex,
+            createdAt = 1_700_000_005,
+            kind = OwnCommitEvent.KIND,
+            tags = OwnCommitEvent.assembleTags(roomId, epoch),
+            content = directCommitEvent.toJson(),
+            sig = "",
+        )
+        assertTrue(GovernanceGate.admit(appGroup(), roomId, ownEnvelope).isFailure, "active-admin SelfRemove was admitted in OwnCommitEvent")
+
+        // 2. Folded into a signed GovernanceStatementEvent omitting Erin's removal MUST be rejected.
+        val frankLeaf = dana.manager.getGroup(routingId)!!.members().first { (_, leaf) ->
+            (leaf.credential as com.vitorpamplona.mls.tree.Credential.Basic).identity.toHexKey() == frank.hex
+        }.first
+        val foldedStaged = dana.manager.stageRemoveMember(routingId, frankLeaf)
+        val foldedCommitEvent = commitEvent(foldedStaged.result)
+        val omittingStatement = statement(foldedCommitEvent, GovernanceChange(removes = setOf(frank.hex)), epoch)
+        assertTrue(
+            GovernanceGate.admit(appGroup(), roomId, omittingStatement).isFailure,
+            "folded active-admin SelfRemove omitted from GovernanceChange was admitted",
+        )
+
+        // 3. Even when Erin is named in removes, failing to update AdminPolicyV1 (leaving a stale admin) or dropping below floor=3 is rejected.
+        val staleAdminStatement = statement(foldedCommitEvent, GovernanceChange(removes = setOf(frank.hex, erin.hex)), epoch)
+        assertTrue(
+            GovernanceGate.admit(appGroup(), roomId, staleAdminStatement).isFailure,
+            "commit leaving departed admin in AdminPolicyV1 was admitted",
+        )
+        assertEquals(epoch, appGroup().epoch)
+        assertEquals(setOf(dana.hex, userHex, erin.hex), appGroup().currentAdminIdentities())
+    }
+
+    @Test
+    fun `H2 - 4-admin room allows removing one admin down to floor 3, and re-inviting them does not restore admin status`() = runBlocking {
+        val frank = MarmotStandIn()
+        governedRoomWithFloor(
+            minimumAdmins = 3,
+            initialAdmins = listOf(dana.hex, userHex, erin.hex, frank.hex),
+            erin to "Erin",
+            frank to "Frank",
+        )
+        assertEquals(4, appGroup().currentAdminIdentities().size)
+
+        // Properly remove Erin AND update AdminPolicyV1 (4 -> 3 admins, meets floor=3).
+        val erinLeaf = dana.manager.getGroup(routingId)!!.members().first { (_, leaf) ->
+            (leaf.credential as com.vitorpamplona.mls.tree.Credential.Basic).identity.toHexKey() == erin.hex
+        }.first
+        val epoch1 = appGroup().epoch
+        val prepared = GovernanceManager.prepare(
+            dana.manager.getGroup(routingId)!!,
+            routingId,
+            GovernanceManager.removal(erinLeaf, erin.hex, dana.manager.getGroup(routingId)!!.currentAdminIdentities()),
+        )
+        danaCarries(statement(prepared.commitEvent, prepared.change, epoch1))
+        dana.manager.installState(routingId, prepared.staged.pendingState)
+        assertEquals(epoch1 + 1, appGroup().epoch)
+        assertEquals(setOf(dana.hex, userHex, frank.hex), appGroup().currentAdminIdentities())
+        assertFalse(erin.hex in appGroup().currentMemberIdentities())
+
+        // Removing another admin now (3 -> 2) violates floor=3 and is refused at the gate.
+        val frankLeaf = dana.manager.getGroup(routingId)!!.members().first { (_, leaf) ->
+            (leaf.credential as com.vitorpamplona.mls.tree.Credential.Basic).identity.toHexKey() == frank.hex
+        }.first
+        val belowFloor = GovernanceManager.prepare(
+            dana.manager.getGroup(routingId)!!,
+            routingId,
+            GovernanceManager.removal(frankLeaf, frank.hex, dana.manager.getGroup(routingId)!!.currentAdminIdentities()),
+        )
+        assertTrue(
+            GovernanceGate.admit(appGroup(), roomId, statement(belowFloor.commitEvent, belowFloor.change, appGroup().epoch)).isFailure,
+            "commit reducing active admins below floor=3 was admitted",
+        )
+
+        // Re-inviting Erin adds them back as a regular member, NOT an admin.
+        erin.makeBundle()
+        val epoch2 = appGroup().epoch
+        val reinvite = dana.manager.stageAddMember(routingId, erin.bundle.keyPackage.toTlsBytes())
+        val added = mobi.giza.compose.nostr.frost.AddedMember(erin.hex, erin.bundle.keyPackage.reference().toHex())
+        danaCarries(statement(commitEvent(reinvite.result), GovernanceChange(adds = setOf(added)), epoch2))
+        dana.manager.installState(routingId, reinvite.pendingState)
+
+        assertTrue(erin.hex in appGroup().currentMemberIdentities())
+        assertFalse(erin.hex in appGroup().currentAdminIdentities(), "re-invited former admin was restored as admin")
+    }
+
+    @Test
+    fun `M2 - governed commit naming a non-member in AdminPolicyV1 is refused at both signing and admission`() = runBlocking {
+        governedRoom()
+        appIsAdmin()
+        val outsider = KeyPair().pubKey.toHexKey()
+        val epoch = appGroup().epoch
+
+        val malformed = dana.manager.stageAppDataUpdate(
+            routingId,
+            AdminPolicyV1.COMPONENT_ID,
+            AdminPolicyV1.ofHex(listOf(dana.hex, userHex, outsider)).encode(),
+        )
+        val commit = commitEvent(malformed.result)
+        val change = GovernanceChange(admins = setOf(dana.hex, userHex, outsider))
+        val signed = statement(commit, change, epoch)
+
+        assertNotNull(
+            GovernanceManager.refusalOf(db, room(), signed),
+            "signing gate allowed AdminPolicyV1 naming a non-member",
+        )
+        assertTrue(
+            GovernanceGate.admit(appGroup(), roomId, signed).isFailure,
+            "admission gate allowed AdminPolicyV1 naming a non-member",
+        )
+    }
+
+    @Test
+    fun `M2 - promotion revalidates target membership at readiness and proposal after target leaves`() = runBlocking<Unit> {
+        governedRoom()
+        appIsAdmin()
+        erinAddedSigned()
+        roomKeyHeldBy(listOf(dana.hex, userHex))
+        // Move key to generation 1 with a matching signed GroupKeyState so no rotation is pending.
+        val keyRow = db.dkgSessionDao().getSessionById(ceremonyId)!!
+        val gen1 = mobi.giza.compose.database.model.KeyShareGeneration(
+            dkgSessionId = ceremonyId,
+            generation = 1,
+            secretShare = keyRow.secretShare,
+            publicShares = keyRow.publicShares!!,
+            state = mobi.giza.compose.database.model.types.ShareGenerationState.ACTIVE,
+        )
+        db.keyShareDao().upsert(gen1)
+        val hosts = db.dkgSessionDao().getMessagesByKind(ceremonyId, mobi.giza.compose.nostr.dkg.DkgRitualEvents.HOST_KEY)
+            .sortedBy { it.payload.lowercase() }
+        db.keyShareDao().upsert(
+            hosts.mapIndexed { idx, row ->
+                mobi.giza.compose.database.model.KeyShareMember(
+                    dkgSessionId = ceremonyId,
+                    generation = 1,
+                    participantId = idx,
+                    memberPublicKey = row.participantPublicKey,
+                    hostPublicKey = row.payload.lowercase(),
+                    standing = mobi.giza.compose.database.model.types.ShareStanding.LIVE,
+                )
+            }
+        )
+        val existingState = GroupKeyStateManager.keyStateFor(db, roomId)!!
+        db.groupKeyStateDao().upsert(
+            existingState.copy(
+                generation = 1,
+                publicSharesHash = ShareGenerations.publicSharesHash(gen1.publicShareList()!!),
+            )
+        )
+        mobi.giza.compose.ExperimentalFeatures.shareRefreshOverride = true
+        try {
+            val offerId = PromotionManager.offer(db, room(), userHex, erin.hex, user.privKey!!)
+            val erinHost = "02" + KeyPair().pubKey.toHexKey()
+            val accept = mobi.giza.compose.database.model.MarmotInnerEvent(
+                id = "ac".repeat(32),
+                publicKey = erin.hex,
+                kind = PromotionEvents.ACCEPT,
+                createdAt = kotlin.time.Instant.fromEpochSeconds(1_700_000_010),
+                tags = PromotionEvents.acceptTags(roomId, offerId, erinHost),
+                content = "",
+                chatRoomId = roomId,
+            )
+            db.marmotInnerEventDao().upsert(accept)
+            val offer = assertNotNull(db.marmotInnerEventDao().getById(offerId))
+
+            // Remove Erin before the accepted offer is proposed (TOCTOU window).
+            val erinLeaf = dana.manager.getGroup(routingId)!!.members().first { (_, leaf) ->
+                (leaf.credential as com.vitorpamplona.mls.tree.Credential.Basic).identity.toHexKey() == erin.hex
+            }.first
+            val removeErin = dana.manager.stageRemoveMember(routingId, erinLeaf)
+            danaCarries(statement(commitEvent(removeErin.result), GovernanceChange(removes = setOf(erin.hex)), appGroup().epoch))
+            dana.manager.installState(routingId, removeErin.pendingState)
+            assertFalse(erin.hex in appGroup().currentMemberIdentities())
+
+            // Both readyToPropose and direct propose must reject the departed target.
+            assertFalse(PromotionManager.readyToPropose(db, room(), userHex, offer), "readyToPropose accepted departed member")
+            assertEquals(null, db.marmotInnerEventDao().getById(offerId), "stale offer was not cleaned up")
+            assertFailsWith<IllegalStateException> {
+                PromotionManager.propose(db, room(), userHex, offer, accept)
+            }
+        } finally {
+            mobi.giza.compose.ExperimentalFeatures.shareRefreshOverride = null
+        }
     }
 }

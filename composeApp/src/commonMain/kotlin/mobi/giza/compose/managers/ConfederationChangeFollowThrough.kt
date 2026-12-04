@@ -90,7 +90,7 @@ object ConfederationChangeFollowThrough {
         val status = ConfederationProfileManager.status(database, changeId, now.epochSeconds) ?: return@withLock null
         if (status.state != ConfederationChangeState.ENDORSED) return@withLock null
 
-        val vouchers = ConfederationSigningManager.vouchersFor(database, held, change.eventId, now.epochSeconds)
+        val vouchers = ConfederationSigningManager.vouchersFor(database, held, change, now.epochSeconds)
         if (vouchers.size < held.plan.proposal.threshold) return@withLock null
 
         val attempts = database.confederationCeremonyDao().getAttempts(held.confederation.id, userPublicKey)
@@ -108,7 +108,7 @@ object ConfederationChangeFollowThrough {
         logger.i("Starting the confederation's signing of change ${changeId.take(8)}, place $place, after ${failures.size} failed attempt(s)")
         ConfederationSigningManager.propose(
             database, held.confederation.id, userPublicKey, change.event.kind, change.event.tags, change.event.content, actor,
-            createdAt = change.event.createdAt, vouchers = vouchers,
+            createdAt = change.event.createdAt, vouchers = vouchers, changeId = change.id,
         )
     }
 

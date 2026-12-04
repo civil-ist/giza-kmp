@@ -98,6 +98,7 @@ class ConfederationSigningJvmTest {
     @AfterTest
     fun close() {
         ConfederationSigningManager.lockedForTest = null
+        ConfederationSigningManager.clock = { Clock.System.now() }
         ConfederationSigningManager.forgetSignersForTest()
         network.close()
     }
@@ -307,7 +308,7 @@ class ConfederationSigningJvmTest {
         vouch(change, group = 0, poster = 11)
         vouch(change, group = 1, poster = 21)
         pump()
-        val vouchers = runBlocking { ConfederationSigningManager.vouchersFor(proposer.db, ConfederationSigningManager.held(proposer.db, confederation.id)!!, change.eventId) }
+        val vouchers = runBlocking { ConfederationSigningManager.vouchersFor(proposer.db, ConfederationSigningManager.held(proposer.db, confederation.id)!!, change) }
         val a = order[0]
         val b = order[1]
         val attempts = listOf(a, b).map { d ->
@@ -674,6 +675,132 @@ class ConfederationSigningJvmTest {
 
             val accepted = assertNotNull(admin.db.confederationCeremonyDao().getAttempt(attempt.id), "the proposal is accepted on the admin's device")
             assertTrue(accepted.isRunning, accepted.failureReason)
+        }
+    }
+
+    // ---- M4: withdrawn, expired, and cross-change voucher reuse guards ---------------------------
+
+    @Test
+    fun `M4 - a change withdrawn after collecting vouchers is refused at proposal and aborts mid-signing`() {
+        // 1. Withdrawn before proposal.
+        val change1 = endorsedChange(content = "Will be withdrawn before signing", kind = TextNoteEvent.KIND)
+        val vouchers1 = listOf(0, 1, 2).map { voucher(change1, it) }
+        val withdrawal1 = ConfederationChangeStatements.objection(groups[0], change1, "changed mind", now - 2)
+        runBlocking {
+            devices.values.forEach { d ->
+                vouchers1.forEach { ConfederationProfileManager.recordVoucher(d.db, it) }
+                ConfederationProfileManager.recordStatement(d.db, withdrawal1, ConfederationStatementFixture.seal(network.groupKeys[0], withdrawal1), null)
+            }
+        }
+        assertFailsWith<IllegalArgumentException> {
+            runBlocking {
+                ConfederationSigningManager.propose(
+                    proposer.db, confederation.id, proposer.person, TextNoteEvent.KIND, emptyArray(),
+                    change1.event.content, proposer.nsec, change1.event.createdAt, vouchers1,
+                )
+            }
+        }
+
+        // 2. Withdrawn mid-signing (after proposal & nonces, before completion).
+        val change2 = endorsedChange(content = "Will be withdrawn mid-signing", kind = TextNoteEvent.KIND)
+        val vouchers2 = listOf(0, 1, 2).map { voucher(change2, it) }
+        val attempt = runBlocking {
+            devices.values.forEach { d -> vouchers2.forEach { ConfederationProfileManager.recordVoucher(d.db, it) } }
+            ConfederationSigningManager.propose(
+                proposer.db, confederation.id, proposer.person, TextNoteEvent.KIND, emptyArray(),
+                change2.event.content, proposer.nsec, change2.event.createdAt, vouchers2,
+            )
+        }
+        pump(hold = { it.kind == ConfederationSigningEvents.PARTIALS })
+        val withdrawal2 = ConfederationChangeStatements.objection(groups[0], change2, "withdrawn mid-flight", now)
+        runBlocking {
+            devices.values.forEach { d ->
+                ConfederationProfileManager.recordStatement(d.db, withdrawal2, ConfederationStatementFixture.seal(network.groupKeys[0], withdrawal2), null)
+            }
+        }
+        pump()
+        attempts(attempt.id).values.forEach { a ->
+            assertEquals(ConfederationSigningStage.FAILED, a?.stage, "withdrawn change must not complete")
+            assertEquals(null, a?.signedEventJson)
+        }
+    }
+
+    @Test
+    fun `M4 - an expired change is refused at proposal and fails before completion if expiry passes mid-signing`() {
+        val change = endorsedChange(content = "Short-lived post", kind = TextNoteEvent.KIND)
+        val vouchers = listOf(0, 1, 2).map { voucher(change, it) }
+        val attempt = runBlocking {
+            devices.values.forEach { d -> vouchers.forEach { ConfederationProfileManager.recordVoucher(d.db, it) } }
+            ConfederationSigningManager.propose(
+                proposer.db, confederation.id, proposer.person, TextNoteEvent.KIND, emptyArray(),
+                change.event.content, proposer.nsec, change.event.createdAt, vouchers,
+            )
+        }
+        pump(hold = { it.kind == ConfederationSigningEvents.PARTIALS })
+
+        // Advance wall clock past change.expiresAt before partials complete.
+        ConfederationSigningManager.clock = { Instant.fromEpochSeconds(change.expiresAt + 10) }
+        pump()
+        attempts(attempt.id).values.forEach { a ->
+            assertEquals(ConfederationSigningStage.FAILED, a?.stage, "expired change must not complete")
+            assertEquals(null, a?.signedEventJson)
+        }
+
+        // Proposing after expiry is also refused.
+        assertFailsWith<IllegalArgumentException> {
+            runBlocking {
+                ConfederationSigningManager.propose(
+                    proposer.db, confederation.id, proposer.person, TextNoteEvent.KIND, emptyArray(),
+                    change.event.content, proposer.nsec, change.event.createdAt, vouchers,
+                )
+            }
+        }
+    }
+
+    @Test
+    fun `M4 - vouchers from two different changes naming the same event id cannot be combined`() {
+        val createdAt = now - 5
+        val content = "Same event under two change ids"
+        // Change A (expiresAt = now + 1000) and Change B (expiresAt = now + 2000) produce the EXACT same unsigned eventId!
+        val rumorA = ConfederationChangeStatements.change(groups[0], groups.drop(1), confederation.id, 2, null, emptyArray(), content, createdAt, now + 1000, TextNoteEvent.KIND)
+        val rumorB = ConfederationChangeStatements.change(groups[0], groups.drop(1), confederation.id, 2, null, emptyArray(), content, createdAt, now + 2000, TextNoteEvent.KIND)
+        val changeA = ConfederationChangeStatements.parseChange(rumorA)!!
+        val changeB = ConfederationChangeStatements.parseChange(rumorB)!!
+        assertEquals(changeA.eventId, changeB.eventId)
+        assertTrue(changeA.id != changeB.id)
+
+        // Endorse both changes, but give group 0's voucher to changeA and group 1's voucher to changeB (only 1 voucher each!).
+        val endorseA = ConfederationChangeStatements.endorsement(groups[1], changeA, now - 4)
+        val endorseB = ConfederationChangeStatements.endorsement(groups[1], changeB, now - 4)
+        val voucherA0 = voucher(changeA, 0)
+        val voucherB1 = voucher(changeB, 1)
+        runBlocking {
+            devices.values.forEach { d ->
+                ConfederationProfileManager.recordStatement(d.db, rumorA, ConfederationStatementFixture.seal(network.groupKeys[0], rumorA), null)
+                ConfederationProfileManager.recordStatement(d.db, endorseA, ConfederationStatementFixture.seal(network.groupKeys[1], endorseA), null)
+                ConfederationProfileManager.recordStatement(d.db, rumorB, ConfederationStatementFixture.seal(network.groupKeys[0], rumorB), null)
+                ConfederationProfileManager.recordStatement(d.db, endorseB, ConfederationStatementFixture.seal(network.groupKeys[1], endorseB), null)
+                ConfederationProfileManager.recordVoucher(d.db, voucherA0)
+                ConfederationProfileManager.recordVoucher(d.db, voucherB1)
+            }
+        }
+
+        // Neither mixed vouchers nor either single-voucher change meets threshold T = 2.
+        assertFailsWith<IllegalArgumentException> {
+            runBlocking {
+                ConfederationSigningManager.propose(
+                    proposer.db, confederation.id, proposer.person, TextNoteEvent.KIND, emptyArray(),
+                    content, proposer.nsec, createdAt, listOf(voucherA0, voucherB1),
+                )
+            }
+        }
+        assertFailsWith<IllegalArgumentException> {
+            runBlocking {
+                ConfederationSigningManager.propose(
+                    proposer.db, confederation.id, proposer.person, TextNoteEvent.KIND, emptyArray(),
+                    content, proposer.nsec, createdAt, listOf(voucherA0), changeId = changeA.id,
+                )
+            }
         }
     }
 

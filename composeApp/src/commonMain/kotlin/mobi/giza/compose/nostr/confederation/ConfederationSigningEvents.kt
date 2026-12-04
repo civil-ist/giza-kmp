@@ -89,10 +89,18 @@ object ConfederationSigningEvents {
     /** The kinds a person signs and sends: everything but the envelope and the retired voucher wrapper. */
     val SIGNED: Set<Kind> = setOf(PROPOSAL, AVAILABILITY, SESSION, NONCES, CONFIRMATIONS, PARTIALS, FAILURE)
 
-    /** On a 30390 over a kind:0: one signed 9438 per group that vouched for it. */
+    /** On a 30390: one signed 9438 per group that vouched for it. */
     const val VOUCHER_TAG = "voucher"
 
+    /** On a 30390: the exact 9435 change id being signed, binding vouchers and lifecycle checks. */
+    const val CHANGE_TAG = "change"
+
     val ALL: Set<Kind> = setOf(PROPOSAL, AVAILABILITY, SESSION, NONCES, CONFIRMATIONS, PARTIALS, VOUCHER, CARRIED, FAILURE)
+
+    fun changeTag(changeId: String): Array<String> = arrayOf(CHANGE_TAG, changeId)
+
+    fun parseChangeId(tags: Array<Array<String>>): String? =
+        tags.firstOrNull { it.size >= 2 && it[0] == CHANGE_TAG }?.get(1)?.takeIf(ConfederationKinds::isHex32)
 
     /** The vouchers a 30390 carries, as the events they are. */
     fun parseVouchers(tags: Array<Array<String>>): List<com.vitorpamplona.quartz.nip01Core.core.Event> =
