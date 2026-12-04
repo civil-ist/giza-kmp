@@ -188,12 +188,17 @@ class SovereignWalletViewModel(
 //        scheduleAutoLock()
     }
 
-    /** Builds and activates a NIP-46 or Android NIP-55 external signer identity from its persisted [stored] config. */
+    /**
+     * Builds and activates a NIP-46 or Android NIP-55 external signer identity from its persisted
+     * [stored] config. Returns a failed [Result] instead of throwing if a legacy persisted config
+     * has no allowed `wss://` relays, clearing auto-start/default selection so startup recovers
+     * cleanly to the profile selector for re-pairing.
+     */
     fun activateRemoteSigner(
         stored: StoredIdentity.RemoteSigner,
         userPrefs: fr.acinq.phoenix.utils.preferences.UserPrefs,
         internalPrefs: fr.acinq.phoenix.utils.preferences.InternalPrefs,
-    ) {
+    ): Result<Unit> = runCatching {
         val signer = when (stored.config.signerKind) {
             RemoteSignerKind.NIP55 -> createNip55Signer(stored.config)
             RemoteSignerKind.NIP46 -> remoteSignerPool.createSigner(
@@ -221,6 +226,10 @@ class SovereignWalletViewModel(
                 internalPrefs = internalPrefs,
             )
         )
+    }.onFailure { err ->
+        log.w("could not activate remote signer ${stored.nostrPublicKey.take(8)}…: ${err.message}", err)
+        resetToSelector()
+        forgetDefaultIdentity()
     }
 
     /**

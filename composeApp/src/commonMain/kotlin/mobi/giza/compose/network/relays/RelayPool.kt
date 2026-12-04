@@ -17,11 +17,13 @@ import com.vitorpamplona.quartz.nip01Core.signers.NostrSigner
 import com.vitorpamplona.quartz.nip77Negentropy.NegCloseCmd
 import com.vitorpamplona.quartz.nip77Negentropy.NegMsgCmd
 import com.vitorpamplona.quartz.nip77Negentropy.NegOpenCmd
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -30,6 +32,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.getAndUpdate
+import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.flow.timeout
 import kotlinx.coroutines.flow.transform
 import kotlinx.coroutines.flow.transformWhile
@@ -649,14 +652,16 @@ class RelayPool(
 
     @OptIn(FlowPreview::class)
     private suspend fun handlePublishEventToRelays(relayConnections: Set<mobi.giza.compose.network.sockets.NostrSocketClient>, nostrEvent: mobi.giza.compose.database.model.NostrEvent): Flow<NostrPublishResult> {
-        val responseFlow = MutableSharedFlow<NostrPublishResult>()
+        val responseFlow = MutableSharedFlow<NostrPublishResult>(
+            replay = relayConnections.size.coerceAtLeast(1),
+            extraBufferCapacity = relayConnections.size.coerceAtLeast(1),
+        )
         relayConnections.forEach { nostrSocketClient ->
             scope.launch {
                 with(nostrSocketClient) {
                     val sendEventResult = runCatching {
                         ensureSocketConnectionOrThrow()
-                        sendEVENT(nostrEvent.toNostrJsonObject())
-                        collectPublishResponse(eventId = nostrEvent.id)
+                        sendEventAndAwaitOk(nostrEvent)
                     }
                     sendEventResult.getOrNull()?.let {
                         // A relay that answers ["OK", id, false, reason] has REJECTED the event.
@@ -709,12 +714,28 @@ class RelayPool(
     }
 
     @FlowPreview
-    private suspend fun mobi.giza.compose.network.sockets.NostrSocketClient.collectPublishResponse(eventId: String): mobi.giza.compose.network.sockets.NostrIncomingMessage.OkMessage {
-        return incomingMessages
-            .filterByEventId(id = eventId)
-            .filterIsInstance<mobi.giza.compose.network.sockets.NostrIncomingMessage.OkMessage>()
-            .timeout(PUBLISH_TIMEOUT.milliseconds)
-            .first()
+    private suspend fun mobi.giza.compose.network.sockets.NostrSocketClient.sendEventAndAwaitOk(
+        nostrEvent: mobi.giza.compose.database.model.NostrEvent,
+    ): mobi.giza.compose.network.sockets.NostrIncomingMessage.OkMessage = coroutineScope {
+        // Register the OK waiter on the hot SharedFlow BEFORE sending the EVENT frame so a
+        // synchronous or low-latency relay OK is never missed.
+        val subscribed = CompletableDeferred<Unit>()
+        val okDeferred = async {
+            incomingMessages
+                .onSubscription { subscribed.complete(Unit) }
+                .filterByEventId(id = nostrEvent.id)
+                .filterIsInstance<mobi.giza.compose.network.sockets.NostrIncomingMessage.OkMessage>()
+                .timeout(PUBLISH_TIMEOUT.milliseconds)
+                .first()
+        }
+        try {
+            subscribed.await()
+            sendEVENT(nostrEvent.toNostrJsonObject())
+            okDeferred.await()
+        } catch (t: Throwable) {
+            okDeferred.cancel()
+            throw t
+        }
     }
 
     private fun NostrPublishResult.isSuccessful(): Boolean {

@@ -9,6 +9,7 @@ import io.ktor.client.HttpClient
 import io.ktor.client.plugins.websocket.DefaultClientWebSocketSession
 import io.ktor.client.plugins.websocket.WebSockets
 import io.ktor.client.plugins.websocket.webSocketSession
+import io.ktor.websocket.ChannelOverflow
 import io.ktor.websocket.CloseReason
 import io.ktor.websocket.Frame
 import io.ktor.websocket.close
@@ -37,11 +38,24 @@ class KtorWebsocketBuilder(
         KtorQuartzWebSocket(url = url, listener = out, scope = scope, httpClient = httpClient)
 
     companion object {
+        internal const val MAX_INCOMING_QUEUE = 64
+        internal const val MAX_OUTGOING_QUEUE = 64
+
         internal val defaultRemoteSignerHttpClient: HttpClient by lazy {
             HttpClient(platformHttpClientEngineFactory()) {
                 install(WebSockets) {
                     pingIntervalMillis = 20_000
                     maxFrameSize = 1_048_576
+                    channels {
+                        incoming = bounded(
+                            capacity = MAX_INCOMING_QUEUE,
+                            onOverflow = ChannelOverflow.SUSPEND,
+                        )
+                        outgoing = bounded(
+                            capacity = MAX_OUTGOING_QUEUE,
+                            onOverflow = ChannelOverflow.SUSPEND,
+                        )
+                    }
                 }
             }
         }

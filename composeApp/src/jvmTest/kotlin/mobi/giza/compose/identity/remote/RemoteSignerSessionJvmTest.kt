@@ -87,15 +87,23 @@ class RemoteSignerSessionJvmTest {
     }
 
     @Test
-    fun `an explicit pairing error completes exceptionally`() = runTest {
+    fun `an unauthenticated error from an unidentified signer is ignored and does not abort pairing`() = runTest {
         val validator = validator()
+        val attackerSigner = NostrSignerInternal(KeyPair())
 
+        val spoofedError = NostrConnectEvent.create(
+            BunkerResponse(id = "connect", result = null, error = "denied"),
+            clientPublicKey,
+            attackerSigner,
+        )
+        validator.onEvent(spoofedError)
         validator.onEvent(response(result = null, error = "denied"))
 
+        assertFalse(validator.remoteSignerPublicKey.isCompleted, "unauthenticated errors must not abort pairing")
+
+        // The genuine signer proving knowledge of the pairing secret still succeeds.
+        validator.onEvent(response())
         assertTrue(validator.remoteSignerPublicKey.isCompleted)
-        val error = assertFailsWith<NostrConnectPairingException> {
-            validator.remoteSignerPublicKey.await()
-        }
-        assertEquals("Remote signer rejected pairing: denied", error.message)
+        assertEquals(remotePublicKey, validator.remoteSignerPublicKey.await())
     }
 }

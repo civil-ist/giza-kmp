@@ -1,0 +1,268 @@
+package mobi.giza.compose.network
+
+import androidx.room3.Room
+import com.vitorpamplona.quartz.nip01Core.core.Event
+import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
+import com.vitorpamplona.quartz.nip01Core.signers.EventTemplate
+import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerInternal
+import com.vitorpamplona.quartz.utils.TimeUtils
+import io.ktor.client.HttpClient
+import io.ktor.client.plugins.plugin
+import io.ktor.client.plugins.websocket.WebSockets
+import io.ktor.websocket.ChannelOverflow
+import io.ktor.websocket.Frame
+import java.io.ByteArrayOutputStream
+import java.util.zip.Deflater
+import kotlin.test.AfterTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.runTest
+import mobi.giza.compose.database.GizaDatabase
+import mobi.giza.compose.database.builder.getRoomDatabase
+import mobi.giza.compose.database.model.GroupInboxPublication
+import mobi.giza.compose.database.model.NostrEvent
+import mobi.giza.compose.database.repository.DatabaseGroupInboxRepository
+import mobi.giza.compose.exceptions.NetworkException
+import mobi.giza.compose.identity.remote.KtorWebsocketBuilder
+import mobi.giza.compose.managers.GroupInboxPublisher
+import mobi.giza.compose.network.dto.RelayDTO
+import mobi.giza.compose.network.relays.EventPublishTransport
+import mobi.giza.compose.network.relays.NostrPublishResult
+import mobi.giza.compose.network.sockets.MAX_WEBSOCKET_INCOMING_QUEUE
+import mobi.giza.compose.network.sockets.MAX_WEBSOCKET_OUTGOING_QUEUE
+import mobi.giza.compose.network.sockets.NostrIncomingMessage
+import mobi.giza.compose.network.sockets.NostrSocketClientImpl
+import mobi.giza.compose.network.sockets.configureSocketsWebSockets
+import mobi.giza.compose.network.sockets.defaultSocketsHttpClient
+import mobi.giza.compose.nostr.RelayUrlSecurity
+import mobi.giza.compose.nostr.Relays
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class AppRelaySecurityJvmTest {
+
+    @AfterTest
+    fun resetOverrides() {
+        RelayUrlSecurity.allowLoopbackCleartextOverride = null
+    }
+
+    private fun zlibCompress(bytes: ByteArray): ByteArray {
+        val deflater = Deflater()
+        deflater.setInput(bytes)
+        deflater.finish()
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        while (!deflater.finished()) {
+            val n = deflater.deflate(buf)
+            out.write(buf, 0, n)
+        }
+        deflater.end()
+        return out.toByteArray()
+    }
+
+    @Test
+    fun `M8 - binary frames are dropped when compression is not negotiated`() = runTest {
+        val socket = NostrSocketClientImpl(
+            wssUrl = "wss://relay.example.com",
+            httpClient = HttpClient(),
+            incomingCompressionEnabled = false,
+        )
+        val received = mutableListOf<NostrIncomingMessage>()
+        val job = launch(UnconfinedTestDispatcher(testScheduler)) {
+            socket.incomingMessages.collect { received += it }
+        }
+        try {
+            val compressed = zlibCompress("""["NOTICE","should-be-dropped"]""".encodeToByteArray())
+            assertTrue(socket.handleIncomingFrame(Frame.Binary(fin = true, data = compressed)))
+            assertTrue(received.isEmpty(), "unnegotiated binary frame must be ignored")
+        } finally {
+            job.cancel()
+        }
+    }
+
+    @Test
+    fun `M8 - valid compressed binary frame is accepted when negotiated, while zlib bomb and oversized text frame are rejected`() = runTest {
+        val socket = NostrSocketClientImpl(
+            wssUrl = "wss://relay.example.com",
+            httpClient = HttpClient(),
+            incomingCompressionEnabled = true,
+        )
+        val received = mutableListOf<NostrIncomingMessage>()
+        val job = launch(UnconfinedTestDispatcher(testScheduler)) {
+            socket.incomingMessages.collect { received += it }
+        }
+        try {
+            // 1. Valid compressed NOTICE frame is accepted.
+            val validCompressed = zlibCompress("""["NOTICE","hello-compressed"]""".encodeToByteArray())
+            assertTrue(socket.handleIncomingFrame(Frame.Binary(fin = true, data = validCompressed)))
+            assertEquals(1, received.size)
+            assertEquals("hello-compressed", (received.single() as NostrIncomingMessage.NoticeMessage).message)
+
+            // 2. Zlib bomb expanding past MAX_DECOMPRESSED_BYTES (5 MiB > 4 MiB) is rejected cleanly.
+            val bombBytes = zlibCompress(ByteArray(5 * 1024 * 1024) { 'a'.code.toByte() })
+            assertTrue(bombBytes.size < 32_768, "compressed bomb should be small on the wire")
+            assertFailsWith<IllegalStateException> {
+                socket.decompressMessage(bombBytes)
+            }
+            assertTrue(socket.handleIncomingFrame(Frame.Binary(fin = true, data = bombBytes)))
+            assertEquals(1, received.size, "zlib bomb must not emit any incoming message")
+
+            // 3. Oversized Text frame (> MAX_FRAME_BYTES) is dropped before parsing.
+            val oversizedText = "x".repeat(NostrSocketClientImpl.MAX_FRAME_BYTES.toInt() + 1024)
+            assertTrue(socket.handleIncomingFrame(Frame.Text(oversizedText)))
+            assertEquals(1, received.size, "oversized text frame must be dropped")
+        } finally {
+            job.cancel()
+        }
+    }
+
+    @Test
+    fun `M9 - relay URL policy requires wss outside explicit loopback-only dev mode`() {
+        // Default (production): wss:// and https:// (upgraded) allowed; all ws:// and http:// rejected.
+        assertEquals("wss://relay.example.com/", RelayUrlSecurity.normalizeAllowedRelayUrlOrNull("wss://relay.example.com/", allowLoopbackCleartext = false)?.url)
+        assertEquals("wss://relay.example.com/", RelayUrlSecurity.normalizeAllowedRelayUrlOrNull("https://relay.example.com", allowLoopbackCleartext = false)?.url)
+        assertNull(RelayUrlSecurity.normalizeAllowedRelayUrlOrNull("http://relay.example.com", allowLoopbackCleartext = false))
+        assertNull(RelayUrlSecurity.normalizeAllowedRelayUrlOrNull("ws://relay.example.com", allowLoopbackCleartext = false))
+        assertNull(RelayUrlSecurity.normalizeAllowedRelayUrlOrNull("ws://127.0.0.1:7777", allowLoopbackCleartext = false))
+        assertNull(RelayUrlSecurity.normalizeAllowedRelayUrlOrNull("ws://localhost:7777", allowLoopbackCleartext = false))
+
+        // Explicit loopback-only dev mode: strict loopback ws:// allowed; LAN, link-local,
+        // CGNAT, IPv6 ULA, .local/.lan, single-label, remote ws://, and http:// remain rejected.
+        assertNotNull(RelayUrlSecurity.normalizeAllowedRelayUrlOrNull("ws://127.0.0.1:7777", allowLoopbackCleartext = true))
+        assertNotNull(RelayUrlSecurity.normalizeAllowedRelayUrlOrNull("ws://127.255.0.1:7777", allowLoopbackCleartext = true))
+        assertNotNull(RelayUrlSecurity.normalizeAllowedRelayUrlOrNull("ws://localhost:7777", allowLoopbackCleartext = true))
+        assertNotNull(RelayUrlSecurity.normalizeAllowedRelayUrlOrNull("ws://[::1]:7777", allowLoopbackCleartext = true))
+        val nonLoopbackCleartext = listOf(
+            "ws://relay.example.com",
+            "http://127.0.0.1:7777",
+            "ws://192.168.1.10:7777",
+            "ws://10.0.0.5:7777",
+            "ws://172.16.0.1:7777",
+            "ws://169.254.169.254:7777",
+            "ws://100.64.0.1:7777",
+            "ws://0.0.0.0:7777",
+            "ws://[fc00::1]:7777",
+            "ws://[fe80::1]:7777",
+            "ws://relay.local:7777",
+            "ws://relay.lan:7777",
+            "ws://intranet:7777",
+            "ws://localhost.evil.com:7777",
+            "ws://127.0.0.1.evil.com:7777",
+            "wss://user:pass@relay.example.com",
+        )
+        for (url in nonLoopbackCleartext) {
+            assertNull(
+                RelayUrlSecurity.normalizeAllowedRelayUrlOrNull(url, allowLoopbackCleartext = true),
+                "Expected non-loopback or credentialed URL to be rejected: $url",
+            )
+        }
+
+        // DM relay override parsing filters out cleartext remote relays.
+        val parsedProd = Relays.parseDmRelayOverrides(
+            "wss://relay.twentyone.ist, ws://evil.example.com, ws://127.0.0.1:7777",
+            allowLoopbackCleartext = false,
+        )
+        assertEquals(listOf("wss://relay.twentyone.ist/"), parsedProd.map { it.url })
+
+        val parsedDev = Relays.parseDmRelayOverrides(
+            "wss://relay.twentyone.ist, ws://evil.example.com, ws://127.0.0.1:7777",
+            allowLoopbackCleartext = true,
+        )
+        assertEquals(listOf("wss://relay.twentyone.ist/", "ws://127.0.0.1:7777/"), parsedDev.map { it.url })
+    }
+
+    @Test
+    fun `M9 - NostrSocketClientImpl does not rewrite http to ws and rejects cleartext ws connections`() = runTest {
+        RelayUrlSecurity.allowLoopbackCleartextOverride = false
+
+        val httpSocket = NostrSocketClientImpl(
+            wssUrl = "http://relay.example.com",
+            httpClient = HttpClient(),
+        )
+        assertFalse(httpSocket.socketUrl.startsWith("ws://"), "http:// must never be rewritten to ws://")
+        assertFailsWith<NetworkException> {
+            httpSocket.ensureSocketConnectionOrThrow()
+        }
+
+        val wsSocket = NostrSocketClientImpl(
+            wssUrl = "ws://relay.example.com",
+            httpClient = HttpClient(),
+        )
+        assertFailsWith<NetworkException> {
+            wsSocket.ensureSocketConnectionOrThrow()
+        }
+    }
+
+    @Test
+    fun `M8 - Ktor WebSockets config bounds incoming and outgoing frame channels`() {
+        val config = WebSockets.Config().apply { configureSocketsWebSockets(this) }
+        assertEquals(NostrSocketClientImpl.MAX_FRAME_BYTES, config.maxFrameSize)
+
+        val defaultWs = defaultSocketsHttpClient.plugin(WebSockets)
+        assertEquals(NostrSocketClientImpl.MAX_FRAME_BYTES, defaultWs.maxFrameSize)
+        assertEquals(MAX_WEBSOCKET_INCOMING_QUEUE, defaultWs.channelsConfig.incoming.capacity)
+        assertEquals(ChannelOverflow.SUSPEND, defaultWs.channelsConfig.incoming.onOverflow)
+        assertTrue(defaultWs.channelsConfig.incoming.capacity != Channel.UNLIMITED)
+        assertEquals(MAX_WEBSOCKET_OUTGOING_QUEUE, defaultWs.channelsConfig.outgoing.capacity)
+        assertEquals(ChannelOverflow.SUSPEND, defaultWs.channelsConfig.outgoing.onOverflow)
+
+        val nip46Ws = KtorWebsocketBuilder.defaultRemoteSignerHttpClient.plugin(WebSockets)
+        assertEquals(KtorWebsocketBuilder.MAX_INCOMING_QUEUE, nip46Ws.channelsConfig.incoming.capacity)
+        assertEquals(ChannelOverflow.SUSPEND, nip46Ws.channelsConfig.incoming.onOverflow)
+        assertTrue(nip46Ws.channelsConfig.incoming.capacity != Channel.UNLIMITED)
+    }
+
+    @Test
+    fun `M9 - GroupInboxPublisher fails closed instead of broadcasting when all recipient relays are disallowed`(): Unit = runBlocking {
+        RelayUrlSecurity.allowLoopbackCleartextOverride = false
+        val db: GizaDatabase = getRoomDatabase(Room.inMemoryDatabaseBuilder<GizaDatabase>())
+        try {
+            val signer = NostrSignerInternal(KeyPair())
+            val wrap = signer.sign(EventTemplate<Event>(TimeUtils.now(), 1059, emptyArray(), "private-wrap"))
+            var publishInvocations = 0
+            val transport = object : EventPublishTransport {
+                override suspend fun publishEvent(
+                    nostrEvent: NostrEvent,
+                    relays: Set<RelayDTO>,
+                ): Flow<NostrPublishResult> {
+                    publishInvocations += 1
+                    return emptyFlow()
+                }
+            }
+            val publisher = GroupInboxPublisher(
+                repository = DatabaseGroupInboxRepository(db, CoroutineScope(Dispatchers.Default)),
+                transport = transport,
+            )
+            val privateOwed = GroupInboxPublication(
+                eventId = wrap.id,
+                chatRoomId = "room-1",
+                kind = wrap.kind,
+                eventJson = wrap.toJson(),
+                relays = "ws://evil-cleartext.example, http://insecure.example",
+                signingSessionId = null,
+                recipientPublicKey = "b".repeat(64),
+            )
+            assertFalse(publisher.publish(privateOwed))
+            assertEquals(
+                0,
+                publishInvocations,
+                "Empty filtered relay set must fail closed and never invoke transport.publishEvent (which broadcasts to all sockets)",
+            )
+        } finally {
+            db.close()
+        }
+    }
+}

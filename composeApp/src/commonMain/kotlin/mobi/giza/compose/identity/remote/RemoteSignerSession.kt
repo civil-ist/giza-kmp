@@ -21,6 +21,7 @@ import com.vitorpamplona.quartz.nip46RemoteSigner.NostrConnectURI
 import com.vitorpamplona.quartz.nip46RemoteSigner.signer.NostrSignerRemote
 import com.vitorpamplona.quartz.utils.TimeUtils
 import fr.acinq.bitcoin.PrivateKey
+import mobi.giza.compose.nostr.RelayUrlSecurity
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -69,12 +70,11 @@ internal class NostrConnectPairingValidator(
 
         val decrypted = runCatching { connectEvent.decryptMessage(clientSigner) }.getOrNull()
         if (decrypted !is BunkerResponse) return
-        if (decrypted.error != null) {
-            remoteSignerPublicKey.completeExceptionally(
-                NostrConnectPairingException("Remote signer rejected pairing: ${decrypted.error}")
-            )
-            return
-        }
+        // During client-initiated QR pairing the remote signer's pubkey is not yet authenticated,
+        // so any relay or third party knowing clientPublicKey can send a signed error response.
+        // Ignore errors from unidentified signers; only a response proving knowledge of the
+        // pairing secret settles pairing.
+        if (decrypted.error != null) return
         if (decrypted.result == secret) {
             remoteSignerPublicKey.complete(event.pubKey.lowercase())
         }
@@ -120,8 +120,8 @@ class RemoteSignerPool(
         }
         if (!client.isActive()) client.connect()
         val clientKeyPair = KeyPair(privKey = clientPrivateKey.value.toByteArray())
-        val normalizedRelays = config.relays.mapNotNull { RelayUrlNormalizer.normalizeOrNull(it) }.toSet()
-        require(normalizedRelays.isNotEmpty()) { "Remote signer has no valid relay URLs" }
+        val normalizedRelays = config.relays.mapNotNull { RelayUrlSecurity.normalizeAllowedRelayUrlOrNull(it) }.toSet()
+        require(normalizedRelays.isNotEmpty()) { "Remote signer has no valid secure relay URLs" }
 
         return NostrSignerRemote(
             signer = NostrSignerInternal(clientKeyPair),
@@ -145,7 +145,8 @@ class RemoteSignerPool(
     suspend fun connectBunkerUri(rawUri: String): RemoteSignerConfig {
         val parsed = NostrConnectURI.parseBunker(rawUri.trim())
             ?: throw IllegalArgumentException("Not a valid bunker:// connection URI")
-        require(parsed.relays.isNotEmpty()) { "The bunker:// URI must include at least one relay" }
+        val allowedRelays = parsed.relays.mapNotNull { RelayUrlSecurity.normalizeAllowedRelayUrlOrNull(it.url) }.toSet()
+        require(allowedRelays.isNotEmpty()) { "The bunker:// URI must include at least one secure wss:// relay" }
 
         if (!client.isActive()) client.connect()
         val clientKeyPair = KeyPair()
@@ -155,7 +156,7 @@ class RemoteSignerPool(
         val signer = NostrSignerRemote(
             signer = NostrSignerInternal(clientKeyPair),
             remotePubkey = parsed.remoteSignerPubKey.lowercase(),
-            relays = parsed.relays,
+            relays = allowedRelays,
             client = client,
             permissions = DEFAULT_PERMISSIONS,
             secret = parsed.secret,
@@ -165,7 +166,7 @@ class RemoteSignerPool(
         signer.openSubscription()
         return try {
             withTimeout(CONNECT_TIMEOUT) {
-                logger.i { "Connecting to bunker ${parsed.remoteSignerPubKey.take(8)} over ${parsed.relays.map { it.url }}" }
+                logger.i { "Connecting to bunker ${parsed.remoteSignerPubKey.take(8)} over ${allowedRelays.map { it.url }}" }
                 signer.connect()
                 val userPubKey = signer.getPublicKey().lowercase()
                 require(RemoteSignerConfig.isValidPublicKey(userPubKey)) {
@@ -174,7 +175,7 @@ class RemoteSignerPool(
                 RemoteSignerConfig(
                     userPublicKey = userPubKey,
                     remoteSignerPublicKey = parsed.remoteSignerPubKey.lowercase(),
-                    relays = parsed.relays.map { it.url },
+                    relays = allowedRelays.map { it.url },
                     clientPrivateKey = clientPrivateKey,
                     hostKeySeed = hostKeySeed,
                     secret = parsed.secret,
@@ -196,8 +197,8 @@ class RemoteSignerPool(
         relays: List<String> = DEFAULT_PAIRING_RELAYS,
         timeout: Duration = QR_PAIRING_TIMEOUT,
     ): NostrConnectPairing {
-        val normalizedRelays = relays.mapNotNull { RelayUrlNormalizer.normalizeOrNull(it) }.distinct()
-        require(normalizedRelays.isNotEmpty()) { "At least one valid pairing relay is required" }
+        val normalizedRelays = relays.mapNotNull { RelayUrlSecurity.normalizeAllowedRelayUrlOrNull(it) }.distinct()
+        require(normalizedRelays.isNotEmpty()) { "At least one valid secure wss:// pairing relay is required" }
 
         if (!client.isActive()) client.connect()
         val clientKeyPair = KeyPair()

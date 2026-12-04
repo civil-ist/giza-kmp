@@ -3,18 +3,36 @@ package mobi.giza.compose.network.sockets
 import io.ktor.client.HttpClient
 import io.ktor.client.plugins.websocket.WebSockets
 import io.ktor.serialization.kotlinx.KotlinxWebsocketSerializationConverter
+import io.ktor.websocket.ChannelOverflow
 import kotlinx.serialization.json.Json
 import mobi.giza.compose.network.platformHttpClientEngineFactory
 
-internal val defaultSocketsHttpClient by lazy {
+internal const val MAX_WEBSOCKET_INCOMING_QUEUE = 64
+internal const val MAX_WEBSOCKET_OUTGOING_QUEUE = 64
 
+internal fun configureSocketsWebSockets(config: WebSockets.Config) {
+    config.contentConverter = KotlinxWebsocketSerializationConverter(Json {
+        isLenient = true
+        ignoreUnknownKeys = true
+    })
+    config.pingIntervalMillis = 20_000
+    config.maxFrameSize = NostrSocketClientImpl.MAX_FRAME_BYTES
+    config.channels {
+        incoming = bounded(
+            capacity = MAX_WEBSOCKET_INCOMING_QUEUE,
+            onOverflow = ChannelOverflow.SUSPEND,
+        )
+        outgoing = bounded(
+            capacity = MAX_WEBSOCKET_OUTGOING_QUEUE,
+            onOverflow = ChannelOverflow.SUSPEND,
+        )
+    }
+}
+
+internal val defaultSocketsHttpClient by lazy {
     HttpClient(platformHttpClientEngineFactory()) {
         install(WebSockets) {
-            contentConverter = KotlinxWebsocketSerializationConverter(Json {
-                isLenient = true
-                ignoreUnknownKeys = true
-            })
-            pingIntervalMillis = 20_000
+            configureSocketsWebSockets(this)
         }
     }
 }

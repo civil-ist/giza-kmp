@@ -536,6 +536,7 @@
     <string name="decrypting">Decrypting…</string>
     <string name="opening_profile">Opening profile…</string>
     <string name="preparing_profiles">Preparing profiles…</string>
+    <string name="remote_signer_repair_required">This remote signer uses an insecure relay and must be paired again over wss://.</string>
     <string name="unlock_to_continue">Unlock to continue</string>
     <!-- The switcher: the profiles on this device, and what the device holds for each. -->
     <string name="loading_profiles">Loading profiles…</string>

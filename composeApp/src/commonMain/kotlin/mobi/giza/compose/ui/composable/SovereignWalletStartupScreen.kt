@@ -41,6 +41,7 @@ import mobi.giza.compose.resources.loading_preferences
 import mobi.giza.compose.resources.lock_prompt_coming_soon
 import mobi.giza.compose.resources.opening_profile
 import mobi.giza.compose.resources.preparing_profiles
+import mobi.giza.compose.resources.remote_signer_repair_required
 import mobi.giza.compose.resources.unlock_to_continue
 import mobi.giza.compose.ui.view.state.StartupChoice
 
@@ -141,6 +142,7 @@ fun SovereignWalletStartupScreen(
                                     )
                                 )
                             }
+                            var remoteSignerNeedsRepair by remember { mutableStateOf(false) }
                             when (val stored = loadingIdentity) {
                                 null -> {
                                     val profiles by rememberProfilesOf(
@@ -153,6 +155,7 @@ fun SovereignWalletStartupScreen(
                                         activeWalletId = null,
                                         profiles = profiles,
                                         onWalletClick = {
+                                            remoteSignerNeedsRepair = false
                                             sovereignWalletViewModel.switchToIdentity(
                                                 it.id
                                             ); loadingIdentity = it
@@ -165,6 +168,14 @@ fun SovereignWalletStartupScreen(
                                                 text = stringResource(Res.string.choose_a_profile),
                                                 style = MaterialTheme.typography.headlineSmall
                                             )
+                                            if (remoteSignerNeedsRepair) {
+                                                Spacer(Modifier.height(MaterialTheme.spacing.space100))
+                                                Text(
+                                                    text = stringResource(Res.string.remote_signer_repair_required),
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    color = MaterialTheme.colorScheme.error,
+                                                )
+                                            }
                                             Spacer(Modifier.height(MaterialTheme.spacing.space200))
                                         },
                                         bottomContent = {
@@ -234,11 +245,16 @@ fun SovereignWalletStartupScreen(
                                                         hostKeySeed = sovereignWalletViewModel.hostKeySeedOverrideFor(identity.nostrPublicKey),
                                                     )
                                                 )
-                                                is StoredIdentity.RemoteSigner -> sovereignWalletViewModel.activateRemoteSigner(
-                                                    stored = identity,
-                                                    userPrefs = dataStoreManager.loadUserPrefsForWallet(identity.id),
-                                                    internalPrefs = dataStoreManager.loadInternalPrefsForWallet(identity.id),
-                                                )
+                                                is StoredIdentity.RemoteSigner -> {
+                                                    val activated = sovereignWalletViewModel.activateRemoteSigner(
+                                                        stored = identity,
+                                                        userPrefs = dataStoreManager.loadUserPrefsForWallet(identity.id),
+                                                        internalPrefs = dataStoreManager.loadInternalPrefsForWallet(identity.id),
+                                                    )
+                                                    if (activated.isFailure) {
+                                                        remoteSignerNeedsRepair = true
+                                                    }
+                                                }
                                                 is StoredIdentity.NostrPublic -> {
                                                     // Nothing to start and nothing to decrypt: the
                                                     // public key is the whole of what the device

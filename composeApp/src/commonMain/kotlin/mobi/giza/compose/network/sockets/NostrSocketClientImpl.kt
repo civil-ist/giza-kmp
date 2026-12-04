@@ -24,6 +24,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
+import mobi.giza.compose.nostr.RelayUrlSecurity
 import okio.Buffer
 import okio.GzipSink
 import okio.Inflater
@@ -64,6 +65,12 @@ internal class NostrSocketClientImpl(
          * collector is invisible.
          */
         private const val INBOUND_BUFFER = 256
+
+        /** Maximum accepted single WebSocket frame size from a relay (2 MiB). */
+        internal const val MAX_FRAME_BYTES: Long = 2L * 1024 * 1024
+
+        /** Maximum accepted decompressed payload size for negotiated zlib binary frames (4 MiB). */
+        internal const val MAX_DECOMPRESSED_BYTES: Long = 4L * 1024 * 1024
     }
 
     /** Outcome of a connect attempt, so the caller can tell a first connect from a repair. */
@@ -156,6 +163,12 @@ internal class NostrSocketClientImpl(
 
     /** Opens a session and starts its receiver. Call with [wsMutex] held. */
     private suspend fun openSession(): WebSocketSession {
+        if (!RelayUrlSecurity.isAllowedRelayUrl(socketUrl)) {
+            val error = IllegalArgumentException("Insecure or invalid relay URL rejected: $socketUrl")
+            logger.w("NostrSocketClient::openSession($socketUrl) rejected.", error)
+            onSocketConnectionClosed?.invoke(socketUrl, error)
+            throw mobi.giza.compose.exceptions.NetworkException(cause = error)
+        }
         return try {
             httpClient.webSocketSession(urlString = socketUrl).apply { launchWebSocketReceiver() }
         } catch (error: Exception) {
@@ -180,29 +193,7 @@ internal class NostrSocketClientImpl(
         var failure: Throwable? = null
         try {
             for (frame in incoming) {
-                when (frame) {
-                    is Frame.Text -> {
-                        val text = frame.readText()
-                        logLargeText(text = text, url = socketUrl, incoming = true)
-                        emitIncomingMessage(text = text)
-                    }
-
-                    is Frame.Binary -> {
-                        val decompressedMessage = decompressMessage(frame.data)
-                        logLargeText(text = decompressedMessage, url = socketUrl, incoming = true)
-                        emitIncomingMessage(text = decompressedMessage)
-                    }
-
-                    is Frame.Close -> {
-                        val closeReason = frame.readReason()
-                        logger.w { "WS $socketUrl closed. [${closeReason?.code}, ${closeReason?.message}]" }
-                        // Leave the teardown to onSessionLost below. The relay closing us
-                        // is not the client closing us, so this still earns a reconnect.
-                        break
-                    }
-
-                    else -> Unit
-                }
+                if (!handleIncomingFrame(frame)) break
             }
         } catch (error: CancellationException) {
             logger.w("NostrSocketClient::receiveSocketMessages() on $socketUrl cancelled.")
@@ -213,6 +204,56 @@ internal class NostrSocketClientImpl(
         }
 
         onSessionLost(session = this, error = failure)
+    }
+
+    /**
+     * Processes one incoming WebSocket frame, enforcing frame-size and decompression bounds.
+     * Returns false when the session received a Close frame and should terminate.
+     */
+    internal suspend fun handleIncomingFrame(frame: Frame): Boolean {
+        when (frame) {
+            is Frame.Text -> {
+                if (frame.data.size.toLong() > MAX_FRAME_BYTES) {
+                    logger.w { "Dropping oversized text frame (${frame.data.size} bytes) from $socketUrl" }
+                    return true
+                }
+                val text = frame.readText()
+                logLargeText(text = text, url = socketUrl, incoming = true)
+                emitIncomingMessage(text = text)
+            }
+
+            is Frame.Binary -> {
+                if (!incomingCompressionEnabled) {
+                    logger.w {
+                        "Dropping unexpected binary frame (${frame.data.size} bytes) from $socketUrl " +
+                            "(compression not negotiated)"
+                    }
+                    return true
+                }
+                if (frame.data.size.toLong() > MAX_FRAME_BYTES) {
+                    logger.w { "Dropping oversized binary frame (${frame.data.size} bytes) from $socketUrl" }
+                    return true
+                }
+                val decompressedMessage = runCatching { decompressMessage(frame.data) }
+                    .getOrElse { err ->
+                        logger.w("Dropping invalid or oversized compressed frame from $socketUrl: ${err.message}")
+                        return true
+                    }
+                logLargeText(text = decompressedMessage, url = socketUrl, incoming = true)
+                emitIncomingMessage(text = decompressedMessage)
+            }
+
+            is Frame.Close -> {
+                val closeReason = frame.readReason()
+                logger.w { "WS $socketUrl closed. [${closeReason?.code}, ${closeReason?.message}]" }
+                // Leave the teardown to onSessionLost. The relay closing us
+                // is not the client closing us, so this still earns a reconnect.
+                return false
+            }
+
+            else -> Unit
+        }
+        return true
     }
 
     /**
@@ -374,16 +415,35 @@ internal class NostrSocketClientImpl(
         return buffer.readByteArray()
     }
 
-    private fun decompressMessage(compressedMessage: ByteArray): String {
-        val buffer = Buffer().write(compressedMessage)
-        InflaterSource(buffer, Inflater(false)).buffer().use { source ->
-            return source.readUtf8()
+    internal fun decompressMessage(
+        compressedMessage: ByteArray,
+        maxBytes: Long = MAX_DECOMPRESSED_BYTES,
+    ): String {
+        val input = Buffer().write(compressedMessage)
+        val output = Buffer()
+        InflaterSource(input, Inflater(false)).use { inflaterSource ->
+            val chunk = Buffer()
+            var totalBytes = 0L
+            while (true) {
+                val bytesRead = inflaterSource.read(chunk, 8_192L)
+                if (bytesRead == -1L) break
+                totalBytes += bytesRead
+                if (totalBytes > maxBytes) {
+                    throw IllegalStateException("Decompressed relay frame exceeded limit of $maxBytes bytes")
+                }
+                output.write(chunk, bytesRead)
+            }
         }
+        return output.readUtf8()
     }
 
     private fun String.cleanWebSocketUrl(): String {
-        return replace("https://", "wss://", ignoreCase = true)
-            .replace("http://", "ws://", ignoreCase = true)
-            .let { if (it.endsWith("/")) it.dropLast(1) else it }
+        val trimmed = trim()
+        val upgraded = if (trimmed.startsWith("https://", ignoreCase = true)) {
+            "wss://" + trimmed.substring(8)
+        } else {
+            trimmed
+        }
+        return if (upgraded.endsWith("/")) upgraded.dropLast(1) else upgraded
     }
 }

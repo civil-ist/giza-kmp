@@ -14,10 +14,12 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
+import mobi.giza.compose.database.model.NostrEvent
 import mobi.giza.compose.network.dto.RelayDTO
 import mobi.giza.compose.network.sockets.NostrIncomingMessage
 import mobi.giza.compose.network.sockets.NostrSocketClient
@@ -393,6 +395,35 @@ class RelayPoolSubscriptionTest {
         )
     }
 
+    @Test
+    fun `L4 - publishEvent captures a synchronous OK emitted immediately during sendEVENT`() = runTest {
+        val factory = FakeSocketClientFactory()
+        val pool = pool(factory)
+        val eventId = "e".repeat(64)
+        val nostrEvent = NostrEvent(
+            id = eventId,
+            pubKey = "a".repeat(64),
+            kind = 1,
+            tags = emptyArray(),
+            content = "fast ok test",
+            sig = "b".repeat(128),
+        )
+        val relay = RelayDTO(url = relayUrl, read = true, write = true)
+        pool.changeRelays(listOf(relay))
+        val socket = factory.forUrl(relayUrl)
+        socket.onSendEvent = { sentJson ->
+            val id = sentJson["id"]!!.jsonPrimitive.content
+            socket.deliver(NostrIncomingMessage.OkMessage(eventId = id, success = true, message = ""))
+        }
+
+        val publishResult = pool.publishEvent(nostrEvent = nostrEvent, relays = setOf(relay)).first()
+
+        assertEquals(relayUrl, publishResult.relayUrl)
+        assertEquals(null, publishResult.error)
+        val ok = publishResult.result as? NostrIncomingMessage.OkMessage
+        assertTrue(ok != null && ok.success && ok.eventId == eventId)
+    }
+
     private fun kotlinx.coroutines.test.TestScope.pool(
         factory: FakeSocketClientFactory,
         activeSignerProvider: () -> NostrSigner? = { null },
@@ -443,6 +474,7 @@ private class FakeNostrSocketClient(override val socketUrl: String) : NostrSocke
     val sent = mutableListOf<String>()
     val authEvents = mutableListOf<JsonObject>()
     var failSends = false
+    var onSendEvent: (suspend (JsonObject) -> Unit)? = null
 
     private val _incomingMessages = MutableSharedFlow<NostrIncomingMessage>(extraBufferCapacity = 64)
     override val incomingMessages: SharedFlow<NostrIncomingMessage> = _incomingMessages.asSharedFlow()
@@ -466,7 +498,9 @@ private class FakeNostrSocketClient(override val socketUrl: String) : NostrSocke
 
     override suspend fun sendCOUNT(data: JsonObject): String = "unused"
 
-    override suspend fun sendEVENT(signedEvent: JsonObject) = Unit
+    override suspend fun sendEVENT(signedEvent: JsonObject) {
+        onSendEvent?.invoke(signedEvent)
+    }
 
     override suspend fun sendREQ(subscriptionId: String, data: JsonObject) = Unit
 
