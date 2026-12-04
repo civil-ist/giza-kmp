@@ -278,6 +278,9 @@ object ConfederationSigningManager {
         return parsedIds.singleOrNull()
     }
 
+    internal suspend fun attemptChangeId(database: GizaDatabase, attemptId: String): HexKey? =
+        resolveAttemptChangeId(database, attemptId)
+
     private suspend fun resolveAttemptChangeId(database: GizaDatabase, attemptId: String): HexKey? {
         val proposal = database.confederationCeremonyDao().getHeardForSession(attemptId)
             .firstOrNull { it.kind == ConfederationSigningEvents.PROPOSAL }
@@ -287,6 +290,58 @@ object ConfederationSigningManager {
             vouchers = ConfederationSigningEvents.parseVouchers(proposal.tags),
             explicitChangeId = ConfederationSigningEvents.parseChangeId(proposal.tags),
         )
+    }
+
+    /**
+     * Whether [refusalOf] failed only because the 9435 change statement (or its 9436 endorsements)
+     * has not yet reached this device, while the proposal itself already carries threshold valid,
+     * unexpired, member-group-signed vouchers for this exact `(resolvedChangeId, event.id)`.
+     *
+     * Deferring ONLY when threshold valid room-signed vouchers are carried ensures:
+     * - Out-of-order valid proposals wait quietly in `ConfederationSigningHeard` and open once the
+     *   9435/9436 statements arrive (via [reopenDeferredProposals] or [drainHeard]).
+     * - A single malicious role holder cannot forge threshold member-group Schnorr signatures, so
+     *   invalid/replayed/withdrawn/expired proposals are refused immediately and marked `FAILED`.
+     */
+    private suspend fun isTransientOutOfOrderRefusal(
+        database: GizaDatabase,
+        held: Held,
+        event: Event,
+        resolvedChangeId: HexKey?,
+        carriedVouchers: List<Event>,
+        now: Long,
+    ): Boolean {
+        if (resolvedChangeId == null) return false
+        if (basicRefusalOf(held, event) != null) return false
+        val status = ConfederationProfileManager.status(database, resolvedChangeId, now)
+        val waitingForChangeOrEndorsement = when {
+            status == null -> true
+            status.state == ConfederationChangeState.OPEN -> {
+                val change = status.change
+                change.confederation == held.confederation.id &&
+                    change.eventId == event.id &&
+                    change.threshold == held.plan.proposal.threshold &&
+                    change.groups.toSet() == held.plan.groups.toSet() &&
+                    !change.isExpiredAt(now)
+            }
+            else -> false
+        }
+        if (!waitingForChangeOrEndorsement) return false
+        val validVouchingGroups = carriedVouchers.mapNotNull { voucher ->
+            val parsed = ConfederationChangeStatements.parseVoucher(voucher) ?: return@mapNotNull null
+            if (parsed.changeId == resolvedChangeId &&
+                parsed.eventId == event.id &&
+                parsed.confederation == held.confederation.id &&
+                parsed.expiresAt > now &&
+                voucher.pubKey in held.plan.groups &&
+                GroupKeyStateEvent.isSignedByRoom(voucher, voucher.pubKey)
+            ) {
+                voucher.pubKey
+            } else {
+                null
+            }
+        }.toSet()
+        return validVouchingGroups.size >= held.plan.proposal.threshold
     }
 
     private fun basicRefusalOf(held: Held, event: Event): String? = when {
@@ -670,10 +725,20 @@ object ConfederationSigningManager {
         val now = nowEpochSeconds()
         val refusal = refusalOf(database, held, event, resolvedChangeId, now)
         if (refusal != null) {
-            // Declined out loud, as a FROST member declines what it cannot check: this person's
-            // roles will not sign, and the group can tell that from a phone in a pocket.
+            if (isTransientOutOfOrderRefusal(database, held, event, resolvedChangeId, carriedVouchers, now)) {
+                logger.i("Deferring signing proposal $attemptId: waiting for change ${resolvedChangeId?.take(8)} endorsement state")
+                return null
+            }
+            // Declined out loud and marked FAILED so a refused proposal is never left running
+            // (and can never block follow-through of a legitimate change).
             logger.w("Signing proposal $attemptId refused: $refusal")
-            database.confederationCeremonyDao().upsertAttempt(attempt.copy(declinedAt = clock(), failureReason = refusal))
+            database.confederationCeremonyDao().upsertAttempt(
+                attempt.copy(
+                    stage = ConfederationSigningStage.FAILED,
+                    declinedAt = clock(),
+                    failureReason = refusal,
+                )
+            )
             publishAvailability(database, sender, attempt, held, available = false)
             return database.confederationCeremonyDao().getAttempt(attemptId)
         }
@@ -798,6 +863,34 @@ object ConfederationSigningManager {
         return acted
     }
 
+    /**
+     * Re-evaluates deferred heard proposals for [confederationId] once their 9435 change and
+     * endorsements may have arrived, opening any that are now valid.
+     */
+    internal suspend fun reopenDeferredProposals(
+        database: GizaDatabase,
+        confederationId: HexKey,
+        userPublicKey: HexKey,
+        actor: ConfederationActor,
+    ): Int {
+        val sender = Sender(actor)
+        var reopened = 0
+        database.confederationCeremonyDao()
+            .getUnopenedHeardProposals(ConfederationSigningEvents.PROPOSAL)
+            .filter { it.confederationId == confederationId }
+            .forEach { heard ->
+                val event = Event.fromJsonOrNull(heard.eventJson) ?: return@forEach
+                runCatching {
+                    receive(database, sender, heard.confederationId, event, userPublicKey)
+                    reopened++
+                }.onFailure {
+                    if (it is CancellationException) throw it
+                    logger.e("Could not reopen deferred signing proposal ${heard.sessionId}", it)
+                }
+            }
+        return reopened
+    }
+
     // ---- the rounds ----------------------------------------------------------------------------
 
     private suspend fun advance(database: GizaDatabase, sender: Sender, attemptId: String) {
@@ -812,12 +905,6 @@ object ConfederationSigningManager {
         val changeId = resolveAttemptChangeId(database, attempt.id)
         val refusal = refusalOf(database, held, event, changeId, now)
         if (refusal != null) {
-            if (attempt.declinedAt != null && attempt.failureReason != null) {
-                if (own(database, attempt, ConfederationSigningEvents.AVAILABILITY) == null) {
-                    publishAvailability(database, sender, attempt, held, available = false)
-                }
-                return
-            }
             return failOut(database, sender, attempt, refusal)
         }
         val change = ConfederationProfileManager.change(database, changeId!!)

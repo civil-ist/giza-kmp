@@ -134,8 +134,8 @@ object GovernanceManager {
 
         val prepared = prepare(live, routingId, propose)
         // A disband ends the group, so no admin invariants apply to what it leaves behind.
-        val disbands = prepared.postDisbanded || GroupLifecycleV1.COMPONENT_ID in prepared.change.components
-        if (!disbands) {
+        // Only an actual DISBANDED lifecycle state counts (not enablingDisbanding writing ACTIVE).
+        if (!prepared.postDisbanded) {
             check(prepared.postMembers.containsAll(prepared.postAdmins)) {
                 "Every admin must be a current member of the group"
             }
@@ -232,12 +232,20 @@ object GovernanceManager {
         if (ownProposal != null) {
             if (group.epoch != ownProposal.epoch) return "it was signed for another moment in the group's history"
             val parsed = GovernanceStatementEvent.parse(statement) ?: return "its statement cannot be read"
-            if (GroupLifecycleV1.COMPONENT_ID !in parsed.change.components) {
-                val liveMembers = group.currentMemberIdentities().map { it.lowercase() }.toSet()
-                val addedMembers = parsed.change.adds.map { it.account.lowercase() }.toSet()
-                val removedMembers = parsed.change.removes.map { it.lowercase() }.toSet()
-                val expectedMembers = (liveMembers + addedMembers) - removedMembers
-                val expectedAdmins = (parsed.change.admins ?: group.currentAdminIdentitiesSet()).map { it.lowercase() }.toSet()
+            val pendingGroup = runCatching {
+                MlsGroup.restore(
+                    MlsGroupState.decodeTls(ownProposal.pendingStateHex.hexToByteArray()),
+                    com.vitorpamplona.marmot.groups.MarmotGroupPolicy,
+                )
+            }.getOrNull()
+            val postDisbanded = pendingGroup?.currentGroupState()?.isDisbanded == true
+            if (!postDisbanded) {
+                val expectedMembers = pendingGroup?.currentMemberIdentities()?.map { it.lowercase() }?.toSet()
+                    ?: ((group.currentMemberIdentities().map { it.lowercase() }.toSet() +
+                        parsed.change.adds.map { it.account.lowercase() }.toSet()) -
+                        parsed.change.removes.map { it.lowercase() }.toSet())
+                val expectedAdmins = pendingGroup?.currentAdminIdentitiesSet()?.map { it.lowercase() }?.toSet()
+                    ?: (parsed.change.admins ?: group.currentAdminIdentitiesSet()).map { it.lowercase() }.toSet()
                 if (!expectedMembers.containsAll(expectedAdmins)) {
                     return "it leaves an admin who is not a member of the group"
                 }

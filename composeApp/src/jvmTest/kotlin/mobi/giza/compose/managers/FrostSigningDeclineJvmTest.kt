@@ -557,4 +557,53 @@ class FrostSigningDeclineJvmTest {
         assertNull(session(session.id).failureReason)
         assertTrue(transcript(ChatMessage.TYPE_FROST_FAILED).isEmpty())
     }
+
+    @Test
+    fun `M3 - rotation failRotated completes instead of stranding an unanswered open session with verified signatures`() = runBlocking {
+        // Simulate a crash on an unanswered non-coordinator device (bob) right between applySignatures()
+        // and advance()/complete(): items hold a real unsigned event + valid Schnorr signature,
+        // signApprovedAt/signDeclinedAt are both null, and stage is still open.
+        openDevice(owner = bob)
+        val session = proposalArrivedAt(bob)
+        val derived = SharedKeyDerivation.derive(thresholdPublicKey)
+        val createdAt = Clock.System.now().epochSeconds
+        val unsignedId = com.vitorpamplona.quartz.nip01Core.crypto.EventHasher.hashId(
+            derived.hex, createdAt, 1, emptyArray(), "Signed before rotation"
+        )
+        val unsignedEvent = Event(unsignedId, derived.hex, createdAt, 1, emptyArray(), "Signed before rotation", "")
+
+        val groupSecret = PrivateKey(ByteVector32("1c0ffee0000000000000000000000000000000000000000000000000000000a1"))
+        val tweakedSecret = derived.tweaks.fold(groupSecret) { key, tweak ->
+            val evenKey = if (key.publicKey().isEven()) key else -key
+            evenKey + PrivateKey(tweak)
+        }
+        val validSig = com.vitorpamplona.quartz.nip01Core.crypto.Nip01Crypto.sign(
+            data = unsignedId.hexToByteArray(),
+            privKey = tweakedSecret.value.toByteArray(),
+        ).toHex()
+        val item = db.frostSigningSessionDao().getItems(session.id).single()
+        db.frostSigningSessionDao().upsertItems(
+            listOf(
+                item.copy(
+                    unsignedEventJson = unsignedEvent.toJson(),
+                    eventId = unsignedId,
+                    signature = validSig,
+                )
+            )
+        )
+
+        assertNull(session(session.id).signApprovedAt)
+        assertNull(session(session.id).signDeclinedAt)
+        assertFalse(FrostSigningManager.isAwaitingApproval(session(session.id), db.frostSigningSessionDao().getItems(session.id)))
+
+        // Share rotation calls failRotated() for older-generation sessions before wiping shares.
+        // Instead of failing or leaving the signed session stranded open, it must complete and apply it.
+        FrostSigningManager.failRotated(db, session.dkgSessionId, (session.generation ?: 0) + 1)
+
+        val after = session(session.id)
+        assertEquals(FrostSigningStage.COMPLETE, after.stage, "rotation must complete an already-signed session")
+        assertNull(after.failureReason)
+        assertTrue(transcript(ChatMessage.TYPE_FROST_FAILED).isEmpty())
+        assertEquals(1, transcript(ChatMessage.TYPE_FROST_COMPLETE).size)
+    }
 }

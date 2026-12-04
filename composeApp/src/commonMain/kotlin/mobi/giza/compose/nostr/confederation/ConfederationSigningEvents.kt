@@ -100,7 +100,10 @@ object ConfederationSigningEvents {
     fun changeTag(changeId: String): Array<String> = arrayOf(CHANGE_TAG, changeId)
 
     fun parseChangeId(tags: Array<Array<String>>): String? =
-        tags.firstOrNull { it.size >= 2 && it[0] == CHANGE_TAG }?.get(1)?.takeIf(ConfederationKinds::isHex32)
+        tags.filter { it.size >= 2 && it[0] == CHANGE_TAG }
+            .map { it[1] }
+            .singleOrNull()
+            ?.takeIf(ConfederationKinds::isHex32)
 
     /** The vouchers a 30390 carries, as the events they are. */
     fun parseVouchers(tags: Array<Array<String>>): List<com.vitorpamplona.quartz.nip01Core.core.Event> =

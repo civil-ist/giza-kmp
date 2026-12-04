@@ -23,6 +23,7 @@ import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
@@ -801,6 +802,138 @@ class ConfederationSigningJvmTest {
                     content, proposer.nsec, createdAt, listOf(voucherA0), changeId = changeA.id,
                 )
             }
+        }
+    }
+
+    @Test
+    fun `M4 - refused proposal pairing a valid event with an unknown change tag fails closed and never blocks follow-through`() {
+        val change = endorsedChange(content = "Legitimate post under spoofed proposal attack", kind = TextNoteEvent.KIND)
+        val vouchers = listOf(0, 1, 2).map { voucher(change, it) }
+        runBlocking {
+            devices.values.forEach { d -> vouchers.forEach { ConfederationProfileManager.recordVoucher(d.db, it) } }
+        }
+
+        // A rogue role holder pairs the legitimate change's unsigned event with an unknown change tag
+        // and delivers it to every other role holder's inbox.
+        val attacker = devices.values.last()
+        val bogusAttemptId = "deadbeef".repeat(8)
+        val fakeChangeId = "cafebabe".repeat(8)
+        val bogusTags = arrayOf(
+            ConfederationSigningEvents.sessionTag(bogusAttemptId),
+            ConfederationSigningEvents.confederationTag(confederation.id),
+            ConfederationSigningEvents.changeTag(fakeChangeId),
+        )
+        val bogusContent = change.event.toJson()
+        val bogusId = com.vitorpamplona.quartz.nip01Core.crypto.EventHasher.hashId(
+            attacker.person, now, ConfederationSigningEvents.PROPOSAL, bogusTags, bogusContent
+        )
+        val bogusProposal = Event(
+            id = bogusId,
+            pubKey = attacker.person,
+            createdAt = now,
+            kind = ConfederationSigningEvents.PROPOSAL,
+            tags = bogusTags,
+            content = bogusContent,
+            sig = com.vitorpamplona.quartz.nip01Core.crypto.Nip01Crypto.sign(
+                bogusId.hexToByteArray(), attacker.nsec
+            ).toHex(),
+        )
+        val envelope = Event(
+            id = "e".repeat(64),
+            pubKey = attacker.person,
+            createdAt = now,
+            kind = ConfederationSigningEvents.CARRIED,
+            tags = arrayOf(ConfederationSigningEvents.confederationTag(confederation.id)),
+            content = ConfederationSigningEvents.encodeCarried(listOf(bogusProposal)),
+            sig = "",
+        )
+        runBlocking {
+            devices.values.forEach { d ->
+                ConfederationSigningManager.receiveFromInbox(d.db, groups[0], envelope, d.person, d.nsec)
+                val refused = assertNotNull(
+                    d.db.confederationCeremonyDao().getAttempt(bogusAttemptId),
+                    "refused attempt should be recorded as FAILED to avoid reprocessing",
+                )
+                assertEquals(ConfederationSigningStage.FAILED, refused.stage, "refused proposal must not stay running")
+                assertFalse(refused.isRunning)
+            }
+        }
+
+        // Follow-through must STILL start immediately (zero DoS, zero backoff from the bogus change tag)
+        // and sign the legitimate change to completion across all devices.
+        val started = sweep(at = Clock.System.now())
+        assertEquals(1, started.size, "first role holder in order must start legitimate signing immediately")
+        pump()
+        attempts(started.single().id).forEach { (person, a) ->
+            assertEquals(ConfederationSigningStage.COMPLETE, a?.stage, "${person.take(6)}: ${a?.failureReason}")
+        }
+    }
+
+    @Test
+    fun `M4 - out-of-order valid proposal arriving before 9435 change is deferred and completes once endorsement arrives`() {
+        val rumor = ConfederationChangeStatements.change(
+            groups[0], groups.drop(1), confederation.id, 2, null, emptyArray(),
+            "Out-of-order endorsed post", now - 5, now + 1000, TextNoteEvent.KIND,
+        )
+        val change = ConfederationChangeStatements.parseChange(rumor)!!
+        val sealRumor = ConfederationStatementFixture.seal(network.groupKeys[0], rumor)
+        val endorsement = ConfederationChangeStatements.endorsement(groups[1], change, now - 4)
+        val sealEndorsement = ConfederationStatementFixture.seal(network.groupKeys[1], endorsement)
+        val vouchers = listOf(0, 1).map { voucher(change, it) }
+
+        // Deliver 9435 + 9436 + vouchers to everyone EXCEPT one Polis admin (`lateDevice`),
+        // simulating the signing proposal overtaking the 9435/9436 statements over the network.
+        val lateDevice = devices.getValue(npub(secret(21)))
+        runBlocking {
+            devices.values.filter { it != lateDevice }.forEach { d ->
+                ConfederationProfileManager.recordStatement(d.db, rumor, sealRumor, null)
+                ConfederationProfileManager.recordStatement(d.db, endorsement, sealEndorsement, null)
+                vouchers.forEach { ConfederationProfileManager.recordVoucher(d.db, it) }
+            }
+        }
+
+        val attempt = runBlocking {
+            ConfederationSigningManager.propose(
+                proposer.db, confederation.id, proposer.person, TextNoteEvent.KIND, emptyArray(),
+                change.event.content, proposer.nsec, change.event.createdAt, vouchers, changeId = change.id,
+            )
+        }
+        // Hold Polis's other admins away so lateDevice's seat is required to meet Polis's inner threshold,
+        // and pump only the proposal to lateDevice first.
+        val proposalEnvelope = runBlocking {
+            proposer.db.marmotInnerEventDao().getByChatRoomAndKinds(groups[0], listOf(ConfederationSigningEvents.CARRIED))
+                .filter { it.publicKey == proposer.person }
+                .first { q -> carriedIn(q.content).any { it.kind == ConfederationSigningEvents.PROPOSAL } }
+                .let { q -> Event(q.id, q.publicKey, q.createdAt.epochSeconds, q.kind, q.tags, q.content, "") }
+        }
+        runBlocking {
+            ConfederationSigningManager.receiveFromInbox(
+                lateDevice.db, groups[1], proposalEnvelope, lateDevice.person, lateDevice.nsec
+            )
+            // Must be deferred in ConfederationSigningHeard (no attempt yet, no premature NO availability).
+            assertEquals(
+                null,
+                lateDevice.db.confederationCeremonyDao().getAttempt(attempt.id),
+                "out-of-order valid proposal must be deferred until 9435/9436 arrive",
+            )
+            assertEquals(
+                null,
+                lateDevice.db.confederationCeremonyDao().getSigningMessage(
+                    attempt.id, lateDevice.person, ConfederationSigningEvents.AVAILABILITY
+                ),
+                "deferred proposal must not broadcast premature AVAILABILITY = NO",
+            )
+
+            // Now 9435 + 9436 arrive on lateDevice; follow-through / reopen picks up the deferred proposal.
+            ConfederationProfileManager.recordStatement(lateDevice.db, rumor, sealRumor, null)
+            ConfederationProfileManager.recordStatement(lateDevice.db, endorsement, sealEndorsement, null)
+        }
+
+        val startedOnLate = sweep(at = Clock.System.now(), who = listOf(lateDevice))
+        assertEquals(emptyList(), startedOnLate, "reopening deferred proposal should join it instead of starting a duplicate")
+        pump()
+        attempts(attempt.id).forEach { (person, a) ->
+            assertEquals(ConfederationSigningStage.COMPLETE, a?.stage, "${person.take(6)}: ${a?.failureReason}")
         }
     }
 

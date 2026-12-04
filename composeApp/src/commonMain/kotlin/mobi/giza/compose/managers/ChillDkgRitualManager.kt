@@ -1066,11 +1066,15 @@ object ChillDkgRitualManager {
         session: DkgSession,
         kind: Kind
     ): List<ByteArray>? {
+        val allowedParticipants = session.participantPublicKeySet()
         val hostKeyByParticipant = database.dkgSessionDao()
             .getMessagesByKind(session.id, DkgRitualEvents.HOST_KEY)
+            .let { rows -> if (allowedParticipants != null) rows.filter { it.participantPublicKey in allowedParticipants } else rows }
             .associate { it.participantPublicKey to it.payload }
 
-        val messages = database.dkgSessionDao().getMessagesByKind(session.id, kind)
+        val messages = database.dkgSessionDao()
+            .getMessagesByKind(session.id, kind)
+            .let { rows -> if (allowedParticipants != null) rows.filter { it.participantPublicKey in allowedParticipants } else rows }
         if (messages.size < session.participantCount) {
             logger.d("Ritual ${session.id}: ${messages.size}/${session.participantCount} of kind $kind")
             return null

@@ -1457,13 +1457,15 @@ object FrostSigningManager {
         } catch (e: Throwable) {
             logger.e("Signing session $sessionId failed", e)
             fail(database, session, e.message ?: e::class.simpleName ?: "Unknown error")
-            broadcast(
-                database = database,
-                localChatRoom = localChatRoom,
-                session = session,
-                kind = FrostSigningEvents.FAILURE,
-                content = e.message ?: "Signing failed"
-            )
+            if (current(database, session).stage == FrostSigningStage.FAILED) {
+                broadcast(
+                    database = database,
+                    localChatRoom = localChatRoom,
+                    session = session,
+                    kind = FrostSigningEvents.FAILURE,
+                    content = e.message ?: "Signing failed"
+                )
+            }
         }
     }
 
@@ -2331,7 +2333,14 @@ object FrostSigningManager {
         // a signature that exists as one that does not.
         val current = database.frostSigningSessionDao().getSessionById(session.id) ?: session
         if (current.stage == FrostSigningStage.FAILED || current.stage == FrostSigningStage.COMPLETE) return
-        if (hasVerifiedSignatures(database, current)) return
+        if (hasVerifiedSignatures(database, current)) {
+            runCatching { complete(database, current) }
+                .onFailure { err ->
+                    if (err is CancellationException) throw err
+                    logger.e("Session ${current.id} holds verified signatures but could not be completed during fail()", err)
+                }
+            return
+        }
 
         update(database, current) {
             it.copy(stage = FrostSigningStage.FAILED, failureReason = reason)
