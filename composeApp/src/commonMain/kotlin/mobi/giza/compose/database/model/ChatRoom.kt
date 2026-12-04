@@ -286,4 +286,7 @@ data class ChatRoom(
             if (MarmotGroupState.fromExtensions(extensions).isCurrentProfile) MarmotProfile.CURRENT else MarmotProfile.LEGACY
         }.getOrDefault(MarmotProfile.LEGACY)
     }
+
+    override fun toString(): String =
+        "ChatRoom(id=${id.take(8)}…, user=${userPublicKey.take(8)}…, hasMlsState=${mlsGroupState != null}, left=${leftGroupAt != null})"
 }

@@ -682,7 +682,7 @@ class DatabaseNostrRepository(
                     logger.d("Deliver Welcome")
                     database.chatRoomDao().findChatRoomById(marmotCommitResult.chatRoomId)?.let { localChatRoom ->
                         // TODO: Update status of participant Invitation.PENDING -> Invitation.SENT
-                        logger.d("localChatRoom: $localChatRoom")
+                        logger.d("localChatRoom: id=${localChatRoom.chatRoom.id.take(8)}…")
                         val welcomeBytes = marmotCommitResult.welcomeBytes
                         if (welcomeBytes == null) {
                             // The commit was acknowledged and there is nothing to let
@@ -701,7 +701,7 @@ class DatabaseNostrRepository(
                             return@let
                         }
 
-                        logger.d("welcomeBytes: ${welcomeBytes.toHex()}")
+                        logger.d("welcomeBytes: ${welcomeBytes.size}B")
                         val delivered = database.marmotOutboundDao().deliveryWelcome(
                             chatRoomId = marmotCommitResult.chatRoomId,
                             userPublicKey = marmotCommitResult.userPublicKey,
@@ -867,7 +867,7 @@ class DatabaseNostrRepository(
         remotePreOpenMutex.withLock {
             val preOpened = preOpenIfRemote(nostrEvent, activeKeyPair)
         storeNostrEventMutex.withLock {
-            logger.d("saveNostrEvent: $nostrEvent")
+            logger.d("saveNostrEvent: id=${nostrEvent.id.take(8)}… kind=${nostrEvent.kind}")
             try {
                 pendingDirectMessage = database.nostrDao().storeNostrEvent(
                     nostrEvent.copy(
@@ -914,7 +914,7 @@ class DatabaseNostrRepository(
         remotePreOpenMutex.withLock {
             val preOpened = preOpenIfRemote(nostrEvent, activeKeyPair)
         storeNostrEventMutex.withLock {
-            logger.d("saveNostrEvent: $nostrEvent")
+            logger.d("saveNostrEvent: id=${nostrEvent.id.take(8)}… kind=${nostrEvent.kind}")
 
             try {
                 pendingDirectMessage = database.nostrDao().storeNostrEvent(
@@ -955,7 +955,7 @@ class DatabaseNostrRepository(
         remotePreOpenMutex.withLock {
             val preOpened = preOpenIfRemote(nostrEvent, activeKeyPair)
         storeNostrEventMutex.withLock {
-            logger.d("saveNostrEvent (live): $nostrEvent")
+            logger.d("saveNostrEvent (live): id=${nostrEvent.id.take(8)}… kind=${nostrEvent.kind}")
 
             try {
                 pendingDirectMessage = database.nostrDao().storeNostrEvent(

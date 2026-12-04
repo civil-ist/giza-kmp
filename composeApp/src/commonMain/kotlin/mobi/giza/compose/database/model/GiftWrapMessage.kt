@@ -147,7 +147,7 @@ data class GiftWrapMessage(
                 content = content,
                 sig = signature
             )
-            logger.d("giftWrapEvent: ${giftWrapEvent.toJson()}")
+            logger.d("giftWrapEvent: id=${giftWrapEvent.id.take(8)}… kind=${giftWrapEvent.kind}")
 
             giftWrapEvent.recipientPubKey()?.let { recipientPublicKey ->
                 logger.d("Recipient PublicKey: $recipientPublicKey")
@@ -159,7 +159,7 @@ data class GiftWrapMessage(
                         signer
                     )?.let { giftWrapSeal ->
 
-                        logger.d("giftWrapSeal: ${giftWrapSeal.toJson()}")
+                        logger.d("giftWrapSeal: id=${giftWrapSeal.id.take(8)}… kind=${giftWrapSeal.kind}")
                         return GiftWrapSeal(
                             id = giftWrapSeal.id,
                             publicKey = giftWrapSeal.pubKey,

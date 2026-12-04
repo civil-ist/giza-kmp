@@ -73,4 +73,7 @@ data class MarmotSenderRatchet(
         result = 31 * result + record.contentHashCode()
         return result
     }
+
+    override fun toString(): String =
+        "MarmotSenderRatchet(chatRoomId=${chatRoomId.take(8)}…, epoch=$epoch, leafIndex=$leafIndex, applicationGeneration=$applicationGeneration, record=<secret ${record.size}B>)"
 }

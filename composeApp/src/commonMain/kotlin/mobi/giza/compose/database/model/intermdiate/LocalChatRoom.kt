@@ -199,4 +199,7 @@ data class LocalChatRoom(
     /** "someone" for a message with no recipient -- which no direct message has. */
     private fun nameFor(publicKey: HexKey?): String =
         publicKey?.memberName(localParticipants, chatRoom.userPublicKey) ?: "someone"
+
+    override fun toString(): String =
+        "LocalChatRoom(chatRoom=$chatRoom, participants=${localParticipants.size}, routings=${routings.size})"
 }

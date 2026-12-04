@@ -30,6 +30,9 @@ data class MarmotPublishObligation(
         this === other || (other is MarmotPublishObligation && obligationId == other.obligationId && bytes.contentEquals(other.bytes))
 
     override fun hashCode(): Int = 31 * obligationId.hashCode() + bytes.contentHashCode()
+
+    override fun toString(): String =
+        "MarmotPublishObligation(obligationId=${obligationId.take(8)}…, bytes=<secret ${bytes.size}B>)"
 }
 
 /**

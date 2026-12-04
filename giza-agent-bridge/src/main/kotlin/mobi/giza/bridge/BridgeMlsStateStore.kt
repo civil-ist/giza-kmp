@@ -23,7 +23,10 @@ data class StoredKeyPackageBundle(
     val createdAt: Long,
     val consumed: Boolean = false,
     val signedEventJson: String? = null,
-)
+) {
+    override fun toString(): String =
+        "StoredKeyPackageBundle(eventId=${eventId.take(8)}…, dTag=$dTag, consumed=$consumed, privateKeys=<secret>)"
+}
 
 @Serializable
 data class StoredRoomMapping(

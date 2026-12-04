@@ -183,6 +183,9 @@ data class ChatMessage(
     override val deletedAt: Instant? = null, // Who this message should be seen by (used to derive conversationId)
 ): TimestampedEntity, LocalStoreEntity, UserViewableEntity, SoftDeletableEntity {
 
+    override fun toString(): String =
+        "ChatMessage(id=$id, room=${chatRoomId.take(8)}…, sender=${senderPublicKey.take(8)}…, type=$messageType, content=<redacted len=${content.length}>)"
+
     companion object {
         private val logger = Logger.withTag("ChatMessage")
 

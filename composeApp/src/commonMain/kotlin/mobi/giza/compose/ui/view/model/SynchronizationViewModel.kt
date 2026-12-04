@@ -389,7 +389,7 @@ class SynchronizationViewModel(
                                 when (nostrIncomingMessage) {
                                     is NostrIncomingMessage.EventMessage -> {
                                         launch(Dispatchers.IO) {
-                                            logger.d("Import message: $nostrIncomingMessage")
+                                            logger.d("Import message: id=${nostrIncomingMessage.nostrEvent?.id?.take(8)}… kind=${nostrIncomingMessage.nostrEvent?.kind}")
                                             nostrIncomingMessage.nostrEvent?.let {
                                                 nostrRepository.saveNostrEvent(
                                                     nostrEvent = it,
@@ -403,7 +403,7 @@ class SynchronizationViewModel(
                                         }
                                     }
                                     is NostrIncomingMessage.EventsMessage -> {
-                                        logger.d("Import messages: $nostrIncomingMessage")
+                                        logger.d("Import messages: count=${nostrIncomingMessage.nostrEvents.size}")
 
                                         nostrIncomingMessage.nostrEvents.forEach { nostrEvent ->
                                             nostrRepository.saveNostrEvent(
@@ -597,7 +597,7 @@ class SynchronizationViewModel(
                                     when (nostrIncomingMessage) {
                                         is NostrIncomingMessage.EventMessage -> {
                                             launch(Dispatchers.IO) {
-                                                logger.d("Import message: $nostrIncomingMessage")
+                                                logger.d("Import message: id=${nostrIncomingMessage.nostrEvent?.id?.take(8)}… kind=${nostrIncomingMessage.nostrEvent?.kind}")
                                                 nostrIncomingMessage.nostrEvent?.let {
                                                     nostrRepository.saveNostrEvent(
                                                         nostrEvent = it,
@@ -610,7 +610,7 @@ class SynchronizationViewModel(
                                             }
                                         }
                                         is NostrIncomingMessage.EventsMessage -> {
-                                            logger.d("Import messages: $nostrIncomingMessage")
+                                            logger.d("Import messages: count=${nostrIncomingMessage.nostrEvents.size}")
 
                                             nostrIncomingMessage.nostrEvents.forEach { nostrEvent ->
                                                 nostrRepository.saveNostrEvent(

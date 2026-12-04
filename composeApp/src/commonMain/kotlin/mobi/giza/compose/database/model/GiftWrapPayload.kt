@@ -170,6 +170,9 @@ data class GiftWrapPayload(
         return result
     }
 
+    override fun toString(): String =
+        "GiftWrapPayload(id=${id.take(8)}…, kind=$kind, room=${chatRoomId.take(8)}…, content=<redacted len=${content.length}>)"
+
     companion object {
         const val TAG = "GiftWrapPayload"
     }

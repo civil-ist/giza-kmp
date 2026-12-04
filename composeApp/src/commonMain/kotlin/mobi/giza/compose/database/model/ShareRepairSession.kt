@@ -57,4 +57,7 @@ data class ShareRepairSession(
     override val savedAt: Instant = createdAt,
 ) : TimestampedEntity, LocalStoreEntity {
     fun helperIdList(): List<Int> = helperIds.split(",").mapNotNull { it.trim().toIntOrNull() }
+
+    override fun toString(): String =
+        "ShareRepairSession(id=${id.take(8)}…, room=${chatRoomId.take(8)}…, generation=$generation, stage=$stage, sessionRandom=<secret>)"
 }

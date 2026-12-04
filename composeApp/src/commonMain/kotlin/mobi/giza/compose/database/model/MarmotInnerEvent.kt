@@ -162,4 +162,7 @@ data class MarmotInnerEvent( // TODO: Rename this to GiftWrapPayload...
         result = 31 * result + logger.hashCode()
         return result
     }
+
+    override fun toString(): String =
+        "MarmotInnerEvent(id=${id.take(8)}…, kind=$kind, room=${chatRoomId.take(8)}…, content=<redacted len=${content.length}>)"
 }

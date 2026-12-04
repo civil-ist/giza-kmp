@@ -90,12 +90,12 @@ data class GiftWrapSeal(
                 content = content,
                 sig = signature
             )
-            logger.d("sealedRumorEvent: ${sealedRumorEvent.toJson()}")
+            logger.d("sealedRumorEvent: id=${sealedRumorEvent.id.take(8)}… kind=${sealedRumorEvent.kind}")
 
             sealedRumorEvent.unsealOrNull(
                 signer
             )?.let { giftWrapPayload ->
-                logger.d("giftWrapPayload: ${giftWrapPayload.toJson()}")
+                logger.d("giftWrapPayload: id=${giftWrapPayload.id.take(8)}… kind=${giftWrapPayload.kind}")
 
                 val giftWrapPayload = GiftWrapPayload(
                     id = id,

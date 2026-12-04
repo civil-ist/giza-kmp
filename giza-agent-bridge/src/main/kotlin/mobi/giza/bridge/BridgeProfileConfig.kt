@@ -38,6 +38,9 @@ data class BridgeProfileConfig(
         require(allowedUsersHex.isNotEmpty()) { "at least one allowed user is required" }
     }
 
+    override fun toString(): String =
+        "BridgeProfileConfig(name=$name, privateKeyHex=<secret>, relays=${relays.size}, allowedUsers=${allowedUsersHex.size}, allowedGroups=${allowedGroupsHex.size}, requireMention=$requireMention)"
+
     companion object {
         private val HEX_64 = Regex("^[0-9a-fA-F]{64}$")
         private const val BECH32_CHARS = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"

@@ -152,13 +152,13 @@ abstract class NostrNip17Dao(
             tags = giftWrapEvent.tags,
             kind = giftWrapEvent.kind
         )
-        logger.d("NostrEvent: $nostrEvent")
+        logger.d("NostrEvent: id=${nostrEvent.id.take(8)}… kind=${nostrEvent.kind}")
 
         database.nostrEventDao().insert(nostrEvent)
 
         val chatMessage = database.chatMessageDao().getChatMessagesByGiftWrapPayloadId(giftWrapPayload.id)
 
-        logger.d("chatMessage: $chatMessage")
+        logger.d("chatMessage: id=${chatMessage?.id}")
         chatMessage?.let {
             database.chatMessageNostrEventRelationDao().upsert(
                 ChatMessageNostrEventRelation(

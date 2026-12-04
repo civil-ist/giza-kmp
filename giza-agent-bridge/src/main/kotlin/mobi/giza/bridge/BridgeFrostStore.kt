@@ -65,6 +65,9 @@ data class StoredDkgSession(
         val ordered = hostKeys.entries.sortedBy { it.value.lowercase() }
         return ordered.mapIndexed { idx, entry -> entry.key.lowercase() to idx }.toMap()
     }
+
+    override fun toString(): String =
+        "StoredDkgSession(id=${id.take(8)}…, room=${chatRoomId.take(8)}…, stage=$stage, hasSecretShare=${secretShare != null}, secrets=<secret>)"
 }
 
 @Serializable
@@ -74,7 +77,10 @@ data class StoredFrostItem(
     @SerialName("nonce_random") val nonceRandom: String,
     @SerialName("aggregated_nonce") val aggregatedNonce: String? = null,
     val signature: String? = null,
-)
+) {
+    override fun toString(): String =
+        "StoredFrostItem(eventId=${eventId.take(8)}…, signed=${signature != null}, nonceRandom=<secret>)"
+}
 
 @Serializable
 data class StoredFrostSession(

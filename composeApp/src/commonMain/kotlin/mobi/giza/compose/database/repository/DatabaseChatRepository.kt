@@ -733,7 +733,7 @@ class DatabaseChatRepository(
         directMessageRecipientPublicKey: HexKey?,
         threadRootEventId: HexKey?,
     ) {
-        logger.i("sendChatMessage($text): $localChatRoom")
+        logger.d("sendChatMessage: room=${localChatRoom.chatRoom.id.take(8)}… kind=$messageType dm=${directMessageRecipientPublicKey != null}")
         val mlsGroup = localChatRoom.chatRoom.toMlsGroup()
 
         if (mlsGroup != null) {
@@ -1010,7 +1010,7 @@ class DatabaseChatRepository(
                     toPublicKey = participant.participantPublicKey
                 )
             )
-            logger.d("giftWrapEvent: ${giftWrapEvent.toJson()}")
+            logger.d("giftWrapEvent: id=${giftWrapEvent.id.take(8)}… kind=${giftWrapEvent.kind}")
 
             PreparedGiftWrap(
                 seal = sealedRumorEvent,

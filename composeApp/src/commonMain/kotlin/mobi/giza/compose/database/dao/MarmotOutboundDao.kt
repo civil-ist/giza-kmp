@@ -1314,7 +1314,6 @@ abstract class MarmotOutboundDao(
                 createdAt = welcomeEvent.createdAt,
                 content = welcomeEvent.content
             )
-            logger.d("Welcome Event: ${welcomeEvent.toJson()}")
             logger.d("Welcome Event Id: $welcomeEventId")
 
 
@@ -1472,7 +1471,7 @@ abstract class MarmotOutboundDao(
             MarmotAppEvent.fromEvent(rumor).encodeToPayload()
         }
 
-        logger.d("plainTextBytes: ${plainTextBytes.toHex()}")
+        logger.d("plainTextBytes: ${plainTextBytes.size}B")
 
         val groupEvent: GroupEvent = if (isCurrentProfileRoom) {
             // The library's outbound processor over the engine's live group: MLS
@@ -1493,16 +1492,14 @@ abstract class MarmotOutboundDao(
         } else {
             // Step 1: MLS encrypt
             val mlsCipherText = mlsGroup.encrypt(plainTextBytes)
-            logger.d("mlsCipherText: ${mlsCipherText.toHex()}")
+            logger.d("mlsCipherText: ${mlsCipherText.size}B")
 
             // Step 2: Outer ChaCha20-Poly1305 encryption
             val exportKey = mlsGroup.exporterSecret()
-            logger.d("exporterKey: ${exportKey.toHex()}")
             val encryptedContent = GroupEventEncryption.encrypt(
                 mlsMessageBytes = mlsCipherText,
                 groupKey = exportKey
             )
-            logger.d("encryptedContent: $encryptedContent")
 
             // Step 3: Build the GroupEvent template (auto-apply NIP-40 expiration
             // if the group has disappearing_message_secs configured per MIP-01/03).
@@ -1534,7 +1531,7 @@ abstract class MarmotOutboundDao(
 
             signed
         }
-        logger.d("groupEvent: ${groupEvent.toJson()}")
+        logger.d("groupEvent: id=${groupEvent.id.take(8)}… kind=${groupEvent.kind}")
 
         database.nostrEventDao().upsert(
             NostrEvent(
@@ -1581,7 +1578,7 @@ abstract class MarmotOutboundDao(
         // costs only the transcript linkage, not the send.
         val chatMessageOrNull = database.chatMessageDao().getChatMessagesByMarmotInnerEventId(marmotInnerEvent.id)
 
-        logger.d("chatMessageOrNull: $chatMessageOrNull")
+        logger.d("chatMessageOrNull: id=${chatMessageOrNull?.id}")
 
         val delivery = MarmotDelivery.plan(
             groupEventId = groupEvent.id,
