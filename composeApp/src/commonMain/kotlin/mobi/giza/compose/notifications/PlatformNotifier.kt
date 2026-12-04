@@ -41,6 +41,13 @@ interface PlatformNotifier {
 
     /** Whether the platform will show what is posted at all. */
     fun canPost(): Boolean
+
+    /**
+     * Whether [cancel] reliably withdraws a delivered notification from the OS notification
+     * center. Platforms without reliable withdrawal must not display sensitive or disappearing
+     * message text in notifications.
+     */
+    val supportsReliableWithdrawal: Boolean get() = true
 }
 
 /** The notifier for this platform. */

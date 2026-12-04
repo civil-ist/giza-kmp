@@ -129,7 +129,7 @@ class NotificationDispatcher(
                         room = room,
                         category = category,
                         lines = group.map { it.first },
-                        showMessageText = ledger.settings.showMessageText,
+                        showMessageText = ledger.settings.showMessageText && notifier.supportsReliableWithdrawal,
                         profileName = null,
                         strings = text,
                         knownNames = knownNames,

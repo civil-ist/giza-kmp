@@ -30,6 +30,9 @@ class SecureDeleteDriver(private val delegate: SQLiteDriver) : SQLiteDriver {
         val connection = delegate.open(fileName)
         try {
             connection.execSQL("PRAGMA secure_delete = ON")
+            if (fileName.isNotBlank() && fileName != ":memory:") {
+                hardenDatabaseFilesAfterOpen(fileName)
+            }
         } catch (t: Throwable) {
             connection.close()
             throw t
@@ -37,3 +40,10 @@ class SecureDeleteDriver(private val delegate: SQLiteDriver) : SQLiteDriver {
         return connection
     }
 }
+
+/**
+ * Platform hook invoked whenever a file-backed SQLite connection is opened, so newly
+ * created database sidecars (`-wal`, `-shm`, `-journal`) inherit the same filesystem
+ * permission / backup-exclusion hardening as the primary database file.
+ */
+internal expect fun hardenDatabaseFilesAfterOpen(fileName: String)

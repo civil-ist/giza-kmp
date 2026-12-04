@@ -22,3 +22,5 @@ actual object PlatformDatabaseBuilder {
         )
     }
 }
+
+internal actual fun hardenDatabaseFilesAfterOpen(fileName: String) = Unit

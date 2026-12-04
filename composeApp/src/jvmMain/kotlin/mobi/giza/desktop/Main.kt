@@ -53,6 +53,7 @@ import java.awt.SystemTray
 import mobi.giza.compose.GizaRuntime
 import mobi.giza.compose.PlatformContext
 import mobi.giza.compose.defaultGizaDir
+import mobi.giza.compose.security.DesktopStoragePermissions
 import mobi.giza.compose.resources.Res
 import mobi.giza.compose.resources.app_name
 import mobi.giza.compose.resources.compose_multiplatform
@@ -75,7 +76,7 @@ import java.io.File
  *    keeps a single place on disk rather than two named after different projects.
  */
 fun main() = application {
-    val appDir = remember { defaultGizaDir().apply { mkdirs() } }
+    val appDir = remember { DesktopStoragePermissions.prepareApplicationDirectory(defaultGizaDir()) }
 
     // Closed to the tray rather than quit, where there is a tray and syncing while closed is on:
     // the process is what receives, so the window is only one way of looking at it. Some Linux
@@ -96,7 +97,8 @@ fun main() = application {
     }
 
     if (trayAvailable) {
-        DisposableEffect(trayState) {
+        DisposableEffect(trayState, appName) {
+            DesktopNotifier.appName = appName
             DesktopNotifier.sink = { title, body -> trayState.sendNotification(Notification(title, body, Notification.Type.None)) }
             onDispose { DesktopNotifier.sink = null }
         }
