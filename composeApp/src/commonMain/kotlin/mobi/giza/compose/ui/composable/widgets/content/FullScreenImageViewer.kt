@@ -39,6 +39,7 @@ import androidx.compose.ui.window.DialogProperties
 import coil3.compose.AsyncImage
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.minimumInteractiveComponentSize
+import mobi.giza.compose.network.RemoteMediaPolicy
 import mobi.giza.compose.ui.theme.spacing
 
 @Composable
@@ -46,6 +47,7 @@ fun FullScreenImageViewer(
     imageUrl: String,
     onDismiss: () -> Unit
 ) {
+    val safeImageUrl = remember(imageUrl) { RemoteMediaPolicy.validateRemoteMediaUrlOrNull(imageUrl) }
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
@@ -73,20 +75,22 @@ fun FullScreenImageViewer(
                 ),
             contentAlignment = Alignment.Center
         ) {
-            AsyncImage(
-                model = imageUrl,
-                contentDescription = "Full screen image",
-                contentScale = ContentScale.Fit,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer(
-                        scaleX = scale,
-                        scaleY = scale,
-                        translationX = offset.x,
-                        translationY = offset.y
-                    )
-                    .transformable(state = transformableState)
-            )
+            if (safeImageUrl != null) {
+                AsyncImage(
+                    model = safeImageUrl,
+                    contentDescription = "Full screen image",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer(
+                            scaleX = scale,
+                            scaleY = scale,
+                            translationX = offset.x,
+                            translationY = offset.y
+                        )
+                        .transformable(state = transformableState)
+                )
+            }
 
             Row(
                 modifier = Modifier

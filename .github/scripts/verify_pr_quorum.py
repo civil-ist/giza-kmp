@@ -29,6 +29,13 @@ _MAX_HTTP_HEADER_BYTES = 16 * 1024
 _MAX_WS_FRAME_BYTES = 256 * 1024
 _MAX_WS_FRAGMENTS = 1024
 _MAX_RELAY_EVENTS = 50
+_MAX_COMMENT_TEXT_BYTES = 64 * 1024
+_MAX_CANDIDATES_PER_TEXT = 16
+_MAX_COMMENTS_SCANNED = 200
+_MAX_TOTAL_CANDIDATES = 128
+_MAX_BIP340_CHECKS = 32
+_MAX_EVENT_CONTENT_BYTES = 64 * 1024
+_MAX_EVENT_TAGS = 64
 _LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
 
 _P = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEFFFFFC2F
@@ -170,22 +177,21 @@ def verify_pr_approval_event(
 
     if not isinstance(event["id"], str) or not isinstance(event["sig"], str) or not isinstance(event["content"], str):
         return False, "id, sig, and content must be strings"
+    if not _HEX64.fullmatch(event["id"]):
+        return False, "event id must be 64-char hex"
+    if not _HEX128.fullmatch(event["sig"]):
+        return False, "event sig must be 128-char hex"
+    if len(event["content"].encode("utf-8")) > _MAX_EVENT_CONTENT_BYTES:
+        return False, f"event content exceeds {_MAX_EVENT_CONTENT_BYTES} byte limit"
 
     tags = event["tags"]
-    if not isinstance(tags, list) or not all(
-        isinstance(t, list) and all(isinstance(elem, str) for elem in t) for t in tags
+    if not isinstance(tags, list) or len(tags) > _MAX_EVENT_TAGS or not all(
+        isinstance(t, list) and len(t) <= 16 and all(isinstance(elem, str) for elem in t) for t in tags
     ):
-        return False, "tags must be a JSON array of string arrays"
+        return False, "tags must be a bounded JSON array of string arrays"
 
-    computed_id = compute_nostr_event_id(event)
-    if event["id"].lower() != computed_id:
-        return False, "event id does not match canonical NIP-01 hash"
-
-    sig = event["sig"].lower()
-    if not verify_bip340(bytes.fromhex(computed_id), pubkey, sig):
-        return False, "BIP-340 Schnorr signature verification failed"
-
-    # Verify canonical tag bindings
+    # Perform all cheap tag and JSON content binding checks BEFORE canonical hashing
+    # and pure-Python BIP-340 elliptic-curve signature verification.
     expected_d_tag = f"{expected_repo}#{expected_pr}:{expected_sha}"
     d_tag = (_tag_value(tags, "d") or "").lower()
     if d_tag != expected_d_tag.lower():
@@ -218,24 +224,44 @@ def verify_pr_approval_event(
     if body.get("verdict") != "approve":
         return False, "content.verdict is not 'approve'"
 
+    computed_id = compute_nostr_event_id(event)
+    if event["id"].lower() != computed_id:
+        return False, "event id does not match canonical NIP-01 hash"
+
+    sig = event["sig"].lower()
+    if not verify_bip340(bytes.fromhex(computed_id), pubkey, sig):
+        return False, "BIP-340 Schnorr signature verification failed"
+
     return True, f"VERIFIED FROST PR quorum approval {computed_id[:12]}… for {expected_repo}#{expected_pr}@{expected_sha[:12]}"
 
 
-def extract_candidate_events_from_text(text: str) -> list[dict[str, Any]]:
+def extract_candidate_events_from_text(
+    text: str,
+    *,
+    max_candidates: int = _MAX_CANDIDATES_PER_TEXT,
+    max_text_bytes: int = _MAX_COMMENT_TEXT_BYTES,
+) -> list[dict[str, Any]]:
+    if max_candidates <= 0:
+        return []
+    bounded_text = text[:max_text_bytes]
     candidates: list[dict[str, Any]] = []
-    stripped = text.strip()
+    stripped = bounded_text.strip()
     if stripped.startswith("{") and stripped.endswith("}"):
         try:
             obj = json.loads(stripped)
             if isinstance(obj, dict):
                 candidates.append(obj)
+                if len(candidates) >= max_candidates:
+                    return candidates
         except (json.JSONDecodeError, RecursionError):
             pass
-    for match in _FENCE_RE.finditer(text):
+    for match in _FENCE_RE.finditer(bounded_text):
         try:
             obj = json.loads(match.group(1))
             if isinstance(obj, dict):
                 candidates.append(obj)
+                if len(candidates) >= max_candidates:
+                    break
         except (json.JSONDecodeError, RecursionError):
             continue
     return candidates
@@ -493,23 +519,42 @@ def fetch_relay_approval_events(
             pass
 
 
-def _load_candidates_from_text(raw: str) -> list[dict[str, Any]]:
+def _load_candidates_from_text(
+    raw: str,
+    *,
+    max_comments: int = _MAX_COMMENTS_SCANNED,
+    max_candidates: int = _MAX_TOTAL_CANDIDATES,
+) -> list[dict[str, Any]]:
     candidates: list[dict[str, Any]] = []
     try:
         parsed = json.loads(raw)
         if isinstance(parsed, dict) and "kind" in parsed:
             candidates.append(parsed)
         elif isinstance(parsed, list):
-            for entry in parsed:
+            # Scan newest entries first so recent valid approvals are not crowded out by older comments.
+            for entry in reversed(parsed[-max_comments:] if max_comments > 0 else []):
+                if len(candidates) >= max_candidates:
+                    break
+                remaining = max_candidates - len(candidates)
                 if isinstance(entry, dict) and "kind" in entry:
                     candidates.append(entry)
                 elif isinstance(entry, dict) and isinstance(entry.get("body"), str):
-                    candidates.extend(extract_candidate_events_from_text(entry["body"]))
+                    candidates.extend(
+                        extract_candidate_events_from_text(
+                            entry["body"],
+                            max_candidates=min(_MAX_CANDIDATES_PER_TEXT, remaining),
+                        )
+                    )
                 elif isinstance(entry, str):
-                    candidates.extend(extract_candidate_events_from_text(entry))
+                    candidates.extend(
+                        extract_candidate_events_from_text(
+                            entry,
+                            max_candidates=min(_MAX_CANDIDATES_PER_TEXT, remaining),
+                        )
+                    )
     except (json.JSONDecodeError, RecursionError):
-        candidates.extend(extract_candidate_events_from_text(raw))
-    return candidates
+        candidates.extend(extract_candidate_events_from_text(raw, max_candidates=max_candidates))
+    return candidates[:max_candidates]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -557,20 +602,26 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.event_file:
         raw = Path(args.event_file).read_text(encoding="utf-8")
-        for ev in _load_candidates_from_text(raw):
-            candidates.append(("event-file", ev))
+        remaining = max(0, _MAX_TOTAL_CANDIDATES - len(candidates))
+        if remaining > 0:
+            for ev in _load_candidates_from_text(raw, max_candidates=remaining):
+                candidates.append(("event-file", ev))
     elif not relays:
         raw = sys.stdin.read()
-        for ev in _load_candidates_from_text(raw):
+        for ev in _load_candidates_from_text(raw, max_candidates=_MAX_TOTAL_CANDIDATES):
             candidates.append(("stdin", ev))
+
+    candidates = candidates[:_MAX_TOTAL_CANDIDATES]
 
     if not candidates:
         print("FAIL: No Civilist kind:31980 PR quorum approval event found.", file=sys.stderr)
         return 1
 
     last_reason = "no valid approval matched"
+    bip340_checks = 0
     for source, candidate in candidates:
         try:
+            # Track how many structurally/binding-valid candidates actually reach expensive EC verification.
             ok, detail = verify_pr_approval_event(
                 candidate,
                 expected_group_pubkey=args.group_pubkey,
@@ -578,12 +629,17 @@ def main(argv: list[str] | None = None) -> int:
                 expected_pr=args.pr,
                 expected_head_sha=args.head_sha,
             )
+            if ok or detail == "BIP-340 Schnorr signature verification failed":
+                bip340_checks += 1
         except Exception as exc:  # noqa: BLE001 - fail closed per candidate, never crash before valid entries
             ok, detail = False, f"malformed candidate event: {exc}"
         if ok:
             print(f"{detail} (source: {source})")
             return 0
         last_reason = detail
+        if bip340_checks >= _MAX_BIP340_CHECKS:
+            last_reason = f"exceeded maximum BIP-340 verification budget ({_MAX_BIP340_CHECKS})"
+            break
 
     print(f"FAIL: {last_reason}", file=sys.stderr)
     return 1

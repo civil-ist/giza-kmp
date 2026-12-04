@@ -11,6 +11,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ColorFilter
@@ -20,6 +22,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
+import mobi.giza.compose.network.RemoteMediaPolicy
 import mobi.giza.compose.ui.theme.spacing
 import mobi.giza.compose.ui.theme.ConformancePreviews
 
@@ -76,8 +79,14 @@ fun ProfileAvatar(
     val tintColor = ProfileColor.fromPublicKey(
         publicKey
     )
+    val mediaPrefs by RemoteMediaPolicy.preferences.collectAsState()
+    val safePicture = if (mediaPrefs.autoLoadProfileAvatars) {
+        RemoteMediaPolicy.validateRemoteMediaUrlOrNull(picture)
+    } else {
+        null
+    }
 
-    if (picture == null) {
+    if (safePicture == null) {
         Icon(
             modifier = modifier,
             imageVector = Icons.Default.AccountCircle,
@@ -104,7 +113,7 @@ fun ProfileAvatar(
             )
 
         AsyncImage(
-            model = picture,
+            model = safePicture,
             modifier = modifier,
             contentDescription = "Profile picture for ${name ?: publicKey}",
             placeholder = placeHolderGraphic,

@@ -542,6 +542,120 @@ class PrQuorumVerifierTests(unittest.TestCase):
             )
             self.assertEqual(rc, 0)
 
+    def test_binding_checks_run_before_bip340_verification(self) -> None:
+        import verify_pr_quorum
+
+        pub, ev = make_signed_approval(privkey_int=53)
+        calls = 0
+        original = verify_pr_quorum.verify_bip340
+
+        def counting_verify(msg32: bytes, pubkey_hex: str, sig_hex: str) -> bool:
+            nonlocal calls
+            calls += 1
+            return original(msg32, pubkey_hex, sig_hex)
+
+        verify_pr_quorum.verify_bip340 = counting_verify
+        try:
+            # Wrong commit SHA must fail before elliptic-curve verification.
+            ok, reason = verify_pr_approval_event(
+                ev,
+                expected_group_pubkey=pub,
+                expected_repo="civil-ist/giza-kmp",
+                expected_pr=5,
+                expected_head_sha="0" * 40,
+            )
+            self.assertFalse(ok)
+            self.assertIn("tag mismatch", reason)
+            self.assertEqual(calls, 0, "BIP-340 must not run when tag/content bindings do not match")
+
+            # Valid binding runs BIP-340 exactly once.
+            ok, _ = verify_pr_approval_event(
+                ev,
+                expected_group_pubkey=pub,
+                expected_repo="civil-ist/giza-kmp",
+                expected_pr=5,
+                expected_head_sha="d4ce1981677d6d10a48ffe77cc30f60f6f9d7650",
+            )
+            self.assertTrue(ok)
+            self.assertEqual(calls, 1)
+        finally:
+            verify_pr_quorum.verify_bip340 = original
+
+    def test_candidate_extraction_and_bip340_budget_are_strictly_bounded(self) -> None:
+        import verify_pr_quorum
+
+        pub, valid_ev = make_signed_approval(privkey_int=59)
+
+        # Single comment stuffed with 40 fenced JSON blocks is capped per comment.
+        fenced_spam = "\n".join(
+            f"```civilist-pr-quorum\n{json.dumps({'kind': 31980, 'idx': i})}\n```"
+            for i in range(40)
+        )
+        extracted = verify_pr_quorum.extract_candidate_events_from_text(fenced_spam)
+        self.assertEqual(len(extracted), verify_pr_quorum._MAX_CANDIDATES_PER_TEXT)
+
+        # Flood of forged events that pass binding checks still stops at _MAX_BIP340_CHECKS.
+        forged_comments = []
+        for i in range(verify_pr_quorum._MAX_BIP340_CHECKS + 20):
+            forged = dict(valid_ev, created_at=valid_ev["created_at"] + i + 1)
+            forged["id"] = compute_nostr_event_id(forged)
+            forged["sig"] = "1" * 128
+            forged_comments.append({"body": f"```civilist-pr-quorum\n{json.dumps(forged)}\n```"})
+
+        calls = 0
+        original = verify_pr_quorum.verify_bip340
+
+        def counting_verify(msg32: bytes, pubkey_hex: str, sig_hex: str) -> bool:
+            nonlocal calls
+            calls += 1
+            return original(msg32, pubkey_hex, sig_hex)
+
+        verify_pr_quorum.verify_bip340 = counting_verify
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "flood.json"
+                path.write_text(json.dumps(forged_comments), encoding="utf-8")
+                rc = main(
+                    [
+                        "--group-pubkey",
+                        pub,
+                        "--repo",
+                        "civil-ist/giza-kmp",
+                        "--pr",
+                        "5",
+                        "--head-sha",
+                        "d4ce1981677d6d10a48ffe77cc30f60f6f9d7650",
+                        "--event-file",
+                        str(path),
+                    ]
+                )
+                self.assertEqual(rc, 1)
+                self.assertEqual(calls, verify_pr_quorum._MAX_BIP340_CHECKS)
+        finally:
+            verify_pr_quorum.verify_bip340 = original
+
+        # Newest-first scanning finds a recent valid approval even after 250 older spam comments.
+        spam_then_valid = [{"body": "```civilist-pr-quorum\n{}\n```"} for _ in range(250)]
+        spam_then_valid.append({"body": f"```civilist-pr-quorum\n{json.dumps(valid_ev)}\n```"})
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "recent-valid.json"
+            path.write_text(json.dumps(spam_then_valid), encoding="utf-8")
+            rc = main(
+                [
+                    "--group-pubkey",
+                    pub,
+                    "--repo",
+                    "civil-ist/giza-kmp",
+                    "--pr",
+                    "5",
+                    "--head-sha",
+                    "d4ce1981677d6d10a48ffe77cc30f60f6f9d7650",
+                    "--event-file",
+                    str(path),
+                ]
+            )
+            self.assertEqual(rc, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

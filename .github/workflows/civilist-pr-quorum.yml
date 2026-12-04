@@ -41,15 +41,19 @@ permissions:
 
 concurrency:
   group: civilist-frost-quorum-${{ github.event.pull_request.number || github.event.issue.number || inputs.pr_number }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   verify-quorum:
     if: >-
       github.event_name == 'pull_request_target' ||
       github.event_name == 'workflow_dispatch' ||
-      (github.event_name == 'issue_comment' && github.event.issue.pull_request && github.event.issue.state == 'open')
+      (github.event_name == 'issue_comment' &&
+       github.event.issue.pull_request &&
+       github.event.issue.state == 'open' &&
+       contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association))
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Resolve PR metadata
         id: pr
@@ -90,14 +94,36 @@ jobs:
               return;
             }
 
-            const comments = await github.paginate(github.rest.issues.listComments, {
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              issue_number: prNumber,
-              per_page: 100,
-            });
+            const TRUSTED_ASSOCIATIONS = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
+            const MAX_COMMENT_PAGES = 2;
+            const MAX_COMMENTS = 200;
+            const MAX_COMMENT_BODY_CHARS = 32768;
+            const collected = [];
+            for (let page = 1; page <= MAX_COMMENT_PAGES && collected.length < MAX_COMMENTS; page++) {
+              const { data: batch } = await github.rest.issues.listComments({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: prNumber,
+                per_page: 100,
+                page,
+              });
+              if (!batch || batch.length === 0) break;
+              for (const comment of batch) {
+                if (!TRUSTED_ASSOCIATIONS.has(comment.author_association)) continue;
+                const body = typeof comment.body === 'string'
+                  ? comment.body.slice(0, MAX_COMMENT_BODY_CHARS)
+                  : '';
+                collected.push({
+                  id: comment.id,
+                  author_association: comment.author_association,
+                  body,
+                });
+                if (collected.length >= MAX_COMMENTS) break;
+              }
+              if (batch.length < 100) break;
+            }
             const commentsPath = path.join(process.env.RUNNER_TEMP, 'pr-comments.json');
-            fs.writeFileSync(commentsPath, JSON.stringify(comments));
+            fs.writeFileSync(commentsPath, JSON.stringify(collected));
             core.setOutput('eligible', 'true');
 
       - name: Checkout trusted default-branch verifier scripts

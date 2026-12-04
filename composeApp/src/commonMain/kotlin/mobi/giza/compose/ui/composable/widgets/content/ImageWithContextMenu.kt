@@ -21,6 +21,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -32,6 +33,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
+import mobi.giza.compose.network.RemoteMediaPolicy
 import mobi.giza.compose.ui.theme.spacing
 import mobi.giza.compose.resources.Res
 import org.jetbrains.compose.resources.stringResource
@@ -43,20 +45,23 @@ import mobi.giza.compose.resources.tap_to_load
 @Composable
 internal fun ImageWithContextMenu(meta: MediaMeta, onFullScreen: () -> Unit) {
     val url = meta.url
-    val autoLoad = true
-    var loaded by remember { mutableStateOf(autoLoad) }
+    val mediaPrefs by RemoteMediaPolicy.preferences.collectAsState()
+    val safeUrl = remember(url) { RemoteMediaPolicy.validateRemoteMediaUrlOrNull(url) }
+    var loaded by remember(url, mediaPrefs.autoLoadPostMedia) {
+        mutableStateOf(mediaPrefs.autoLoadPostMedia && safeUrl != null)
+    }
     var showMenu by remember { mutableStateOf(false) }
 //    val context = LocalContext.current
     val clipboardManager = LocalClipboardManager.current
 
-    if (!loaded) {
+    if (safeUrl == null || !loaded) {
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(200.dp)
                 .clip(RoundedCornerShape(12.dp))
                 .minimumInteractiveComponentSize()
-                .clickable { loaded = true },
+                .clickable(enabled = safeUrl != null) { loaded = true },
             color = MaterialTheme.colorScheme.surfaceVariant
         ) {
             Column(
@@ -85,7 +90,7 @@ internal fun ImageWithContextMenu(meta: MediaMeta, onFullScreen: () -> Unit) {
 
     Box {
         LoadingAsyncImage(
-            model = url,
+            model = safeUrl,
             contentDescription = "Image",
             contentScale = ContentScale.FillWidth,
             onClick = onFullScreen,
