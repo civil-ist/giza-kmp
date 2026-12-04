@@ -3,6 +3,7 @@ package mobi.giza.compose
 import androidx.compose.ui.window.ComposeUIViewController
 import androidx.navigation.compose.rememberNavController
 import fr.acinq.phoenix.PhoenixGlobal
+import mobi.giza.compose.security.IosStorageHardening
 
 /**
  * The process's runtime on iOS. A background task reaches the same one through here, so a
@@ -10,6 +11,7 @@ import fr.acinq.phoenix.PhoenixGlobal
  * rather than opening a second of each. docs/notifications-and-background-sync.md, D4.
  */
 fun gizaRuntime(): GizaRuntime = GizaRuntime.getOrCreate {
+    IosStorageHardening.hardenLocalStorage()
     GizaRuntime(
         gizaGlobal = GizaGlobal(platformContext = PlatformContext()),
         phoenixGlobal = PhoenixGlobal(ctx = fr.acinq.phoenix.utils.PlatformContext()),

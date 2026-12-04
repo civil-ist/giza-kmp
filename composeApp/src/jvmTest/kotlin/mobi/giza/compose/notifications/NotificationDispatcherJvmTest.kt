@@ -221,4 +221,71 @@ class NotificationDispatcherJvmTest {
         assertEquals("summit at noon", posted.lines.single().text)
         assertEquals(NotificationCategory.Messages, posted.category)
     }
+
+    @Test
+    fun `L3 - desktop notifier without reliable withdrawal emits only generic text and never leaks message or sender`() = runBlocking {
+        seed()
+        val captured = mutableListOf<Pair<String, String>>()
+        val previousAppName = DesktopNotifier.appName
+        try {
+            DesktopNotifier.appName = "Giza"
+            DesktopNotifier.prepare(
+                NotificationChannelNames(
+                    messages = "Messages",
+                    messagesDescription = "Messages",
+                    needsYou = "Needs you",
+                    needsYouDescription = "Needs you",
+                    groupActivity = "Group activity",
+                    groupActivityDescription = "Group activity",
+                    you = "You",
+                    newMessage = "New message",
+                )
+            )
+            DesktopNotifier.sink = { title, body -> captured += title to body }
+
+            val desktopDispatcher = NotificationDispatcher(
+                database = db,
+                notifier = DesktopNotifier,
+                strings = { strings },
+                appVisible = appVisible,
+                visibleChatRoomId = visibleRoom,
+                syncPending = { pending },
+                settleFor = 100.milliseconds,
+            )
+            desktopDispatcher.awaitArmed(user)
+
+            line(roomOne, text = "top secret disappearing message")
+            val posted = desktopDispatcher.dispatchPending(user).single()
+
+            // Even with default settings (showMessageText = true), dispatcher suppresses text when withdrawal is unreliable.
+            assertEquals("New message", posted.lines.single().text)
+            assertEquals(listOf("Giza" to "New message"), captured)
+
+            // Even if a notification carrying sensitive plaintext is handed directly to DesktopNotifier, it redacts it.
+            captured.clear()
+            DesktopNotifier.post(
+                RoomNotification(
+                    userPublicKey = user,
+                    chatRoomId = roomOne,
+                    category = NotificationCategory.Messages,
+                    title = "Secret Room",
+                    lines = listOf(
+                        NotificationLine(
+                            messageId = 99L,
+                            senderPublicKey = peer,
+                            senderName = "Alice",
+                            text = "sensitive disappearing plaintext",
+                            at = Clock.System.now(),
+                        )
+                    ),
+                    total = 1,
+                    profileName = null,
+                )
+            )
+            assertEquals(listOf("Giza" to "New message"), captured)
+        } finally {
+            DesktopNotifier.sink = null
+            DesktopNotifier.appName = previousAppName
+        }
+    }
 }

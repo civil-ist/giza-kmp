@@ -1,0 +1,154 @@
+package mobi.giza.compose.security
+
+import java.io.File
+import java.nio.file.Files
+import java.nio.file.attribute.PosixFileAttributeView
+import java.nio.file.attribute.PosixFilePermissions
+import kotlin.test.AfterTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+import kotlinx.coroutines.runBlocking
+import mobi.giza.compose.PlatformContext
+import mobi.giza.compose.database.builder.PlatformDatabaseBuilder
+import mobi.giza.compose.database.builder.getRoomDatabase
+import mobi.giza.compose.database.model.NostrEvent
+
+class DesktopStoragePermissionsJvmTest {
+
+    private val createdRoots = mutableListOf<File>()
+
+    private fun newTempRoot(): File =
+        Files.createTempDirectory("giza-storage-perms-test").toFile().also { createdRoots += it }
+
+    @AfterTest
+    fun cleanup() {
+        createdRoots.forEach { it.deleteRecursively() }
+        createdRoots.clear()
+    }
+
+    @Test
+    fun `fresh app directory and real Room database with sidecars get owner-only permissions`() = runBlocking {
+        val root = newTempRoot()
+        val appDir = File(root, "giza")
+        val db = getRoomDatabase(PlatformDatabaseBuilder.getDatabaseBuilder(PlatformContext(appDir)))
+        try {
+            // Write a row so SQLite materializes aux.db and WAL/SHM sidecar files under the active umask.
+            db.nostrEventDao().upsert(
+                NostrEvent(
+                    id = "a".repeat(64),
+                    pubKey = "b".repeat(64),
+                    kind = 1,
+                    tags = emptyArray(),
+                    content = "hello",
+                    sig = "c".repeat(128),
+                )
+            )
+            val dbFile = File(appDir, "aux.db")
+            val walFile = File(appDir, "aux.db-wal")
+            val shmFile = File(appDir, "aux.db-shm")
+            assertTrue(dbFile.exists(), "aux.db should exist on disk")
+            assertTrue(walFile.exists(), "aux.db-wal must be materialized after a committed write")
+            assertTrue(shmFile.exists(), "aux.db-shm must be materialized after a committed write")
+
+            if (supportsPosix(appDir)) {
+                assertEquals("rwx------", posixPerms(appDir), "appDir must be 0700")
+                assertEquals("rw-------", posixPerms(dbFile), "aux.db must be 0600")
+                assertEquals("rw-------", posixPerms(walFile), "aux.db-wal must be 0600")
+                assertEquals("rw-------", posixPerms(shmFile), "aux.db-shm must be 0600")
+                val journalFile = File(appDir, "aux.db-journal")
+                if (journalFile.exists()) {
+                    assertEquals("rw-------", posixPerms(journalFile), "aux.db-journal must be 0600")
+                }
+            }
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun `post-open permissive WAL and SHM sidecars are re-hardened on write without reopening`() = runBlocking {
+        val root = newTempRoot()
+        val appDir = File(root, "giza")
+        val db = getRoomDatabase(PlatformDatabaseBuilder.getDatabaseBuilder(PlatformContext(appDir)))
+        try {
+            db.nostrEventDao().upsert(
+                NostrEvent(
+                    id = "1".repeat(64),
+                    pubKey = "2".repeat(64),
+                    kind = 1,
+                    tags = emptyArray(),
+                    content = "initial",
+                    sig = "3".repeat(128),
+                )
+            )
+            val walFile = File(appDir, "aux.db-wal")
+            val shmFile = File(appDir, "aux.db-shm")
+            assertTrue(walFile.exists(), "aux.db-wal must exist after first write")
+            assertTrue(shmFile.exists(), "aux.db-shm must exist after first write")
+
+            if (supportsPosix(appDir)) {
+                // Simulate sidecars materialized or recreated under a permissive umask after open().
+                Files.setPosixFilePermissions(walFile.toPath(), PosixFilePermissions.fromString("rw-r--r--"))
+                Files.setPosixFilePermissions(shmFile.toPath(), PosixFilePermissions.fromString("rw-r--r--"))
+
+                db.nostrEventDao().upsert(
+                    NostrEvent(
+                        id = "4".repeat(64),
+                        pubKey = "5".repeat(64),
+                        kind = 1,
+                        tags = emptyArray(),
+                        content = "second-write",
+                        sig = "6".repeat(128),
+                    )
+                )
+
+                assertEquals("rw-------", posixPerms(walFile), "aux.db-wal must be re-hardened to 0600 on write")
+                assertEquals("rw-------", posixPerms(shmFile), "aux.db-shm must be re-hardened to 0600 on write")
+            }
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun `existing permissive installation is repaired to 0700 dirs and 0600 files without following symlinks`() {
+        val root = newTempRoot()
+        val appDir = File(root, "giza").apply { mkdirs() }
+        val nodeData = File(appDir, "node-data").apply { mkdirs() }
+        val dbFile = File(appDir, "aux.db").apply { writeText("db") }
+        val walFile = File(appDir, "aux.db-wal").apply { writeText("wal") }
+        val shmFile = File(appDir, "aux.db-shm").apply { writeText("shm") }
+        val seedFile = File(nodeData, "seed.dat").apply { writeText("seed") }
+
+        val outsideFile = File(root, "outside.txt").apply { writeText("keep") }
+        val linkInside = appDir.toPath().resolve("external-link")
+        runCatching { Files.createSymbolicLink(linkInside, outsideFile.toPath()) }
+
+        if (supportsPosix(appDir)) {
+            Files.setPosixFilePermissions(appDir.toPath(), PosixFilePermissions.fromString("rwxr-xr-x"))
+            Files.setPosixFilePermissions(nodeData.toPath(), PosixFilePermissions.fromString("rwxr-xr-x"))
+            listOf(dbFile, walFile, shmFile, seedFile, outsideFile).forEach {
+                Files.setPosixFilePermissions(it.toPath(), PosixFilePermissions.fromString("rw-r--r--"))
+            }
+        }
+
+        DesktopStoragePermissions.prepareApplicationDirectory(appDir)
+
+        if (supportsPosix(appDir)) {
+            assertEquals("rwx------", posixPerms(appDir), "repaired appDir must be 0700")
+            assertEquals("rwx------", posixPerms(nodeData), "repaired node-data must be 0700")
+            assertEquals("rw-------", posixPerms(dbFile), "repaired aux.db must be 0600")
+            assertEquals("rw-------", posixPerms(walFile), "repaired aux.db-wal must be 0600")
+            assertEquals("rw-------", posixPerms(shmFile), "repaired aux.db-shm must be 0600")
+            assertEquals("rw-------", posixPerms(seedFile), "repaired seed.dat must be 0600")
+            assertEquals("rw-r--r--", posixPerms(outsideFile), "symlink target outside appDir must not be modified")
+        }
+    }
+
+    private fun supportsPosix(file: File): Boolean =
+        Files.getFileAttributeView(file.toPath(), PosixFileAttributeView::class.java) != null
+
+    private fun posixPerms(file: File): String =
+        PosixFilePermissions.toString(Files.getPosixFilePermissions(file.toPath()))
+}

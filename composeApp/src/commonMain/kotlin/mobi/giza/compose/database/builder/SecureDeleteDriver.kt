@@ -2,6 +2,7 @@ package mobi.giza.compose.database.builder
 
 import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.SQLiteDriver
+import androidx.sqlite.SQLiteStatement
 import androidx.sqlite.execSQL
 
 /**
@@ -28,12 +29,107 @@ class SecureDeleteDriver(private val delegate: SQLiteDriver) : SQLiteDriver {
 
     override fun open(fileName: String): SQLiteConnection {
         val connection = delegate.open(fileName)
+        val isFileBacked = fileName.isNotBlank() && fileName != ":memory:"
         try {
             connection.execSQL("PRAGMA secure_delete = ON")
+            if (isFileBacked) {
+                hardenDatabaseFilesAfterOpen(fileName)
+            }
         } catch (t: Throwable) {
             connection.close()
             throw t
         }
-        return connection
+        return if (isFileBacked) {
+            HardeningSQLiteConnection(connection, fileName)
+        } else {
+            connection
+        }
     }
 }
+
+/**
+ * Wraps a file-backed [SQLiteConnection] so SQLite sidecars (`-wal`, `-shm`, `-journal`)
+ * materialized or recreated *after* `open()` (for example on WAL activation or the first write
+ * on a fresh install) are hardened immediately instead of waiting for a future restart.
+ */
+private class HardeningSQLiteConnection(
+    private val delegate: SQLiteConnection,
+    private val fileName: String,
+) : SQLiteConnection by delegate {
+    override fun prepare(sql: String): SQLiteStatement {
+        val statement = delegate.prepare(sql)
+        return if (shouldHardenAfterSql(sql)) {
+            HardeningSQLiteStatement(statement, fileName)
+        } else {
+            statement
+        }
+    }
+
+    override fun close() {
+        try {
+            delegate.close()
+        } finally {
+            runCatching { hardenDatabaseFilesAfterOpen(fileName) }
+        }
+    }
+}
+
+private class HardeningSQLiteStatement(
+    private val delegate: SQLiteStatement,
+    private val fileName: String,
+) : SQLiteStatement by delegate {
+    override fun step(): Boolean {
+        val hasRow = delegate.step()
+        runCatching { hardenDatabaseFilesAfterOpen(fileName) }
+        return hasRow
+    }
+
+    override fun close() {
+        try {
+            delegate.close()
+        } finally {
+            runCatching { hardenDatabaseFilesAfterOpen(fileName) }
+        }
+    }
+}
+
+internal fun shouldHardenAfterSql(sql: String): Boolean {
+    val normalized = stripLeadingSqlCommentsAndWhitespace(sql)
+    if (normalized.isEmpty()) return false
+    val keyword = normalized.takeWhile { it.isLetter() || it == '_' }.uppercase()
+    if (keyword == "SELECT" || keyword == "EXPLAIN") return false
+    if (keyword == "PRAGMA") {
+        val rest = normalized.substring(keyword.length).trimStart().lowercase()
+        return rest.startsWith("journal_mode") || rest.startsWith("wal_checkpoint")
+    }
+    return true
+}
+
+private fun stripLeadingSqlCommentsAndWhitespace(sql: String): String {
+    var i = 0
+    val n = sql.length
+    while (i < n) {
+        when {
+            sql[i].isWhitespace() -> i++
+            sql.startsWith("--", startIndex = i) -> {
+                val nl = sql.indexOf('\n', startIndex = i + 2)
+                if (nl < 0) return ""
+                i = nl + 1
+            }
+            sql.startsWith("/*", startIndex = i) -> {
+                val end = sql.indexOf("*/", startIndex = i + 2)
+                if (end < 0) return ""
+                i = end + 2
+            }
+            else -> return sql.substring(i)
+        }
+    }
+    return ""
+}
+
+/**
+ * Platform hook invoked when a file-backed SQLite connection is opened and after statements that
+ * can materialize or recreate database sidecars (`-wal`, `-shm`, `-journal`), so sidecars inherit
+ * the same filesystem permission / backup-exclusion hardening as the primary database file.
+ */
+internal expect fun hardenDatabaseFilesAfterOpen(fileName: String)
