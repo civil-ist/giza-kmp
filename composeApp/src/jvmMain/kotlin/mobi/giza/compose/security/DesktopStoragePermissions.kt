@@ -156,7 +156,10 @@ object DesktopStoragePermissions {
                 if (isDirectory) {
                     builder.setFlags(AclEntryFlag.FILE_INHERIT, AclEntryFlag.DIRECTORY_INHERIT)
                 }
-                aclView.acl = listOf(builder.build())
+                val desiredAcl = listOf(builder.build())
+                if (aclView.acl != desiredAcl) {
+                    aclView.acl = desiredAcl
+                }
             }.onFailure { err ->
                 logger.w("Failed to set owner-only ACL on ${path.fileName}: ${err.message}")
             }

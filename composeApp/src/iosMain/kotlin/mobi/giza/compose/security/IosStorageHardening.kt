@@ -4,6 +4,7 @@ import co.touchlab.kermit.Logger
 import com.vitorpamplona.crypto.random.RandomInstance
 import fr.acinq.phoenix.compose.AppVersion
 import fr.acinq.phoenix.security.KeyStoreNames
+import mobi.giza.compose.database.builder.DatabaseDirectoryMigration
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.allocArrayOf
 import kotlinx.cinterop.convert
@@ -111,37 +112,22 @@ object IosStorageHardening {
         }
         excludeFromBackupAndProtect(dbDir)
 
-        if (!fm.fileExistsAtPath(newDbPath) && fm.fileExistsAtPath(legacyDbPath)) {
-            val suffixes = listOf("") + SQLITE_SIDECAR_SUFFIXES
-            val moved = mutableListOf<Pair<String, String>>()
-            var allMoved = true
-            for (suffix in suffixes) {
-                val src = legacyDbPath + suffix
-                val dst = newDbPath + suffix
-                if (!fm.fileExistsAtPath(src)) continue
-                val ok = fm.moveItemAtPath(src, toPath = dst, error = null)
-                if (ok) {
-                    moved += src to dst
-                } else {
-                    allMoved = false
-                    break
-                }
-            }
-            if (!allMoved) {
-                logger.w("Failed to migrate legacy iOS database files; rolling back to legacy path")
-                for ((src, dst) in moved.asReversed()) {
-                    fm.moveItemAtPath(dst, toPath = src, error = null)
-                }
-                hardenDatabaseFiles(legacyDbPath)
-                return legacyDbPath
-            }
-        }
+        val resolvedPath = DatabaseDirectoryMigration.migrateLegacyDatabaseIfNeeded(
+            legacyDbPath = legacyDbPath,
+            newDbPath = newDbPath,
+            ops = object : DatabaseDirectoryMigration.FileOps {
+                override fun exists(path: String): Boolean = fm.fileExistsAtPath(path)
+                override fun move(srcPath: String, dstPath: String): Boolean =
+                    fm.moveItemAtPath(srcPath, toPath = dstPath, error = null)
+            },
+            onWarning = { msg -> logger.w(msg) },
+        )
 
-        hardenDatabaseFiles(newDbPath)
-        if (fm.fileExistsAtPath(legacyDbPath)) {
+        hardenDatabaseFiles(resolvedPath)
+        if (resolvedPath != legacyDbPath && fm.fileExistsAtPath(legacyDbPath)) {
             hardenDatabaseFiles(legacyDbPath)
         }
-        return newDbPath
+        return resolvedPath
     }
 
     /**
