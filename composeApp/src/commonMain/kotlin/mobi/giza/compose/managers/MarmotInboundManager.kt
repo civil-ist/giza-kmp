@@ -399,7 +399,7 @@ object MarmotInboundManager {
                     mlsGroup,
                     mlsMessage.toTlsBytes()
                 )
-                logger.d("decrypted: $decrypted")
+                logger.d("decrypted: epoch=${decrypted.epoch} leaf=${decrypted.senderLeafIndex} bytes=${decrypted.content.size}")
                 val innerJson = decrypted.content.decodeToString()
 
                 // If the inner application payload is a Nostr event, its
@@ -790,7 +790,6 @@ object MarmotInboundManager {
         // Try current epoch key first
         try {
             val exporterKey = mlsGroup.exporterSecret()
-            logger.d("exporterKey: ${exporterKey.toHex()}")
             return GroupEventEncryption.decrypt(encryptedContent, exporterKey)
         } catch (_: Exception) {
             // Current epoch key failed — try retained epoch keys

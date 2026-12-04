@@ -232,6 +232,9 @@ data class DkgSession(
         ?.toSet()
         ?.takeIf { it.isNotEmpty() }
 
+    override fun toString(): String =
+        "DkgSession(id=${id.take(8)}…, room=${chatRoomId.take(8)}…, stage=$stage, hasSecretShare=${secretShare != null}, secrets=<secret>)"
+
     companion object {
         /**
          * The stored form of a participant set: sorted, comma-separated hex.

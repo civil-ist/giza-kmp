@@ -302,7 +302,7 @@ object ShareRefreshManager {
         )
         database.shareRefreshDao().upsert(session)
         announce(database, session, ChatMessage.TYPE_SHARE_REFRESH_STARTED, startedLine(session, shares), userPublicKey)
-        logger.i("Proposing refresh ${session.id} of ${key.id} from generation ${shares.generation}: $session")
+        logger.i("Proposing refresh ${session.id} of ${key.id} from generation ${shares.generation}")
 
         broadcast(
             database, localChatRoom, session, ShareRefreshEvents.PROPOSAL, "",

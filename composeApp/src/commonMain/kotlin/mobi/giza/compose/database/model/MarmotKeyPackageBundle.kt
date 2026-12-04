@@ -103,4 +103,7 @@ data class MarmotKeyPackageBundle(
         result = 31 * result + (broadcastedAt?.hashCode() ?: 0)
         return result
     }
+
+    override fun toString(): String =
+        "MarmotKeyPackageBundle(id=${id.take(8)}…, pubKey=${publicKey.take(8)}…, profile=$profile, consumed=$consumed, rotated=$rotated, privateKeys=<secret>)"
 }

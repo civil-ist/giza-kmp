@@ -104,4 +104,7 @@ data class FrostSigningItem(
      * under the name that is true of both.
      */
     val payload: String get() = unsignedEventJson
+
+    override fun toString(): String =
+        "FrostSigningItem(sessionId=${sessionId.take(8)}…, itemIndex=$itemIndex, eventId=${eventId.take(8)}…, signed=${signature != null}, nonceRandom=<secret>)"
 }

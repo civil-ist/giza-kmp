@@ -137,7 +137,7 @@ abstract class NostrDao(
         relayURLs: List<String>,
         activeKeyPair: KeyPair
     ) {
-        logger.i("Publish Nostr Event: $nostrEvent ($relayURLs)")
+        logger.i("Publish Nostr Event: id=${nostrEvent.id.take(8)}… kind=${nostrEvent.kind} (${relayURLs.size} relays)")
 
         commitPublishedNostrEvent(unsignedNostrEvent, nostrEvent, relayURLs)
 
@@ -330,13 +330,13 @@ abstract class NostrDao(
 
         if (storedNostrEvent == null) {
             // Add new nostr event
-            logger.i("Store Nostr Event: $nostrEvent")
+            logger.i("Store Nostr Event: id=${nostrEvent.id.take(8)}… kind=${nostrEvent.kind}")
             database.nostrEventDao().insert(nostrEvent)
 
 
         } else if (nostrEvent.createdAt > storedNostrEvent.createdAt) {
             // Update nostr event`
-            logger.i("Update Nostr Event: $nostrEvent")
+            logger.i("Update Nostr Event: id=${nostrEvent.id.take(8)}… kind=${nostrEvent.kind}")
             database.nostrEventDao().upsert(nostrEvent)
         } else if (preOpened != null) {
             // A previously unopened wrap was decrypted again after a signer recovered. The
@@ -413,7 +413,7 @@ abstract class NostrDao(
                 profilePublicKeysToSync[relayURL]?.add(nostrEvent.pubKey)
             }
         } else {
-            logger.w("We somehow have an unsignedNostrEvent/giftwrap event: $nostrEvent")
+            logger.w("We somehow have an unsignedNostrEvent/giftwrap event: id=${nostrEvent.id.take(8)}… kind=${nostrEvent.kind}")
         }
 
         // Index reposts first because they have the contained posts...
@@ -556,7 +556,7 @@ abstract class NostrDao(
 
         // MLSGroupEvent handling...
         nostrEvent.toKeyPackageEvent()?.let { keyPackageEvent ->
-            logger.d("KeyPackageEvent: ${keyPackageEvent.toJson()}")
+            logger.d("KeyPackageEvent: id=${keyPackageEvent.id.take(8)}… pubKey=${keyPackageEvent.pubKey.take(8)}…")
 
             // Checked before it is stored, because nothing downstream checks it:
             // the invite decodes the bytes and adds the leaf, and until this line
@@ -592,7 +592,7 @@ abstract class NostrDao(
         nostrEvent.toGroupEvent(
             userPublicKey = activeKeyPair.pubKey.toHex()
         )?.let { groupEvent ->
-            logger.d("groupEvent: ${groupEvent.toJson()}")
+            logger.d("groupEvent: id=${groupEvent.id.take(8)}… group=${groupEvent.groupId()?.take(8)}…")
 
             // The `h` tag is the room's address, which on the current profile is not
             // its id; the routing table says which room, and a room with no row is
@@ -609,7 +609,7 @@ abstract class NostrDao(
         }
 
         nostrEvent.toGiftWrapMessageWithReceiverPTag()?.let { giftWrapMessage ->
-            logger.d("giftWrapMessage: $giftWrapMessage")
+            logger.d("giftWrapMessage: id=${giftWrapMessage.id.take(8)}…")
             val giftWrapReceiverProfile = database.profileDao().getProfileByPublicKey(giftWrapMessage.receiverPublicKey)
 
             if (giftWrapReceiverProfile == null) {
@@ -710,7 +710,7 @@ abstract class NostrDao(
                             database.disappearingDao().linkWrap(giftWrapMessage.id, decryptedGiftWrapPayload.id, rumorExpiry)
 
                             if (decryptedGiftWrapPayload.kind == ChatMessageEvent.KIND) {
-                                logger.d("chatMessageEvent: $decryptedGiftWrapPayload")
+                                logger.d("chatMessageEvent: id=${decryptedGiftWrapPayload.id.take(8)}… kind=${decryptedGiftWrapPayload.kind}")
                                 // Handle normal nip-17 messages...
                                 val localChatRoom = database.chatRoomDao().findChatRoomById(
                                     decryptedGiftWrapPayload.chatRoomId
@@ -848,7 +848,7 @@ abstract class NostrDao(
                                         }
                                 } else {
                                     decryptedGiftWrapPayload.parseSubject()?.let { subject ->
-                                        logger.d("Subject: $subject")
+                                        logger.d("Updated room subject (len=${subject.length})")
                                         database.chatRoomDao().upsert(
                                             localChatRoom.chatRoom.copy(
                                                 subject = subject,
@@ -877,7 +877,7 @@ abstract class NostrDao(
                                     tags = decryptedGiftWrapPayload.tags,
                                     sig = ""
                                 )
-                                logger.d("welcomeEvent: ${welcomeEvent.toJson()}")
+                                logger.d("welcomeEvent: id=${welcomeEvent.id.take(8)}…")
 
                                 val welcomeBytes = Base64.decode(
                                     welcomeEvent.welcomeBase64()
@@ -900,9 +900,9 @@ abstract class NostrDao(
                                     logger.d("keyPackageEventId: $eventId")
                                     database.marmotKeyPackageBundleDao().getMarmotKeyPackageBundleById(eventId)
                                 } ?: throw MarmotMissingKeyPackageBundleException(
-                                    "Couldn't find marmotKeyPackageBundle for $welcomeEvent"
+                                    "Couldn't find marmotKeyPackageBundle for welcome ${welcomeEvent.id}"
                                 )
-                                logger.d("marmotKeyPackageBundle: $marmotKeyPackageBundle")
+                                logger.d("marmotKeyPackageBundle: id=${marmotKeyPackageBundle.id.take(8)}… profile=${marmotKeyPackageBundle.profileOrLegacy.wireName}")
 
                                 val initPrivateKey = marmotKeyPackageBundle.ncryptsecInitPrivateKey.hexToByteArray() // TODO: Decrypt
                                 val signaturePrivateKey = marmotKeyPackageBundle.ncryptsecSignaturePrivateKey.hexToByteArray() // TODO: Decrypt
@@ -920,7 +920,7 @@ abstract class NostrDao(
                                     ),
                                     policy = MarmotGroupPolicy,
                                 )
-                                logger.d("Group: $group")
+                                logger.d("Group: epoch=${group.epoch}")
 
                                 // The room's address, from whichever profile the group
                                 // is on: the routing component for a current-profile
@@ -931,7 +931,7 @@ abstract class NostrDao(
                                 // the room, as a current-profile room this app created
                                 // does. See MarmotRoomIdentity and MarmotRouting.
                                 val routingId = group.routingId().takeIf { group.currentNostrGroupId() != null }
-                                    ?: throw MarmotMissingNostrGroupDataExtension("Didn't find group data for $group")
+                                    ?: throw MarmotMissingNostrGroupDataExtension("Didn't find group data for epoch ${group.epoch}")
                                 val nostrGroupId = group.roomId()
 
                                 logger.d("nostrGroupId: $nostrGroupId")
@@ -950,8 +950,7 @@ abstract class NostrDao(
 
                                 // A room this device holds already ignores a welcome.
                                 if (localChatRoom == null && !confederationsId) {
-                                    logger.d("processWelcome: welcomeBytes=${welcomeBytes.size}B")
-                                    logger.d("Marmot state: ${group.currentGroupState()} legacy=${group.currentMarmotData()}")
+                                    logger.d("processWelcome: welcomeBytes=${welcomeBytes.size}B profile=${if (group.currentGroupState() != null) "current" else "legacy"} epoch=${group.epoch}")
 
 
                                     // TODO: Save the chat room We can now s
@@ -1223,7 +1222,7 @@ abstract class NostrDao(
                                     )
                                 }
                             } else {
-                                logger.w("Unsupported event: $decryptedGiftWrapPayload")
+                                logger.w("Unsupported event: id=${decryptedGiftWrapPayload.id.take(8)}… kind=${decryptedGiftWrapPayload.kind}")
                             }
                         }
                     }
@@ -1600,7 +1599,7 @@ abstract class NostrDao(
         // where that write is. The processor names the group by its address; every
         // row below is keyed by the room, so the result is re-addressed once.
         val groupEventResult = engine.processGroupEvent(groupEvent).inRoom(chatRoomId)
-        logger.d("groupEventResult: $groupEventResult")
+        logger.d("groupEventResult: ${summarizeGroupEventResult(groupEventResult)}")
 
         val pending = fileGroupEventResult(
             localChatRoom = localChatRoom,
@@ -1669,7 +1668,7 @@ abstract class NostrDao(
                     mlsGroup = mlsGroup,
                     groupEvent = groupEvent
                 )?.let { groupEventResult ->
-                    logger.d("groupEventResult: $groupEventResult")
+                    logger.d("groupEventResult: ${summarizeGroupEventResult(groupEventResult)}")
 
                     pending = fileGroupEventResult(
                         localChatRoom = localChatRoom,
@@ -1754,7 +1753,7 @@ abstract class NostrDao(
             // info it read like a failure on each of them and sent at least one
             // investigation the wrong way.
             else -> {
-                logger.d("No membership change to file for: $groupEventResult")
+                logger.d("No membership change to file for: ${summarizeGroupEventResult(groupEventResult)}")
             }
         }
 
@@ -1779,7 +1778,7 @@ abstract class NostrDao(
             signer = signer,
             deferDirectMessage = pendingDirectMessage != null,
         )?.let { chatMessage ->
-            logger.d("chatMessage: $chatMessage")
+            logger.d("chatMessage: id=${chatMessage.id} type=${chatMessage.messageType}")
             persistMarmotChatMessage(chatMessage)
         }
 
@@ -2520,6 +2519,16 @@ abstract class NostrDao(
                 )
             }
         }
+    }
+
+    private fun summarizeGroupEventResult(result: GroupEventResult): String = when (result) {
+        is GroupEventResult.ApplicationMessage ->
+            "ApplicationMessage(group=${result.groupId.take(8)}…, epoch=${result.epoch}, leaf=${result.senderLeafIndex}, len=${result.innerEventJson.length})"
+        is GroupEventResult.CommitProcessed ->
+            "CommitProcessed(group=${result.groupId.take(8)}…, epoch=${result.newEpoch})"
+        is GroupEventResult.Error ->
+            "Error(group=${result.groupId?.take(8)}…, message=${result.message})"
+        else -> result::class.simpleName ?: "GroupEventResult"
     }
 
 }

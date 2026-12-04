@@ -88,7 +88,7 @@ class ChatRoomDetailViewModel(
                 .onFailure { if (it is CancellationException) throw it else logger.w(throwable = it) { "Couldn't reconcile $chatRoomId's admins" } }
             val localChatRoom = chatRepository.getChatRoomByIdentifier(chatRoomId)
 
-            logger.d("localChatRoom: $localChatRoom")
+            logger.d("localChatRoom: id=${localChatRoom?.chatRoom?.id?.take(8)}…")
             chatRoomDetailUIState = if (localChatRoom == null) {
                 // Initiate new chat... and navigate to new chat...
                 ChatRoomDetailUIState.Error("Missing chat room")

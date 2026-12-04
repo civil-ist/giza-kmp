@@ -30,5 +30,6 @@ data class MarmotRetainedEpochSecret(
     override val updatedAt: Instant = createdAt,
     override val savedAt: Instant = Clock.System.now(),
 ):  TimestampedEntity, LocalStoreEntity {
-
+    override fun toString(): String =
+        "MarmotRetainedEpochSecret(chatRoomId=${chatRoomId.take(8)}…, epoch=$epoch, leafCount=$leafCount, secrets=<secret>)"
 }

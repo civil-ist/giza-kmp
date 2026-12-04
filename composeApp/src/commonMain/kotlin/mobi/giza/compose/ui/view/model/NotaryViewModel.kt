@@ -330,7 +330,7 @@ class NotaryViewModel(
                     requestedTags = unsignedNostrEvent.tags,
                     requestedContent = content,
                 )) { "Signer returned an event that does not match the signing request" }
-                logger.d("Signed: ${event.toJson()}")
+                logger.d("Signed: id=${event.id.take(8)}… kind=${event.kind}")
 
                 nostrRepository.publishNostrEvent(
                     unsignedNostrEvent,
@@ -371,7 +371,7 @@ class NotaryViewModel(
             rowKey = { it.id },
         ) { giftWrapPayload ->
             guardNotarization("gift wrap payload ${giftWrapPayload.id}") {
-                logger.d("seal and deliver giftWrapPayload: $giftWrapPayload")
+                logger.d("seal and deliver giftWrapPayload: id=${giftWrapPayload.id.take(8)}… kind=${giftWrapPayload.kind}")
 
                 chatRepository.sealGiftWrapPayload(
                     giftWrapPayload,
@@ -416,7 +416,7 @@ class NotaryViewModel(
             // not caught up yet is worth retrying, and one that never will is at
             // least no longer standing in front of anybody.
             guardNotarization("marmot inner event ${marmotInnerEvent.id}") {
-                logger.d("encrypt and broadcast: $marmotInnerEvent")
+                logger.d("encrypt and broadcast: id=${marmotInnerEvent.id.take(8)}… kind=${marmotInnerEvent.kind}")
 
                 marmotRepository.encryptAndSendMarmotInnerEvent(
                     marmotInnerEvent,

@@ -70,6 +70,9 @@ data class InboxKeyCeremony(
 
     fun isParticipant(): Boolean = userPublicKey in participants()
 
+    override fun toString(): String =
+        "InboxKeyCeremony(id=${id.take(8)}…, room=${chatRoomId.take(8)}…, generation=$generation, stage=$stage, secrets=<secret>)"
+
     companion object {
         fun formatParticipants(publicKeys: Collection<HexKey>): String = publicKeys.distinct().sorted().joinToString(",")
     }
@@ -130,7 +133,10 @@ data class InboxKey(
     val createdAt: Instant = Clock.System.now(),
     val announcedAt: Instant? = null,
     val wipedAt: Instant? = null,
-)
+) {
+    override fun toString(): String =
+        "InboxKey(room=${chatRoomId.take(8)}…, generation=$generation, state=$state, secretKey=${if (secretKey == null) "null" else "<secret>"})"
+}
 
 enum class InboxKeyState {
     /** Made, not yet announced: nobody has been told to write to it. */

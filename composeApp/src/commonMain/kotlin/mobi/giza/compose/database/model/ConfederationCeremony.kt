@@ -67,6 +67,9 @@ data class ConfederationCeremony(
 ) {
     val isRunning: Boolean
         get() = stage != ConfederationCeremonyStage.COMPLETE && stage != ConfederationCeremonyStage.FAILED
+
+    override fun toString(): String =
+        "ConfederationCeremony(id=${id.take(8)}…, proposal=${proposalId.take(8)}…, attempt=$attempt, stage=$stage, secrets=<secret>)"
 }
 
 /** Where a ceremony has got to, as a label. */

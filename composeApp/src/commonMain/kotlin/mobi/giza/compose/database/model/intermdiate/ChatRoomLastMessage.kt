@@ -22,4 +22,7 @@ data class ChatRoomLastMessage(
     val messageType: String,
     val directMessageRecipientPublicKey: HexKey?,
     val createdAt: Instant,
-)
+) {
+    override fun toString(): String =
+        "ChatRoomLastMessage(sender=${senderPublicKey.take(8)}…, type=$messageType, content=<redacted len=${content.length}>, createdAt=$createdAt)"
+}
