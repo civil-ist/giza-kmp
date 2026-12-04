@@ -1,7 +1,7 @@
 package mobi.giza.compose.security
 
 import co.touchlab.kermit.Logger
-import fr.acinq.lightning.Lightning
+import com.vitorpamplona.crypto.random.RandomInstance
 import fr.acinq.phoenix.compose.AppVersion
 import fr.acinq.phoenix.security.KeyStoreNames
 import kotlinx.cinterop.ExperimentalForeignApi
@@ -43,9 +43,12 @@ import platform.darwin.noErr
 /**
  * Hardens local iOS storage against backup disclosure and cross-device keychain migration:
  *
- * 1. Marks `aux.db`, its SQLite sidecars (`-wal`, `-shm`, `-journal`), and the `node-data`
- *    directory (and existing files inside it) with `NSURLIsExcludedFromBackupKey = true` and
- *    `NSFileProtectionCompleteUntilFirstUserAuthentication`.
+ * 1. Places `aux.db` inside a dedicated `Documents/database/` subdirectory (migrating legacy
+ *    `Documents/aux.db*` installations atomically before SQLite opens) marked with
+ *    `NSURLIsExcludedFromBackupKey = true` and `NSFileProtectionCompleteUntilFirstUserAuthentication`
+ *    so `aux.db` and any SQLite sidecars (`-wal`, `-shm`, `-journal`) created or recreated after
+ *    open automatically inherit backup exclusion and file protection. Also marks `node-data`
+ *    and its contents the same way.
  * 2. Migrates existing Phoenix identity-protection Keychain items (`PHOENIX_KEY_NO_AUTH`,
  *    `PHOENIX_KEY_FOR_PINCODE_V1`) to `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`, and
  *    pre-creates `PHOENIX_KEY_NO_AUTH` with `ThisDeviceOnly` on fresh installs so downstream
@@ -57,6 +60,8 @@ import platform.darwin.noErr
 object IosStorageHardening {
     private val logger = Logger.withTag("IosStorageHardening")
 
+    private const val DATABASE_DIR_NAME = "database"
+    private const val DATABASE_FILE_NAME = "aux.db"
     private val SQLITE_SIDECAR_SUFFIXES = listOf("-wal", "-shm", "-journal")
     private val KEYCHAIN_ACCOUNTS = listOf(
         KeyStoreNames.KEY_NO_AUTH,
@@ -64,23 +69,91 @@ object IosStorageHardening {
     )
 
     /**
-     * Runs once at iOS startup (before database or seed access) to exclude sensitive files from
-     * backups and ensure Keychain protection keys are device-bound (`ThisDeviceOnly`).
+     * Runs once at iOS startup (before database or seed access) to prepare the backup-excluded
+     * database directory, exclude sensitive files from backups, and ensure Keychain protection keys
+     * are device-bound (`ThisDeviceOnly`).
      */
     fun hardenLocalStorage() {
         val docsPath = documentsDirectoryPath()
         if (docsPath != null) {
-            hardenDatabaseFiles("$docsPath/aux.db")
+            prepareDatabaseFilePath(docsPath)
             hardenNodeDataDirectory("$docsPath/node-data")
         }
         hardenKeychainItems()
     }
 
     /**
-     * Marks [dbFilePath] and any existing SQLite sidecars (`-wal`, `-shm`, `-journal`) as
-     * excluded from backups and protected until first unlock.
+     * Ensures `Documents/database/` exists with backup exclusion and file protection so SQLite
+     * sidecars (`-wal`, `-shm`, `-journal`) created or recreated after open inherit protection
+     * automatically. Migrates legacy `Documents/aux.db*` files into `Documents/database/` before
+     * SQLite opens them, rolling back to the legacy path if any move fails.
+     */
+    fun prepareDatabaseFilePath(docsPath: String): String {
+        val fm = NSFileManager.defaultManager
+        val dbDir = "$docsPath/$DATABASE_DIR_NAME"
+        val newDbPath = "$dbDir/$DATABASE_FILE_NAME"
+        val legacyDbPath = "$docsPath/$DATABASE_FILE_NAME"
+
+        if (!fm.fileExistsAtPath(dbDir)) {
+            fm.createDirectoryAtPath(
+                path = dbDir,
+                withIntermediateDirectories = true,
+                attributes = mapOf<Any?, Any?>(
+                    NSFileProtectionKey to NSFileProtectionCompleteUntilFirstUserAuthentication,
+                ),
+                error = null,
+            )
+        }
+        if (!fm.fileExistsAtPath(dbDir)) {
+            logger.w("Failed to create dedicated iOS database directory; falling back to legacy path")
+            hardenDatabaseFiles(legacyDbPath)
+            return legacyDbPath
+        }
+        excludeFromBackupAndProtect(dbDir)
+
+        if (!fm.fileExistsAtPath(newDbPath) && fm.fileExistsAtPath(legacyDbPath)) {
+            val suffixes = listOf("") + SQLITE_SIDECAR_SUFFIXES
+            val moved = mutableListOf<Pair<String, String>>()
+            var allMoved = true
+            for (suffix in suffixes) {
+                val src = legacyDbPath + suffix
+                val dst = newDbPath + suffix
+                if (!fm.fileExistsAtPath(src)) continue
+                val ok = fm.moveItemAtPath(src, toPath = dst, error = null)
+                if (ok) {
+                    moved += src to dst
+                } else {
+                    allMoved = false
+                    break
+                }
+            }
+            if (!allMoved) {
+                logger.w("Failed to migrate legacy iOS database files; rolling back to legacy path")
+                for ((src, dst) in moved.asReversed()) {
+                    fm.moveItemAtPath(dst, toPath = src, error = null)
+                }
+                hardenDatabaseFiles(legacyDbPath)
+                return legacyDbPath
+            }
+        }
+
+        hardenDatabaseFiles(newDbPath)
+        if (fm.fileExistsAtPath(legacyDbPath)) {
+            hardenDatabaseFiles(legacyDbPath)
+        }
+        return newDbPath
+    }
+
+    /**
+     * Marks [dbFilePath]'s dedicated database directory (when present) and [dbFilePath] plus any
+     * existing SQLite sidecars (`-wal`, `-shm`, `-journal`) as excluded from backups and protected
+     * until first unlock.
      */
     fun hardenDatabaseFiles(dbFilePath: String) {
+        val parentDir = dbFilePath.substringBeforeLast('/', missingDelimiterValue = "")
+        if (parentDir.endsWith("/$DATABASE_DIR_NAME") && NSFileManager.defaultManager.fileExistsAtPath(parentDir)) {
+            excludeFromBackupAndProtect(parentDir)
+        }
         val paths = listOf(dbFilePath) + SQLITE_SIDECAR_SUFFIXES.map { dbFilePath + it }
         paths.forEach { path ->
             if (NSFileManager.defaultManager.fileExistsAtPath(path)) {
@@ -161,10 +234,14 @@ object IosStorageHardening {
         // On a fresh install, pre-create KEY_NO_AUTH with AfterFirstUnlockThisDeviceOnly before
         // Phoenix's KeyChainHelper creates it under migratable AfterFirstUnlock.
         if (!primaryExists) {
-            val freshKey = Lightning.randomKey().value.toByteArray()
-            val added = addKeychainItemDeviceOnly(KeyStoreNames.KEY_NO_AUTH, freshKey)
-            if (!added) {
-                logger.w("Failed to pre-create device-only Keychain key")
+            val freshKey = RandomInstance.bytes(32)
+            try {
+                val added = addKeychainItemDeviceOnly(KeyStoreNames.KEY_NO_AUTH, freshKey)
+                if (!added) {
+                    logger.w("Failed to pre-create device-only Keychain key")
+                }
+            } finally {
+                freshKey.fill(0)
             }
         }
     }

@@ -45,17 +45,66 @@ class DesktopStoragePermissionsJvmTest {
                 )
             )
             val dbFile = File(appDir, "aux.db")
+            val walFile = File(appDir, "aux.db-wal")
+            val shmFile = File(appDir, "aux.db-shm")
             assertTrue(dbFile.exists(), "aux.db should exist on disk")
+            assertTrue(walFile.exists(), "aux.db-wal must be materialized after a committed write")
+            assertTrue(shmFile.exists(), "aux.db-shm must be materialized after a committed write")
 
             if (supportsPosix(appDir)) {
                 assertEquals("rwx------", posixPerms(appDir), "appDir must be 0700")
                 assertEquals("rw-------", posixPerms(dbFile), "aux.db must be 0600")
-                for (suffix in listOf("-wal", "-shm", "-journal")) {
-                    val sidecar = File(dbFile.path + suffix)
-                    if (sidecar.exists()) {
-                        assertEquals("rw-------", posixPerms(sidecar), "aux.db$suffix must be 0600")
-                    }
+                assertEquals("rw-------", posixPerms(walFile), "aux.db-wal must be 0600")
+                assertEquals("rw-------", posixPerms(shmFile), "aux.db-shm must be 0600")
+                val journalFile = File(appDir, "aux.db-journal")
+                if (journalFile.exists()) {
+                    assertEquals("rw-------", posixPerms(journalFile), "aux.db-journal must be 0600")
                 }
+            }
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun `post-open permissive WAL and SHM sidecars are re-hardened on write without reopening`() = runBlocking {
+        val root = newTempRoot()
+        val appDir = File(root, "giza")
+        val db = getRoomDatabase(PlatformDatabaseBuilder.getDatabaseBuilder(PlatformContext(appDir)))
+        try {
+            db.nostrEventDao().upsert(
+                NostrEvent(
+                    id = "1".repeat(64),
+                    pubKey = "2".repeat(64),
+                    kind = 1,
+                    tags = emptyArray(),
+                    content = "initial",
+                    sig = "3".repeat(128),
+                )
+            )
+            val walFile = File(appDir, "aux.db-wal")
+            val shmFile = File(appDir, "aux.db-shm")
+            assertTrue(walFile.exists(), "aux.db-wal must exist after first write")
+            assertTrue(shmFile.exists(), "aux.db-shm must exist after first write")
+
+            if (supportsPosix(appDir)) {
+                // Simulate sidecars materialized or recreated under a permissive umask after open().
+                Files.setPosixFilePermissions(walFile.toPath(), PosixFilePermissions.fromString("rw-r--r--"))
+                Files.setPosixFilePermissions(shmFile.toPath(), PosixFilePermissions.fromString("rw-r--r--"))
+
+                db.nostrEventDao().upsert(
+                    NostrEvent(
+                        id = "4".repeat(64),
+                        pubKey = "5".repeat(64),
+                        kind = 1,
+                        tags = emptyArray(),
+                        content = "second-write",
+                        sig = "6".repeat(128),
+                    )
+                )
+
+                assertEquals("rw-------", posixPerms(walFile), "aux.db-wal must be re-hardened to 0600 on write")
+                assertEquals("rw-------", posixPerms(shmFile), "aux.db-shm must be re-hardened to 0600 on write")
             }
         } finally {
             db.close()

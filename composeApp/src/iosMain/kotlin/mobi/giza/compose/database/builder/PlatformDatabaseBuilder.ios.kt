@@ -13,8 +13,7 @@ import platform.Foundation.NSUserDomainMask
 actual object PlatformDatabaseBuilder {
     actual fun getDatabaseBuilder(platformContext: PlatformContext): RoomDatabase.Builder<GizaDatabase> {
         IosStorageHardening.hardenLocalStorage()
-        val dbFilePath = documentDirectory() + "/aux.db"
-        IosStorageHardening.hardenDatabaseFiles(dbFilePath)
+        val dbFilePath = IosStorageHardening.prepareDatabaseFilePath(documentDirectory())
         return Room.databaseBuilder<GizaDatabase>(
             name = dbFilePath,
         )

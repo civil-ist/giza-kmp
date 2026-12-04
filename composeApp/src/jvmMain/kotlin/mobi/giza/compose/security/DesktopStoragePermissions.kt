@@ -135,10 +135,13 @@ object DesktopStoragePermissions {
         val posixView = Files.getFileAttributeView(path, PosixFileAttributeView::class.java, LinkOption.NOFOLLOW_LINKS)
         if (posixView != null) {
             val desired = if (isDirectory) DIR_POSIX_PERMS else FILE_POSIX_PERMS
-            runCatching { posixView.setPermissions(desired) }
-                .onFailure { err ->
-                    logger.w("Failed to set POSIX permissions on ${path.fileName}: ${err.message}")
+            runCatching {
+                if (posixView.readAttributes().permissions() != desired) {
+                    posixView.setPermissions(desired)
                 }
+            }.onFailure { err ->
+                logger.w("Failed to set POSIX permissions on ${path.fileName}: ${err.message}")
+            }
             return
         }
 
