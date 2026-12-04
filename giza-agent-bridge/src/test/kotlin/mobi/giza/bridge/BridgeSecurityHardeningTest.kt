@@ -37,6 +37,7 @@ import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
@@ -323,7 +324,10 @@ class BridgeSecurityHardeningTest {
                 val r2 = rpc("""{"id":"2","op":"reload_profile","profile":"ops-m1"}""")
                 assertTrue(r2["ok"]!!.jsonPrimitive.boolean)
                 assertEquals(pub2, r2["pubkey"]!!.jsonPrimitive.content, "reload_profile must replace engine with new private key")
-                assertTrue("giza-ops-m1" in transport.removedSubscriptions, "old engine subscriptions must be torn down")
+                assertTrue(
+                    transport.removedSubscriptions.any { it.startsWith("giza:gw:ops-m1:") },
+                    "old engine subscriptions must be torn down",
+                )
 
                 val s2 = rpc("""{"id":"3","op":"profile_status","profile":"ops-m1"}""")
                 assertTrue(s2["ok"]!!.jsonPrimitive.boolean)
@@ -508,6 +512,246 @@ class BridgeSecurityHardeningTest {
         } finally {
             transport.close()
             scope.cancel()
+        }
+    }
+
+    @OptIn(ExperimentalEncodingApi::class)
+    @Test
+    fun `H4 malformed structured replies never fall through to text or mention and text approvals settle atomically`() = runBlocking {
+        val tempDir = Files.createTempDirectory("giza-bridge-h4-text-")
+        try {
+            val transport = RecordingTransport()
+            val kemal = NostrSignerInternal(KeyPair())
+            val kemalHex = kemal.pubKey.lowercase()
+            val otherPub = KeyPair().pubKey.toHexKey()
+            val relay = "wss://relay.twentyone.ist"
+            val group = CurrentProfileGroupFactory.createGroup(
+                signer = kemal,
+                nostrGroupId = RandomInstance.bytes(32),
+                relays = listOf(relay),
+                profile = GroupProfileV1(name = "Approvals Room", description = ""),
+            )
+            val roomId = group.roomId().lowercase()
+            val delivered = CopyOnWriteArrayList<BridgeInboundMessage>()
+            val agentKey = KeyPair()
+            val engine = BridgeProfileEngine(
+                BridgeProfileConfig(
+                    name = "ops",
+                    privateKeyHex = agentKey.privKey!!.toHexKey(),
+                    relays = listOf(relay),
+                    allowedUsersHex = setOf(kemalHex),
+                    allowedGroupsHex = setOf(roomId),
+                    requireMention = true,
+                    stateDir = tempDir.resolve("state"),
+                ),
+                transport = transport,
+                onInboundMessage = { delivered += it },
+            )
+            val agentPub = engine.pubkeyHex
+            engine.start()
+            val kpEvent = transport.published.filterIsInstance<KeyPackageEvent>().last()
+            val kpBytes = KeyPackageUtils.decodeKeyPackage(Base64.decode(kpEvent.content)).toTlsBytes()
+            val addRes = group.addMember(kpBytes)
+            assertNotNull(engine.handleGiftWrap(buildWelcomeWrap(kemal, agentPub, addRes.welcomeBytes!!, kpEvent.id, relay)))
+
+            val sentPrompt = engine.sendMessageWithReceipt(
+                roomId = roomId,
+                text = "Approve command?",
+                approval = BridgeApprovalPrompt(
+                    requestId = "req-text-1",
+                    command = "ls -la",
+                    reason = "inspect",
+                    choices = listOf("once", "deny"),
+                ),
+            )
+            val promptId = sentPrompt.rumorId
+
+            suspend fun sendFromHuman(tags: Array<Array<String>>, text: String) {
+                val rumor = RumorAssembler.assembleRumor(
+                    pubKey = kemalHex,
+                    ev = EventTemplate(TimeUtils.now(), ChatEvent.KIND, tags, text),
+                )
+                val ev = NostrSignerInternal(KeyPair()).sign(
+                    GroupEvent.build(
+                        encryptedContentBase64 = GroupEventEncryption.encrypt(
+                            group.encrypt(MarmotAppEvent.fromEvent(rumor).encodeToPayload()),
+                            group.exporterSecret(),
+                        ),
+                        nostrGroupId = group.routingId(),
+                    )
+                )
+                engine.handleGroupEvent(ev)
+            }
+
+            // 1. Malformed structured reply (multiple p tags) with @ops and `/approve` text MUST be dropped,
+            // never falling through to mention or text approval delivery.
+            sendFromHuman(
+                tags = arrayOf(
+                    arrayOf(BridgeProfileEngine.APPROVAL_REPLY_TAG_NAME, "req-text-1", "always"),
+                    arrayOf("p", agentPub),
+                    arrayOf("p", otherPub),
+                    arrayOf("e", promptId, "", "reply"),
+                ),
+                text = "@ops /approve req-text-1 always",
+            )
+            // 2. Multiple distinct e/reply tags MUST be rejected consistently by both bridge and UI parsers.
+            sendFromHuman(
+                tags = arrayOf(
+                    arrayOf(BridgeProfileEngine.APPROVAL_REPLY_TAG_NAME, "req-text-1", "once"),
+                    arrayOf("p", agentPub),
+                    arrayOf("e", promptId, "", "reply"),
+                    arrayOf("e", "9".repeat(64), "", "reply"),
+                ),
+                text = "@ops /approve req-text-1 once",
+            )
+            // 3. Text approval requesting an unoffered choice ("always") MUST be dropped even when mentioning @ops.
+            sendFromHuman(
+                tags = arrayOf(arrayOf("e", promptId, "", "reply")),
+                text = "/approve req-text-1 always",
+            )
+            assertTrue(delivered.isEmpty(), "Malformed structured and unoffered text approvals must be dropped")
+            assertFalse(engine.stateStore.approvalPrompts().single { it.promptEventId == promptId }.settled)
+
+            // 4. Valid text approval settles atomically once and attaches verified BridgeApprovalReply + commandHash.
+            sendFromHuman(
+                tags = arrayOf(arrayOf("e", promptId, "", "reply")),
+                text = "/approve req-text-1 once",
+            )
+            assertEquals(1, delivered.size)
+            val settledReply = assertNotNull(delivered.single().approvalReply)
+            assertEquals("req-text-1", settledReply.requestId)
+            assertEquals("once", settledReply.choice)
+            assertEquals(promptId, settledReply.promptEventId)
+            assertEquals(BridgeProfileEngine.sha256Hex("ls -la"), settledReply.commandHash)
+            assertTrue(engine.stateStore.approvalPrompts().single { it.promptEventId == promptId }.settled)
+
+            // 5. Second text approval replay for the already-settled prompt MUST be dropped.
+            sendFromHuman(
+                tags = arrayOf(arrayOf("e", promptId, "", "reply")),
+                text = "/approve req-text-1 once",
+            )
+            assertEquals(1, delivered.size, "Already-settled text approval must not be replayed")
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `M1 stopped engine refuses DKG and FROST mutations and profile a teardown never removes a-groups subscriptions`() = runBlocking {
+        val tempDirA = Files.createTempDirectory("giza-bridge-sub-a-")
+        val tempDirAGroups = Files.createTempDirectory("giza-bridge-sub-agroups-")
+        try {
+            val transport = RecordingTransport()
+            val keyA = KeyPair()
+            val keyAGroups = KeyPair()
+            val ownerPub = KeyPair().pubKey.toHexKey()
+            val relay = "wss://relay.twentyone.ist"
+
+            val engineA = BridgeProfileEngine(
+                BridgeProfileConfig("a", keyA.privKey!!.toHexKey(), listOf(relay), setOf(ownerPub), emptySet(), stateDir = tempDirA),
+                transport,
+                onInboundMessage = {},
+            )
+            val engineAGroups = BridgeProfileEngine(
+                BridgeProfileConfig("a-groups", keyAGroups.privKey!!.toHexKey(), listOf(relay), setOf(ownerPub), emptySet(), stateDir = tempDirAGroups),
+                transport,
+                onInboundMessage = {},
+            )
+
+            engineA.prepareStart()
+            engineAGroups.prepareStart()
+            assertTrue(engineA.giftWrapSubscriptionId != engineAGroups.giftWrapSubscriptionId)
+            assertTrue(engineA.groupsSubscriptionId != engineAGroups.giftWrapSubscriptionId)
+
+            // Stopping profile `a` must NOT touch profile `a-groups`'s subscriptions.
+            engineA.stop()
+            assertTrue(engineA.giftWrapSubscriptionId in transport.removedSubscriptions)
+            assertTrue(engineA.groupsSubscriptionId in transport.removedSubscriptions)
+            assertFalse(engineAGroups.giftWrapSubscriptionId in transport.removedSubscriptions)
+            assertFalse(engineAGroups.groupsSubscriptionId in transport.removedSubscriptions)
+
+            // Stopped engine `a` must reject every DKG / FROST / KeyPackage mutation without publishing.
+            val beforePublishes = transport.published.size
+            assertFailsWith<IllegalStateException> {
+                engineA.proposeDkg(
+                    transportKind = BridgeFrostTransportKind.NIP17,
+                    chatRoomId = "r".repeat(64),
+                    threshold = 2,
+                    participantPubkeys = setOf(engineA.pubkeyHex, engineAGroups.pubkeyHex),
+                )
+            }
+            assertFailsWith<IllegalStateException> { engineA.approveDkg("d".repeat(64)) }
+            assertFailsWith<IllegalStateException> { engineA.approveFrostSigning("f".repeat(64)) }
+            assertFailsWith<IllegalStateException> { engineA.declineFrostSigning("f".repeat(64), "no") }
+            assertFailsWith<IllegalStateException> { engineA.ensureActiveKeyPackage(forceRotate = true) }
+            assertEquals(beforePublishes, transport.published.size, "Stopped engine must publish nothing")
+        } finally {
+            tempDirA.toFile().deleteRecursively()
+            tempDirAGroups.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `M5 stashed pre-proposal DKG rumors that expire before delayed proposal arrives are dropped on replay`() = runBlocking {
+        val tempDir = Files.createTempDirectory("giza-bridge-m5-stash-")
+        try {
+            var nowSec = 1_800_000_000L
+            val peerA = KeyPair()
+            val peerB = KeyPair()
+            val pubA = peerA.pubKey.toHexKey()
+            val pubB = peerB.pubKey.toHexKey()
+            val sessionId = "b".repeat(64)
+            val roomId = listOf(pubA, pubB).sorted().joinToString(":")
+
+            val store = BridgeFrostStore(tempDir)
+            val frostEngine = BridgeFrostEngine(
+                profileName = "b",
+                pubkeyHex = pubB,
+                privateKeyBytes = peerB.privKey!!,
+                allowedUsersHex = setOf(pubA),
+                store = store,
+                sendRumor = { _, _, _, _, _, _ -> },
+                nowEpochSecProvider = { nowSec },
+            )
+
+            // 1. Stash a fresh HOST_KEY rumor from peerA before the proposal arrives (expires at now + 60s).
+            val hostKeyExpiry = nowSec + 60L
+            val hostKeyRumor = RumorAssembler.assembleRumor(
+                pubKey = pubA,
+                ev = EventTemplate(
+                    createdAt = nowSec,
+                    kind = BridgeFrostProtocol.DKG_HOST_KEY,
+                    tags = BridgeFrostProtocol.assembleDkgTags(sessionId = sessionId, recipients = listOf(pubA, pubB)) +
+                        arrayOf("expiration", hostKeyExpiry.toString()),
+                    content = BridgeFrostProtocol.deriveHostPublicKey(peerA.privKey!!).value.toByteArray().toHexKey(),
+                ),
+            )
+            frostEngine.handleDkgRumor(BridgeFrostTransportKind.NIP17, roomId, hostKeyRumor)
+
+            // 2. Advance clock past the stashed HOST_KEY's expiration, then deliver a fresh DKG_PROPOSAL.
+            nowSec = hostKeyExpiry + 10L
+            val proposalRumor = RumorAssembler.assembleRumor(
+                pubKey = pubA,
+                ev = EventTemplate(
+                    createdAt = nowSec,
+                    kind = BridgeFrostProtocol.DKG_PROPOSAL,
+                    tags = BridgeFrostProtocol.assembleDkgTags(
+                        sessionId = sessionId,
+                        threshold = 2,
+                        recipients = listOf(pubA, pubB),
+                    ) + arrayOf("expiration", (nowSec + BridgeProfileEngine.CEREMONY_EXPIRY_FLOOR_SECONDS).toString()),
+                    content = "",
+                ),
+            )
+            frostEngine.handleDkgRumor(BridgeFrostTransportKind.NIP17, roomId, proposalRumor)
+
+            val session = assertNotNull(store.getDkg(sessionId))
+            assertTrue(
+                pubA !in session.hostKeys,
+                "Expired stashed HOST_KEY must be dropped on replay rather than mutating the session",
+            )
+        } finally {
+            tempDir.toFile().deleteRecursively()
         }
     }
 }

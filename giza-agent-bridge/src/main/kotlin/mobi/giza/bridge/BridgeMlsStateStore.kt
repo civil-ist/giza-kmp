@@ -215,13 +215,36 @@ class BridgeMlsStateStore(
         promptEventId: HexKey? = null,
         requestId: String? = null,
         nowEpochSec: Long,
-    ): Boolean = state.approvalPrompts.any { prompt ->
-        !prompt.settled &&
-            nowEpochSec < prompt.expiresAt &&
-            prompt.roomId.equals(roomId, ignoreCase = true) &&
-            prompt.agentPubkey.equals(agentPubkey, ignoreCase = true) &&
-            (promptEventId == null || prompt.promptEventId.equals(promptEventId, ignoreCase = true)) &&
-            (requestId == null || prompt.requestId == requestId)
+    ): Boolean = findActiveApprovalPrompt(
+        roomId = roomId,
+        agentPubkey = agentPubkey,
+        promptEventId = promptEventId,
+        requestId = requestId,
+        nowEpochSec = nowEpochSec,
+    ) != null
+
+    /**
+     * Resolves a single unambiguous active approval prompt for [roomId] + [agentPubkey].
+     * Requires at least one of [promptEventId] or [requestId], and returns null if zero or
+     * multiple active prompts match (failing closed against cross-prompt ambiguity).
+     */
+    fun findActiveApprovalPrompt(
+        roomId: HexKey,
+        agentPubkey: HexKey,
+        promptEventId: HexKey? = null,
+        requestId: String? = null,
+        nowEpochSec: Long,
+    ): StoredApprovalPrompt? {
+        if (promptEventId == null && requestId == null) return null
+        val matches = state.approvalPrompts.filter { prompt ->
+            !prompt.settled &&
+                nowEpochSec < prompt.expiresAt &&
+                prompt.roomId.equals(roomId, ignoreCase = true) &&
+                prompt.agentPubkey.equals(agentPubkey, ignoreCase = true) &&
+                (promptEventId == null || prompt.promptEventId.equals(promptEventId, ignoreCase = true)) &&
+                (requestId == null || prompt.requestId == requestId)
+        }
+        return matches.singleOrNull()
     }
 
     /**

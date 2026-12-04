@@ -132,9 +132,9 @@ class BridgeIpcServer(
         return canonicalName to engines[canonicalName]
     }
 
-    private suspend fun stopAndRemoveEngineLocked(canonicalName: String, canonicalDir: Path) {
+    private suspend fun stopAndRemoveEngineLocked(canonicalName: String, canonicalDir: Path?) {
         val byName = engines.remove(canonicalName)
-        val byDir = enginesByCanonicalDir.remove(canonicalDir)
+        val byDir = canonicalDir?.let { enginesByCanonicalDir.remove(it) }
         if (byName != null) {
             enginesByCanonicalDir.entries.removeIf { it.value === byName }
             runCatching { byName.stop() }
@@ -325,10 +325,14 @@ class BridgeIpcServer(
     private suspend fun handleReloadProfile(id: String?, req: JsonObject): JsonObject {
         val rawName = req["profile"]?.jsonPrimitive?.contentOrNull
             ?: return errorJson(id, "missing profile name")
+        val validatedName = validateCanonicalProfileName(rawName)
+            ?: return errorJson(id, "Invalid profile name: $rawName")
         return runCatching {
-            val (canonicalName, profileDir) = resolveProfileDirStrict(rawName)
             profileLifecycleMutex.withLock {
+                var resolvedDir: Path? = null
                 val cfg = try {
+                    val (canonicalName, profileDir) = resolveProfileDirStrict(validatedName)
+                    resolvedDir = profileDir
                     val loaded = BridgeProfileConfig.loadFromProfileDir(profileDir)
                         ?: throw IllegalArgumentException("Profile $canonicalName is not a valid giza profile")
                     if (loaded.name != canonicalName) {
@@ -336,21 +340,22 @@ class BridgeIpcServer(
                     }
                     loaded
                 } catch (err: Throwable) {
-                    // Fail closed: stop and remove any previously active engine so revoked users,
-                    // recreation markers, or broken configs cannot leave stale credentials running.
-                    stopAndRemoveEngineLocked(canonicalName, profileDir)
+                    // Fail closed: stop and remove any previously active engine even if symlink/path
+                    // validation or config loading fails, so revoked credentials never stay running.
+                    stopAndRemoveEngineLocked(validatedName, resolvedDir)
                     throw err
                 }
-                val engine = registerOrReplaceEngineLocked(canonicalName, profileDir, cfg)
+                val profileDir = resolvedDir!!
+                val engine = registerOrReplaceEngineLocked(validatedName, profileDir, cfg)
                 val (status, toPublish) = try {
                     engine.prepareStart()
                 } catch (err: Throwable) {
-                    stopAndRemoveEngineLocked(canonicalName, profileDir)
+                    stopAndRemoveEngineLocked(validatedName, profileDir)
                     throw err
                 }
                 scope.launch(Dispatchers.IO) {
                     runCatching { engine.publishEvents(toPublish) }
-                        .onFailure { logger.w("Async startup publish for $canonicalName failed: ${it.message}") }
+                        .onFailure { logger.w("Async startup publish for $validatedName failed: ${it.message}") }
                 }
                 buildJsonObject {
                     if (id != null) put("id", id)

@@ -227,27 +227,35 @@ object AgentApprovals {
     fun extractApprovalReply(tags: Array<Array<String>>, content: String): ApprovalReply? {
         var requestId: String? = null
         var choice: ApprovalChoice? = null
-        var promptEventId: HexKey? = null
+        var replyTagCount = 0
         val targetPubkeys = LinkedHashSet<HexKey>()
+        val replyEventIds = LinkedHashSet<HexKey>()
 
         for (tag in tags) {
-            if (tag.size >= 3 && tag[0] == TAG_REPLY) {
+            if (tag.isNotEmpty() && tag[0] == TAG_REPLY) {
+                replyTagCount++
+                if (replyTagCount > 1 || tag.size < 3) return null
                 val candidateId = tag[1].trim()
                 val candidateChoice = ApprovalChoice.fromWireOrNull(tag[2])
-                if (REQUEST_ID_REGEX.matches(candidateId) && candidateChoice != null) {
-                    requestId = candidateId
-                    choice = candidateChoice
-                }
-            } else if (tag.size >= 2 && tag[0] == "p") {
-                ChatThreads.normalizeEventIdOrNull(tag[1])?.let { targetPubkeys += it }
+                if (!REQUEST_ID_REGEX.matches(candidateId) || candidateChoice == null) return null
+                requestId = candidateId
+                choice = candidateChoice
+            } else if (tag.isNotEmpty() && tag[0] == "p") {
+                if (tag.size < 2) return null
+                val normalized = ChatThreads.normalizeEventIdOrNull(tag[1]) ?: return null
+                targetPubkeys += normalized
             } else if (tag.size >= 4 && tag[0] == "e" && tag[3] == "reply") {
-                ChatThreads.normalizeEventIdOrNull(tag[1])?.let { promptEventId = it }
+                val normalized = ChatThreads.normalizeEventIdOrNull(tag[1]) ?: return null
+                replyEventIds += normalized
             }
         }
 
         val resolvedId = requestId ?: return null
         val resolvedChoice = choice ?: return null
         val singleTarget = targetPubkeys.singleOrNull() ?: return null
+        // Fail closed on multiple distinct e/reply tags so UI and bridge can never bind to different prompts.
+        if (replyEventIds.size > 1) return null
+        val promptEventId = replyEventIds.singleOrNull()
 
         return ApprovalReply(
             requestId = resolvedId,

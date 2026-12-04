@@ -18,6 +18,7 @@ import io.ktor.websocket.readText
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -26,6 +27,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -246,12 +248,19 @@ class KtorBridgeNostrTransport(
         val onEvent: suspend (Event) -> Unit,
     )
 
+    private data class RelayLoopHandle(
+        val generation: Long,
+        val job: Job,
+    )
+
+    private val relayLifecycleMutex = Mutex()
+    private val relayGenerationCounter = AtomicLong(0L)
     private val sessions = ConcurrentHashMap<RelayKey, DefaultClientWebSocketSession>()
     private val signersByKey = ConcurrentHashMap<RelayKey, NostrSigner>()
     private val readySignals = ConcurrentHashMap<RelayKey, CompletableDeferred<Boolean>>()
     private val authCompletedSignals = ConcurrentHashMap<RelayKey, CompletableDeferred<Boolean>>()
     private val latestChallenges = ConcurrentHashMap<RelayKey, String>()
-    private val relayLoops = ConcurrentHashMap<RelayKey, Job>()
+    private val relayLoops = ConcurrentHashMap<RelayKey, RelayLoopHandle>()
     private val subscriptions = ConcurrentHashMap<String, SubscriptionSpec>()
     private val subscriptionDispatchers = ConcurrentHashMap<String, BridgeSubscriptionDispatcher>()
     private val sendLocks = ConcurrentHashMap<RelayKey, Mutex>()
@@ -264,18 +273,22 @@ class KtorBridgeNostrTransport(
         ensureRelaysFor(relays, signer = null)
     }
 
-    private fun ensureRelaysFor(relays: Collection<String>, signer: NostrSigner?) {
+    private suspend fun ensureRelaysFor(relays: Collection<String>, signer: NostrSigner?) {
         val authPub = signer?.pubKey?.lowercase().orEmpty()
-        for (raw in relays) {
-            val url = raw.trim().trimEnd('/')
-            if (!url.startsWith("wss://") && !url.startsWith("ws://")) continue
-            val key = RelayKey(url, authPub)
-            if (signer != null) {
-                signersByKey[key] = signer
-            }
-            readySignals.computeIfAbsent(key) { CompletableDeferred() }
-            relayLoops.computeIfAbsent(key) {
-                scope.launch { maintainRelay(key) }
+        relayLifecycleMutex.withLock {
+            for (raw in relays) {
+                val url = raw.trim().trimEnd('/')
+                if (!url.startsWith("wss://") && !url.startsWith("ws://")) continue
+                val key = RelayKey(url, authPub)
+                if (signer != null) {
+                    signersByKey[key] = signer
+                }
+                readySignals.computeIfAbsent(key) { CompletableDeferred() }
+                if (!relayLoops.containsKey(key)) {
+                    val generation = relayGenerationCounter.incrementAndGet()
+                    val job = scope.launch { maintainRelay(key, generation) }
+                    relayLoops[key] = RelayLoopHandle(generation, job)
+                }
             }
         }
     }
@@ -309,42 +322,65 @@ class KtorBridgeNostrTransport(
         return hadOverflow
     }
 
-    private suspend fun maintainRelay(key: RelayKey) {
+    private suspend fun maintainRelay(key: RelayKey, generation: Long) {
         var backoffMs = 1_000L
-        while (scope.isActive) {
+        while (currentCoroutineContext().isActive && relayLoops[key]?.generation == generation) {
+            var session: DefaultClientWebSocketSession? = null
+            var authSignal: CompletableDeferred<Boolean>? = null
             try {
-                val session = client.webSocketSession(key.url)
-                authCompletedSignals[key] = CompletableDeferred()
+                val opened = client.webSocketSession(key.url)
+                if (relayLoops[key]?.generation != generation) {
+                    runCatching { opened.close() }
+                    return
+                }
+                session = opened
+                val signal = CompletableDeferred<Boolean>()
+                authSignal = signal
+                authCompletedSignals[key] = signal
                 latestChallenges.remove(key)
-                sessions[key] = session
+                sessions[key] = opened
                 readySignals.computeIfAbsent(key) { CompletableDeferred() }.complete(true)
                 backoffMs = 1_000L
                 val authLabel = if (key.authPubkey.isNotEmpty()) " (auth=${key.authPubkey.take(8)}…)" else ""
                 logger.i("Connected to relay ${key.url}$authLabel")
-                resubscribeRelay(key, session)
-                for (frame in session.incoming) {
+                resubscribeRelay(key, opened)
+                for (frame in opened.incoming) {
+                    if (relayLoops[key]?.generation != generation) break
                     if (frame is Frame.Text) {
-                        handleRelayMessage(key, session, frame.readText())
+                        handleRelayMessage(key, opened, frame.readText())
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 logger.w("Relay ${key.url} disconnected: ${e.message}")
             } finally {
-                sessions.remove(key)
-                readySignals[key] = CompletableDeferred()
-                authCompletedSignals.remove(key)?.complete(false)
-                latestChallenges.remove(key)
-                pendingAuthEvents.entries.removeIf { it.value == key }
-                val disconnectedAck = PublishAck(accepted = false, message = "disconnected")
-                pendingPublishAcks.entries.removeIf { entry ->
-                    if (entry.key.first == key) {
-                        entry.value.complete(disconnectedAck)
-                        true
-                    } else {
-                        false
+                session?.let { opened ->
+                    sessions.remove(key, opened)
+                    runCatching { opened.close() }
+                }
+                authSignal?.let { signal ->
+                    authCompletedSignals.remove(key, signal)
+                    signal.complete(false)
+                }
+                // Only mutate shared per-key state if this generation is still the active owner
+                // so a cancelled old loop's teardown can never clobber a replacement session.
+                if (relayLoops[key]?.generation == generation) {
+                    readySignals[key] = CompletableDeferred()
+                    latestChallenges.remove(key)
+                    pendingAuthEvents.entries.removeIf { it.value == key }
+                    val disconnectedAck = PublishAck(accepted = false, message = "disconnected")
+                    pendingPublishAcks.entries.removeIf { entry ->
+                        if (entry.key.first == key) {
+                            entry.value.complete(disconnectedAck)
+                            true
+                        } else {
+                            false
+                        }
                     }
                 }
             }
+            if (!currentCoroutineContext().isActive || relayLoops[key]?.generation != generation) break
             val recoveredFromOverflow = drainOverflowedSubscriptionsFor(key)
             if (recoveredFromOverflow) {
                 backoffMs = 1_000L
@@ -675,17 +711,35 @@ class KtorBridgeNostrTransport(
                     }
                 }
             }
-            val stillUsed = subscriptions.values.any { spec ->
-                key.url in spec.relays && key.authPubkey == spec.authPubkey
-            }
-            if (!stillUsed) {
-                relayLoops.remove(key)?.cancel()
-                sessions.remove(key)?.let { runCatching { it.close() } }
-                signersByKey.remove(key)
-                readySignals.remove(key)
-                authCompletedSignals.remove(key)
-                latestChallenges.remove(key)
-                sendLocks.remove(key)
+            relayLifecycleMutex.withLock {
+                val stillUsed = subscriptions.values.any { spec ->
+                    key.url in spec.relays && key.authPubkey == spec.authPubkey
+                }
+                if (!stillUsed) {
+                    val removedHandle = relayLoops.remove(key)
+                    sessions.remove(key)?.let { runCatching { it.close() } }
+                    removedHandle?.job?.cancel()
+                    if (removedHandle != null) {
+                        withTimeoutOrNull(2_000L) { removedHandle.job.join() }
+                    }
+                    if (!relayLoops.containsKey(key)) {
+                        signersByKey.remove(key)
+                        readySignals.remove(key)
+                        authCompletedSignals.remove(key)?.complete(false)
+                        latestChallenges.remove(key)
+                        sendLocks.remove(key)
+                        pendingAuthEvents.entries.removeIf { it.value == key }
+                        val disconnectedAck = PublishAck(accepted = false, message = "disconnected")
+                        pendingPublishAcks.entries.removeIf { entry ->
+                            if (entry.key.first == key) {
+                                entry.value.complete(disconnectedAck)
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -708,7 +762,7 @@ class KtorBridgeNostrTransport(
     }
 
     override suspend fun close() {
-        relayLoops.values.forEach { it.cancel() }
+        relayLoops.values.forEach { it.job.cancel() }
         relayLoops.clear()
         subscriptionDispatchers.values.forEach { it.close() }
         subscriptionDispatchers.clear()

@@ -63,6 +63,7 @@ class BridgeFrostEngine(
     ) -> Unit,
     private val publishSignedEvent: suspend (Event) -> Unit = {},
     private val onNotify: suspend (BridgeFrostNotification) -> Unit = {},
+    private val nowEpochSecProvider: () -> Long = { TimeUtils.now() },
 ) {
     private val logger = Logger.withTag("BridgeFrostEngine[$profileName]")
     private val hostSecretKey: PrivateKey = BridgeFrostProtocol.deriveHostSecretKey(privateKeyBytes)
@@ -139,6 +140,11 @@ class BridgeFrostEngine(
         chatRoomId: String,
         rumor: Event,
     ) {
+        val now = nowEpochSecProvider()
+        if (!BridgeProfileEngine.isProtocolRumorFresh(rumor, BridgeProfileEngine.CEREMONY_EXPIRY_FLOOR_SECONDS, now)) {
+            logger.w("Dropping expired or malformed-expiry DKG rumor ${rumor.id.take(8)}…")
+            return
+        }
         val sessionId = BridgeFrostProtocol.parseDkgSessionId(rumor.tags) ?: return
         val sender = rumor.pubKey.lowercase()
 
@@ -159,10 +165,20 @@ class BridgeFrostEngine(
         val alive = recordDkgMessage(session, rumor, sender)
         if (!alive) return
 
-        // Replay any messages that arrived before the proposal.
+        // Replay any messages that arrived before the proposal, revalidating freshness right before replay.
         if (rumor.kind == BridgeFrostProtocol.DKG_PROPOSAL) {
+            val replayNow = nowEpochSecProvider()
             for (pending in store.takePendingDkg(sessionId)) {
                 val ev = Event.fromJsonOrNull(pending.eventJson) ?: continue
+                if (!BridgeProfileEngine.isProtocolRumorFresh(
+                        ev,
+                        BridgeProfileEngine.CEREMONY_EXPIRY_FLOOR_SECONDS,
+                        replayNow,
+                    )
+                ) {
+                    logger.w("Dropping expired stashed DKG rumor ${ev.id.take(8)}… on replay for session $sessionId")
+                    continue
+                }
                 val current = store.getDkg(sessionId) ?: break
                 if (current.stage == BridgeDkgStage.FAILED || current.stage == BridgeDkgStage.COMPLETE) break
                 recordDkgMessage(current, ev, ev.pubKey.lowercase())
@@ -568,6 +584,11 @@ class BridgeFrostEngine(
         chatRoomId: String,
         rumor: Event,
     ) {
+        val now = nowEpochSecProvider()
+        if (!BridgeProfileEngine.isProtocolRumorFresh(rumor, BridgeProfileEngine.SIGNING_EXPIRY_FLOOR_SECONDS, now)) {
+            logger.w("Dropping expired or malformed-expiry FROST rumor ${rumor.id.take(8)}…")
+            return
+        }
         val sessionId = BridgeFrostProtocol.parseFrostSessionId(rumor.tags) ?: return
         val sender = rumor.pubKey.lowercase()
 
@@ -589,8 +610,18 @@ class BridgeFrostEngine(
         if (!alive) return
 
         if (rumor.kind == BridgeFrostProtocol.FROST_PROPOSAL) {
+            val replayNow = nowEpochSecProvider()
             for (pending in store.takePendingFrost(sessionId)) {
                 val ev = Event.fromJsonOrNull(pending.eventJson) ?: continue
+                if (!BridgeProfileEngine.isProtocolRumorFresh(
+                        ev,
+                        BridgeProfileEngine.SIGNING_EXPIRY_FLOOR_SECONDS,
+                        replayNow,
+                    )
+                ) {
+                    logger.w("Dropping expired stashed FROST rumor ${ev.id.take(8)}… on replay for session $sessionId")
+                    continue
+                }
                 val current = store.getFrost(sessionId) ?: break
                 if (current.stage == BridgeFrostStage.FAILED || current.stage == BridgeFrostStage.COMPLETE) break
                 recordFrostMessage(current, ev, ev.pubKey.lowercase())

@@ -315,4 +315,47 @@ class AgentApprovalsTest {
             AgentApprovals.resolutionFor(promptA, req, decisions, nowEpochSec = 1_800_000_301L)
         )
     }
+
+    @Test
+    fun `extractApprovalReply rejects multiple distinct e-reply tags, duplicate reply tags, and malformed p tags`() {
+        val prompt1 = "1".repeat(64)
+        val prompt2 = "2".repeat(64)
+        // Multiple distinct e/reply tags must return null so UI and bridge never settle different prompts.
+        val multiEReply = arrayOf(
+            arrayOf(AgentApprovals.TAG_REPLY, "req-1", "once"),
+            arrayOf("p", agentA),
+            arrayOf("e", prompt1, "", "reply"),
+            arrayOf("e", prompt2, "", "reply"),
+        )
+        assertNull(AgentApprovals.extractApprovalReply(multiEReply, "/approve req-1 once"))
+
+        // Duplicate identical e/reply tag is unambiguous and allowed.
+        val dupIdenticalEReply = arrayOf(
+            arrayOf(AgentApprovals.TAG_REPLY, "req-1", "once"),
+            arrayOf("p", agentA),
+            arrayOf("e", prompt1, "", "reply"),
+            arrayOf("e", prompt1, "", "reply"),
+        )
+        val parsed = AgentApprovals.extractApprovalReply(dupIdenticalEReply, "/approve req-1 once")
+        assertNotNull(parsed)
+        assertEquals(prompt1, parsed.promptEventId)
+
+        // Duplicate giza-approval-reply tag fails closed.
+        val dupReplyTag = arrayOf(
+            arrayOf(AgentApprovals.TAG_REPLY, "req-1", "once"),
+            arrayOf(AgentApprovals.TAG_REPLY, "req-1", "always"),
+            arrayOf("p", agentA),
+            arrayOf("e", prompt1, "", "reply"),
+        )
+        assertNull(AgentApprovals.extractApprovalReply(dupReplyTag, "/approve req-1 once"))
+
+        // Malformed p tag fails closed.
+        val malformedPTag = arrayOf(
+            arrayOf(AgentApprovals.TAG_REPLY, "req-1", "once"),
+            arrayOf("p", agentA),
+            arrayOf("p", "not-hex"),
+            arrayOf("e", prompt1, "", "reply"),
+        )
+        assertNull(AgentApprovals.extractApprovalReply(malformedPTag, "/approve req-1 once"))
+    }
 }
