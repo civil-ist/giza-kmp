@@ -280,9 +280,48 @@ class BridgeMlsStateStore(
         commitDeliveryState(deliveryState.copy(processedEventIds = next))
     }
 
+    fun saveGroupStateAndEnqueuePendingPublish(
+        nostrGroupId: String,
+        groupState: ByteArray?,
+        item: StoredOutboundPublish,
+    ) {
+        val updatedGroups = if (groupState != null) {
+            state.groups + (nostrGroupId to groupState.toHexKey())
+        } else {
+            state.groups
+        }
+        val updatedPending = (state.pendingPublishes.filterNot { it.eventId == item.eventId } + item)
+            .takeLast(MAX_PENDING_PUBLISHES)
+        state = state.copy(
+            groups = updatedGroups,
+            pendingPublishes = updatedPending,
+        )
+        persist()
+    }
+
     fun enqueuePendingPublish(item: StoredOutboundPublish) {
         val updated = (state.pendingPublishes.filterNot { it.eventId == item.eventId } + item)
             .takeLast(MAX_PENDING_PUBLISHES)
+        state = state.copy(pendingPublishes = updated)
+        persist()
+    }
+
+    fun updatePendingPublishRelays(eventId: String, remainingRelays: List<String>) {
+        val distinctRelays = remainingRelays.distinct()
+        if (distinctRelays.isEmpty()) {
+            removePendingPublish(eventId)
+            return
+        }
+        var found = false
+        val updated = state.pendingPublishes.map { existing ->
+            if (existing.eventId == eventId) {
+                found = true
+                existing.copy(relays = distinctRelays)
+            } else {
+                existing
+            }
+        }
+        if (!found) return
         state = state.copy(pendingPublishes = updated)
         persist()
     }

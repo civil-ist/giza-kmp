@@ -113,6 +113,7 @@ data class StoredPendingRumor(
     val transport: BridgeFrostTransportKind,
     @SerialName("chat_room_id") val chatRoomId: String,
     @SerialName("event_json") val eventJson: String,
+    @SerialName("received_at") val receivedAt: Long = 0L,
 )
 
 @Serializable
@@ -126,7 +127,15 @@ private data class BridgeFrostSnapshot(
 /**
  * Atomic, profile-scoped `0600` persistence for ChillDKG key shares and FROST signing sessions.
  */
-class BridgeFrostStore(private val stateDir: Path) {
+class BridgeFrostStore(
+    private val stateDir: Path,
+    private val maxPendingSessions: Int = MAX_PENDING_SESSIONS,
+    private val maxPendingPerSession: Int = MAX_PENDING_PER_SESSION,
+    private val maxPendingRumorBytes: Int = MAX_PENDING_RUMOR_BYTES,
+    private val maxTotalPendingBytes: Int = MAX_TOTAL_PENDING_BYTES,
+    private val maxPendingAgeSeconds: Long = MAX_PENDING_AGE_SECONDS,
+    private val nowSeconds: () -> Long = { System.currentTimeMillis() / 1000L },
+) {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true; prettyPrint = false }
     private val file: Path = stateDir.resolve("frost-state.json")
     private var snapshot: BridgeFrostSnapshot = loadFromDisk()
@@ -183,31 +192,162 @@ class BridgeFrostStore(private val stateDir: Path) {
         persist()
     }
 
-    fun stashPendingDkg(sessionId: String, rumor: StoredPendingRumor) {
-        val list = snapshot.pendingDkgBySession.getOrPut(sessionId) { mutableListOf() }
-        if (list.none { it.eventJson == rumor.eventJson }) {
-            list += rumor
+    fun stashPendingDkg(sessionId: String, rumor: StoredPendingRumor): Boolean =
+        stashPending(snapshot.pendingDkgBySession, sessionId, rumor)
+
+    fun takePendingDkg(sessionId: String): List<StoredPendingRumor> =
+        takePending(snapshot.pendingDkgBySession, sessionId)
+
+    fun stashPendingFrost(sessionId: String, rumor: StoredPendingRumor): Boolean =
+        stashPending(snapshot.pendingFrostBySession, sessionId, rumor)
+
+    fun takePendingFrost(sessionId: String): List<StoredPendingRumor> =
+        takePending(snapshot.pendingFrostBySession, sessionId)
+
+    internal fun pendingDkgSessionCount(): Int = snapshot.pendingDkgBySession.size
+
+    internal fun pendingFrostSessionCount(): Int = snapshot.pendingFrostBySession.size
+
+    internal fun pendingDkgRumorCount(): Int = snapshot.pendingDkgBySession.values.sumOf { it.size }
+
+    internal fun pendingFrostRumorCount(): Int = snapshot.pendingFrostBySession.values.sumOf { it.size }
+
+    internal fun pendingTotalBytes(): Long = totalPendingBytes()
+
+    private fun rumorByteSize(rumor: StoredPendingRumor): Int =
+        rumor.eventJson.toByteArray(Charsets.UTF_8).size + rumor.chatRoomId.toByteArray(Charsets.UTF_8).size + 32
+
+    private fun totalPendingBytes(): Long {
+        var total = 0L
+        snapshot.pendingDkgBySession.values.forEach { list -> list.forEach { total += rumorByteSize(it) } }
+        snapshot.pendingFrostBySession.values.forEach { list -> list.forEach { total += rumorByteSize(it) } }
+        return total
+    }
+
+    private fun pruneExpiredFromMap(
+        map: MutableMap<String, MutableList<StoredPendingRumor>>,
+        now: Long,
+    ): Boolean {
+        if (maxPendingAgeSeconds <= 0L) return false
+        var changed = false
+        val iter = map.entries.iterator()
+        while (iter.hasNext()) {
+            val entry = iter.next()
+            val before = entry.value.size
+            entry.value.removeAll { item ->
+                val age = now - item.receivedAt
+                item.receivedAt <= 0L || age > maxPendingAgeSeconds
+            }
+            if (entry.value.size != before) changed = true
+            if (entry.value.isEmpty()) {
+                iter.remove()
+                changed = true
+            }
+        }
+        return changed
+    }
+
+    private fun pruneExpiredPending(now: Long): Boolean {
+        val prunedDkg = pruneExpiredFromMap(snapshot.pendingDkgBySession, now)
+        val prunedFrost = pruneExpiredFromMap(snapshot.pendingFrostBySession, now)
+        return prunedDkg || prunedFrost
+    }
+
+    private fun evictOldestPendingRumor(): Boolean {
+        var oldestMap: MutableMap<String, MutableList<StoredPendingRumor>>? = null
+        var oldestSessionKey: String? = null
+        var oldestIndex = -1
+        var oldestTimestamp = Long.MAX_VALUE
+
+        for (map in listOf(snapshot.pendingDkgBySession, snapshot.pendingFrostBySession)) {
+            for ((sid, list) in map) {
+                for (i in list.indices) {
+                    val ts = list[i].receivedAt
+                    if (ts < oldestTimestamp) {
+                        oldestTimestamp = ts
+                        oldestMap = map
+                        oldestSessionKey = sid
+                        oldestIndex = i
+                    }
+                }
+            }
+        }
+        if (oldestMap == null || oldestSessionKey == null || oldestIndex < 0) return false
+        val list = oldestMap[oldestSessionKey] ?: return false
+        list.removeAt(oldestIndex)
+        if (list.isEmpty()) {
+            oldestMap.remove(oldestSessionKey)
+        }
+        return true
+    }
+
+    private fun stashPending(
+        targetMap: MutableMap<String, MutableList<StoredPendingRumor>>,
+        sessionId: String,
+        rawRumor: StoredPendingRumor,
+    ): Boolean {
+        val now = nowSeconds()
+        val pruned = pruneExpiredPending(now)
+        if (sessionId.isBlank() || sessionId.length > MAX_PENDING_SESSION_ID_LENGTH) {
+            if (pruned) persist()
+            return false
+        }
+        val stamped = if (rawRumor.receivedAt > 0L) rawRumor else rawRumor.copy(receivedAt = now)
+        val rumorBytes = rumorByteSize(stamped)
+        if (rumorBytes > maxPendingRumorBytes || rumorBytes > maxTotalPendingBytes) {
+            if (pruned) persist()
+            return false
+        }
+        val existingList = targetMap[sessionId]
+        if (existingList != null && existingList.any { it.eventJson == stamped.eventJson }) {
+            if (pruned) persist()
+            return false
+        }
+        if (existingList == null && targetMap.size >= maxPendingSessions) {
+            while (targetMap.size >= maxPendingSessions) {
+                val oldestKey = targetMap.entries
+                    .minByOrNull { (_, list) -> list.minOfOrNull { it.receivedAt } ?: Long.MIN_VALUE }
+                    ?.key ?: break
+                targetMap.remove(oldestKey)
+            }
+        }
+        val list = targetMap.getOrPut(sessionId) { mutableListOf() }
+        while (list.size >= maxPendingPerSession) {
+            list.removeAt(0)
+        }
+        while (totalPendingBytes() + rumorBytes > maxTotalPendingBytes) {
+            if (!evictOldestPendingRumor()) break
+        }
+        if (totalPendingBytes() + rumorBytes > maxTotalPendingBytes) {
+            if (list.isEmpty()) targetMap.remove(sessionId)
+            if (pruned) persist()
+            return false
+        }
+        // Re-fetch in case eviction removed an empty bucket for sessionId.
+        val bucket = targetMap.getOrPut(sessionId) { mutableListOf() }
+        bucket += stamped
+        persist()
+        return true
+    }
+
+    private fun takePending(
+        targetMap: MutableMap<String, MutableList<StoredPendingRumor>>,
+        sessionId: String,
+    ): List<StoredPendingRumor> {
+        val pruned = pruneExpiredPending(nowSeconds())
+        val removed = targetMap.remove(sessionId)
+        if (removed != null || pruned) {
             persist()
         }
+        return removed ?: emptyList()
     }
 
-    fun takePendingDkg(sessionId: String): List<StoredPendingRumor> {
-        val removed = snapshot.pendingDkgBySession.remove(sessionId) ?: return emptyList()
-        persist()
-        return removed
-    }
-
-    fun stashPendingFrost(sessionId: String, rumor: StoredPendingRumor) {
-        val list = snapshot.pendingFrostBySession.getOrPut(sessionId) { mutableListOf() }
-        if (list.none { it.eventJson == rumor.eventJson }) {
-            list += rumor
-            persist()
-        }
-    }
-
-    fun takePendingFrost(sessionId: String): List<StoredPendingRumor> {
-        val removed = snapshot.pendingFrostBySession.remove(sessionId) ?: return emptyList()
-        persist()
-        return removed
+    companion object {
+        const val MAX_PENDING_SESSION_ID_LENGTH = 128
+        const val MAX_PENDING_SESSIONS = 32
+        const val MAX_PENDING_PER_SESSION = 32
+        const val MAX_PENDING_RUMOR_BYTES = 64 * 1024
+        const val MAX_TOTAL_PENDING_BYTES = 512 * 1024
+        const val MAX_PENDING_AGE_SECONDS = 3_600L
     }
 }

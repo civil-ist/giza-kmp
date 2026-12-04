@@ -35,6 +35,12 @@ data class BridgeProfileConfig(
     init {
         require(HEX_64.matches(privateKeyHex)) { "privateKeyHex must be 64 hex characters" }
         require(relays.isNotEmpty()) { "at least one relay URL is required" }
+        require(relays.size <= BridgeRelayUrlPolicy.MAX_ROOM_RELAYS) {
+            "at most ${BridgeRelayUrlPolicy.MAX_ROOM_RELAYS} relay URLs are permitted"
+        }
+        require(relays.all { BridgeRelayUrlPolicy.normalizeAllowedRelayUrlOrNull(it) != null }) {
+            "all configured relay URLs must be valid wss:// URLs (or opted-in loopback ws://)"
+        }
         require(allowedUsersHex.isNotEmpty()) { "at least one allowed user is required" }
     }
 
@@ -58,10 +64,11 @@ data class BridgeProfileConfig(
             if (meta.platform != "giza") return null
             val privateKeyHex = parseDotenvKey(Files.readString(envPath), "GIZA_PRIVATE_KEY")
                 ?: throw IllegalStateException("Missing GIZA_PRIVATE_KEY in ${profileDir.fileName}/.env")
-            val relays = (meta.relays.ifEmpty { listOfNotNull(meta.relayUrl.takeIf { it.isNotBlank() }) })
-                .map { it.trim().trimEnd('/') }
-                .filter { it.startsWith("wss://") || it.startsWith("ws://") }
-                .distinct()
+            val rawRelays = meta.relays.ifEmpty { listOfNotNull(meta.relayUrl.takeIf { it.isNotBlank() }) }
+            val relays = BridgeRelayUrlPolicy.sanitizeRelayUrls(
+                rawRelays = rawRelays,
+                maxCount = BridgeRelayUrlPolicy.MAX_ROOM_RELAYS,
+            )
             val allowedUsers = meta.allowedUsers.mapTo(LinkedHashSet()) { normalizePubkeyToHex(it) }
             val allowedGroups = meta.allowedGroups.mapTo(LinkedHashSet()) {
                 require(HEX_64.matches(it)) { "Invalid group id: $it" }

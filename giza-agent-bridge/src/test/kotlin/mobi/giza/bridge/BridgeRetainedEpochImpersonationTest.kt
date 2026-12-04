@@ -196,7 +196,7 @@ class BridgeRetainedEpochImpersonationTest {
                     stateDir = tempDir.resolve("state"),
                 ),
                 transport = transport,
-                onInboundMessage = { delivered += it },
+                onInboundMessage = { delivered += it; true },
             )
             engine.start()
             val kpEvent = transport.published.filterIsInstance<KeyPackageEvent>().last()

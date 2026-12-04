@@ -350,8 +350,10 @@ class BridgeProfileEngine(
     }
 
     /**
-     * Replays any persisted protocol events (DKG/FROST rumors, signed FROST events, KeyPackages)
-     * whose previous relay publication failed or was interrupted before relay acceptance.
+     * Replays any persisted protocol events (chat, DKG/FROST rumors, signed FROST events, KeyPackages)
+     * whose previous relay publication failed transiently, was ambiguous, or was interrupted before
+     * relay acceptance. Updates remaining target relays strictly per relay so neither already-accepted
+     * nor definitively rejecting relays are retried.
      */
     suspend fun flushPendingPublishes(): Int = withActiveSideEffectOrDefault(0) {
         val persisted = mutex.withLock {
@@ -366,13 +368,24 @@ class BridgeProfileEngine(
                 mutex.withLock { if (!stopped) stateStore.removePendingPublish(item.eventId) }
                 continue
             }
-            val relays = item.relays.ifEmpty { config.relays }
-            val accepted = transport.publish(ev, relays, signer = signer)
-            if (accepted > 0) {
-                mutex.withLock { if (!stopped) stateStore.removePendingPublish(item.eventId) }
+            val relays = BridgeRelayUrlPolicy
+                .sanitizeRelayUrls(item.relays, maxCount = BridgeRelayUrlPolicy.MAX_RELAYS_PER_PUBLISH)
+                .ifEmpty { config.relays }
+            val outcome = transport.publishWithOutcome(ev, relays, signer = signer)
+            val remaining = resolveRemainingRetryRelays(relays, outcome, retainOnOpaqueZero = true)
+            mutex.withLock { if (!stopped) stateStore.updatePendingPublishRelays(item.eventId, remaining) }
+            if (outcome.acceptedCount > 0) {
                 acceptedEvents += 1
+            } else if (remaining.isNotEmpty()) {
+                logger.w(
+                    "Deferred durable publish ${item.eventId.take(8)}… (kind=${ev.kind}) " +
+                        "still pending on ${remaining.size} relay(s)",
+                )
             } else {
-                logger.w("Deferred durable publish ${item.eventId.take(8)}… (kind=${ev.kind}) not yet accepted by any relay")
+                logger.w(
+                    "Deferred durable publish ${item.eventId.take(8)}… (kind=${ev.kind}) " +
+                        "was definitively rejected by all target relays; removed from outbox",
+                )
             }
         }
         acceptedEvents
@@ -531,10 +544,13 @@ class BridgeProfileEngine(
     }
 
     private suspend fun refreshSubscriptionsLocked() {
-        val allRelays = LinkedHashSet<String>().apply {
+        val rawRelays = LinkedHashSet<String>().apply {
             addAll(config.relays)
             stateStore.allRooms().forEach { addAll(it.relays) }
         }
+        val allRelays = BridgeRelayUrlPolicy
+            .sanitizeRelayUrls(rawRelays, maxCount = BridgeRelayUrlPolicy.MAX_SUBSCRIPTION_RELAYS)
+            .ifEmpty { config.relays }
         // Keep restricted kind:1059 gift wraps in their own REQ so NIP-42 relays (e.g. wok)
         // always trigger AUTH challenges instead of silently dropping kind:1059 inside a
         // mixed REQ alongside unrestricted kind:445 filters.
@@ -759,7 +775,9 @@ class BridgeProfileEngine(
             return null
         }
 
-        val roomRelays = group.roomRelays().ifEmpty { config.relays }
+        val roomRelays = BridgeRelayUrlPolicy
+            .sanitizeRelayUrls(group.roomRelays(), maxCount = BridgeRelayUrlPolicy.MAX_ROOM_RELAYS)
+            .ifEmpty { config.relays }
         val mapping = StoredRoomMapping(
             routingId = routingId,
             roomId = roomId,
@@ -1139,7 +1157,9 @@ class BridgeProfileEngine(
     }
 
     private fun enqueueDurablePublishLocked(event: Event, relays: List<String>) {
-        val targetRelays = relays.ifEmpty { config.relays }
+        val targetRelays = BridgeRelayUrlPolicy
+            .sanitizeRelayUrls(relays, maxCount = BridgeRelayUrlPolicy.MAX_RELAYS_PER_PUBLISH)
+            .ifEmpty { config.relays }
         stateStore.enqueuePendingPublish(
             StoredOutboundPublish(
                 eventId = event.id,
@@ -1181,8 +1201,19 @@ class BridgeProfileEngine(
                 val plainTextBytes = MarmotAppEvent.fromEvent(rumor).encodeToPayload()
                 val groupEvent = outbound.buildGroupEventFromBytes(mapping.routingId, plainTextBytes).signedEvent
                 val encoded = groupManager.readGroup(mapping.routingId) { it.saveState().encodeTls() }
-                if (encoded != null) stateStore.save(mapping.routingId, encoded)
-                enqueueDurablePublishLocked(groupEvent, mapping.relays.ifEmpty { config.relays })
+                val targetRelays = BridgeRelayUrlPolicy
+                    .sanitizeRelayUrls(mapping.relays, maxCount = BridgeRelayUrlPolicy.MAX_RELAYS_PER_PUBLISH)
+                    .ifEmpty { config.relays }
+                stateStore.saveGroupStateAndEnqueuePendingPublish(
+                    nostrGroupId = mapping.routingId,
+                    groupState = encoded,
+                    item = StoredOutboundPublish(
+                        eventId = groupEvent.id,
+                        eventJson = groupEvent.toJson(),
+                        relays = targetRelays,
+                    ),
+                )
+                pendingOutboundPublishes += groupEvent to targetRelays
             }
 
             BridgeFrostTransportKind.NIP17 -> {
@@ -1236,13 +1267,19 @@ class BridgeProfileEngine(
         notes: List<BridgeFrostNotification>,
     ) {
         withActiveSideEffectOrDefault(Unit) {
-            for ((ev, relays) in toPublish) {
+            for ((ev, rawRelays) in toPublish) {
                 if (stopped) return@withActiveSideEffectOrDefault
-                val accepted = transport.publish(ev, relays, signer = signer)
-                if (accepted > 0) {
-                    mutex.withLock { if (!stopped) stateStore.removePendingPublish(ev.id) }
-                } else {
-                    logger.w("Relay did not accept event ${ev.id.take(8)}… (kind=${ev.kind}); retained in durable outbox for retry")
+                val relays = BridgeRelayUrlPolicy
+                    .sanitizeRelayUrls(rawRelays, maxCount = BridgeRelayUrlPolicy.MAX_RELAYS_PER_PUBLISH)
+                    .ifEmpty { config.relays }
+                val outcome = transport.publishWithOutcome(ev, relays, signer = signer)
+                val remaining = resolveRemainingRetryRelays(relays, outcome, retainOnOpaqueZero = true)
+                mutex.withLock { if (!stopped) stateStore.updatePendingPublishRelays(ev.id, remaining) }
+                if (remaining.isNotEmpty()) {
+                    logger.w(
+                        "Event ${ev.id.take(8)}… (kind=${ev.kind}) retained in durable outbox for " +
+                            "${remaining.size} relay(s)",
+                    )
                 }
             }
             for (note in notes) {
@@ -1337,7 +1374,20 @@ class BridgeProfileEngine(
             val plainTextBytes = MarmotAppEvent.fromEvent(rumor).encodeToPayload()
             val built = outbound.buildGroupEventFromBytes(mapping.routingId, plainTextBytes).signedEvent
             val encoded = groupManager.readGroup(mapping.routingId) { it.saveState().encodeTls() }
-            if (encoded != null) stateStore.save(mapping.routingId, encoded)
+            val targetRelays = BridgeRelayUrlPolicy
+                .sanitizeRelayUrls(mapping.relays, maxCount = BridgeRelayUrlPolicy.MAX_RELAYS_PER_PUBLISH)
+                .ifEmpty { config.relays }
+            // Crash-atomically persist both the advanced MLS ratchet state and the exact signed
+            // outbound ciphertext BEFORE persisting any approval prompt or attempting relay transmission.
+            stateStore.saveGroupStateAndEnqueuePendingPublish(
+                nostrGroupId = mapping.routingId,
+                groupState = encoded,
+                item = StoredOutboundPublish(
+                    eventId = built.id,
+                    eventJson = built.toJson(),
+                    relays = targetRelays,
+                ),
+            )
             if (normalizedApproval != null && effectiveApprovalExpiry != null) {
                 val promptId = rumor.id.lowercase()
                 stateStore.saveApprovalPrompt(
@@ -1355,7 +1405,7 @@ class BridgeProfileEngine(
                 )
                 createdPromptId = promptId
             }
-            BridgeSentMessage(groupEvent = built, rumorId = rumor.id) to mapping.relays.ifEmpty { config.relays }
+            BridgeSentMessage(groupEvent = built, rumorId = rumor.id) to targetRelays
         }
         val publishInvoked = AtomicBoolean(false)
         val outcome = try {
@@ -1364,43 +1414,35 @@ class BridgeProfileEngine(
                 transport.publishWithOutcome(sent.groupEvent, relays, signer = signer)
             }
         } catch (err: Throwable) {
-            if (createdPromptId != null && !publishInvoked.get()) {
+            if (!publishInvoked.get()) {
                 withContext(NonCancellable) {
                     mutex.withLock {
-                        stateStore.removeUnsettledApprovalPrompt(createdPromptId)
+                        stateStore.removePendingPublish(sent.groupEvent.id)
+                        if (createdPromptId != null) {
+                            stateStore.removeUnsettledApprovalPrompt(createdPromptId)
+                        }
                     }
                 }
             }
             throw err
         }
+        val remainingRelays = resolveRemainingRetryRelays(relays, outcome, retainOnOpaqueZero = false)
+        mutex.withLock {
+            if (!stopped) stateStore.updatePendingPublishRelays(sent.groupEvent.id, remainingRelays)
+        }
         if (outcome.acceptedCount <= 0) {
-            if (outcome.hasAmbiguousDelivery) {
-                mutex.withLock {
-                    if (!stopped) {
-                        stateStore.enqueuePendingPublish(
-                            StoredOutboundPublish(
-                                eventId = sent.groupEvent.id,
-                                eventJson = sent.groupEvent.toJson(),
-                                relays = relays.ifEmpty { config.relays },
-                            ),
-                        )
-                    }
-                }
+            if (remainingRelays.isNotEmpty()) {
                 if (outcome.timedOutCount > 0) {
                     throw IllegalStateException(
                         "Relay publish timed out waiting for OK for message ${sent.groupEvent.id.take(8)}… " +
-                            "(ok-timeout; queued for idempotent retry)"
+                            "(ok-timeout; queued for idempotent retry)",
                     )
                 }
                 val detail = outcome.failureReasons.takeIf { it.isNotEmpty() }?.joinToString("; ")
+                val suffix = if (detail != null) "; $detail" else ""
                 throw IllegalStateException(
-                    if (detail != null) {
-                        "Relay publish outcome ambiguous for message ${sent.groupEvent.id.take(8)}… " +
-                            "($detail; queued for idempotent retry)"
-                    } else {
-                        "Relay publish outcome ambiguous for message ${sent.groupEvent.id.take(8)}… " +
-                            "(queued for idempotent retry)"
-                    }
+                    "Relay publish delivery ambiguous or unreachable for message ${sent.groupEvent.id.take(8)}… " +
+                        "(queued for idempotent retry$suffix)",
                 )
             }
             if (createdPromptId != null) {
@@ -1416,7 +1458,13 @@ class BridgeProfileEngine(
                     "Relay rejected or did not accept message ${sent.groupEvent.id.take(8)}… ($detail)"
                 } else {
                     "Relay rejected or did not accept message ${sent.groupEvent.id.take(8)}…"
-                }
+                },
+            )
+        }
+        if (remainingRelays.isNotEmpty()) {
+            logger.w(
+                "Message ${sent.groupEvent.id.take(8)}… accepted by ${outcome.acceptedCount} relay(s); " +
+                    "retained in durable outbox for ${remainingRelays.size} remaining relay(s)",
             )
         }
         return sent
@@ -1424,6 +1472,19 @@ class BridgeProfileEngine(
 
     companion object {
         private val ENGINE_INSTANCE_COUNTER = AtomicLong(0L)
+        internal fun resolveRemainingRetryRelays(
+            attemptedRelays: List<String>,
+            outcome: BridgePublishOutcome,
+            retainOnOpaqueZero: Boolean,
+        ): List<String> {
+            if (outcome.relayResults.isNotEmpty()) {
+                return outcome.retryableRelays.distinct()
+            }
+            if (outcome.acceptedCount > 0) return emptyList()
+            if (outcome.hasAmbiguousDelivery) return attemptedRelays.distinct()
+            if (outcome.failureReasons.isNotEmpty()) return emptyList()
+            return if (retainOnOpaqueZero) attemptedRelays.distinct() else emptyList()
+        }
         private val HEX_64_REGEX = Regex("^[0-9a-fA-F]{64}$")
         private val APPROVAL_REQUEST_ID_REGEX = Regex("^[A-Za-z0-9._:-]{1,128}$")
         private const val MAX_APPROVAL_COMMAND_CHARS = 16_384

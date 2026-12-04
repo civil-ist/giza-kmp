@@ -601,6 +601,13 @@ class BridgeFrostEngine(
 
         if (session == null) {
             if (rumor.kind != BridgeFrostProtocol.FROST_PROPOSAL) {
+                val isKnownSigner = sender == pubkeyHex.lowercase() ||
+                    sender in allowedUsersHex ||
+                    store.allDkg().any { it.stage == BridgeDkgStage.COMPLETE && sender in it.participants }
+                if (!isKnownSigner) {
+                    logger.w("Dropping pre-proposal FROST rumor for $sessionId from unknown signer ${sender.take(8)}…")
+                    return
+                }
                 store.stashPendingFrost(sessionId, StoredPendingRumor(transport, chatRoomId.lowercase(), rumor.toJson()))
             }
             return

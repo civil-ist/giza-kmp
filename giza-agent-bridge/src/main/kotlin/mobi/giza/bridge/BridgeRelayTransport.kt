@@ -33,7 +33,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -77,20 +79,76 @@ data class BridgeSubscriptionFilter(
 }
 
 /**
+ * Per-relay delivery outcome classification for one published Nostr event.
+ */
+enum class BridgeRelayPublishStatus {
+    /** Relay confirmed acceptance (`OK true` or `duplicate:`). */
+    ACCEPTED,
+
+    /**
+     * Event frame may have reached the relay before we lost confirmation
+     * (`ok-timeout`, `disconnected`, `send-failed`, `superseded`). Safe to retry
+     * idempotently because the exact signed event ID is preserved.
+     */
+    AMBIGUOUS,
+
+    /**
+     * Relay was unreachable or failed transiently before rejecting the event
+     * (`connect-timeout`, unrecovered `auth-required`, transport exception).
+     */
+    RETRYABLE_FAILURE,
+
+    /** Relay explicitly rejected the event (`["OK", id, false, reason]`). Do not retry on this relay. */
+    REJECTED,
+}
+
+data class BridgeRelayPublishResult(
+    val relayUrl: String,
+    val status: BridgeRelayPublishStatus,
+    val reason: String = "",
+)
+
+/**
  * Detailed result of publishing one Nostr event across a set of relays.
  *
- * Distinguishes definite acceptance ([acceptedCount]), ambiguous post-write
- * outcomes where the `EVENT` frame may already have reached a relay without a
- * definitive `OK` ([timedOutCount], [ambiguousCount] — including `ok-timeout`,
- * `disconnected`, and `superseded`), and explicit per-relay rejection/failure
- * reasons ([failureReasons]).
+ * Preserves per-relay [relayResults] so mixed outcomes (for example, rejection on one
+ * relay and timeout/disconnect on another, or acceptance on one relay and unreachable on
+ * another) update the durable outbox strictly per relay, while distinguishing confirmed
+ * acceptance ([acceptedCount]), ambiguous post-write outcomes ([timedOutCount],
+ * [ambiguousCount] — including `ok-timeout`, `disconnected`, `send-failed`, and
+ * `superseded`), and explicit per-relay rejection/failure reasons ([failureReasons]).
  */
 data class BridgePublishOutcome(
     val acceptedCount: Int,
     val timedOutCount: Int = 0,
-    val ambiguousCount: Int = 0,
     val failureReasons: List<String> = emptyList(),
+    val relayResults: List<BridgeRelayPublishResult> = emptyList(),
 ) {
+    val acceptedRelays: List<String>
+        get() = relayResults
+            .filter { it.status == BridgeRelayPublishStatus.ACCEPTED }
+            .map { it.relayUrl }
+
+    val retryableRelays: List<String>
+        get() = relayResults
+            .filter {
+                it.status == BridgeRelayPublishStatus.AMBIGUOUS ||
+                    it.status == BridgeRelayPublishStatus.RETRYABLE_FAILURE
+            }
+            .map { it.relayUrl }
+
+    val rejectedRelays: List<String>
+        get() = relayResults
+            .filter { it.status == BridgeRelayPublishStatus.REJECTED }
+            .map { it.relayUrl }
+
+    val ambiguousCount: Int
+        get() = if (relayResults.isNotEmpty()) {
+            relayResults.count { it.status == BridgeRelayPublishStatus.AMBIGUOUS }
+        } else {
+            timedOutCount
+        }
+
     /** True when at least one relay had an ambiguous post-write outcome (`ok-timeout`, `disconnected`, etc.). */
     val hasAmbiguousDelivery: Boolean
         get() = timedOutCount > 0 || ambiguousCount > 0
@@ -228,12 +286,16 @@ internal class BridgeSubscriptionDispatcher(
 class KtorBridgeNostrTransport(
     private val scope: CoroutineScope,
     private val subscriptionQueueCapacity: Int = SUBSCRIPTION_QUEUE_CAPACITY,
+    private val maxFrameBytes: Long = BridgeRelayUrlPolicy.MAX_FRAME_BYTES,
+    private val maxPublishConcurrency: Int = BridgeRelayUrlPolicy.MAX_PUBLISH_CONCURRENCY,
 ) : BridgeNostrTransport {
     private val logger = Logger.withTag("KtorBridgeNostrTransport")
     private val json = Json { ignoreUnknownKeys = true }
+    private val publishSemaphore = Semaphore(maxPublishConcurrency.coerceAtLeast(1))
     private val client = HttpClient(CIO) {
         install(WebSockets) {
             pingIntervalMillis = 30_000L
+            maxFrameSize = maxFrameBytes
         }
     }
 
@@ -242,10 +304,14 @@ class KtorBridgeNostrTransport(
         val authPubkey: String,
     )
 
-    private data class PublishAck(
+    internal data class PublishAck(
         val accepted: Boolean,
         val message: String,
-        val ambiguous: Boolean = false,
+        val status: BridgeRelayPublishStatus = if (accepted) {
+            BridgeRelayPublishStatus.ACCEPTED
+        } else {
+            BridgeRelayPublishStatus.REJECTED
+        },
     )
 
     private data class SubscriptionSpec(
@@ -283,10 +349,12 @@ class KtorBridgeNostrTransport(
 
     private suspend fun ensureRelaysFor(relays: Collection<String>, signer: NostrSigner?) {
         val authPub = signer?.pubKey?.lowercase().orEmpty()
+        val allowed = BridgeRelayUrlPolicy.sanitizeRelayUrls(
+            rawRelays = relays,
+            maxCount = BridgeRelayUrlPolicy.MAX_SUBSCRIPTION_RELAYS,
+        )
         relayLifecycleMutex.withLock {
-            for (raw in relays) {
-                val url = raw.trim().trimEnd('/')
-                if (!url.startsWith("wss://") && !url.startsWith("ws://")) continue
+            for (url in allowed) {
                 val key = RelayKey(url, authPub)
                 if (signer != null) {
                     signersByKey[key] = signer
@@ -359,6 +427,10 @@ class KtorBridgeNostrTransport(
                 for (frame in opened.incoming) {
                     if (relayLoops[key]?.generation != generation) break
                     if (frame is Frame.Text) {
+                        if (!isInboundFrameWithinLimit(frame.data.size.toLong())) {
+                            logger.w("Dropping oversized WebSocket frame (${frame.data.size} bytes > $maxFrameBytes) from ${key.url}")
+                            continue
+                        }
                         handleRelayMessage(key, opened, frame.readText())
                     }
                 }
@@ -381,7 +453,11 @@ class KtorBridgeNostrTransport(
                     readySignals[key] = CompletableDeferred()
                     latestChallenges.remove(key)
                     pendingAuthEvents.entries.removeIf { it.value == key }
-                    val disconnectedAck = PublishAck(accepted = false, message = "disconnected", ambiguous = true)
+                    val disconnectedAck = PublishAck(
+                        accepted = false,
+                        message = "disconnected",
+                        status = BridgeRelayPublishStatus.AMBIGUOUS,
+                    )
                     pendingPublishAcks.entries.removeIf { entry ->
                         if (entry.key.first == key) {
                             entry.value.complete(disconnectedAck)
@@ -480,7 +556,15 @@ class KtorBridgeNostrTransport(
             )
         }
 
+    internal fun isInboundFrameWithinLimit(byteCount: Long): Boolean = byteCount in 0..maxFrameBytes
+
+    internal fun maxFrameSizeBytes(): Long = maxFrameBytes
+
     private suspend fun handleRelayMessage(key: RelayKey, session: DefaultClientWebSocketSession, raw: String) {
+        if (!isInboundFrameWithinLimit(raw.toByteArray(Charsets.UTF_8).size.toLong())) {
+            logger.w("Dropping oversized relay payload (> $maxFrameBytes bytes) from ${key.url}")
+            return
+        }
         val array = runCatching { json.parseToJsonElement(raw).jsonArray }.getOrNull() ?: return
         if (array.size < 2) return
         val verb = array[0].jsonPrimitive.contentOrNull ?: return
@@ -512,7 +596,12 @@ class KtorBridgeNostrTransport(
                     }
                     return
                 }
-                pendingPublishAcks.remove(key to fullId)?.complete(PublishAck(accepted, msg))
+                val ackStatus = if (accepted || msg.startsWith("duplicate:", ignoreCase = true)) {
+                    BridgeRelayPublishStatus.ACCEPTED
+                } else {
+                    BridgeRelayPublishStatus.REJECTED
+                }
+                pendingPublishAcks.remove(key to fullId)?.complete(PublishAck(accepted, msg, ackStatus))
                 if (accepted) {
                     logger.i("Relay ${key.url} accepted event $eventId… ${if (msg.isNotBlank()) "($msg)" else ""}".trim())
                 } else {
@@ -584,7 +673,9 @@ class KtorBridgeNostrTransport(
     ): PublishAck {
         val ackDeferred = CompletableDeferred<PublishAck>()
         val ackKey = key to eventId
-        pendingPublishAcks[ackKey]?.complete(PublishAck(false, "superseded", ambiguous = true))
+        pendingPublishAcks[ackKey]?.complete(
+            PublishAck(false, "superseded", BridgeRelayPublishStatus.AMBIGUOUS),
+        )
         pendingPublishAcks[ackKey] = ackDeferred
         val sent = runCatching {
             sendLocks.computeIfAbsent(key) { Mutex() }.withLock {
@@ -593,28 +684,73 @@ class KtorBridgeNostrTransport(
         }.isSuccess
         if (!sent) {
             pendingPublishAcks.remove(ackKey, ackDeferred)
-            return PublishAck(false, "send-failed", ambiguous = false)
+            return PublishAck(false, "send-failed", BridgeRelayPublishStatus.AMBIGUOUS)
         }
         val ack = withTimeoutOrNull(PUBLISH_OK_TIMEOUT_MS) { ackDeferred.await() }
         if (ack == null) {
             pendingPublishAcks.remove(ackKey, ackDeferred)
-            return PublishAck(false, "ok-timeout", ambiguous = true)
+            return PublishAck(false, "ok-timeout", BridgeRelayPublishStatus.AMBIGUOUS)
         }
         return ack
     }
 
     private fun isAcceptedAck(ack: PublishAck): Boolean =
-        ack.accepted || ack.message.startsWith("duplicate:", ignoreCase = true)
+        ack.status == BridgeRelayPublishStatus.ACCEPTED ||
+            ack.accepted ||
+            ack.message.startsWith("duplicate:", ignoreCase = true)
+
+    internal fun aggregatePublishOutcome(
+        eventId: String,
+        results: List<Pair<String, PublishAck>>,
+    ): BridgePublishOutcome {
+        var acceptedCount = 0
+        var timedOutCount = 0
+        val failureReasons = mutableListOf<String>()
+        val relayResults = ArrayList<BridgeRelayPublishResult>(results.size)
+        for ((url, ack) in results) {
+            if (isAcceptedAck(ack)) {
+                acceptedCount += 1
+                relayResults += BridgeRelayPublishResult(
+                    relayUrl = url,
+                    status = BridgeRelayPublishStatus.ACCEPTED,
+                    reason = ack.message,
+                )
+            } else {
+                val status = if (ack.status == BridgeRelayPublishStatus.ACCEPTED) {
+                    BridgeRelayPublishStatus.REJECTED
+                } else {
+                    ack.status
+                }
+                if (ack.message == "ok-timeout") {
+                    timedOutCount += 1
+                }
+                val reason = ack.message.ifBlank { "rejected" }
+                relayResults += BridgeRelayPublishResult(
+                    relayUrl = url,
+                    status = status,
+                    reason = reason,
+                )
+                failureReasons += "$url: $reason"
+                logger.w("Publish of ${eventId.take(8)}… to $url failed ($status): $reason")
+            }
+        }
+        return BridgePublishOutcome(
+            acceptedCount = acceptedCount,
+            timedOutCount = timedOutCount,
+            failureReasons = failureReasons,
+            relayResults = relayResults,
+        )
+    }
 
     override suspend fun publishWithOutcome(
         event: Event,
         relays: Collection<String>,
         signer: NostrSigner?,
     ): BridgePublishOutcome {
-        val validUrls = relays
-            .map { it.trim().trimEnd('/') }
-            .filter { it.startsWith("wss://") || it.startsWith("ws://") }
-            .distinct()
+        val validUrls = BridgeRelayUrlPolicy.sanitizeRelayUrls(
+            rawRelays = relays,
+            maxCount = BridgeRelayUrlPolicy.MAX_RELAYS_PER_PUBLISH,
+        )
         if (validUrls.isEmpty()) {
             return BridgePublishOutcome(acceptedCount = 0, failureReasons = listOf("no-relays"))
         }
@@ -626,62 +762,50 @@ class KtorBridgeNostrTransport(
         val results = coroutineScope {
             validUrls.map { url ->
                 async {
-                    val ack = try {
-                        val key = RelayKey(url, authPub)
-                        val session = awaitSessionForKey(key, signer)
-                        if (session == null) {
-                            PublishAck(false, "connect-timeout")
-                        } else {
-                            var res = sendEventAndAwaitOk(key, session, event.id, wire)
-                            if (!isAcceptedAck(res) && signer != null && res.message.contains("auth-required", ignoreCase = true)) {
-                                val authSignal = authCompletedSignals.computeIfAbsent(key) { CompletableDeferred() }
-                                if (!authSignal.isCompleted) {
-                                    latestChallenges[key]?.let { challenge ->
-                                        sendAuthForChallenge(key, session, challenge)
+                    publishSemaphore.withPermit {
+                        val ack = try {
+                            val key = RelayKey(url, authPub)
+                            val session = awaitSessionForKey(key, signer)
+                            if (session == null) {
+                                PublishAck(false, "connect-timeout", BridgeRelayPublishStatus.RETRYABLE_FAILURE)
+                            } else {
+                                var res = sendEventAndAwaitOk(key, session, event.id, wire)
+                                if (!isAcceptedAck(res) && signer != null && res.message.contains("auth-required", ignoreCase = true)) {
+                                    val authSignal = authCompletedSignals.computeIfAbsent(key) { CompletableDeferred() }
+                                    if (!authSignal.isCompleted) {
+                                        latestChallenges[key]?.let { challenge ->
+                                            sendAuthForChallenge(key, session, challenge)
+                                        }
+                                    }
+                                    val authed = withTimeoutOrNull(AUTH_WAIT_TIMEOUT_MS) { authSignal.await() } == true
+                                    if (authed) {
+                                        val liveSession = sessions[key] ?: session
+                                        res = sendEventAndAwaitOk(key, liveSession, event.id, wire)
+                                    } else {
+                                        res = PublishAck(
+                                            accepted = false,
+                                            message = res.message.ifBlank { "auth-required" },
+                                            status = BridgeRelayPublishStatus.RETRYABLE_FAILURE,
+                                        )
                                     }
                                 }
-                                val authed = withTimeoutOrNull(AUTH_WAIT_TIMEOUT_MS) { authSignal.await() } == true
-                                if (authed) {
-                                    val liveSession = sessions[key] ?: session
-                                    res = sendEventAndAwaitOk(key, liveSession, event.id, wire)
-                                }
+                                res
                             }
-                            res
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (err: Exception) {
+                            PublishAck(
+                                accepted = false,
+                                message = err.message ?: "publish-error",
+                                status = BridgeRelayPublishStatus.RETRYABLE_FAILURE,
+                            )
                         }
-                    } catch (ce: CancellationException) {
-                        throw ce
-                    } catch (err: Exception) {
-                        PublishAck(false, err.message ?: "publish-error", ambiguous = true)
+                        url to ack
                     }
-                    url to ack
                 }
             }.awaitAll()
         }
-        var acceptedCount = 0
-        var timedOutCount = 0
-        var ambiguousCount = 0
-        val failureReasons = mutableListOf<String>()
-        for ((url, ack) in results) {
-            if (isAcceptedAck(ack)) {
-                acceptedCount += 1
-            } else {
-                if (ack.message == "ok-timeout") {
-                    timedOutCount += 1
-                }
-                if (ack.ambiguous) {
-                    ambiguousCount += 1
-                }
-                val reason = ack.message.ifBlank { "rejected" }
-                failureReasons += "$url: $reason"
-                logger.w("Publish of ${event.id.take(8)}… to $url failed: $reason")
-            }
-        }
-        return BridgePublishOutcome(
-            acceptedCount = acceptedCount,
-            timedOutCount = timedOutCount,
-            ambiguousCount = ambiguousCount,
-            failureReasons = failureReasons,
-        )
+        return aggregatePublishOutcome(event.id, results)
     }
 
     override suspend fun publish(
@@ -698,7 +822,10 @@ class KtorBridgeNostrTransport(
         onReconnect: (suspend () -> Unit)?,
         onEvent: suspend (Event) -> Unit,
     ) {
-        val normalized = relays.map { it.trim().trimEnd('/') }.toSet()
+        val normalized = BridgeRelayUrlPolicy.sanitizeRelayUrls(
+            rawRelays = relays,
+            maxCount = BridgeRelayUrlPolicy.MAX_SUBSCRIPTION_RELAYS,
+        ).toSet()
         val authPub = signer?.pubKey?.lowercase().orEmpty()
         subscriptions[subscriptionId] = SubscriptionSpec(normalized, filters, authPub, onReconnect, onEvent)
         ensureDispatcher(subscriptionId)
@@ -746,7 +873,11 @@ class KtorBridgeNostrTransport(
                         latestChallenges.remove(key)
                         sendLocks.remove(key)
                         pendingAuthEvents.entries.removeIf { it.value == key }
-                        val disconnectedAck = PublishAck(accepted = false, message = "disconnected", ambiguous = true)
+                        val disconnectedAck = PublishAck(
+                            accepted = false,
+                            message = "disconnected",
+                            status = BridgeRelayPublishStatus.AMBIGUOUS,
+                        )
                         pendingPublishAcks.entries.removeIf { entry ->
                             if (entry.key.first == key) {
                                 entry.value.complete(disconnectedAck)
