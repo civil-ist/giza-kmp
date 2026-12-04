@@ -245,7 +245,9 @@ class GizaBridgeIntegrationTest {
 
             // 4. Agent replies -> Kemal decrypts reply cleanly.
             val replyEvent = engine.sendMessage(joined.roomId, "pong from hermes")
-            assertEquals("pong from hermes", decryptChatText(dmGroup, replyEvent))
+            val replyPayload = decryptChatAppEvent(dmGroup, replyEvent)
+            assertEquals("pong from hermes", replyPayload.content)
+            assertTrue(replyPayload.tags.none { it.firstOrNull() == "expiration" })
             assertNull(received[0].threadRootEventId)
 
             // 5. Thread reply inbound + outbound preserves NIP-10 root tag.

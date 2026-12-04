@@ -51,6 +51,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import mobi.giza.compose.managers.GovernanceMarker
 import mobi.giza.compose.managers.MarmotRoomIdentity
+import mobi.giza.compose.nostr.ProtocolLifetimes
 
 class BridgeFrostIntegrationTest {
 
@@ -145,6 +146,56 @@ class BridgeFrostIntegrationTest {
         ).also { bus.attach(it) }
     }
 
+    private fun wrapsTo(events: List<Event>, recipient: HexKey): List<Event> = events.filter { event ->
+        event.kind == GiftWrapEvent.KIND && event.tags.any { tag ->
+            tag.size >= 2 && tag[0] == "p" && tag[1].equals(recipient, ignoreCase = true)
+        }
+    }
+
+    private suspend fun unwrap(wrap: Event, recipient: BridgeProfileEngine): Event {
+        val seal = Event.fromJson(recipient.signer.nip44Decrypt(wrap.content, wrap.pubKey))
+        return Event.fromJson(recipient.signer.nip44Decrypt(seal.content, seal.pubKey))
+    }
+
+    private fun assertProtocolExpiration(wrap: Event, rumor: Event, floor: Long) {
+        val rumorTag = rumor.tags.single { it.firstOrNull() == BridgeProtocolExpiry.TAG }
+        assertEquals(2, rumorTag.size)
+        assertEquals(rumor.createdAt + floor, rumorTag[1].toLong())
+        val wrapTag = wrap.tags.single { it.firstOrNull() == BridgeProtocolExpiry.TAG }
+        assertEquals(2, wrapTag.size)
+        assertEquals(wrap.createdAt + floor + ProtocolLifetimes.WRAP_SLACK, wrapTag[1].toLong())
+    }
+
+    private suspend fun dkgProposalWrap(
+        sender: NostrSignerInternal,
+        recipient: HexKey,
+        sessionId: HexKey,
+        createdAt: Long,
+        expirationTags: Array<Array<String>>,
+    ): GiftWrapEvent {
+        val rumor = RumorAssembler.assembleRumor(
+            pubKey = sender.pubKey,
+            ev = EventTemplate<Event>(
+                createdAt = createdAt,
+                kind = BridgeFrostProtocol.DKG_PROPOSAL,
+                tags = BridgeFrostProtocol.assembleDkgTags(
+                    sessionId = sessionId,
+                    recipients = listOf(recipient),
+                    threshold = 2,
+                ) + expirationTags,
+                content = "",
+            ),
+        )
+        val seal = SealEvent.create(event = rumor, encryptTo = recipient, signer = sender)
+        val lifetime = expirationTags.singleOrNull()?.get(1)?.toLongOrNull()?.let { it - createdAt }
+        return GiftWrapEvent.create(
+            event = seal,
+            recipientPubKey = recipient,
+            createdAt = createdAt,
+            expirationDelta = lifetime,
+        )
+    }
+
     @Test
     fun threeAgentTwoOfThreeChillDkgAndPrApprovalFrostSigning() = runBlocking {
         val bus = InMemoryRelayBus()
@@ -167,6 +218,7 @@ class BridgeFrostIntegrationTest {
         val nip17RoomId = panel.sorted().joinToString(":")
 
         // 1. Agent A proposes a 2-of-3 ChillDKG ceremony for the PR review panel.
+        val dkgPublishStart = bus.published.size
         val dkgA = agentA.proposeDkg(
             transportKind = BridgeFrostTransportKind.NIP17,
             chatRoomId = nip17RoomId,
@@ -180,6 +232,11 @@ class BridgeFrostIntegrationTest {
         assertEquals(BridgeDkgStage.AWAITING_APPROVAL, agentC.frostStore.getDkg(dkgA.id)?.stage)
         assertTrue(notesB.any { it.type == "dkg_proposal" && it.sessionId == dkgA.id })
         assertTrue(notesC.any { it.type == "dkg_proposal" && it.sessionId == dkgA.id })
+        val (dkgWrap, dkgRumor) = wrapsTo(bus.published.drop(dkgPublishStart), pubB)
+            .map { it to unwrap(it, agentB) }
+            .single { it.second.kind == BridgeFrostProtocol.DKG_PROPOSAL }
+        assertEquals(BridgeFrostProtocol.DKG_PROPOSAL, dkgRumor.kind)
+        assertProtocolExpiration(dkgWrap, dkgRumor, ProtocolLifetimes.CEREMONY_FLOOR)
 
         // 2. Agents B and C approve joining ChillDKG -> rounds 1 & 2 and finalization run automatically.
         agentB.approveDkg(dkgA.id)
@@ -211,6 +268,7 @@ class BridgeFrostIntegrationTest {
 
         // 3. Agent A proposes a PR approval attestation for commit ad02807b on civil-ist/giza-kmp#7.
         val prContent = """{"repo":"civil-ist/giza-kmp","pr":7,"head_sha":"ad02807b","verdict":"approve"}"""
+        val frostPublishStart = bus.published.size
         val frostSession = agentA.proposeFrostSigning(
             transportKind = BridgeFrostTransportKind.NIP17,
             chatRoomId = nip17RoomId,
@@ -231,6 +289,11 @@ class BridgeFrostIntegrationTest {
         assertEquals(BridgeFrostStage.AWAITING_APPROVAL, agentB.frostStore.getFrost(frostSession.id)?.stage)
         assertEquals(BridgeFrostStage.AWAITING_APPROVAL, agentC.frostStore.getFrost(frostSession.id)?.stage)
         assertTrue(agentA.frostStore.getFrost(frostSession.id)!!.signedEventsJson.isEmpty())
+        val (frostWrap, frostRumor) = wrapsTo(bus.published.drop(frostPublishStart), pubB)
+            .map { it to unwrap(it, agentB) }
+            .single { it.second.kind == BridgeFrostProtocol.FROST_PROPOSAL }
+        assertEquals(BridgeFrostProtocol.FROST_PROPOSAL, frostRumor.kind)
+        assertProtocolExpiration(frostWrap, frostRumor, ProtocolLifetimes.SIGNING_FLOOR)
 
         // 4. Agent C declines ("Missing edge-case coverage") -> session stays alive because 2-of-3 is still reachable.
         agentC.declineFrostSigning(frostSession.id, "Missing edge-case coverage")
@@ -258,6 +321,7 @@ class BridgeFrostIntegrationTest {
         assertEquals(1, publishedApprovals.size, "Coordinator must auto-publish kind:31980 exactly once")
         assertEquals(signedEvent.id, publishedApprovals.single().id)
         assertTrue(publishedApprovals.single().verify())
+        assertTrue(publishedApprovals.single().tags.none { it.firstOrNull() == BridgeProtocolExpiry.TAG })
     }
 
     @Test
@@ -498,6 +562,51 @@ class BridgeFrostIntegrationTest {
             server.stop()
             scope.cancel()
         }
+    }
+
+    @Test
+    fun `NIP-17 DKG proposals require a valid unexpired NIP-40 tag before state changes`() = runBlocking {
+        val bus = InMemoryRelayBus()
+        val senderKeys = KeyPair()
+        val recipientKeys = KeyPair()
+        val sender = NostrSignerInternal(senderKeys)
+        val recipient = recipientKeys.pubKey.toHexKey()
+        val notes = CopyOnWriteArrayList<BridgeFrostNotification>()
+        val agent = makeAgent(
+            "expiry-recipient",
+            recipientKeys,
+            setOf(sender.pubKey.lowercase(), recipient),
+            bus,
+            notes,
+        )
+        val now = TimeUtils.now()
+        val future = (now + ProtocolLifetimes.CEREMONY_FLOOR).toString()
+        val invalid: List<Triple<Long, Array<Array<String>>, String>> = listOf(
+            Triple(now, emptyArray(), "missing"),
+            Triple(now, arrayOf(arrayOf("expiration", "not-a-number")), "non-numeric"),
+            Triple(now, arrayOf(arrayOf("expiration", now.toString())), "not after created_at"),
+            Triple(now - 60, arrayOf(arrayOf("expiration", (now - 1).toString())), "expired"),
+            Triple(now, arrayOf(arrayOf("expiration", future), arrayOf("expiration", future)), "duplicate"),
+        )
+
+        invalid.forEachIndexed { index, (createdAt, expirationTags, reason) ->
+            val sessionId = (index + 1).toString(16).padStart(64, '0')
+            val wrap = dkgProposalWrap(sender, recipient, sessionId, createdAt, expirationTags)
+            assertEquals(null, agent.handleGiftWrap(wrap))
+            assertTrue(agent.frostStore.allDkg().isEmpty(), "$reason expiration created DKG state")
+        }
+        assertTrue(notes.isEmpty())
+
+        val validSessionId = "f".repeat(64)
+        val validWrap = dkgProposalWrap(
+            sender = sender,
+            recipient = recipient,
+            sessionId = validSessionId,
+            createdAt = now,
+            expirationTags = arrayOf(arrayOf("expiration", future)),
+        )
+        agent.handleGiftWrap(validWrap)
+        assertEquals(BridgeDkgStage.AWAITING_APPROVAL, agent.frostStore.getDkg(validSessionId)?.stage)
     }
 
     @Test

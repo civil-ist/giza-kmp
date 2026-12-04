@@ -35,9 +35,9 @@ object DisappearingMessages {
     /** The policy that means "what I write does not expire". Protocol messages still do. */
     const val OFF: Long = 0L
 
-    const val MINUTE: Long = 60L
-    const val HOUR: Long = 60 * MINUTE
-    const val DAY: Long = 24 * HOUR
+    const val MINUTE: Long = ProtocolLifetimes.MINUTE
+    const val HOUR: Long = ProtocolLifetimes.HOUR
+    const val DAY: Long = ProtocolLifetimes.DAY
 
     /** Below this, two phones' clocks and a slow catch-up can deliver a message already expired (D3). */
     const val MIN_SECONDS: Long = 5 * MINUTE
@@ -55,10 +55,10 @@ object DisappearingMessages {
      * A signing round's floor. `docs/frost-session-resend.md` already repairs a round a relay
      * dropped, so this only stops a one-hour policy from turning every signing into a race.
      */
-    const val SIGNING_FLOOR: Long = DAY
+    const val SIGNING_FLOOR: Long = ProtocolLifetimes.SIGNING_FLOOR
 
     /** A key ceremony's floor: it waits for every admin, and a DKG round has no resend. */
-    const val CEREMONY_FLOOR: Long = 7 * DAY
+    const val CEREMONY_FLOOR: Long = ProtocolLifetimes.CEREMONY_FLOOR
 
     /** What a kind nobody classified gets: it still expires, never "never" (D2). */
     const val UNCLASSIFIED_FLOOR: Long = CEREMONY_FLOOR
@@ -67,7 +67,7 @@ object DisappearingMessages {
      * How far past the rumor's expiry the wrap's can fall, the same two days quartz adds
      * (`GiftWrapEvent.build`), so that the randomized `created_at` never expires a wrap early.
      */
-    const val WRAP_SLACK: Long = 2 * DAY
+    const val WRAP_SLACK: Long = ProtocolLifetimes.WRAP_SLACK
 
     /** The kinds a person writes: their words, a reaction to them, the deletion of one (D2). */
     val WRITTEN_KINDS: Set<Kind> = setOf(

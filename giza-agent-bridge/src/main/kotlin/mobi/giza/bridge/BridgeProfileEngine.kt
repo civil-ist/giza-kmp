@@ -483,6 +483,11 @@ class BridgeProfileEngine(
             markGiftWrapProcessedLocked(wrapEvent, seal, rumor)
             return null
         }
+        if (!BridgeProtocolExpiry.isAcceptable(rumor, TimeUtils.now())) {
+            logger.w("Refusing NIP-17 protocol rumor with missing, malformed, or expired NIP-40 expiration")
+            markGiftWrapProcessedLocked(wrapEvent, seal, rumor)
+            return null
+        }
 
         if (BridgeFrostProtocol.isDkgKind(rumor.kind)) {
             if (!isKnownFrostPeerLocked(senderPubkey)) {
@@ -827,12 +832,15 @@ class BridgeProfileEngine(
         content: String,
     ) {
         val now = TimeUtils.now()
+        val stampedTags = BridgeProtocolExpiry.stamp(kind, now, tags)
+        val rumorExpiration = stampedTags.firstOrNull { it.firstOrNull() == BridgeProtocolExpiry.TAG }
+            ?.get(1)?.toLongOrNull()
         val rumor = RumorAssembler.assembleRumor(
             pubKey = pubkeyHex,
             ev = EventTemplate(
                 createdAt = now,
                 kind = kind,
-                tags = tags,
+                tags = stampedTags,
                 content = content,
             ),
         )
@@ -863,6 +871,7 @@ class BridgeProfileEngine(
                         event = seal,
                         recipientPubKey = recipient,
                         createdAt = now,
+                        expirationDelta = rumorExpiration?.let { it - now },
                     )
                     enqueueDurablePublishLocked(wrap, config.relays)
                 }
