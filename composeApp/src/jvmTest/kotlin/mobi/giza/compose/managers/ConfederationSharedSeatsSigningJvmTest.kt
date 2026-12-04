@@ -110,9 +110,11 @@ class ConfederationSharedSeatsSigningJvmTest {
         val content = "Words from groups that share admins"
         val rumor = ConfederationChangeStatements.change(groups[0], groups.drop(1), confederation.id, 2, null, emptyArray(), content, now - 5, now + 1000, TextNoteEvent.KIND)
         val change = ConfederationChangeStatements.parseChange(rumor)!!
+        val endorsements = listOf(1, 2).map { i -> network.groupKeys[i] to ConfederationChangeStatements.endorsement(groups[i], change, now - 4) }
         val vouchers = groups.indices.map { voucher(change, it) }
         devices.values.forEach { d ->
             ConfederationProfileManager.recordStatement(d.db, rumor, ConfederationStatementFixture.seal(network.groupKeys[0], rumor), null)
+            endorsements.forEach { (key, endorsement) -> ConfederationProfileManager.recordStatement(d.db, endorsement, ConfederationStatementFixture.seal(key, endorsement), null) }
             vouchers.forEach { ConfederationProfileManager.recordVoucher(d.db, it) }
         }
         ConfederationSigningManager.propose(proposer.db, confederation.id, proposer.person, TextNoteEvent.KIND, emptyArray(), content, proposer.nsec, change.event.createdAt, vouchers)

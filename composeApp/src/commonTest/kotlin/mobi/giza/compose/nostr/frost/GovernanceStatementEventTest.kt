@@ -135,10 +135,42 @@ class GovernanceStatementEventTest {
     fun `a member's own leave needs no signature, and rides along with one that does`() {
         val leave = pending(Proposal.SelfRemove(), from = 1)
 
-        assertTrue(GovernanceChange.isExempt(listOf(leave)))
-        assertTrue(GovernanceChange.isExempt(emptyList()), "a committer's own key update needed a signature")
-        assertFalse(GovernanceChange.isExempt(listOf(leave, pending(adminsUpdate(alice)))))
+        assertTrue(GovernanceChange.isExempt(group, listOf(leave)))
+        assertTrue(GovernanceChange.isExempt(group, emptyList()), "a committer's own key update needed a signature")
+        assertFalse(GovernanceChange.isExempt(group, listOf(leave, pending(adminsUpdate(alice)))))
         assertEquals(GovernanceChange(admins = setOf(alice)), GovernanceChange.of(group, listOf(leave, pending(adminsUpdate(alice)))))
+    }
+
+    @Test
+    fun `an active admin's self-remove is not exempt and is recorded in governance effects`() {
+        val adminGroup = GroupView(
+            extensions = listOf(
+                com.vitorpamplona.marmot.mip01Groups.MarmotGroupData(
+                    nostrGroupId = roomId,
+                    name = "governed",
+                    description = "",
+                    adminPubkeys = listOf(alice, bob),
+                    relays = emptyList(),
+                ).toExtension()
+            ),
+            leafCount = 3,
+            myLeafIndex = 0,
+            identityAt = { listOf(alice, bob, carol).getOrNull(it) },
+            capabilitiesAt = { null },
+        )
+        val adminLeave = pending(Proposal.SelfRemove(), from = 1) // bob (active admin)
+        val memberLeave = pending(Proposal.SelfRemove(), from = 2) // carol (non-admin)
+
+        assertFalse(GovernanceChange.isExempt(adminGroup, listOf(adminLeave)), "active-admin SelfRemove must not be exempt")
+        assertTrue(GovernanceChange.isExempt(adminGroup, listOf(memberLeave)), "non-admin SelfRemove remains exempt")
+        assertEquals(
+            GovernanceChange(removes = setOf(bob)),
+            GovernanceChange.of(adminGroup, listOf(adminLeave)),
+        )
+        assertEquals(
+            GovernanceChange(removes = setOf(bob), admins = setOf(alice)),
+            GovernanceChange.of(adminGroup, listOf(adminLeave, pending(adminsUpdate(alice)))),
+        )
     }
 
     @Test

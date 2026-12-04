@@ -272,13 +272,26 @@ object PromotionManager {
      * dropped on this device, as a step-down request is once used.
      */
     suspend fun readyToPropose(database: GizaDatabase, localChatRoom: LocalChatRoom, me: HexKey, offer: MarmotInnerEvent): Boolean {
+        val target = PromotionEvents.value(offer.tags, PromotionEvents.TARGET_TAG)
+        val group = database.marmotEngine.groupFor(localChatRoom.routingId) ?: return false
+        if (target == null || target !in AdminGovernance.members(group)) {
+            announce(
+                database, localChatRoom.chatRoom.id, me, ChatMessage.TYPE_CHANGE_NOT_APPLIED,
+                "Couldn't make ${target?.let { nameOf(database, it) } ?: "them"} an admin: they are no longer in the group",
+            )
+            database.marmotInnerEventDao().deleteById(offer.id)
+            return false
+        }
+        if (target in group.currentAdminIdentities()) {
+            database.marmotInnerEventDao().deleteById(offer.id)
+            return false
+        }
         if (AdminGovernance.adminChangeHold(database, localChatRoom) != null) return false
         val key = FrostSigningManager.completedKey(database, localChatRoom.chatRoom.id) ?: return true
         if (ShareGenerations.active(database, key).generation >= 1) return true
-        val target = PromotionEvents.value(offer.tags, PromotionEvents.TARGET_TAG)
         announce(
             database, localChatRoom.chatRoom.id, me, ChatMessage.TYPE_CHANGE_NOT_APPLIED,
-            "Couldn't make ${target?.let { nameOf(database, it) } ?: "them"} an admin: the rotation it needed did not finish. Make them an admin again",
+            "Couldn't make ${nameOf(database, target)} an admin: the rotation it needed did not finish. Make them an admin again",
         )
         database.marmotInnerEventDao().deleteById(offer.id)
         return false
@@ -319,6 +332,9 @@ object PromotionManager {
         }
         val group = database.marmotEngine.groupFor(localChatRoom.routingId)
             ?: throw MarmotMissingChatGroupException("No live group for ${localChatRoom.chatRoom.id}")
+        check(me in group.currentAdminIdentities()) { "Only an admin can make someone else one" }
+        check(target in AdminGovernance.members(group)) { "They are not in the group any more" }
+        check(target !in group.currentAdminIdentities()) { "They are already an admin" }
         val key = FrostSigningManager.completedKey(database, localChatRoom.chatRoom.id)
             ?: throw IllegalStateException("This device holds no share of the group's key")
         val shares = ShareGenerations.active(database, key)

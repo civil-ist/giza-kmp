@@ -188,10 +188,13 @@ object ShareGenerations {
         )
     }
 
-    private suspend fun ceremonyHostKeys(database: GizaDatabase, key: DkgSession): Map<HexKey, HexKey> =
-        database.dkgSessionDao()
+    private suspend fun ceremonyHostKeys(database: GizaDatabase, key: DkgSession): Map<HexKey, HexKey> {
+        val allowed = key.participantPublicKeySet()
+        return database.dkgSessionDao()
             .getMessagesByKind(key.id, DkgRitualEvents.HOST_KEY)
+            .let { rows -> if (allowed != null) rows.filter { it.participantPublicKey in allowed } else rows }
             .associate { it.participantPublicKey to it.payload.lowercase() }
+    }
 
     private fun ceremonyIds(hostKeys: Map<HexKey, HexKey>): Map<HexKey, Int> {
         val order = hostKeys.values.sorted()

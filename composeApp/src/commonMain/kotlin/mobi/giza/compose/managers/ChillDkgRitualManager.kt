@@ -694,6 +694,14 @@ object ChillDkgRitualManager {
             DkgRitualEvents.HOST_KEY,
             DkgRitualEvents.ROUND_1,
             DkgRitualEvents.ROUND_2 -> {
+                if (innerEvent.pubKey !in participantsOf(session, localChatRoom)) {
+                    logger.w(
+                        "Ritual ${session.id}: kind ${innerEvent.kind} from ${innerEvent.pubKey.take(8)}, " +
+                            "who is not in it; ignoring"
+                    )
+                    return true
+                }
+
                 // Read before writing so the line goes out once. Relays redeliver,
                 // and a replay feeds the whole backlog through here again; the
                 // upsert below absorbs that, but a chat row has no key to absorb it
@@ -980,7 +988,9 @@ object ChillDkgRitualManager {
         database: GizaDatabase,
         session: DkgSession
     ): List<PublicKey>? {
+        val allowed = session.participantPublicKeySet()
         val hostKeys = database.dkgSessionDao().getMessagesByKind(session.id, DkgRitualEvents.HOST_KEY)
+            .let { rows -> if (allowed != null) rows.filter { it.participantPublicKey in allowed } else rows }
 
         if (hostKeys.size < session.participantCount) {
             logger.d("Ritual ${session.id}: ${hostKeys.size}/${session.participantCount} host keys")
@@ -1056,11 +1066,15 @@ object ChillDkgRitualManager {
         session: DkgSession,
         kind: Kind
     ): List<ByteArray>? {
+        val allowedParticipants = session.participantPublicKeySet()
         val hostKeyByParticipant = database.dkgSessionDao()
             .getMessagesByKind(session.id, DkgRitualEvents.HOST_KEY)
+            .let { rows -> if (allowedParticipants != null) rows.filter { it.participantPublicKey in allowedParticipants } else rows }
             .associate { it.participantPublicKey to it.payload }
 
-        val messages = database.dkgSessionDao().getMessagesByKind(session.id, kind)
+        val messages = database.dkgSessionDao()
+            .getMessagesByKind(session.id, kind)
+            .let { rows -> if (allowedParticipants != null) rows.filter { it.participantPublicKey in allowedParticipants } else rows }
         if (messages.size < session.participantCount) {
             logger.d("Ritual ${session.id}: ${messages.size}/${session.participantCount} of kind $kind")
             return null

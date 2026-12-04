@@ -911,6 +911,14 @@ object FrostSigningManager {
 
             FrostSigningEvents.NONCE,
             FrostSigningEvents.PARTIAL_SIGNATURE -> {
+                if (!isParticipant(database, session, innerEvent.pubKey)) {
+                    logger.w(
+                        "Session ${session.id}: kind ${innerEvent.kind} from ${innerEvent.pubKey.take(8)}, " +
+                            "who holds no share of key ${session.dkgSessionId}; ignoring"
+                    )
+                    return true
+                }
+
                 val known = database.frostSigningSessionDao()
                     .getMessage(session.id, innerEvent.kind, innerEvent.pubKey) != null
 
@@ -974,6 +982,20 @@ object FrostSigningManager {
             }
 
             FrostSigningEvents.FAILURE -> {
+                if (!isParticipant(database, session, innerEvent.pubKey)) {
+                    logger.w(
+                        "Session ${session.id}: FAILURE from ${innerEvent.pubKey.take(8)}, " +
+                            "who holds no share of key ${session.dkgSessionId}; ignoring"
+                    )
+                    return true
+                }
+                if (hasVerifiedSignatures(database, session)) {
+                    logger.w(
+                        "Session ${session.id}: ignoring FAILURE from ${innerEvent.pubKey.take(8)} " +
+                            "because verified signatures are already stored"
+                    )
+                    return true
+                }
                 fail(
                     database = database,
                     session = session,
@@ -1034,6 +1056,13 @@ object FrostSigningManager {
             logger.w(
                 "Session ${session.id}: refusal from ${member.take(8)}, who holds no share of " +
                     "key ${key.id}; ignoring"
+            )
+            return true
+        }
+        if (hasVerifiedSignatures(database, session)) {
+            logger.w(
+                "Session ${session.id}: ignoring decline from ${member.take(8)} " +
+                    "because verified signatures are already stored"
             )
             return true
         }
@@ -1428,13 +1457,15 @@ object FrostSigningManager {
         } catch (e: Throwable) {
             logger.e("Signing session $sessionId failed", e)
             fail(database, session, e.message ?: e::class.simpleName ?: "Unknown error")
-            broadcast(
-                database = database,
-                localChatRoom = localChatRoom,
-                session = session,
-                kind = FrostSigningEvents.FAILURE,
-                content = e.message ?: "Signing failed"
-            )
+            if (current(database, session).stage == FrostSigningStage.FAILED) {
+                broadcast(
+                    database = database,
+                    localChatRoom = localChatRoom,
+                    session = session,
+                    kind = FrostSigningEvents.FAILURE,
+                    content = e.message ?: "Signing failed"
+                )
+            }
         }
     }
 
@@ -1741,6 +1772,43 @@ object FrostSigningManager {
         val total = database.frostSigningSessionDao().countItems(session.id)
 
         return total > 0 && database.frostSigningSessionDao().countSignedItems(session.id) == total
+    }
+
+    /**
+     * Whether [member] holds a non-retired share participation in [session]'s key generation.
+     */
+    private suspend fun isParticipant(
+        database: GizaDatabase,
+        session: FrostSigningSession,
+        member: HexKey,
+    ): Boolean {
+        val key = database.dkgSessionDao().getSessionById(session.dkgSessionId) ?: return false
+        return member in participantIds(database, key, session).keys
+    }
+
+    /**
+     * Whether all items of [session] already hold valid Schnorr signatures for the group key.
+     * Once valid signatures are stored, late FAILURE or DECLINE messages must not overwrite
+     * the session to FAILED before [advance] completes it.
+     */
+    private suspend fun hasVerifiedSignatures(
+        database: GizaDatabase,
+        session: FrostSigningSession,
+    ): Boolean {
+        if (session.subject != FrostSigningSubject.EVENTS) return false
+        val items = database.frostSigningSessionDao().getItems(session.id)
+        if (items.isEmpty() || items.any { !it.isSigned() }) return false
+        return items.all { item ->
+            runCatching {
+                val sig = item.signature ?: return@runCatching false
+                val signedEvent = signedEvent(item, sig)
+                Nip01Crypto.verify(
+                    signature = sig.hexToByteArray(),
+                    hash = item.eventId.hexToByteArray(),
+                    pubKey = signedEvent.pubKey.hexToByteArray(),
+                )
+            }.getOrDefault(false)
+        }
     }
 
     /** "the event" or "3 events", for a transcript line that reads the same at either size. */
@@ -2210,14 +2278,15 @@ object FrostSigningManager {
      * Phase 5). Returns how many it approved.
      */
     suspend fun resumeVouched(database: GizaDatabase, userPublicKey: HexKey): Int {
-        var approved = 0
+        var resumed = 0
         database.frostSigningSessionDao().getOpenUnansweredSessionsFor(userPublicKey).forEach { session ->
-            if (!approveIfVouched(database, session)) return@forEach
+            val ready = isSigned(database, session) || approveIfVouched(database, session)
+            if (!ready) return@forEach
             val localChatRoom = database.chatRoomDao().findChatRoomById(session.chatRoomId) ?: return@forEach
             advance(database, localChatRoom, session.id)
-            approved += 1
+            resumed += 1
         }
-        return approved
+        return resumed
     }
 
     /** Approves [session] on its owner's behalf when [signsAsItsOwnKeyState] says this device can. */
@@ -2265,6 +2334,14 @@ object FrostSigningManager {
         // a signature that exists as one that does not.
         val current = database.frostSigningSessionDao().getSessionById(session.id) ?: session
         if (current.stage == FrostSigningStage.FAILED || current.stage == FrostSigningStage.COMPLETE) return
+        if (hasVerifiedSignatures(database, current)) {
+            runCatching { complete(database, current) }
+                .onFailure { err ->
+                    if (err is CancellationException) throw err
+                    logger.e("Session ${current.id} holds verified signatures but could not be completed during fail()", err)
+                }
+            return
+        }
 
         update(database, current) {
             it.copy(stage = FrostSigningStage.FAILED, failureReason = reason)
@@ -2774,24 +2851,26 @@ object FrostSigningManager {
      * mind.
      */
     suspend fun resumeAnswered(database: GizaDatabase, localChatRoom: LocalChatRoom) {
-        val answered = database.frostSigningSessionDao()
+        val resumable = database.frostSigningSessionDao()
             .getSessionsForChatRoom(localChatRoom.chatRoom.id)
             .filter { session ->
                 session.stage != FrostSigningStage.COMPLETE &&
                     session.stage != FrostSigningStage.FAILED &&
-                    (session.signApprovedAt != null || session.signDeclinedAt != null)
+                    (session.signApprovedAt != null ||
+                        session.signDeclinedAt != null ||
+                        isSigned(database, session))
             }
 
-        if (answered.isEmpty()) return
+        if (resumable.isEmpty()) return
 
         logger.i(
-            "Resuming ${answered.size} answered signing session(s) in " +
+            "Resuming ${resumable.size} answered or signed signing session(s) in " +
                 localChatRoom.chatRoom.id
         )
 
         // One at a time, and one failing does not stop the rest: [advance]
         // settles its own session's failure and returns.
-        answered.forEach { session -> advance(database, localChatRoom, session.id) }
+        resumable.forEach { session -> advance(database, localChatRoom, session.id) }
     }
 
     /**

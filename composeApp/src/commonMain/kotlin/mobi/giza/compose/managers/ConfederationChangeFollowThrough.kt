@@ -4,6 +4,7 @@ import co.touchlab.kermit.Logger
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.core.toHexKey
+import com.vitorpamplona.quartz.nip01Core.crypto.EventHasher
 import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.time.Clock
@@ -90,11 +91,23 @@ object ConfederationChangeFollowThrough {
         val status = ConfederationProfileManager.status(database, changeId, now.epochSeconds) ?: return@withLock null
         if (status.state != ConfederationChangeState.ENDORSED) return@withLock null
 
-        val vouchers = ConfederationSigningManager.vouchersFor(database, held, change.eventId, now.epochSeconds)
+        val vouchers = ConfederationSigningManager.vouchersFor(database, held, change, now.epochSeconds)
         if (vouchers.size < held.plan.proposal.threshold) return@withLock null
 
+        // Reopen any valid out-of-order proposal that arrived before this change's endorsement state
+        // so we join it rather than starting a duplicate crossed attempt.
+        ConfederationSigningManager.reopenDeferredProposals(database, held.confederation.id, userPublicKey, actor)
+
+        // Only count accepted attempts bound to this exact changeId and valid event hash so a rogue
+        // role holder's ingress-refused proposal (fake/withdrawn change tag, missing vouchers, or
+        // corrupted event) can neither suppress nor apply exponential backoff to this change.
         val attempts = database.confederationCeremonyDao().getAttempts(held.confederation.id, userPublicKey)
-            .filter { runCatching { Event.fromJson(it.eventJson).id }.getOrNull() == change.eventId }
+            .filter { attempt ->
+                val event = Event.fromJsonOrNull(attempt.eventJson) ?: return@filter false
+                event.id == change.eventId &&
+                    EventHasher.hashId(event.pubKey, event.createdAt, event.kind, event.tags, event.content) == change.eventId &&
+                    ConfederationSigningManager.acceptedChangeId(database, attempt) == change.id
+            }
         if (attempts.any { it.isRunning || it.stage == ConfederationSigningStage.COMPLETE }) return@withLock null
 
         val failures = attempts.filter { it.stage == ConfederationSigningStage.FAILED }
@@ -108,7 +121,7 @@ object ConfederationChangeFollowThrough {
         logger.i("Starting the confederation's signing of change ${changeId.take(8)}, place $place, after ${failures.size} failed attempt(s)")
         ConfederationSigningManager.propose(
             database, held.confederation.id, userPublicKey, change.event.kind, change.event.tags, change.event.content, actor,
-            createdAt = change.event.createdAt, vouchers = vouchers,
+            createdAt = change.event.createdAt, vouchers = vouchers, changeId = change.id,
         )
     }
 

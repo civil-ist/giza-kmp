@@ -131,15 +131,11 @@ object GovernanceGate {
                 if (requireSignature && !GovernanceStatementEvent.authorises(envelope, chatRoomId, group.epoch, change)) {
                     return refuse("the group's signature is not on this change")
                 }
-                // A disband ends the group, so no floor applies to what it leaves.
-                if (!inspection.after.currentGroupState().isDisbanded) {
-                    val floor = minimumAdmins(group) ?: 1
-                    val admins = inspection.after.currentAdminIdentities() intersect inspection.after.currentMemberIdentities()
-                    if (admins.size < floor) return refuse("it would leave fewer than $floor admins")
-                }
             }
             OwnCommitEvent.KIND -> {
-                if (!GovernanceChange.isExempt(inspection.proposals)) return refuse("only the group can sign a change like this one")
+                if (!GovernanceChange.isExempt(inspection.before, inspection.proposals)) {
+                    return refuse("only the group can sign a change like this one")
+                }
                 // Its author is its sender, which MLS has already authenticated: the
                 // inbound path holds every application message to its sender's leaf
                 // (MIP-03). So the one thing left to ask is that the sender made it.
@@ -148,6 +144,18 @@ object GovernanceGate {
                 }
             }
             else -> return refuse("it is not a commit envelope")
+        }
+
+        // Apply post-commit admin membership and floor invariants to both envelope types.
+        // A disband ends the group, so no admin invariants apply to what it leaves.
+        if (!inspection.after.currentGroupState().isDisbanded) {
+            val postAdmins = inspection.after.currentAdminIdentities().map { it.lowercase() }.toSet()
+            val postMembers = inspection.after.currentMemberIdentities().map { it.lowercase() }.toSet()
+            if (!postMembers.containsAll(postAdmins)) {
+                return refuse("it leaves an admin who is not a member of the group")
+            }
+            val floor = minimumAdmins(group) ?: 1
+            if (postAdmins.size < floor) return refuse("it would leave fewer than $floor admins")
         }
         return Result.success(inner)
     }

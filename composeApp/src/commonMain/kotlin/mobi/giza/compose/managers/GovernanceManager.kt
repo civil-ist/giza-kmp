@@ -3,9 +3,11 @@ package mobi.giza.compose.managers
 import co.touchlab.kermit.Logger
 import com.vitorpamplona.marmot.foundation.appEvents.MarmotAppEvent
 import com.vitorpamplona.marmot.groups.MlsGroupManager
+import com.vitorpamplona.marmot.groups.currentGroupState
 import com.vitorpamplona.marmot.mip03GroupMessages.GroupEventEncryption
 import com.vitorpamplona.mls.group.MlsGroup
 import com.vitorpamplona.mls.group.MlsGroupState
+import com.vitorpamplona.mls.group.PendingProposal
 import com.vitorpamplona.mls.messages.CommitResult
 import com.vitorpamplona.quartz.marmot.mip03GroupMessages.GroupEvent
 import com.vitorpamplona.quartz.nip01Core.core.Event
@@ -62,6 +64,10 @@ object GovernanceManager {
         val change: GovernanceChange,
         val commitEvent: GroupEvent,
         val epoch: Long,
+        val proposals: List<PendingProposal>,
+        val postAdmins: Set<HexKey>,
+        val postMembers: Set<HexKey>,
+        val postDisbanded: Boolean,
     )
 
     /**
@@ -89,7 +95,16 @@ object GovernanceManager {
                 nostrGroupId = routingId,
             )
         )
-        return Prepared(MlsGroupManager.StagedCommit(result, prior, copy.saveState()), change, commitEvent, live.epoch)
+        return Prepared(
+            staged = MlsGroupManager.StagedCommit(result, prior, copy.saveState()),
+            change = change,
+            commitEvent = commitEvent,
+            epoch = live.epoch,
+            proposals = proposals,
+            postAdmins = copy.currentAdminIdentitiesSet().map { it.lowercase() }.toSet(),
+            postMembers = copy.currentMemberIdentities().map { it.lowercase() }.toSet(),
+            postDisbanded = copy.currentGroupState().isDisbanded,
+        )
     }
 
     /**
@@ -118,12 +133,17 @@ object GovernanceManager {
         }
 
         val prepared = prepare(live, routingId, propose)
-        // A disband ends the group, so no floor applies to what it leaves behind.
-        val disbands = GroupLifecycleV1.COMPONENT_ID in prepared.change.components
-        GovernanceGate.minimumAdmins(live)?.takeUnless { disbands }?.let { floor ->
-            val admins = prepared.change.admins ?: live.currentAdminIdentitiesSet()
-            val remaining = admins - prepared.change.removes
-            check(remaining.size >= floor) { "A group with a shared key needs at least $floor admins. Make someone else an admin first" }
+        // A disband ends the group, so no admin invariants apply to what it leaves behind.
+        // Only an actual DISBANDED lifecycle state counts (not enablingDisbanding writing ACTIVE).
+        if (!prepared.postDisbanded) {
+            check(prepared.postMembers.containsAll(prepared.postAdmins)) {
+                "Every admin must be a current member of the group"
+            }
+            GovernanceGate.minimumAdmins(live)?.let { floor ->
+                check(prepared.postAdmins.size >= floor) {
+                    "A group with a shared key needs at least $floor admins. Make someone else an admin first"
+                }
+            }
         }
         // Admin changes and rotations take turns, and a change that owes a rotation
         // has to owe one the group can run. docs/admin-change-rotation.md, Phase 3.
@@ -207,8 +227,33 @@ object GovernanceManager {
      * commit to look.
      */
     suspend fun refusalOf(database: GizaDatabase, localChatRoom: LocalChatRoom, statement: Event): String? {
-        if (database.governanceProposalDao().getById(statement.id) != null) return null
         val group = database.marmotEngine.groupFor(localChatRoom.routingId) ?: return "this device holds no state for the group"
+        val ownProposal = database.governanceProposalDao().getById(statement.id)
+        if (ownProposal != null) {
+            if (group.epoch != ownProposal.epoch) return "it was signed for another moment in the group's history"
+            val parsed = GovernanceStatementEvent.parse(statement) ?: return "its statement cannot be read"
+            val pendingGroup = runCatching {
+                MlsGroup.restore(
+                    MlsGroupState.decodeTls(ownProposal.pendingStateHex.hexToByteArray()),
+                    com.vitorpamplona.marmot.groups.MarmotGroupPolicy,
+                )
+            }.getOrNull()
+            val postDisbanded = pendingGroup?.currentGroupState()?.isDisbanded == true
+            if (!postDisbanded) {
+                val expectedMembers = pendingGroup?.currentMemberIdentities()?.map { it.lowercase() }?.toSet()
+                    ?: ((group.currentMemberIdentities().map { it.lowercase() }.toSet() +
+                        parsed.change.adds.map { it.account.lowercase() }.toSet()) -
+                        parsed.change.removes.map { it.lowercase() }.toSet())
+                val expectedAdmins = pendingGroup?.currentAdminIdentitiesSet()?.map { it.lowercase() }?.toSet()
+                    ?: (parsed.change.admins ?: group.currentAdminIdentitiesSet()).map { it.lowercase() }.toSet()
+                if (!expectedMembers.containsAll(expectedAdmins)) {
+                    return "it leaves an admin who is not a member of the group"
+                }
+                val floor = GovernanceGate.minimumAdmins(group) ?: 1
+                if (expectedAdmins.size < floor) return "it would leave fewer than $floor admins"
+            }
+            return null
+        }
         return GovernanceGate.check(group, localChatRoom.chatRoom.id, statement, requireSignature = false).exceptionOrNull()?.message
     }
 
@@ -317,9 +362,20 @@ object GovernanceManager {
         engine.awaitSettled(routingId)
         val live = engine.groupFor(routingId) ?: return
         val prepared = prepare(live, routingId) { }
-        // Only members' own leaves are ever pooled (MIP-03), and they need nobody's
-        // signature; anything else would not be this envelope's to carry.
-        check(prepared.change == GovernanceChange()) { "Only a member's own leave can be committed without the group's signature" }
+        // Only non-admin members' own leaves are ever exempt (MIP-03), and they must
+        // preserve post-commit admin membership and floor invariants.
+        check(GovernanceChange.isExempt(live.view(), prepared.proposals) && prepared.change == GovernanceChange()) {
+            "Only a member's own leave can be committed without the group's signature"
+        }
+        if (!prepared.postDisbanded) {
+            check(prepared.postMembers.containsAll(prepared.postAdmins)) {
+                "Every admin must be a current member of the group"
+            }
+            val floor = GovernanceGate.minimumAdmins(live) ?: 1
+            check(prepared.postAdmins.size >= floor) {
+                "A group with a shared key needs at least $floor admins"
+            }
+        }
         val commitRow = MarmotCommitResult.from(
             commitEventId = prepared.commitEvent.id,
             commitResult = prepared.staged.result,
