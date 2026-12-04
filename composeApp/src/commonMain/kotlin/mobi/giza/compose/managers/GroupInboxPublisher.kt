@@ -62,7 +62,7 @@ class GroupInboxPublisher(
             owed.recipientPublicKey == null -> own + Relays.eventPublishRelaySet.map { it.url }
             own.isEmpty() -> Relays.eventPublishRelaySet.map { it.url }
             else -> own
-        }.map { it.trim() }.filter { it.startsWith("wss://") || it.startsWith("ws://") }.distinct()
+        }.mapNotNull { mobi.giza.compose.nostr.RelayUrlSecurity.normalizeAllowedRelayUrlOrNull(it)?.url }.distinct()
 
         val wire = wireEventOf(owed) ?: return false
         var accepted = false

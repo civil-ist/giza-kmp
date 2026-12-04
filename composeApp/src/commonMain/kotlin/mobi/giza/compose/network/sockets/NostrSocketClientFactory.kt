@@ -15,6 +15,7 @@ internal val defaultSocketsHttpClient by lazy {
                 ignoreUnknownKeys = true
             })
             pingIntervalMillis = 20_000
+            maxFrameSize = NostrSocketClientImpl.MAX_FRAME_BYTES
         }
     }
 }

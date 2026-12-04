@@ -43,14 +43,18 @@ object Relays {
     val yabu = RelayUrlNormalizer.normalize("wss://directory.yabu.me")
     val nostr1 = RelayUrlNormalizer.normalize("wss://profiles.nostr1.com")
 
-    private val dmRelayOverrides: List<NormalizedRelayUrl> =
-        getPlatform().env("GIZA_DM_RELAYS")
-            ?.split(",")
+    internal fun parseDmRelayOverrides(
+        raw: String?,
+        allowLoopbackCleartext: Boolean = RelayUrlSecurity.isLoopbackCleartextAllowed(),
+    ): List<NormalizedRelayUrl> =
+        raw?.split(",")
             ?.map { it.trim() }
-            ?.filter { it.startsWith("wss://", ignoreCase = true) || it.startsWith("ws://", ignoreCase = true) }
-            ?.mapNotNull { RelayUrlNormalizer.normalizeOrNull(it) }
+            ?.mapNotNull { RelayUrlSecurity.normalizeAllowedRelayUrlOrNull(it, allowLoopbackCleartext) }
             ?.distinct()
             .orEmpty()
+
+    private val dmRelayOverrides: List<NormalizedRelayUrl> =
+        parseDmRelayOverrides(getPlatform().env("GIZA_DM_RELAYS"))
 
     val bootstrapInboxRelaySet = (dmRelayOverrides + listOf(ephemeral, damus, primal, mom, nos, bitcoiner, oxtr, yabu)).toSet()
     val eventFinderRelaySet = (dmRelayOverrides + listOf(ephemeral, wine, damus, mom, primal, nos, bitcoiner, oxtr)).toSet()
