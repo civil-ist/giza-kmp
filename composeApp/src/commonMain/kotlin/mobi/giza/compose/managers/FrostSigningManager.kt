@@ -2278,14 +2278,15 @@ object FrostSigningManager {
      * Phase 5). Returns how many it approved.
      */
     suspend fun resumeVouched(database: GizaDatabase, userPublicKey: HexKey): Int {
-        var approved = 0
+        var resumed = 0
         database.frostSigningSessionDao().getOpenUnansweredSessionsFor(userPublicKey).forEach { session ->
-            if (!approveIfVouched(database, session)) return@forEach
+            val ready = isSigned(database, session) || approveIfVouched(database, session)
+            if (!ready) return@forEach
             val localChatRoom = database.chatRoomDao().findChatRoomById(session.chatRoomId) ?: return@forEach
             advance(database, localChatRoom, session.id)
-            approved += 1
+            resumed += 1
         }
-        return approved
+        return resumed
     }
 
     /** Approves [session] on its owner's behalf when [signsAsItsOwnKeyState] says this device can. */
@@ -2850,24 +2851,26 @@ object FrostSigningManager {
      * mind.
      */
     suspend fun resumeAnswered(database: GizaDatabase, localChatRoom: LocalChatRoom) {
-        val answered = database.frostSigningSessionDao()
+        val resumable = database.frostSigningSessionDao()
             .getSessionsForChatRoom(localChatRoom.chatRoom.id)
             .filter { session ->
                 session.stage != FrostSigningStage.COMPLETE &&
                     session.stage != FrostSigningStage.FAILED &&
-                    (session.signApprovedAt != null || session.signDeclinedAt != null)
+                    (session.signApprovedAt != null ||
+                        session.signDeclinedAt != null ||
+                        isSigned(database, session))
             }
 
-        if (answered.isEmpty()) return
+        if (resumable.isEmpty()) return
 
         logger.i(
-            "Resuming ${answered.size} answered signing session(s) in " +
+            "Resuming ${resumable.size} answered or signed signing session(s) in " +
                 localChatRoom.chatRoom.id
         )
 
         // One at a time, and one failing does not stop the rest: [advance]
         // settles its own session's failure and returns.
-        answered.forEach { session -> advance(database, localChatRoom, session.id) }
+        resumable.forEach { session -> advance(database, localChatRoom, session.id) }
     }
 
     /**

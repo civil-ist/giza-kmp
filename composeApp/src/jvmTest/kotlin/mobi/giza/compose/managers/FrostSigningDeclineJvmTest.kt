@@ -606,4 +606,108 @@ class FrostSigningDeclineJvmTest {
         assertTrue(transcript(ChatMessage.TYPE_FROST_FAILED).isEmpty())
         assertEquals(1, transcript(ChatMessage.TYPE_FROST_COMPLETE).size)
     }
+
+    @Test
+    fun `M3 - generation-0 ceremony with unauthorized legacy HOST_KEY row does not shift signerIds or authorize stranger FAILURE`() = runBlocking {
+        openDevice(owner = alice)
+        val key = db.dkgSessionDao().getSessionById(ceremonyId)!!
+        db.dkgSessionDao().upsert(
+            key.copy(participantPublicKeys = DkgSession.formatParticipants(setOf(alice, bob, carol)))
+        )
+        // Inject a pre-upgrade unauthorized HOST_KEY row whose host key sorts BEFORE alice/bob/carol.
+        db.dkgSessionDao().upsert(
+            DkgParticipantMessage(
+                sessionId = ceremonyId,
+                participantPublicKey = stranger,
+                kind = DkgRitualEvents.HOST_KEY,
+                payload = "00".padEnd(66, '0'),
+            )
+        )
+
+        val updatedKey = db.dkgSessionDao().getSessionById(ceremonyId)!!
+        val shares = assertNotNull(ShareGenerations.at(db, updatedKey, 0))
+        assertEquals(mapOf(alice to 0, bob to 1, carol to 2), shares.signerIds)
+        assertEquals(mapOf(alice to 0, bob to 1, carol to 2), shares.participantIds)
+        assertFalse(stranger in shares.participantIds)
+
+        val session = propose()
+        receive(session.id, FrostSigningEvents.FAILURE, stranger, "Spoofed abort via legacy HOST_KEY")
+        assertEquals(FrostSigningStage.COLLECTING_NONCES, session(session.id).stage)
+        assertNull(session(session.id).failureReason)
+        assertTrue(transcript(ChatMessage.TYPE_FROST_FAILED).isEmpty())
+    }
+
+    @Test
+    fun `M3 - crash-then-resume completes unanswered open sessions holding verified signatures`() = runBlocking {
+        // 1. Room resume sweep (`resumeAnswered`) completes an unanswered signed session.
+        openDevice(owner = bob)
+        val session1 = proposalArrivedAt(bob)
+        val derived = SharedKeyDerivation.derive(thresholdPublicKey)
+        val groupSecret = PrivateKey(ByteVector32("1c0ffee0000000000000000000000000000000000000000000000000000000a1"))
+        val tweakedSecret = derived.tweaks.fold(groupSecret) { key, tweak ->
+            val evenKey = if (key.publicKey().isEven()) key else -key
+            evenKey + PrivateKey(tweak)
+        }
+        val createdAt1 = Clock.System.now().epochSeconds
+        val id1 = com.vitorpamplona.quartz.nip01Core.crypto.EventHasher.hashId(
+            derived.hex, createdAt1, 1, emptyArray(), "Signed before crash (room resume)"
+        )
+        val event1 = Event(id1, derived.hex, createdAt1, 1, emptyArray(), "Signed before crash (room resume)", "")
+        val sig1 = com.vitorpamplona.quartz.nip01Core.crypto.Nip01Crypto.sign(
+            data = id1.hexToByteArray(),
+            privKey = tweakedSecret.value.toByteArray(),
+        ).toHex()
+        val item1 = db.frostSigningSessionDao().getItems(session1.id).single()
+        db.frostSigningSessionDao().upsertItems(
+            listOf(item1.copy(unsignedEventJson = event1.toJson(), eventId = id1, signature = sig1))
+        )
+
+        assertNull(session(session1.id).signApprovedAt)
+        assertNull(session(session1.id).signDeclinedAt)
+        assertFalse(FrostSigningManager.isAwaitingApproval(session(session1.id), db.frostSigningSessionDao().getItems(session1.id)))
+
+        FrostSigningManager.resumeAnswered(db, room)
+        assertEquals(FrostSigningStage.COMPLETE, session(session1.id).stage, "resumeAnswered must complete unanswered signed sessions")
+        assertTrue(transcript(ChatMessage.TYPE_FROST_FAILED).isEmpty())
+        assertEquals(1, transcript(ChatMessage.TYPE_FROST_COMPLETE).size)
+
+        // 2. Global startup sweep (`resumeVouched`) also completes an unanswered signed session.
+        val session2 = FrostSigningSession(
+            id = "t".repeat(64),
+            chatRoomId = roomId,
+            coordinatorPublicKey = alice,
+            userPublicKey = bob,
+            dkgSessionId = ceremonyId,
+            threshold = threshold,
+            participantCount = participants,
+            signerId = members.indexOf(bob),
+            derivationPath = SharedKeyDerivation.formatPath(SharedKeyDerivation.MARMOT_ADMIN_GROUP_PATH),
+        )
+        val createdAt2 = createdAt1 + 1
+        val id2 = com.vitorpamplona.quartz.nip01Core.crypto.EventHasher.hashId(
+            derived.hex, createdAt2, 1, emptyArray(), "Signed before crash (global resume)"
+        )
+        val event2 = Event(id2, derived.hex, createdAt2, 1, emptyArray(), "Signed before crash (global resume)", "")
+        val sig2 = com.vitorpamplona.quartz.nip01Core.crypto.Nip01Crypto.sign(
+            data = id2.hexToByteArray(),
+            privKey = tweakedSecret.value.toByteArray(),
+        ).toHex()
+        db.frostSigningSessionDao().upsert(session2)
+        db.frostSigningSessionDao().upsertItems(
+            listOf(
+                FrostSigningItem(
+                    sessionId = session2.id,
+                    itemIndex = 0,
+                    unsignedEventJson = event2.toJson(),
+                    eventId = id2,
+                    nonceRandom = "f".repeat(64),
+                    signature = sig2,
+                )
+            )
+        )
+
+        val resumed = FrostSigningManager.resumeVouched(db, bob)
+        assertEquals(1, resumed)
+        assertEquals(FrostSigningStage.COMPLETE, session(session2.id).stage, "resumeVouched must complete unanswered signed sessions")
+    }
 }

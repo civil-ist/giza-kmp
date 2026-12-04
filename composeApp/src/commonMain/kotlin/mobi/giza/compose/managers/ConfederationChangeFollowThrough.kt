@@ -98,15 +98,15 @@ object ConfederationChangeFollowThrough {
         // so we join it rather than starting a duplicate crossed attempt.
         ConfederationSigningManager.reopenDeferredProposals(database, held.confederation.id, userPublicKey, actor)
 
-        // Only count attempts bound to this exact changeId and valid event hash so a rogue role
-        // holder's refused proposal carrying a fake/withdrawn change tag or corrupted event can
-        // neither suppress nor apply backoff to this legitimate change.
+        // Only count accepted attempts bound to this exact changeId and valid event hash so a rogue
+        // role holder's ingress-refused proposal (fake/withdrawn change tag, missing vouchers, or
+        // corrupted event) can neither suppress nor apply exponential backoff to this change.
         val attempts = database.confederationCeremonyDao().getAttempts(held.confederation.id, userPublicKey)
             .filter { attempt ->
                 val event = Event.fromJsonOrNull(attempt.eventJson) ?: return@filter false
                 event.id == change.eventId &&
                     EventHasher.hashId(event.pubKey, event.createdAt, event.kind, event.tags, event.content) == change.eventId &&
-                    ConfederationSigningManager.attemptChangeId(database, attempt.id) == change.id
+                    ConfederationSigningManager.acceptedChangeId(database, attempt) == change.id
             }
         if (attempts.any { it.isRunning || it.stage == ConfederationSigningStage.COMPLETE }) return@withLock null
 

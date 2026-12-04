@@ -278,10 +278,34 @@ object ConfederationSigningManager {
         return parsedIds.singleOrNull()
     }
 
-    internal suspend fun attemptChangeId(database: GizaDatabase, attemptId: String): HexKey? =
-        resolveAttemptChangeId(database, attemptId)
+    /**
+     * The exact `changeId` this [attempt] was accepted under, or `null` if [attempt] was refused
+     * at ingress (never entered signing). Reads the durable `PROPOSAL` signing-message row first
+     * so `sweepHeard()` deleting `ConfederationSigningHeard` for `FAILED` attempts preserves
+     * exponential backoff for genuine operational failures.
+     */
+    internal suspend fun acceptedChangeId(database: GizaDatabase, attempt: ConfederationSigningAttempt): HexKey? {
+        val durable = database.confederationCeremonyDao()
+            .getSigningMessage(attempt.id, attempt.proposerPublicKey, ConfederationSigningEvents.PROPOSAL)
+            ?.payload
+            ?.takeIf(ConfederationKinds::isHex32)
+        if (durable != null) return durable
+        // Pre-upgrade fallback: exclude ingress-refused rows that never accepted the proposal.
+        if (attempt.stage == ConfederationSigningStage.FAILED && attempt.approvedAt == null && attempt.declinedAt != null) {
+            return null
+        }
+        return resolveAttemptChangeId(database, attempt.id)
+    }
 
     private suspend fun resolveAttemptChangeId(database: GizaDatabase, attemptId: String): HexKey? {
+        val attempt = database.confederationCeremonyDao().getAttempt(attemptId)
+        if (attempt != null) {
+            val durable = database.confederationCeremonyDao()
+                .getSigningMessage(attempt.id, attempt.proposerPublicKey, ConfederationSigningEvents.PROPOSAL)
+                ?.payload
+                ?.takeIf(ConfederationKinds::isHex32)
+            if (durable != null) return durable
+        }
         val proposal = database.confederationCeremonyDao().getHeardForSession(attemptId)
             .firstOrNull { it.kind == ConfederationSigningEvents.PROPOSAL }
             ?.let { Event.fromJsonOrNull(it.eventJson) }
@@ -464,7 +488,7 @@ object ConfederationSigningManager {
                 )
             )
             database.confederationCeremonyDao().insertSigningMessage(
-                ConfederationSigningMessage(attempt.id, attempt.userPublicKey, ConfederationSigningEvents.PROPOSAL, proposalContent)
+                ConfederationSigningMessage(attempt.id, attempt.userPublicKey, ConfederationSigningEvents.PROPOSAL, resolvedChangeId)
             )
         }
         publishAvailabilityByGroup(database, sender, attempt, held, carried.map { it.pubKey }.toSet())
@@ -743,7 +767,12 @@ object ConfederationSigningManager {
             return database.confederationCeremonyDao().getAttempt(attemptId)
         }
         val change = ConfederationProfileManager.change(database, resolvedChangeId!!) ?: return null
-        database.confederationCeremonyDao().upsertAttempt(attempt)
+        database.withWriteTransaction {
+            database.confederationCeremonyDao().upsertAttempt(attempt)
+            database.confederationCeremonyDao().insertSigningMessage(
+                ConfederationSigningMessage(attempt.id, attempt.proposerPublicKey, ConfederationSigningEvents.PROPOSAL, resolvedChangeId)
+            )
+        }
         // Nobody is asked: each seat's group has already said, by its voucher or by not giving one
         // (docs/confederation-profile.md, D5; docs/confederation-proposals.md).
         val vouchers = vouchersFor(database, held, change, now)

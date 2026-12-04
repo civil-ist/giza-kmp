@@ -937,6 +937,94 @@ class ConfederationSigningJvmTest {
         }
     }
 
+    @Test
+    fun `M4 - exact-change ingress refusal with no vouchers causes zero backoff while operational failure preserves backoff across sweepHeard`() {
+        // Part 1: Before vouchers arrive, a rogue role holder sends an exact-change PROPOSAL carrying
+        // no vouchers (ingress refusal). Once vouchers arrive, follow-through must start immediately
+        // with zero backoff penalty.
+        val change1 = endorsedChange(content = "Exact-change ingress refusal test", kind = TextNoteEvent.KIND)
+        val attacker = devices.values.last()
+        val refusedAttemptId = "1234abcd".repeat(8)
+        val refusedTags = arrayOf(
+            ConfederationSigningEvents.sessionTag(refusedAttemptId),
+            ConfederationSigningEvents.confederationTag(confederation.id),
+            ConfederationSigningEvents.changeTag(change1.id),
+        )
+        val refusedContent = change1.event.toJson()
+        val refusedId = com.vitorpamplona.quartz.nip01Core.crypto.EventHasher.hashId(
+            attacker.person, now, ConfederationSigningEvents.PROPOSAL, refusedTags, refusedContent
+        )
+        val refusedProposal = Event(
+            id = refusedId,
+            pubKey = attacker.person,
+            createdAt = now,
+            kind = ConfederationSigningEvents.PROPOSAL,
+            tags = refusedTags,
+            content = refusedContent,
+            sig = com.vitorpamplona.quartz.nip01Core.crypto.Nip01Crypto.sign(
+                refusedId.hexToByteArray(), attacker.nsec
+            ).toHex(),
+        )
+        val refusedEnvelope = Event(
+            id = "f".repeat(64),
+            pubKey = attacker.person,
+            createdAt = now,
+            kind = ConfederationSigningEvents.CARRIED,
+            tags = arrayOf(ConfederationSigningEvents.confederationTag(confederation.id)),
+            content = ConfederationSigningEvents.encodeCarried(listOf(refusedProposal)),
+            sig = "",
+        )
+        val vouchers1 = listOf(0, 1, 2).map { voucher(change1, it) }
+        runBlocking {
+            devices.values.forEach { d ->
+                ConfederationSigningManager.receiveFromInbox(d.db, groups[0], refusedEnvelope, d.person, d.nsec)
+                val row = assertNotNull(d.db.confederationCeremonyDao().getAttempt(refusedAttemptId))
+                assertEquals(ConfederationSigningStage.FAILED, row.stage)
+                assertEquals(null, ConfederationSigningManager.acceptedChangeId(d.db, row))
+            }
+            devices.values.forEach { d ->
+                vouchers1.forEach { ConfederationProfileManager.recordVoucher(d.db, it) }
+            }
+        }
+        val started = sweep(at = Clock.System.now())
+        assertEquals(1, started.size, "ingress-refused proposal must not trigger exponential backoff")
+        pump()
+        attempts(started.single().id).forEach { (person, a) ->
+            assertEquals(ConfederationSigningStage.COMPLETE, a?.stage, "${person.take(6)}: ${a?.failureReason}")
+        }
+
+        // Part 2: A genuine accepted attempt that fails operationally MUST retain its changeId and
+        // enforce backoff even after sweepHeard() deletes ConfederationSigningHeard for FAILED attempts.
+        val change2 = endorsedChange(content = "Operational failure backoff across sweepHeard", kind = TextNoteEvent.KIND)
+        val vouchers2 = listOf(0, 1, 2).map { voucher(change2, it) }
+        val firstInOrder = order.first()
+        val failedAttempt = runBlocking {
+            devices.values.forEach { d -> vouchers2.forEach { ConfederationProfileManager.recordVoucher(d.db, it) } }
+            val a = ConfederationSigningManager.propose(
+                firstInOrder.db, confederation.id, firstInOrder.person, TextNoteEvent.KIND, emptyArray(),
+                change2.event.content, firstInOrder.nsec, change2.event.createdAt, vouchers2, changeId = change2.id,
+            )
+            // Simulate operational failure (e.g. lost nonce after restart) and heard-table sweep.
+            firstInOrder.db.confederationCeremonyDao().upsertAttempt(
+                a.copy(stage = ConfederationSigningStage.FAILED, failureReason = "restarted while signing", updatedAt = Clock.System.now())
+            )
+            firstInOrder.db.confederationCeremonyDao().sweepHeard(Clock.System.now())
+            assertEquals(
+                emptyList(),
+                firstInOrder.db.confederationCeremonyDao().getHeardForSession(a.id),
+                "sweepHeard should have removed ConfederationSigningHeard rows for the failed attempt",
+            )
+            a
+        }
+        val retryTooEarly = runBlocking {
+            ConfederationChangeFollowThrough.takeNextStep(
+                firstInOrder.db, change2.id, firstInOrder.person, firstInOrder.nsec,
+                now = Clock.System.now() + kotlin.time.Duration.parse("1m"),
+            )
+        }
+        assertEquals(null, retryTooEarly, "operational failure backoff must survive sweepHeard() (${failedAttempt.id})")
+    }
+
     private companion object {
         const val INBOX_WAY = "inbox-way"
     }
