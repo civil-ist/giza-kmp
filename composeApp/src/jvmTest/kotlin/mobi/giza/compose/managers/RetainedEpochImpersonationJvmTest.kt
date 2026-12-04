@@ -633,4 +633,148 @@ class RetainedEpochImpersonationJvmTest {
             "Canonical state must have swapped to Branch B during the mid-call settlement",
         )
     }
+
+    @Test
+    fun `no-probe concurrent advance N to A(N+1) to B(N+1) rejects mixed B-outer and forged A-inner application message`(): Unit = runBlocking {
+        // Build epoch 0 -> epoch 1 (N) with Alice, Bob, Observer; then fork at N into
+        // competing epoch 2 (N+1) commits A(2) (adds attacker at leaf L) and B(2) (adds victim at leaf L).
+        val alice = NostrSignerInternal(KeyPair())
+        val bob = NostrSignerInternal(KeyPair())
+        val observer = NostrSignerInternal(KeyPair())
+        val attacker = NostrSignerInternal(KeyPair())
+        val victimMember = NostrSignerInternal(KeyPair())
+
+        val routingBytes = RandomInstance.bytes(32)
+        val routingId = routingBytes.toHexKey()
+
+        val aliceBase = CurrentProfileGroupFactory.createGroup(
+            signer = alice,
+            nostrGroupId = routingBytes,
+            relays = listOf(relay),
+            profile = GroupProfileV1(name = "mixed-outer-inner", description = ""),
+            additionalAdmins = listOf(bob.keyPair.pubKey),
+        )
+        val bobKp = CurrentProfileGroupFactory.createKeyPackage(bob)
+        val observerKp = CurrentProfileGroupFactory.createKeyPackage(observer)
+        val founding = aliceBase.addMembers(listOf(bobKp.keyPackage.toTlsBytes(), observerKp.keyPackage.toTlsBytes()))
+        val bobBase = MlsGroup.processWelcome(founding.welcomeBytes!!, bobKp, MarmotGroupPolicy)
+        val observerAtN = MlsGroup.processWelcome(founding.welcomeBytes!!, observerKp, MarmotGroupPolicy)
+        val aliceStateAtN = aliceBase.saveState()
+        val stateAtN = observerAtN.saveState()
+
+        // Epoch N+1 branches: A(2) and B(2), both at epoch 2 with shared leaf index L.
+        val attackerKp = CurrentProfileGroupFactory.createKeyPackage(attacker)
+        val victimKp = CurrentProfileGroupFactory.createKeyPackage(victimMember)
+        val commitA = aliceBase.addMember(attackerKp.keyPackage.toTlsBytes())
+        val commitB = bobBase.addMember(victimKp.keyPackage.toTlsBytes())
+        val groupA = MlsGroup.processWelcome(commitA.welcomeBytes!!, attackerKp, MarmotGroupPolicy)
+        val groupB = MlsGroup.processWelcome(commitB.welcomeBytes!!, victimKp, MarmotGroupPolicy)
+        val victimHex = victimMember.pubKey.lowercase()
+        val victimLeafOnB = groupB.members()
+            .first { groupB.memberIdentityHex(it.first).equals(victimHex, ignoreCase = true) }
+            .first
+
+        // Build the mixed forgery:
+        // - Outer NIP-44 layer encrypted under B(N+1)'s exporter secret
+        // - Inner MLS PrivateMessage encrypted under A(N+1)'s symmetric secrets with a BOGUS
+        //   signature, claiming victimLeafOnB and inner pubkey = victimHex.
+        val mixedForgery = forgeApplicationGroupEvent(
+            routingId = routingId,
+            mlsGroupId = groupA.groupId,
+            retained = groupA.retainedSecrets(),
+            outerExporterKey = groupB.exporterSecret(),
+            spoofedLeafIndex = victimLeafOnB,
+            spoofedAuthorHex = victimHex,
+            forgedText = "forged A-inner wrapped in B-outer",
+            generation = 5,
+        )
+
+        // Prepare Observer's epoch-N manager + inbound processor with an open pass at epoch N,
+        // and simulate a concurrent out-of-band N -> A(N+1) -> B(N+1) (retaining A) transition
+        // inside inbound.processGroupEvent right after the guard's pre-inbound snapshot at N.
+        val observerManager = MlsGroupManager(inMemoryMlsStateStore())
+        observerManager.adoptGroup(routingId, MlsGroup.restore(stateAtN, MarmotGroupPolicy))
+
+        // Build observer states for A(N+1) and B(N+1) by applying commitA and commitB to copies of stateAtN.
+        val observerOnA = MlsGroup.restore(stateAtN, MarmotGroupPolicy).apply {
+            processMessage(commitA.framedCommitBytes)
+        }
+        val observerOnB = MlsGroup.restore(stateAtN, MarmotGroupPolicy).apply {
+            processMessage(commitB.framedCommitBytes)
+        }
+
+        // First prove the unguarded library path accepts this mixed B-outer / forged A-inner frame
+        // once canonical is B(N+1) and A(N+1) is retained.
+        val unguardedManager = MlsGroupManager(inMemoryMlsStateStore())
+        unguardedManager.adoptGroup(routingId, MlsGroup.restore(observerOnA.saveState(), MarmotGroupPolicy))
+        unguardedManager.installState(routingId, observerOnB.saveState())
+        val unguardedInbound = MarmotInboundProcessor(unguardedManager, KeyPackageRotationManager())
+        val unguardedResult = assertIs<GroupEventResult.ApplicationMessage>(
+            unguardedInbound.processGroupEvent(mixedForgery),
+            "Precondition: unguarded inbound must accept the mixed B-outer / forged A-inner frame via retained A",
+        )
+        assertEquals(groupB.epoch, unguardedResult.epoch)
+        assertEquals(victimLeafOnB, unguardedResult.senderLeafIndex)
+
+        // Now exercise RetainedEpochAppGuard with concurrent N -> A(N+1) -> B(N+1) firing
+        // between the guard's snapshot at N (no probe match) and inbound's decryption.
+        val baseTime = 3_000_000L
+        var armed = false
+        val clockReads = AtomicInteger(0)
+        val convergence = MarmotConvergenceEngine(
+            observerManager,
+            ConvergencePolicy.V1,
+            {
+                if (!armed) {
+                    baseTime
+                } else {
+                    val read = clockReads.getAndIncrement()
+                    if (read == 1) {
+                        // Fires inside inbound.processGroupEvent -> convergence.settleIfDue
+                        // right AFTER the guard took its epoch-N snapshot and skipped probing.
+                        runBlocking<Unit> {
+                            observerManager.installState(routingId, observerOnA.saveState())
+                            observerManager.installState(routingId, observerOnB.saveState())
+                        }
+                    }
+                    baseTime + 1L
+                }
+            },
+        )
+        val observerInbound = MarmotInboundProcessor(observerManager, KeyPackageRotationManager(), convergence)
+        observerInbound.trackGroup(routingId)
+
+        // Open a pending convergence pass on routingId so settleIfDue invokes our clock callback,
+        // then reset observerManager to epoch N (1) before arming the concurrent N -> A(2) -> B(2) hook.
+        val aliceUpdate = MlsGroup.restore(aliceStateAtN, MarmotGroupPolicy).commit()
+        val aliceUpdateEvent = buildGroupEventFromMlsBytes(
+            routingId = routingId,
+            mlsBytes = aliceUpdate.framedCommitBytes,
+            exporterKey = aliceUpdate.preCommitExporterSecret,
+        )
+        val competingCommitAEvent = buildGroupEventFromMlsBytes(
+            routingId = routingId,
+            mlsBytes = commitA.framedCommitBytes,
+            exporterKey = commitA.preCommitExporterSecret,
+        )
+        assertIs<GroupEventResult.CommitProcessed>(observerInbound.processGroupEvent(aliceUpdateEvent))
+        observerInbound.processGroupEvent(competingCommitAEvent)
+        observerManager.installState(routingId, stateAtN)
+        assertEquals(1L, observerManager.getGroup(routingId)!!.epoch)
+        assertNotNull(observerInbound.openConvergencePasses()[routingId])
+
+        armed = true
+        val guardedResult = RetainedEpochAppGuard.processGroupEventVerified(
+            groupManager = observerManager,
+            inbound = observerInbound,
+            groupEvent = mixedForgery,
+        )
+        val error = assertIs<GroupEventResult.Error>(guardedResult)
+        assertEquals(RetainedEpochAppGuard.REJECTION_REASON, error.message)
+        assertEquals(2L, observerManager.getGroup(routingId)!!.epoch)
+        assertTrue(
+            observerManager.getGroup(routingId)!!.exporterSecret().contentEquals(groupB.exporterSecret()),
+            "Postcondition: concurrent N -> A(N+1) -> B(N+1) must have occurred mid-call",
+        )
+    }
 }
