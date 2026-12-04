@@ -59,6 +59,10 @@ class ConfederationPublisher(
         val targets = (Relays.eventPublishRelaySet.map { it.url } + repository.extraRelaysFor(event))
             .mapNotNull { mobi.giza.compose.nostr.RelayUrlSecurity.normalizeAllowedRelayUrlOrNull(it)?.url }
             .distinct()
+        if (targets.isEmpty()) {
+            logger.w("Refusing to send confederation event ${event.id.take(8)}: no allowed relay URLs")
+            return false
+        }
         val wire = wireEventOf(event)
         var accepted = false
         try {

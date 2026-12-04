@@ -63,6 +63,10 @@ class GroupInboxPublisher(
             own.isEmpty() -> Relays.eventPublishRelaySet.map { it.url }
             else -> own
         }.mapNotNull { mobi.giza.compose.nostr.RelayUrlSecurity.normalizeAllowedRelayUrlOrNull(it)?.url }.distinct()
+        if (targets.isEmpty()) {
+            logger.w("Refusing to send inbox event ${owed.eventId.take(8)}: no allowed relay URLs")
+            return false
+        }
 
         val wire = wireEventOf(owed) ?: return false
         var accepted = false
