@@ -9,6 +9,7 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.nio.file.attribute.PosixFilePermissions
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
@@ -41,6 +42,22 @@ data class StoredOutboundPublish(
 )
 
 @Serializable
+data class StoredApprovalPrompt(
+    @SerialName("room_id") val roomId: String,
+    @SerialName("agent_pubkey") val agentPubkey: String,
+    @SerialName("request_id") val requestId: String,
+    @SerialName("prompt_event_id") val promptEventId: String,
+    @SerialName("command_hash") val commandHash: String,
+    val choices: List<String>,
+    @SerialName("created_at") val createdAt: Long,
+    @SerialName("expires_at") val expiresAt: Long,
+    val settled: Boolean = false,
+    @SerialName("settled_by") val settledBy: String? = null,
+    @SerialName("settled_choice") val settledChoice: String? = null,
+    @SerialName("settled_event_id") val settledEventId: String? = null,
+)
+
+@Serializable
 private data class PersistedBridgeIndex(
     val version: Int = 1,
     val groups: Map<String, String> = emptyMap(),
@@ -50,6 +67,7 @@ private data class PersistedBridgeIndex(
     val rooms: Map<String, StoredRoomMapping> = emptyMap(),
     val processedEventIds: List<String> = emptyList(),
     val pendingPublishes: List<StoredOutboundPublish> = emptyList(),
+    val approvalPrompts: List<StoredApprovalPrompt> = emptyList(),
 )
 
 /**
@@ -181,8 +199,77 @@ class BridgeMlsStateStore(
 
     fun pendingPublishes(): List<StoredOutboundPublish> = state.pendingPublishes
 
+    fun saveApprovalPrompt(prompt: StoredApprovalPrompt) {
+        val updated = (state.approvalPrompts.filterNot {
+            it.promptEventId.equals(prompt.promptEventId, ignoreCase = true)
+        } + prompt).takeLast(MAX_APPROVAL_PROMPTS)
+        state = state.copy(approvalPrompts = updated)
+        persist()
+    }
+
+    fun approvalPrompts(): List<StoredApprovalPrompt> = state.approvalPrompts
+
+    fun hasActiveApprovalPrompt(
+        roomId: HexKey,
+        agentPubkey: HexKey,
+        promptEventId: HexKey? = null,
+        requestId: String? = null,
+        nowEpochSec: Long,
+    ): Boolean = state.approvalPrompts.any { prompt ->
+        !prompt.settled &&
+            nowEpochSec < prompt.expiresAt &&
+            prompt.roomId.equals(roomId, ignoreCase = true) &&
+            prompt.agentPubkey.equals(agentPubkey, ignoreCase = true) &&
+            (promptEventId == null || prompt.promptEventId.equals(promptEventId, ignoreCase = true)) &&
+            (requestId == null || prompt.requestId == requestId)
+    }
+
+    /**
+     * Atomically validates and settles a live persisted approval prompt once.
+     * Caller MUST hold [BridgeProfileEngine.mutex].
+     */
+    fun trySettleApprovalPrompt(
+        roomId: HexKey,
+        agentPubkey: HexKey,
+        requestId: String,
+        promptEventId: HexKey,
+        choice: String,
+        deciderPubkey: HexKey,
+        replyEventId: HexKey,
+        nowEpochSec: Long,
+        replyCreatedAt: Long,
+    ): StoredApprovalPrompt? {
+        val normalizedChoice = choice.trim().lowercase()
+        val idx = state.approvalPrompts.indexOfFirst { prompt ->
+            prompt.roomId.equals(roomId, ignoreCase = true) &&
+                prompt.agentPubkey.equals(agentPubkey, ignoreCase = true) &&
+                prompt.requestId == requestId &&
+                prompt.promptEventId.equals(promptEventId, ignoreCase = true)
+        }
+        if (idx < 0) return null
+        val prompt = state.approvalPrompts[idx]
+        if (prompt.settled) return null
+        if (normalizedChoice !in prompt.choices) return null
+        if (nowEpochSec >= prompt.expiresAt || replyCreatedAt >= prompt.expiresAt) return null
+        if (replyCreatedAt < prompt.createdAt - APPROVAL_CLOCK_SKEW_SECONDS) return null
+
+        val settled = prompt.copy(
+            settled = true,
+            settledBy = deciderPubkey.lowercase(),
+            settledChoice = normalizedChoice,
+            settledEventId = replyEventId.lowercase(),
+        )
+        val updated = state.approvalPrompts.toMutableList()
+        updated[idx] = settled
+        state = state.copy(approvalPrompts = updated)
+        persist()
+        return settled
+    }
+
     companion object {
         private const val MAX_PROCESSED_EVENTS = 4096
         private const val MAX_PENDING_PUBLISHES = 512
+        private const val MAX_APPROVAL_PROMPTS = 256
+        private const val APPROVAL_CLOCK_SKEW_SECONDS = 300L
     }
 }

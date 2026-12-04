@@ -1,0 +1,513 @@
+package mobi.giza.bridge
+
+import com.vitorpamplona.crypto.random.RandomInstance
+import com.vitorpamplona.marmot.appComponents.CurrentProfileGroupFactory
+import com.vitorpamplona.marmot.appComponents.GroupProfileV1
+import com.vitorpamplona.marmot.foundation.appEvents.MarmotAppEvent
+import com.vitorpamplona.marmot.mip00KeyPackages.KeyPackageUtils
+import com.vitorpamplona.marmot.mip03GroupMessages.GroupEventEncryption
+import com.vitorpamplona.quartz.marmot.mip00KeyPackages.KeyPackageEvent
+import com.vitorpamplona.quartz.marmot.mip02Welcome.WelcomeEvent
+import com.vitorpamplona.quartz.marmot.mip03GroupMessages.GroupEvent
+import com.vitorpamplona.quartz.nip01Core.core.Event
+import com.vitorpamplona.quartz.nip01Core.core.HexKey
+import com.vitorpamplona.quartz.nip01Core.core.toHexKey
+import com.vitorpamplona.quartz.nip01Core.crypto.EventHasher
+import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
+import com.vitorpamplona.quartz.nip01Core.relay.normalizer.RelayUrlNormalizer
+import com.vitorpamplona.quartz.nip01Core.signers.EventTemplate
+import com.vitorpamplona.quartz.nip01Core.signers.NostrSigner
+import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerInternal
+import com.vitorpamplona.quartz.nip59Giftwrap.rumors.RumorAssembler
+import com.vitorpamplona.quartz.nip59Giftwrap.seals.SealEvent
+import com.vitorpamplona.quartz.nip59Giftwrap.wraps.GiftWrapEvent
+import com.vitorpamplona.quartz.nipC7Chats.ChatEvent
+import com.vitorpamplona.quartz.utils.TimeUtils
+import java.io.BufferedReader
+import java.io.BufferedWriter
+import java.net.StandardProtocolFamily
+import java.net.UnixDomainSocketAddress
+import java.nio.channels.Channels
+import java.nio.channels.SocketChannel
+import java.nio.charset.StandardCharsets
+import java.nio.file.Files
+import java.nio.file.Path
+import java.util.concurrent.CopyOnWriteArrayList
+import kotlin.io.encoding.Base64
+import kotlin.io.encoding.ExperimentalEncodingApi
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import mobi.giza.compose.extensions.exporterSecret
+import mobi.giza.compose.managers.roomId
+import mobi.giza.compose.managers.routingId
+
+/**
+ * Security hardening tests for PR 3:
+ * - H4: Command approvals bound to live persisted prompt, command hash, offered choices, expiry, and single-use settlement
+ * - M1: `reload_profile` atomically replaces engine on config/key/allowlist change and fails closed on invalid/recreate configs
+ * - M5: Bridge NIP-17 protocol wraps carry NIP-40 expiration and reject expired/malformed/stale protocol rumors
+ * - M6: Relay `EVENT` frames are strictly bound to receiving relay URL, auth pubkey, and subscription filters
+ */
+@OptIn(ExperimentalEncodingApi::class)
+class BridgeSecurityHardeningTest {
+
+    private class RecordingTransport : BridgeNostrTransport {
+        val published = CopyOnWriteArrayList<Event>()
+        val removedSubscriptions = CopyOnWriteArrayList<String>()
+        override fun connectedRelayCount(): Int = 1
+        override suspend fun ensureRelays(relays: Collection<String>) = Unit
+        override suspend fun publish(event: Event, relays: Collection<String>, signer: NostrSigner?): Int {
+            published += event
+            return 1
+        }
+        override suspend fun updateSubscription(
+            subscriptionId: String,
+            relays: Collection<String>,
+            filters: List<BridgeSubscriptionFilter>,
+            signer: NostrSigner?,
+            onReconnect: (suspend () -> Unit)?,
+            onEvent: suspend (Event) -> Unit,
+        ) = Unit
+        override suspend fun removeSubscription(subscriptionId: String) {
+            removedSubscriptions += subscriptionId
+        }
+        override suspend fun close() = Unit
+    }
+
+    private suspend fun buildWelcomeWrap(
+        inviter: NostrSignerInternal,
+        recipientPubkey: HexKey,
+        welcomeBytes: ByteArray,
+        kpEventId: HexKey,
+        relay: String,
+    ): GiftWrapEvent {
+        val rumor = RumorAssembler.assembleRumor(
+            pubKey = inviter.pubKey,
+            ev = WelcomeEvent.build(
+                welcomeBase64 = Base64.encode(welcomeBytes),
+                keyPackageEventId = kpEventId,
+                relays = listOf(RelayUrlNormalizer.normalize(relay)),
+                createdAt = TimeUtils.now(),
+            ),
+        )
+        val seal = SealEvent.create(event = rumor, encryptTo = recipientPubkey, signer = inviter)
+        return GiftWrapEvent.create(seal, recipientPubkey)
+    }
+
+    @Test
+    fun `H4 bridge binds approval replies to live persisted prompt, offered choices, expiry, command hash, and single-use`() = runBlocking {
+        val tempDir = Files.createTempDirectory("giza-bridge-h4-")
+        try {
+            val transport = RecordingTransport()
+            val kemal = NostrSignerInternal(KeyPair())
+            val kemalHex = kemal.pubKey.lowercase()
+            val relay = "wss://relay.twentyone.ist"
+            val group = CurrentProfileGroupFactory.createGroup(
+                signer = kemal,
+                nostrGroupId = RandomInstance.bytes(32),
+                relays = listOf(relay),
+                profile = GroupProfileV1(name = "H4 Room", description = ""),
+            )
+            val roomId = group.roomId().lowercase()
+            val delivered = mutableListOf<BridgeInboundMessage>()
+            val agentKey = KeyPair()
+            val cfg = BridgeProfileConfig(
+                name = "hermes-h4",
+                privateKeyHex = agentKey.privKey!!.toHexKey(),
+                relays = listOf(relay),
+                allowedUsersHex = setOf(kemalHex),
+                allowedGroupsHex = setOf(roomId),
+                requireMention = true,
+                stateDir = tempDir.resolve("state"),
+            )
+            val engine = BridgeProfileEngine(cfg, transport, onInboundMessage = { delivered += it })
+            engine.start()
+            val kpEvent = transport.published.filterIsInstance<KeyPackageEvent>().last()
+            val kpBytes = KeyPackageUtils.decodeKeyPackage(Base64.decode(kpEvent.content)).toTlsBytes()
+            val addRes = group.addMember(kpBytes)
+            assertNotNull(engine.handleGiftWrap(buildWelcomeWrap(kemal, engine.pubkeyHex, addRes.welcomeBytes!!, kpEvent.id, relay)))
+
+            suspend fun sendReplyFromHuman(
+                requestId: String,
+                choice: String,
+                promptEventId: HexKey?,
+                createdAt: Long = TimeUtils.now(),
+            ) {
+                val tagList = mutableListOf<Array<String>>()
+                if (promptEventId != null) tagList += arrayOf("e", promptEventId, "", "reply")
+                tagList += arrayOf("p", engine.pubkeyHex)
+                tagList += arrayOf("giza-approval-reply", requestId, choice)
+                val rumor = RumorAssembler.assembleRumor(
+                    pubKey = kemalHex,
+                    ev = EventTemplate(
+                        createdAt = createdAt,
+                        kind = ChatEvent.KIND,
+                        tags = tagList.toTypedArray(),
+                        content = "Decision ($requestId)",
+                    ),
+                )
+                val ev = NostrSignerInternal(KeyPair()).sign(
+                    GroupEvent.build(
+                        encryptedContentBase64 = GroupEventEncryption.encrypt(
+                            group.encrypt(MarmotAppEvent.fromEvent(rumor).encodeToPayload()),
+                            group.exporterSecret(),
+                        ),
+                        nostrGroupId = group.routingId(),
+                    )
+                )
+                engine.handleGroupEvent(ev)
+            }
+
+            // 1. Unknown request_id must be dropped.
+            sendReplyFromHuman("never-issued-req", "once", "a".repeat(64))
+            assertEquals(0, delivered.size)
+
+            // Issue a live prompt offering only ["once", "deny"].
+            val command = "git push origin main"
+            val now = TimeUtils.now()
+            val receipt = engine.sendMessageWithReceipt(
+                roomId = roomId,
+                text = "Approve push?",
+                approval = BridgeApprovalPrompt(
+                    requestId = "req-live-1",
+                    command = command,
+                    reason = "push",
+                    choices = listOf("once", "deny"),
+                    expiresAt = now + 120L,
+                ),
+            )
+            // Keep human's group ratchet synced with agent's outbound message.
+            group.decrypt(GroupEventEncryption.decrypt(receipt.groupEvent.encryptedContent(), group.exporterSecret()))
+
+            // 2. Missing promptEventId must be dropped.
+            sendReplyFromHuman("req-live-1", "once", promptEventId = null)
+            assertEquals(0, delivered.size)
+
+            // 3. Wrong promptEventId must be dropped.
+            sendReplyFromHuman("req-live-1", "once", promptEventId = "b".repeat(64))
+            assertEquals(0, delivered.size)
+
+            // 4. Unoffered choice ("always" not in ["once", "deny"]) must be dropped.
+            sendReplyFromHuman("req-live-1", "always", promptEventId = receipt.rumorId)
+            assertEquals(0, delivered.size)
+
+            // 5. Late decision stamped at/after expiresAt must be dropped.
+            sendReplyFromHuman("req-live-1", "once", promptEventId = receipt.rumorId, createdAt = now + 120L)
+            assertEquals(0, delivered.size)
+
+            // 6. Valid decision settles once and includes verified command_hash.
+            sendReplyFromHuman("req-live-1", "once", promptEventId = receipt.rumorId, createdAt = now + 5L)
+            assertEquals(1, delivered.size)
+            val accepted = delivered.single().approvalReply
+            assertNotNull(accepted)
+            assertEquals("req-live-1", accepted.requestId)
+            assertEquals("once", accepted.choice)
+            assertEquals(receipt.rumorId, accepted.promptEventId)
+            assertEquals(BridgeProfileEngine.sha256Hex(command), accepted.commandHash)
+
+            // 7. Replaying a second decision for the already-settled prompt must be dropped (even after restart!).
+            sendReplyFromHuman("req-live-1", "deny", promptEventId = receipt.rumorId, createdAt = now + 10L)
+            assertEquals(1, delivered.size)
+
+            val restartedDelivered = mutableListOf<BridgeInboundMessage>()
+            val restarted = BridgeProfileEngine(cfg, transport, onInboundMessage = { restartedDelivered += it })
+            restarted.start()
+            val replayRumor = RumorAssembler.assembleRumor(
+                pubKey = kemalHex,
+                ev = EventTemplate(
+                    createdAt = now + 15L,
+                    kind = ChatEvent.KIND,
+                    tags = arrayOf(
+                        arrayOf("e", receipt.rumorId, "", "reply"),
+                        arrayOf("p", engine.pubkeyHex),
+                        arrayOf("giza-approval-reply", "req-live-1", "once"),
+                    ),
+                    content = "Replayed approval",
+                ),
+            )
+            val replayEv = NostrSignerInternal(KeyPair()).sign(
+                GroupEvent.build(
+                    encryptedContentBase64 = GroupEventEncryption.encrypt(
+                        group.encrypt(MarmotAppEvent.fromEvent(replayRumor).encodeToPayload()),
+                        group.exporterSecret(),
+                    ),
+                    nostrGroupId = group.routingId(),
+                )
+            )
+            restarted.handleGroupEvent(replayEv)
+            assertEquals(0, restartedDelivered.size, "Already-settled prompt must remain consumed across restarts")
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `M1 reload_profile atomically replaces engine on key or allowlist change and fails closed on recreate or invalid config`() = runBlocking {
+        val tempRoot = Files.createTempDirectory("giza-bridge-m1-")
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val transport = RecordingTransport()
+        val socketPath = tempRoot.resolve("bridge.sock")
+        val server = BridgeIpcServer(socketPath, tempRoot, transport, scope)
+        val json = Json { ignoreUnknownKeys = true }
+
+        fun writeProfile(
+            name: String,
+            privKeyHex: String,
+            allowedUsers: List<String>,
+            recreateMarker: Boolean = false,
+            brokenJson: Boolean = false,
+        ): Path {
+            val dir = tempRoot.resolve("profiles").resolve(name)
+            Files.createDirectories(dir)
+            Files.writeString(dir.resolve(".env"), "GIZA_PRIVATE_KEY=$privKeyHex\n")
+            val jsonContent = if (brokenJson) {
+                "{not valid json"
+            } else {
+                val usersJson = allowedUsers.joinToString(",") { "\"$it\"" }
+                """{"name":"$name","pubkey":"00","platform":"giza","relays":["wss://relay.twentyone.ist"],"allowed_users":[$usersJson],"allowed_groups":[]}"""
+            }
+            Files.writeString(dir.resolve("profile.json"), jsonContent)
+            val marker = dir.resolve(".hermes-profiles-recreate.json")
+            if (recreateMarker) {
+                Files.writeString(marker, """{"reason":"recreate"}""")
+            } else {
+                Files.deleteIfExists(marker)
+            }
+            return dir
+        }
+
+        try {
+            val aliceHex = KeyPair().pubKey.toHexKey()
+            val bobHex = KeyPair().pubKey.toHexKey()
+            val key1 = KeyPair()
+            val key2 = KeyPair()
+            val pub1 = key1.pubKey.toHexKey()
+            val pub2 = key2.pubKey.toHexKey()
+
+            writeProfile("ops-m1", key1.privKey!!.toHexKey(), listOf(aliceHex, bobHex))
+            server.startServer()
+
+            SocketChannel.open(StandardProtocolFamily.UNIX).use { sock ->
+                sock.connect(UnixDomainSocketAddress.of(socketPath))
+                val reader = BufferedReader(Channels.newReader(sock, StandardCharsets.UTF_8))
+                val writer = BufferedWriter(Channels.newWriter(sock, StandardCharsets.UTF_8))
+
+                fun rpc(req: String): kotlinx.serialization.json.JsonObject {
+                    writer.write(req)
+                    writer.newLine()
+                    writer.flush()
+                    return json.parseToJsonElement(reader.readLine()).jsonObject
+                }
+
+                // Initial load with key1.
+                val r1 = rpc("""{"id":"1","op":"reload_profile","profile":"ops-m1"}""")
+                assertTrue(r1["ok"]!!.jsonPrimitive.boolean)
+                assertEquals(pub1, r1["pubkey"]!!.jsonPrimitive.content)
+
+                // Rotate private key to key2 and revoke alice from allowed_users.
+                writeProfile("ops-m1", key2.privKey!!.toHexKey(), listOf(bobHex))
+                val r2 = rpc("""{"id":"2","op":"reload_profile","profile":"ops-m1"}""")
+                assertTrue(r2["ok"]!!.jsonPrimitive.boolean)
+                assertEquals(pub2, r2["pubkey"]!!.jsonPrimitive.content, "reload_profile must replace engine with new private key")
+                assertTrue("giza-ops-m1" in transport.removedSubscriptions, "old engine subscriptions must be torn down")
+
+                val s2 = rpc("""{"id":"3","op":"profile_status","profile":"ops-m1"}""")
+                assertTrue(s2["ok"]!!.jsonPrimitive.boolean)
+                assertEquals(pub2, s2["pubkey"]!!.jsonPrimitive.content)
+
+                // Recreation marker must fail closed and unload the running engine.
+                writeProfile("ops-m1", key2.privKey!!.toHexKey(), listOf(bobHex), recreateMarker = true)
+                val r3 = rpc("""{"id":"4","op":"reload_profile","profile":"ops-m1"}""")
+                assertFalse(r3["ok"]!!.jsonPrimitive.boolean)
+                val s3 = rpc("""{"id":"5","op":"profile_status","profile":"ops-m1"}""")
+                assertFalse(s3["ok"]!!.jsonPrimitive.boolean, "recreation marker must unload stale engine")
+
+                // Reload cleanly, then corrupt profile.json -> must fail closed and unload engine.
+                writeProfile("ops-m1", key2.privKey!!.toHexKey(), listOf(bobHex))
+                assertTrue(rpc("""{"id":"6","op":"reload_profile","profile":"ops-m1"}""")["ok"]!!.jsonPrimitive.boolean)
+
+                writeProfile("ops-m1", key2.privKey!!.toHexKey(), listOf(bobHex), brokenJson = true)
+                val r4 = rpc("""{"id":"7","op":"reload_profile","profile":"ops-m1"}""")
+                assertFalse(r4["ok"]!!.jsonPrimitive.boolean)
+                val s4 = rpc("""{"id":"8","op":"profile_status","profile":"ops-m1"}""")
+                assertFalse(s4["ok"]!!.jsonPrimitive.boolean, "invalid config reload must fail closed and stop old engine")
+            }
+        } finally {
+            server.stop()
+            scope.cancel()
+            tempRoot.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `M5 outgoing NIP-17 DKG rumors carry NIP-40 expiration and expired or malformed incoming protocol rumors are rejected`() = runBlocking {
+        val tempDirA = Files.createTempDirectory("giza-bridge-m5-a-")
+        val tempDirB = Files.createTempDirectory("giza-bridge-m5-b-")
+        try {
+            val transportA = RecordingTransport()
+            val transportB = RecordingTransport()
+            val keyA = KeyPair()
+            val keyB = KeyPair()
+            val pubA = keyA.pubKey.toHexKey()
+            val pubB = keyB.pubKey.toHexKey()
+            val relay = "wss://relay.twentyone.ist"
+
+            val engineA = BridgeProfileEngine(
+                BridgeProfileConfig("a", keyA.privKey!!.toHexKey(), listOf(relay), setOf(pubB), emptySet(), stateDir = tempDirA),
+                transportA,
+                onInboundMessage = {},
+            )
+            val engineB = BridgeProfileEngine(
+                BridgeProfileConfig("b", keyB.privKey!!.toHexKey(), listOf(relay), setOf(pubA), emptySet(), stateDir = tempDirB),
+                transportB,
+                onInboundMessage = {},
+            )
+
+            // 1. Outgoing DKG proposal over NIP-17 must stamp expiration on both inner rumor (before hashing) and outer wrap.
+            val before = TimeUtils.now()
+            engineA.proposeDkg(
+                transportKind = BridgeFrostTransportKind.NIP17,
+                chatRoomId = listOf(pubA, pubB).sorted().joinToString(":"),
+                threshold = 2,
+                participantPubkeys = setOf(pubA, pubB),
+            )
+            val wrapToB = transportA.published.filterIsInstance<GiftWrapEvent>().first { ev ->
+                ev.tags.any { it.size >= 2 && it[0] == "p" && it[1].equals(pubB, ignoreCase = true) }
+            }
+            val wrapExpiry = wrapToB.tags.firstOrNull { it.size >= 2 && it[0] == "expiration" }?.get(1)?.toLongOrNull()
+            assertNotNull(wrapExpiry, "Outer NIP-17 GiftWrap must carry NIP-40 expiration tag")
+            assertTrue(wrapExpiry >= before + BridgeProfileEngine.CEREMONY_EXPIRY_FLOOR_SECONDS + BridgeProfileEngine.WRAP_EXPIRY_SLACK_SECONDS - 5L)
+
+            val seal = Event.fromJsonOrNull(engineB.signer.nip44Decrypt(wrapToB.content, wrapToB.pubKey))!!
+            val rumor = Event.fromJsonOrNull(engineB.signer.nip44Decrypt(seal.content, seal.pubKey))!!
+            val rumorExpiry = rumor.tags.firstOrNull { it.size >= 2 && it[0] == "expiration" }?.get(1)?.toLongOrNull()
+            assertNotNull(rumorExpiry, "Inner DKG rumor must carry NIP-40 expiration tag")
+            assertTrue(rumorExpiry >= before + BridgeProfileEngine.CEREMONY_EXPIRY_FLOOR_SECONDS - 5L)
+            assertEquals(
+                EventHasher.hashId(rumor.pubKey, rumor.createdAt, rumor.kind, rumor.tags, rumor.content),
+                rumor.id,
+                "Expiration tag must be stamped before hashing rumor id",
+            )
+
+            // 2. Incoming expired DKG rumor must be rejected before creating any DKG session on B.
+            suspend fun sendCustomDkgWrap(tags: Array<Array<String>>, createdAt: Long = TimeUtils.now()) {
+                val customRumor = RumorAssembler.assembleRumor(
+                    pubKey = pubA,
+                    ev = EventTemplate(
+                        createdAt = createdAt,
+                        kind = BridgeFrostProtocol.DKG_PROPOSAL,
+                        tags = tags,
+                        content = "",
+                    ),
+                )
+                val customSeal: SealEvent = engineA.signer.sign(
+                    EventTemplate(TimeUtils.now(), SealEvent.KIND, emptyArray(), engineA.signer.nip44Encrypt(customRumor.toJson(), pubB))
+                )
+                val customWrap = GiftWrapEvent.create(event = customSeal, recipientPubKey = pubB, createdAt = TimeUtils.now())
+                engineB.handleGiftWrap(customWrap)
+            }
+
+            val baseTags = arrayOf(
+                arrayOf("dkg_session", "a".repeat(64)),
+                arrayOf("threshold", "2"),
+                arrayOf("p", pubA),
+                arrayOf("p", pubB),
+            )
+            // Expired expiration tag
+            sendCustomDkgWrap(baseTags + arrayOf("expiration", (TimeUtils.now() - 10L).toString()))
+            // Malformed expiration tag
+            sendCustomDkgWrap(baseTags + arrayOf("expiration", "not-a-timestamp"))
+            // Stale timestamp without explicit expiration tag
+            sendCustomDkgWrap(baseTags, createdAt = TimeUtils.now() - BridgeProfileEngine.CEREMONY_EXPIRY_FLOOR_SECONDS - 60L)
+
+            assertTrue(engineB.frostStore.allDkg().isEmpty(), "Expired, malformed, and stale protocol wraps must never mutate DKG state")
+        } finally {
+            tempDirA.toFile().deleteRecursively()
+            tempDirB.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `M6 relay EVENT frames are strictly bound to receiving relay URL, auth pubkey, and subscription filters`() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val transport = KtorBridgeNostrTransport(scope)
+        try {
+            val signerA = NostrSignerInternal(KeyPair())
+            val signerB = NostrSignerInternal(KeyPair())
+            val receivedB = CompletableDeferred<Event>()
+            val allB = CopyOnWriteArrayList<Event>()
+
+            transport.updateSubscription(
+                subscriptionId = "giza-profile-b",
+                relays = listOf("wss://relay-b.example"),
+                filters = listOf(
+                    BridgeSubscriptionFilter(
+                        kinds = listOf(GiftWrapEvent.KIND),
+                        pTags = listOf(signerB.pubKey.lowercase()),
+                    )
+                ),
+                signer = signerB,
+            ) { ev ->
+                allB += ev
+                receivedB.complete(ev)
+            }
+
+            val matchingWrap = signerA.sign(
+                EventTemplate<Event>(
+                    createdAt = TimeUtils.now(),
+                    kind = GiftWrapEvent.KIND,
+                    tags = arrayOf(arrayOf("p", signerB.pubKey.lowercase())),
+                    content = "ciphertext",
+                )
+            )
+            val wrongKindEvent = signerA.sign(
+                EventTemplate<Event>(
+                    createdAt = TimeUtils.now(),
+                    kind = GroupEvent.KIND,
+                    tags = arrayOf(arrayOf("p", signerB.pubKey.lowercase())),
+                    content = "wrong-kind",
+                )
+            )
+            val wrongPTagWrap = signerA.sign(
+                EventTemplate<Event>(
+                    createdAt = TimeUtils.now(),
+                    kind = GiftWrapEvent.KIND,
+                    tags = arrayOf(arrayOf("p", signerA.pubKey.lowercase())),
+                    content = "wrong-p",
+                )
+            )
+
+            // 1. Wrong relay URL (relay A injecting profile B's subId) -> dropped.
+            assertFalse(transport.acceptIncomingEventForTest("wss://relay-a.example", signerB.pubKey, "giza-profile-b", matchingWrap))
+            // 2. Wrong auth pubkey (profile A's connection injecting profile B's subId) -> dropped.
+            assertFalse(transport.acceptIncomingEventForTest("wss://relay-b.example", signerA.pubKey, "giza-profile-b", matchingWrap))
+            // 3. Wrong kind for subscription filter -> dropped.
+            assertFalse(transport.acceptIncomingEventForTest("wss://relay-b.example", signerB.pubKey, "giza-profile-b", wrongKindEvent))
+            // 4. Wrong #p tag for subscription filter -> dropped.
+            assertFalse(transport.acceptIncomingEventForTest("wss://relay-b.example", signerB.pubKey, "giza-profile-b", wrongPTagWrap))
+            assertTrue(allB.isEmpty())
+
+            // 5. Bound relay URL + auth pubkey + matching filter -> accepted and dispatched.
+            assertTrue(transport.acceptIncomingEventForTest("wss://relay-b.example", signerB.pubKey, "giza-profile-b", matchingWrap))
+            val got = withTimeout(5_000L) { receivedB.await() }
+            assertEquals(matchingWrap.id, got.id)
+        } finally {
+            transport.close()
+            scope.cancel()
+        }
+    }
+}

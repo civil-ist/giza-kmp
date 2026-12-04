@@ -145,6 +145,7 @@ class AgentApprovalsTest {
             sender = agentB,
             type = ChatMessage.TYPE_AGENT_APPROVAL,
             content = AgentApprovals.encodeRequest(req),
+            innerId = "4".repeat(64),
             epochSec = 1_800_000_001L,
         )
         val replyForAFirst = localMsg(
@@ -172,6 +173,7 @@ class AgentApprovalsTest {
                     requestId = "shared-id",
                     choice = "deny",
                     targetAgentPubkey = agentA,
+                    promptEventId = promptId,
                 )
             ),
             epochSec = 1_800_000_020L,
@@ -208,5 +210,109 @@ class AgentApprovalsTest {
         val encoded = AgentApprovals.encodeRequest(req)
         assertEquals("Command approval needed: script execution via -e/-c flag", AgentApprovals.previewText(encoded))
         assertTrue(!AgentApprovals.previewText(encoded).contains("secret-cmd"))
+    }
+
+    @Test
+    fun `rejects self-settlement, missing or mismatched promptEventId, unoffered choices, and late post-expiry replies`() {
+        val req = AgentApprovals.ApprovalRequest(
+            requestId = "req-hardened",
+            command = "rm -rf /tmp/x",
+            reason = "cleanup",
+            choices = listOf("once", "deny"),
+            expiresAtEpochSec = 1_800_000_300L,
+        )
+        val promptA = localMsg(
+            id = 10,
+            sender = agentA,
+            type = ChatMessage.TYPE_AGENT_APPROVAL,
+            content = AgentApprovals.encodeRequest(req),
+            innerId = promptId,
+            epochSec = 1_800_000_000L,
+        )
+        // 1. Self-settlement by agentA itself.
+        val selfReply = localMsg(
+            id = 11,
+            sender = agentA,
+            type = ChatMessage.TYPE_AGENT_APPROVAL_REPLY,
+            content = AgentApprovals.encodeReply(
+                AgentApprovals.ApprovalReply(
+                    requestId = "req-hardened",
+                    choice = "once",
+                    targetAgentPubkey = agentA,
+                    promptEventId = promptId,
+                )
+            ),
+            epochSec = 1_800_000_010L,
+        )
+        // 2. Missing promptEventId.
+        val missingPromptRef = localMsg(
+            id = 12,
+            sender = human,
+            type = ChatMessage.TYPE_AGENT_APPROVAL_REPLY,
+            content = AgentApprovals.encodeReply(
+                AgentApprovals.ApprovalReply(
+                    requestId = "req-hardened",
+                    choice = "once",
+                    targetAgentPubkey = agentA,
+                    promptEventId = null,
+                )
+            ),
+            epochSec = 1_800_000_011L,
+        )
+        // 3. Mismatched promptEventId.
+        val wrongPromptRef = localMsg(
+            id = 13,
+            sender = human,
+            type = ChatMessage.TYPE_AGENT_APPROVAL_REPLY,
+            content = AgentApprovals.encodeReply(
+                AgentApprovals.ApprovalReply(
+                    requestId = "req-hardened",
+                    choice = "once",
+                    targetAgentPubkey = agentA,
+                    promptEventId = "9".repeat(64),
+                )
+            ),
+            epochSec = 1_800_000_012L,
+        )
+        // 4. Choice never offered by prompt ("always" not in ["once", "deny"]).
+        val unofferedChoice = localMsg(
+            id = 14,
+            sender = human,
+            type = ChatMessage.TYPE_AGENT_APPROVAL_REPLY,
+            content = AgentApprovals.encodeReply(
+                AgentApprovals.ApprovalReply(
+                    requestId = "req-hardened",
+                    choice = "always",
+                    targetAgentPubkey = agentA,
+                    promptEventId = promptId,
+                )
+            ),
+            epochSec = 1_800_000_013L,
+        )
+        // 5. Late reply stamped at/after expiresAtEpochSec.
+        val lateReply = localMsg(
+            id = 15,
+            sender = human,
+            type = ChatMessage.TYPE_AGENT_APPROVAL_REPLY,
+            content = AgentApprovals.encodeReply(
+                AgentApprovals.ApprovalReply(
+                    requestId = "req-hardened",
+                    choice = "once",
+                    targetAgentPubkey = agentA,
+                    promptEventId = promptId,
+                )
+            ),
+            epochSec = 1_800_000_300L,
+        )
+
+        val invalidMessages = listOf(promptA, selfReply, missingPromptRef, wrongPromptRef, unofferedChoice, lateReply)
+        val decisions = AgentApprovals.resolveDecisions(invalidMessages)
+        assertTrue(decisions.isEmpty(), "None of the forged/invalid/late replies may settle the prompt")
+        assertIs<AgentApprovals.ApprovalResolution.Pending>(
+            AgentApprovals.resolutionFor(promptA, req, decisions, nowEpochSec = 1_800_000_050L)
+        )
+        assertIs<AgentApprovals.ApprovalResolution.Expired>(
+            AgentApprovals.resolutionFor(promptA, req, decisions, nowEpochSec = 1_800_000_301L)
+        )
     }
 }

@@ -55,6 +55,22 @@ data class BridgeSubscriptionFilter(
         if (hTags.isNotEmpty()) put("#h", buildJsonArray { hTags.forEach { add(JsonPrimitive(it)) } })
         if (since != null) put("since", since)
     }
+
+    fun matches(event: Event): Boolean {
+        if (kinds.isNotEmpty() && event.kind !in kinds) return false
+        if (since != null && event.createdAt < since) return false
+        if (pTags.isNotEmpty()) {
+            val expectedP = pTags.map { it.lowercase() }.toSet()
+            val hasP = event.tags.any { it.size >= 2 && it[0] == "p" && it[1].lowercase() in expectedP }
+            if (!hasP) return false
+        }
+        if (hTags.isNotEmpty()) {
+            val expectedH = hTags.map { it.lowercase() }.toSet()
+            val hasH = event.tags.any { it.size >= 2 && it[0] == "h" && it[1].lowercase() in expectedH }
+            if (!hasH) return false
+        }
+        return true
+    }
 }
 
 /**
@@ -96,6 +112,7 @@ interface BridgeNostrTransport {
         onReconnect: (suspend () -> Unit)? = null,
         onEvent: suspend (Event) -> Unit,
     )
+    suspend fun removeSubscription(subscriptionId: String) {}
     suspend fun close()
 }
 
@@ -468,14 +485,47 @@ class KtorBridgeNostrTransport(
 
             "EVENT" -> {
                 if (array.size < 3) return
-                val subId = array[1].jsonPrimitive.content
+                val subId = array[1].jsonPrimitive.contentOrNull ?: return
                 val eventJson = array[2].toString()
                 val event = Event.fromJsonOrNull(eventJson) ?: return
-                if (subscriptions[subId] == null) return
-                val dispatcher = ensureDispatcher(subId)
-                dispatcher.tryEnqueue(event)
+                dispatchBoundEvent(key, subId, event)
             }
         }
+    }
+
+    internal fun acceptIncomingEventForTest(
+        relayUrl: String,
+        authPubkey: String,
+        subId: String,
+        event: Event,
+    ): Boolean = dispatchBoundEvent(
+        RelayKey(relayUrl.trim().trimEnd('/'), authPubkey.lowercase()),
+        subId,
+        event,
+    )
+
+    private fun dispatchBoundEvent(
+        key: RelayKey,
+        subId: String,
+        event: Event,
+    ): Boolean {
+        val spec = subscriptions[subId] ?: return false
+        if (key.url !in spec.relays || key.authPubkey != spec.authPubkey) {
+            logger.w(
+                "Dropping unbound EVENT ${event.id.take(8)}… for sub $subId from ${key.url} " +
+                    "(auth=${key.authPubkey.take(8)}…)"
+            )
+            return false
+        }
+        if (spec.filters.none { it.matches(event) }) {
+            logger.w(
+                "Dropping filter-mismatched EVENT ${event.id.take(8)}… (kind=${event.kind}) " +
+                    "for sub $subId from ${key.url}"
+            )
+            return false
+        }
+        val dispatcher = ensureDispatcher(subId)
+        return dispatcher.tryEnqueue(event)
     }
 
     private suspend fun sendEventAndAwaitOk(
@@ -604,6 +654,39 @@ class KtorBridgeNostrTransport(
             val key = RelayKey(url, authPub)
             val session = sessions[key] ?: continue
             runCatching { sendReq(key, session, subscriptionId, filters) }
+        }
+    }
+
+    override suspend fun removeSubscription(subscriptionId: String) {
+        val removed = subscriptions.remove(subscriptionId)
+        subscriptionDispatchers.remove(subscriptionId)?.close()
+        if (removed == null) return
+        val closeWire = buildJsonArray {
+            add(JsonPrimitive("CLOSE"))
+            add(JsonPrimitive(subscriptionId))
+        }.toString()
+        for (url in removed.relays) {
+            val key = RelayKey(url, removed.authPubkey)
+            val session = sessions[key]
+            if (session != null) {
+                runCatching {
+                    sendLocks.computeIfAbsent(key) { Mutex() }.withLock {
+                        session.send(Frame.Text(closeWire))
+                    }
+                }
+            }
+            val stillUsed = subscriptions.values.any { spec ->
+                key.url in spec.relays && key.authPubkey == spec.authPubkey
+            }
+            if (!stillUsed) {
+                relayLoops.remove(key)?.cancel()
+                sessions.remove(key)?.let { runCatching { it.close() } }
+                signersByKey.remove(key)
+                readySignals.remove(key)
+                authCompletedSignals.remove(key)
+                latestChallenges.remove(key)
+                sendLocks.remove(key)
+            }
         }
     }
 
