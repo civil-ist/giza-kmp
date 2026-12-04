@@ -53,10 +53,12 @@ import mobi.giza.compose.exceptions.MarmotConvergencePendingException
  * and matched by reference since Phase 1, and the processor reads the rotation
  * manager only on its own Welcome path, which the app does not use.
  *
- * One gap the app's own pipeline had is not closed by moving to this one, and should
- * not be read as closed: a late application message decrypted under a retained prior
- * epoch is decrypted without the sender's leaf signature being verified -- the
- * library's `tryDecryptWithRetainedEpoch` has the same gap the app's had.
+ * Prior-epoch application messages are rejected by [RetainedEpochAppGuard] rather than
+ * falling through to `marmot-kmp`'s `tryDecryptWithRetainedEpoch`, which decrypts using
+ * symmetric `RetainedEpochSecrets` without verifying the sender's `FramedContentTBS`
+ * signature. Re-enabling prior-epoch application decryption requires upstream
+ * `mls-kmp`/`marmot-kmp` to retain past group context and leaf signature keys and verify
+ * the full `FramedContentTBS`.
  *
  * The other one is closed. The secret tree's skipped keys reach the state the
  * manager would save -- mls-kmp carries them, which quartz's engine did not -- and
@@ -223,7 +225,7 @@ class MarmotEngine(
      */
     suspend fun processGroupEvent(groupEvent: GroupEvent): GroupEventResult {
         ensureRestored()
-        val result = inbound.processGroupEvent(groupEvent)
+        val result = RetainedEpochAppGuard.processGroupEventVerified(groupManager, inbound, groupEvent)
         if (result is GroupEventResult.ApplicationMessage) {
             val encoded = groupManager.readGroup(result.groupId) { it.saveState().encodeTls() }
             if (encoded != null) store.save(result.groupId, encoded)

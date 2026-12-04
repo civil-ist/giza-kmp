@@ -136,12 +136,12 @@ class CurrentProfileInteropJvmTest {
     }
 
     /**
-     * The case the old pipeline could not pass: a message from the epoch before a
-     * commit, read by an engine rebuilt over the same database -- the retained epochs
-     * come back from the store rather than from a map that died with the process.
+     * Retained epoch secrets survive an engine rebuild over the same database, while
+     * prior-epoch APPLICATION messages are rejected until upstream verifies the sender's
+     * FramedContentTBS signature against retained past-epoch leaf keys (H1).
      */
     @Test
-    fun `a message from the prior epoch decrypts after the engine is rebuilt`() = runBlocking {
+    fun `a message from the prior epoch is rejected after the engine is rebuilt while retained secrets still restore`() = runBlocking {
         val roomId = joinedRoom()
         val late = theirMessage(roomId, "sent before the commit")
 
@@ -151,7 +151,8 @@ class CurrentProfileInteropJvmTest {
 
         val rebuilt = MarmotEngine(db)
         assertNotNull(rebuilt.groupFor(roomId), "the rebuilt engine does not restore the room")
-        val result = assertIs<GroupEventResult.ApplicationMessage>(rebuilt.processGroupEvent(late))
-        assertTrue(result.innerEventJson.contains("sent before the commit"))
+        assertTrue(rebuilt.groupManager.retainedExporterSecrets(roomId).isNotEmpty(), "retained epoch secrets did not restore")
+        val result = assertIs<GroupEventResult.Error>(rebuilt.processGroupEvent(late))
+        assertEquals(RetainedEpochAppGuard.REJECTION_REASON, result.message)
     }
 }

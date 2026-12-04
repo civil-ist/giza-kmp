@@ -8,7 +8,6 @@ import com.vitorpamplona.marmot.groups.currentGroupState
 import com.vitorpamplona.marmot.mip03GroupMessages.GroupEventEncryption
 import com.vitorpamplona.mls.codec.TlsReader
 import com.vitorpamplona.mls.codec.TlsWriter
-import com.vitorpamplona.mls.crypto.MlsCryptoProvider
 import com.vitorpamplona.mls.framing.ContentType
 import com.vitorpamplona.mls.framing.MlsMessage
 import com.vitorpamplona.mls.framing.PrivateMessage
@@ -18,7 +17,6 @@ import com.vitorpamplona.mls.group.DecryptedMessage
 import com.vitorpamplona.mls.group.MlsGroup
 import com.vitorpamplona.mls.group.RetainedEpochSecrets
 import com.vitorpamplona.mls.schedule.KeySchedule
-import com.vitorpamplona.mls.schedule.SecretTree
 import com.vitorpamplona.quartz.marmot.mip00KeyPackages.KeyPackageEvent
 import com.vitorpamplona.quartz.marmot.mip00KeyPackages.KeyPackageRelayListEvent
 import com.vitorpamplona.quartz.marmot.mip03GroupMessages.GroupEvent
@@ -58,10 +56,6 @@ object MarmotInboundManager {
      * Commit advances the group. Capped for forward-secrecy reasons.
      */
     const val EPOCH_RETENTION_WINDOW = 5
-
-
-    /** Size of reuse_guard in PrivateMessage (RFC 9420 §6.3.1) */
-    private const val REUSE_GUARD_LENGTH = 4
 
     private val retainedEpochs = mutableMapOf<HexKey, MutableList<RetainedEpochSecrets>>()
 
@@ -393,6 +387,10 @@ object MarmotInboundManager {
 
         return when (privMsg.contentType) {
             ContentType.APPLICATION -> {
+                if (privMsg.epoch != mlsGroup.epoch) {
+                    return GroupEventResult.Error(groupId, RetainedEpochAppGuard.REJECTION_REASON)
+                }
+
                 // MLS decrypt to get the inner plaintext
                 val decrypted = decryptMessageBytes(
                     database,
@@ -464,43 +462,27 @@ object MarmotInboundManager {
     ): DecryptedMessage {
         val nostrGroupId = mlsGroup.roomId()
 
-        // Try current epoch. If we hit an exception here we MUST surface
-        // it — commits that throw mid-processCommit leave the in-memory
-        // group half-mutated, and a retry via `group.decrypt(...)` will
-        // just report a stale "epoch mismatch" from the partial advance,
-        // hiding the real bug. Capture the original throwable, try
-        // retained epochs as a fallback, and re-raise the captured one
-        // if nothing decrypts.
+        // Decrypt under the current epoch only so MlsGroup.decrypt verifies the
+        // sender's complete FramedContentTBS signature against the leaf's signature
+        // key. Retained-epoch APPLICATION fallback is disabled until RetainedEpochSecrets
+        // carries the past group context and leaf signature keys.
         val retainedBefore = mlsGroup.retainedSecrets()
         val preEpoch = mlsGroup.epoch
-        val currentFailure: Throwable? =
-            try {
-                val result = mlsGroup.decrypt(messageBytes)
-                // PrivateMessage commits apply inline through
-                // `MlsGroup.decrypt` → `processCommit`; the epoch advances
-                // in memory but the CLI reopens a fresh Context on every
-                // command, so we MUST persist here or reloaded state
-                // silently reverts to the pre-commit extensions (including
-                // admin list).
-                if (result.contentType == ContentType.COMMIT && mlsGroup.epoch != preEpoch) {
-                    pushRetainedEpoch(nostrGroupId, retainedBefore)
-                    persistGroup(
-                        database,
-                        mlsGroup
-                    )
-                }
-                return result
-            } catch (t: Throwable) {
-                t
-            }
-
-        val retained = retainedEpochs[nostrGroupId] ?: emptyList()
-        for (epochSecrets in retained) {
-            val result = tryDecryptWithRetainedEpoch(messageBytes, epochSecrets)
-            if (result != null) return result
+        val result = mlsGroup.decrypt(messageBytes)
+        // PrivateMessage commits apply inline through
+        // `MlsGroup.decrypt` → `processCommit`; the epoch advances
+        // in memory but the CLI reopens a fresh Context on every
+        // command, so we MUST persist here or reloaded state
+        // silently reverts to the pre-commit extensions (including
+        // admin list).
+        if (result.contentType == ContentType.COMMIT && mlsGroup.epoch != preEpoch) {
+            pushRetainedEpoch(nostrGroupId, retainedBefore)
+            persistGroup(
+                database,
+                mlsGroup
+            )
         }
-
-        throw currentFailure ?: IllegalStateException("Decrypt failed without captured cause")
+        return result
     }
 
     public suspend fun processPublicMessage(
@@ -879,144 +861,6 @@ object MarmotInboundManager {
             retained.removeAt(0)
         }
     }
-
-    /**
-     * ⚠️ SECURITY / KNOWN VULNERABILITY (retained-epoch sender impersonation).
-     *
-     * This hand-rolled fallback decrypts a late APPLICATION message under a
-     * previous epoch's secrets but does NOT verify the sender's per-message
-     * `FramedContentTBS` signature — unlike the library's primary
-     * [MlsGroup.decrypt], which verifies it against the sender leaf's signature
-     * key (quartz MlsGroup.kt: `verifyWithLabel(senderLeaf.signatureKey,
-     * "FramedContentTBS", …)`).
-     *
-     * The application key/nonce here are derived from the epoch's *shared*
-     * `encryptionSecret` (via [SecretTree]), which every group member — and any
-     * removed member who kept a prior [RetainedEpochSecrets] — possesses. The
-     * only thing that normally binds a message to a specific member is that
-     * signature. Because it is skipped, a holder of a retained epoch secret can
-     * forge an APPLICATION message with an arbitrary `senderLeafIndex`, and the
-     * downstream MIP-03 check in [processPrivateMessage] passes (the attacker
-     * simply sets the inner event's pubkey to match that leaf's identity).
-     *
-     * This CANNOT be fixed here: [RetainedEpochSecrets] carries only symmetric
-     * material (epoch, senderDataSecret, encryptionSecret, leafCount,
-     * exporterSecret) — no ratchet tree, no leaf signature keys, and no
-     * past-epoch groupContext — so the `FramedContentTBS` for a past epoch
-     * cannot be reconstructed or verified in the app.
-     *
-     * TODO(security): Fix in the quartz library — snapshot the epoch's ratchet
-     *  tree (or at least each leaf's signature key) and groupContext into
-     *  [RetainedEpochSecrets], and expose a verified `decryptWithRetainedSecrets`
-     *  that reuses the library's `buildApplicationFramedContentTbs` +
-     *  `verifyWithLabel` path. Until then this path trusts sender identity for
-     *  late prior-epoch messages.
-     */
-    private fun tryDecryptWithRetainedEpoch(
-        messageBytes: ByteArray,
-        retained: RetainedEpochSecrets,
-    ): DecryptedMessage? =
-        try {
-            val secretTree = SecretTree(retained.encryptionSecret, retained.leafCount)
-            val mlsMsg =
-                MlsMessage
-                    .decodeTls(TlsReader(messageBytes))
-
-            if (mlsMsg.wireFormat != WireFormat.PRIVATE_MESSAGE) {
-                return null
-            }
-
-            val privMsg = PrivateMessage.decodeTls(
-                TlsReader(
-                    mlsMsg.payload
-                )
-            )
-            if (privMsg.epoch != retained.epoch) return null
-
-            // Derive sender data key/nonce using ciphertext sample (RFC 9420 §6.3.1)
-            // RFC 9420 §6.3.2: ciphertext_sample is the first KDF.Nh bytes
-            // (32 for HKDF-SHA256), not AEAD.Nk (16). Using AEAD.Nk here made
-            // sender-data decryption silently fail for every retained-epoch
-            // message and turned the fallback path into a no-op — the
-            // symptom was interop Test 12 (offline catch-up): kind:9
-            // messages encrypted under epoch N arriving after a 1→N+1
-            // commit got rejected with "Message epoch X doesn't match
-            // current epoch Y" instead of being pulled through this path.
-            // Same fix already applied to MlsGroup.decrypt (line ~878);
-            // this branch was missed when that one was patched.
-            val ciphertextSample =
-                privMsg.ciphertext.copyOfRange(0, minOf(privMsg.ciphertext.size, MlsCryptoProvider.HASH_OUTPUT_LENGTH))
-            val senderDataKey =
-                MlsCryptoProvider.expandWithLabel(
-                    retained.senderDataSecret,
-                    "key",
-                    ciphertextSample,
-                    MlsCryptoProvider.AEAD_KEY_LENGTH,
-                )
-            val senderDataNonce =
-                MlsCryptoProvider.expandWithLabel(
-                    retained.senderDataSecret,
-                    "nonce",
-                    ciphertextSample,
-                    MlsCryptoProvider.AEAD_NONCE_LENGTH,
-                )
-
-            // Build SenderDataAAD
-            val senderDataAad = TlsWriter()
-            senderDataAad.putOpaqueVarInt(privMsg.groupId)
-            senderDataAad.putUint64(privMsg.epoch)
-            senderDataAad.putUint8(privMsg.contentType.value)
-
-            val senderDataPlain =
-                MlsCryptoProvider.aeadDecrypt(
-                    senderDataKey,
-                    senderDataNonce,
-                    senderDataAad.toByteArray(),
-                    privMsg.encryptedSenderData,
-                )
-            val senderReader = TlsReader(senderDataPlain)
-            val senderLeafIndex = senderReader.readUint32().toInt()
-            val generation = senderReader.readUint32().toInt()
-            val reuseGuard = senderReader.readBytes(REUSE_GUARD_LENGTH)
-
-            val kng = secretTree.applicationKeyNonceForGeneration(senderLeafIndex, generation)
-
-            // Apply reuse_guard XOR to nonce
-            val guardedNonce = kng.nonce.copyOf()
-            for (i in 0 until REUSE_GUARD_LENGTH) {
-                guardedNonce[i] = (guardedNonce[i].toInt() xor reuseGuard[i].toInt()).toByte()
-            }
-
-            // Build PrivateContentAAD
-            val contentAad = TlsWriter()
-            contentAad.putOpaqueVarInt(privMsg.groupId)
-            contentAad.putUint64(privMsg.epoch)
-            contentAad.putUint8(privMsg.contentType.value)
-            contentAad.putOpaqueVarInt(privMsg.authenticatedData)
-
-            val pmcBytes =
-                MlsCryptoProvider.aeadDecrypt(kng.key, guardedNonce, contentAad.toByteArray(), privMsg.ciphertext)
-
-            // AEAD plaintext is a PrivateMessageContent struct (RFC 9420
-            // §6.3.1): `applicationData<V> || signature<V> || padding`. The
-            // main decrypt path parses this and returns the inner
-            // applicationData; the retained-epoch branch was returning the
-            // raw struct, which made callers see a length-prefixed blob
-            // with signature + zero-padding glued onto the end. Extract the
-            // applicationData the same way.
-            val pmcReader = TlsReader(pmcBytes)
-            val applicationData = pmcReader.readOpaqueVarInt()
-
-            DecryptedMessage(
-                senderLeafIndex = senderLeafIndex,
-                contentType = privMsg.contentType,
-                content = applicationData,
-                epoch = privMsg.epoch,
-            )
-        } catch (_: Exception) {
-            null
-        }
-
 
     /**
      * Return exporter secrets from retained epochs for a group.

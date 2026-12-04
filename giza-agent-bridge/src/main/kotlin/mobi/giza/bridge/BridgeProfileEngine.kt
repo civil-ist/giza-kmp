@@ -46,6 +46,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import mobi.giza.compose.extensions.exporterSecret
 import mobi.giza.compose.managers.GovernanceGate
+import mobi.giza.compose.managers.RetainedEpochAppGuard
 import mobi.giza.compose.managers.WelcomeBundleMatch
 import mobi.giza.compose.managers.roomId
 import mobi.giza.compose.managers.roomRelays
@@ -626,7 +627,7 @@ class BridgeProfileEngine(
             }
         }
 
-        val result = inbound.processGroupEvent(groupEvent)
+        val result = RetainedEpochAppGuard.processGroupEventVerified(groupManager, inbound, groupEvent)
         if (result is GroupEventResult.ApplicationMessage) {
             val encoded = groupManager.readGroup(result.groupId) { it.saveState().encodeTls() }
             if (encoded != null) stateStore.save(result.groupId, encoded)
