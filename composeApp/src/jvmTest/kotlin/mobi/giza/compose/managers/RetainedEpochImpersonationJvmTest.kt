@@ -1,16 +1,26 @@
 package mobi.giza.compose.managers
 
 import androidx.room3.Room
+import com.vitorpamplona.crypto.random.RandomInstance
 import com.vitorpamplona.marmot.GroupEventResult
+import com.vitorpamplona.marmot.MarmotInboundProcessor
 import com.vitorpamplona.marmot.appComponents.CurrentProfileGroupFactory
+import com.vitorpamplona.marmot.appComponents.GroupProfileV1
 import com.vitorpamplona.marmot.foundation.appEvents.MarmotAppEvent
+import com.vitorpamplona.marmot.groups.MarmotGroupPolicy
+import com.vitorpamplona.marmot.groups.MlsGroupManager
+import com.vitorpamplona.marmot.groups.MlsGroupStateStore
+import com.vitorpamplona.marmot.mip00KeyPackages.KeyPackageRotationManager
 import com.vitorpamplona.marmot.mip03GroupMessages.GroupEventEncryption
+import com.vitorpamplona.marmot.protocolCore.ConvergencePolicy
+import com.vitorpamplona.marmot.protocolCore.MarmotConvergenceEngine
 import com.vitorpamplona.mls.codec.TlsWriter
 import com.vitorpamplona.mls.crypto.MlsCryptoProvider
 import com.vitorpamplona.mls.framing.ContentType
 import com.vitorpamplona.mls.framing.MlsMessage
 import com.vitorpamplona.mls.framing.PrivateMessage
 import com.vitorpamplona.mls.framing.WireFormat
+import com.vitorpamplona.mls.group.MlsGroup
 import com.vitorpamplona.mls.group.RetainedEpochSecrets
 import com.vitorpamplona.mls.schedule.KeySchedule
 import com.vitorpamplona.mls.schedule.SecretTree
@@ -21,6 +31,8 @@ import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
 import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerInternal
 import com.vitorpamplona.quartz.nipC7Chats.ChatEvent
 import com.vitorpamplona.quartz.utils.TimeUtils
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -339,5 +351,286 @@ class RetainedEpochImpersonationJvmTest {
 
         val redelivered = assertIs<GroupEventResult.Duplicate>(engine.processGroupEvent(genuine))
         assertEquals(roomId, redelivered.groupId)
+    }
+
+    private data class SameEpochForkFixture(
+        val routingId: HexKey,
+        val observerManager: MlsGroupManager,
+        val observerInbound: MarmotInboundProcessor,
+        val clockMs: AtomicLong,
+        val settlementDeadlineMs: Long,
+        val sharedLeafIndex: Int,
+        val losingBranchAGroup: MlsGroup,
+        val winningBranchBGroup: MlsGroup,
+        val attackerOnAHex: HexKey,
+        val victimOnBHex: HexKey,
+    )
+
+    private fun inMemoryMlsStateStore(): MlsGroupStateStore = object : MlsGroupStateStore {
+        private val states = mutableMapOf<String, ByteArray>()
+        private val retained = mutableMapOf<String, List<ByteArray>>()
+        override suspend fun save(nostrGroupId: String, state: ByteArray) { states[nostrGroupId] = state }
+        override suspend fun load(nostrGroupId: String): ByteArray? = states[nostrGroupId]
+        override suspend fun delete(nostrGroupId: String) {
+            states.remove(nostrGroupId)
+            retained.remove(nostrGroupId)
+        }
+        override suspend fun listGroups(): List<String> = states.keys.toList()
+        override suspend fun saveRetainedEpochs(nostrGroupId: String, retainedSecrets: List<ByteArray>) {
+            retained[nostrGroupId] = retainedSecrets
+        }
+        override suspend fun loadRetainedEpochs(nostrGroupId: String): List<ByteArray> =
+            retained[nostrGroupId].orEmpty()
+    }
+
+    private suspend fun buildGroupEventFromMlsBytes(
+        routingId: HexKey,
+        mlsBytes: ByteArray,
+        exporterKey: ByteArray,
+    ): GroupEvent {
+        val outerEncrypted = GroupEventEncryption.encrypt(mlsBytes, exporterKey)
+        return NostrSignerInternal(KeyPair()).sign(GroupEvent.build(outerEncrypted, routingId))
+    }
+
+    /**
+     * Builds a deterministic same-epoch A->B convergence fork where:
+     * - Observer initially holds losing Branch A at epoch 2 (`attackerOnA` at [sharedLeafIndex]).
+     * - Winning Branch B at the SAME epoch 2 (`victimOnB` at the SAME [sharedLeafIndex]) is
+     *   queued in an open convergence pass with deadline [settlementDeadlineMs].
+     */
+    private suspend fun setupSameEpochConvergenceFork(
+        clockOverride: (() -> Long)? = null,
+    ): SameEpochForkFixture {
+        val alice = NostrSignerInternal(KeyPair())
+        val bob = NostrSignerInternal(KeyPair())
+        val observer = NostrSignerInternal(KeyPair())
+        val member1 = NostrSignerInternal(KeyPair())
+        val member2 = NostrSignerInternal(KeyPair())
+
+        val routingBytes = RandomInstance.bytes(32)
+        val routingId = routingBytes.toHexKey()
+
+        val aliceBase = CurrentProfileGroupFactory.createGroup(
+            signer = alice,
+            nostrGroupId = routingBytes,
+            relays = listOf(relay),
+            profile = GroupProfileV1(name = "convergence-fork", description = ""),
+            additionalAdmins = listOf(bob.keyPair.pubKey),
+        )
+        val bobKp = CurrentProfileGroupFactory.createKeyPackage(bob)
+        val observerKp = CurrentProfileGroupFactory.createKeyPackage(observer)
+        val founding = aliceBase.addMembers(listOf(bobKp.keyPackage.toTlsBytes(), observerKp.keyPackage.toTlsBytes()))
+        val bobBase = MlsGroup.processWelcome(founding.welcomeBytes!!, bobKp, MarmotGroupPolicy)
+        val observerBase = MlsGroup.processWelcome(founding.welcomeBytes!!, observerKp, MarmotGroupPolicy)
+        val preForkState = observerBase.saveState()
+
+        val m1Kp = CurrentProfileGroupFactory.createKeyPackage(member1)
+        val m2Kp = CurrentProfileGroupFactory.createKeyPackage(member2)
+        val commit1 = aliceBase.addMember(m1Kp.keyPackage.toTlsBytes())
+        val commit2 = bobBase.addMember(m2Kp.keyPackage.toTlsBytes())
+
+        val commit1Event = buildGroupEventFromMlsBytes(routingId, commit1.framedCommitBytes, commit1.preCommitExporterSecret)
+        val commit2Event = buildGroupEventFromMlsBytes(routingId, commit2.framedCommitBytes, commit2.preCommitExporterSecret)
+        val m1Group = MlsGroup.processWelcome(commit1.welcomeBytes!!, m1Kp, MarmotGroupPolicy)
+        val m2Group = MlsGroup.processWelcome(commit2.welcomeBytes!!, m2Kp, MarmotGroupPolicy)
+
+        // Probe convergence tie-break on a disposable manager to guarantee branch B wins over A.
+        val probeClock = AtomicLong(1_000_000L)
+        val probeManager = MlsGroupManager(inMemoryMlsStateStore())
+        probeManager.adoptGroup(routingId, MlsGroup.restore(preForkState, MarmotGroupPolicy))
+        val probeConvergence = MarmotConvergenceEngine(probeManager, ConvergencePolicy.V1, { probeClock.get() })
+        val probeInbound = MarmotInboundProcessor(probeManager, KeyPackageRotationManager(), probeConvergence)
+        probeInbound.trackGroup(routingId)
+        assertIs<GroupEventResult.CommitProcessed>(probeInbound.processGroupEvent(commit1Event))
+        probeInbound.processGroupEvent(commit2Event)
+        probeClock.addAndGet(ConvergencePolicy.V1.maxConvergencePassMs + 10_000L)
+        probeInbound.settleDueConvergence()
+        val commit2Wins = probeManager.getGroup(routingId)!!.exporterSecret().contentEquals(m2Group.exporterSecret())
+
+        val losingCommitEvent = if (commit2Wins) commit1Event else commit2Event
+        val winningCommitEvent = if (commit2Wins) commit2Event else commit1Event
+        val losingGroup = if (commit2Wins) m1Group else m2Group
+        val winningGroup = if (commit2Wins) m2Group else m1Group
+        val attackerHex = (if (commit2Wins) member1.pubKey else member2.pubKey).lowercase()
+        val victimHex = (if (commit2Wins) member2.pubKey else member1.pubKey).lowercase()
+
+        val attackerLeaf = losingGroup.members()
+            .first { losingGroup.memberIdentityHex(it.first).equals(attackerHex, ignoreCase = true) }
+            .first
+        val victimLeaf = winningGroup.members()
+            .first { winningGroup.memberIdentityHex(it.first).equals(victimHex, ignoreCase = true) }
+            .first
+        assertEquals(attackerLeaf, victimLeaf, "Both competing same-epoch branches must assign leaf index $attackerLeaf")
+
+        // Now initialize Observer with losing Branch A canonical and winning Branch B pending settlement.
+        val clockMs = AtomicLong(2_000_000L)
+        val observerManager = MlsGroupManager(inMemoryMlsStateStore())
+        observerManager.adoptGroup(routingId, MlsGroup.restore(preForkState, MarmotGroupPolicy))
+        val convergence = MarmotConvergenceEngine(
+            observerManager,
+            ConvergencePolicy.V1,
+            clockOverride ?: { clockMs.get() },
+        )
+        val observerInbound = MarmotInboundProcessor(observerManager, KeyPackageRotationManager(), convergence)
+        observerInbound.trackGroup(routingId)
+
+        assertIs<GroupEventResult.CommitProcessed>(observerInbound.processGroupEvent(losingCommitEvent))
+        observerInbound.processGroupEvent(winningCommitEvent)
+
+        val openPasses = observerInbound.openConvergencePasses()
+        val remainingMs = assertNotNull(openPasses[routingId], "Expected an open convergence pass for the same-epoch fork")
+        val deadline = clockMs.get() + maxOf(remainingMs, ConvergencePolicy.V1.maxConvergencePassMs)
+        assertTrue(
+            observerManager.getGroup(routingId)!!.exporterSecret().contentEquals(losingGroup.exporterSecret()),
+            "Precondition: Observer must still hold losing Branch A before settlement deadline",
+        )
+
+        return SameEpochForkFixture(
+            routingId = routingId,
+            observerManager = observerManager,
+            observerInbound = observerInbound,
+            clockMs = clockMs,
+            settlementDeadlineMs = deadline,
+            sharedLeafIndex = attackerLeaf,
+            losingBranchAGroup = losingGroup,
+            winningBranchBGroup = winningGroup,
+            attackerOnAHex = attackerHex,
+            victimOnBHex = victimHex,
+        )
+    }
+
+    @Test
+    fun `same-epoch convergence settlement rejects losing-branch A-signed impersonation claiming B victim leaf`(): Unit = runBlocking {
+        val fx = setupSameEpochConvergenceFork()
+
+        // Advance clock past settlement deadline so A->B switch is due on next inbound call.
+        fx.clockMs.set(fx.settlementDeadlineMs + 1_000L)
+
+        // Attacker holds a real signing key for leaf L on losing Branch A, and crafts a VALID
+        // A-signed APPLICATION message naming Branch B's leaf-L occupant (victimOnB) as inner pubkey.
+        val impersonationPayload = MarmotAppEvent.build(
+            pubKey = fx.victimOnBHex,
+            kind = ChatEvent.KIND,
+            content = "impersonating branch-B victim via losing branch A",
+            createdAt = TimeUtils.now(),
+        ).encodeToPayload()
+        val aSignedMlsBytes = fx.losingBranchAGroup.encrypt(impersonationPayload)
+        val attackerEvent = buildGroupEventFromMlsBytes(
+            routingId = fx.routingId,
+            mlsBytes = aSignedMlsBytes,
+            exporterKey = fx.losingBranchAGroup.exporterSecret(),
+        )
+
+        val result = RetainedEpochAppGuard.processGroupEventVerified(
+            groupManager = fx.observerManager,
+            inbound = fx.observerInbound,
+            groupEvent = attackerEvent,
+        )
+        val error = assertIs<GroupEventResult.Error>(result)
+        assertEquals(RetainedEpochAppGuard.REJECTION_REASON, error.message)
+
+        // Canonical state settled to winning Branch B (victim owns sharedLeafIndex), not A.
+        val liveGroup = assertNotNull(fx.observerManager.getGroup(fx.routingId))
+        assertTrue(liveGroup.exporterSecret().contentEquals(fx.winningBranchBGroup.exporterSecret()))
+        assertEquals(fx.victimOnBHex, liveGroup.memberIdentityHex(fx.sharedLeafIndex)?.lowercase())
+    }
+
+    @Test
+    fun `same-epoch convergence settlement accepts genuine winning-branch B application message without loss`(): Unit = runBlocking {
+        val fx = setupSameEpochConvergenceFork()
+
+        // Advance clock past settlement deadline so A->B switch is due on next inbound call.
+        fx.clockMs.set(fx.settlementDeadlineMs + 1_000L)
+
+        val genuinePayload = MarmotAppEvent.build(
+            pubKey = fx.victimOnBHex,
+            kind = ChatEvent.KIND,
+            content = "authentic winning-branch B message",
+            createdAt = TimeUtils.now(),
+        ).encodeToPayload()
+        val bSignedMlsBytes = fx.winningBranchBGroup.encrypt(genuinePayload)
+        val genuineBEvent = buildGroupEventFromMlsBytes(
+            routingId = fx.routingId,
+            mlsBytes = bSignedMlsBytes,
+            exporterKey = fx.winningBranchBGroup.exporterSecret(),
+        )
+
+        val delivered = assertIs<GroupEventResult.ApplicationMessage>(
+            RetainedEpochAppGuard.processGroupEventVerified(
+                groupManager = fx.observerManager,
+                inbound = fx.observerInbound,
+                groupEvent = genuineBEvent,
+            ),
+        )
+        assertEquals(fx.winningBranchBGroup.epoch, delivered.epoch)
+        assertEquals(fx.sharedLeafIndex, delivered.senderLeafIndex)
+        assertTrue(delivered.innerEventJson.contains("authentic winning-branch B message"))
+
+        val liveGroup = assertNotNull(fx.observerManager.getGroup(fx.routingId))
+        assertEquals(fx.victimOnBHex, liveGroup.memberIdentityHex(delivered.senderLeafIndex)?.lowercase())
+
+        // Redelivery cleanly reports Duplicate rather than Error.
+        assertIs<GroupEventResult.Duplicate>(
+            RetainedEpochAppGuard.processGroupEventVerified(
+                groupManager = fx.observerManager,
+                inbound = fx.observerInbound,
+                groupEvent = genuineBEvent,
+            ),
+        )
+    }
+
+    @Test
+    fun `mid-call clock-boundary convergence switch fails closed and blocks retained-branch impersonation`(): Unit = runBlocking {
+        // Simulate a clock that stays below the settlement deadline during the guard's pre-settlement
+        // step (so the probe verifies on Branch A), then crosses the deadline right before inbound's
+        // settleIfDue runs (swapping canonical A->B mid-call and sending the A-signed frame into
+        // inbound's unverified retained-A fallback).
+        val baseTime = 2_000_000L
+        val deadlineCrossingReads = AtomicInteger(0)
+        var armed = false
+        var deadlineMs = baseTime + ConvergencePolicy.V1.maxConvergencePassMs + 10_000L
+
+        val fx = setupSameEpochConvergenceFork(
+            clockOverride = {
+                if (!armed) {
+                    baseTime
+                } else {
+                    // First read (inside guard's settleDueConvergence) stays before deadline;
+                    // subsequent reads (inside inbound.processGroupEvent's settleIfDue) cross deadline.
+                    if (deadlineCrossingReads.getAndIncrement() == 0) {
+                        baseTime + 1L
+                    } else {
+                        deadlineMs + 1_000L
+                    }
+                }
+            },
+        )
+        deadlineMs = fx.settlementDeadlineMs
+        armed = true
+
+        val impersonationPayload = MarmotAppEvent.build(
+            pubKey = fx.victimOnBHex,
+            kind = ChatEvent.KIND,
+            content = "clock-boundary race impersonation",
+            createdAt = TimeUtils.now(),
+        ).encodeToPayload()
+        val aSignedMlsBytes = fx.losingBranchAGroup.encrypt(impersonationPayload)
+        val attackerEvent = buildGroupEventFromMlsBytes(
+            routingId = fx.routingId,
+            mlsBytes = aSignedMlsBytes,
+            exporterKey = fx.losingBranchAGroup.exporterSecret(),
+        )
+
+        val result = RetainedEpochAppGuard.processGroupEventVerified(
+            groupManager = fx.observerManager,
+            inbound = fx.observerInbound,
+            groupEvent = attackerEvent,
+        )
+        val error = assertIs<GroupEventResult.Error>(result)
+        assertEquals(RetainedEpochAppGuard.REJECTION_REASON, error.message)
+        assertTrue(
+            fx.observerManager.getGroup(fx.routingId)!!.exporterSecret().contentEquals(fx.winningBranchBGroup.exporterSecret()),
+            "Canonical state must have swapped to Branch B during the mid-call settlement",
+        )
     }
 }
