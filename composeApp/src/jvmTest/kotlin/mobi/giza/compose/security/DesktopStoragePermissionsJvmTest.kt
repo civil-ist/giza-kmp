@@ -7,6 +7,7 @@ import java.nio.file.attribute.PosixFilePermissions
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 import kotlinx.coroutines.runBlocking
 import mobi.giza.compose.PlatformContext
@@ -143,6 +144,83 @@ class DesktopStoragePermissionsJvmTest {
             assertEquals("rw-------", posixPerms(shmFile), "repaired aux.db-shm must be 0600")
             assertEquals("rw-------", posixPerms(seedFile), "repaired seed.dat must be 0600")
             assertEquals("rw-r--r--", posixPerms(outsideFile), "symlink target outside appDir must not be modified")
+        }
+    }
+
+    @Test
+    fun `R13 - symlinked app directory, database file, or SQLite sidecar fails closed with SecurityException`() {
+        val root = newTempRoot()
+        val outsideDir = File(root, "outside-dir").apply { mkdirs() }
+        val outsideDb = File(root, "outside.db").apply { writeText("keep-db") }
+        val outsideWal = File(root, "outside.db-wal").apply { writeText("keep-wal") }
+        if (supportsPosix(outsideDir)) {
+            Files.setPosixFilePermissions(outsideDir.toPath(), PosixFilePermissions.fromString("rwxr-xr-x"))
+            Files.setPosixFilePermissions(outsideDb.toPath(), PosixFilePermissions.fromString("rw-r--r--"))
+            Files.setPosixFilePermissions(outsideWal.toPath(), PosixFilePermissions.fromString("rw-r--r--"))
+        }
+
+        // 1. Symlinked application directory root must fail closed.
+        val symlinkAppDir = File(root, "symlink-giza")
+        Files.createSymbolicLink(symlinkAppDir.toPath(), outsideDir.toPath())
+        assertFailsWith<SecurityException> {
+            DesktopStoragePermissions.prepareApplicationDirectory(symlinkAppDir)
+        }
+        assertFailsWith<SecurityException> {
+            PlatformDatabaseBuilder.getDatabaseBuilder(PlatformContext(symlinkAppDir))
+        }
+        if (supportsPosix(outsideDir)) {
+            assertEquals("rwxr-xr-x", posixPerms(outsideDir), "symlinked appDir target must not be modified")
+        }
+
+        // 2. Symlinked database file must fail closed.
+        val appDirForDbLink = File(root, "giza-db-link").apply { mkdirs() }
+        val symlinkDb = File(appDirForDbLink, "aux.db")
+        Files.createSymbolicLink(symlinkDb.toPath(), outsideDb.toPath())
+        assertFailsWith<SecurityException> {
+            DesktopStoragePermissions.hardenDatabaseFiles(symlinkDb)
+        }
+        assertFailsWith<SecurityException> {
+            PlatformDatabaseBuilder.getDatabaseBuilder(PlatformContext(appDirForDbLink))
+        }
+        if (supportsPosix(outsideDb)) {
+            assertEquals("rw-r--r--", posixPerms(outsideDb), "symlinked db target must not be modified")
+        }
+
+        // 3. Symlinked SQLite WAL sidecar must fail closed.
+        val appDirForWalLink = File(root, "giza-wal-link").apply { mkdirs() }
+        val realDb = File(appDirForWalLink, "aux.db").apply { writeText("db") }
+        val symlinkWal = File(appDirForWalLink, "aux.db-wal")
+        Files.createSymbolicLink(symlinkWal.toPath(), outsideWal.toPath())
+        assertFailsWith<SecurityException> {
+            DesktopStoragePermissions.hardenDatabaseFiles(realDb)
+        }
+        if (supportsPosix(outsideWal)) {
+            assertEquals("rw-r--r--", posixPerms(outsideWal), "symlinked WAL target must not be modified")
+        }
+    }
+
+    @Test
+    fun `R13 - permission enforcement and fallback failures fail closed with SecurityException`() {
+        val root = newTempRoot()
+        val appDir = File(root, "giza-fail-closed")
+        try {
+            DesktopStoragePermissions.permissionEnforcerOverrideForTest = { path, _ ->
+                throw SecurityException("Simulated chmod failure on ${path.fileName}")
+            }
+            assertFailsWith<SecurityException> {
+                DesktopStoragePermissions.prepareApplicationDirectory(appDir)
+            }
+            assertFailsWith<SecurityException> {
+                PlatformDatabaseBuilder.getDatabaseBuilder(PlatformContext(appDir))
+            }
+        } finally {
+            DesktopStoragePermissions.permissionEnforcerOverrideForTest = null
+        }
+
+        // Fallback File.set* returning false (e.g. non-existent path) must fail closed.
+        val missingFile = File(root, "does-not-exist.db")
+        assertFailsWith<SecurityException> {
+            DesktopStoragePermissions.enforceFallbackFilePermissions(missingFile, isDirectory = false)
         }
     }
 

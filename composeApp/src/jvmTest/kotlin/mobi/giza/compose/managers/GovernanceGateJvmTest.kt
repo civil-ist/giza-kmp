@@ -1102,4 +1102,92 @@ class GovernanceGateJvmTest {
             mobi.giza.compose.ExperimentalFeatures.shareRefreshOverride = null
         }
     }
+
+    @Test
+    fun `R6 - accepted promotion offer does not survive member remove and re-add cycle`() = runBlocking<Unit> {
+        governedRoom()
+        appIsAdmin()
+        erinAddedSigned()
+        roomKeyHeldBy(listOf(dana.hex, userHex))
+        // Move key to generation 1 with a matching signed GroupKeyState so no rotation is pending.
+        val keyRow = db.dkgSessionDao().getSessionById(ceremonyId)!!
+        val gen1 = mobi.giza.compose.database.model.KeyShareGeneration(
+            dkgSessionId = ceremonyId,
+            generation = 1,
+            secretShare = keyRow.secretShare,
+            publicShares = keyRow.publicShares!!,
+            state = mobi.giza.compose.database.model.types.ShareGenerationState.ACTIVE,
+        )
+        db.keyShareDao().upsert(gen1)
+        val hosts = db.dkgSessionDao().getMessagesByKind(ceremonyId, mobi.giza.compose.nostr.dkg.DkgRitualEvents.HOST_KEY)
+            .sortedBy { it.payload.lowercase() }
+        db.keyShareDao().upsert(
+            hosts.mapIndexed { idx, row ->
+                mobi.giza.compose.database.model.KeyShareMember(
+                    dkgSessionId = ceremonyId,
+                    generation = 1,
+                    participantId = idx,
+                    memberPublicKey = row.participantPublicKey,
+                    hostPublicKey = row.payload.lowercase(),
+                    standing = mobi.giza.compose.database.model.types.ShareStanding.LIVE,
+                )
+            }
+        )
+        val existingState = GroupKeyStateManager.keyStateFor(db, roomId)!!
+        db.groupKeyStateDao().upsert(
+            existingState.copy(
+                generation = 1,
+                publicSharesHash = ShareGenerations.publicSharesHash(gen1.publicShareList()!!),
+            )
+        )
+        mobi.giza.compose.ExperimentalFeatures.shareRefreshOverride = true
+        try {
+            val initialIncarnation = assertNotNull(PromotionManager.memberIncarnation(appGroup(), erin.hex))
+            val offerId = PromotionManager.offer(db, room(), userHex, erin.hex, user.privKey!!)
+            val erinHost = "02" + KeyPair().pubKey.toHexKey()
+            val accept = mobi.giza.compose.database.model.MarmotInnerEvent(
+                id = "ae".repeat(32),
+                publicKey = erin.hex,
+                kind = PromotionEvents.ACCEPT,
+                createdAt = kotlin.time.Instant.fromEpochSeconds(1_700_000_010),
+                tags = PromotionEvents.acceptTags(roomId, offerId, erinHost, memberIncarnation = initialIncarnation),
+                content = "",
+                chatRoomId = roomId,
+            )
+            db.marmotInnerEventDao().upsert(accept)
+            val offer = assertNotNull(db.marmotInnerEventDao().getById(offerId))
+            assertEquals(initialIncarnation, PromotionEvents.value(offer.tags, PromotionEvents.MEMBER_INCARNATION_TAG))
+
+            // 1. Remove Erin: Layer 2 must immediately invalidate pending OFFER and ACCEPT rows.
+            val erinLeaf = dana.manager.getGroup(routingId)!!.members().first { (_, leaf) ->
+                (leaf.credential as com.vitorpamplona.mls.tree.Credential.Basic).identity.toHexKey() == erin.hex
+            }.first
+            val removeErin = dana.manager.stageRemoveMember(routingId, erinLeaf)
+            danaCarries(statement(commitEvent(removeErin.result), GovernanceChange(removes = setOf(erin.hex)), appGroup().epoch))
+            dana.manager.installState(routingId, removeErin.pendingState)
+            assertFalse(erin.hex in appGroup().currentMemberIdentities())
+            assertEquals(null, db.marmotInnerEventDao().getById(offerId), "Removing member must delete pending OFFER")
+            assertEquals(null, db.marmotInnerEventDao().getById(accept.id), "Removing member must delete pending ACCEPT")
+
+            // 2. Re-add Erin with a fresh KeyPackage: Erin is a member again, with a new MLS leaf incarnation.
+            erinAddedSigned()
+            val newIncarnation = assertNotNull(PromotionManager.memberIncarnation(appGroup(), erin.hex))
+            assertTrue(newIncarnation != initialIncarnation, "Re-added member must have a distinct MLS leaf incarnation")
+
+            // 3. Even if the old pre-removal OFFER/ACCEPT are replayed or survived a missed removal commit,
+            //    Layer 1 incarnation binding must reject them everywhere.
+            db.marmotInnerEventDao().upsert(offer)
+            db.marmotInnerEventDao().upsert(accept)
+            assertTrue(PromotionManager.acceptedOffers(db, userHex).isEmpty(), "acceptedOffers must ignore stale incarnation offer")
+            assertEquals(null, PromotionManager.pendingOffer(db, roomId, erin.hex), "pendingOffer must ignore stale incarnation offer")
+            assertFalse(PromotionManager.readyToPropose(db, room(), userHex, offer), "readyToPropose must reject stale incarnation offer")
+            assertEquals(null, db.marmotInnerEventDao().getById(offerId), "readyToPropose must delete stale OFFER")
+            assertEquals(null, db.marmotInnerEventDao().getById(accept.id), "readyToPropose must delete stale ACCEPT")
+            assertFailsWith<IllegalStateException> {
+                PromotionManager.propose(db, room(), userHex, offer, accept)
+            }
+        } finally {
+            mobi.giza.compose.ExperimentalFeatures.shareRefreshOverride = null
+        }
+    }
 }

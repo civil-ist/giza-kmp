@@ -28,6 +28,7 @@ import fr.acinq.bitcoin.utils.Either
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.time.Clock
 import kotlin.time.Instant
+import androidx.room3.immediateTransaction
 import androidx.room3.useWriterConnection
 import androidx.room3.withWriteTransaction
 import kotlinx.coroutines.sync.Mutex
@@ -115,6 +116,9 @@ object ConfederationSigningManager {
 
     /** Run by [locked] with the lock held, before its block: where a test holds one path while another moves. */
     internal var lockedForTest: (suspend () -> Unit)? = null
+
+    /** Run in [complete] just before opening the atomic completion transaction, for race tests. */
+    internal var beforeCompleteCommitForTest: (suspend (ConfederationSigningAttempt) -> Unit)? = null
 
     /** Wall clock used for expiry checks; overridable in tests. */
     internal var clock: () -> Instant = { Clock.System.now() }
@@ -1035,8 +1039,8 @@ object ConfederationSigningManager {
         event: Event,
         partials: Map<ConfederationRoleId, ByteVector32>,
     ) {
-        val changeId = resolveAttemptChangeId(database, attempt.id)
-        refusalOf(database, held, event, changeId, nowEpochSeconds())?.let { refusal ->
+        val preCheckChangeId = resolveAttemptChangeId(database, attempt.id)
+        refusalOf(database, held, event, preCheckChangeId, nowEpochSeconds())?.let { refusal ->
             return failOut(database, sender, attempt, refusal)
         }
         val groupPartials = session.groups.associateWith { groupId ->
@@ -1049,50 +1053,74 @@ object ConfederationSigningManager {
             return failOut(database, sender, attempt, "The signature does not verify as the confederation's")
         }
         val signed = Event(event.id, event.pubKey, event.createdAt, event.kind, event.tags, event.content, signature.toHex())
-        update(database, attempt) { it.copy(stage = ConfederationSigningStage.COMPLETE, signedEventJson = signed.toJson()) }
-        announce(
-            database, attempt,
-            when (signed.kind) {
-                MetadataEvent.KIND -> ChatMessage.TYPE_GROUP_PROFILE_SIGNED
-                ConfederationCharterEvent.KIND -> ChatMessage.TYPE_CONFEDERATION_FORMED
-                else -> ChatMessage.TYPE_GROUP_POST_SIGNED
-            },
-            "The confederation signed ${describe(signed)}",
-        )
-        // The charter is the confederation's public statement: filed as Part A's events are, and
-        // owed to relays by the device that proposed it (D9), where the member groups' devices hear it.
-        if (signed.kind == ConfederationCharterEvent.KIND) {
-            ConfederationManager.record(database, signed)
-            if (attempt.proposerPublicKey == attempt.userPublicKey) database.confederationDao().markOwn(signed.id, attempt.id)
-        }
-        // A post: filed under the confederation, where its screen reads it and nothing depends on a
-        // room (docs/confederation-room-removal.md, D8).
-        if (signed.kind == TextNoteEvent.KIND) {
-            database.confederationDao().record(
-                ConfederationEvent(
-                    id = signed.id,
-                    kind = signed.kind,
-                    pubKey = signed.pubKey,
-                    proposalId = signed.id,
-                    eventCreatedAt = signed.createdAt,
-                    eventJson = signed.toJson(),
-                    confederationId = signed.pubKey,
+        beforeCompleteCommitForTest?.invoke(attempt)
+
+        // Atomically re-check refusal/withdrawal/expiry and commit COMPLETE + signed event under
+        // Room's single writer transaction. Remote signers do not hold the writer across network
+        // signing rounds, so this short local-only transaction closes the race where a withdrawal
+        // lands between the pre-check and completion without starving concurrent writers.
+        var completed = false
+        val atomicRefusal: String? = database.useWriterConnection { transactor ->
+            transactor.immediateTransaction {
+                val current = database.confederationCeremonyDao().getAttempt(attempt.id) ?: attempt
+                if (!current.isRunning) return@immediateTransaction null
+                val changeId = resolveAttemptChangeId(database, current.id)
+                refusalOf(database, held, event, changeId, nowEpochSeconds())?.let { refusal ->
+                    return@immediateTransaction refusal
+                }
+                update(database, current) { it.copy(stage = ConfederationSigningStage.COMPLETE, signedEventJson = signed.toJson()) }
+                announce(
+                    database, current,
+                    when (signed.kind) {
+                        MetadataEvent.KIND -> ChatMessage.TYPE_GROUP_PROFILE_SIGNED
+                        ConfederationCharterEvent.KIND -> ChatMessage.TYPE_CONFEDERATION_FORMED
+                        else -> ChatMessage.TYPE_GROUP_POST_SIGNED
+                    },
+                    "The confederation signed ${describe(signed)}",
                 )
-            )
-            // Published, by every device that signed it: with no room there is no screen to send it
-            // from, and the same event from several devices is one to a relay
-            // (docs/confederation-room-removal.md, D10).
-            database.confederationDao().markOwn(signed.id, attempt.id)
+                // The charter is the confederation's public statement: filed as Part A's events are, and
+                // owed to relays by the device that proposed it (D9), where the member groups' devices hear it.
+                if (signed.kind == ConfederationCharterEvent.KIND) {
+                    ConfederationManager.record(database, signed)
+                    if (current.proposerPublicKey == current.userPublicKey) database.confederationDao().markOwn(signed.id, current.id)
+                }
+                // A post: filed under the confederation, where its screen reads it and nothing depends on a
+                // room (docs/confederation-room-removal.md, D8).
+                if (signed.kind == TextNoteEvent.KIND) {
+                    database.confederationDao().record(
+                        ConfederationEvent(
+                            id = signed.id,
+                            kind = signed.kind,
+                            pubKey = signed.pubKey,
+                            proposalId = signed.id,
+                            eventCreatedAt = signed.createdAt,
+                            eventJson = signed.toJson(),
+                            confederationId = signed.pubKey,
+                        )
+                    )
+                    // Published, by every device that signed it: with no room there is no screen to send it
+                    // from, and the same event from several devices is one to a relay
+                    // (docs/confederation-room-removal.md, D10).
+                    database.confederationDao().markOwn(signed.id, current.id)
+                }
+                // A profile its groups decided: filed under the confederation beside the change it came from,
+                // and owed to relays by the device that started the signing (docs/confederation-profile.md, D7).
+                if (signed.kind == MetadataEvent.KIND) {
+                    ConfederationProfileManager.recordProfile(database, signed, changeId)
+                    // Owed by every device that signed it, not only the one that started it: the same event
+                    // from several devices is one event to a relay, and nobody waits on one phone (D7, as built).
+                    database.confederationDao().markOwn(signed.id, current.id)
+                }
+                completed = true
+                null
+            }
         }
-        // A profile its groups decided: filed under the confederation beside the change it came from,
-        // and owed to relays by the device that started the signing (docs/confederation-profile.md, D7).
-        if (signed.kind == MetadataEvent.KIND) {
-            ConfederationProfileManager.recordProfile(database, signed, changeId)
-            // Owed by every device that signed it, not only the one that started it: the same event
-            // from several devices is one event to a relay, and nobody waits on one phone (D7, as built).
-            database.confederationDao().markOwn(signed.id, attempt.id)
+        if (atomicRefusal != null) {
+            return failOut(database, sender, attempt, atomicRefusal)
         }
-        logger.i("Confederation ${held.confederation.id.take(12)} signed ${signed.id.take(8)}")
+        if (completed) {
+            logger.i("Confederation ${held.confederation.id.take(12)} signed ${signed.id.take(8)}")
+        }
     }
 
     // ---- helpers ---------------------------------------------------------------------------

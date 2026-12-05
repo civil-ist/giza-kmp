@@ -225,6 +225,13 @@ object MarmotInboundManager {
         // Handle membership changes...
         database.participantDao().delete(excludedParticipants)
         database.participantDao().upsert(newParticipants)
+        if (excludedParticipants.isNotEmpty()) {
+            PromotionManager.invalidateForMembers(
+                database = database,
+                chatRoomId = localChatRoom.chatRoom.id,
+                removedMembers = excludedParticipants.map { it.participantPublicKey }.toSet(),
+            )
+        }
         AdminFlags.reconcile(database, localChatRoom.chatRoom.id, mlsGroup)
 
         val userPublicKey = localChatRoom.chatRoom.userPublicKey

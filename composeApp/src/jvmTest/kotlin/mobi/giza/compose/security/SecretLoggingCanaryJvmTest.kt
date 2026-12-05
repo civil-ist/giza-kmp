@@ -4,7 +4,9 @@ import androidx.room3.Room
 import co.touchlab.kermit.LogWriter
 import co.touchlab.kermit.Logger
 import co.touchlab.kermit.Severity
+import com.vitorpamplona.marmot.GroupEventResult
 import com.vitorpamplona.marmot.foundation.appEvents.MarmotAppEvent
+import com.vitorpamplona.quartz.marmot.mip03GroupMessages.GroupEvent
 import com.vitorpamplona.quartz.nip01Core.core.toHexKey
 import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
 import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerInternal
@@ -18,8 +20,10 @@ import com.vitorpamplona.quartz.utils.TimeUtils
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.test.AfterTest
 import kotlin.test.Test
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
 import kotlin.time.Clock
 import kotlin.time.Instant
 import kotlinx.coroutines.CoroutineScope
@@ -385,6 +389,49 @@ class SecretLoggingCanaryJvmTest {
                 combinedLogs,
                 "Kermit logs during NIP-17 unwrap/unseal",
                 nip17Canary,
+            )
+        }
+    }
+
+    @Test
+    fun `R3 - malformed Marmot inner application event exception and logs never expose decrypted plaintext`() = runBlocking {
+        val user = KeyPair()
+        val malformedPlaintextCanary = "CANARY_MALFORMED_MARMOT_PLAINTEXT_73918246"
+        val groupEvent = GroupEvent(
+            id = "a".repeat(64),
+            pubKey = "b".repeat(64),
+            createdAt = TimeUtils.now(),
+            tags = arrayOf(arrayOf("h", "c".repeat(64))),
+            content = "ciphertext-placeholder",
+            sig = "d".repeat(128),
+        )
+        val result = GroupEventResult.ApplicationMessage(
+            groupId = "c".repeat(64),
+            epoch = 7L,
+            senderLeafIndex = 1,
+            innerEventJson = "NOT_VALID_JSON:$malformedPlaintextCanary",
+        )
+
+        withCapturedLogs { capture ->
+            val thrown = assertFailsWith<mobi.giza.compose.exceptions.MarmotUnprocessableInnerEventException> {
+                ChatMessage.fromGroupEventResult(
+                    database = db,
+                    activeKeyPair = user,
+                    groupEvent = groupEvent,
+                    groupEventResult = result,
+                )
+            }
+            val exceptionMessage = thrown.message.orEmpty()
+            assertTrue(exceptionMessage.contains("epoch=7"), "Expected diagnostic metadata in exception message")
+            assertNoCanaryLeaked(
+                exceptionMessage,
+                "MarmotUnprocessableInnerEventException.message",
+                malformedPlaintextCanary,
+            )
+            assertNoCanaryLeaked(
+                capture.entries.joinToString("\n"),
+                "Kermit logs on malformed Marmot inner event",
+                malformedPlaintextCanary,
             )
         }
     }

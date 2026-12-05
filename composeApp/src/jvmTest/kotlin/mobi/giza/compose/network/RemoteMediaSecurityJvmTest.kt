@@ -128,6 +128,13 @@ class RemoteMediaSecurityJvmTest {
             "https://[64:ff9b:1::8.8.8.8]/img.png",
             "https://[64:ff9b:1:abcd::1]/img.png",
             "https://[100::1]/img.png",
+            // R11: ISATAP (RFC 5214) and Teredo (RFC 4380) IPv4-embedded IPv6 bypasses
+            "https://[2001:4860::5efe:127.0.0.1]/img.png",
+            "https://[2001:4860::200:5efe:169.254.169.254]/latest/meta-data",
+            "https://[2001:4860::5efe:10.0.0.1]/img.png",
+            "https://[2001:4860::5efe:8.8.8.8]/img.png",
+            "https://[2001::1]/img.png",
+            "https://[2001:0:4136:e378:8000:63bf:3fff:fdd2]/img.png",
         )
         for (url in blocked) {
             assertNull(
@@ -467,6 +474,81 @@ class RemoteMediaSecurityJvmTest {
             ProxySelector.setDefault(originalSelector)
             trapJob.cancel()
             runCatching { trapServer.close() }
+        }
+    }
+
+    @Test
+    fun `R11 - configured RFC 6052 network-specific NAT64 prefixes and ISATAP DNS answers are blocked`(): Unit = runBlocking {
+        try {
+            // Configure multiple RFC 6052 prefix lengths (/96, /64, /48, /32).
+            RemoteMediaPolicy.setNat64Prefixes(
+                listOf(
+                    "2001:67c:2b0:db32::/96",
+                    "2001:67c:2b0:db33::/64",
+                    "2001:67c:2b1::/48",
+                    "2001:67d::/32",
+                )
+            )
+
+            // Embedded private/loopback/metadata IPv4 under each configured NSP must be blocked.
+            val blockedNat64Urls = listOf(
+                // /96: 127.0.0.1 (7f00:0001) and 169.254.169.254 (a9fe:a9fe)
+                "https://[2001:67c:2b0:db32::127.0.0.1]/img.png",
+                "https://[2001:67c:2b0:db32::169.254.169.254]/latest/meta-data",
+                // /64: byte 8 = 0x00 (u), bytes 9..12 = 10.0.0.1 (0a 00 00 01) -> :000a:0000:0100:0000
+                "https://[2001:67c:2b0:db33:000a:0000:0100:0000]/img.png",
+                // /48: bytes 6..7 = 192.168 (c0a8), byte 8 = 0x00, bytes 9..10 = 1.1 (01 01) -> :c0a8:0001:0100::
+                "https://[2001:67c:2b1:c0a8:0001:0100::]/img.png",
+                // /32: bytes 4..7 = 127.0.0.1 (7f00:0001)
+                "https://[2001:67d:7f00:0001::]/img.png",
+            )
+            for (url in blockedNat64Urls) {
+                assertNull(RemoteMediaPolicy.validateRemoteMediaUrlOrNull(url), "Expected NSP NAT64 URL to be blocked: $url")
+            }
+
+            // Public IPv4 (8.8.8.8 = 0808:0808) embedded under the same configured prefixes remains allowed.
+            assertEquals(
+                "https://[2001:67c:2b0:db32::8.8.8.8]/img.png",
+                RemoteMediaPolicy.validateRemoteMediaUrlOrNull("https://[2001:67c:2b0:db32::8.8.8.8]/img.png"),
+            )
+            assertEquals(
+                "https://[2001:67c:2b0:db33:0008:0808:0800:0000]/img.png",
+                RemoteMediaPolicy.validateRemoteMediaUrlOrNull("https://[2001:67c:2b0:db33:0008:0808:0800:0000]/img.png"),
+            )
+
+            // RFC 7050 prefix detection from ipv4only.arpa (192.0.0.170 = c000:00aa).
+            val detected = RemoteMediaPolicy.detectNat64PrefixesFromIpv4OnlyArpa(
+                listOf(
+                    "2001:67c:2b0:db32::192.0.0.170",
+                    "2001:67c:2b0:db33:00c0:0000:aa00:0000",
+                )
+            )
+            assertEquals(2, detected.size)
+            assertEquals(96, detected[0].prefixLengthBits)
+            assertEquals(64, detected[1].prefixLengthBits)
+
+            // Resolved DNS AAAA records returning ISATAP or configured NSP private IPv4 fail closed.
+            val client = SafeRemoteMediaHttpClient.create(
+                resolvePublicIps = { host ->
+                    when (host) {
+                        "isatap-rebind.example.com" -> listOf("2001:4860::200:5efe:127.0.0.1")
+                        "nsp-nat64-rebind.example.com" -> listOf("2001:67c:2b0:db32::169.254.169.254")
+                        else -> listOf("93.184.216.34")
+                    }
+                },
+            )
+            try {
+                assertFailsWith<IllegalArgumentException> {
+                    client.get("https://isatap-rebind.example.com/photo.png")
+                }
+                assertFailsWith<IllegalArgumentException> {
+                    client.get("https://nsp-nat64-rebind.example.com/photo.png")
+                }
+            } finally {
+                client.close()
+            }
+        } finally {
+            RemoteMediaPolicy.clearNat64Prefixes()
         }
     }
 }

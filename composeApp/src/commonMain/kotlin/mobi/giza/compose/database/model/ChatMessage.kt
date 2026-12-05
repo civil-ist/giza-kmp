@@ -1175,7 +1175,14 @@ data class ChatMessage(
             return when(groupEventResult) {
                 is GroupEventResult.ApplicationMessage -> {
                     val event = Event.fromJsonOrNull(groupEventResult.innerEventJson)
-                        ?: throw MarmotUnprocessableInnerEventException("Can't process ${groupEventResult.innerEventJson}")
+                        ?: throw MarmotUnprocessableInnerEventException(
+                            "Unprocessable Marmot inner event " +
+                                "(groupEventId=${groupEvent.id.take(8)}…, " +
+                                "groupId=${groupEventResult.groupId.take(8)}…, " +
+                                "epoch=${groupEventResult.epoch}, " +
+                                "leaf=${groupEventResult.senderLeafIndex}, " +
+                                "len=${groupEventResult.innerEventJson.length})"
+                        )
 
                     // A key ceremony's or a signing session's own message. Decided
                     // first: 30310-30312 were nip30303 document kinds too, and round

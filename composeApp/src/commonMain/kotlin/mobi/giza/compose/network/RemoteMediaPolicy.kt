@@ -1,6 +1,7 @@
 package mobi.giza.compose.network
 
 import io.ktor.http.Url
+import kotlin.concurrent.Volatile
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -29,6 +30,145 @@ object RemoteMediaPolicy {
     const val CONNECT_TIMEOUT_MS = 10_000L
     const val REQUEST_TIMEOUT_MS = 15_000L
     const val SOCKET_TIMEOUT_MS = 10_000L
+
+    /**
+     * An RFC 6052 Network-Specific Prefix (NSP) used by a local NAT64 gateway.
+     * Valid prefix lengths per RFC 6052 Section 2.2 are `/32`, `/40`, `/48`, `/56`, `/64`, `/96`.
+     */
+    data class Nat64Prefix(
+        val prefixBytes: ByteArray,
+        val prefixLengthBits: Int,
+    ) {
+        init {
+            require(prefixLengthBits in VALID_NAT64_PREFIX_LENGTHS) {
+                "Unsupported RFC 6052 NAT64 prefix length: /$prefixLengthBits"
+            }
+            require(prefixBytes.size == prefixLengthBits / 8) {
+                "Prefix byte length (${prefixBytes.size}) does not match /$prefixLengthBits"
+            }
+        }
+
+        override fun equals(other: Any?): Boolean {
+            if (this === other) return true
+            if (other !is Nat64Prefix) return false
+            return prefixLengthBits == other.prefixLengthBits && prefixBytes.contentEquals(other.prefixBytes)
+        }
+
+        override fun hashCode(): Int = 31 * prefixLengthBits + prefixBytes.contentHashCode()
+    }
+
+    private val VALID_NAT64_PREFIX_LENGTHS = setOf(32, 40, 48, 56, 64, 96)
+
+    @Volatile
+    private var configuredNat64Prefixes: List<Nat64Prefix> = emptyList()
+
+    /**
+     * Configures additional RFC 6052 network-specific NAT64 prefixes (e.g. `"2001:db8:1::/96"` or
+     * `"2001:67c:2b0:db32::/64"`). Any IPv6 address matching a configured prefix has its embedded
+     * IPv4 address extracted per RFC 6052 and checked against [isDisallowedIpv4].
+     */
+    fun setNat64Prefixes(cidrs: Collection<String>) {
+        configuredNat64Prefixes = cidrs.mapNotNull(::parseNat64PrefixOrNull).distinct()
+    }
+
+    /** Clears all configured network-specific NAT64 prefixes. */
+    fun clearNat64Prefixes() {
+        configuredNat64Prefixes = emptyList()
+    }
+
+    /** Parses an RFC 6052 NAT64 prefix in CIDR notation (e.g. `2001:67c:2b0:db32::/96`), or `null` if invalid. */
+    fun parseNat64PrefixOrNull(cidr: String): Nat64Prefix? {
+        val trimmed = cidr.trim()
+        val slash = trimmed.indexOf('/')
+        if (slash <= 0 || slash == trimmed.lastIndex) return null
+        val prefixLen = trimmed.substring(slash + 1).toIntOrNull() ?: return null
+        if (prefixLen !in VALID_NAT64_PREFIX_LENGTHS) return null
+        val addrPart = trimmed.substring(0, slash).removePrefix("[").removeSuffix("]")
+        val hextets = parseIpv6Hextets(addrPart) ?: return null
+        val bytes = hextetsToBytes(hextets)
+        return Nat64Prefix(bytes.copyOfRange(0, prefixLen / 8), prefixLen)
+    }
+
+    /**
+     * Extracts RFC 6052 NAT64 prefixes from IPv6 addresses returned by RFC 7050 resolution of
+     * `ipv4only.arpa` (well-known IPv4 addresses `192.0.0.170` and `192.0.0.171`).
+     */
+    fun detectNat64PrefixesFromIpv4OnlyArpa(resolvedIpv6Addresses: Collection<String>): List<Nat64Prefix> {
+        val detected = linkedSetOf<Nat64Prefix>()
+        val lengths = listOf(96, 64, 56, 48, 40, 32)
+        for (raw in resolvedIpv6Addresses) {
+            val cleaned = raw.trim().removePrefix("[").removeSuffix("]")
+            val hextets = parseIpv6Hextets(cleaned) ?: continue
+            val bytes = hextetsToBytes(hextets)
+            for (len in lengths) {
+                if (len != 96 && (bytes[8].toInt() and 0xff) != 0) continue
+                val ipv4 = extractRfc6052Ipv4(bytes, len)
+                if (ipv4[0] == 192 && ipv4[1] == 0 && ipv4[2] == 0 && (ipv4[3] == 170 || ipv4[3] == 171)) {
+                    detected += Nat64Prefix(bytes.copyOfRange(0, len / 8), len)
+                    break
+                }
+            }
+        }
+        return detected.toList()
+    }
+
+    private fun hextetsToBytes(h: IntArray): ByteArray {
+        val bytes = ByteArray(16)
+        for (i in 0 until 8) {
+            bytes[i * 2] = ((h[i] ushr 8) and 0xff).toByte()
+            bytes[i * 2 + 1] = (h[i] and 0xff).toByte()
+        }
+        return bytes
+    }
+
+    /** Extracts the 4 embedded IPv4 octets from [bytes] per RFC 6052 Section 2.2 (skipping byte 8 `u`). */
+    private fun extractRfc6052Ipv4(bytes: ByteArray, prefixLengthBits: Int): IntArray = when (prefixLengthBits) {
+        32 -> intArrayOf(
+            bytes[4].toInt() and 0xff,
+            bytes[5].toInt() and 0xff,
+            bytes[6].toInt() and 0xff,
+            bytes[7].toInt() and 0xff,
+        )
+        40 -> intArrayOf(
+            bytes[5].toInt() and 0xff,
+            bytes[6].toInt() and 0xff,
+            bytes[7].toInt() and 0xff,
+            bytes[9].toInt() and 0xff,
+        )
+        48 -> intArrayOf(
+            bytes[6].toInt() and 0xff,
+            bytes[7].toInt() and 0xff,
+            bytes[9].toInt() and 0xff,
+            bytes[10].toInt() and 0xff,
+        )
+        56 -> intArrayOf(
+            bytes[7].toInt() and 0xff,
+            bytes[9].toInt() and 0xff,
+            bytes[10].toInt() and 0xff,
+            bytes[11].toInt() and 0xff,
+        )
+        64 -> intArrayOf(
+            bytes[9].toInt() and 0xff,
+            bytes[10].toInt() and 0xff,
+            bytes[11].toInt() and 0xff,
+            bytes[12].toInt() and 0xff,
+        )
+        96 -> intArrayOf(
+            bytes[12].toInt() and 0xff,
+            bytes[13].toInt() and 0xff,
+            bytes[14].toInt() and 0xff,
+            bytes[15].toInt() and 0xff,
+        )
+        else -> error("Unsupported RFC 6052 prefix length: $prefixLengthBits")
+    }
+
+    private fun matchesNat64Prefix(bytes: ByteArray, prefix: Nat64Prefix): Boolean {
+        val lenBytes = prefix.prefixBytes.size
+        for (i in 0 until lenBytes) {
+            if (bytes[i] != prefix.prefixBytes[i]) return false
+        }
+        return true
+    }
 
     private val _preferences = MutableStateFlow(RemoteMediaPreferences())
     val preferences: StateFlow<RemoteMediaPreferences> = _preferences.asStateFlow()
@@ -229,6 +369,11 @@ object RemoteMediaPolicy {
         }
         // NAT64 local-use prefix 64:ff9b:1::/48 (RFC 8215) — non-global; reject the entire /48
         if (h[0] == 0x0064 && h[1] == 0xff9b && h[2] == 0x0001) return true
+        // ISATAP IPv4-embedded interface identifier (RFC 5214): ::{0000,0100,0200,0300}:5efe:a.b.c.d
+        // Intra-site tunneling mechanism; reject unconditionally under any routing prefix.
+        if ((h[4] and 0xfcff) == 0 && h[5] == 0x5efe) return true
+        // Teredo tunneling 2001:0000::/32 (RFC 4380) embeds obfuscated IPv4 client endpoints.
+        if (h[0] == 0x2001 && h[1] == 0x0000) return true
         // Discard-only 100::/64 (RFC 6666)
         if (h[0] == 0x0100 && h[1] == 0 && h[2] == 0 && h[3] == 0) return true
         // 6to4 2002::/16
@@ -247,6 +392,17 @@ object RemoteMediaPolicy {
         if ((h[0] and 0xff00) == 0xff00) return true
         // Documentation 2001:db8::/32
         if (h[0] == 0x2001 && h[1] == 0x0db8) return true
+        // Configured RFC 6052 network-specific NAT64 prefixes
+        val nat64Prefixes = configuredNat64Prefixes
+        if (nat64Prefixes.isNotEmpty()) {
+            val bytes = hextetsToBytes(h)
+            for (prefix in nat64Prefixes) {
+                if (matchesNat64Prefix(bytes, prefix)) {
+                    val ipv4 = extractRfc6052Ipv4(bytes, prefix.prefixLengthBits)
+                    if (isDisallowedIpv4(ipv4[0], ipv4[1], ipv4[2], ipv4[3])) return true
+                }
+            }
+        }
         return false
     }
 }

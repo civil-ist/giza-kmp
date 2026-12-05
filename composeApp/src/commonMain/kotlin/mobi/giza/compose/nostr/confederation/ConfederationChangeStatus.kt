@@ -93,7 +93,7 @@ data class ConfederationChangeStatus(
             now: Long,
         ): ConfederationChangeStatus {
             val counted = answers
-                .filter { it.answers(change) && it.createdAt <= change.expiresAt }
+                .filter { it.answers(change) && it.createdAt < change.expiresAt }
                 .filter { it.group != change.proposingGroup || !it.isEndorsement }
                 .sortedWith(compareBy({ it.createdAt }, { it.id }))
                 .distinctBy { it.group }

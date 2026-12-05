@@ -21,6 +21,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -31,6 +32,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.yield
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.builder.getRoomDatabase
 import mobi.giza.compose.database.model.GroupInboxPublication
@@ -46,6 +48,7 @@ import mobi.giza.compose.network.sockets.MAX_WEBSOCKET_INCOMING_QUEUE
 import mobi.giza.compose.network.sockets.MAX_WEBSOCKET_OUTGOING_QUEUE
 import mobi.giza.compose.network.sockets.NostrIncomingMessage
 import mobi.giza.compose.network.sockets.NostrSocketClientImpl
+import mobi.giza.compose.network.sockets.RelayInboundByteBudget
 import mobi.giza.compose.network.sockets.configureSocketsWebSockets
 import mobi.giza.compose.network.sockets.defaultSocketsHttpClient
 import mobi.giza.compose.nostr.RelayUrlSecurity
@@ -263,6 +266,98 @@ class AppRelaySecurityJvmTest {
             )
         } finally {
             db.close()
+        }
+    }
+
+    @Test
+    fun `R10 - aggregate inbound byte budget enforces per-relay and global ceilings and releases on drain or cancel`() = runTest {
+        // Each NOTICE payload below is 200 UTF-16 chars => 400 accounted bytes.
+        val noticePayload = """["NOTICE","${"a".repeat(187)}"]"""
+        assertEquals(200, noticePayload.length)
+        val perMessageBytes = 400L
+
+        val budget = RelayInboundByteBudget(
+            maxPerRelayBytes = 800L, // fits 2 messages per relay
+            maxGlobalBytes = 1200L,  // fits 3 messages across all relays combined
+        )
+        val relayA = NostrSocketClientImpl(
+            wssUrl = "wss://relay-a.example.com",
+            httpClient = HttpClient(),
+            inboundByteBudget = budget,
+        )
+        val relayB = NostrSocketClientImpl(
+            wssUrl = "wss://relay-b.example.com",
+            httpClient = HttpClient(),
+            inboundByteBudget = budget,
+        )
+
+        val releaseFirstA = CompletableDeferred<Unit>()
+        val releaseFirstB = CompletableDeferred<Unit>()
+        val receivedA = mutableListOf<NostrIncomingMessage>()
+        val receivedB = mutableListOf<NostrIncomingMessage>()
+
+        val collectorA = launch(UnconfinedTestDispatcher(testScheduler)) {
+            relayA.incomingMessages.collect { msg ->
+                receivedA += msg
+                if (receivedA.size == 1) releaseFirstA.await()
+            }
+        }
+        val collectorB = launch(UnconfinedTestDispatcher(testScheduler)) {
+            relayB.incomingMessages.collect { msg ->
+                receivedB += msg
+                if (receivedB.size == 1) releaseFirstB.await()
+            }
+        }
+
+        try {
+            // 1. Relay A accepts 2 messages (800 B == per-relay ceiling).
+            assertTrue(relayA.handleIncomingFrame(Frame.Text(noticePayload)))
+            assertTrue(relayA.handleIncomingFrame(Frame.Text(noticePayload)))
+            assertEquals(2 * perMessageBytes, budget.currentRelayBytes(relayA.budgetRelayKey))
+            assertEquals(2 * perMessageBytes, budget.currentGlobalBytes())
+
+            // 2. Third message on Relay A exceeds per-relay ceiling (1200 > 800) and suspends.
+            val blockedA = launch(UnconfinedTestDispatcher(testScheduler)) {
+                relayA.handleIncomingFrame(Frame.Text(noticePayload))
+            }
+            yield()
+            assertFalse(blockedA.isCompleted, "Relay A must suspend once its per-relay byte ceiling is reached")
+            assertEquals(800L, budget.currentRelayBytes(relayA.budgetRelayKey))
+
+            // 3. Relay B is NOT starved by Relay A and can accept 1 message (global becomes 1200 B == global ceiling).
+            assertTrue(relayB.handleIncomingFrame(Frame.Text(noticePayload)))
+            assertEquals(perMessageBytes, budget.currentRelayBytes(relayB.budgetRelayKey))
+            assertEquals(1200L, budget.currentGlobalBytes())
+
+            // 4. Second message on Relay B fits per-relay (800 <= 800) but exceeds global ceiling (1600 > 1200) -> suspends.
+            val blockedB = launch(UnconfinedTestDispatcher(testScheduler)) {
+                relayB.handleIncomingFrame(Frame.Text(noticePayload))
+            }
+            yield()
+            assertFalse(blockedB.isCompleted, "Relay B must suspend once global aggregate byte ceiling is reached")
+            assertEquals(1200L, budget.currentGlobalBytes())
+
+            // 5. Releasing Relay A's collector drains Relay A and unblocks both Relay A and Relay B.
+            releaseFirstA.complete(Unit)
+            blockedA.join()
+            blockedB.join()
+            assertEquals(3, receivedA.size)
+            assertEquals(0L, budget.currentRelayBytes(relayA.budgetRelayKey))
+
+            // 6. Cancelling Relay B's stuck collector immediately releases all remaining global bytes.
+            collectorB.cancel()
+            collectorB.join()
+            assertEquals(0L, budget.currentRelayBytes(relayB.budgetRelayKey))
+            assertEquals(0L, budget.currentGlobalBytes())
+
+            // 7. A single message larger than maxPerRelayBytes is dropped cleanly without deadlocking.
+            val oversizedForBudget = """["NOTICE","${"z".repeat(600)}"]"""
+            assertTrue(relayA.handleIncomingFrame(Frame.Text(oversizedForBudget)))
+            assertEquals(3, receivedA.size, "Single message exceeding per-relay budget must be dropped")
+            assertEquals(0L, budget.currentGlobalBytes())
+        } finally {
+            collectorA.cancel()
+            collectorB.cancel()
         }
     }
 }
