@@ -4,6 +4,9 @@ import io.ktor.client.HttpClient
 import io.ktor.client.engine.cio.CIO
 import io.ktor.client.plugins.HttpTimeout
 import java.net.InetAddress
+import java.net.Proxy
+import java.net.ProxySelector
+import java.net.URI
 
 internal actual fun resolvePublicRemoteMediaIps(host: String): List<String> {
     if (RemoteMediaPolicy.isDisallowedLocalOrPrivateHost(host)) return emptyList()
@@ -56,3 +59,22 @@ internal actual fun createPlatformSafeRemoteMediaClient(
 }
 
 internal actual fun platformClientPinsValidatedDns(): Boolean = true
+
+internal actual fun hasDisallowedSystemProxyForUrl(url: String): Boolean {
+    val uri = try {
+        URI(url)
+    } catch (_: Exception) {
+        return true
+    }
+    val selector = ProxySelector.getDefault() ?: return false
+    val proxies = try {
+        selector.select(uri)
+    } catch (_: Exception) {
+        return true
+    }
+    if (proxies.isNullOrEmpty()) return false
+    // Mirror Ktor CIO's Proxy_jvmKt.lookupGlobalProxy: CIO stays direct (and invokes dnsResolver)
+    // only when ProxySelector returns empty or a single DIRECT proxy. Any non-DIRECT or multi-entry
+    // proxy selection fails closed.
+    return !(proxies.size == 1 && proxies[0].type() == Proxy.Type.DIRECT)
+}

@@ -215,7 +215,11 @@ object RemoteMediaPolicy {
             val d = h[7] and 0xff
             return isDisallowedIpv4(a, b, c, d)
         }
-        // NAT64 well-known prefix 64:ff9b::/96
+        // IPv4-translated ::ffff:0:a.b.c.d (RFC 2765)
+        if (h[0] == 0 && h[1] == 0 && h[2] == 0 && h[3] == 0 && h[4] == 0xffff && h[5] == 0) {
+            return true
+        }
+        // NAT64 well-known prefix 64:ff9b::/96 (RFC 6052)
         if (h[0] == 0x0064 && h[1] == 0xff9b && h[2] == 0 && h[3] == 0 && h[4] == 0 && h[5] == 0) {
             val a = (h[6] ushr 8) and 0xff
             val b = h[6] and 0xff
@@ -223,6 +227,10 @@ object RemoteMediaPolicy {
             val d = h[7] and 0xff
             return isDisallowedIpv4(a, b, c, d)
         }
+        // NAT64 local-use prefix 64:ff9b:1::/48 (RFC 8215) — non-global; reject the entire /48
+        if (h[0] == 0x0064 && h[1] == 0xff9b && h[2] == 0x0001) return true
+        // Discard-only 100::/64 (RFC 6666)
+        if (h[0] == 0x0100 && h[1] == 0 && h[2] == 0 && h[3] == 0) return true
         // 6to4 2002::/16
         if (h[0] == 0x2002) {
             val a = (h[1] ushr 8) and 0xff

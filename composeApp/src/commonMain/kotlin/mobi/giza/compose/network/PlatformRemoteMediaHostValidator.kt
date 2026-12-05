@@ -26,3 +26,10 @@ internal expect fun createPlatformSafeRemoteMediaClient(
  * lookup).
  */
 internal expect fun platformClientPinsValidatedDns(): Boolean
+
+/**
+ * True when the platform's default proxy configuration would route [url] through a non-DIRECT
+ * proxy (causing Ktor CIO's `lookupGlobalProxy()` to bypass `dnsResolver` and delegate hostname
+ * resolution to the proxy). Callers must fail closed whenever this returns `true`.
+ */
+internal expect fun hasDisallowedSystemProxyForUrl(url: String): Boolean

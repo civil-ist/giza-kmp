@@ -22,3 +22,5 @@ internal actual fun createPlatformSafeRemoteMediaClient(
 }
 
 internal actual fun platformClientPinsValidatedDns(): Boolean = false
+
+internal actual fun hasDisallowedSystemProxyForUrl(url: String): Boolean = false

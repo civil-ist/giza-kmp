@@ -24,6 +24,7 @@ import io.ktor.utils.io.writer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.yield
 
 /**
  * Builds a hardened Ktor [HttpClient] for Coil remote media fetches.
@@ -47,6 +48,7 @@ internal object SafeRemoteMediaHttpClient {
     fun create(
         resolvePublicIps: suspend (String) -> List<String> = ::resolvePublicRemoteMediaIps,
         maxResponseBytes: Long = RemoteMediaPolicy.MAX_IMAGE_RESPONSE_BYTES,
+        hasDisallowedSystemProxy: (String) -> Boolean = ::hasDisallowedSystemProxyForUrl,
     ): HttpClient {
         val client = createPlatformSafeRemoteMediaClient(resolvePublicIps)
         installGuards(
@@ -54,6 +56,7 @@ internal object SafeRemoteMediaHttpClient {
             resolvePublicIps = resolvePublicIps,
             preConnectResolveCheck = !platformClientPinsValidatedDns(),
             maxResponseBytes = maxResponseBytes,
+            hasDisallowedSystemProxy = hasDisallowedSystemProxy,
         )
         return client
     }
@@ -62,6 +65,7 @@ internal object SafeRemoteMediaHttpClient {
         engine: HttpClientEngine,
         resolvePublicIps: suspend (String) -> List<String> = ::resolvePublicRemoteMediaIps,
         maxResponseBytes: Long = RemoteMediaPolicy.MAX_IMAGE_RESPONSE_BYTES,
+        hasDisallowedSystemProxy: (String) -> Boolean = ::hasDisallowedSystemProxyForUrl,
     ): HttpClient {
         val client = HttpClient(engine) {
             followRedirects = false
@@ -76,6 +80,7 @@ internal object SafeRemoteMediaHttpClient {
             resolvePublicIps = resolvePublicIps,
             preConnectResolveCheck = true,
             maxResponseBytes = maxResponseBytes,
+            hasDisallowedSystemProxy = hasDisallowedSystemProxy,
         )
         return client
     }
@@ -125,7 +130,10 @@ internal object SafeRemoteMediaHttpClient {
                 while (!upstream.isClosedForRead) {
                     val read = upstream.readAvailable(buffer, 0, buffer.size)
                     if (read < 0) break
-                    if (read == 0) continue
+                    if (read == 0) {
+                        yield()
+                        continue
+                    }
                     totalBytes += read
                     if (totalBytes > maxResponseBytes) {
                         val err = IllegalArgumentException(
@@ -154,6 +162,7 @@ internal object SafeRemoteMediaHttpClient {
         resolvePublicIps: suspend (String) -> List<String>,
         preConnectResolveCheck: Boolean,
         maxResponseBytes: Long,
+        hasDisallowedSystemProxy: (String) -> Boolean,
     ) {
         // Intercept BEFORE HttpReceivePipeline.Before so Ktor's default SaveBody plugin can never
         // eagerly buffer a redirect, disallowed Content-Type, or unbounded chunked response body
@@ -189,6 +198,11 @@ internal object SafeRemoteMediaHttpClient {
                 val rawUrl = currentRequest.url.buildString()
                 val validatedUrl = RemoteMediaPolicy.validateRemoteMediaUrlOrNull(rawUrl)
                     ?: throw IllegalArgumentException("Blocked unsafe remote media URL")
+                if (hasDisallowedSystemProxy(validatedUrl)) {
+                    throw IllegalArgumentException(
+                        "Blocked remote media fetch while a non-DIRECT system proxy is configured",
+                    )
+                }
                 if (preConnectResolveCheck) {
                     val host = Url(validatedUrl).host
                     val ips = resolvePublicIps(host)
