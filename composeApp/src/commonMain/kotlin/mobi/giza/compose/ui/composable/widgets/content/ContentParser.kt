@@ -6,6 +6,7 @@ import com.vitorpamplona.quartz.nip19Bech32.entities.NEvent
 import com.vitorpamplona.quartz.nip19Bech32.entities.NNote
 import com.vitorpamplona.quartz.nip19Bech32.entities.NProfile
 import com.vitorpamplona.quartz.nip19Bech32.entities.NPub
+import mobi.giza.compose.network.RemoteMediaPolicy
 
 internal object ContentParser {
 
@@ -29,6 +30,7 @@ internal object ContentParser {
                 segments.add(ContentSegment.HashtagSegment(hashtagCapture))
             } else if (!bareDomainCapture.isNullOrEmpty() && !token.startsWith("http")) {
                 val url = "https://$bareDomainCapture"
+                val isSafeRemoteMediaUrl = RemoteMediaPolicy.validateRemoteMediaUrlOrNull(url) != null
                 val meta = imetaMap[url]
                 val imetaMime = meta?.mime?.let {
                     Helpers.classifyByMime(
@@ -37,13 +39,13 @@ internal object ContentParser {
                 }
                 val ext = url.substringAfterLast('.').substringBefore('?').lowercase()
                 when {
-                    imetaMime == "image" -> segments.add(ContentSegment.ImageSegment(meta!!))
-                    imetaMime == "video" -> segments.add(ContentSegment.VideoSegment(meta!!))
-                    imetaMime == "audio" -> segments.add(ContentSegment.AudioSegment(meta!!))
-                    ext in Constants.imageExtensions -> segments.add(ContentSegment.ImageSegment(meta ?: MediaMeta(url)))
-                    ext in Constants.videoExtensions -> segments.add(ContentSegment.VideoSegment(meta ?: MediaMeta(url)))
-                    ext in Constants.audioExtensions -> segments.add(ContentSegment.AudioSegment(meta ?: MediaMeta(url)))
-                    Helpers.isBlossomUrl(
+                    isSafeRemoteMediaUrl && imetaMime == "image" -> segments.add(ContentSegment.ImageSegment(meta!!))
+                    isSafeRemoteMediaUrl && imetaMime == "video" -> segments.add(ContentSegment.VideoSegment(meta!!))
+                    isSafeRemoteMediaUrl && imetaMime == "audio" -> segments.add(ContentSegment.AudioSegment(meta!!))
+                    isSafeRemoteMediaUrl && ext in Constants.imageExtensions -> segments.add(ContentSegment.ImageSegment(meta ?: MediaMeta(url)))
+                    isSafeRemoteMediaUrl && ext in Constants.videoExtensions -> segments.add(ContentSegment.VideoSegment(meta ?: MediaMeta(url)))
+                    isSafeRemoteMediaUrl && ext in Constants.audioExtensions -> segments.add(ContentSegment.AudioSegment(meta ?: MediaMeta(url)))
+                    isSafeRemoteMediaUrl && Helpers.isBlossomUrl(
                         url
                     ) -> segments.add(ContentSegment.UnknownMediaSegment(meta ?: MediaMeta(url)))
                     Helpers.isStandaloneUrl(
@@ -95,6 +97,7 @@ internal object ContentParser {
             } else {
                 val url = token.trimEnd('.', ',', ')', ']', ';', ':', '!', '?')
                 val isWebSocket = url.startsWith("wss://") || url.startsWith("ws://")
+                val isSafeRemoteMediaUrl = RemoteMediaPolicy.validateRemoteMediaUrlOrNull(url) != null
                 val meta = imetaMap[url]
                 val imetaMime = meta?.mime?.let {
                     Helpers.classifyByMime(
@@ -103,12 +106,12 @@ internal object ContentParser {
                 }
                 val ext = url.substringAfterLast('.').substringBefore('?').lowercase()
                 when {
-                    imetaMime == "image" -> segments.add(ContentSegment.ImageSegment(meta!!))
-                    imetaMime == "video" -> segments.add(ContentSegment.VideoSegment(meta!!))
-                    imetaMime == "audio" -> segments.add(ContentSegment.AudioSegment(meta!!))
-                    ext in Constants.imageExtensions -> segments.add(ContentSegment.ImageSegment(meta ?: MediaMeta(url)))
-                    ext in Constants.videoExtensions -> segments.add(ContentSegment.VideoSegment(meta ?: MediaMeta(url)))
-                    ext in Constants.audioExtensions -> segments.add(ContentSegment.AudioSegment(meta ?: MediaMeta(url)))
+                    isSafeRemoteMediaUrl && imetaMime == "image" -> segments.add(ContentSegment.ImageSegment(meta!!))
+                    isSafeRemoteMediaUrl && imetaMime == "video" -> segments.add(ContentSegment.VideoSegment(meta!!))
+                    isSafeRemoteMediaUrl && imetaMime == "audio" -> segments.add(ContentSegment.AudioSegment(meta!!))
+                    isSafeRemoteMediaUrl && ext in Constants.imageExtensions -> segments.add(ContentSegment.ImageSegment(meta ?: MediaMeta(url)))
+                    isSafeRemoteMediaUrl && ext in Constants.videoExtensions -> segments.add(ContentSegment.VideoSegment(meta ?: MediaMeta(url)))
+                    isSafeRemoteMediaUrl && ext in Constants.audioExtensions -> segments.add(ContentSegment.AudioSegment(meta ?: MediaMeta(url)))
                     // TODO: Support websockets
 //                    isWebSocket && '\'' in url -> {
 //                        val parsed = Nip29.parseGroupIdentifier(url)
@@ -116,7 +119,7 @@ internal object ContentParser {
 //                        else segments.add(ContentSegment.InlineLinkSegment(url))
 //                    }
                     isWebSocket -> segments.add(ContentSegment.InlineLinkSegment(url))
-                    Helpers.isBlossomUrl(
+                    isSafeRemoteMediaUrl && Helpers.isBlossomUrl(
                         url
                     ) -> segments.add(ContentSegment.UnknownMediaSegment(meta ?: MediaMeta(url)))
                     Helpers.isStandaloneUrl(

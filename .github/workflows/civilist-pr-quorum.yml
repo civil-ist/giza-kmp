@@ -41,15 +41,19 @@ permissions:
 
 concurrency:
   group: civilist-frost-quorum-${{ github.event.pull_request.number || github.event.issue.number || inputs.pr_number }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   verify-quorum:
     if: >-
       github.event_name == 'pull_request_target' ||
       github.event_name == 'workflow_dispatch' ||
-      (github.event_name == 'issue_comment' && github.event.issue.pull_request && github.event.issue.state == 'open')
+      (github.event_name == 'issue_comment' &&
+       github.event.issue.pull_request &&
+       github.event.issue.state == 'open' &&
+       contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association))
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Resolve PR metadata
         id: pr
@@ -90,14 +94,64 @@ jobs:
               return;
             }
 
-            const comments = await github.paginate(github.rest.issues.listComments, {
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              issue_number: prNumber,
-              per_page: 100,
-            });
+            const TRUSTED_ASSOCIATIONS = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
+            const MAX_COMMENT_PAGES = 2;
+            const MAX_COMMENTS = 200;
+            const MAX_COMMENT_BODY_CHARS = 32768;
+            // Fetch the NEWEST bounded PR comments via GraphQL backward pagination (`last: 100`)
+            // so high-volume PRs (>200 comments) still deliver recent attestations to the verifier.
+            const newestPages = [];
+            let beforeCursor = null;
+            let totalCollected = 0;
+            const query = `
+              query($owner: String!, $repo: String!, $prNumber: Int!, $before: String) {
+                repository(owner: $owner, name: $repo) {
+                  pullRequest(number: $prNumber) {
+                    comments(last: 100, before: $before) {
+                      pageInfo {
+                        hasPreviousPage
+                        startCursor
+                      }
+                      nodes {
+                        databaseId
+                        authorAssociation
+                        body
+                      }
+                    }
+                  }
+                }
+              }
+            `;
+            for (let page = 0; page < MAX_COMMENT_PAGES && totalCollected < MAX_COMMENTS; page++) {
+              const resp = await github.graphql(query, {
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                prNumber,
+                before: beforeCursor,
+              });
+              const conn = resp?.repository?.pullRequest?.comments;
+              const nodes = Array.isArray(conn?.nodes) ? conn.nodes : [];
+              if (nodes.length === 0) break;
+              const filtered = [];
+              for (const node of nodes) {
+                if (!node || !TRUSTED_ASSOCIATIONS.has(node.authorAssociation)) continue;
+                const body = typeof node.body === 'string'
+                  ? node.body.slice(0, MAX_COMMENT_BODY_CHARS)
+                  : '';
+                filtered.push({
+                  id: node.databaseId,
+                  author_association: node.authorAssociation,
+                  body,
+                });
+              }
+              newestPages.unshift(filtered);
+              totalCollected += filtered.length;
+              if (!conn?.pageInfo?.hasPreviousPage || !conn?.pageInfo?.startCursor) break;
+              beforeCursor = conn.pageInfo.startCursor;
+            }
+            const collected = newestPages.flat().slice(-MAX_COMMENTS);
             const commentsPath = path.join(process.env.RUNNER_TEMP, 'pr-comments.json');
-            fs.writeFileSync(commentsPath, JSON.stringify(comments));
+            fs.writeFileSync(commentsPath, JSON.stringify(collected));
             core.setOutput('eligible', 'true');
 
       - name: Checkout trusted default-branch verifier scripts

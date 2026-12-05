@@ -13,6 +13,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -25,12 +26,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import io.ktor.http.Url
+import mobi.giza.compose.network.RemoteMediaPolicy
 import mobi.giza.compose.ui.theme.spacing
 import mobi.giza.compose.ui.composable.widgets.Decorative
 
 @Composable
 internal fun LinkPreview(url: String) {
     var ogData by remember(url) { mutableStateOf(Constants.ogCache.get(url)) }
+    val mediaPrefs by RemoteMediaPolicy.preferences.collectAsState()
     val uriHandler = LocalUriHandler.current
 
     LaunchedEffect(url) {
@@ -55,7 +58,12 @@ internal fun LinkPreview(url: String) {
                 .clickable { uriHandler.openUri(url) }
         ) {
             Column {
-                data.image?.let { imageUrl ->
+                val safePreviewImage = if (mediaPrefs.autoLoadPostMedia) {
+                    RemoteMediaPolicy.validateRemoteMediaUrlOrNull(data.image)
+                } else {
+                    null
+                }
+                safePreviewImage?.let { imageUrl ->
                     AsyncImage(
                         model = imageUrl,
                         contentDescription = Decorative,

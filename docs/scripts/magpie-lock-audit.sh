@@ -27,16 +27,15 @@ cd "$(dirname "$0")/../.." || exit 1
 SETTINGS=settings.gradle.kts
 CATALOG=gradle/libs.versions.toml
 LOCK=gradle/magpie.lock
+GRADLE_PROPS=gradle.properties
 
-# The root module and one per target the lock has to cover. Add "-iosarm64" and
-# "-iossimulatorarm64" once a mac has written them (Phase 6), and this requires them for
-# every later bump.
-SUFFIXES=("" "-jvm" "-android")
+# The root module and every target the lock has to cover (JVM, Android, iOS device & simulator).
+SUFFIXES=("" "-jvm" "-android" "-iosarm64" "-iossimulatorarm64")
 
 CHECK=0
 [[ "${1:-}" == "--check" ]] && CHECK=1
 
-for f in "$SETTINGS" "$CATALOG" "$LOCK"; do
+for f in "$SETTINGS" "$CATALOG" "$LOCK" "$GRADLE_PROPS"; do
     [[ -f "$f" ]] || { echo "magpie-lock-audit: $f is missing"; exit 1; }
 done
 
@@ -89,6 +88,23 @@ while IFS='|' read -r module ref; do
     done
 done < <(awk '/^\[libraries\]/{l=1; next} /^\[/{l=0} l' "$CATALOG" | sed -nE \
     's/.*module[[:space:]]*=[[:space:]]*"([^"]+)".*version\.ref[[:space:]]*=[[:space:]]*"([^"]+)".*/\1|\2/p')
+
+# Require gradle.properties to freeze the Magpie lock so builds cannot silently resolve unpinned modules.
+if ! grep -qE '^[[:space:]]*magpie\.frozenLock[[:space:]]*=[[:space:]]*true[[:space:]]*$' "$GRADLE_PROPS"; then
+    echo "  $GRADLE_PROPS is missing magpie.frozenLock=true"
+    problems=$((problems + 1))
+fi
+
+# Require every root release in gradle/magpie.lock (including transitive groups like negentropy and
+# schnorr256k1) to carry all target suffixes so iOS/mobile targets cannot drift into trust-on-first-use.
+while IFS='|' read -r group artifact version; do
+    for suffix in "${SUFFIXES[@]}"; do
+        if ! grep -qE "^release ${group//./\\.}:${artifact}${suffix}:${version//./\\.} " "$LOCK"; then
+            echo "  $group:$artifact$suffix:$version (transitive/locked root) has no release line in $LOCK"
+            problems=$((problems + 1))
+        fi
+    done
+done < <(awk '$1 == "release" { split($2, a, ":"); if (a[2] !~ /-(jvm|android|iosarm64|iossimulatorarm64)$/) print a[1] "|" a[2] "|" a[3] }' "$LOCK" | sort -u)
 
 echo "magpie-lock-audit: ${#MAGPIE_GROUPS[@]} Magpie groups, $checked catalogue libraries in them, ${#SUFFIXES[@]} modules each, $problems problems"
 

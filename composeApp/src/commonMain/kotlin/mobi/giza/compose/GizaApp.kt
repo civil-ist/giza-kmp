@@ -8,19 +8,18 @@ import androidx.navigation.NavHostController
 import coil3.ImageLoader
 import coil3.compose.setSingletonImageLoaderFactory
 import coil3.network.ktor3.KtorNetworkFetcherFactory
-import io.ktor.client.HttpClient
-import mobi.giza.compose.network.platformHttpClientEngineFactory
+import mobi.giza.compose.network.SafeRemoteMediaHttpClient
 import mobi.giza.compose.ui.composable.navigation.GizaNavHost
 import mobi.giza.compose.ui.composable.widgets.ProvideSnackbarHost
 import mobi.giza.compose.ui.theme.GizaTheme
 
 /**
  * Coil's default ktor fetcher builds a bare `HttpClient()`, whose engine is whichever the
- * classpath happens to serve first. With CIO that means no TLS on ios, so images over
- * https fail exactly like the relay sockets did. Pin the singleton loader to the same
- * platform engine the sockets use.
+ * classpath happens to serve first. Pin the singleton loader to the platform engine wrapped
+ * with [SafeRemoteMediaHttpClient] (HTTPS-only public hosts, validated redirects, timeouts,
+ * and response limits).
  */
-private val imageHttpClient by lazy { HttpClient(platformHttpClientEngineFactory()) }
+private val imageHttpClient by lazy { SafeRemoteMediaHttpClient.create() }
 
 @Composable
 fun GizaApp(

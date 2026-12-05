@@ -10,6 +10,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -29,6 +30,7 @@ import androidx.compose.ui.text.withStyle
 import co.touchlab.kermit.Logger
 import coil3.compose.AsyncImage
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
+import mobi.giza.compose.network.RemoteMediaPolicy
 import mobi.giza.compose.ui.theme.spacing
 import mobi.giza.compose.resources.Res
 import org.jetbrains.compose.resources.stringResource
@@ -55,6 +57,7 @@ fun RichContent(
     modifier: Modifier = Modifier
 ) {
     val content = nostrEvent.content
+    val mediaPrefs by RemoteMediaPolicy.preferences.collectAsState()
 
     val segments = remember(content, emojiMap, imetaMap, plainLinks) { ContentParser.parse(content.trimEnd('\n', '\r'), emojiMap, imetaMap, trimBlankLines = !plainLinks) }
 //    val profileVer = eventRepo?.profileVersion?.collectAsState()?.value ?: 0
@@ -140,14 +143,16 @@ fun RichContent(
                     }
                     if (!hasContent) continue
 
-                    // Build inline content map for any custom emojis in this run
+                    // Build inline content map for any custom emojis in this run only when auto-load is opted in
                     val emojiInlineContent: Map<String, InlineTextContent> =
-                        if (inlineSegments.any { it is ContentSegment.CustomEmojiSegment }) {
+                        if (mediaPrefs.autoLoadPostMedia && inlineSegments.any { it is ContentSegment.CustomEmojiSegment }) {
                             val emojiSize = style.fontSize
                             inlineSegments
                                 .filterIsInstance<ContentSegment.CustomEmojiSegment>()
                                 .distinctBy { it.shortcode }
-                                .associate { seg ->
+                                .mapNotNull { seg ->
+                                    val safeEmojiUrl = RemoteMediaPolicy.validateRemoteMediaUrlOrNull(seg.url)
+                                        ?: return@mapNotNull null
                                     seg.shortcode to InlineTextContent(
                                         placeholder = Placeholder(
                                             width = emojiSize * 1.5f,
@@ -156,12 +161,13 @@ fun RichContent(
                                         )
                                     ) {
                                         AsyncImage(
-                                            model = seg.url,
+                                            model = safeEmojiUrl,
                                             contentDescription = seg.shortcode,
                                             modifier = Modifier.fillMaxSize()
                                         )
                                     }
                                 }
+                                .toMap()
                         } else emptyMap()
 
                     val annotated = buildAnnotatedString {
@@ -173,12 +179,18 @@ fun RichContent(
                                     }
                                 }
                                 is ContentSegment.CustomEmojiSegment -> {
-                                    pushStringAnnotation(
-                                        tag = Constants.INLINE_CONTENT_TAG,
-                                        annotation = seg.shortcode
-                                    )
-                                    append(":${seg.shortcode}:")
-                                    pop()
+                                    if (seg.shortcode in emojiInlineContent) {
+                                        pushStringAnnotation(
+                                            tag = Constants.INLINE_CONTENT_TAG,
+                                            annotation = seg.shortcode
+                                        )
+                                        append(":${seg.shortcode}:")
+                                        pop()
+                                    } else {
+                                        withStyle(SpanStyle(color = color)) {
+                                            append(":${seg.shortcode}:")
+                                        }
+                                    }
                                 }
                                 is ContentSegment.HashtagSegment -> {
                                     val tag = seg.tag

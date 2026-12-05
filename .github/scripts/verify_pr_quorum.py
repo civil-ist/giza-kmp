@@ -29,6 +29,13 @@ _MAX_HTTP_HEADER_BYTES = 16 * 1024
 _MAX_WS_FRAME_BYTES = 256 * 1024
 _MAX_WS_FRAGMENTS = 1024
 _MAX_RELAY_EVENTS = 50
+_MAX_COMMENT_TEXT_BYTES = 64 * 1024
+_MAX_CANDIDATES_PER_TEXT = 16
+_MAX_COMMENTS_SCANNED = 200
+_MAX_TOTAL_CANDIDATES = 128
+_MAX_BIP340_CHECKS = 32
+_MAX_EVENT_CONTENT_BYTES = 64 * 1024
+_MAX_EVENT_TAGS = 64
 _LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
 
 _P = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEFFFFFC2F
@@ -135,6 +142,99 @@ def _tag_value(tags: list[Any], name: str) -> str | None:
     return None
 
 
+def _verify_pr_approval_event_detailed(
+    event: dict[str, Any],
+    *,
+    expected_group_pubkey: str,
+    expected_repo: str,
+    expected_pr: int,
+    expected_head_sha: str,
+) -> tuple[bool, str, bool]:
+    """Verify a signed Nostr kind:31980 PR approval attestation and report whether BIP-340 ran."""
+    if not _HEX64.fullmatch(expected_group_pubkey):
+        return False, "expected_group_pubkey must be 64-char hex", False
+    expected_pub = expected_group_pubkey.lower()
+    expected_sha = expected_head_sha.strip().lower()
+
+    if not isinstance(event, dict):
+        return False, "event must be a JSON object", False
+    for field in ("id", "pubkey", "created_at", "kind", "tags", "content", "sig"):
+        if field not in event:
+            return False, f"missing required Nostr field: {field}", False
+
+    if not _is_strict_int(event["kind"]):
+        return False, "kind must be an integer", False
+    if event["kind"] != PR_APPROVAL_KIND:
+        return False, f"unexpected kind {event['kind']} (expected {PR_APPROVAL_KIND})", False
+    if not _is_strict_int(event["created_at"]):
+        return False, "created_at must be an integer", False
+
+    if not isinstance(event["pubkey"], str):
+        return False, "pubkey must be a string", False
+    pubkey = event["pubkey"].lower()
+    if pubkey != expected_pub:
+        return False, f"pubkey mismatch: got {pubkey[:12]}…, expected {expected_pub[:12]}…", False
+
+    if not isinstance(event["id"], str) or not isinstance(event["sig"], str) or not isinstance(event["content"], str):
+        return False, "id, sig, and content must be strings", False
+    if not _HEX64.fullmatch(event["id"]):
+        return False, "event id must be 64-char hex", False
+    if not _HEX128.fullmatch(event["sig"]):
+        return False, "event sig must be 128-char hex", False
+    if len(event["content"].encode("utf-8")) > _MAX_EVENT_CONTENT_BYTES:
+        return False, f"event content exceeds {_MAX_EVENT_CONTENT_BYTES} byte limit", False
+
+    tags = event["tags"]
+    if not isinstance(tags, list) or len(tags) > _MAX_EVENT_TAGS or not all(
+        isinstance(t, list) and len(t) <= 16 and all(isinstance(elem, str) for elem in t) for t in tags
+    ):
+        return False, "tags must be a bounded JSON array of string arrays", False
+
+    # Perform all cheap tag and JSON content binding checks BEFORE canonical hashing
+    # and pure-Python BIP-340 elliptic-curve signature verification.
+    expected_d_tag = f"{expected_repo}#{expected_pr}:{expected_sha}"
+    d_tag = (_tag_value(tags, "d") or "").lower()
+    if d_tag != expected_d_tag.lower():
+        return False, f"d tag mismatch: {d_tag!r} != {expected_d_tag.lower()!r}", False
+    if _tag_value(tags, "repo") != expected_repo:
+        return False, f"repo tag mismatch: {_tag_value(tags, 'repo')!r} != {expected_repo!r}", False
+    if _tag_value(tags, "pr") != str(expected_pr):
+        return False, f"pr tag mismatch: {_tag_value(tags, 'pr')!r} != {str(expected_pr)!r}", False
+    commit_tag = (_tag_value(tags, "commit") or "").lower()
+    if commit_tag != expected_sha:
+        return False, f"commit tag mismatch: {commit_tag!r} != {expected_sha!r}", False
+    if _tag_value(tags, "verdict") != "approve":
+        return False, f"verdict tag is not 'approve' ({_tag_value(tags, 'verdict')!r})", False
+
+    # Verify JSON content agrees with tags
+    try:
+        body = json.loads(event["content"])
+    except (json.JSONDecodeError, RecursionError) as exc:
+        return False, f"event content is not valid JSON: {exc}", False
+    if not isinstance(body, dict):
+        return False, "event content must be a JSON object", False
+    if body.get("repo") != expected_repo:
+        return False, "content.repo mismatch", False
+    body_pr = body.get("pr")
+    if not _is_strict_int(body_pr) or body_pr != int(expected_pr):
+        return False, "content.pr mismatch", False
+    body_sha = body.get("head_sha")
+    if not isinstance(body_sha, str) or body_sha.lower() != expected_sha:
+        return False, "content.head_sha mismatch", False
+    if body.get("verdict") != "approve":
+        return False, "content.verdict is not 'approve'", False
+
+    computed_id = compute_nostr_event_id(event)
+    if event["id"].lower() != computed_id:
+        return False, "event id does not match canonical NIP-01 hash", False
+
+    sig = event["sig"].lower()
+    if not verify_bip340(bytes.fromhex(computed_id), pubkey, sig):
+        return False, "BIP-340 Schnorr signature verification failed", True
+
+    return True, f"VERIFIED FROST PR quorum approval {computed_id[:12]}… for {expected_repo}#{expected_pr}@{expected_sha[:12]}", True
+
+
 def verify_pr_approval_event(
     event: dict[str, Any],
     *,
@@ -144,98 +244,48 @@ def verify_pr_approval_event(
     expected_head_sha: str,
 ) -> tuple[bool, str]:
     """Verify a signed Nostr kind:31980 PR approval attestation against exact PR coordinates."""
-    if not _HEX64.fullmatch(expected_group_pubkey):
-        return False, "expected_group_pubkey must be 64-char hex"
-    expected_pub = expected_group_pubkey.lower()
-    expected_sha = expected_head_sha.strip().lower()
-
-    if not isinstance(event, dict):
-        return False, "event must be a JSON object"
-    for field in ("id", "pubkey", "created_at", "kind", "tags", "content", "sig"):
-        if field not in event:
-            return False, f"missing required Nostr field: {field}"
-
-    if not _is_strict_int(event["kind"]):
-        return False, "kind must be an integer"
-    if event["kind"] != PR_APPROVAL_KIND:
-        return False, f"unexpected kind {event['kind']} (expected {PR_APPROVAL_KIND})"
-    if not _is_strict_int(event["created_at"]):
-        return False, "created_at must be an integer"
-
-    if not isinstance(event["pubkey"], str):
-        return False, "pubkey must be a string"
-    pubkey = event["pubkey"].lower()
-    if pubkey != expected_pub:
-        return False, f"pubkey mismatch: got {pubkey[:12]}…, expected {expected_pub[:12]}…"
-
-    if not isinstance(event["id"], str) or not isinstance(event["sig"], str) or not isinstance(event["content"], str):
-        return False, "id, sig, and content must be strings"
-
-    tags = event["tags"]
-    if not isinstance(tags, list) or not all(
-        isinstance(t, list) and all(isinstance(elem, str) for elem in t) for t in tags
-    ):
-        return False, "tags must be a JSON array of string arrays"
-
-    computed_id = compute_nostr_event_id(event)
-    if event["id"].lower() != computed_id:
-        return False, "event id does not match canonical NIP-01 hash"
-
-    sig = event["sig"].lower()
-    if not verify_bip340(bytes.fromhex(computed_id), pubkey, sig):
-        return False, "BIP-340 Schnorr signature verification failed"
-
-    # Verify canonical tag bindings
-    expected_d_tag = f"{expected_repo}#{expected_pr}:{expected_sha}"
-    d_tag = (_tag_value(tags, "d") or "").lower()
-    if d_tag != expected_d_tag.lower():
-        return False, f"d tag mismatch: {d_tag!r} != {expected_d_tag.lower()!r}"
-    if _tag_value(tags, "repo") != expected_repo:
-        return False, f"repo tag mismatch: {_tag_value(tags, 'repo')!r} != {expected_repo!r}"
-    if _tag_value(tags, "pr") != str(expected_pr):
-        return False, f"pr tag mismatch: {_tag_value(tags, 'pr')!r} != {str(expected_pr)!r}"
-    commit_tag = (_tag_value(tags, "commit") or "").lower()
-    if commit_tag != expected_sha:
-        return False, f"commit tag mismatch: {commit_tag!r} != {expected_sha!r}"
-    if _tag_value(tags, "verdict") != "approve":
-        return False, f"verdict tag is not 'approve' ({_tag_value(tags, 'verdict')!r})"
-
-    # Verify JSON content agrees with tags
-    try:
-        body = json.loads(event["content"])
-    except (json.JSONDecodeError, RecursionError) as exc:
-        return False, f"event content is not valid JSON: {exc}"
-    if not isinstance(body, dict):
-        return False, "event content must be a JSON object"
-    if body.get("repo") != expected_repo:
-        return False, "content.repo mismatch"
-    body_pr = body.get("pr")
-    if not _is_strict_int(body_pr) or body_pr != int(expected_pr):
-        return False, "content.pr mismatch"
-    body_sha = body.get("head_sha")
-    if not isinstance(body_sha, str) or body_sha.lower() != expected_sha:
-        return False, "content.head_sha mismatch"
-    if body.get("verdict") != "approve":
-        return False, "content.verdict is not 'approve'"
-
-    return True, f"VERIFIED FROST PR quorum approval {computed_id[:12]}… for {expected_repo}#{expected_pr}@{expected_sha[:12]}"
+    ok, detail, _ = _verify_pr_approval_event_detailed(
+        event,
+        expected_group_pubkey=expected_group_pubkey,
+        expected_repo=expected_repo,
+        expected_pr=expected_pr,
+        expected_head_sha=expected_head_sha,
+    )
+    return ok, detail
 
 
-def extract_candidate_events_from_text(text: str) -> list[dict[str, Any]]:
+def extract_candidate_events_from_text(
+    text: str,
+    *,
+    max_candidates: int = _MAX_CANDIDATES_PER_TEXT,
+    max_text_bytes: int = _MAX_COMMENT_TEXT_BYTES,
+) -> list[dict[str, Any]]:
+    if max_candidates <= 0:
+        return []
+    raw_bytes = text.encode("utf-8")
+    bounded_text = (
+        raw_bytes[:max_text_bytes].decode("utf-8", errors="ignore")
+        if len(raw_bytes) > max_text_bytes
+        else text
+    )
     candidates: list[dict[str, Any]] = []
-    stripped = text.strip()
+    stripped = bounded_text.strip()
     if stripped.startswith("{") and stripped.endswith("}"):
         try:
             obj = json.loads(stripped)
             if isinstance(obj, dict):
                 candidates.append(obj)
+                if len(candidates) >= max_candidates:
+                    return candidates
         except (json.JSONDecodeError, RecursionError):
             pass
-    for match in _FENCE_RE.finditer(text):
+    for match in _FENCE_RE.finditer(bounded_text):
         try:
             obj = json.loads(match.group(1))
             if isinstance(obj, dict):
                 candidates.append(obj)
+                if len(candidates) >= max_candidates:
+                    break
         except (json.JSONDecodeError, RecursionError):
             continue
     return candidates
@@ -493,23 +543,42 @@ def fetch_relay_approval_events(
             pass
 
 
-def _load_candidates_from_text(raw: str) -> list[dict[str, Any]]:
+def _load_candidates_from_text(
+    raw: str,
+    *,
+    max_comments: int = _MAX_COMMENTS_SCANNED,
+    max_candidates: int = _MAX_TOTAL_CANDIDATES,
+) -> list[dict[str, Any]]:
     candidates: list[dict[str, Any]] = []
     try:
         parsed = json.loads(raw)
         if isinstance(parsed, dict) and "kind" in parsed:
             candidates.append(parsed)
         elif isinstance(parsed, list):
-            for entry in parsed:
+            # Scan newest entries first so recent valid approvals are not crowded out by older comments.
+            for entry in reversed(parsed[-max_comments:] if max_comments > 0 else []):
+                if len(candidates) >= max_candidates:
+                    break
+                remaining = max_candidates - len(candidates)
                 if isinstance(entry, dict) and "kind" in entry:
                     candidates.append(entry)
                 elif isinstance(entry, dict) and isinstance(entry.get("body"), str):
-                    candidates.extend(extract_candidate_events_from_text(entry["body"]))
+                    candidates.extend(
+                        extract_candidate_events_from_text(
+                            entry["body"],
+                            max_candidates=min(_MAX_CANDIDATES_PER_TEXT, remaining),
+                        )
+                    )
                 elif isinstance(entry, str):
-                    candidates.extend(extract_candidate_events_from_text(entry))
+                    candidates.extend(
+                        extract_candidate_events_from_text(
+                            entry,
+                            max_candidates=min(_MAX_CANDIDATES_PER_TEXT, remaining),
+                        )
+                    )
     except (json.JSONDecodeError, RecursionError):
-        candidates.extend(extract_candidate_events_from_text(raw))
-    return candidates
+        candidates.extend(extract_candidate_events_from_text(raw, max_candidates=max_candidates))
+    return candidates[:max_candidates]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -536,7 +605,10 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     relays = parse_relays(args.relays)
-    candidates: list[tuple[str, dict[str, Any]]] = []
+    # Keep candidate lists and BIP-340 verification budgets strictly independent per source so
+    # forged/bad-signature events from one relay (or from comments) can never starve another
+    # relay or the PR comment fallback.
+    source_batches: list[tuple[str, list[dict[str, Any]]]] = []
 
     if relays:
         sha_lower = args.head_sha.strip().lower()
@@ -550,40 +622,49 @@ def main(argv: list[str] | None = None) -> int:
                     d_tags=d_tags,
                     timeout_secs=args.relay_timeout,
                 )
-                for ev in relay_events:
-                    candidates.append((relay_url, ev))
+                if relay_events:
+                    source_batches.append((relay_url, relay_events[:_MAX_TOTAL_CANDIDATES]))
             except Exception as exc:  # noqa: BLE001 - fail soft per relay so fallback relay/comments still work
                 print(f"WARN: relay {relay_url} query failed: {exc}", file=sys.stderr)
 
     if args.event_file:
         raw = Path(args.event_file).read_text(encoding="utf-8")
-        for ev in _load_candidates_from_text(raw):
-            candidates.append(("event-file", ev))
+        file_candidates = _load_candidates_from_text(raw, max_candidates=_MAX_TOTAL_CANDIDATES)
+        if file_candidates:
+            source_batches.append(("event-file", file_candidates))
     elif not relays:
         raw = sys.stdin.read()
-        for ev in _load_candidates_from_text(raw):
-            candidates.append(("stdin", ev))
+        stdin_candidates = _load_candidates_from_text(raw, max_candidates=_MAX_TOTAL_CANDIDATES)
+        if stdin_candidates:
+            source_batches.append(("stdin", stdin_candidates))
 
-    if not candidates:
+    if not source_batches:
         print("FAIL: No Civilist kind:31980 PR quorum approval event found.", file=sys.stderr)
         return 1
 
     last_reason = "no valid approval matched"
-    for source, candidate in candidates:
-        try:
-            ok, detail = verify_pr_approval_event(
-                candidate,
-                expected_group_pubkey=args.group_pubkey,
-                expected_repo=args.repo,
-                expected_pr=args.pr,
-                expected_head_sha=args.head_sha,
-            )
-        except Exception as exc:  # noqa: BLE001 - fail closed per candidate, never crash before valid entries
-            ok, detail = False, f"malformed candidate event: {exc}"
-        if ok:
-            print(f"{detail} (source: {source})")
-            return 0
-        last_reason = detail
+    for source, source_candidates in source_batches:
+        bip340_checks = 0
+        for candidate in source_candidates:
+            try:
+                ok, detail, bip340_performed = _verify_pr_approval_event_detailed(
+                    candidate,
+                    expected_group_pubkey=args.group_pubkey,
+                    expected_repo=args.repo,
+                    expected_pr=args.pr,
+                    expected_head_sha=args.head_sha,
+                )
+                if bip340_performed:
+                    bip340_checks += 1
+            except Exception as exc:  # noqa: BLE001 - fail closed per candidate, never crash before valid entries
+                ok, detail = False, f"malformed candidate event: {exc}"
+            if ok:
+                print(f"{detail} (source: {source})")
+                return 0
+            last_reason = detail
+            if bip340_checks >= _MAX_BIP340_CHECKS:
+                last_reason = f"exceeded maximum BIP-340 verification budget ({_MAX_BIP340_CHECKS}) for source {source}"
+                break
 
     print(f"FAIL: {last_reason}", file=sys.stderr)
     return 1
