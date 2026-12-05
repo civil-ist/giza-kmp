@@ -1,10 +1,12 @@
 package mobi.giza.bridge
 
+import co.touchlab.kermit.Logger
 import com.vitorpamplona.marmot.groups.MlsGroupStateStore
 import com.vitorpamplona.mls.group.OwnSenderRatchet
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.core.hexToByteArray
 import com.vitorpamplona.quartz.nip01Core.core.toHexKey
+import com.vitorpamplona.quartz.utils.TimeUtils
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
@@ -79,12 +81,33 @@ class BridgeMlsStateStore(
     private val stateDir: Path,
 ) : MlsGroupStateStore {
 
+    private val logger = Logger.withTag("BridgeMlsStateStore")
     private val json = Json {
         ignoreUnknownKeys = true
         prettyPrint = false
     }
     private val indexFile: Path = stateDir.resolve("bridge-state.json")
+    private val outboxFile: Path = stateDir.resolve("inbound-outbox.json")
     private var state: PersistedBridgeIndex = loadIndex()
+    private var pendingOutbox: List<BridgeInboundMessage> = loadOutbox()
+
+    init {
+        // Migrate any legacy inline pendingInboundDeliveries from bridge-state.json into the
+        // dedicated inbound-outbox.json file so outbox drains do not rewrite full MLS state.
+        if (state.pendingInboundDeliveries.isNotEmpty()) {
+            val merged = LinkedHashMap<String, BridgeInboundMessage>()
+            for (item in state.pendingInboundDeliveries) {
+                merged[item.eventId.lowercase()] = item
+            }
+            for (item in pendingOutbox) {
+                merged[item.eventId.lowercase()] = item
+            }
+            pendingOutbox = merged.values.toList()
+            persistOutbox()
+            state = state.copy(pendingInboundDeliveries = emptyList())
+            persist()
+        }
+    }
 
     private fun loadIndex(): PersistedBridgeIndex {
         if (!Files.exists(indexFile)) return PersistedBridgeIndex()
@@ -94,12 +117,29 @@ class BridgeMlsStateStore(
         return json.decodeFromString(Files.readString(indexFile))
     }
 
+    private fun loadOutbox(): List<BridgeInboundMessage> {
+        if (!Files.exists(outboxFile)) return emptyList()
+        if (!Files.isRegularFile(outboxFile)) {
+            throw IllegalStateException("Inbound outbox path is not a regular file: $outboxFile")
+        }
+        return json.decodeFromString(Files.readString(outboxFile))
+    }
+
     private fun persist() {
         BridgeDurableFiles.atomicWriteDurable(
             dir = stateDir,
             target = indexFile,
             tmpPrefix = ".bridge-state.",
             content = json.encodeToString(state),
+        )
+    }
+
+    private fun persistOutbox() {
+        BridgeDurableFiles.atomicWriteDurable(
+            dir = stateDir,
+            target = outboxFile,
+            tmpPrefix = ".inbound-outbox.",
+            content = json.encodeToString(pendingOutbox),
         )
     }
 
@@ -201,37 +241,115 @@ class BridgeMlsStateStore(
     fun pendingPublishes(): List<StoredOutboundPublish> = state.pendingPublishes
 
     /**
-     * Atomically marks [eventId] processed and persists [delivery] in the durable inbound
-     * delivery outbox so an engine stop/reload, restart, or absent/failing subscriber never
-     * drops a settled approval decision or chat delivery. Entries are never silently evicted;
-     * they remain persisted until affirmatively delivered and removed.
+     * Persists [delivery] in the dedicated `inbound-outbox.json` file before marking [eventId]
+     * processed in `bridge-state.json`, so an engine stop/reload, restart, or absent/stalled
+     * subscriber never drops a settled approval decision or chat delivery.
+     *
+     * Explicit tiered retention policy:
+     *  - Entries older than [MAX_PENDING_INBOUND_AGE_SECONDS] are expired with a warning log.
+     *  - Settled approval replies (`approvalReply != null`) and ordinary chat deliveries are capped
+     *    separately ([MAX_PENDING_APPROVAL_DELIVERIES] and [MAX_PENDING_CHAT_DELIVERIES]) so chat
+     *    backlogs never evict pending approval decisions.
+     *  - Any evicted entry is logged and removed from `processedEventIds` rather than silently
+     *    discarded while keeping its processed mark.
      */
-    fun recordInboundDelivery(eventId: HexKey, delivery: BridgeInboundMessage) {
-        val nextProcessed = if (eventId in state.processedEventIds) {
-            state.processedEventIds
-        } else {
-            (state.processedEventIds + eventId).takeLast(MAX_PROCESSED_EVENTS)
-        }
-        val nextDeliveries = state.pendingInboundDeliveries.filterNot {
+    fun recordInboundDelivery(
+        eventId: HexKey,
+        delivery: BridgeInboundMessage,
+        nowEpochSec: Long = TimeUtils.now(),
+    ) {
+        val candidate = pendingOutbox.filterNot {
             it.eventId.equals(delivery.eventId, ignoreCase = true)
         } + delivery
-        state = state.copy(
-            processedEventIds = nextProcessed,
-            pendingInboundDeliveries = nextDeliveries,
-        )
-        persist()
+        val (retained, evictedIds) = applyOutboxRetentionPolicy(candidate, nowEpochSec)
+
+        pendingOutbox = retained
+        persistOutbox()
+
+        val evictedLower = evictedIds.mapTo(HashSet()) { it.lowercase() }
+        val filteredProcessed = if (evictedLower.isEmpty()) {
+            state.processedEventIds
+        } else {
+            state.processedEventIds.filterNot { it.lowercase() in evictedLower }
+        }
+        val nextProcessed = if (eventId.lowercase() in evictedLower || eventId in filteredProcessed) {
+            filteredProcessed
+        } else {
+            (filteredProcessed + eventId).takeLast(MAX_PROCESSED_EVENTS)
+        }
+        if (nextProcessed != state.processedEventIds) {
+            state = state.copy(processedEventIds = nextProcessed)
+            persist()
+        }
     }
 
-    fun pendingInboundDeliveries(): List<BridgeInboundMessage> = state.pendingInboundDeliveries
+    private fun applyOutboxRetentionPolicy(
+        deliveries: List<BridgeInboundMessage>,
+        nowEpochSec: Long,
+    ): Pair<List<BridgeInboundMessage>, List<HexKey>> {
+        val evicted = mutableListOf<HexKey>()
+        val ageCutoff = nowEpochSec - MAX_PENDING_INBOUND_AGE_SECONDS
+        val fresh = ArrayList<BridgeInboundMessage>(deliveries.size)
+        var agedOutCount = 0
+        for (item in deliveries) {
+            if (ageCutoff > 0L && item.createdAt < ageCutoff) {
+                evicted += item.eventId
+                agedOutCount += 1
+            } else {
+                fresh += item
+            }
+        }
+        if (agedOutCount > 0) {
+            logger.w("Expired $agedOutCount undelivered inbound outbox item(s) older than ${MAX_PENDING_INBOUND_AGE_SECONDS}s")
+        }
+
+        val approvalKeepIds = fresh.asSequence()
+            .filter { it.approvalReply != null }
+            .toList()
+            .takeLast(MAX_PENDING_APPROVAL_DELIVERIES)
+            .mapTo(HashSet()) { it.eventId.lowercase() }
+        val chatKeepIds = fresh.asSequence()
+            .filter { it.approvalReply == null }
+            .toList()
+            .takeLast(MAX_PENDING_CHAT_DELIVERIES)
+            .mapTo(HashSet()) { it.eventId.lowercase() }
+
+        val retained = ArrayList<BridgeInboundMessage>(fresh.size)
+        var droppedApprovals = 0
+        var droppedChat = 0
+        for (item in fresh) {
+            val idLower = item.eventId.lowercase()
+            val keep = if (item.approvalReply != null) idLower in approvalKeepIds else idLower in chatKeepIds
+            if (keep) {
+                retained += item
+            } else {
+                evicted += item.eventId
+                if (item.approvalReply != null) droppedApprovals += 1 else droppedChat += 1
+            }
+        }
+        if (droppedChat > 0 || droppedApprovals > 0) {
+            logger.w(
+                "Inbound outbox retention cap enforced: dropped $droppedChat chat and " +
+                    "$droppedApprovals approval delivery(ies) (caps: chat=$MAX_PENDING_CHAT_DELIVERIES, " +
+                    "approvals=$MAX_PENDING_APPROVAL_DELIVERIES)",
+            )
+        }
+        return retained to evicted
+    }
+
+    fun pendingInboundDeliveries(): List<BridgeInboundMessage> = pendingOutbox
 
     fun removePendingInboundDelivery(eventId: HexKey) {
-        if (state.pendingInboundDeliveries.none { it.eventId.equals(eventId, ignoreCase = true) }) return
-        state = state.copy(
-            pendingInboundDeliveries = state.pendingInboundDeliveries.filterNot {
-                it.eventId.equals(eventId, ignoreCase = true)
-            },
-        )
-        persist()
+        removePendingInboundDeliveries(listOf(eventId))
+    }
+
+    fun removePendingInboundDeliveries(eventIds: Collection<HexKey>) {
+        if (eventIds.isEmpty() || pendingOutbox.isEmpty()) return
+        val targets = eventIds.mapTo(HashSet()) { it.lowercase() }
+        val next = pendingOutbox.filterNot { it.eventId.lowercase() in targets }
+        if (next.size == pendingOutbox.size) return
+        pendingOutbox = next
+        persistOutbox()
     }
 
     fun saveApprovalPrompt(prompt: StoredApprovalPrompt) {
@@ -313,6 +431,9 @@ class BridgeMlsStateStore(
     companion object {
         private const val MAX_PROCESSED_EVENTS = 4096
         private const val MAX_PENDING_PUBLISHES = 512
+        internal const val MAX_PENDING_APPROVAL_DELIVERIES = 512
+        internal const val MAX_PENDING_CHAT_DELIVERIES = 512
+        internal const val MAX_PENDING_INBOUND_AGE_SECONDS = 7L * 24L * 3600L
         private const val MAX_APPROVAL_PROMPTS = 256
         private const val APPROVAL_CLOCK_SKEW_SECONDS = 300L
     }

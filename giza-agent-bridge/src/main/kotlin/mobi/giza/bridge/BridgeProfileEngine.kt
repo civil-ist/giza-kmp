@@ -312,6 +312,15 @@ class BridgeProfileEngine(
                 stateStore.pendingInboundDeliveries()
             }
             var deliveredCount = 0
+            val deliveredBatch = mutableListOf<HexKey>()
+            suspend fun commitDeliveredBatch() {
+                if (deliveredBatch.isEmpty()) return
+                val toRemove = deliveredBatch.toList()
+                deliveredBatch.clear()
+                mutex.withLock {
+                    if (!stopped) stateStore.removePendingInboundDeliveries(toRemove)
+                }
+            }
             for (delivery in persisted) {
                 if (stopped) break
                 val accepted = onInboundMessage(delivery)
@@ -322,11 +331,15 @@ class BridgeProfileEngine(
                     )
                     break
                 }
-                mutex.withLock {
-                    if (!stopped) stateStore.removePendingInboundDelivery(delivery.eventId)
-                }
+                deliveredBatch += delivery.eventId
                 deliveredCount += 1
+                // Commit settled approvals immediately and batch ordinary chat removals to avoid
+                // rewriting inbound-outbox.json on every message during large drains.
+                if (delivery.approvalReply != null || deliveredBatch.size >= OUTBOX_COMMIT_BATCH_SIZE) {
+                    commitDeliveredBatch()
+                }
             }
+            commitDeliveredBatch()
             deliveredCount
         }
     }
@@ -1355,6 +1368,7 @@ class BridgeProfileEngine(
         private const val MAX_APPROVAL_COMMAND_CHARS = 16_384
         private const val MAX_APPROVAL_REASON_CHARS = 512
         internal const val DEFAULT_APPROVAL_TTL_SECONDS = 300L
+        private const val OUTBOX_COMMIT_BATCH_SIZE = 32
 
         internal const val EXPIRATION_TAG_NAME = "expiration"
         internal const val SIGNING_EXPIRY_FLOOR_SECONDS = 24 * 60 * 60L

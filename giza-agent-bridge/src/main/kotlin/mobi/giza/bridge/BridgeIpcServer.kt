@@ -14,6 +14,7 @@ import java.nio.file.Path
 import java.nio.file.attribute.PosixFilePermissions
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -24,6 +25,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonArray
@@ -47,6 +49,7 @@ class BridgeIpcServer(
     private val profilesRoot: Path,
     private val transport: BridgeNostrTransport,
     private val scope: CoroutineScope,
+    private val subscriberAckTimeoutMs: Long = DEFAULT_SUBSCRIBER_ACK_TIMEOUT_MS,
 ) {
     private val logger = Logger.withTag("BridgeIpcServer")
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
@@ -284,19 +287,31 @@ class BridgeIpcServer(
     }
 
     internal suspend fun broadcastRawLineAcknowledged(profile: String, line: String): Boolean {
-        val acks = mutableListOf<CompletableDeferred<Boolean>>()
+        val pending = mutableListOf<Pair<SubscriberSink, CompletableDeferred<Boolean>>>()
         for (sink in subscribers) {
             if (sink.profileFilter != null && sink.profileFilter != profile) continue
-            sink.tryEnqueueWithAck(line)?.let { acks += it }
+            sink.tryEnqueueWithAck(line)?.let { ack -> pending += sink to ack }
         }
-        if (acks.isEmpty()) return false
-        var accepted = false
-        for (ack in acks) {
-            if (ack.await()) {
-                accepted = true
+        if (pending.isEmpty()) return false
+        val firstAccepted = CompletableDeferred<Boolean>()
+        val remaining = AtomicInteger(pending.size)
+        for ((sink, ack) in pending) {
+            val watcher = scope.launch(Dispatchers.IO) {
+                val ok = withTimeoutOrNull(subscriberAckTimeoutMs) { ack.await() } == true
+                if (ok) {
+                    firstAccepted.complete(true)
+                } else if (!ack.isCompleted) {
+                    sink.closeSlowOrDead("subscriber write/ack timeout (${subscriberAckTimeoutMs}ms)")
+                    ack.complete(false)
+                }
+            }
+            watcher.invokeOnCompletion {
+                if (remaining.decrementAndGet() == 0) {
+                    firstAccepted.complete(false)
+                }
             }
         }
-        return accepted
+        return firstAccepted.await()
     }
 
     private suspend fun replayPendingInboundDeliveries(profileFilter: String?) {
@@ -707,6 +722,7 @@ class BridgeIpcServer(
     companion object {
         private const val MAX_LINE_BYTES = 64 * 1024
         internal const val SUBSCRIBER_QUEUE_CAPACITY = 256
+        internal const val DEFAULT_SUBSCRIBER_ACK_TIMEOUT_MS = 2_000L
         private val CANONICAL_PROFILE_NAME_REGEX = Regex("^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$")
 
         /**
