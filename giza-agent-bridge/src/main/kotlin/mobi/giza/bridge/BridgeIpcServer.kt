@@ -501,10 +501,33 @@ class BridgeIpcServer(
         return runCatching {
             val localNamesByPubkey = engines.values.associate { it.pubkeyHex to it.config.name }
             val rooms = engine.listRooms(localNamesByPubkey)
+            val packed = ArrayList<JsonElement>(rooms.size)
+            var bytesUsed = 0
+            var truncatedByBytes = false
+            for (room in rooms) {
+                var elem = json.encodeToJsonElement(room)
+                var elemBytes = elem.toString().toByteArray(StandardCharsets.UTF_8).size + 1
+                if (elemBytes > MAX_LIST_MESSAGES_RESPONSE_BYTES) {
+                    val trimmedRoom = room.copy(
+                        description = room.description?.take(512),
+                        members = room.members.take(128),
+                    )
+                    elem = json.encodeToJsonElement(trimmedRoom)
+                    elemBytes = elem.toString().toByteArray(StandardCharsets.UTF_8).size + 1
+                    truncatedByBytes = true
+                }
+                if (packed.isNotEmpty() && bytesUsed + elemBytes > MAX_LIST_MESSAGES_RESPONSE_BYTES) {
+                    truncatedByBytes = true
+                    break
+                }
+                packed += elem
+                bytesUsed += elemBytes
+            }
             buildJsonObject {
                 if (id != null) put("id", id)
                 put("ok", true)
-                put("rooms", json.encodeToJsonElement(rooms))
+                put("truncated", truncatedByBytes)
+                put("rooms", buildJsonArray { packed.forEach { add(it) } })
             }
         }.getOrElse { err -> errorJson(id, err.message ?: "list_rooms failed") }
     }

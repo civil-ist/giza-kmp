@@ -46,6 +46,7 @@ data class StoredOutboundPublish(
     val relays: List<String>,
     @SerialName("approval_prompt") val approvalPrompt: StoredApprovalPrompt? = null,
     @SerialName("is_protocol_event") val isProtocolEvent: Boolean = false,
+    @SerialName("history_message") val historyMessage: BridgeStoredMessage? = null,
 )
 
 /**

@@ -419,6 +419,10 @@ class BridgeProfileEngine(
                 mutex.withLock {
                     if (!stopped) {
                         stateStore.updatePendingPublishRelays(item.eventId, remaining)
+                        if (outcome.acceptedCount > 0 && item.historyMessage != null) {
+                            val activeRoomIds = stateStore.allRooms().mapTo(HashSet()) { it.roomId }
+                            historyStore.record(item.historyMessage, activeRoomIds = activeRoomIds)
+                        }
                         if (outcome.acceptedCount <= 0 && remaining.isEmpty() && item.approvalPrompt != null) {
                             stateStore.removeUnsettledApprovalPrompt(item.approvalPrompt.promptEventId)
                         }
@@ -1773,33 +1777,6 @@ class BridgeProfileEngine(
             } else {
                 null
             }
-            // Stage sender-ratchet updates inside buildGroupEventFromBytes and commit the advanced
-            // sender ratchet, MLS group state, exact signed outbound ciphertext, and embedded
-            // approval-prompt recovery metadata in ONE atomic durable write to bridge-state.json.
-            val plainTextBytes = MarmotAppEvent.fromEvent(rumor).encodeToPayload()
-            stateStore.beginStagedOutboundRatchet()
-            val built = try {
-                val signed = outbound.buildGroupEventFromBytes(mapping.routingId, plainTextBytes).signedEvent
-                val encoded = groupManager.readGroup(mapping.routingId) { it.saveState().encodeTls() }
-                stateStore.saveGroupStateAndEnqueuePendingPublish(
-                    nostrGroupId = mapping.routingId,
-                    groupState = encoded,
-                    item = StoredOutboundPublish(
-                        eventId = signed.id,
-                        eventJson = signed.toJson(),
-                        relays = targetRelays,
-                        approvalPrompt = pendingApprovalPrompt,
-                        isProtocolEvent = false,
-                    ),
-                )
-                signed
-            } finally {
-                stateStore.discardStagedOutboundRatchet()
-            }
-            if (pendingApprovalPrompt != null) {
-                stateStore.saveApprovalPrompt(pendingApprovalPrompt, nowEpochSec = now)
-                createdPromptId = pendingApprovalPrompt.promptEventId
-            }
             val historyRecord = if (pendingApprovalPrompt == null) {
                 BridgeStoredMessage(
                     roomId = mapping.roomId,
@@ -1816,6 +1793,34 @@ class BridgeProfileEngine(
                 )
             } else {
                 null
+            }
+            // Stage sender-ratchet updates inside buildGroupEventFromBytes and commit the advanced
+            // sender ratchet, MLS group state, exact signed outbound ciphertext, and embedded
+            // approval-prompt/history recovery metadata in ONE atomic durable write to bridge-state.json.
+            val plainTextBytes = MarmotAppEvent.fromEvent(rumor).encodeToPayload()
+            stateStore.beginStagedOutboundRatchet()
+            val built = try {
+                val signed = outbound.buildGroupEventFromBytes(mapping.routingId, plainTextBytes).signedEvent
+                val encoded = groupManager.readGroup(mapping.routingId) { it.saveState().encodeTls() }
+                stateStore.saveGroupStateAndEnqueuePendingPublish(
+                    nostrGroupId = mapping.routingId,
+                    groupState = encoded,
+                    item = StoredOutboundPublish(
+                        eventId = signed.id,
+                        eventJson = signed.toJson(),
+                        relays = targetRelays,
+                        approvalPrompt = pendingApprovalPrompt,
+                        isProtocolEvent = false,
+                        historyMessage = historyRecord,
+                    ),
+                )
+                signed
+            } finally {
+                stateStore.discardStagedOutboundRatchet()
+            }
+            if (pendingApprovalPrompt != null) {
+                stateStore.saveApprovalPrompt(pendingApprovalPrompt, nowEpochSec = now)
+                createdPromptId = pendingApprovalPrompt.promptEventId
             }
             Triple(BridgeSentMessage(groupEvent = built, rumorId = rumor.id), targetRelays, historyRecord)
         }

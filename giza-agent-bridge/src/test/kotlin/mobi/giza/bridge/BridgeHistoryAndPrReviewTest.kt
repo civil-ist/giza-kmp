@@ -344,6 +344,11 @@ class BridgeHistoryAndPrReviewTest {
             assertEquals(3, reloaded.query(roomA).messages.size)
             assertEquals(0, reloaded.query(roomB).messages.size)
             assertEquals(1, reloaded.query(roomC).messages.size)
+
+            // Corrupt disposable message-history.json recovers cleanly to empty rather than bricking profile startup.
+            Files.writeString(historyFile, "{not-valid-json")
+            val recovered = BridgeMessageHistoryStore(stateDir = dir)
+            assertEquals(0, recovered.query(roomA).messages.size)
         } finally {
             dir.toFile().deleteRecursively()
         }
@@ -457,6 +462,28 @@ class BridgeHistoryAndPrReviewTest {
                 text = "APPROVE — verified all invariants",
                 threadRootEventId = rumorId1,
             )
+
+            // 4) Deferred outbound retry: ok-timeout omits from history until flushPendingPublishes() succeeds.
+            transport.nextOutcome = BridgePublishOutcome(
+                acceptedCount = 0,
+                timedOutCount = 1,
+                relayResults = listOf(
+                    BridgeRelayPublishResult("wss://relay.twentyone.ist", BridgeRelayPublishStatus.AMBIGUOUS, "ok-timeout"),
+                ),
+            )
+            assertFailsWith<IllegalStateException> {
+                engine.sendMessageWithReceipt(
+                    roomId = roomId,
+                    text = "Deferred outbound retry message",
+                    threadRootEventId = rumorId1,
+                )
+            }
+            assertEquals(3, engine.listMessages(roomId, threadRootEventId = rumorId1).messages.size)
+            transport.nextOutcome = null
+            assertEquals(1, engine.flushPendingPublishes())
+            val afterRetry = engine.listMessages(roomId, threadRootEventId = rumorId1).messages
+            assertEquals(4, afterRetry.size)
+            assertEquals("Deferred outbound retry message", afterRetry.last().text)
             engine.stop()
 
             // Restart IPC server cleanly from persisted state and test list_rooms + list_messages + publish_pr_review.
@@ -516,11 +543,12 @@ class BridgeHistoryAndPrReviewTest {
             assertTrue(msgsResp["ok"]!!.jsonPrimitive.boolean, "list_messages failed: $msgsResp")
             assertFalse(msgsResp["truncated"]!!.jsonPrimitive.boolean)
             val msgs = msgsResp["messages"]!!.jsonArray
-            assertEquals(3, msgs.size)
+            assertEquals(4, msgs.size)
             assertEquals(rumorId1, msgs[0].jsonObject["event_id"]!!.jsonPrimitive.content)
             assertEquals(rumorId2, msgs[1].jsonObject["event_id"]!!.jsonPrimitive.content)
             assertEquals("progress", msgs[1].jsonObject["notice_kind"]!!.jsonPrimitive.content)
             assertEquals(sent.rumorId, msgs[2].jsonObject["event_id"]!!.jsonPrimitive.content)
+            assertEquals("Deferred outbound retry message", msgs[3].jsonObject["text"]!!.jsonPrimitive.content)
 
             // include_notices = false filters out the progress notice cleanly.
             val noNoticeResp = ipcCall(
@@ -535,7 +563,7 @@ class BridgeHistoryAndPrReviewTest {
                 },
             )
             assertTrue(noNoticeResp["ok"]!!.jsonPrimitive.boolean)
-            assertEquals(2, noNoticeResp["messages"]!!.jsonArray.size)
+            assertEquals(3, noNoticeResp["messages"]!!.jsonArray.size)
 
             // Unjoined room is rejected fail-closed.
             val badRoomResp = ipcCall(

@@ -1,5 +1,6 @@
 package mobi.giza.bridge
 
+import co.touchlab.kermit.Logger
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import java.nio.file.Files
 import java.nio.file.Path
@@ -74,6 +75,7 @@ class BridgeMessageHistoryStore(
     private val maxMessagesPerRoom: Int = MAX_MESSAGES_PER_ROOM,
     private val maxStoredTextChars: Int = MAX_STORED_TEXT_CHARS,
 ) {
+    private val logger = Logger.withTag("BridgeMessageHistoryStore")
     private val json = Json {
         ignoreUnknownKeys = true
         prettyPrint = false
@@ -93,7 +95,12 @@ class BridgeMessageHistoryStore(
         if (!Files.isRegularFile(historyFile)) {
             throw IllegalStateException("Message history path is not a regular file: $historyFile")
         }
-        return json.decodeFromString(Files.readString(historyFile))
+        return runCatching {
+            json.decodeFromString<PersistedMessageHistory>(Files.readString(historyFile))
+        }.getOrElse { err ->
+            logger.w("Recovering from corrupt disposable message-history.json: ${err.message}")
+            PersistedMessageHistory()
+        }
     }
 
     private fun persist(nextState: PersistedMessageHistory) {
