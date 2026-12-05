@@ -121,6 +121,7 @@ data class StoredPendingRumor(
 
 @Serializable
 private data class BridgeFrostSnapshot(
+    @SerialName("owner_pubkey") val ownerPubkey: String? = null,
     val dkgSessions: MutableMap<String, StoredDkgSession> = LinkedHashMap(),
     val frostSessions: MutableMap<String, StoredFrostSession> = LinkedHashMap(),
     val pendingDkgBySession: MutableMap<String, MutableList<StoredPendingRumor>> = LinkedHashMap(),
@@ -138,16 +139,60 @@ class BridgeFrostStore(
     private val maxTotalPendingBytes: Int = MAX_TOTAL_PENDING_BYTES,
     private val maxPendingAgeSeconds: Long = MAX_PENDING_AGE_SECONDS,
     private val nowSeconds: () -> Long = { System.currentTimeMillis() / 1000L },
+    ownerPubkey: String? = null,
+    ownerHostPubkey: String? = null,
 ) {
+    private val normalizedOwnerPubkey: String? = ownerPubkey?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+    private val normalizedOwnerHostPubkey: String? = ownerHostPubkey?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true; prettyPrint = false }
     private val file: Path = stateDir.resolve("frost-state.json")
     private var snapshot: BridgeFrostSnapshot = loadFromDisk()
+    internal var quarantinedIdentityDir: Path? = null
+        private set
 
     init {
+        val hadFile = Files.exists(file)
+        var dirty = false
+        if (normalizedOwnerPubkey != null) {
+            val mismatchedOwnerTag = detectMismatchedOwnerTag(normalizedOwnerPubkey, normalizedOwnerHostPubkey)
+            if (mismatchedOwnerTag != null) {
+                quarantinedIdentityDir = BridgeDurableFiles.quarantineFiles(
+                    stateDir = stateDir,
+                    previousOwnerTag = mismatchedOwnerTag,
+                    files = listOf(file),
+                )
+                snapshot = BridgeFrostSnapshot(ownerPubkey = normalizedOwnerPubkey)
+                dirty = true
+            } else if (snapshot.ownerPubkey == null) {
+                snapshot = snapshot.copy(ownerPubkey = normalizedOwnerPubkey)
+                if (hadFile) dirty = true
+            }
+        }
         if (migrateLegacyPendingTimestamps(nowSeconds())) {
+            dirty = true
+        }
+        if (dirty) {
             persist()
         }
     }
+
+    private fun detectMismatchedOwnerTag(expectedOwner: String, expectedHostPub: String?): String? {
+        val persistedOwner = snapshot.ownerPubkey?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+        if (persistedOwner != null) {
+            return if (persistedOwner != expectedOwner) persistedOwner.take(16) else null
+        }
+        if (snapshot.dkgSessions.isEmpty()) return null
+        val matchesCurrent = snapshot.dkgSessions.values.any { dkg ->
+            val inParticipants = dkg.participants.any { it.equals(expectedOwner, ignoreCase = true) }
+            val hostMatches = expectedHostPub == null || dkg.hostPublicKey.equals(expectedHostPub, ignoreCase = true)
+            inParticipants && hostMatches
+        }
+        if (matchesCurrent) return null
+        val fallbackTag = snapshot.dkgSessions.values.firstOrNull()?.hostPublicKey?.take(16) ?: "legacy-frost"
+        return fallbackTag
+    }
+
+    fun ownerPubkey(): String? = snapshot.ownerPubkey
 
     /**
      * Stamps pre-upgrade pending DKG/FROST rumors that lack a `received_at` field (`<= 0`)

@@ -56,6 +56,48 @@ internal object BridgeDurableFiles {
         }
     }
 
+    internal fun quarantineFiles(
+        stateDir: Path,
+        previousOwnerTag: String,
+        files: List<Path>,
+    ): Path? {
+        val existing = files.filter { Files.exists(it) && Files.isRegularFile(it) }
+        if (existing.isEmpty()) return null
+        val safeTag = previousOwnerTag
+            .lowercase()
+            .replace(Regex("[^a-z0-9_-]"), "")
+            .ifBlank { "unknown" }
+            .take(32)
+        val quarantineRoot = stateDir.resolve("quarantined-identities")
+        Files.createDirectories(quarantineRoot)
+        runCatching {
+            Files.setPosixFilePermissions(quarantineRoot, PosixFilePermissions.fromString("rwx------"))
+        }
+        val baseName = "$safeTag-${System.currentTimeMillis()}"
+        var quarantineDir = quarantineRoot.resolve(baseName)
+        var suffix = 1
+        while (Files.exists(quarantineDir)) {
+            quarantineDir = quarantineRoot.resolve("$baseName-$suffix")
+            suffix += 1
+        }
+        Files.createDirectories(quarantineDir)
+        runCatching {
+            Files.setPosixFilePermissions(quarantineDir, PosixFilePermissions.fromString("rwx------"))
+        }
+        for (source in existing) {
+            val destination = quarantineDir.resolve(source.fileName)
+            try {
+                Files.move(source, destination, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+            } catch (_: Exception) {
+                Files.move(source, destination, StandardCopyOption.REPLACE_EXISTING)
+            }
+        }
+        fsyncDirectoryBestEffort(quarantineDir)
+        fsyncDirectoryBestEffort(quarantineRoot)
+        fsyncDirectoryBestEffort(stateDir)
+        return quarantineDir
+    }
+
     private fun fsyncDirectoryBestEffort(dir: Path) {
         // Directory FileChannel.open(READ) + force(true) is supported on Linux/Unix POSIX
         // filesystems and makes the atomic rename crash-durable; Windows/non-POSIX targets
