@@ -1106,8 +1106,8 @@ class BridgeSecurityHardeningTest {
                 "Evicted chat event must not retain processed mark",
             )
             assertTrue(
-                Files.isRegularFile(backlogDir.resolve("inbound-outbox.json")),
-                "Pending inbound deliveries must persist in dedicated inbound-outbox.json",
+                Files.isRegularFile(backlogDir.resolve("inbound-delivery-state.json")),
+                "Pending inbound deliveries and processed marks must persist together in inbound-delivery-state.json",
             )
 
             // Part B: Real BridgeIpcServer restart + zero/non-matching/closed subscribers + late subscriber replay.
@@ -1577,6 +1577,255 @@ class BridgeSecurityHardeningTest {
             server.stop()
             scope.cancel()
             tempRoot.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `crash-atomic delivery state prevents split eviction and bounded approval ingress prevents approval loss`() = runBlocking {
+        val tempDir = Files.createTempDirectory("giza-bridge-atomic-delivery-")
+        val relay = "wss://relay.twentyone.ist"
+        try {
+            // 1. Pre-rename crash during chat eviction MUST NOT split pending deliveries from processedEventIds.
+            val crashDir = tempDir.resolve("crash-eviction")
+            Files.createDirectories(crashDir)
+            val store = BridgeMlsStateStore(crashDir)
+            val nowSec = TimeUtils.now()
+
+            // Fill chat tier exactly to cap (512 entries).
+            val oldestChatId = "%064x".format(1)
+            for (idx in 1..BridgeMlsStateStore.MAX_PENDING_CHAT_DELIVERIES) {
+                val id = "%064x".format(idx)
+                store.recordInboundDelivery(
+                    eventId = id,
+                    delivery = BridgeInboundMessage(
+                        profile = "atomic-ops",
+                        roomId = "a".repeat(64),
+                        routingId = "b".repeat(64),
+                        isDm = false,
+                        senderPubkey = "c".repeat(64),
+                        eventId = id,
+                        createdAt = nowSec - 600L + idx,
+                        text = "chat-$idx",
+                    ),
+                    nowEpochSec = nowSec,
+                )
+            }
+            assertEquals(BridgeMlsStateStore.MAX_PENDING_CHAT_DELIVERIES, store.pendingInboundDeliveries().size)
+            assertTrue(store.hasProcessedEvent(oldestChatId))
+
+            // Inject a crash right after temp-file fsync (before ATOMIC_MOVE) on the 513th insert that triggers eviction.
+            val overflowChatId = "%064x".format(BridgeMlsStateStore.MAX_PENDING_CHAT_DELIVERIES + 1)
+            store.onDeliveryStateFileSynced = { throw java.io.IOException("simulated power loss before rename") }
+            assertFailsWith<java.io.IOException> {
+                store.recordInboundDelivery(
+                    eventId = overflowChatId,
+                    delivery = BridgeInboundMessage(
+                        profile = "atomic-ops",
+                        roomId = "a".repeat(64),
+                        routingId = "b".repeat(64),
+                        isDm = false,
+                        senderPubkey = "c".repeat(64),
+                        eventId = overflowChatId,
+                        createdAt = nowSec,
+                        text = "chat-overflow",
+                    ),
+                    nowEpochSec = nowSec,
+                )
+            }
+
+            // Restart from disk: oldestChatId MUST STILL be present in BOTH outbox and processedEventIds
+            // (never evicted from outbox while remaining marked processed), and overflowChatId MUST NOT be marked processed.
+            val afterCrash = BridgeMlsStateStore(crashDir)
+            assertEquals(BridgeMlsStateStore.MAX_PENDING_CHAT_DELIVERIES, afterCrash.pendingInboundDeliveries().size)
+            assertTrue(afterCrash.pendingInboundDeliveries().any { it.eventId == oldestChatId })
+            assertTrue(afterCrash.hasProcessedEvent(oldestChatId))
+            assertFalse(afterCrash.hasProcessedEvent(overflowChatId))
+
+            // Retrying cleanly commits eviction + processed-mark removal atomically in one rename.
+            afterCrash.recordInboundDelivery(
+                eventId = overflowChatId,
+                delivery = BridgeInboundMessage(
+                    profile = "atomic-ops",
+                    roomId = "a".repeat(64),
+                    routingId = "b".repeat(64),
+                    isDm = false,
+                    senderPubkey = "c".repeat(64),
+                    eventId = overflowChatId,
+                    createdAt = nowSec,
+                    text = "chat-overflow",
+                ),
+                nowEpochSec = nowSec,
+            )
+            val afterCommit = BridgeMlsStateStore(crashDir)
+            assertEquals(BridgeMlsStateStore.MAX_PENDING_CHAT_DELIVERIES, afterCommit.pendingInboundDeliveries().size)
+            assertFalse(afterCommit.pendingInboundDeliveries().any { it.eventId == oldestChatId })
+            assertFalse(afterCommit.hasProcessedEvent(oldestChatId), "Evicted chat ID must be atomically cleared from processedEventIds")
+            assertTrue(afterCommit.hasProcessedEvent(overflowChatId))
+
+            // 2. Bounded approval ingress + non-evicting settled approvals + atomic settlement crash safety.
+            val engineDir = tempDir.resolve("bounded-approvals")
+            Files.createDirectories(engineDir)
+            val kemal = NostrSignerInternal(KeyPair())
+            val kemalHex = kemal.pubKey.lowercase()
+            val agentKey = KeyPair()
+            val transport = RecordingTransport()
+            val group = CurrentProfileGroupFactory.createGroup(
+                signer = kemal,
+                nostrGroupId = RandomInstance.bytes(32),
+                relays = listOf(relay),
+                profile = GroupProfileV1(name = "Approval Cap Room", description = ""),
+            )
+            val roomId = group.roomId().lowercase()
+            val cfg = BridgeProfileConfig(
+                name = "approval-cap",
+                privateKeyHex = agentKey.privKey!!.toHexKey(),
+                relays = listOf(relay),
+                allowedUsersHex = setOf(kemalHex),
+                allowedGroupsHex = setOf(roomId),
+                requireMention = false,
+                stateDir = engineDir,
+            )
+
+            var acceptDeliveries = false
+            val delivered = CopyOnWriteArrayList<BridgeInboundMessage>()
+            val engine = BridgeProfileEngine(
+                config = cfg,
+                transport = transport,
+                onInboundMessage = { msg ->
+                    if (!acceptDeliveries) {
+                        false
+                    } else {
+                        delivered += msg
+                        true
+                    }
+                },
+                maxPendingApprovalDeliveries = 2,
+            )
+            engine.start()
+            val kpEvent = transport.published.filterIsInstance<KeyPackageEvent>().last()
+            val kpBytes = KeyPackageUtils.decodeKeyPackage(Base64.decode(kpEvent.content)).toTlsBytes()
+            val addRes = group.addMember(kpBytes)
+            assertNotNull(engine.handleGiftWrap(buildWelcomeWrap(kemal, engine.pubkeyHex, addRes.welcomeBytes!!, kpEvent.id, relay)))
+
+            suspend fun buildApprovalReplyEvent(requestId: String, promptEventId: String, choice: String): GroupEvent {
+                val rumor = RumorAssembler.assembleRumor(
+                    pubKey = kemalHex,
+                    ev = EventTemplate(
+                        createdAt = TimeUtils.now(),
+                        kind = ChatEvent.KIND,
+                        tags = arrayOf(
+                            arrayOf("e", promptEventId, "", "reply"),
+                            arrayOf("p", engine.pubkeyHex),
+                            arrayOf(BridgeProfileEngine.APPROVAL_REPLY_TAG_NAME, requestId, choice),
+                        ),
+                        content = "Approved $requestId",
+                    ),
+                )
+                return NostrSignerInternal(KeyPair()).sign(
+                    GroupEvent.build(
+                        encryptedContentBase64 = GroupEventEncryption.encrypt(
+                            group.encrypt(MarmotAppEvent.fromEvent(rumor).encodeToPayload()),
+                            group.exporterSecret(),
+                        ),
+                        nostrGroupId = group.routingId(),
+                    ),
+                )
+            }
+
+            // Issue 2 prompts (reaches maxPendingApprovalDeliveries = 2).
+            val p1 = engine.sendMessageWithReceipt(
+                roomId = roomId,
+                text = "Approve 1?",
+                approval = BridgeApprovalPrompt("req-cap-1", "cmd-1", "ops", listOf("once", "deny")),
+            )
+            val p2 = engine.sendMessageWithReceipt(
+                roomId = roomId,
+                text = "Approve 2?",
+                approval = BridgeApprovalPrompt("req-cap-2", "cmd-2", "ops", listOf("once", "deny")),
+            )
+
+            // 3rd prompt MUST be rejected at ingress while 2 prompts/deliveries are pending.
+            assertFailsWith<IllegalStateException> {
+                engine.sendMessageWithReceipt(
+                    roomId = roomId,
+                    text = "Approve 3?",
+                    approval = BridgeApprovalPrompt("req-cap-3", "cmd-3", "ops", listOf("once", "deny")),
+                )
+            }
+
+            // Simulated crash during trySettleAndRecordApprovalDelivery before ATOMIC_MOVE:
+            // prompt MUST stay unsettled and outbox MUST remain unchanged.
+            engine.stateStore.onDeliveryStateFileSynced = { throw java.io.IOException("simulated crash during settlement") }
+            assertFailsWith<java.io.IOException> {
+                engine.handleGroupEvent(buildApprovalReplyEvent("req-cap-1", p1.rumorId, "once"))
+            }
+            engine.stateStore.onDeliveryStateFileSynced = null
+            assertFalse(
+                BridgeMlsStateStore(engineDir).approvalPrompts().single { it.promptEventId == p1.rumorId }.settled,
+                "Failed atomic settlement must leave prompt unsettled",
+            )
+            assertTrue(BridgeMlsStateStore(engineDir).pendingInboundDeliveries().isEmpty())
+
+            // Cleanly settle both prompts with no subscriber connected (acceptDeliveries = false).
+            engine.handleGroupEvent(buildApprovalReplyEvent("req-cap-1", p1.rumorId, "once"))
+            engine.handleGroupEvent(buildApprovalReplyEvent("req-cap-2", p2.rumorId, "deny"))
+            assertEquals(2, engine.stateStore.pendingApprovalDeliveryCount())
+
+            // Even after 600 chat messages and >7 days of simulated age, settled approvals are NEVER evicted.
+            val futureNow = TimeUtils.now() + BridgeMlsStateStore.MAX_PENDING_INBOUND_AGE_SECONDS + 3600L
+            for (i in 1..600) {
+                val cid = "%064x".format(10_000 + i)
+                engine.stateStore.recordInboundDelivery(
+                    eventId = cid,
+                    delivery = BridgeInboundMessage(
+                        profile = cfg.name,
+                        roomId = roomId,
+                        routingId = group.routingId(),
+                        isDm = false,
+                        senderPubkey = kemalHex,
+                        eventId = cid,
+                        createdAt = futureNow - 600 + i,
+                        text = "flood-$i",
+                    ),
+                    nowEpochSec = futureNow,
+                )
+            }
+            val pendingAfterFlood = BridgeMlsStateStore(engineDir).pendingInboundDeliveries()
+            assertEquals(2 + BridgeMlsStateStore.MAX_PENDING_CHAT_DELIVERIES, pendingAfterFlood.size)
+            assertEquals(
+                listOf("req-cap-1", "req-cap-2"),
+                pendingAfterFlood.mapNotNull { it.approvalReply?.requestId },
+                "Settled approvals must never be evicted by chat floods or age",
+            )
+
+            // 3rd prompt is STILL rejected at ingress while the 2 settled approvals remain undelivered.
+            assertFailsWith<IllegalStateException> {
+                engine.sendMessageWithReceipt(
+                    roomId = roomId,
+                    text = "Approve 3 still blocked?",
+                    approval = BridgeApprovalPrompt("req-cap-3", "cmd-3", "ops", listOf("once", "deny")),
+                )
+            }
+
+            // Connect subscriber and drain outbox: both approvals are delivered intact, and new prompts succeed.
+            acceptDeliveries = true
+            engine.flushPendingInboundDeliveries()
+            assertEquals(
+                listOf("req-cap-1", "req-cap-2"),
+                delivered.mapNotNull { it.approvalReply?.requestId },
+                "All settled approvals must be delivered upon subscriber drain",
+            )
+            assertTrue(BridgeMlsStateStore(engineDir).pendingInboundDeliveries().isEmpty())
+
+            val p3 = engine.sendMessageWithReceipt(
+                roomId = roomId,
+                text = "Approve 3 allowed now?",
+                approval = BridgeApprovalPrompt("req-cap-3", "cmd-3", "ops", listOf("once", "deny")),
+            )
+            assertNotNull(p3.rumorId)
+            engine.stop()
+        } finally {
+            tempDir.toFile().deleteRecursively()
         }
     }
 }

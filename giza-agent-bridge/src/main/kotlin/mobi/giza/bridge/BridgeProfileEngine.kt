@@ -131,6 +131,7 @@ class BridgeProfileEngine(
     private val transport: BridgeNostrTransport,
     private val onInboundMessage: suspend (BridgeInboundMessage) -> Boolean,
     private val onFrostNotification: suspend (BridgeFrostNotification) -> Unit = {},
+    private val maxPendingApprovalDeliveries: Int = BridgeMlsStateStore.MAX_PENDING_APPROVAL_DELIVERIES,
 ) {
     private val logger = Logger.withTag("BridgeProfileEngine[${config.name}]")
     private val keyPair = KeyPair(privKey = config.privateKeyHex.hexToByteArray())
@@ -334,7 +335,7 @@ class BridgeProfileEngine(
                 deliveredBatch += delivery.eventId
                 deliveredCount += 1
                 // Commit settled approvals immediately and batch ordinary chat removals to avoid
-                // rewriting inbound-outbox.json on every message during large drains.
+                // rewriting inbound-delivery-state.json on every message during large drains.
                 if (delivery.approvalReply != null || deliveredBatch.size >= OUTBOX_COMMIT_BATCH_SIZE) {
                     commitDeliveredBatch()
                 }
@@ -863,7 +864,24 @@ class BridgeProfileEngine(
                     val now = TimeUtils.now()
                     val replyToParse = parseReplyToEventId(innerEvent.tags)
                     val replyToEventId = (replyToParse as? ReplyToParseResult.Single)?.eventId
-                    val verifiedApprovalReply: BridgeApprovalReply? = when {
+                    val mentioned = mentionsSelf(innerEvent)
+                    val threadRootEventId = extractThreadRootEventId(innerEvent.tags)
+                    fun buildInboundMessage(approvalReply: BridgeApprovalReply?): BridgeInboundMessage =
+                        BridgeInboundMessage(
+                            profile = config.name,
+                            roomId = mapping.roomId,
+                            routingId = routingId,
+                            isDm = mapping.isDm,
+                            senderPubkey = senderIdentity,
+                            eventId = innerEvent.id,
+                            createdAt = innerEvent.createdAt,
+                            text = innerEvent.content,
+                            threadRootEventId = threadRootEventId,
+                            replyToEventId = replyToEventId,
+                            isMentioned = mentioned,
+                            approvalReply = approvalReply,
+                        )
+                    when {
                         hasApprovalReplyTag(innerEvent.tags) -> {
                             // Any event carrying the structured approval reply tag MUST parse cleanly
                             // and settle atomically — never fall through to mention or text delivery.
@@ -883,7 +901,7 @@ class BridgeProfileEngine(
                                 stateStore.markEventProcessed(innerEvent.id)
                                 return result
                             }
-                            val settled = stateStore.trySettleApprovalPrompt(
+                            val settled = stateStore.trySettleAndRecordApprovalDelivery(
                                 roomId = mapping.roomId,
                                 agentPubkey = pubkeyHex,
                                 requestId = rawApprovalReply.requestId,
@@ -893,6 +911,9 @@ class BridgeProfileEngine(
                                 replyEventId = innerEvent.id,
                                 nowEpochSec = now,
                                 replyCreatedAt = innerEvent.createdAt,
+                                buildDelivery = { settledPrompt ->
+                                    buildInboundMessage(rawApprovalReply.copy(commandHash = settledPrompt.commandHash))
+                                },
                             )
                             if (settled == null) {
                                 logger.w(
@@ -902,7 +923,6 @@ class BridgeProfileEngine(
                                 stateStore.markEventProcessed(innerEvent.id)
                                 return result
                             }
-                            rawApprovalReply.copy(commandHash = settled.commandHash)
                         }
 
                         isTextApprovalCommand(innerEvent.content) -> {
@@ -956,7 +976,7 @@ class BridgeProfileEngine(
                                 stateStore.markEventProcessed(innerEvent.id)
                                 return result
                             }
-                            val settled = stateStore.trySettleApprovalPrompt(
+                            val settled = stateStore.trySettleAndRecordApprovalDelivery(
                                 roomId = mapping.roomId,
                                 agentPubkey = pubkeyHex,
                                 requestId = targetPrompt.requestId,
@@ -966,6 +986,17 @@ class BridgeProfileEngine(
                                 replyEventId = innerEvent.id,
                                 nowEpochSec = now,
                                 replyCreatedAt = innerEvent.createdAt,
+                                buildDelivery = { settledPrompt ->
+                                    buildInboundMessage(
+                                        BridgeApprovalReply(
+                                            requestId = settledPrompt.requestId,
+                                            choice = parsedText.choice,
+                                            targetPubkey = pubkeyHex,
+                                            promptEventId = settledPrompt.promptEventId,
+                                            commandHash = settledPrompt.commandHash,
+                                        ),
+                                    )
+                                },
                             )
                             if (settled == null) {
                                 logger.w(
@@ -975,37 +1006,16 @@ class BridgeProfileEngine(
                                 stateStore.markEventProcessed(innerEvent.id)
                                 return result
                             }
-                            BridgeApprovalReply(
-                                requestId = settled.requestId,
-                                choice = parsedText.choice,
-                                targetPubkey = pubkeyHex,
-                                promptEventId = settled.promptEventId,
-                                commandHash = settled.commandHash,
-                            )
                         }
 
-                        else -> null
+                        else -> {
+                            if (!mapping.isDm && config.requireMention && !mentioned) {
+                                stateStore.markEventProcessed(innerEvent.id)
+                                return result
+                            }
+                            stateStore.recordInboundDelivery(innerEvent.id, buildInboundMessage(null), nowEpochSec = now)
+                        }
                     }
-                    val mentioned = mentionsSelf(innerEvent)
-                    if (!mapping.isDm && config.requireMention && !mentioned && verifiedApprovalReply == null) {
-                        stateStore.markEventProcessed(innerEvent.id)
-                        return result
-                    }
-                    val delivery = BridgeInboundMessage(
-                        profile = config.name,
-                        roomId = mapping.roomId,
-                        routingId = routingId,
-                        isDm = mapping.isDm,
-                        senderPubkey = senderIdentity,
-                        eventId = innerEvent.id,
-                        createdAt = innerEvent.createdAt,
-                        text = innerEvent.content,
-                        threadRootEventId = extractThreadRootEventId(innerEvent.tags),
-                        replyToEventId = replyToEventId,
-                        isMentioned = mentioned,
-                        approvalReply = verifiedApprovalReply,
-                    )
-                    stateStore.recordInboundDelivery(innerEvent.id, delivery)
                 }
 
                 else -> {
@@ -1282,6 +1292,15 @@ class BridgeProfileEngine(
                 if (exp <= now) {
                     throw IllegalArgumentException("approval.expires_at must be in the future")
                 }
+                val pendingApprovals = stateStore.pendingApprovalDeliveryCount()
+                val activePrompts = stateStore.activeApprovalPromptCount(now)
+                if (pendingApprovals + activePrompts >= maxPendingApprovalDeliveries) {
+                    throw IllegalStateException(
+                        "Pending approval outbox at capacity " +
+                            "(pending=$pendingApprovals, active=$activePrompts, " +
+                            "limit=$maxPendingApprovalDeliveries); drain pending approvals before requesting new ones",
+                    )
+                }
                 exp
             }
             val tagList = ArrayList<Array<String>>(8)
@@ -1319,7 +1338,8 @@ class BridgeProfileEngine(
                         choices = normalizedApproval.choices,
                         createdAt = now,
                         expiresAt = effectiveApprovalExpiry,
-                    )
+                    ),
+                    nowEpochSec = now,
                 )
             }
             val plainTextBytes = MarmotAppEvent.fromEvent(rumor).encodeToPayload()
