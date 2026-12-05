@@ -1828,4 +1828,182 @@ class BridgeSecurityHardeningTest {
             tempDir.toFile().deleteRecursively()
         }
     }
+
+    @Test
+    fun `unpublished approval prompts roll back on pre-send cancellation and relay rejection while ok-timeout retains prompt for retry`() = runBlocking {
+        val tempDir = Files.createTempDirectory("giza-bridge-prompt-rollback-")
+        val relay = "wss://relay.twentyone.ist"
+        try {
+            val kemal = NostrSignerInternal(KeyPair())
+            val kemalHex = kemal.pubKey.lowercase()
+            val agentKey = KeyPair()
+            val group = CurrentProfileGroupFactory.createGroup(
+                signer = kemal,
+                nostrGroupId = RandomInstance.bytes(32),
+                relays = listOf(relay),
+                profile = GroupProfileV1(name = "Rollback Room", description = ""),
+            )
+            val roomId = group.roomId().lowercase()
+
+            var nextOutcome: BridgePublishOutcome = BridgePublishOutcome(acceptedCount = 1)
+            val publishedCount = java.util.concurrent.atomic.AtomicInteger(0)
+            val baseTransport = RecordingTransport()
+            val controllableTransport = object : BridgeNostrTransport by baseTransport {
+                override suspend fun publish(event: Event, relays: Collection<String>, signer: NostrSigner?): Int {
+                    return if (event is GroupEvent) {
+                        publishedCount.incrementAndGet()
+                        baseTransport.published += event
+                        nextOutcome.acceptedCount
+                    } else {
+                        baseTransport.publish(event, relays, signer)
+                    }
+                }
+
+                override suspend fun publishWithOutcome(
+                    event: Event,
+                    relays: Collection<String>,
+                    signer: NostrSigner?,
+                ): BridgePublishOutcome {
+                    publishedCount.incrementAndGet()
+                    baseTransport.published += event
+                    return nextOutcome
+                }
+            }
+
+            val cfg = BridgeProfileConfig(
+                name = "rollback-ops",
+                privateKeyHex = agentKey.privKey!!.toHexKey(),
+                relays = listOf(relay),
+                allowedUsersHex = setOf(kemalHex),
+                allowedGroupsHex = setOf(roomId),
+                requireMention = false,
+                stateDir = tempDir,
+            )
+            val delivered = CopyOnWriteArrayList<BridgeInboundMessage>()
+            val engine = BridgeProfileEngine(
+                config = cfg,
+                transport = controllableTransport,
+                onInboundMessage = { delivered += it; true },
+                maxPendingApprovalDeliveries = 2,
+            )
+            engine.start()
+
+            val kpEvent = baseTransport.published.filterIsInstance<KeyPackageEvent>().last()
+            val kpBytes = KeyPackageUtils.decodeKeyPackage(Base64.decode(kpEvent.content)).toTlsBytes()
+            val addRes = group.addMember(kpBytes)
+            assertNotNull(engine.handleGiftWrap(buildWelcomeWrap(kemal, engine.pubkeyHex, addRes.welcomeBytes!!, kpEvent.id, relay)))
+
+            suspend fun buildApprovalReplyEvent(requestId: String, promptEventId: String, choice: String): GroupEvent {
+                val rumor = RumorAssembler.assembleRumor(
+                    pubKey = kemalHex,
+                    ev = EventTemplate(
+                        createdAt = TimeUtils.now(),
+                        kind = ChatEvent.KIND,
+                        tags = arrayOf(
+                            arrayOf("e", promptEventId, "", "reply"),
+                            arrayOf("p", engine.pubkeyHex),
+                            arrayOf(BridgeProfileEngine.APPROVAL_REPLY_TAG_NAME, requestId, choice),
+                        ),
+                        content = "Approved $requestId",
+                    ),
+                )
+                return NostrSignerInternal(KeyPair()).sign(
+                    GroupEvent.build(
+                        encryptedContentBase64 = GroupEventEncryption.encrypt(
+                            group.encrypt(MarmotAppEvent.fromEvent(rumor).encodeToPayload()),
+                            group.exporterSecret(),
+                        ),
+                        nostrGroupId = group.routingId(),
+                    ),
+                )
+            }
+
+            val farFutureExpiry = TimeUtils.now() + 365L * 24L * 3600L
+
+            // 1. Cancellation after saveApprovalPrompt but before publishWithOutcome MUST roll back the prompt
+            //    and never invoke publishWithOutcome.
+            publishedCount.set(0)
+            var sendJob: kotlinx.coroutines.Job? = null
+            engine.stateStore.onDeliveryStateFileSynced = {
+                sendJob?.cancel()
+            }
+            sendJob = async(Dispatchers.IO) {
+                engine.sendMessageWithReceipt(
+                    roomId = roomId,
+                    text = "Cancelled before send?",
+                    approval = BridgeApprovalPrompt("req-cancel-1", "cmd-cancel", "ops", listOf("once", "deny"), expiresAt = farFutureExpiry),
+                )
+            }
+            assertFailsWith<kotlinx.coroutines.CancellationException> { sendJob.await() }
+            engine.stateStore.onDeliveryStateFileSynced = null
+            assertEquals(0, publishedCount.get(), "Cancelled send must never invoke transport publish")
+            assertEquals(0, engine.stateStore.activeApprovalPromptCount(), "Cancelled prompt must be rolled back in memory")
+            assertTrue(
+                BridgeMlsStateStore(tempDir).approvalPrompts().isEmpty(),
+                "Cancelled prompt must be rolled back durably on disk",
+            )
+
+            // 2. Definitive relay rejections beyond cap (5 > cap 2) with far-future expiries MUST roll back
+            //    every unpublished prompt so ingress is NEVER wedged once the relay recovers.
+            nextOutcome = BridgePublishOutcome(
+                acceptedCount = 0,
+                timedOutCount = 0,
+                failureReasons = listOf("$relay: blocked"),
+            )
+            for (i in 1..5) {
+                assertFailsWith<IllegalStateException> {
+                    engine.sendMessageWithReceipt(
+                        roomId = roomId,
+                        text = "Rejected $i?",
+                        approval = BridgeApprovalPrompt("req-rej-$i", "cmd-rej-$i", "ops", listOf("once", "deny"), expiresAt = farFutureExpiry),
+                    )
+                }
+            }
+            assertEquals(0, engine.stateStore.activeApprovalPromptCount(), "Rejected prompts must not consume approval capacity")
+            assertTrue(BridgeMlsStateStore(tempDir).approvalPrompts().isEmpty(), "Rejected prompts must be removed from disk")
+            assertTrue(engine.stateStore.pendingPublishes().isEmpty(), "Definitively rejected messages must not queue for retry")
+
+            // Recovery after relay starts accepting again: prompt persists and settles cleanly.
+            nextOutcome = BridgePublishOutcome(acceptedCount = 1)
+            val recoveredPrompt = engine.sendMessageWithReceipt(
+                roomId = roomId,
+                text = "Approve after recovery?",
+                approval = BridgeApprovalPrompt("req-recovered-1", "cmd-recovered", "ops", listOf("once", "deny"), expiresAt = farFutureExpiry),
+            )
+            engine.handleGroupEvent(buildApprovalReplyEvent("req-recovered-1", recoveredPrompt.rumorId, "once"))
+            assertEquals(1, delivered.size)
+            assertEquals("req-recovered-1", delivered.single().approvalReply?.requestId)
+
+            // 3. Ambiguous OK-timeout MUST retain the prompt and queue the event for idempotent retry.
+            nextOutcome = BridgePublishOutcome(
+                acceptedCount = 0,
+                timedOutCount = 1,
+                failureReasons = listOf("$relay: ok-timeout"),
+            )
+            assertFailsWith<IllegalStateException> {
+                engine.sendMessageWithReceipt(
+                    roomId = roomId,
+                    text = "Approve after ok-timeout?",
+                    approval = BridgeApprovalPrompt("req-timeout-1", "cmd-timeout", "ops", listOf("once", "deny"), expiresAt = farFutureExpiry),
+                )
+            }
+            assertEquals(1, engine.stateStore.pendingPublishes().size, "OK-timeout must queue message for idempotent retry")
+            val retainedTimeoutPrompt = BridgeMlsStateStore(tempDir).approvalPrompts()
+                .single { it.requestId == "req-timeout-1" }
+            assertFalse(retainedTimeoutPrompt.settled, "OK-timeout prompt must remain live on disk for retry")
+
+            // Once relay recovers and pending publish replays, a reply settles the retained prompt cleanly.
+            nextOutcome = BridgePublishOutcome(acceptedCount = 1)
+            assertEquals(1, engine.flushPendingPublishes())
+            assertTrue(engine.stateStore.pendingPublishes().isEmpty())
+            engine.handleGroupEvent(buildApprovalReplyEvent("req-timeout-1", retainedTimeoutPrompt.promptEventId, "deny"))
+            assertEquals(2, delivered.size)
+            assertEquals("req-timeout-1", delivered.last().approvalReply?.requestId)
+            assertEquals("deny", delivered.last().approvalReply?.choice)
+
+            engine.stop()
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
 }

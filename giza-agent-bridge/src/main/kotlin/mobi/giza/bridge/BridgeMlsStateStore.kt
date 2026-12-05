@@ -436,6 +436,20 @@ class BridgeMlsStateStore(
     fun approvalPrompts(): List<StoredApprovalPrompt> = deliveryState.approvalPrompts
 
     /**
+     * Removes a newly-created, still-unsettled approval prompt after a definitive pre-publish
+     * cancellation/stop or relay rejection so unpublished prompts cannot consume approval ingress
+     * capacity. Never removes an already-settled prompt.
+     */
+    fun removeUnsettledApprovalPrompt(promptEventId: HexKey): Boolean {
+        val next = deliveryState.approvalPrompts.filterNot { prompt ->
+            !prompt.settled && prompt.promptEventId.equals(promptEventId, ignoreCase = true)
+        }
+        if (next.size == deliveryState.approvalPrompts.size) return false
+        commitDeliveryState(deliveryState.copy(approvalPrompts = next))
+        return true
+    }
+
+    /**
      * Resolves a single unambiguous active approval prompt for [roomId] + [agentPubkey].
      * Requires at least one of [promptEventId] or [requestId], and returns null if zero or
      * multiple active prompts match (failing closed against cross-prompt ambiguity).

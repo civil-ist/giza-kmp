@@ -37,16 +37,19 @@ import com.vitorpamplona.quartz.nip65RelayList.AdvertisedRelayListEvent
 import com.vitorpamplona.quartz.nipC7Chats.ChatEvent
 import com.vitorpamplona.quartz.utils.TimeUtils
 import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.buildJsonObject
@@ -1269,6 +1272,7 @@ class BridgeProfileEngine(
         noticeKind: String? = null,
         approval: BridgeApprovalPrompt? = null,
     ): BridgeSentMessage {
+        var createdPromptId: HexKey? = null
         val (sent, relays) = mutex.withLock {
             check(!stopped) { "Profile engine ${config.name} has been stopped" }
             ensureRestoredLocked()
@@ -1327,13 +1331,20 @@ class BridgeProfileEngine(
                     content = text,
                 ),
             )
+            // Build and persist MLS group state BEFORE persisting the approval prompt so any
+            // build/encryption/MLS-save failure leaves zero orphaned prompts on disk.
+            val plainTextBytes = MarmotAppEvent.fromEvent(rumor).encodeToPayload()
+            val built = outbound.buildGroupEventFromBytes(mapping.routingId, plainTextBytes).signedEvent
+            val encoded = groupManager.readGroup(mapping.routingId) { it.saveState().encodeTls() }
+            if (encoded != null) stateStore.save(mapping.routingId, encoded)
             if (normalizedApproval != null && effectiveApprovalExpiry != null) {
+                val promptId = rumor.id.lowercase()
                 stateStore.saveApprovalPrompt(
                     StoredApprovalPrompt(
                         roomId = mapping.roomId,
                         agentPubkey = pubkeyHex,
                         requestId = normalizedApproval.requestId,
-                        promptEventId = rumor.id.lowercase(),
+                        promptEventId = promptId,
                         commandHash = sha256Hex(normalizedApproval.command),
                         choices = normalizedApproval.choices,
                         createdAt = now,
@@ -1341,15 +1352,25 @@ class BridgeProfileEngine(
                     ),
                     nowEpochSec = now,
                 )
+                createdPromptId = promptId
             }
-            val plainTextBytes = MarmotAppEvent.fromEvent(rumor).encodeToPayload()
-            val built = outbound.buildGroupEventFromBytes(mapping.routingId, plainTextBytes).signedEvent
-            val encoded = groupManager.readGroup(mapping.routingId) { it.saveState().encodeTls() }
-            if (encoded != null) stateStore.save(mapping.routingId, encoded)
             BridgeSentMessage(groupEvent = built, rumorId = rumor.id) to mapping.relays.ifEmpty { config.relays }
         }
-        val outcome = withActiveSideEffectOrThrow {
-            transport.publishWithOutcome(sent.groupEvent, relays, signer = signer)
+        val publishInvoked = AtomicBoolean(false)
+        val outcome = try {
+            withActiveSideEffectOrThrow {
+                publishInvoked.set(true)
+                transport.publishWithOutcome(sent.groupEvent, relays, signer = signer)
+            }
+        } catch (err: Throwable) {
+            if (createdPromptId != null && !publishInvoked.get()) {
+                withContext(NonCancellable) {
+                    mutex.withLock {
+                        stateStore.removeUnsettledApprovalPrompt(createdPromptId)
+                    }
+                }
+            }
+            throw err
         }
         if (outcome.acceptedCount <= 0) {
             if (outcome.timedOutCount > 0) {
@@ -1368,6 +1389,13 @@ class BridgeProfileEngine(
                     "Relay publish timed out waiting for OK for message ${sent.groupEvent.id.take(8)}… " +
                         "(ok-timeout; queued for idempotent retry)"
                 )
+            }
+            if (createdPromptId != null) {
+                withContext(NonCancellable) {
+                    mutex.withLock {
+                        stateStore.removeUnsettledApprovalPrompt(createdPromptId)
+                    }
+                }
             }
             val detail = outcome.failureReasons.takeIf { it.isNotEmpty() }?.joinToString("; ")
             throw IllegalStateException(
