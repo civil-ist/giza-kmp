@@ -2056,4 +2056,98 @@ class BridgeOutboxAndBoundsTest {
             scope.cancel()
         }
     }
+
+    @Test
+    fun `stale epoch-1 drainer cannot clear a newer epoch-2 overflow latch`(): Unit = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val signer = NostrSignerInternal(KeyPair())
+        val event1 = signer.sign(EventTemplate<Event>(TimeUtils.now(), 1, emptyArray(), "epoch1-in-flight"))
+        val postEpoch2Event = signer.sign(EventTemplate<Event>(TimeUtils.now(), 1, emptyArray(), "epoch2-must-reject"))
+        val event1Entered = CompletableDeferred<Unit>()
+        val releaseEvent1 = CompletableDeferred<Unit>()
+        val epoch2OnOverflowEntered = CountDownLatch(1)
+        val allowEpoch2OnOverflowFinish = CountDownLatch(1)
+        val overflowInvocations = AtomicInteger(0)
+
+        val dispatcher = BridgeSubscriptionDispatcher(
+            scope = scope,
+            capacity = 4,
+            onEvent = { ev ->
+                if (ev.id == event1.id && event1Entered.complete(Unit)) {
+                    releaseEvent1.await()
+                }
+            },
+            onOverflow = {
+                if (overflowInvocations.incrementAndGet() == 2) {
+                    epoch2OnOverflowEntered.countDown()
+                    allowEpoch2OnOverflowFinish.await(5, TimeUnit.SECONDS)
+                }
+            },
+        )
+        try {
+            // 1. Enqueue event1 and stall worker so pendingCount == 1 during epoch 1 overflow.
+            assertTrue(dispatcher.tryEnqueue(event1))
+            withTimeout(5_000L) { event1Entered.await() }
+            dispatcher.triggerOverflow()
+            val epoch1 = assertNotNull(dispatcher.currentOverflowEpochOrNull())
+            assertEquals(1L, epoch1)
+
+            // 2. Start Waiter A (becomes epoch-1 owner) and Waiter B (peer waiter on epoch 1).
+            val peerBRecheckPaused = CountDownLatch(1)
+            val allowPeerBRecheck = CountDownLatch(1)
+            dispatcher.beforePeerWaiterRecheckForTest = { tok ->
+                if (tok == epoch1) {
+                    peerBRecheckPaused.countDown()
+                    allowPeerBRecheck.await(5, TimeUnit.SECONDS)
+                }
+            }
+
+            val waiterA = launch(Dispatchers.IO) { dispatcher.awaitDrainedAndReset(expectedEpoch = epoch1) }
+            delay(50L)
+            val waiterB = launch(Dispatchers.IO) { dispatcher.awaitDrainedAndReset(expectedEpoch = epoch1) }
+            delay(50L)
+
+            // 3. Drain event1 -> Waiter A clears epoch 1 and finishes; Waiter B wakes and pauses BEFORE recheck.
+            releaseEvent1.complete(Unit)
+            withTimeout(5_000L) { waiterA.join() }
+            assertTrue(peerBRecheckPaused.await(5, TimeUnit.SECONDS), "Stale waiter B must pause before recheck")
+            assertFalse(dispatcher.isOverflowed(), "Epoch 1 should be cleared by owner waiter A")
+
+            // 4. Fresh epoch 2 overflow fires with pendingCount == 0 while its onOverflow callback
+            //    is still closing peer sessions AND stale epoch-1 waiter B is paused.
+            val epoch2TriggerJob = launch(Dispatchers.IO) { dispatcher.triggerOverflow() }
+            assertTrue(epoch2OnOverflowEntered.await(5, TimeUnit.SECONDS), "Epoch 2 onOverflow must start")
+            val epoch2 = assertNotNull(dispatcher.currentOverflowEpochOrNull())
+            assertEquals(2L, epoch2)
+            assertTrue(dispatcher.isOverflowed())
+
+            // 5. Resume stale epoch-1 waiter B -> MUST NOT clear epoch 2's overflow latch!
+            allowPeerBRecheck.countDown()
+            withTimeout(5_000L) { waiterB.join() }
+            assertTrue(dispatcher.isOverflowed(), "Stale epoch-1 drainer must NEVER clear epoch-2 overflow latch")
+            assertEquals(epoch2, dispatcher.currentOverflowEpochOrNull())
+            assertFalse(
+                dispatcher.tryEnqueue(postEpoch2Event),
+                "Post-gap event must still be rejected while epoch 2 remains overflowed",
+            )
+
+            // 6. Even an epoch-2 drainer must wait until epoch-2 onOverflow finishes closing peer sessions.
+            val epoch2Drainer = launch(Dispatchers.IO) { dispatcher.awaitDrainedAndReset(expectedEpoch = epoch2) }
+            delay(50L)
+            assertTrue(dispatcher.isOverflowed(), "Epoch 2 must remain latched while onOverflow is still running")
+            assertFalse(epoch2Drainer.isCompleted)
+
+            // 7. Once epoch-2 onOverflow finishes, the epoch-2 drainer clears epoch 2 cleanly.
+            allowEpoch2OnOverflowFinish.countDown()
+            withTimeout(5_000L) { epoch2TriggerJob.join() }
+            withTimeout(5_000L) { epoch2Drainer.join() }
+            assertFalse(dispatcher.isOverflowed())
+            assertEquals(2, overflowInvocations.get())
+        } finally {
+            allowEpoch2OnOverflowFinish.countDown()
+            releaseEvent1.complete(Unit)
+            dispatcher.close()
+            scope.cancel()
+        }
+    }
 }
