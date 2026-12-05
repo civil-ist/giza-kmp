@@ -772,10 +772,16 @@ fun ChatTranscript(
                                                                     Icons.Default.Check,
                                                                     contentDescription = "Message sent"
                                                                 )
+                                                            } else if (localChatMessage.isBroadcastRejectedEverywhere) {
+                                                                Icon(
+                                                                    Icons.Default.ErrorOutline,
+                                                                    contentDescription = "Message rejected by relays",
+                                                                    tint = MaterialTheme.colorScheme.error,
+                                                                )
                                                             } else if (localChatMessage.chatMessageBroadcastNostrEventRequestRelation != null) {
                                                                 Icon(
                                                                     Icons.Default.AccessTime,
-                                                                    contentDescription = "Message sent"
+                                                                    contentDescription = "Sending message"
                                                                 )
                                                             } else if (localChatMessage.chatMessageNostrEventRelation != null) {
                                                                 Icon(

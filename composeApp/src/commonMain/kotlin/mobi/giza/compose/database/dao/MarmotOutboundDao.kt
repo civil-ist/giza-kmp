@@ -1316,6 +1316,14 @@ abstract class MarmotOutboundDao(
             )
             logger.d("Welcome Event Id: $welcomeEventId")
 
+            // Deterministic Welcome payloads may already be queued if a prior publish follow-through
+            // succeeded on another relay or crashed before flipping BroadcastNostrEventRequest to
+            // PUBLISHED. Treat an existing payload as already delivered so retries never throw a
+            // duplicate-key error or emit a false failure announcement.
+            if (database.giftWrapPayloadDao().getById(welcomeEventId) != null) {
+                logger.d("Welcome payload $welcomeEventId already queued; skipping duplicate insert")
+                return false
+            }
 
             database.giftWrapPayloadDao().insert(
                 GiftWrapPayload(

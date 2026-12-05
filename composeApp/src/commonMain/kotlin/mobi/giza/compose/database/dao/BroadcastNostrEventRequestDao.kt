@@ -14,12 +14,18 @@ interface BroadcastNostrEventRequestDao {
     @Query("SELECT * FROM BroadcastNostrEventRequest")
     suspend fun  getAllBroadcastNostrEventRequests(): List<BroadcastNostrEventRequest>
 
+    @Query("SELECT * FROM BroadcastNostrEventRequest WHERE id = :id")
+    suspend fun getBroadcastNostrEventRequestById(id: Long): BroadcastNostrEventRequest?
+
     @Query("SELECT * FROM BroadcastNostrEventRequest WHERE nostrEventId = :nostrEventId ORDER BY createdAt ASC")
     suspend fun  getFirstBroadcastNostrEventRequestByNostrEventId(nostrEventId: String): BroadcastNostrEventRequest?
 
     /** Every relay's request for one event: the obligation's scope, as rows. */
     @Query("SELECT * FROM BroadcastNostrEventRequest WHERE nostrEventId = :nostrEventId ORDER BY createdAt ASC, id ASC")
     suspend fun getBroadcastNostrEventRequestsByNostrEventId(nostrEventId: String): List<BroadcastNostrEventRequest>
+
+    @Query("SELECT * FROM BroadcastNostrEventRequest WHERE status = :status ORDER BY updatedAt ASC, id ASC")
+    suspend fun getBroadcastNostrEventRequestsByStatus(status: String): List<BroadcastNostrEventRequest>
 
     // See NegentropySynchronizeRequestDao: the old `createdAt > :createdAt` bound a
     // once-evaluated `Clock.System.now()` for the life of the Flow. Because Instants are
@@ -43,6 +49,22 @@ interface BroadcastNostrEventRequestDao {
      */
     @Query("UPDATE BroadcastNostrEventRequest SET status = 'pending' WHERE status IN ('processing', 'failed') AND createdAt <= :staleBefore")
     suspend fun requeueStaleBroadcastNostrEventRequests(staleBefore: Instant): Int
+
+    /**
+     * Requeue specific in-session retry candidates that are still in `failed`.
+     *
+     * Constraining on `status = 'failed'` keeps an in-session retry sweep from ever
+     * overwriting a row that concurrently reached `published`, `processing`, or `rejected`.
+     */
+    @Query(
+        "UPDATE BroadcastNostrEventRequest " +
+            "SET status = 'pending', updatedAt = :updatedAt " +
+            "WHERE id IN (:ids) AND status = 'failed'"
+    )
+    suspend fun requeueFailedBroadcastNostrEventRequestsByIds(
+        ids: List<Long>,
+        updatedAt: Instant,
+    ): Int
 
     @Upsert
     suspend fun upsert(broadcastNostrEventRequest: BroadcastNostrEventRequest): Long

@@ -137,6 +137,12 @@ interface NostrRepository {
      */
     suspend fun requeueStaleBroadcastNostrEventRequests(): Int
 
+    /** Failed broadcast rows eligible for bounded in-session retry inspection. */
+    suspend fun getFailedBroadcastNostrEventRequests(): List<BroadcastNostrEventRequest> = emptyList()
+
+    /** Requeue specific failed broadcast rows back to "pending"; returns the updated row count. */
+    suspend fun requeueFailedBroadcastNostrEventRequests(ids: List<Long>): Int = 0
+
     suspend fun synchronizeNostrEventRequestProcessed(synchronizeNostrEventRequest: SynchronizeNostrEventRequest)
 
     /**
