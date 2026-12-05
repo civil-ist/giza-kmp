@@ -44,6 +44,14 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
 import mobi.giza.compose.extensions.exporterSecret
 import mobi.giza.compose.managers.roomId
 import mobi.giza.compose.managers.routingId
@@ -1609,6 +1617,7 @@ class BridgeResidualHardeningTest {
                         eventJson = ordinaryChat.toJson(),
                         relays = listOf(relay),
                         isProtocolEvent = false,
+                        outboundSchemaVersion = StoredOutboundPublish.OUTBOUND_SCHEMA_VERSION_CLASSIFIED,
                     ),
                 ),
             )
@@ -1618,6 +1627,131 @@ class BridgeResidualHardeningTest {
             assertEquals(1, engine.flushPendingPublishes())
             assertEquals(listOf(ordinaryChat.id), transport.published.map { it.first.id })
             assertTrue(engine.stateStore.pendingPublishes().isEmpty())
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    /**
+     * PR #34 round-3 pr-kimi P1: Raw pre-`is_protocol_event` `bridge-state.json` rows omit
+     * `is_protocol_event`, `ceremony_dkg_id`, `ceremony_frost_id`, and `outbound_schema_version`.
+     * Even though `isProtocolEvent` deserializes to `false`, such unclassified legacy `kind:445`
+     * rows MUST fail closed on flush so an oldest-format MARMOT ceremony ciphertext can never
+     * bypass authorization, while post-upgrade ordinary chat rows (`outbound_schema_version = 2`)
+     * survive restart and replay cleanly.
+     */
+    @Test
+    fun `raw legacy bridge-state JSON omitting is_protocol_event and ceremony IDs fails closed while new chat replays`(): Unit = runBlocking {
+        val tempDir = Files.createTempDirectory("giza-bridge-raw-legacy-445-")
+        try {
+            val kemal = NostrSignerInternal(KeyPair())
+            val kemalHex = kemal.pubKey.lowercase()
+            val agentKey = KeyPair()
+            val relay = "wss://relay.twentyone.ist"
+            val config = BridgeProfileConfig(
+                name = "raw-legacy-445-agent",
+                privateKeyHex = agentKey.privKey!!.toHexKey(),
+                relays = listOf(relay),
+                allowedUsersHex = setOf(kemalHex),
+                allowedGroupsHex = emptySet(),
+                requireMention = false,
+                stateDir = tempDir,
+            )
+
+            // 1. Create a real room and queue a genuine post-upgrade ordinary chat GroupEvent
+            //    (persisting `outbound_schema_version = 2` to `bridge-state.json`).
+            val failingTransport = ScriptedTransport()
+            val engine1 = BridgeProfileEngine(
+                config = config,
+                transport = failingTransport,
+                onInboundMessage = { true },
+            )
+            val kp = assertNotNull(engine1.ensureActiveKeyPackage())
+            val kemalGroup = CurrentProfileGroupFactory.createGroup(
+                signer = kemal,
+                nostrGroupId = RandomInstance.bytes(32),
+                relays = listOf(relay),
+                profile = GroupProfileV1(name = "Raw Legacy Room", description = ""),
+            )
+            val add = kemalGroup.addMember(kp.decodedKeyPackageTlsBytes())
+            val roomId = kemalGroup.roomId().lowercase()
+            assertNotNull(
+                engine1.handleGiftWrap(
+                    buildGiftWrappedWelcome(
+                        inviter = kemal,
+                        recipientPubkey = engine1.pubkeyHex,
+                        welcomeBytes = add.welcomeBytes!!,
+                        keyPackageEventId = kp.id,
+                        relays = listOf(relay),
+                    ),
+                ),
+            )
+            failingTransport.published.clear()
+            failingTransport.publishHandler = { _, relays ->
+                BridgePublishOutcome(
+                    acceptedCount = 0,
+                    relayResults = relays.map { BridgeRelayPublishResult(it, BridgeRelayPublishStatus.RETRYABLE_FAILURE, "outage") },
+                )
+            }
+            assertFailsWith<IllegalStateException> {
+                engine1.sendMessageWithReceipt(roomId, "classified-chat-survives-restart")
+            }
+            val deferredChatEventId = engine1.stateStore.pendingPublishes().single().eventId
+            engine1.stop()
+
+            // 2. Patch `bridge-state.json` directly on disk to append an oldest-schema raw JSON
+            //    `kind:445` row omitting `is_protocol_event`, `ceremony_dkg_id`, `ceremony_frost_id`,
+            //    and `outbound_schema_version`.
+            val legacyOldestMarmot = NostrSignerInternal(KeyPair()).sign(
+                GroupEvent.build(
+                    encryptedContentBase64 = "b2xkZXN0LWxlZ2FjeS1tYXJtb3QtY2VyZW1vbnk=",
+                    nostrGroupId = "cc".repeat(32),
+                ),
+            )
+            val stateFile = tempDir.resolve("bridge-state.json")
+            val parsedRoot = Json.parseToJsonElement(Files.readString(stateFile)).jsonObject
+            val existingPending = parsedRoot["pendingPublishes"]!!.jsonArray
+            assertEquals(1, existingPending.size)
+            assertEquals(
+                StoredOutboundPublish.OUTBOUND_SCHEMA_VERSION_CLASSIFIED.toString(),
+                existingPending.single().jsonObject["outbound_schema_version"]?.toString(),
+                "Newly persisted ordinary chat rows must stamp outbound_schema_version = 2",
+            )
+            val rawLegacyRow = buildJsonObject {
+                put("eventId", legacyOldestMarmot.id)
+                put("eventJson", legacyOldestMarmot.toJson())
+                putJsonArray("relays") { add(JsonPrimitive(relay)) }
+            }
+            val patchedRoot = JsonObject(
+                parsedRoot + ("pendingPublishes" to JsonArray(existingPending + rawLegacyRow)),
+            )
+            Files.writeString(stateFile, patchedRoot.toString())
+
+            // 3. Reload a fresh engine on the same identity and flush: the raw legacy kind:445
+            //    row MUST fail closed (dropped) while the classified ordinary chat row replays.
+            val acceptingTransport = ScriptedTransport()
+            val engine2 = BridgeProfileEngine(
+                config = config,
+                transport = acceptingTransport,
+                onInboundMessage = { true },
+            )
+            assertNull(
+                engine2.stateStore.quarantinedIdentityDir,
+                "Same-owner bridge-state.json must load without identity quarantine",
+            )
+            val loadedPending = engine2.stateStore.pendingPublishes()
+            assertEquals(2, loadedPending.size)
+            val loadedLegacy = assertNotNull(loadedPending.singleOrNull { it.eventId == legacyOldestMarmot.id })
+            assertFalse(loadedLegacy.isProtocolEvent, "Raw legacy row omits is_protocol_event and decodes false")
+            assertEquals(StoredOutboundPublish.OUTBOUND_SCHEMA_VERSION_LEGACY, loadedLegacy.outboundSchemaVersion)
+            val loadedChat = assertNotNull(loadedPending.singleOrNull { it.eventId == deferredChatEventId })
+            assertFalse(loadedChat.isProtocolEvent)
+            assertEquals(StoredOutboundPublish.OUTBOUND_SCHEMA_VERSION_CLASSIFIED, loadedChat.outboundSchemaVersion)
+
+            assertEquals(1, engine2.flushPendingPublishes())
+            assertEquals(listOf(deferredChatEventId), acceptingTransport.published.map { it.first.id })
+            assertTrue(engine2.stateStore.pendingPublishes().isEmpty())
+            engine2.stop()
         } finally {
             tempDir.toFile().deleteRecursively()
         }

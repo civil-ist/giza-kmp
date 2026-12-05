@@ -103,7 +103,13 @@ data class StoredOutboundPublish(
     @SerialName("history_message") val historyMessage: BridgeStoredMessage? = null,
     @SerialName("ceremony_dkg_id") val ceremonyDkgSessionId: String? = null,
     @SerialName("ceremony_frost_id") val ceremonyFrostSessionId: String? = null,
-)
+    @SerialName("outbound_schema_version") val outboundSchemaVersion: Int = OUTBOUND_SCHEMA_VERSION_LEGACY,
+) {
+    companion object {
+        const val OUTBOUND_SCHEMA_VERSION_LEGACY: Int = 0
+        const val OUTBOUND_SCHEMA_VERSION_CLASSIFIED: Int = 2
+    }
+}
 
 /**
  * Thrown when the non-evicting durable outbound chat or protocol outbox is at capacity.

@@ -426,9 +426,12 @@ class BridgeProfileEngine(
                         continue
                     }
                 }
+                val isLegacyUnclassifiedGroupEvent =
+                    ev.kind == GroupEvent.KIND &&
+                        item.outboundSchemaVersion < StoredOutboundPublish.OUTBOUND_SCHEMA_VERSION_CLASSIFIED
                 val isCeremonyCapableRow = ev.kind == GiftWrapEvent.KIND ||
                     ev.kind in BridgeFrostProtocol.PUBLIC_PUBLISH_KINDS ||
-                    (ev.kind == GroupEvent.KIND && item.isProtocolEvent)
+                    (ev.kind == GroupEvent.KIND && (item.isProtocolEvent || isLegacyUnclassifiedGroupEvent))
                 if (item.ceremonyDkgSessionId != null || item.ceremonyFrostSessionId != null) {
                     val ceremonyViolation = mutex.withLock {
                         if (stopped) {
@@ -450,14 +453,23 @@ class BridgeProfileEngine(
                     }
                 } else if (isCeremonyCapableRow) {
                     // Fail closed on legacy unbound ceremony-capable protocol rows (MARMOT
-                    // ceremony ciphertexts, NIP-17 wraps, and public FROST outputs) because
-                    // session-wide identity/host-key/coordinator/participant authorization cannot
-                    // be proven without an explicit persisted ceremony binding.
+                    // ceremony ciphertexts — including pre-`is_protocol_event` kind:445 rows
+                    // lacking `outbound_schema_version >= 2` — NIP-17 wraps, and public FROST
+                    // outputs) because session-wide identity/host-key/coordinator/participant
+                    // authorization cannot be proven without an explicit persisted ceremony binding.
                     logger.w(
                         "Dropping unbound legacy ceremony-capable event ${item.eventId.take(8)}… " +
-                            "(kind=${ev.kind}, protocol=${item.isProtocolEvent}): missing ceremony session binding",
+                            "(kind=${ev.kind}, protocol=${item.isProtocolEvent}, " +
+                            "schema=${item.outboundSchemaVersion}): missing ceremony session binding",
                     )
-                    mutex.withLock { if (!stopped) stateStore.removePendingPublish(item.eventId) }
+                    mutex.withLock {
+                        if (!stopped) {
+                            stateStore.removePendingPublish(item.eventId)
+                            if (item.approvalPrompt != null) {
+                                stateStore.removeUnsettledApprovalPrompt(item.approvalPrompt.promptEventId)
+                            }
+                        }
+                    }
                     continue
                 }
                 if (ev.kind == BridgePrReviewAttestation.KIND &&
@@ -682,6 +694,7 @@ class BridgeProfileEngine(
                     eventJson = signed.toJson(),
                     relays = resolvedRelays,
                     isProtocolEvent = true,
+                    outboundSchemaVersion = StoredOutboundPublish.OUTBOUND_SCHEMA_VERSION_CLASSIFIED,
                 ),
             )
             Triple(signed, builtDTag, resolvedRelays)
@@ -1595,6 +1608,7 @@ class BridgeProfileEngine(
                 isProtocolEvent = isProtocolEvent,
                 ceremonyDkgSessionId = ceremonyDkgSessionId,
                 ceremonyFrostSessionId = ceremonyFrostSessionId,
+                outboundSchemaVersion = StoredOutboundPublish.OUTBOUND_SCHEMA_VERSION_CLASSIFIED,
             )
         }
         stateStore.enqueuePendingPublishes(batchItems)
@@ -1667,6 +1681,7 @@ class BridgeProfileEngine(
                             isProtocolEvent = true,
                             ceremonyDkgSessionId = ceremonyDkgSessionId,
                             ceremonyFrostSessionId = ceremonyFrostSessionId,
+                            outboundSchemaVersion = StoredOutboundPublish.OUTBOUND_SCHEMA_VERSION_CLASSIFIED,
                         ),
                     )
                     built
@@ -1956,6 +1971,7 @@ class BridgeProfileEngine(
                         approvalPrompt = pendingApprovalPrompt,
                         isProtocolEvent = false,
                         historyMessage = historyRecord,
+                        outboundSchemaVersion = StoredOutboundPublish.OUTBOUND_SCHEMA_VERSION_CLASSIFIED,
                     ),
                 )
                 signed
