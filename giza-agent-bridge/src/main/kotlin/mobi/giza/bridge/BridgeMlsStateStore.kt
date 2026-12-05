@@ -44,7 +44,15 @@ data class StoredOutboundPublish(
     val eventId: String,
     val eventJson: String,
     val relays: List<String>,
+    @SerialName("approval_prompt") val approvalPrompt: StoredApprovalPrompt? = null,
+    @SerialName("is_protocol_event") val isProtocolEvent: Boolean = false,
 )
+
+/**
+ * Thrown when the non-evicting durable outbound chat or protocol outbox is at capacity.
+ * Treated by DKG/FROST engines as retryable backpressure rather than a terminal ceremony failure.
+ */
+class BridgeOutboundOutboxFullException(message: String) : IllegalStateException(message)
 
 @Serializable
 data class StoredApprovalPrompt(
@@ -107,8 +115,12 @@ class BridgeMlsStateStore(
     private val legacyOutboxFile: Path = stateDir.resolve("inbound-outbox.json")
     private var state: PersistedBridgeIndex = loadIndex()
     private var deliveryState: PersistedInboundDeliveryState = loadDeliveryState()
+    private var stagedSenderRatchets: MutableMap<String, String>? = null
 
     internal var onDeliveryStateFileSynced: ((Path) -> Unit)? = null
+    internal var onBridgeStateDirSynced: ((Path) -> Unit)? = null
+    internal var bridgeStatePersistCount: Int = 0
+        private set
 
     init {
         // Idempotent migration from legacy inline bridge-state.json fields and legacy
@@ -160,6 +172,26 @@ class BridgeMlsStateStore(
                 runCatching { Files.deleteIfExists(legacyOutboxFile) }
             }
         }
+        reconcilePendingOutboundApprovalPrompts()
+    }
+
+    /**
+     * Heals a crash between the atomic outbound `bridge-state.json` commit (which embeds
+     * `StoredOutboundPublish.approvalPrompt`) and the subsequent `inbound-delivery-state.json`
+     * write so a replayed approval prompt on restart always has a live [StoredApprovalPrompt]
+     * available to settle replies.
+     */
+    private fun reconcilePendingOutboundApprovalPrompts() {
+        val embeddedPrompts = state.pendingPublishes.mapNotNull { it.approvalPrompt }
+        if (embeddedPrompts.isEmpty()) return
+        val existingIds = deliveryState.approvalPrompts.mapTo(HashSet()) { it.promptEventId.lowercase() }
+        val missing = embeddedPrompts.filter { it.promptEventId.lowercase() !in existingIds }
+        if (missing.isEmpty()) return
+        var merged = deliveryState.approvalPrompts
+        for (prompt in missing) {
+            merged = trimApprovalPrompts(merged + prompt, nowEpochSec = TimeUtils.now())
+        }
+        commitDeliveryState(deliveryState.copy(approvalPrompts = merged))
     }
 
     private fun loadIndex(): PersistedBridgeIndex {
@@ -184,7 +216,9 @@ class BridgeMlsStateStore(
             target = indexFile,
             tmpPrefix = ".bridge-state.",
             content = json.encodeToString(state),
+            onDirSynced = onBridgeStateDirSynced,
         )
+        bridgeStatePersistCount += 1
     }
 
     private fun commitDeliveryState(nextState: PersistedInboundDeliveryState) {
@@ -228,15 +262,34 @@ class BridgeMlsStateStore(
     override suspend fun loadRetainedEpochs(nostrGroupId: String): List<ByteArray> =
         state.retainedEpochs[nostrGroupId].orEmpty().map { it.hexToByteArray() }
 
+    /**
+     * Stages `MlsGroupStateStore.saveSenderRatchet` updates in memory during outbound MLS
+     * encryption so the advanced sender ratchet, MLS group state, signed outbound event, and
+     * optional approval prompt metadata are written to disk in ONE atomic commit.
+     * Caller MUST hold [BridgeProfileEngine.mutex].
+     */
+    fun beginStagedOutboundRatchet() {
+        stagedSenderRatchets = LinkedHashMap()
+    }
+
+    fun discardStagedOutboundRatchet() {
+        stagedSenderRatchets = null
+    }
+
     override suspend fun saveSenderRatchet(nostrGroupId: String, ratchet: ByteArray): Boolean {
         if (nostrGroupId !in state.groups) return false
+        val staged = stagedSenderRatchets
+        if (staged != null) {
+            staged[nostrGroupId] = ratchet.toHexKey()
+            return true
+        }
         state = state.copy(senderRatchets = state.senderRatchets + (nostrGroupId to ratchet.toHexKey()))
         persist()
         return true
     }
 
     override suspend fun loadSenderRatchet(nostrGroupId: String): ByteArray? =
-        state.senderRatchets[nostrGroupId]?.hexToByteArray()
+        (stagedSenderRatchets?.get(nostrGroupId) ?: state.senderRatchets[nostrGroupId])?.hexToByteArray()
 
     fun saveBundle(bundle: StoredKeyPackageBundle) {
         val updated = state.bundles.filterNot { it.eventId == bundle.eventId } + bundle
@@ -280,9 +333,100 @@ class BridgeMlsStateStore(
         commitDeliveryState(deliveryState.copy(processedEventIds = next))
     }
 
+    /**
+     * Crash-atomically commits any staged sender ratchet, updated MLS group state, and the exact
+     * signed [StoredOutboundPublish] (including optional embedded approval prompt recovery
+     * metadata) in ONE single durable write to `bridge-state.json`.
+     *
+     * Never silently evicts existing pending publishes; callers enforce ingress backpressure via
+     * [pendingChatPublishCount] / [pendingProtocolPublishCount] BEFORE encrypting.
+     */
+    fun saveGroupStateAndEnqueuePendingPublish(
+        nostrGroupId: String,
+        groupState: ByteArray?,
+        item: StoredOutboundPublish,
+    ) {
+        val staged = stagedSenderRatchets
+        val updatedRatchets = if (!staged.isNullOrEmpty()) {
+            state.senderRatchets + staged
+        } else {
+            state.senderRatchets
+        }
+        val updatedGroups = if (groupState != null) {
+            state.groups + (nostrGroupId to groupState.toHexKey())
+        } else {
+            state.groups
+        }
+        val updatedPending = state.pendingPublishes.filterNot { it.eventId == item.eventId } + item
+        val prevState = state
+        state = state.copy(
+            groups = updatedGroups,
+            senderRatchets = updatedRatchets,
+            pendingPublishes = updatedPending,
+        )
+        try {
+            persist()
+            stagedSenderRatchets = null
+        } catch (err: Throwable) {
+            // If atomic rename had not completed, restore in-memory snapshot; if rename succeeded
+            // (e.g., crash simulated in onDirSynced), disk already reflects the new state.
+            if (!Files.exists(indexFile) || runCatching { loadIndex() }.getOrNull() != state) {
+                state = prevState
+            } else {
+                stagedSenderRatchets = null
+            }
+            throw err
+        }
+    }
+
     fun enqueuePendingPublish(item: StoredOutboundPublish) {
-        val updated = (state.pendingPublishes.filterNot { it.eventId == item.eventId } + item)
-            .takeLast(MAX_PENDING_PUBLISHES)
+        enqueuePendingPublishes(listOf(item))
+    }
+
+    /**
+     * Atomically enqueues an entire batch of outbound publishes (for example all distinct
+     * recipients of a NIP-17 DKG/FROST broadcast or all verified public events of a completed
+     * FROST session) in ONE durable write to `bridge-state.json`.
+     */
+    fun enqueuePendingPublishes(items: List<StoredOutboundPublish>) {
+        if (items.isEmpty()) return
+        val incomingIds = items.mapTo(HashSet()) { it.eventId }
+        val updated = state.pendingPublishes.filterNot { it.eventId in incomingIds } + items
+        state = state.copy(pendingPublishes = updated)
+        persist()
+    }
+
+    fun pendingChatPublishCount(): Int =
+        state.pendingPublishes.count { !isEffectiveProtocolEvent(it) }
+
+    fun pendingProtocolPublishCount(): Int =
+        state.pendingPublishes.count { isEffectiveProtocolEvent(it) }
+
+    internal fun isEffectiveProtocolEvent(item: StoredOutboundPublish): Boolean {
+        if (item.isProtocolEvent) return true
+        // Legacy pre-upgrade rows lacked `is_protocol_event`; classify unambiguous protocol kinds.
+        val kind = com.vitorpamplona.quartz.nip01Core.core.Event.fromJsonOrNull(item.eventJson)?.kind
+            ?: return false
+        return kind == com.vitorpamplona.quartz.nip59Giftwrap.wraps.GiftWrapEvent.KIND ||
+            kind in BridgeFrostProtocol.PUBLIC_PUBLISH_KINDS
+    }
+
+    fun updatePendingPublishRelays(eventId: String, remainingRelays: List<String>) {
+        val distinctRelays = remainingRelays.distinct()
+        if (distinctRelays.isEmpty()) {
+            removePendingPublish(eventId)
+            return
+        }
+        var found = false
+        val updated = state.pendingPublishes.map { existing ->
+            if (existing.eventId == eventId) {
+                found = true
+                existing.copy(relays = distinctRelays)
+            } else {
+                existing
+            }
+        }
+        if (!found) return
         state = state.copy(pendingPublishes = updated)
         persist()
     }
@@ -411,29 +555,49 @@ class BridgeMlsStateStore(
         commitDeliveryState(deliveryState.copy(pendingInboundDeliveries = next))
     }
 
+    private fun trimApprovalPrompts(
+        prompts: List<StoredApprovalPrompt>,
+        nowEpochSec: Long,
+    ): List<StoredApprovalPrompt> {
+        if (prompts.size <= MAX_APPROVAL_PROMPTS) return prompts
+        // Preserve all live unsettled prompts; drop oldest settled/expired prompts first.
+        val liveIds = prompts.asSequence()
+            .filter { !it.settled && nowEpochSec < it.expiresAt }
+            .mapTo(HashSet()) { it.promptEventId.lowercase() }
+        val historicalKeepBudget = (MAX_APPROVAL_PROMPTS - liveIds.size).coerceAtLeast(0)
+        val historicalKeepIds = prompts.asSequence()
+            .filter { it.promptEventId.lowercase() !in liveIds }
+            .toList()
+            .takeLast(historicalKeepBudget)
+            .mapTo(HashSet()) { it.promptEventId.lowercase() }
+        return prompts.filter {
+            val id = it.promptEventId.lowercase()
+            id in liveIds || id in historicalKeepIds
+        }
+    }
+
     fun saveApprovalPrompt(prompt: StoredApprovalPrompt, nowEpochSec: Long = TimeUtils.now()) {
         val withoutDup = deliveryState.approvalPrompts.filterNot {
             it.promptEventId.equals(prompt.promptEventId, ignoreCase = true)
         } + prompt
-        val trimmed = if (withoutDup.size <= MAX_APPROVAL_PROMPTS) {
-            withoutDup
-        } else {
-            // Preserve all live unsettled prompts; drop oldest settled/expired prompts first.
-            val liveIds = withoutDup.asSequence()
-                .filter { !it.settled && nowEpochSec < it.expiresAt }
-                .mapTo(HashSet()) { it.promptEventId.lowercase() }
-            val historicalKeepBudget = (MAX_APPROVAL_PROMPTS - liveIds.size).coerceAtLeast(0)
-            val historicalKeepIds = withoutDup.asSequence()
-                .filter { it.promptEventId.lowercase() !in liveIds }
-                .toList()
-                .takeLast(historicalKeepBudget)
-                .mapTo(HashSet()) { it.promptEventId.lowercase() }
-            withoutDup.filter {
-                val id = it.promptEventId.lowercase()
-                id in liveIds || id in historicalKeepIds
-            }
-        }
+        val trimmed = trimApprovalPrompts(withoutDup, nowEpochSec)
         commitDeliveryState(deliveryState.copy(approvalPrompts = trimmed))
+    }
+
+    /**
+     * Ensures [prompt] is durably persisted in `inbound-delivery-state.json` without overwriting
+     * an already-present (settled or live) prompt with the same `promptEventId`. Used both during
+     * startup reconciliation and immediately before replaying a pending outbound approval event so
+     * an in-process flush can never publish/delete the recovery copy before the live prompt exists.
+     */
+    fun ensureApprovalPromptPersisted(
+        prompt: StoredApprovalPrompt,
+        nowEpochSec: Long = TimeUtils.now(),
+    ) {
+        if (deliveryState.approvalPrompts.any { it.promptEventId.equals(prompt.promptEventId, ignoreCase = true) }) {
+            return
+        }
+        saveApprovalPrompt(prompt, nowEpochSec = nowEpochSec)
     }
 
     fun approvalPrompts(): List<StoredApprovalPrompt> = deliveryState.approvalPrompts
@@ -536,7 +700,8 @@ class BridgeMlsStateStore(
 
     companion object {
         private const val MAX_PROCESSED_EVENTS = 4096
-        private const val MAX_PENDING_PUBLISHES = 512
+        internal const val MAX_PENDING_OUTBOUND_CHAT = 512
+        internal const val MAX_PENDING_OUTBOUND_PROTOCOL = 512
         internal const val MAX_PENDING_APPROVAL_DELIVERIES = 512
         internal const val MAX_PENDING_CHAT_DELIVERIES = 512
         internal const val MAX_PENDING_INBOUND_AGE_SECONDS = 7L * 24L * 3600L

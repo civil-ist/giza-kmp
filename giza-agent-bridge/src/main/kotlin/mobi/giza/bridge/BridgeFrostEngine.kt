@@ -21,6 +21,7 @@ import fr.acinq.bitcoin.crypto.frost.SecretNonce
 import fr.acinq.bitcoin.crypto.frost.Session
 import fr.acinq.bitcoin.utils.Either
 import fr.acinq.secp256k1.ChilldkgFault
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
@@ -62,6 +63,9 @@ class BridgeFrostEngine(
         content: String,
     ) -> Unit,
     private val publishSignedEvent: suspend (Event) -> Unit = {},
+    private val publishSignedEvents: suspend (List<Event>) -> Unit = { events ->
+        events.forEach { publishSignedEvent(it) }
+    },
     private val onNotify: suspend (BridgeFrostNotification) -> Unit = {},
     private val nowEpochSecProvider: () -> Long = { TimeUtils.now() },
 ) {
@@ -100,20 +104,60 @@ class BridgeFrostEngine(
             round2AuxRandom = RandomInstance.bytes(32).toHexKey(),
             approved = true,
             stage = BridgeDkgStage.COLLECTING_HOST_KEYS,
+            proposalSent = false,
         )
+        // Persist the proposal-pending session (including round randomness) BEFORE enqueueing the
+        // proposal so a crash after outbox enqueue never strands peers waiting on a session the
+        // coordinator cannot recover. Delete it cleanly if outbox backpressure rejects before enqueue.
         store.saveDkg(session)
-
-        val recipients = members.filterNot { it == pubkeyHex.lowercase() }
-        val proposalTags = BridgeFrostProtocol.assembleDkgTags(
-            sessionId = sessionId,
-            recipients = recipients,
-            threshold = threshold,
-            parentChatRoomId = parentChatRoomId,
-            subject = subject,
-        )
-        sendRumor(transport, session.chatRoomId, recipients, BridgeFrostProtocol.DKG_PROPOSAL, proposalTags, "")
-        publishOwnDkg(session, BridgeFrostProtocol.DKG_HOST_KEY, session.hostPublicKey)
+        try {
+            broadcastDkgProposal(session)
+        } catch (err: BridgeOutboundOutboxFullException) {
+            store.deleteDkg(sessionId)
+            throw err
+        }
+        store.saveDkg(session.copy(proposalSent = true))
+        advanceDkg(sessionId)
         return store.getDkg(sessionId) ?: session
+    }
+
+    private suspend fun broadcastDkgProposal(session: StoredDkgSession) {
+        val recipients = session.participants.filterNot { it == pubkeyHex.lowercase() }
+        val proposalTags = BridgeFrostProtocol.assembleDkgTags(
+            sessionId = session.id,
+            recipients = recipients,
+            threshold = session.threshold,
+            parentChatRoomId = session.parentChatRoomId,
+            subject = session.subject,
+        )
+        sendRumor(
+            session.transport,
+            session.chatRoomId,
+            recipients,
+            BridgeFrostProtocol.DKG_PROPOSAL,
+            proposalTags,
+            "",
+        )
+    }
+
+    /**
+     * Retries any approved/declined in-flight DKG or FROST ceremonies that were deferred due to
+     * protocol outbox backpressure once outbox capacity frees up.
+     */
+    suspend fun resumePendingCeremonies() {
+        for (dkg in store.allDkg()) {
+            if (dkg.approved && dkg.stage != BridgeDkgStage.COMPLETE && dkg.stage != BridgeDkgStage.FAILED) {
+                advanceDkg(dkg.id)
+            }
+        }
+        for (frost in store.allFrost()) {
+            if ((frost.approved || frost.declined) &&
+                frost.stage != BridgeFrostStage.COMPLETE &&
+                frost.stage != BridgeFrostStage.FAILED
+            ) {
+                advanceFrost(frost.id)
+            }
+        }
     }
 
     suspend fun approveDkg(sessionId: String): StoredDkgSession {
@@ -156,7 +200,13 @@ class BridgeFrostEngine(
 
         if (session == null) {
             if (rumor.kind != BridgeFrostProtocol.DKG_PROPOSAL) {
-                store.stashPendingDkg(sessionId, StoredPendingRumor(transport, chatRoomId.lowercase(), rumor.toJson()))
+                val stashed = store.stashPendingDkg(
+                    sessionId,
+                    StoredPendingRumor(transport, chatRoomId.lowercase(), rumor.toJson()),
+                )
+                if (!stashed) {
+                    logger.w("Dropped pre-proposal DKG rumor ${rumor.id.take(8)}… for $sessionId (stash rejected or cap reached)")
+                }
             }
             return
         }
@@ -305,6 +355,12 @@ class BridgeFrostEngine(
         val isCoordinator = session.coordinatorPubkey == self
 
         try {
+            if (isCoordinator && !session.proposalSent) {
+                broadcastDkgProposal(session)
+                session = session.copy(proposalSent = true)
+                store.saveDkg(session)
+            }
+
             if (self !in session.hostKeys) {
                 publishOwnDkg(session, BridgeFrostProtocol.DKG_HOST_KEY, session.hostPublicKey)
                 session = store.getDkg(sessionId) ?: return
@@ -343,9 +399,9 @@ class BridgeFrostEngine(
                 )
                 cStep1.fault.raiseIfFaulty("coordinator round 1")
                 val cmsg1Hex = cStep1.message.toByteArray().toHexKey()
+                broadcastDkg(session, BridgeFrostProtocol.DKG_COORDINATOR_ROUND_1, cmsg1Hex)
                 session = session.copy(coordinatorRound1 = cmsg1Hex)
                 store.saveDkg(session)
-                broadcastDkg(session, BridgeFrostProtocol.DKG_COORDINATOR_ROUND_1, cmsg1Hex)
             }
 
             val coordinatorRound1 = session.coordinatorRound1 ?: return
@@ -383,9 +439,9 @@ class BridgeFrostEngine(
                 )
                 certified.fault.raiseIfFaulty("certificate")
                 val certHex = certified.certificate.toByteArray().toHexKey()
+                broadcastDkg(session, BridgeFrostProtocol.DKG_CERTIFICATE, certHex)
                 session = session.copy(certificate = certHex)
                 store.saveDkg(session)
-                broadcastDkg(session, BridgeFrostProtocol.DKG_CERTIFICATE, certHex)
             }
 
             val certificate = session.certificate ?: return
@@ -426,11 +482,16 @@ class BridgeFrostEngine(
                     derivedRoomId = derivedRoomId,
                 ),
             )
-        } catch (err: Throwable) {
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (err: BridgeOutboundOutboxFullException) {
+            logger.w("Deferring ChillDKG $sessionId advancement due to protocol outbox backpressure: ${err.message}")
+            return
+        } catch (err: Exception) {
             logger.e("ChillDKG $sessionId failed: ${err.message}", err)
             val reason = err.message ?: err::class.simpleName ?: "ChillDKG failed"
             failDkg(session, reason)
-            broadcastDkg(session, BridgeFrostProtocol.DKG_FAILURE, reason)
+            runCatching { broadcastDkg(session, BridgeFrostProtocol.DKG_FAILURE, reason) }
         }
     }
 
@@ -446,6 +507,9 @@ class BridgeFrostEngine(
     private suspend fun publishOwnDkg(session: StoredDkgSession, kind: Kind, content: String) {
         val self = pubkeyHex.lowercase()
         val current = store.getDkg(session.id) ?: session
+        // Enqueue durably BEFORE marking local state as sent so outbox backpressure leaves the
+        // step retryable instead of suppressing future transmission.
+        broadcastDkg(current, kind, content)
         val updated = when (kind) {
             BridgeFrostProtocol.DKG_HOST_KEY -> current.copy(hostKeys = current.hostKeys + (self to content.lowercase()))
             BridgeFrostProtocol.DKG_ROUND_1 -> current.copy(round1Msgs = current.round1Msgs + (self to content.lowercase()))
@@ -453,7 +517,6 @@ class BridgeFrostEngine(
             else -> current
         }
         store.saveDkg(updated)
-        broadcastDkg(updated, kind, content)
     }
 
     private suspend fun broadcastDkg(session: StoredDkgSession, kind: Kind, content: String) {
@@ -531,19 +594,37 @@ class BridgeFrostEngine(
             items = listOf(item),
             approved = true,
             stage = BridgeFrostStage.COLLECTING_NONCES,
+            proposalSent = false,
+            signerSetSent = true,
         )
+        // Persist the proposal-pending session (including nonceRandom and unsignedEventJson) BEFORE
+        // enqueueing the proposal so a crash after outbox enqueue never leaves peers with an
+        // unrecoverable session. Delete it cleanly if outbox backpressure rejects before enqueue.
         store.saveFrost(session)
+        try {
+            broadcastFrostProposal(session, key)
+        } catch (err: BridgeOutboundOutboxFullException) {
+            store.deleteFrost(sessionId)
+            throw err
+        }
+        store.saveFrost(session.copy(proposalSent = true))
 
+        advanceFrost(sessionId)
+        return store.getFrost(sessionId) ?: session
+    }
+
+    private suspend fun broadcastFrostProposal(session: StoredFrostSession, key: StoredDkgSession) {
+        val unsignedEvents = session.items.map { item ->
+            Event.fromJsonOrNull(item.unsignedEventJson)
+                ?: error("Corrupt unsigned event JSON for ${item.eventId}")
+        }
         broadcastFrost(
             session = session,
             key = key,
             kind = BridgeFrostProtocol.FROST_PROPOSAL,
-            content = BridgeFrostProtocol.encodeProposal(listOf(unsignedEvent)),
+            content = BridgeFrostProtocol.encodeProposal(unsignedEvents),
             includeKey = true,
         )
-
-        advanceFrost(sessionId)
-        return store.getFrost(sessionId) ?: session
     }
 
     suspend fun approveFrostSigning(sessionId: String): StoredFrostSession {
@@ -601,7 +682,20 @@ class BridgeFrostEngine(
 
         if (session == null) {
             if (rumor.kind != BridgeFrostProtocol.FROST_PROPOSAL) {
-                store.stashPendingFrost(sessionId, StoredPendingRumor(transport, chatRoomId.lowercase(), rumor.toJson()))
+                val isKnownSigner = sender == pubkeyHex.lowercase() ||
+                    sender in allowedUsersHex ||
+                    store.allDkg().any { it.stage == BridgeDkgStage.COMPLETE && sender in it.participants }
+                if (!isKnownSigner) {
+                    logger.w("Dropping pre-proposal FROST rumor for $sessionId from unknown signer ${sender.take(8)}…")
+                    return
+                }
+                val stashed = store.stashPendingFrost(
+                    sessionId,
+                    StoredPendingRumor(transport, chatRoomId.lowercase(), rumor.toJson()),
+                )
+                if (!stashed) {
+                    logger.w("Dropped pre-proposal FROST rumor ${rumor.id.take(8)}… for $sessionId (stash rejected or cap reached)")
+                }
             }
             return
         }
@@ -823,6 +917,12 @@ class BridgeFrostEngine(
         val isCoordinator = session.coordinatorPubkey == self
 
         try {
+            if (isCoordinator && !session.proposalSent) {
+                broadcastFrostProposal(session, key)
+                session = session.copy(proposalSent = true)
+                store.saveFrost(session)
+            }
+
             if (session.items.all { it.signature != null }) {
                 completeFrost(session)
                 return
@@ -831,9 +931,9 @@ class BridgeFrostEngine(
             if (!session.approved) {
                 if (session.declined && self !in session.declines) {
                     val reason = session.declineReason ?: "Declined"
+                    broadcastFrost(session, key, BridgeFrostProtocol.FROST_DECLINE, reason)
                     val updated = session.copy(declines = session.declines + (self to reason))
                     store.saveFrost(updated)
-                    broadcastFrost(updated, key, BridgeFrostProtocol.FROST_DECLINE, reason)
                     if (updated.declines.size >= updated.declinesThatAbandon()) {
                         failFrost(
                             updated,
@@ -867,33 +967,48 @@ class BridgeFrostEngine(
                 val noncePayload = BridgeFrostProtocol.joinPayload(
                     nonces.map { (_, pubNonce) -> pubNonce.data.toByteArray().toHexKey() },
                 )
+                broadcastFrost(session, key, BridgeFrostProtocol.FROST_NONCE, noncePayload)
                 session = session.copy(nonces = session.nonces + (self to noncePayload))
                 store.saveFrost(session)
-                broadcastFrost(session, key, BridgeFrostProtocol.FROST_NONCE, noncePayload)
             }
 
-            if (isCoordinator && session.signerIds == null) {
-                val offered = orderedFrostNonces(session, key) ?: return
-                val chosen = offered.take(session.threshold)
-                val chosenIds = chosen.map { it.first }
-                val aggregated = session.items.indices.map { idx ->
-                    IndividualNonce.aggregate(chosen.map { it.second[idx] })
-                        .orThrow("aggregating nonces")
-                        .toByteArray()
-                        .toHexKey()
+            if (isCoordinator) {
+                if (session.signerIds == null) {
+                    val offered = orderedFrostNonces(session, key) ?: return
+                    val chosen = offered.take(session.threshold)
+                    val chosenIds = chosen.map { it.first }
+                    val aggregated = session.items.indices.map { idx ->
+                        IndividualNonce.aggregate(chosen.map { it.second[idx] })
+                            .orThrow("aggregating nonces")
+                            .toByteArray()
+                            .toHexKey()
+                    }
+                    val updatedItems = session.items.mapIndexed { idx, item ->
+                        item.copy(aggregatedNonce = aggregated[idx])
+                    }
+                    // Persist the write-once signer set and aggregated nonces BEFORE any possible
+                    // broadcast/enqueue so a crash followed by a late lower-ID nonce can never fork
+                    // the chosen signer set.
+                    session = session.copy(
+                        signerIds = chosenIds,
+                        items = updatedItems,
+                        signerSetSent = false,
+                    )
+                    store.saveFrost(session)
                 }
-                val updatedItems = session.items.mapIndexed { idx, item ->
-                    item.copy(aggregatedNonce = aggregated[idx])
+                if (!session.signerSetSent) {
+                    val persistedSignerIds = session.signerIds ?: return
+                    val persistedAggregated = session.items.map { it.aggregatedNonce ?: return }
+                    broadcastFrost(
+                        session = session,
+                        key = key,
+                        kind = BridgeFrostProtocol.FROST_SIGNER_SET,
+                        content = BridgeFrostProtocol.joinPayload(persistedAggregated),
+                        signerIds = persistedSignerIds,
+                    )
+                    session = session.copy(signerSetSent = true)
+                    store.saveFrost(session)
                 }
-                session = session.copy(signerIds = chosenIds, items = updatedItems)
-                store.saveFrost(session)
-                broadcastFrost(
-                    session = session,
-                    key = key,
-                    kind = BridgeFrostProtocol.FROST_SIGNER_SET,
-                    content = BridgeFrostProtocol.joinPayload(aggregated),
-                    signerIds = chosenIds,
-                )
             }
 
             val signerIds = session.signerIds ?: return
@@ -933,9 +1048,9 @@ class BridgeFrostEngine(
                         .toHexKey()
                 }
                 val payload = BridgeFrostProtocol.joinPayload(partialsHex)
+                broadcastFrost(session, key, BridgeFrostProtocol.FROST_PARTIAL_SIGNATURE, payload)
                 session = session.copy(partials = session.partials + (self to payload))
                 store.saveFrost(session)
-                broadcastFrost(session, key, BridgeFrostProtocol.FROST_PARTIAL_SIGNATURE, payload)
             }
 
             if (needAggregate) {
@@ -950,24 +1065,29 @@ class BridgeFrostEngine(
                 val updatedItems = session.items.mapIndexed { idx, item ->
                     item.copy(signature = signatures[idx])
                 }
-                session = session.copy(items = updatedItems)
-                store.saveFrost(session)
                 broadcastFrost(
                     session = session,
                     key = key,
                     kind = BridgeFrostProtocol.FROST_SIGNATURE,
                     content = BridgeFrostProtocol.joinPayload(signatures),
                 )
+                session = session.copy(items = updatedItems)
+                store.saveFrost(session)
             }
 
             if (session.items.all { it.signature != null }) {
                 completeFrost(session)
             }
-        } catch (err: Throwable) {
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (err: BridgeOutboundOutboxFullException) {
+            logger.w("Deferring FROST signing $sessionId advancement due to protocol outbox backpressure: ${err.message}")
+            return
+        } catch (err: Exception) {
             logger.e("FROST signing $sessionId failed: ${err.message}", err)
             val reason = err.message ?: err::class.simpleName ?: "FROST signing failed"
             failFrost(session, reason)
-            broadcastFrost(session, key, BridgeFrostProtocol.FROST_FAILURE, reason)
+            runCatching { broadcastFrost(session, key, BridgeFrostProtocol.FROST_FAILURE, reason) }
         }
     }
 
@@ -1026,20 +1146,24 @@ class BridgeFrostEngine(
             )
         }
 
+        // Enqueue ALL verified public events atomically BEFORE marking stage = COMPLETE so protocol
+        // outbox backpressure leaves the session resumable rather than stranding kind:31980 events.
+        if (session.coordinatorPubkey == pubkeyHex.lowercase()) {
+            val publicEvents = signedEvents.filter { it.kind in BridgeFrostProtocol.PUBLIC_PUBLISH_KINDS }
+            if (publicEvents.isNotEmpty()) {
+                logger.i(
+                    "Enqueueing ${publicEvents.size} verified FROST public event(s) for session ${session.id}",
+                )
+                publishSignedEvents(publicEvents)
+            }
+        }
+
         val completed = session.copy(
             stage = BridgeFrostStage.COMPLETE,
             signedEventsJson = signedEvents.map { it.toJson() },
         )
         store.saveFrost(completed)
         logger.i("Completed FROST signing ${completed.id} (${signedEvents.size} verified event(s))")
-        if (completed.coordinatorPubkey == pubkeyHex.lowercase()) {
-            for (ev in signedEvents) {
-                if (ev.kind in BridgeFrostProtocol.PUBLIC_PUBLISH_KINDS) {
-                    logger.i("Publishing verified FROST kind:${ev.kind} event ${ev.id.take(8)}… to relays")
-                    publishSignedEvent(ev)
-                }
-            }
-        }
         onNotify(
             BridgeFrostNotification(
                 type = "frost_signed",

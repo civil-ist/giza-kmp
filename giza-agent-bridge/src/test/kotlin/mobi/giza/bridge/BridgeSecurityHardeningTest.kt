@@ -2010,6 +2010,8 @@ class BridgeSecurityHardeningTest {
 
     @Test
     fun `disconnect after writing EVENT frame classifies as ambiguous, retains approval prompt, and replays same event ID on reconnect`() = runBlocking {
+        val prevLoopbackOverride = BridgeRelayUrlPolicy.allowLoopbackCleartextOverride
+        BridgeRelayUrlPolicy.allowLoopbackCleartextOverride = true
         val tempDir = Files.createTempDirectory("giza-bridge-disconnect-ambiguous-")
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val json = Json { ignoreUnknownKeys = true }
@@ -2270,6 +2272,7 @@ class BridgeSecurityHardeningTest {
             relayAcceptJob.cancel()
             runCatching { serverSocket.close() }
             scope.cancel()
+            BridgeRelayUrlPolicy.allowLoopbackCleartextOverride = prevLoopbackOverride
             tempDir.toFile().deleteRecursively()
         }
     }
