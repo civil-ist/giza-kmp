@@ -656,6 +656,72 @@ class PrQuorumVerifierTests(unittest.TestCase):
             )
             self.assertEqual(rc, 0)
 
+    def test_poisoned_relay_cannot_exhaust_comment_fallback_or_second_relay_budget(self) -> None:
+        import verify_pr_quorum
+
+        pub, valid_ev = make_signed_approval(privkey_int=61)
+        forged_relay_events = []
+        for i in range(verify_pr_quorum._MAX_BIP340_CHECKS + 40):
+            forged = dict(valid_ev, created_at=valid_ev["created_at"] + i + 1)
+            forged["id"] = compute_nostr_event_id(forged)
+            forged["sig"] = "2" * 128
+            forged_relay_events.append(forged)
+
+        original_fetch = verify_pr_quorum.fetch_relay_approval_events
+
+        def fake_fetch(relay_url: str, *, group_pubkey: str, d_tags: list[str], timeout_secs: float):
+            if relay_url == "wss://poisoned.example.com":
+                return forged_relay_events
+            if relay_url == "wss://healthy.example.com":
+                return [valid_ev]
+            return []
+
+        verify_pr_quorum.fetch_relay_approval_events = fake_fetch
+        try:
+            # 1. Poisoned relay exhausting its 32-check budget must NOT block a valid PR comment fallback.
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "valid-comment.json"
+                path.write_text(
+                    json.dumps([{"body": f"```civilist-pr-quorum\n{json.dumps(valid_ev)}\n```"}]),
+                    encoding="utf-8",
+                )
+                rc = main(
+                    [
+                        "--group-pubkey",
+                        pub,
+                        "--repo",
+                        "civil-ist/giza-kmp",
+                        "--pr",
+                        "5",
+                        "--head-sha",
+                        "d4ce1981677d6d10a48ffe77cc30f60f6f9d7650",
+                        "--relays",
+                        "wss://poisoned.example.com",
+                        "--event-file",
+                        str(path),
+                    ]
+                )
+                self.assertEqual(rc, 0)
+
+            # 2. Poisoned relay #1 must NOT block a valid attestation on relay #2.
+            rc2 = main(
+                [
+                    "--group-pubkey",
+                    pub,
+                    "--repo",
+                    "civil-ist/giza-kmp",
+                    "--pr",
+                    "5",
+                    "--head-sha",
+                    "d4ce1981677d6d10a48ffe77cc30f60f6f9d7650",
+                    "--relays",
+                    "wss://poisoned.example.com,wss://healthy.example.com",
+                ]
+            )
+            self.assertEqual(rc2, 0)
+        finally:
+            verify_pr_quorum.fetch_relay_approval_events = original_fetch
+
 
 if __name__ == "__main__":
     unittest.main()

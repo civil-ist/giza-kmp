@@ -71,7 +71,7 @@ object RemoteMediaPolicy {
     }
 
     fun isAllowedMediaContentType(contentType: String?): Boolean {
-        val raw = contentType?.trim()?.takeIf { it.isNotEmpty() } ?: return true
+        val raw = contentType?.trim()?.takeIf { it.isNotEmpty() } ?: return false
         val mime = raw.substringBefore(';').trim().lowercase()
         return mime.startsWith("image/") ||
             mime == "application/octet-stream" ||

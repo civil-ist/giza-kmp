@@ -1,10 +1,36 @@
 package mobi.giza.compose.network
 
+import io.ktor.client.engine.HttpClientEngineBase
+import io.ktor.client.engine.HttpClientEngineCapability
+import io.ktor.client.engine.HttpClientEngineConfig
+import io.ktor.client.engine.callContext
+import io.ktor.client.plugins.HttpTimeoutCapability
+import io.ktor.client.request.HttpRequestData
+import io.ktor.client.request.HttpResponseData
 import io.ktor.client.request.get
+import io.ktor.client.request.prepareGet
+import io.ktor.client.statement.readRawBytes
+import io.ktor.http.Headers
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpProtocolVersion
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.headersOf
+import io.ktor.util.date.GMTDate
+import io.ktor.utils.io.ByteChannel
+import io.ktor.utils.io.ByteReadChannel
+import io.ktor.utils.io.InternalAPI
+import io.ktor.utils.io.writeFully
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import mobi.giza.compose.ui.composable.widgets.content.ContentParser
 import mobi.giza.compose.ui.composable.widgets.content.ContentSegment
 import kotlin.test.Test
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
@@ -13,6 +39,27 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class RemoteMediaSecurityJvmTest {
+
+    @OptIn(InternalAPI::class)
+    private class ScriptedHttpEngine(
+        private val responder: suspend (HttpRequestData) -> Triple<HttpStatusCode, Headers, ByteReadChannel>,
+    ) : HttpClientEngineBase("scripted-remote-media-test") {
+        override val config: HttpClientEngineConfig = HttpClientEngineConfig()
+        override val dispatcher: CoroutineDispatcher = Dispatchers.IO
+        override val supportedCapabilities: Set<HttpClientEngineCapability<*>> = setOf(HttpTimeoutCapability)
+
+        override suspend fun execute(data: HttpRequestData): HttpResponseData {
+            val (status, headers, body) = responder(data)
+            return HttpResponseData(
+                statusCode = status,
+                requestTime = GMTDate(),
+                headers = headers,
+                version = HttpProtocolVersion.HTTP_1_1,
+                body = body,
+                callContext = callContext(),
+            )
+        }
+    }
 
     @Test
     fun `remote media preferences default to tap-to-load with avatars disabled`() {
@@ -124,17 +171,196 @@ class RemoteMediaSecurityJvmTest {
         assertTrue(RemoteMediaPolicy.isAllowedMediaContentType("application/octet-stream"))
         assertFalse(RemoteMediaPolicy.isAllowedMediaContentType("text/html; charset=utf-8"))
         assertFalse(RemoteMediaPolicy.isAllowedMediaContentType("application/json"))
+        assertFalse(RemoteMediaPolicy.isAllowedMediaContentType(null))
+        assertFalse(RemoteMediaPolicy.isAllowedMediaContentType("   "))
 
-        // SafeRemoteMediaHttpClient fails closed before opening sockets for unsafe URLs and DNS-rebound hosts.
-        val client = SafeRemoteMediaHttpClient.create(resolveHostCheck = { host -> host != "rebind.example.com" })
+        // SafeRemoteMediaHttpClient uses CIO dnsResolver pinning (single lookup, rejects private/rebound IPs).
+        val dnsCalls = AtomicInteger(0)
+        val client = SafeRemoteMediaHttpClient.create(
+            resolvePublicIps = { host ->
+                dnsCalls.incrementAndGet()
+                when (host) {
+                    "empty.example.com" -> emptyList()
+                    "rebind-loopback.example.com" -> listOf("127.0.0.1")
+                    "rebind-metadata.example.com" -> listOf("169.254.169.254")
+                    "rebind-ipv6.example.com" -> listOf("::1")
+                    else -> listOf("93.184.216.34")
+                }
+            },
+        )
         try {
             assertFailsWith<IllegalArgumentException> {
                 client.get("http://127.0.0.1/secret.png")
             }
+            assertEquals(0, dnsCalls.get(), "Syntactically blocked URL must fail before DNS resolution")
+
             assertFailsWith<IllegalArgumentException> {
-                client.get("https://rebind.example.com/photo.png")
+                client.get("https://empty.example.com/photo.png")
+            }
+            assertEquals(1, dnsCalls.get(), "CIO dnsResolver must resolve exactly once per connect (no double-lookup TOCTOU)")
+
+            assertFailsWith<IllegalArgumentException> {
+                client.get("https://rebind-loopback.example.com/photo.png")
+            }
+            assertFailsWith<IllegalArgumentException> {
+                client.get("https://rebind-metadata.example.com/photo.png")
+            }
+            assertFailsWith<IllegalArgumentException> {
+                client.get("https://rebind-ipv6.example.com/photo.png")
             }
             assertNotNull(client)
+        } finally {
+            client.close()
+        }
+    }
+
+    @Test
+    fun `streaming byte ceiling aborts chunked and absent-length responses and cancels redirects`(): Unit = runBlocking {
+        val limit = 4 * 1024L
+        val chunksWrittenBeforeAbort = AtomicInteger(0)
+        val redirectChannel = AtomicReference<ByteChannel?>(null)
+        val expectedOkPayload = ByteArray(limit.toInt()) { (it % 251).toByte() }
+
+        val engine = ScriptedHttpEngine { req ->
+            when (req.url.encodedPath) {
+                "/chunked-ok.png" -> {
+                    // Absent Content-Length (chunked-style stream) exactly at limit -> must succeed.
+                    val ch = ByteChannel(autoFlush = true)
+                    launch(Dispatchers.IO) {
+                        try {
+                            ch.writeFully(expectedOkPayload, 0, expectedOkPayload.size)
+                            ch.flushAndClose()
+                        } catch (_: Throwable) {
+                            ch.flushAndClose()
+                        }
+                    }
+                    Triple(
+                        HttpStatusCode.OK,
+                        headersOf(HttpHeaders.ContentType, "image/png"),
+                        ch,
+                    )
+                }
+
+                "/chunked-oversize.png" -> {
+                    // Absent Content-Length streaming paced 2 KiB chunks (total 256 KiB vs 4 KiB limit) -> must abort early.
+                    val ch = ByteChannel(autoFlush = true)
+                    val chunk = ByteArray(2 * 1024) { 0x42 }
+                    launch(Dispatchers.IO) {
+                        try {
+                            for (i in 0 until 128) {
+                                if (ch.isClosedForWrite || ch.isClosedForRead) break
+                                ch.writeFully(chunk, 0, chunk.size)
+                                ch.flush()
+                                chunksWrittenBeforeAbort.incrementAndGet()
+                                delay(5L)
+                            }
+                            ch.flushAndClose()
+                        } catch (_: Throwable) {
+                            // Upstream writer aborted when bounded reader cancelled the stream.
+                        }
+                    }
+                    Triple(
+                        HttpStatusCode.OK,
+                        headersOf(HttpHeaders.ContentType, "image/png"),
+                        ch,
+                    )
+                }
+
+                "/lied-length.png" -> {
+                    // Server claims Content-Length: 16 but streams limit + 512 bytes -> must abort.
+                    val payload = ByteArray(limit.toInt() + 512) { 0x11 }
+                    Triple(
+                        HttpStatusCode.OK,
+                        headersOf(
+                            HttpHeaders.ContentType to listOf("image/webp"),
+                            HttpHeaders.ContentLength to listOf("16"),
+                        ),
+                        ByteReadChannel(payload),
+                    )
+                }
+
+                "/missing-ctype.png" -> {
+                    Triple(
+                        HttpStatusCode.OK,
+                        headersOf(),
+                        ByteReadChannel(ByteArray(32)),
+                    )
+                }
+
+                "/redirect-1" -> {
+                    val ch = ByteChannel(autoFlush = true)
+                    redirectChannel.set(ch)
+                    Triple(
+                        HttpStatusCode.Found,
+                        headersOf(HttpHeaders.Location, "https://cdn.example.com/chunked-ok.png"),
+                        ch,
+                    )
+                }
+
+                else -> Triple(HttpStatusCode.NotFound, headersOf(HttpHeaders.ContentType, "text/plain"), ByteReadChannel.Empty)
+            }
+        }
+
+        val client = SafeRemoteMediaHttpClient.createWithEngine(
+            engine = engine,
+            resolvePublicIps = { listOf("93.184.216.34") },
+            maxResponseBytes = limit,
+        )
+        try {
+            // 1. Chunked / absent Content-Length within limit delivers exact bytes.
+            val okBytes = client.get("https://cdn.example.com/chunked-ok.png").readRawBytes()
+            assertContentEquals(expectedOkPayload, okBytes)
+
+            fun hasStreamingLimitCause(err: Throwable): Boolean =
+                generateSequence<Throwable>(err) { it.cause }.any { cause ->
+                    cause is IllegalArgumentException && cause.message.orEmpty().contains("streaming limit")
+                }
+
+            // 2. Chunked / absent Content-Length exceeding limit aborts mid-stream without reading full 1 MiB.
+            val oversizeErr = assertFailsWith<Throwable> {
+                client.get("https://cdn.example.com/chunked-oversize.png").readRawBytes()
+            }
+            assertTrue(hasStreamingLimitCause(oversizeErr), "Expected streaming limit IllegalArgumentException cause, got: $oversizeErr")
+            assertTrue(
+                chunksWrittenBeforeAbort.get() < 32,
+                "Oversized chunked stream must abort early (wrote ${chunksWrittenBeforeAbort.get()} x 2 KiB of 128)",
+            )
+
+            // 2b. Streaming prepareGet().execute { } (Coil's fetch path) also aborts early.
+            chunksWrittenBeforeAbort.set(0)
+            val streamingOversizeErr = assertFailsWith<Throwable> {
+                client.prepareGet("https://cdn.example.com/chunked-oversize.png").execute { response ->
+                    response.readRawBytes()
+                }
+            }
+            assertTrue(
+                hasStreamingLimitCause(streamingOversizeErr),
+                "Expected streaming limit IllegalArgumentException cause on prepareGet, got: $streamingOversizeErr",
+            )
+            assertTrue(
+                chunksWrittenBeforeAbort.get() < 32,
+                "Oversized streaming prepareGet must abort early (wrote ${chunksWrittenBeforeAbort.get()} x 2 KiB of 128)",
+            )
+
+            // 3. Lied Content-Length header still fails closed at the streaming ceiling.
+            val liedErr = assertFailsWith<Throwable> {
+                client.get("https://cdn.example.com/lied-length.png").readRawBytes()
+            }
+            assertTrue(hasStreamingLimitCause(liedErr), "Expected streaming limit IllegalArgumentException cause, got: $liedErr")
+
+            // 4. Missing Content-Type fails closed.
+            assertFailsWith<IllegalArgumentException> {
+                client.get("https://cdn.example.com/missing-ctype.png").readRawBytes()
+            }
+
+            // 5. Redirect succeeds and cancels the intermediate redirect response body.
+            val redirectedBytes = client.get("https://cdn.example.com/redirect-1").readRawBytes()
+            assertContentEquals(expectedOkPayload, redirectedBytes)
+            val closedRedirect = assertNotNull(redirectChannel.get())
+            assertTrue(
+                closedRedirect.isClosedForRead && closedRedirect.isClosedForWrite,
+                "Intermediate redirect response body must be cancelled",
+            )
         } finally {
             client.close()
         }
