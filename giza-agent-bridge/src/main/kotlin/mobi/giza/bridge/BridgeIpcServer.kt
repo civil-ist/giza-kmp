@@ -14,7 +14,9 @@ import java.nio.file.Path
 import java.nio.file.attribute.PosixFilePermissions
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
@@ -55,6 +57,11 @@ class BridgeIpcServer(
     private var serverChannel: ServerSocketChannel? = null
     private var acceptJob: Job? = null
 
+    private class QueuedSubscriberLine(
+        val line: String,
+        val ack: CompletableDeferred<Boolean>? = null,
+    )
+
     private inner class SubscriberSink(
         val profileFilter: String?,
         private val channel: SocketChannel,
@@ -62,16 +69,24 @@ class BridgeIpcServer(
         private val writeMutex: Mutex,
         queueCapacity: Int = SUBSCRIBER_QUEUE_CAPACITY,
     ) {
-        private val queue = Channel<String>(capacity = queueCapacity)
-        private val writerJob: Job = scope.launch(Dispatchers.IO) {
+        private val queue = Channel<QueuedSubscriberLine>(
+            capacity = queueCapacity,
+            onUndeliveredElement = { it.ack?.complete(false) },
+        )
+        private val writerJob: Job = scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
             try {
-                for (line in queue) {
-                    val ok = writeMutex.withLock {
-                        runCatching {
-                            writer.write(line)
-                            writer.newLine()
-                            writer.flush()
-                        }.isSuccess
+                for (item in queue) {
+                    var ok = false
+                    try {
+                        ok = writeMutex.withLock {
+                            runCatching {
+                                writer.write(item.line)
+                                writer.newLine()
+                                writer.flush()
+                            }.isSuccess
+                        }
+                    } finally {
+                        item.ack?.complete(ok)
                     }
                     if (!ok) {
                         closeSlowOrDead("write failed")
@@ -79,20 +94,43 @@ class BridgeIpcServer(
                     }
                 }
             } finally {
+                drainQueuedAcksAsFailed()
                 subscribers.remove(this@SubscriberSink)
             }
         }
 
+        fun start() {
+            writerJob.start()
+        }
+
+        private fun drainQueuedAcksAsFailed() {
+            while (true) {
+                val pending = queue.tryReceive().getOrNull() ?: break
+                pending.ack?.complete(false)
+            }
+        }
+
         fun tryEnqueue(line: String): Boolean {
-            val result = queue.trySend(line)
+            val result = queue.trySend(QueuedSubscriberLine(line))
             if (result.isSuccess) return true
             closeSlowOrDead("subscriber queue full or closed")
             return false
         }
 
+        fun tryEnqueueWithAck(line: String): CompletableDeferred<Boolean>? {
+            val ack = CompletableDeferred<Boolean>()
+            val result = queue.trySend(QueuedSubscriberLine(line, ack))
+            if (result.isSuccess) return ack
+            ack.complete(false)
+            closeSlowOrDead("subscriber queue full or closed")
+            return null
+        }
+
         fun closeSlowOrDead(reason: String) {
             subscribers.remove(this)
             queue.close()
+            drainQueuedAcksAsFailed()
+            queue.cancel()
             writerJob.cancel()
             runCatching { channel.close() }
             logger.d("Disconnected IPC subscriber ($reason)")
@@ -101,6 +139,8 @@ class BridgeIpcServer(
         fun close() {
             subscribers.remove(this)
             queue.close()
+            drainQueuedAcksAsFailed()
+            queue.cancel()
             writerJob.cancel()
         }
     }
@@ -226,9 +266,9 @@ class BridgeIpcServer(
         Files.deleteIfExists(socketPath)
     }
 
-    private suspend fun broadcastInbound(message: BridgeInboundMessage) {
+    private suspend fun broadcastInbound(message: BridgeInboundMessage): Boolean {
         val line = json.encodeToString(message)
-        broadcastRawLine(message.profile, line)
+        return broadcastRawLineAcknowledged(message.profile, line)
     }
 
     private suspend fun broadcastFrostNotification(note: BridgeFrostNotification) {
@@ -240,6 +280,34 @@ class BridgeIpcServer(
         for (sink in subscribers) {
             if (sink.profileFilter != null && sink.profileFilter != profile) continue
             sink.tryEnqueue(line)
+        }
+    }
+
+    internal suspend fun broadcastRawLineAcknowledged(profile: String, line: String): Boolean {
+        val acks = mutableListOf<CompletableDeferred<Boolean>>()
+        for (sink in subscribers) {
+            if (sink.profileFilter != null && sink.profileFilter != profile) continue
+            sink.tryEnqueueWithAck(line)?.let { acks += it }
+        }
+        if (acks.isEmpty()) return false
+        var accepted = false
+        for (ack in acks) {
+            if (ack.await()) {
+                accepted = true
+            }
+        }
+        return accepted
+    }
+
+    private suspend fun replayPendingInboundDeliveries(profileFilter: String?) {
+        val targets = if (profileFilter != null) {
+            listOfNotNull(engines[profileFilter])
+        } else {
+            engines.values.distinct()
+        }
+        for (engine in targets) {
+            runCatching { engine.flushPendingInboundDeliveries() }
+                .onFailure { logger.w("Failed replaying pending inbound deliveries for ${engine.config.name}: ${it.message}") }
         }
     }
 
@@ -270,6 +338,7 @@ class BridgeIpcServer(
                 }
                 val id = req["id"]?.jsonPrimitive?.contentOrNull
                 val op = req["op"]?.jsonPrimitive?.contentOrNull ?: req["type"]?.jsonPrimitive?.contentOrNull
+                var subscribedSink: SubscriberSink? = null
                 val response = when (op) {
                     "reload_profile" -> handleReloadProfile(id, req)
                     "profile_status" -> handleProfileStatus(id, req)
@@ -291,6 +360,7 @@ class BridgeIpcServer(
                             registeredSink?.close()
                             registeredSink = sink
                             subscribers.add(sink)
+                            subscribedSink = sink
                             buildJsonObject {
                                 if (id != null) put("id", id)
                                 put("ok", true)
@@ -305,6 +375,13 @@ class BridgeIpcServer(
                     }
                 }
                 sendResponse(writer, writeMutex, response)
+                if (subscribedSink != null) {
+                    subscribedSink.start()
+                    val filter = subscribedSink.profileFilter
+                    scope.launch(Dispatchers.IO) {
+                        replayPendingInboundDeliveries(filter)
+                    }
+                }
             }
         } catch (e: Exception) {
             logger.d("IPC client disconnected: ${e.message}")

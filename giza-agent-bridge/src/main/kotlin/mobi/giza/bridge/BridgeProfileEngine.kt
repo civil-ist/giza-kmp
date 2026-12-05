@@ -129,7 +129,7 @@ data class BridgeProfileStatus(
 class BridgeProfileEngine(
     val config: BridgeProfileConfig,
     private val transport: BridgeNostrTransport,
-    private val onInboundMessage: suspend (BridgeInboundMessage) -> Unit,
+    private val onInboundMessage: suspend (BridgeInboundMessage) -> Boolean,
     private val onFrostNotification: suspend (BridgeFrostNotification) -> Unit = {},
 ) {
     private val logger = Logger.withTag("BridgeProfileEngine[${config.name}]")
@@ -144,6 +144,7 @@ class BridgeProfileEngine(
     val outbound = MarmotOutboundProcessor(groupManager)
 
     private val mutex = Mutex()
+    private val inboundFlushMutex = Mutex()
     private val sideEffectLock = Any()
     private val activeSideEffects = LinkedHashSet<Job>()
     private val engineInstanceId: Long = ENGINE_INSTANCE_COUNTER.incrementAndGet()
@@ -300,24 +301,34 @@ class BridgeProfileEngine(
 
     /**
      * Replays any persisted inbound chat / settled-approval deliveries that were durably recorded
-     * before a previous engine stopped or while the sink threw, removing each entry only after
-     * [onInboundMessage] succeeds.
+     * before a previous engine stopped, while no matching subscriber was connected, or while
+     * delivery failed, removing each entry only after [onInboundMessage] affirmatively reports
+     * subscriber acceptance (returns `true`).
      */
     suspend fun flushPendingInboundDeliveries(): Int = withActiveSideEffectOrDefault(0) {
-        val persisted = mutex.withLock {
-            if (stopped) return@withLock emptyList()
-            stateStore.pendingInboundDeliveries()
-        }
-        var deliveredCount = 0
-        for (delivery in persisted) {
-            if (stopped) break
-            onInboundMessage(delivery)
-            mutex.withLock {
-                if (!stopped) stateStore.removePendingInboundDelivery(delivery.eventId)
+        inboundFlushMutex.withLock {
+            val persisted = mutex.withLock {
+                if (stopped) return@withLock emptyList()
+                stateStore.pendingInboundDeliveries()
             }
-            deliveredCount += 1
+            var deliveredCount = 0
+            for (delivery in persisted) {
+                if (stopped) break
+                val accepted = onInboundMessage(delivery)
+                if (!accepted) {
+                    logger.d(
+                        "Retaining pending inbound delivery ${delivery.eventId.take(8)}… " +
+                            "until a matching subscriber accepts it",
+                    )
+                    break
+                }
+                mutex.withLock {
+                    if (!stopped) stateStore.removePendingInboundDelivery(delivery.eventId)
+                }
+                deliveredCount += 1
+            }
+            deliveredCount
         }
-        deliveredCount
     }
 
     /**

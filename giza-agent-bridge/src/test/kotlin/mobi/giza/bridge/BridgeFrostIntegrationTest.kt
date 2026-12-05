@@ -140,7 +140,7 @@ class BridgeFrostIntegrationTest {
         return BridgeProfileEngine(
             config = cfg,
             transport = bus,
-            onInboundMessage = {},
+            onInboundMessage = { true },
             onFrostNotification = { notes += it },
         ).also { bus.attach(it) }
     }

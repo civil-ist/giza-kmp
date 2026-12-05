@@ -188,7 +188,7 @@ class GizaBridgeIntegrationTest {
                     stateDir = tempDir.resolve("state"),
                 ),
                 transport = transport,
-                onInboundMessage = { received += it },
+                onInboundMessage = { received += it; true },
             )
             val status = engine.start()
             assertTrue(status.keyPackageValid)
@@ -307,7 +307,7 @@ class GizaBridgeIntegrationTest {
                     stateDir = tempDir.resolve("state"),
                 ),
                 transport = transport,
-                onInboundMessage = { received += it },
+                onInboundMessage = { received += it; true },
             )
             engine.start()
             val agentKp = transport.published.filterIsInstance<KeyPackageEvent>().last()
@@ -587,7 +587,7 @@ class GizaBridgeIntegrationTest {
                     stateDir = tempDir,
                 ),
                 transport = transport,
-                onInboundMessage = {},
+                onInboundMessage = { true },
             )
             val kpEvent = engine.ensureActiveKeyPackage()!!
 
@@ -763,7 +763,7 @@ class GizaBridgeIntegrationTest {
                     stateDir = tempDir,
                 ),
                 transport = transport,
-                onInboundMessage = { delivered += it.text },
+                onInboundMessage = { delivered += it.text; true },
             )
             val kpEvent = engine.ensureActiveKeyPackage()!!
 
@@ -915,7 +915,7 @@ class GizaBridgeIntegrationTest {
                     stateDir = tempDir,
                 ),
                 transport = transport,
-                onInboundMessage = {},
+                onInboundMessage = { true },
             )
             val kpEvent = engine.ensureActiveKeyPackage()!!
             val kemalGroup = CurrentProfileGroupFactory.createGroup(
@@ -986,7 +986,7 @@ class GizaBridgeIntegrationTest {
                     stateDir = tempDirA,
                 ),
                 transport = transport,
-                onInboundMessage = { deliveredA += it },
+                onInboundMessage = { deliveredA += it; true },
             )
             val agentB = BridgeProfileEngine(
                 config = BridgeProfileConfig(
@@ -999,7 +999,7 @@ class GizaBridgeIntegrationTest {
                     stateDir = tempDirB,
                 ),
                 transport = transport,
-                onInboundMessage = { deliveredB += it },
+                onInboundMessage = { deliveredB += it; true },
             )
             val kp1 = agentA.ensureActiveKeyPackage()!!
             val kp2 = agentB.ensureActiveKeyPackage()!!
@@ -1126,7 +1126,7 @@ class GizaBridgeIntegrationTest {
                     stateDir = tempDir,
                 ),
                 transport = transport,
-                onInboundMessage = {},
+                onInboundMessage = { true },
             )
             val kpEvent = engine.ensureActiveKeyPackage()!!
             val addRes = g.addMembers(listOf(kpEvent.decodedKeyPackageTlsBytes()))

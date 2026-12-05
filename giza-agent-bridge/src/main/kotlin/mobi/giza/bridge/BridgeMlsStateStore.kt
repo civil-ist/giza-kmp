@@ -202,8 +202,9 @@ class BridgeMlsStateStore(
 
     /**
      * Atomically marks [eventId] processed and persists [delivery] in the durable inbound
-     * delivery outbox so an engine stop/reload or transient sink failure never drops a settled
-     * approval decision or chat delivery.
+     * delivery outbox so an engine stop/reload, restart, or absent/failing subscriber never
+     * drops a settled approval decision or chat delivery. Entries are never silently evicted;
+     * they remain persisted until affirmatively delivered and removed.
      */
     fun recordInboundDelivery(eventId: HexKey, delivery: BridgeInboundMessage) {
         val nextProcessed = if (eventId in state.processedEventIds) {
@@ -211,9 +212,9 @@ class BridgeMlsStateStore(
         } else {
             (state.processedEventIds + eventId).takeLast(MAX_PROCESSED_EVENTS)
         }
-        val nextDeliveries = (state.pendingInboundDeliveries.filterNot {
+        val nextDeliveries = state.pendingInboundDeliveries.filterNot {
             it.eventId.equals(delivery.eventId, ignoreCase = true)
-        } + delivery).takeLast(MAX_PENDING_INBOUND_DELIVERIES)
+        } + delivery
         state = state.copy(
             processedEventIds = nextProcessed,
             pendingInboundDeliveries = nextDeliveries,
@@ -312,7 +313,6 @@ class BridgeMlsStateStore(
     companion object {
         private const val MAX_PROCESSED_EVENTS = 4096
         private const val MAX_PENDING_PUBLISHES = 512
-        private const val MAX_PENDING_INBOUND_DELIVERIES = 256
         private const val MAX_APPROVAL_PROMPTS = 256
         private const val APPROVAL_CLOCK_SKEW_SECONDS = 300L
     }

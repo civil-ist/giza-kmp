@@ -32,6 +32,7 @@ import java.nio.channels.SocketChannel
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
@@ -47,10 +48,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import mobi.giza.compose.extensions.exporterSecret
@@ -70,6 +73,7 @@ class BridgeSecurityHardeningTest {
     private class RecordingTransport : BridgeNostrTransport {
         val published = CopyOnWriteArrayList<Event>()
         val removedSubscriptions = CopyOnWriteArrayList<String>()
+        val subscriptionHandlers = ConcurrentHashMap<String, suspend (Event) -> Unit>()
         override fun connectedRelayCount(): Int = 1
         override suspend fun ensureRelays(relays: Collection<String>) = Unit
         override suspend fun publish(event: Event, relays: Collection<String>, signer: NostrSigner?): Int {
@@ -83,8 +87,11 @@ class BridgeSecurityHardeningTest {
             signer: NostrSigner?,
             onReconnect: (suspend () -> Unit)?,
             onEvent: suspend (Event) -> Unit,
-        ) = Unit
+        ) {
+            subscriptionHandlers[subscriptionId] = onEvent
+        }
         override suspend fun removeSubscription(subscriptionId: String) {
+            subscriptionHandlers.remove(subscriptionId)
             removedSubscriptions += subscriptionId
         }
         override suspend fun close() = Unit
@@ -136,7 +143,7 @@ class BridgeSecurityHardeningTest {
                 requireMention = true,
                 stateDir = tempDir.resolve("state"),
             )
-            val engine = BridgeProfileEngine(cfg, transport, onInboundMessage = { delivered += it })
+            val engine = BridgeProfileEngine(cfg, transport, onInboundMessage = { delivered += it; true })
             engine.start()
             val kpEvent = transport.published.filterIsInstance<KeyPackageEvent>().last()
             val kpBytes = KeyPackageUtils.decodeKeyPackage(Base64.decode(kpEvent.content)).toTlsBytes()
@@ -226,7 +233,7 @@ class BridgeSecurityHardeningTest {
             assertEquals(1, delivered.size)
 
             val restartedDelivered = mutableListOf<BridgeInboundMessage>()
-            val restarted = BridgeProfileEngine(cfg, transport, onInboundMessage = { restartedDelivered += it })
+            val restarted = BridgeProfileEngine(cfg, transport, onInboundMessage = { restartedDelivered += it; true })
             restarted.start()
             val replayRumor = RumorAssembler.assembleRumor(
                 pubKey = kemalHex,
@@ -374,12 +381,12 @@ class BridgeSecurityHardeningTest {
             val engineA = BridgeProfileEngine(
                 BridgeProfileConfig("a", keyA.privKey!!.toHexKey(), listOf(relay), setOf(pubB), emptySet(), stateDir = tempDirA),
                 transportA,
-                onInboundMessage = {},
+                onInboundMessage = { true },
             )
             val engineB = BridgeProfileEngine(
                 BridgeProfileConfig("b", keyB.privKey!!.toHexKey(), listOf(relay), setOf(pubA), emptySet(), stateDir = tempDirB),
                 transportB,
-                onInboundMessage = {},
+                onInboundMessage = { true },
             )
 
             // 1. Outgoing DKG proposal over NIP-17 must stamp expiration on both inner rumor (before hashing) and outer wrap.
@@ -546,7 +553,7 @@ class BridgeSecurityHardeningTest {
                     stateDir = tempDir.resolve("state"),
                 ),
                 transport = transport,
-                onInboundMessage = { delivered += it },
+                onInboundMessage = { delivered += it; true },
             )
             val agentPub = engine.pubkeyHex
             engine.start()
@@ -681,12 +688,12 @@ class BridgeSecurityHardeningTest {
             val engineA = BridgeProfileEngine(
                 BridgeProfileConfig("a", keyA.privKey!!.toHexKey(), listOf(relay), setOf(ownerPub), emptySet(), stateDir = tempDirA),
                 transport,
-                onInboundMessage = {},
+                onInboundMessage = { true },
             )
             val engineAGroups = BridgeProfileEngine(
                 BridgeProfileConfig("a-groups", keyAGroups.privKey!!.toHexKey(), listOf(relay), setOf(ownerPub), emptySet(), stateDir = tempDirAGroups),
                 transport,
-                onInboundMessage = {},
+                onInboundMessage = { true },
             )
 
             engineA.prepareStart()
@@ -921,6 +928,7 @@ class BridgeSecurityHardeningTest {
                 transport = slowTransport,
                 onInboundMessage = {
                     if (failSink) throw IllegalStateException("transient sink failure during reload")
+                    true
                 },
             )
             engine1.start()
@@ -983,7 +991,7 @@ class BridgeSecurityHardeningTest {
             val engine2 = BridgeProfileEngine(
                 config = cfg,
                 transport = RecordingTransport(),
-                onInboundMessage = { recovered += it },
+                onInboundMessage = { recovered += it; true },
             )
             engine2.start()
             assertEquals(1, recovered.size, "Replacement engine must deliver persisted settled approval on startup")
@@ -995,6 +1003,286 @@ class BridgeSecurityHardeningTest {
             engine2.stop()
         } finally {
             tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `IPC durable inbound outbox retains approvals across zero or closed subscribers, server restart, late subscribe replay, and large backlogs`() = runBlocking {
+        val tempRoot = Files.createTempDirectory("giza-bridge-ipc-durable-")
+        val relay = "wss://relay.twentyone.ist"
+        val json = Json { ignoreUnknownKeys = true }
+
+        var server1: BridgeIpcServer? = null
+        var server2: BridgeIpcServer? = null
+        val scope1 = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val scope2 = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+        suspend fun waitUntil(timeoutMs: Long = 5_000L, predicate: () -> Boolean) {
+            withTimeout(timeoutMs) {
+                while (!predicate()) {
+                    delay(20L)
+                }
+            }
+        }
+
+        try {
+            // Part A: Pending inbound deliveries must never be silently evicted past 256 items.
+            val backlogDir = tempRoot.resolve("backlog-state")
+            Files.createDirectories(backlogDir)
+            val backlogStore = BridgeMlsStateStore(backlogDir)
+            val totalBacklog = 260
+            for (idx in 0 until totalBacklog) {
+                val eventId = "%064x".format(idx + 1)
+                backlogStore.recordInboundDelivery(
+                    eventId = eventId,
+                    delivery = BridgeInboundMessage(
+                        profile = "backlog-profile",
+                        roomId = "a".repeat(64),
+                        routingId = "b".repeat(64),
+                        isDm = false,
+                        senderPubkey = "c".repeat(64),
+                        eventId = eventId,
+                        createdAt = 1_700_000_000L + idx,
+                        text = "msg-$idx",
+                        approvalReply = if (idx == 0) {
+                            BridgeApprovalReply(
+                                requestId = "req-oldest-0",
+                                choice = "once",
+                                targetPubkey = "d".repeat(64),
+                                promptEventId = "e".repeat(64),
+                                commandHash = BridgeProfileEngine.sha256Hex("critical-op"),
+                            )
+                        } else {
+                            null
+                        },
+                    ),
+                )
+            }
+            val reloadedBacklog = BridgeMlsStateStore(backlogDir).pendingInboundDeliveries()
+            assertEquals(totalBacklog, reloadedBacklog.size, "Outbox must not silently evict entries beyond 256")
+            assertEquals("req-oldest-0", reloadedBacklog.first().approvalReply?.requestId, "Oldest settled approval must be preserved in FIFO order")
+            assertEquals("msg-${totalBacklog - 1}", reloadedBacklog.last().text)
+
+            // Part B: Real BridgeIpcServer restart + zero/non-matching/closed subscribers + late subscriber replay.
+            val kemal = NostrSignerInternal(KeyPair())
+            val kemalHex = kemal.pubKey.lowercase()
+            val agentKey = KeyPair()
+            val agentPrivHex = agentKey.privKey!!.toHexKey()
+            val agentPubHex = agentKey.pubKey.toHexKey().lowercase()
+
+            val group = CurrentProfileGroupFactory.createGroup(
+                signer = kemal,
+                nostrGroupId = RandomInstance.bytes(32),
+                relays = listOf(relay),
+                profile = GroupProfileV1(name = "IPC Durable Room", description = ""),
+            )
+            val roomId = group.roomId().lowercase()
+            val profileName = "ipc-durable"
+            val profileDir = tempRoot.resolve("profiles").resolve(profileName)
+            val stateDir = profileDir.resolve("giza-bridge-state")
+            Files.createDirectories(profileDir)
+            Files.writeString(profileDir.resolve(".env"), "GIZA_PRIVATE_KEY=$agentPrivHex\n")
+            Files.writeString(
+                profileDir.resolve("profile.json"),
+                """{"name":"$profileName","pubkey":"$agentPubHex","platform":"giza","relays":["$relay"],"allowed_users":["$kemalHex"],"allowed_groups":["$roomId"],"require_mention":true}""",
+            )
+
+            val socketPath = tempRoot.resolve("bridge.sock")
+            val transport1 = RecordingTransport()
+            server1 = BridgeIpcServer(socketPath, tempRoot, transport1, scope1)
+            server1.startServer()
+
+            suspend fun buildApprovalReplyGroupEvent(requestId: String, promptEventId: String, choice: String): GroupEvent {
+                val replyRumor = RumorAssembler.assembleRumor(
+                    pubKey = kemalHex,
+                    ev = EventTemplate(
+                        createdAt = TimeUtils.now(),
+                        kind = ChatEvent.KIND,
+                        tags = arrayOf(
+                            arrayOf("e", promptEventId, "", "reply"),
+                            arrayOf("p", agentPubHex),
+                            arrayOf(BridgeProfileEngine.APPROVAL_REPLY_TAG_NAME, requestId, choice),
+                        ),
+                        content = "Approved $requestId",
+                    ),
+                )
+                return NostrSignerInternal(KeyPair()).sign(
+                    GroupEvent.build(
+                        encryptedContentBase64 = GroupEventEncryption.encrypt(
+                            group.encrypt(MarmotAppEvent.fromEvent(replyRumor).encodeToPayload()),
+                            group.exporterSecret(),
+                        ),
+                        nostrGroupId = group.routingId(),
+                    ),
+                )
+            }
+
+            val prompt1RumorId: String
+            SocketChannel.open(StandardProtocolFamily.UNIX).use { adminSock ->
+                adminSock.connect(UnixDomainSocketAddress.of(socketPath))
+                val reader = BufferedReader(Channels.newReader(adminSock, StandardCharsets.UTF_8))
+                val writer = BufferedWriter(Channels.newWriter(adminSock, StandardCharsets.UTF_8))
+                fun rpc(req: String): kotlinx.serialization.json.JsonObject {
+                    writer.write(req)
+                    writer.newLine()
+                    writer.flush()
+                    return json.parseToJsonElement(reader.readLine()).jsonObject
+                }
+
+                assertTrue(rpc("""{"id":"r1","op":"reload_profile","profile":"$profileName"}""")["ok"]!!.jsonPrimitive.boolean)
+                waitUntil {
+                    transport1.published.any { it is KeyPackageEvent } &&
+                        transport1.subscriptionHandlers.keys.any { it.startsWith("giza:gw:$profileName:") }
+                }
+
+                // Join the room through the server's real GiftWrap subscription callback.
+                val kpEvent = transport1.published.filterIsInstance<KeyPackageEvent>().last()
+                val kpBytes = KeyPackageUtils.decodeKeyPackage(Base64.decode(kpEvent.content)).toTlsBytes()
+                val addRes = group.addMember(kpBytes)
+                val gwHandler = transport1.subscriptionHandlers.entries.first { it.key.startsWith("giza:gw:$profileName:") }.value
+                gwHandler(buildWelcomeWrap(kemal, agentPubHex, addRes.welcomeBytes!!, kpEvent.id, relay))
+
+                waitUntil {
+                    transport1.subscriptionHandlers.keys.any { it.startsWith("giza:grp:$profileName:") }
+                }
+
+                // Issue an approval prompt via real IPC `send`.
+                val sendResp = rpc(
+                    """{"id":"s1","op":"send","profile":"$profileName","room_id":"$roomId","text":"Approve deploy?","approval":{"request_id":"req-ipc-restart-1","command":"deploy-prod.sh","reason":"release","choices":["once","deny"]}}""",
+                )
+                assertTrue(sendResp["ok"]!!.jsonPrimitive.boolean)
+                prompt1RumorId = sendResp["rumor_id"]!!.jsonPrimitive.content
+
+                // Deliver a valid approval reply with ZERO IPC subscribers connected.
+                val grpHandler = transport1.subscriptionHandlers.entries.first { it.key.startsWith("giza:grp:$profileName:") }.value
+                grpHandler(buildApprovalReplyGroupEvent("req-ipc-restart-1", prompt1RumorId, "once"))
+            }
+
+            // Settled approval MUST remain persisted in the outbox because no subscriber accepted it.
+            val persistedAfterZeroSubs = BridgeMlsStateStore(stateDir)
+            assertTrue(
+                persistedAfterZeroSubs.approvalPrompts().single { it.promptEventId == prompt1RumorId }.settled,
+                "Approval prompt must be durably settled",
+            )
+            assertEquals(
+                1,
+                persistedAfterZeroSubs.pendingInboundDeliveries().size,
+                "Settled approval must not be discarded when zero IPC subscribers are connected",
+            )
+
+            // Real server restart: stop server1 completely, then start server2 loading profiles BEFORE startServer().
+            server1.stop()
+            server1 = null
+            scope1.cancel()
+
+            val transport2 = RecordingTransport()
+            server2 = BridgeIpcServer(socketPath, tempRoot, transport2, scope2)
+            server2.loadExistingProfiles()
+            server2.startServer()
+
+            // Wait until server2's background engine.start() has finished startup publish + outbox flush attempt.
+            waitUntil {
+                transport2.subscriptionHandlers.keys.any { it.startsWith("giza:grp:$profileName:") } &&
+                    transport2.published.isNotEmpty()
+            }
+            // Give the post-publish flushPendingInboundDeliveries() a moment to complete with 0 subscribers.
+            delay(100L)
+            assertEquals(
+                1,
+                BridgeMlsStateStore(stateDir).pendingInboundDeliveries().size,
+                "Server restart before any subscriber connects must retain pending approval in outbox",
+            )
+
+            // A subscriber for a different profile must NOT consume or clear ipc-durable's outbox.
+            SocketChannel.open(StandardProtocolFamily.UNIX).use { otherSub ->
+                otherSub.connect(UnixDomainSocketAddress.of(socketPath))
+                val otherReader = BufferedReader(Channels.newReader(otherSub, StandardCharsets.UTF_8))
+                val otherWriter = BufferedWriter(Channels.newWriter(otherSub, StandardCharsets.UTF_8))
+                otherWriter.write("""{"id":"sub-other","op":"subscribe","profile":"other-profile"}""")
+                otherWriter.newLine()
+                otherWriter.flush()
+                val otherAck = json.parseToJsonElement(withTimeout(3_000L) { otherReader.readLine() }).jsonObject
+                assertTrue(otherAck["ok"]!!.jsonPrimitive.boolean)
+                delay(100L)
+                assertEquals(1, BridgeMlsStateStore(stateDir).pendingInboundDeliveries().size)
+            }
+
+            // Connect a late matching subscriber: subscribe ack must arrive first, followed by the replayed approval.
+            SocketChannel.open(StandardProtocolFamily.UNIX).use { lateSub ->
+                lateSub.connect(UnixDomainSocketAddress.of(socketPath))
+                val subReader = BufferedReader(Channels.newReader(lateSub, StandardCharsets.UTF_8))
+                val subWriter = BufferedWriter(Channels.newWriter(lateSub, StandardCharsets.UTF_8))
+                subWriter.write("""{"id":"sub-late","op":"subscribe","profile":"$profileName"}""")
+                subWriter.newLine()
+                subWriter.flush()
+
+                val ackLine = withTimeout(3_000L) { subReader.readLine() }
+                val ackJson = json.parseToJsonElement(ackLine).jsonObject
+                assertEquals("sub-late", ackJson["id"]!!.jsonPrimitive.content)
+                assertTrue(ackJson["ok"]!!.jsonPrimitive.boolean)
+                assertEquals(profileName, ackJson["subscribed"]!!.jsonPrimitive.content)
+
+                val replayedLine = withTimeout(3_000L) { subReader.readLine() }
+                val replayed = json.decodeFromString<BridgeInboundMessage>(replayedLine)
+                assertEquals(profileName, replayed.profile)
+                val approval = assertNotNull(replayed.approvalReply, "Replayed message must carry verified approval_reply")
+                assertEquals("req-ipc-restart-1", approval.requestId)
+                assertEquals("once", approval.choice)
+                assertEquals(prompt1RumorId, approval.promptEventId)
+                assertEquals(BridgeProfileEngine.sha256Hex("deploy-prod.sh"), approval.commandHash)
+            }
+
+            waitUntil { BridgeMlsStateStore(stateDir).pendingInboundDeliveries().isEmpty() }
+
+            // After the subscriber closes, a new settled approval must be retained until a wildcard subscriber connects.
+            val prompt2RumorId: String
+            SocketChannel.open(StandardProtocolFamily.UNIX).use { adminSock2 ->
+                adminSock2.connect(UnixDomainSocketAddress.of(socketPath))
+                val reader = BufferedReader(Channels.newReader(adminSock2, StandardCharsets.UTF_8))
+                val writer = BufferedWriter(Channels.newWriter(adminSock2, StandardCharsets.UTF_8))
+                writer.write(
+                    """{"id":"s2","op":"send","profile":"$profileName","room_id":"$roomId","text":"Approve second?","approval":{"request_id":"req-ipc-restart-2","command":"rotate-keys.sh","reason":"ops","choices":["once","deny"]}}""",
+                )
+                writer.newLine()
+                writer.flush()
+                val sendResp2 = json.parseToJsonElement(withTimeout(3_000L) { reader.readLine() }).jsonObject
+                assertTrue(sendResp2["ok"]!!.jsonPrimitive.boolean)
+                prompt2RumorId = sendResp2["rumor_id"]!!.jsonPrimitive.content
+            }
+
+            val grpHandler2 = transport2.subscriptionHandlers.entries.first { it.key.startsWith("giza:grp:$profileName:") }.value
+            grpHandler2(buildApprovalReplyGroupEvent("req-ipc-restart-2", prompt2RumorId, "deny"))
+            assertEquals(
+                1,
+                BridgeMlsStateStore(stateDir).pendingInboundDeliveries().size,
+                "Settled approval after previous subscriber disconnected must stay retained",
+            )
+
+            SocketChannel.open(StandardProtocolFamily.UNIX).use { wildcardSub ->
+                wildcardSub.connect(UnixDomainSocketAddress.of(socketPath))
+                val subReader = BufferedReader(Channels.newReader(wildcardSub, StandardCharsets.UTF_8))
+                val subWriter = BufferedWriter(Channels.newWriter(wildcardSub, StandardCharsets.UTF_8))
+                subWriter.write("""{"id":"sub-wild","op":"subscribe"}""")
+                subWriter.newLine()
+                subWriter.flush()
+
+                val ackJson = json.parseToJsonElement(withTimeout(3_000L) { subReader.readLine() }).jsonObject
+                assertEquals("*", ackJson["subscribed"]!!.jsonPrimitive.content)
+
+                val replayed2 = json.decodeFromString<BridgeInboundMessage>(withTimeout(3_000L) { subReader.readLine() })
+                val approval2 = assertNotNull(replayed2.approvalReply)
+                assertEquals("req-ipc-restart-2", approval2.requestId)
+                assertEquals("deny", approval2.choice)
+                assertEquals(prompt2RumorId, approval2.promptEventId)
+            }
+
+            waitUntil { BridgeMlsStateStore(stateDir).pendingInboundDeliveries().isEmpty() }
+        } finally {
+            server1?.stop()
+            server2?.stop()
+            scope1.cancel()
+            scope2.cancel()
+            tempRoot.toFile().deleteRecursively()
         }
     }
 }
