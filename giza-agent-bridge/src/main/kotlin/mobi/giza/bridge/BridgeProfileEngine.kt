@@ -58,7 +58,9 @@ import mobi.giza.compose.extensions.exporterSecret
 import mobi.giza.compose.managers.GovernanceGate
 import mobi.giza.compose.managers.RetainedEpochAppGuard
 import mobi.giza.compose.managers.WelcomeBundleMatch
+import mobi.giza.compose.managers.roomDescription
 import mobi.giza.compose.managers.roomId
+import mobi.giza.compose.managers.roomName
 import mobi.giza.compose.managers.roomRelays
 import mobi.giza.compose.managers.routingId
 import mobi.giza.compose.nostr.frost.GovernanceCarrierEvent
@@ -100,6 +102,7 @@ data class BridgeInboundMessage(
     val text: String,
     @SerialName("thread_root_event_id") val threadRootEventId: String? = null,
     @SerialName("reply_to_event_id") val replyToEventId: String? = null,
+    @SerialName("notice_kind") val noticeKind: String? = null,
     @SerialName("is_mentioned") val isMentioned: Boolean = false,
     @SerialName("approval_reply") val approvalReply: BridgeApprovalReply? = null,
 )
@@ -146,6 +149,7 @@ class BridgeProfileEngine(
 
     val stateStore = BridgeMlsStateStore(config.stateDir)
     val frostStore = BridgeFrostStore(config.stateDir)
+    val historyStore = BridgeMessageHistoryStore(config.stateDir)
     val groupManager = MlsGroupManager(stateStore)
     val inbound = MarmotInboundProcessor(groupManager, KeyPackageRotationManager())
     val outbound = MarmotOutboundProcessor(groupManager)
@@ -376,6 +380,16 @@ class BridgeProfileEngine(
                     mutex.withLock { if (!stopped) stateStore.removePendingPublish(item.eventId) }
                     continue
                 }
+                if (ev.kind == BridgePrReviewAttestation.KIND &&
+                    !BridgePrReviewAttestation.isAuthorizedForReplay(ev, config.prReviewAllowedRepos)
+                ) {
+                    logger.w(
+                        "Dropping queued kind:31981 PR review ${item.eventId.take(8)}…: " +
+                            "repository is no longer authorized in pr_review_allowed_repos",
+                    )
+                    mutex.withLock { if (!stopped) stateStore.removePendingPublish(item.eventId) }
+                    continue
+                }
                 val relays = BridgeRelayUrlPolicy.resolveAllowedRelaysOrDefault(
                     requestedRelays = item.relays,
                     fallbackRelays = config.relays,
@@ -412,13 +426,34 @@ class BridgeProfileEngine(
                 }
                 val outcome = transport.publishWithOutcome(ev, relays, signer = signer)
                 val remaining = resolveRemainingRetryRelays(relays, outcome, retainOnOpaqueZero = true)
+                var historyRecordFailed = false
                 mutex.withLock {
                     if (!stopped) {
-                        stateStore.updatePendingPublishRelays(item.eventId, remaining)
-                        if (outcome.acceptedCount <= 0 && remaining.isEmpty() && item.approvalPrompt != null) {
-                            stateStore.removeUnsettledApprovalPrompt(item.approvalPrompt.promptEventId)
+                        // Persist history BEFORE removing/updating the outbox row so a crash or
+                        // history I/O failure retains the outbox recovery copy for the next retry
+                        // (`historyStore.record` is idempotent by event_id).
+                        if (outcome.acceptedCount > 0 && item.historyMessage != null) {
+                            val activeRoomIds = stateStore.allRooms().mapTo(HashSet()) { it.roomId }
+                            try {
+                                historyStore.record(item.historyMessage, activeRoomIds = activeRoomIds)
+                            } catch (err: Throwable) {
+                                historyRecordFailed = true
+                                logger.w(
+                                    "Retaining outbox row ${item.eventId.take(8)}… after history persistence failure " +
+                                        "(${err::class.simpleName ?: "Exception"})",
+                                )
+                            }
+                        }
+                        if (!historyRecordFailed) {
+                            stateStore.updatePendingPublishRelays(item.eventId, remaining)
+                            if (outcome.acceptedCount <= 0 && remaining.isEmpty() && item.approvalPrompt != null) {
+                                stateStore.removeUnsettledApprovalPrompt(item.approvalPrompt.promptEventId)
+                            }
                         }
                     }
+                }
+                if (historyRecordFailed) {
+                    continue
                 }
                 if (outcome.acceptedCount > 0) {
                     accepted += 1
@@ -467,6 +502,166 @@ class BridgeProfileEngine(
     suspend fun status(): BridgeProfileStatus = mutex.withLock {
         ensureRestoredLocked()
         statusLocked()
+    }
+
+    suspend fun listRooms(localNamesByPubkey: Map<HexKey, String> = emptyMap()): List<BridgeRoomDirectoryEntry> =
+        mutex.withLock {
+            check(!stopped) { "Profile engine ${config.name} has been stopped" }
+            ensureRestoredLocked()
+            val normalizedNames = localNamesByPubkey.entries.associate { (k, v) -> k.lowercase() to v }
+            stateStore.allRooms().mapNotNull { mapping ->
+                val group = groupManager.getGroup(mapping.routingId) ?: return@mapNotNull null
+                val memberPubkeys = group.members()
+                    .mapNotNull { group.memberIdentityHex(it.first)?.lowercase() }
+                    .distinct()
+                    .sorted()
+                BridgeRoomDirectoryEntry(
+                    roomId = mapping.roomId,
+                    routingId = mapping.routingId,
+                    name = group.roomName(),
+                    description = group.roomDescription(),
+                    isDm = mapping.isDm,
+                    epoch = group.epoch,
+                    governed = GovernanceGate.isGoverned(group),
+                    relays = mapping.relays,
+                    memberCount = memberPubkeys.size,
+                    members = memberPubkeys.map { pk ->
+                        BridgeRoomMemberInfo(
+                            pubkey = pk,
+                            name = normalizedNames[pk] ?: if (pk == pubkeyHex) config.name else null,
+                        )
+                    },
+                )
+            }
+        }
+
+    suspend fun listMessages(
+        roomId: HexKey,
+        threadRootEventId: HexKey? = null,
+        since: Long? = null,
+        limit: Int = BridgeMessageHistoryStore.DEFAULT_QUERY_LIMIT,
+        includeNotices: Boolean = true,
+    ): BridgeMessageHistoryQueryResult = mutex.withLock {
+        check(!stopped) { "Profile engine ${config.name} has been stopped" }
+        ensureRestoredLocked()
+        val normalizedRoomId = normalizeHex64OrNull(roomId)
+            ?: throw IllegalArgumentException("room_id must be a 64-char hex room ID")
+        val mapping = stateStore.roomByRoomId(normalizedRoomId)
+            ?: throw IllegalArgumentException("Profile ${config.name} has not joined room $normalizedRoomId")
+        val normalizedThreadRoot = threadRootEventId?.takeIf { it.isNotBlank() }?.let { raw ->
+            normalizeHex64OrNull(raw)
+                ?: throw IllegalArgumentException("thread_root_event_id must be a 64-char hex event ID")
+        }
+        historyStore.query(
+            roomId = mapping.roomId,
+            threadRootEventId = normalizedThreadRoot,
+            since = since,
+            limit = limit,
+            includeNotices = includeNotices,
+        )
+    }
+
+    suspend fun publishPrReview(request: BridgePrReviewRequest): BridgePublishedPrReview {
+        val (signedEvent, dTag, targetRelays) = mutex.withLock {
+            check(!stopped) { "Profile engine ${config.name} has been stopped" }
+            ensureRestoredLocked()
+            val now = TimeUtils.now()
+            val (template, builtDTag) = BridgePrReviewAttestation.buildEventTemplate(
+                reviewerName = config.name,
+                allowedRepos = config.prReviewAllowedRepos,
+                request = request,
+                createdAt = now,
+            )
+            val resolvedRelays = if (request.relays.isNotEmpty()) {
+                BridgeRelayUrlPolicy.sanitizeRelayUrls(
+                    rawRelays = request.relays,
+                    maxCount = BridgeRelayUrlPolicy.MAX_RELAYS_PER_PUBLISH,
+                )
+            } else {
+                BridgeRelayUrlPolicy.resolveAllowedRelaysOrDefault(
+                    requestedRelays = emptyList(),
+                    fallbackRelays = config.relays,
+                    maxCount = BridgeRelayUrlPolicy.MAX_RELAYS_PER_PUBLISH,
+                )
+            }
+            if (resolvedRelays.isEmpty()) {
+                throw IllegalArgumentException("All requested relays were rejected by relay URL policy")
+            }
+            val pendingProtocol = stateStore.pendingProtocolPublishCount()
+            if (pendingProtocol >= maxPendingOutboundProtocol) {
+                throw BridgeOutboundOutboxFullException(
+                    "Pending outbound protocol outbox at capacity " +
+                        "(pending=$pendingProtocol, limit=$maxPendingOutboundProtocol); " +
+                        "drain pending publishes before publishing PR review attestations",
+                )
+            }
+            val signed: Event = signer.sign(template)
+            stateStore.enqueuePendingPublish(
+                StoredOutboundPublish(
+                    eventId = signed.id,
+                    eventJson = signed.toJson(),
+                    relays = resolvedRelays,
+                    isProtocolEvent = true,
+                ),
+            )
+            Triple(signed, builtDTag, resolvedRelays)
+        }
+        val publishInvoked = AtomicBoolean(false)
+        val outcome = try {
+            withActiveSideEffectOrThrow {
+                publishInvoked.set(true)
+                transport.publishWithOutcome(signedEvent, targetRelays, signer = signer)
+            }
+        } catch (err: Throwable) {
+            if (!publishInvoked.get()) {
+                withContext(NonCancellable) {
+                    mutex.withLock {
+                        stateStore.removePendingPublish(signedEvent.id)
+                    }
+                }
+            }
+            throw err
+        }
+        val remainingRelays = resolveRemainingRetryRelays(targetRelays, outcome, retainOnOpaqueZero = false)
+        mutex.withLock {
+            if (!stopped) stateStore.updatePendingPublishRelays(signedEvent.id, remainingRelays)
+        }
+        if (outcome.acceptedCount <= 0) {
+            if (remainingRelays.isNotEmpty()) {
+                if (outcome.timedOutCount > 0) {
+                    throw IllegalStateException(
+                        "Relay publish timed out waiting for OK for PR review ${signedEvent.id.take(8)}… " +
+                            "(ok-timeout; queued for idempotent retry)",
+                    )
+                }
+                val detail = outcome.failureReasons.takeIf { it.isNotEmpty() }?.joinToString("; ")
+                val suffix = if (detail != null) "; $detail" else ""
+                throw IllegalStateException(
+                    "Relay publish delivery ambiguous or unreachable for PR review ${signedEvent.id.take(8)}… " +
+                        "(queued for idempotent retry$suffix)",
+                )
+            }
+            val detail = outcome.failureReasons.takeIf { it.isNotEmpty() }?.joinToString("; ")
+            throw IllegalStateException(
+                if (detail != null) {
+                    "Relay rejected or did not accept PR review ${signedEvent.id.take(8)}… ($detail)"
+                } else {
+                    "Relay rejected or did not accept PR review ${signedEvent.id.take(8)}…"
+                },
+            )
+        }
+        if (remainingRelays.isNotEmpty()) {
+            logger.w(
+                "PR review ${signedEvent.id.take(8)}… accepted by ${outcome.acceptedCount} relay(s); " +
+                    "retained in durable outbox for ${remainingRelays.size} remaining relay(s)",
+            )
+        }
+        return BridgePublishedPrReview(
+            signedEvent = signedEvent,
+            dTag = dTag,
+            acceptedRelays = outcome.acceptedCount,
+            queuedRetryRelays = remainingRelays.size,
+        )
     }
 
     private suspend fun ensureRestoredLocked() {
@@ -968,6 +1163,7 @@ class BridgeProfileEngine(
                     val replyToEventId = (replyToParse as? ReplyToParseResult.Single)?.eventId
                     val mentioned = mentionsSelf(innerEvent)
                     val threadRootEventId = extractThreadRootEventId(innerEvent.tags)
+                    val noticeKind = extractNoticeKind(innerEvent.tags)
                     fun buildInboundMessage(approvalReply: BridgeApprovalReply?): BridgeInboundMessage =
                         BridgeInboundMessage(
                             profile = config.name,
@@ -980,6 +1176,7 @@ class BridgeProfileEngine(
                             text = innerEvent.content,
                             threadRootEventId = threadRootEventId,
                             replyToEventId = replyToEventId,
+                            noticeKind = noticeKind,
                             isMentioned = mentioned,
                             approvalReply = approvalReply,
                         )
@@ -1111,6 +1308,23 @@ class BridgeProfileEngine(
                         }
 
                         else -> {
+                            val activeRoomIds = stateStore.allRooms().mapTo(HashSet()) { it.roomId }
+                            historyStore.record(
+                                message = BridgeStoredMessage(
+                                    roomId = mapping.roomId,
+                                    routingId = routingId,
+                                    isDm = mapping.isDm,
+                                    eventId = innerEvent.id,
+                                    senderPubkey = senderIdentity,
+                                    createdAt = innerEvent.createdAt,
+                                    text = innerEvent.content,
+                                    threadRootEventId = threadRootEventId,
+                                    replyToEventId = replyToEventId,
+                                    noticeKind = noticeKind,
+                                    isMentioned = mentioned,
+                                ),
+                                activeRoomIds = activeRoomIds,
+                            )
                             if (!mapping.isDm && config.requireMention && !mentioned) {
                                 stateStore.markEventProcessed(innerEvent.id)
                                 return result
@@ -1500,7 +1714,7 @@ class BridgeProfileEngine(
         approval: BridgeApprovalPrompt? = null,
     ): BridgeSentMessage {
         var createdPromptId: HexKey? = null
-        val (sent, relays) = mutex.withLock {
+        val (sent, relays, sentHistoryRecord) = mutex.withLock {
             check(!stopped) { "Profile engine ${config.name} has been stopped" }
             ensureRestoredLocked()
             val mapping = stateStore.roomByRoomId(roomId)
@@ -1590,9 +1804,26 @@ class BridgeProfileEngine(
             } else {
                 null
             }
+            val historyRecord = if (pendingApprovalPrompt == null) {
+                BridgeStoredMessage(
+                    roomId = mapping.roomId,
+                    routingId = mapping.routingId,
+                    isDm = mapping.isDm,
+                    eventId = rumor.id,
+                    senderPubkey = pubkeyHex,
+                    createdAt = now,
+                    text = text,
+                    threadRootEventId = normalizedThreadRoot,
+                    replyToEventId = null,
+                    noticeKind = normalizedNoticeKind,
+                    isMentioned = false,
+                )
+            } else {
+                null
+            }
             // Stage sender-ratchet updates inside buildGroupEventFromBytes and commit the advanced
             // sender ratchet, MLS group state, exact signed outbound ciphertext, and embedded
-            // approval-prompt recovery metadata in ONE atomic durable write to bridge-state.json.
+            // approval-prompt/history recovery metadata in ONE atomic durable write to bridge-state.json.
             val plainTextBytes = MarmotAppEvent.fromEvent(rumor).encodeToPayload()
             stateStore.beginStagedOutboundRatchet()
             val built = try {
@@ -1607,6 +1838,7 @@ class BridgeProfileEngine(
                         relays = targetRelays,
                         approvalPrompt = pendingApprovalPrompt,
                         isProtocolEvent = false,
+                        historyMessage = historyRecord,
                     ),
                 )
                 signed
@@ -1617,7 +1849,7 @@ class BridgeProfileEngine(
                 stateStore.saveApprovalPrompt(pendingApprovalPrompt, nowEpochSec = now)
                 createdPromptId = pendingApprovalPrompt.promptEventId
             }
-            BridgeSentMessage(groupEvent = built, rumorId = rumor.id) to targetRelays
+            Triple(BridgeSentMessage(groupEvent = built, rumorId = rumor.id), targetRelays, historyRecord)
         }
         val publishInvoked = AtomicBoolean(false)
         val outcome = try {
@@ -1642,7 +1874,15 @@ class BridgeProfileEngine(
         }
         val remainingRelays = resolveRemainingRetryRelays(relays, outcome, retainOnOpaqueZero = false)
         mutex.withLock {
-            if (!stopped) stateStore.updatePendingPublishRelays(sent.groupEvent.id, remainingRelays)
+            if (!stopped) {
+                // Record history BEFORE deleting/updating the outbox row so a crash or history
+                // write failure retains the outbox recovery copy for idempotent replay.
+                if (outcome.acceptedCount > 0 && sentHistoryRecord != null) {
+                    val activeRoomIds = stateStore.allRooms().mapTo(HashSet()) { it.roomId }
+                    historyStore.record(sentHistoryRecord, activeRoomIds = activeRoomIds)
+                }
+                stateStore.updatePendingPublishRelays(sent.groupEvent.id, remainingRelays)
+            }
         }
         if (outcome.acceptedCount <= 0) {
             if (remainingRelays.isNotEmpty()) {
@@ -1769,6 +2009,16 @@ class BridgeProfileEngine(
 
         internal fun normalizeNoticeKindOrNull(value: String?): String? =
             value?.trim()?.lowercase()?.takeIf { it in VALID_NOTICE_KINDS }
+
+        internal fun extractNoticeKind(tags: Array<Array<String>>): String? {
+            for (tag in tags) {
+                if (tag.size >= 2 && tag[0] == NOTICE_TAG_NAME) {
+                    val normalized = normalizeNoticeKindOrNull(tag[1])
+                    if (normalized != null) return normalized
+                }
+            }
+            return null
+        }
 
         internal fun validateApprovalPrompt(raw: BridgeApprovalPrompt): BridgeApprovalPrompt {
             val requestId = raw.requestId.trim()

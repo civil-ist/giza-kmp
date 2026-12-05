@@ -52,8 +52,25 @@ class BridgeModelRedactionTest {
             unsignedEventJson = "{\"content\":\"$payloadCanary\"}",
             nonceRandom = nonceCanary,
         )
+        val storedMessageCanary = "SECRET_CHAT_HISTORY_PLAINTEXT_99182"
+        val storedMessage = BridgeStoredMessage(
+            roomId = "44".repeat(32),
+            routingId = "44".repeat(32),
+            isDm = false,
+            eventId = "88".repeat(32),
+            senderPubkey = "11".repeat(32),
+            createdAt = 1_700_000_000L,
+            text = storedMessageCanary,
+        )
+        val outboundPublish = StoredOutboundPublish(
+            eventId = "99".repeat(32),
+            eventJson = "{}",
+            relays = listOf("wss://relay.twentyone.ist"),
+            historyMessage = storedMessage,
+        )
 
-        val rendered = listOf(config, bundle, dkg, frostItem).joinToString("\n") { it.toString() }
+        val rendered = listOf(config, bundle, dkg, frostItem, storedMessage, outboundPublish)
+            .joinToString("\n") { it.toString() }
         for (canary in listOf(
             privKeyCanary,
             initPrivCanary,
@@ -64,6 +81,7 @@ class BridgeModelRedactionTest {
             shareCanary,
             nonceCanary,
             payloadCanary,
+            storedMessageCanary,
         )) {
             assertFalse(rendered.contains(canary, ignoreCase = true), "Canary leaked in bridge toString(): $canary")
         }
