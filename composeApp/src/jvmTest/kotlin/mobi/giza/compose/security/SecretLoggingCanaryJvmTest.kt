@@ -16,6 +16,9 @@ import com.vitorpamplona.quartz.nip59Giftwrap.rumors.RumorAssembler
 import com.vitorpamplona.quartz.nip59Giftwrap.seals.SealEvent
 import com.vitorpamplona.quartz.nip59Giftwrap.wraps.GiftWrapEvent
 import com.vitorpamplona.quartz.nipC7Chats.ChatEvent
+import com.vitorpamplona.quartz.utils.Log as QuartzLog
+import com.vitorpamplona.quartz.utils.LogLevel as QuartzLogLevel
+import com.vitorpamplona.quartz.utils.LogSink as QuartzLogSink
 import com.vitorpamplona.quartz.utils.TimeUtils
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.test.AfterTest
@@ -85,12 +88,21 @@ class SecretLoggingCanaryJvmTest {
     private suspend fun withCapturedLogs(block: suspend (CapturingLogWriter) -> Unit) {
         val previousWriters = Logger.config.logWriterList
         val previousMin = Logger.config.minSeverity
+        val previousQuartzSink = QuartzLog.sink
+        val previousQuartzMinLevel = QuartzLog.minLevel
         val capture = CapturingLogWriter()
         Logger.setMinSeverity(Severity.Verbose)
         Logger.setLogWriters(previousWriters + capture)
+        QuartzLog.minLevel = QuartzLogLevel.DEBUG
+        QuartzLog.sink = QuartzLogSink { level, tag, message, throwable ->
+            capture.entries += "[QUARTZ-$level/$tag] $message ${throwable?.message.orEmpty()}"
+            previousQuartzSink.log(level, tag, message, throwable)
+        }
         try {
             block(capture)
         } finally {
+            QuartzLog.sink = previousQuartzSink
+            QuartzLog.minLevel = previousQuartzMinLevel
             Logger.setLogWriters(previousWriters)
             Logger.setMinSeverity(previousMin)
         }
@@ -396,7 +408,11 @@ class SecretLoggingCanaryJvmTest {
     @Test
     fun `R3 - malformed Marmot inner application event exception and logs never expose decrypted plaintext`() = runBlocking {
         val user = KeyPair()
+        val userHex = user.pubKey.toHexKey()
+        val peer = MarmotStandIn()
+        val relay = "wss://relay.example"
         val malformedPlaintextCanary = "CANARY_MALFORMED_MARMOT_PLAINTEXT_73918246"
+        val inboundMalformedCanary = "CANARY_INBOUND_DECRYPTED_NONJSON_84729163"
         val groupEvent = GroupEvent(
             id = "a".repeat(64),
             pubKey = "b".repeat(64),
@@ -412,7 +428,10 @@ class SecretLoggingCanaryJvmTest {
             innerEventJson = "NOT_VALID_JSON:$malformedPlaintextCanary",
         )
 
+        MarmotStandIn.seedProfile(db, userHex, "us")
+
         withCapturedLogs { capture ->
+            // 1. Direct ChatMessage.fromGroupEventResult path
             val thrown = assertFailsWith<mobi.giza.compose.exceptions.MarmotUnprocessableInnerEventException> {
                 ChatMessage.fromGroupEventResult(
                     database = db,
@@ -428,10 +447,24 @@ class SecretLoggingCanaryJvmTest {
                 "MarmotUnprocessableInnerEventException.message",
                 malformedPlaintextCanary,
             )
+
+            // 2. Full inbound MLS decryption + MarmotInboundManager + NostrDao path with malformed inner JSON
+            val routingId = peer.createGroup("malformed-inner-group")
+            peer.inviteApp(db, marmotRepository, user, routingId)
+            val malformedGroupEvent = peer.outbound.buildGroupEventFromBytes(
+                routingId,
+                "NOT_VALID_JSON:$inboundMalformedCanary".encodeToByteArray(),
+            ).signedEvent
+            runCatching {
+                MarmotStandIn.storeInApp(db, user, malformedGroupEvent, relay)
+            }
+
+            val allLogs = capture.entries.joinToString("\n")
             assertNoCanaryLeaked(
-                capture.entries.joinToString("\n"),
-                "Kermit logs on malformed Marmot inner event",
+                allLogs,
+                "Kermit and Quartz logs on malformed Marmot inner event",
                 malformedPlaintextCanary,
+                inboundMalformedCanary,
             )
         }
     }

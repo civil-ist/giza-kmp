@@ -1803,7 +1803,7 @@ abstract class NostrDao(
         // `ChatMessage.applyInnerEvent` files it alongside
         // every other event the group has signed.
         if (groupEventResult is GroupEventResult.ApplicationMessage) {
-            Event.fromJsonOrNull(groupEventResult.innerEventJson)
+            mobi.giza.compose.extensions.parseEventQuietlyOrNull(groupEventResult.innerEventJson)
                 ?.let { innerEvent ->
                     when {
                         // The confederation signing as itself, in its own room.
@@ -1970,7 +1970,7 @@ abstract class NostrDao(
         if (activeKeyPair.privKey != null || signer == null) return null
         if (senderIdentity == activeKeyPair.pubKey.toHexKey()) return null
         val application = groupEventResult as? GroupEventResult.ApplicationMessage ?: return null
-        val inner = Event.fromJsonOrNull(application.innerEventJson) ?: return null
+        val inner = mobi.giza.compose.extensions.parseEventQuietlyOrNull(application.innerEventJson) ?: return null
         val (wrap, filedAs) = when (inner.kind) {
             GiftWrapEvent.KIND -> inner to inner.id
             MarmotDirectMessage.ENVELOPE_KIND -> {

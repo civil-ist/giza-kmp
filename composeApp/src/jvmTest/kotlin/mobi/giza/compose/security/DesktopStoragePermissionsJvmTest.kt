@@ -224,6 +224,78 @@ class DesktopStoragePermissionsJvmTest {
         }
     }
 
+    @Test
+    fun `R13 - post-open SQLite write propagates permission failure and still hardens sidecars on SQL error`() = runBlocking {
+        val root = newTempRoot()
+        val appDir = File(root, "giza-post-open")
+        val db = getRoomDatabase(PlatformDatabaseBuilder.getDatabaseBuilder(PlatformContext(appDir)))
+        try {
+            // 1. Seed initial write so aux.db-wal and aux.db-shm exist.
+            db.nostrEventDao().upsert(
+                NostrEvent(
+                    id = "a".repeat(64),
+                    pubKey = "b".repeat(64),
+                    kind = 1,
+                    tags = emptyArray(),
+                    content = "seed",
+                    sig = "c".repeat(128),
+                )
+            )
+            val walFile = File(appDir, "aux.db-wal")
+            val shmFile = File(appDir, "aux.db-shm")
+            assertTrue(walFile.exists(), "aux.db-wal must exist after initial write")
+
+            // 2. Post-open hardening failure must propagate SecurityException instead of failing open.
+            DesktopStoragePermissions.permissionEnforcerOverrideForTest = { path, _ ->
+                throw SecurityException("Simulated post-open hardening failure on ${path.fileName}")
+            }
+            try {
+                assertFailsWith<SecurityException> {
+                    db.nostrEventDao().upsert(
+                        NostrEvent(
+                            id = "d".repeat(64),
+                            pubKey = "b".repeat(64),
+                            kind = 1,
+                            tags = emptyArray(),
+                            content = "must-fail-closed",
+                            sig = "c".repeat(128),
+                        )
+                    )
+                }
+            } finally {
+                DesktopStoragePermissions.permissionEnforcerOverrideForTest = null
+            }
+
+            // 3. Even when SQLite step() throws a SQL error, post-open hardening still runs in finally.
+            if (supportsPosix(appDir)) {
+                Files.setPosixFilePermissions(walFile.toPath(), PosixFilePermissions.fromString("rw-r--r--"))
+                Files.setPosixFilePermissions(shmFile.toPath(), PosixFilePermissions.fromString("rw-r--r--"))
+
+                val rawDriver = mobi.giza.compose.database.builder.SecureDeleteDriver(
+                    androidx.sqlite.driver.bundled.BundledSQLiteDriver()
+                )
+                val conn = rawDriver.open(File(appDir, "aux.db").absolutePath)
+                try {
+                    val stmt = conn.prepare("INSERT INTO NostrEvent(id) VALUES ('x')")
+                    try {
+                        assertFailsWith<Throwable> {
+                            stmt.step()
+                        }
+                    } finally {
+                        stmt.close()
+                    }
+                } finally {
+                    conn.close()
+                }
+                assertEquals("rw-------", posixPerms(walFile), "aux.db-wal must still be hardened when step() throws")
+                assertEquals("rw-------", posixPerms(shmFile), "aux.db-shm must still be hardened when step() throws")
+            }
+        } finally {
+            DesktopStoragePermissions.permissionEnforcerOverrideForTest = null
+            db.close()
+        }
+    }
+
     private fun supportsPosix(file: File): Boolean =
         Files.getFileAttributeView(file.toPath(), PosixFileAttributeView::class.java) != null
 

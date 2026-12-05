@@ -317,7 +317,7 @@ object MarmotDirectMessage {
     fun wrapInside(envelope: Event): Event? {
         if (envelope.kind != ENVELOPE_KIND) return null
         return try {
-            Event.fromJsonOrNull(envelope.content)?.takeIf { it.kind == GiftWrapEvent.KIND }
+            mobi.giza.compose.extensions.parseEventQuietlyOrNull(envelope.content)?.takeIf { it.kind == GiftWrapEvent.KIND }
         } catch (_: Exception) {
             null
         }
@@ -385,11 +385,11 @@ object MarmotDirectMessage {
         // Do not turn a timeout, rejection, offline signer, or coroutine cancellation into
         // "unreadable": the caller leaves the event unresolved so a later replay can retry.
         val sealJson = signer.nip44Decrypt(wrap.content, wrap.pubKey)
-        val seal = Event.fromJsonOrNull(sealJson) ?: return null
+        val seal = mobi.giza.compose.extensions.parseEventQuietlyOrNull(sealJson) ?: return null
         if (seal.kind != SealEvent.KIND) return null
 
         val rumorJson = signer.nip44Decrypt(seal.content, seal.pubKey)
-        val rumor = Event.fromJsonOrNull(rumorJson) ?: return null
+        val rumor = mobi.giza.compose.extensions.parseEventQuietlyOrNull(rumorJson) ?: return null
         return Opened(seal = seal, rumor = rumor)
     }
 
@@ -399,7 +399,7 @@ object MarmotDirectMessage {
         fromPublicKey: HexKey,
     ): Event? =
         try {
-            Event.fromJsonOrNull(
+            mobi.giza.compose.extensions.parseEventQuietlyOrNull(
                 Nip44.decrypt(
                     payload = ciphertext,
                     privateKey = privateKey,

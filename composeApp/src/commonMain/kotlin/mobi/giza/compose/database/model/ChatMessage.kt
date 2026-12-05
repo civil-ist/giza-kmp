@@ -1174,7 +1174,7 @@ data class ChatMessage(
         ): ChatMessage? {
             return when(groupEventResult) {
                 is GroupEventResult.ApplicationMessage -> {
-                    val event = Event.fromJsonOrNull(groupEventResult.innerEventJson)
+                    val event = mobi.giza.compose.extensions.parseEventQuietlyOrNull(groupEventResult.innerEventJson)
                         ?: throw MarmotUnprocessableInnerEventException(
                             "Unprocessable Marmot inner event " +
                                 "(groupEventId=${groupEvent.id.take(8)}…, " +

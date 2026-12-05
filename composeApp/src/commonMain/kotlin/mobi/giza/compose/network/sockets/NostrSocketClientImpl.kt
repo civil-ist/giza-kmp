@@ -10,16 +10,16 @@ import io.ktor.websocket.close
 import io.ktor.websocket.readReason
 import io.ktor.websocket.readText
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
-import kotlinx.coroutines.flow.onSubscription
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -34,6 +34,7 @@ import okio.InflaterSource
 import okio.buffer
 import okio.use
 import kotlin.concurrent.Volatile
+import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.time.Duration.Companion.seconds
 import kotlin.uuid.ExperimentalUuidApi
@@ -48,6 +49,7 @@ internal class NostrSocketClientImpl(
     private val onSocketConnectionClosed: SocketConnectionClosedCallback? = null,
     private val onSocketConnectionReopened: SocketConnectionReopenedCallback? = null,
     private val inboundByteBudget: RelayInboundByteBudget = RelayInboundByteBudget.shared,
+    inboundDispatchContext: CoroutineContext = Dispatchers.IO,
 ) : NostrSocketClient {
 
     val logger = Logger.withTag("NostrSocketClientImpl")
@@ -61,12 +63,6 @@ internal class NostrSocketClientImpl(
         /** Fraction of the delay added at random. See [reconnectDelay]. */
         private const val RECONNECT_JITTER = 0.25
 
-        /**
-         * How many parsed messages a collector may lag behind before the socket reader waits
-         * for it, in addition to the byte ceilings enforced by [RelayInboundByteBudget].
-         */
-        private const val INBOUND_BUFFER = 64
-
         /** Maximum accepted single WebSocket frame size from a relay (2 MiB). */
         internal const val MAX_FRAME_BYTES: Long = 2L * 1024 * 1024
 
@@ -77,19 +73,13 @@ internal class NostrSocketClientImpl(
     /** Outcome of a connect attempt, so the caller can tell a first connect from a repair. */
     private enum class ConnectOutcome { ALREADY_CONNECTED, OPENED, REOPENED }
 
-    private data class BufferedIncomingMessage(
-        val seq: Long,
+    private data class QueuedInboundMessage(
         val message: NostrIncomingMessage,
+        val lease: RelayInboundByteBudget.Lease,
     )
-
-    private data class InFlightReservation(
-        val seq: Long,
-        val bytes: Long,
-    )
-
-    private class CollectorCursor(var lastCompletedSeq: Long)
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val inboundDispatchScope = CoroutineScope(SupervisorJob() + inboundDispatchContext)
 
     private val wsMutex = Mutex()
     private var wsSession: WebSocketSession? = null
@@ -121,104 +111,65 @@ internal class NostrSocketClientImpl(
     /** Unique key for this socket's slice of [inboundByteBudget]. */
     internal val budgetRelayKey: String = "$socketUrl#${Uuid.generateV4()}"
 
-    private val accountingMutex = Mutex()
-    private var nextSeq: Long = 0L
-    private val activeCollectors = mutableSetOf<CollectorCursor>()
-    private val inFlight = ArrayDeque<InFlightReservation>()
+    /** Test hook invoked right after acquiring a budget lease and before queuing it. */
+    internal var afterBudgetAcquireForTest: (suspend () -> Unit)? = null
+
+    private val queueMutex = Mutex()
+    private val pendingInbound = ArrayDeque<QueuedInboundMessage>()
+    private var dispatcherRunning: Boolean = false
+    private var inboundDispatcherJob: Job? = null
 
     /**
-     * Buffered on purpose, with both count ([INBOUND_BUFFER]) and aggregate-byte
-     * ([RelayInboundByteBudget]) ceilings. Messages are emitted inline on the reader in wire
-     * order; every active collector tracks its last completed sequence so bytes are released
-     * as soon as all active collectors have moved past a message (or cancelled).
+     * Real rendezvous [MutableSharedFlow] exposed via [asSharedFlow] so downstream
+     * `SharedFlow.onSubscription` (such as `RelayPool.sendEventAndAwaitOk`) receives native
+     * `SubscribedFlowCollector` dispatch unchanged. All per-relay count/byte buffering lives in
+     * [pendingInbound] under [inboundByteBudget].
      */
-    private val _incomingEnvelopes = MutableSharedFlow<BufferedIncomingMessage>(
-        extraBufferCapacity = INBOUND_BUFFER,
+    private val _incomingMessages = MutableSharedFlow<NostrIncomingMessage>(
+        replay = 0,
+        extraBufferCapacity = 0,
     )
+    override val incomingMessages: SharedFlow<NostrIncomingMessage> = _incomingMessages.asSharedFlow()
 
-    override val incomingMessages: SharedFlow<NostrIncomingMessage> = object : SharedFlow<NostrIncomingMessage> {
-        override val replayCache: List<NostrIncomingMessage> = emptyList()
-
-        override suspend fun collect(collector: FlowCollector<NostrIncomingMessage>): Nothing {
-            var cursor: CollectorCursor? = null
-            try {
-                _incomingEnvelopes
-                    .onSubscription {
-                        cursor = registerCollector()
+    private suspend fun drainInboundQueue() {
+        var exitedCleanly = false
+        try {
+            while (true) {
+                val next: QueuedInboundMessage = queueMutex.withLock {
+                    if (closedByClient || pendingInbound.isEmpty()) {
+                        dispatcherRunning = false
+                        exitedCleanly = true
+                        return
                     }
-                    .collect { envelope ->
-                        try {
-                            collector.emit(envelope.message)
-                        } finally {
-                            cursor?.let { markCollectorConsumed(it, envelope.seq) }
-                        }
-                    }
-            } finally {
-                cursor?.let { unregisterCollector(it) }
-            }
-        }
-    }
-
-    private suspend fun registerCollector(): CollectorCursor = accountingMutex.withLock {
-        CollectorCursor(lastCompletedSeq = nextSeq).also { activeCollectors.add(it) }
-    }
-
-    private suspend fun markCollectorConsumed(cursor: CollectorCursor, seq: Long) {
-        withContext(NonCancellable) {
-            val released = accountingMutex.withLock {
-                if (seq > cursor.lastCompletedSeq) {
-                    cursor.lastCompletedSeq = seq
+                    pendingInbound.removeFirst()
                 }
-                drainCompletedReservationsLocked()
-            }
-            if (released > 0L) {
-                inboundByteBudget.release(budgetRelayKey, released)
-            }
-        }
-    }
-
-    private suspend fun unregisterCollector(cursor: CollectorCursor) {
-        withContext(NonCancellable) {
-            val released = accountingMutex.withLock {
-                activeCollectors.remove(cursor)
-                drainCompletedReservationsLocked()
-            }
-            if (released > 0L) {
-                inboundByteBudget.release(budgetRelayKey, released)
-            }
-        }
-    }
-
-    private suspend fun cancelReservation(seq: Long) {
-        withContext(NonCancellable) {
-            val released = accountingMutex.withLock {
-                val iterator = inFlight.iterator()
-                var bytes = 0L
-                while (iterator.hasNext()) {
-                    val entry = iterator.next()
-                    if (entry.seq == seq) {
-                        bytes = entry.bytes
-                        iterator.remove()
-                        break
+                try {
+                    if (!closedByClient && _incomingMessages.subscriptionCount.value > 0) {
+                        _incomingMessages.emit(next.message)
                     }
+                } finally {
+                    next.lease.release()
                 }
-                bytes
             }
-            if (released > 0L) {
-                inboundByteBudget.release(budgetRelayKey, released)
+        } finally {
+            if (!exitedCleanly) {
+                clearPendingInboundQueue()
             }
         }
     }
 
-    /** Caller must hold [accountingMutex]. */
-    private fun drainCompletedReservationsLocked(): Long {
-        if (inFlight.isEmpty()) return 0L
-        val minCompletedSeq = activeCollectors.minOfOrNull { it.lastCompletedSeq } ?: nextSeq
-        var released = 0L
-        while (inFlight.isNotEmpty() && inFlight.first().seq <= minCompletedSeq) {
-            released += inFlight.removeFirst().bytes
+    private suspend fun clearPendingInboundQueue() {
+        withContext(NonCancellable) {
+            val drained = queueMutex.withLock {
+                dispatcherRunning = false
+                buildList(pendingInbound.size) {
+                    while (pendingInbound.isNotEmpty()) add(pendingInbound.removeFirst())
+                }
+            }
+            for (item in drained) {
+                item.lease.release()
+            }
         }
-        return released
     }
 
     override suspend fun ensureSocketConnectionOrThrow() {
@@ -434,6 +385,14 @@ internal class NostrSocketClientImpl(
             current
         }
 
+        val dispatcherJob = withContext(NonCancellable) {
+            queueMutex.withLock {
+                inboundDispatcherJob.also { inboundDispatcherJob = null }
+            }
+        }
+        dispatcherJob?.cancel()
+        clearPendingInboundQueue()
+
         reconnectJob?.cancel()
         reconnectJob = null
 
@@ -448,19 +407,20 @@ internal class NostrSocketClientImpl(
     }
 
     /**
-     * Emits inline, on the reader, so messages reach collectors in the order the relay sent
-     * them. Reserves the message's memory footprint against [inboundByteBudget] (both per-relay
-     * and global ceilings) before buffering; bytes are released as soon as all active collectors
-     * have finished processing the message or cancelled.
+     * Enqueues a parsed message under [inboundByteBudget] (per-relay byte/count ceilings and
+     * global byte ceiling) and drains it in wire order into [_incomingMessages].
+     *
+     * Hand-off from the acquired [RelayInboundByteBudget.Lease] to [pendingInbound] (or release
+     * on drop/cancellation) is guaranteed leak-free via [NonCancellable] + `finally`.
      */
     private suspend fun emitIncomingMessage(text: String, wireBytes: Long) {
         val parsed = text.parseIncomingMessage() ?: return
-        val hasSubscribers = accountingMutex.withLock { activeCollectors.isNotEmpty() }
-        if (!hasSubscribers) return
+        if (closedByClient || _incomingMessages.subscriptionCount.value == 0) return
 
         // Account for both wire bytes and in-memory UTF-16 string size without allocating a copy.
         val accountedBytes = maxOf(wireBytes, text.length.toLong() * 2L).coerceAtLeast(1L)
-        if (!inboundByteBudget.acquire(budgetRelayKey, accountedBytes)) {
+        val lease = inboundByteBudget.acquire(budgetRelayKey, accountedBytes)
+        if (lease == null) {
             logger.w {
                 "Dropping incoming message ($accountedBytes bytes) from $socketUrl: " +
                     "exceeds inbound byte budget (${inboundByteBudget.maxPerRelayBytes} B)"
@@ -468,27 +428,42 @@ internal class NostrSocketClientImpl(
             return
         }
 
-        val seq: Long? = accountingMutex.withLock {
-            if (activeCollectors.isEmpty()) {
-                null
-            } else {
-                val assigned = ++nextSeq
-                inFlight.addLast(InFlightReservation(assigned, accountedBytes))
-                assigned
-            }
-        }
-        if (seq == null) {
-            withContext(NonCancellable) {
-                inboundByteBudget.release(budgetRelayKey, accountedBytes)
-            }
-            return
-        }
-
+        var handedOff = false
         try {
-            _incomingEnvelopes.emit(BufferedIncomingMessage(seq, parsed))
-        } catch (t: Throwable) {
-            cancelReservation(seq)
-            throw t
+            afterBudgetAcquireForTest?.invoke()
+            withContext(NonCancellable) {
+                var shouldStartDispatcher = false
+                queueMutex.withLock {
+                    if (!closedByClient && _incomingMessages.subscriptionCount.value > 0) {
+                        pendingInbound.addLast(QueuedInboundMessage(parsed, lease))
+                        handedOff = true
+                        if (!dispatcherRunning) {
+                            dispatcherRunning = true
+                            shouldStartDispatcher = true
+                        }
+                    }
+                }
+                if (shouldStartDispatcher) {
+                    val job = inboundDispatchScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                        drainInboundQueue()
+                    }
+                    val cancelNow = queueMutex.withLock {
+                        if (closedByClient) {
+                            true
+                        } else {
+                            if (job.isActive) inboundDispatcherJob = job
+                            false
+                        }
+                    }
+                    if (cancelNow) {
+                        job.cancel()
+                    }
+                }
+            }
+        } finally {
+            if (!handedOff) {
+                lease.release()
+            }
         }
     }
 

@@ -64,7 +64,7 @@ object InboxWrap {
         if (wrap.kind != KIND || !wrap.verify()) return null
         secrets.forEachIndexed { index, secret ->
             val json = InboxWire.decrypt(wrap.content, InboxWire.conversationKey(secret, wrap.pubKey)) ?: return@forEachIndexed
-            val seal = Event.fromJsonOrNull(json) ?: return@forEachIndexed
+            val seal = mobi.giza.compose.extensions.parseEventQuietlyOrNull(json) ?: return@forEachIndexed
             if (seal.kind == InboxSeal.KIND) return index to seal
         }
         return null

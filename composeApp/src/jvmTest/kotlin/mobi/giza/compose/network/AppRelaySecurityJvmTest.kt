@@ -21,6 +21,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -28,11 +29,16 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.builder.getRoomDatabase
 import mobi.giza.compose.database.model.GroupInboxPublication
@@ -44,15 +50,22 @@ import mobi.giza.compose.managers.GroupInboxPublisher
 import mobi.giza.compose.network.dto.RelayDTO
 import mobi.giza.compose.network.relays.EventPublishTransport
 import mobi.giza.compose.network.relays.NostrPublishResult
+import mobi.giza.compose.network.relays.RelayPool
 import mobi.giza.compose.network.sockets.MAX_WEBSOCKET_INCOMING_QUEUE
 import mobi.giza.compose.network.sockets.MAX_WEBSOCKET_OUTGOING_QUEUE
 import mobi.giza.compose.network.sockets.NostrIncomingMessage
+import mobi.giza.compose.network.sockets.NostrSocketClient
+import mobi.giza.compose.network.sockets.NostrSocketClientFactory
 import mobi.giza.compose.network.sockets.NostrSocketClientImpl
 import mobi.giza.compose.network.sockets.RelayInboundByteBudget
+import mobi.giza.compose.network.sockets.SocketConnectionClosedCallback
+import mobi.giza.compose.network.sockets.SocketConnectionOpenedCallback
+import mobi.giza.compose.network.sockets.SocketConnectionReopenedCallback
 import mobi.giza.compose.network.sockets.configureSocketsWebSockets
 import mobi.giza.compose.network.sockets.defaultSocketsHttpClient
 import mobi.giza.compose.nostr.RelayUrlSecurity
 import mobi.giza.compose.nostr.Relays
+import mobi.giza.compose.repository.CachingImportRepository
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class AppRelaySecurityJvmTest {
@@ -280,15 +293,18 @@ class AppRelaySecurityJvmTest {
             maxPerRelayBytes = 800L, // fits 2 messages per relay
             maxGlobalBytes = 1200L,  // fits 3 messages across all relays combined
         )
+        val testDispatcher = UnconfinedTestDispatcher(testScheduler)
         val relayA = NostrSocketClientImpl(
             wssUrl = "wss://relay-a.example.com",
             httpClient = HttpClient(),
             inboundByteBudget = budget,
+            inboundDispatchContext = testDispatcher,
         )
         val relayB = NostrSocketClientImpl(
             wssUrl = "wss://relay-b.example.com",
             httpClient = HttpClient(),
             inboundByteBudget = budget,
+            inboundDispatchContext = testDispatcher,
         )
 
         val releaseFirstA = CompletableDeferred<Unit>()
@@ -310,13 +326,17 @@ class AppRelaySecurityJvmTest {
         }
 
         try {
-            // 1. Relay A accepts 2 messages (800 B == per-relay ceiling).
+            // 1. First message on Relay A is handed straight into the rendezvous collector (now paused on msg 1);
+            //    messages 2 and 3 fill Relay A's 800 B inbound buffer (msg 2 mid-emit + msg 3 queued).
+            assertTrue(relayA.handleIncomingFrame(Frame.Text(noticePayload)))
+            assertEquals(1, receivedA.size)
+            assertEquals(0L, budget.currentRelayBytes(relayA.budgetRelayKey))
             assertTrue(relayA.handleIncomingFrame(Frame.Text(noticePayload)))
             assertTrue(relayA.handleIncomingFrame(Frame.Text(noticePayload)))
             assertEquals(2 * perMessageBytes, budget.currentRelayBytes(relayA.budgetRelayKey))
             assertEquals(2 * perMessageBytes, budget.currentGlobalBytes())
 
-            // 2. Third message on Relay A exceeds per-relay ceiling (1200 > 800) and suspends.
+            // 2. Fourth message on Relay A exceeds per-relay ceiling (1200 > 800) and suspends.
             val blockedA = launch(UnconfinedTestDispatcher(testScheduler)) {
                 relayA.handleIncomingFrame(Frame.Text(noticePayload))
             }
@@ -324,12 +344,15 @@ class AppRelaySecurityJvmTest {
             assertFalse(blockedA.isCompleted, "Relay A must suspend once its per-relay byte ceiling is reached")
             assertEquals(800L, budget.currentRelayBytes(relayA.budgetRelayKey))
 
-            // 3. Relay B is NOT starved by Relay A and can accept 1 message (global becomes 1200 B == global ceiling).
+            // 3. Relay B is NOT starved by Relay A: msg 1 hands off to collectorB (now paused), and
+            //    msg 2 fills the remaining global headroom (800 + 400 == 1200 B global ceiling).
+            assertTrue(relayB.handleIncomingFrame(Frame.Text(noticePayload)))
+            assertEquals(1, receivedB.size)
             assertTrue(relayB.handleIncomingFrame(Frame.Text(noticePayload)))
             assertEquals(perMessageBytes, budget.currentRelayBytes(relayB.budgetRelayKey))
             assertEquals(1200L, budget.currentGlobalBytes())
 
-            // 4. Second message on Relay B fits per-relay (800 <= 800) but exceeds global ceiling (1600 > 1200) -> suspends.
+            // 4. Third message on Relay B fits per-relay (800 <= 800) but exceeds global ceiling (1600 > 1200) -> suspends.
             val blockedB = launch(UnconfinedTestDispatcher(testScheduler)) {
                 relayB.handleIncomingFrame(Frame.Text(noticePayload))
             }
@@ -341,7 +364,7 @@ class AppRelaySecurityJvmTest {
             releaseFirstA.complete(Unit)
             blockedA.join()
             blockedB.join()
-            assertEquals(3, receivedA.size)
+            assertEquals(4, receivedA.size)
             assertEquals(0L, budget.currentRelayBytes(relayA.budgetRelayKey))
 
             // 6. Cancelling Relay B's stuck collector immediately releases all remaining global bytes.
@@ -353,11 +376,132 @@ class AppRelaySecurityJvmTest {
             // 7. A single message larger than maxPerRelayBytes is dropped cleanly without deadlocking.
             val oversizedForBudget = """["NOTICE","${"z".repeat(600)}"]"""
             assertTrue(relayA.handleIncomingFrame(Frame.Text(oversizedForBudget)))
-            assertEquals(3, receivedA.size, "Single message exceeding per-relay budget must be dropped")
+            assertEquals(4, receivedA.size, "Single message exceeding per-relay budget must be dropped")
             assertEquals(0L, budget.currentGlobalBytes())
         } finally {
             collectorA.cancel()
             collectorB.cancel()
+        }
+    }
+
+    @Test
+    fun `R10 - NostrSocketClientImpl preserves native SharedFlow onSubscription and completes RelayPool publishEvent`() = runTest {
+        val testDispatcher = UnconfinedTestDispatcher(testScheduler)
+        val realSocket = NostrSocketClientImpl(
+            wssUrl = "wss://relay.example.com",
+            httpClient = HttpClient(),
+            inboundByteBudget = RelayInboundByteBudget(),
+            inboundDispatchContext = testDispatcher,
+        )
+
+        // 1. Direct SharedFlow.onSubscription check on real NostrSocketClientImpl.incomingMessages.
+        val subscribed = CompletableDeferred<Unit>()
+        val probeJob = launch(testDispatcher) {
+            realSocket.incomingMessages
+                .onSubscription { subscribed.complete(Unit) }
+                .collect { }
+        }
+        try {
+            withTimeout(1_000) { subscribed.await() }
+        } finally {
+            probeJob.cancel()
+        }
+
+        // 2. End-to-end RelayPool.publishEvent backed by real NostrSocketClientImpl.incomingMessages.
+        val relayUrl = "wss://relay.example.com"
+        val sentEventIds = mutableListOf<String>()
+        val bridgedSocket = object : NostrSocketClient by realSocket {
+            override suspend fun ensureSocketConnectionOrThrow() = Unit
+            override suspend fun sendEVENT(signedEvent: JsonObject) {
+                val id = signedEvent["id"]!!.jsonPrimitive.content
+                sentEventIds += id
+                realSocket.handleIncomingFrame(Frame.Text("""["OK","$id",true,""]"""))
+            }
+        }
+        val factory = object : NostrSocketClientFactory {
+            override fun create(
+                wssUrl: String,
+                incomingCompressionEnabled: Boolean,
+                onSocketConnectionOpened: SocketConnectionOpenedCallback?,
+                onSocketConnectionClosed: SocketConnectionClosedCallback?,
+                onSocketConnectionReopened: SocketConnectionReopenedCallback?,
+            ): NostrSocketClient = bridgedSocket
+        }
+        val pool = RelayPool(
+            nostrSocketClientFactory = factory,
+            cachingImportRepository = CachingImportRepository.NO_OP_CACHING_IMPORT_REPOSITORY,
+            scope = CoroutineScope(testDispatcher),
+        )
+        try {
+            val eventId = "ab".repeat(32)
+            val nostrEvent = NostrEvent(
+                id = eventId,
+                pubKey = "cd".repeat(32),
+                kind = 1,
+                tags = emptyArray(),
+                content = "publish-through-real-socket",
+                sig = "ef".repeat(64),
+            )
+            val result = withTimeout(2_000) {
+                pool.publishEvent(
+                    nostrEvent = nostrEvent,
+                    relays = setOf(RelayDTO(url = relayUrl, read = true, write = true)),
+                ).first()
+            }
+            assertEquals(listOf(eventId), sentEventIds, "RelayPool.publishEvent must invoke sendEVENT after onSubscription fires")
+            assertEquals(null, result.error)
+            val ok = result.result as? NostrIncomingMessage.OkMessage
+            assertTrue(ok != null && ok.success && ok.eventId == eventId)
+        } finally {
+            pool.closePool()
+        }
+    }
+
+    @Test
+    fun `R10 - cancellation after budget acquire and concurrent close never leak global inbound bytes`() = runTest {
+        val testDispatcher = UnconfinedTestDispatcher(testScheduler)
+        val noticePayload = """["NOTICE","${"a".repeat(187)}"]"""
+        val budget = RelayInboundByteBudget(
+            maxPerRelayBytes = 800L,
+            maxGlobalBytes = 800L,
+        )
+        val socket = NostrSocketClientImpl(
+            wssUrl = "wss://relay-cancel.example.com",
+            httpClient = HttpClient(),
+            inboundByteBudget = budget,
+            inboundDispatchContext = testDispatcher,
+        )
+
+        val releaseCollector = CompletableDeferred<Unit>()
+        val collector = launch(testDispatcher) {
+            socket.incomingMessages.collect {
+                releaseCollector.await()
+            }
+        }
+        try {
+            // 1. Deterministic cancellation right after acquire() and before queuing must release the lease.
+            socket.afterBudgetAcquireForTest = {
+                throw CancellationException("simulated cancellation after acquire")
+            }
+            assertFailsWith<CancellationException> {
+                socket.handleIncomingFrame(Frame.Text(noticePayload))
+            }
+            assertEquals(0L, budget.currentRelayBytes(socket.budgetRelayKey), "Cancelled acquire must not leak per-relay bytes")
+            assertEquals(0L, budget.currentGlobalBytes(), "Cancelled acquire must not leak global bytes")
+
+            // 2. Concurrent close() while msg 1 is paused in collector, msg 2 is mid-emit, and msg 3 is queued must release all leases.
+            socket.afterBudgetAcquireForTest = null
+            assertTrue(socket.handleIncomingFrame(Frame.Text(noticePayload)))
+            assertTrue(socket.handleIncomingFrame(Frame.Text(noticePayload)))
+            assertTrue(socket.handleIncomingFrame(Frame.Text(noticePayload)))
+            assertEquals(800L, budget.currentGlobalBytes())
+
+            socket.close()
+            assertEquals(0L, budget.currentRelayBytes(socket.budgetRelayKey), "close() must release all queued and in-flight per-relay bytes")
+            assertEquals(0L, budget.currentGlobalBytes(), "close() must release all global bytes")
+        } finally {
+            releaseCollector.complete(Unit)
+            collector.cancel()
         }
     }
 }

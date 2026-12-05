@@ -158,11 +158,18 @@ object DesktopStoragePermissions {
             for (child in children) {
                 // Skip unrelated child symlinks without traversing or altering their targets.
                 if (Files.isSymbolicLink(child)) continue
-                if (Files.isDirectory(child, LinkOption.NOFOLLOW_LINKS)) {
-                    applyOwnerOnlyPermissions(child, isDirectory = true)
-                    queue.add(child)
-                } else if (Files.isRegularFile(child, LinkOption.NOFOLLOW_LINKS)) {
-                    applyOwnerOnlyPermissions(child, isDirectory = false)
+                try {
+                    if (Files.isDirectory(child, LinkOption.NOFOLLOW_LINKS)) {
+                        applyOwnerOnlyPermissions(child, isDirectory = true)
+                        queue.add(child)
+                    } else if (Files.isRegularFile(child, LinkOption.NOFOLLOW_LINKS)) {
+                        applyOwnerOnlyPermissions(child, isDirectory = false)
+                    }
+                } catch (err: SecurityException) {
+                    // Tolerate only a non-symlink child that vanished concurrently between listing and chmod.
+                    if (Files.isSymbolicLink(child) || Files.exists(child, LinkOption.NOFOLLOW_LINKS)) {
+                        throw err
+                    }
                 }
             }
         }

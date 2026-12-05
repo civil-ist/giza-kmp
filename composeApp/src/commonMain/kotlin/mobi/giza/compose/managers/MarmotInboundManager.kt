@@ -424,7 +424,7 @@ object MarmotInboundManager {
                 // neither still has no author and still fails the comparison.
                 val innerAuthor: Pair<Int, HexKey>? = MarmotAppEvent.decodeOrNull(innerJson)
                     ?.let { it.kind to it.pubKey }
-                    ?: Event.fromJsonOrNull(innerJson)?.let { it.kind to it.pubKey }
+                    ?: mobi.giza.compose.extensions.parseEventQuietlyOrNull(innerJson)?.let { it.kind to it.pubKey }
                 logger.d("innerAuthor: $innerAuthor")
 
                 if (innerAuthor != null) {
