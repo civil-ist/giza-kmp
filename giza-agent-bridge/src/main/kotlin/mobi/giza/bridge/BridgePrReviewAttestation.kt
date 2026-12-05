@@ -104,6 +104,24 @@ internal object BridgePrReviewAttestation {
         return "$owner/$repo"
     }
 
+    /**
+     * Re-verifies a queued `kind:31981` event against the profile's current [allowedRepos] before
+     * every durable replay so revoking a repository from `pr_review_allowed_repos` immediately
+     * prevents previously queued reviews from publishing on restart or reconnect.
+     */
+    internal fun isAuthorizedForReplay(event: Event, allowedRepos: Set<String>): Boolean {
+        if (event.kind != KIND) return true
+        if (allowedRepos.isEmpty()) return false
+        val repoTag = event.tags.firstOrNull { it.size >= 2 && it[0] == "repo" }?.get(1)
+        val parsedTagRepo = validateRepoSlugOrNull(repoTag) ?: return false
+        if (allowedRepos.none { it.equals(parsedTagRepo, ignoreCase = true) }) return false
+        val body = runCatching { compactJson.decodeFromString<PrReviewAttestationContent>(event.content) }.getOrNull()
+            ?: return false
+        val parsedBodyRepo = validateRepoSlugOrNull(body.repo) ?: return false
+        if (!parsedBodyRepo.equals(parsedTagRepo, ignoreCase = true)) return false
+        return allowedRepos.any { it.equals(parsedBodyRepo, ignoreCase = true) }
+    }
+
     private fun isValidRepoSegment(segment: String): Boolean {
         if (!REPO_SEGMENT_REGEX.matches(segment)) return false
         if (segment == "." || segment == ".." || segment.contains("..")) return false

@@ -354,7 +354,13 @@ class BridgeIpcServer(
                     })
                     continue
                 }
-                val id = req["id"]?.jsonPrimitive?.contentOrNull
+                val id = req["id"]?.takeUnless { it is JsonNull }?.let {
+                    runCatching { it.jsonPrimitive }.getOrNull()?.contentOrNull
+                }
+                if (id != null && id.toByteArray(StandardCharsets.UTF_8).size > MAX_IPC_ID_BYTES) {
+                    sendResponse(writer, writeMutex, errorJson(null, "IPC request id exceeds $MAX_IPC_ID_BYTES byte bound"))
+                    continue
+                }
                 val op = req["op"]?.jsonPrimitive?.contentOrNull ?: req["type"]?.jsonPrimitive?.contentOrNull
                 var subscribedSink: SubscriberSink? = null
                 val response = when (op) {
@@ -501,22 +507,41 @@ class BridgeIpcServer(
         return runCatching {
             val localNamesByPubkey = engines.values.associate { it.pubkeyHex to it.config.name }
             val rooms = engine.listRooms(localNamesByPubkey)
+            val envelopeBytes = buildJsonObject {
+                if (id != null) put("id", id)
+                put("ok", true)
+                put("truncated", true)
+                put("rooms", buildJsonArray {})
+            }.toString().toByteArray(StandardCharsets.UTF_8).size
+            val payloadBudget = (MAX_LIST_RESPONSE_BYTES - envelopeBytes).coerceAtLeast(0)
             val packed = ArrayList<JsonElement>(rooms.size)
             var bytesUsed = 0
             var truncatedByBytes = false
             for (room in rooms) {
                 var elem = json.encodeToJsonElement(room)
-                var elemBytes = elem.toString().toByteArray(StandardCharsets.UTF_8).size + 1
-                if (elemBytes > MAX_LIST_MESSAGES_RESPONSE_BYTES) {
+                var elemBytes = elem.toString().toByteArray(StandardCharsets.UTF_8).size + (if (packed.isEmpty()) 0 else 1)
+                if (elemBytes > payloadBudget) {
                     val trimmedRoom = room.copy(
                         description = room.description?.take(512),
+                        relays = room.relays.take(8),
                         members = room.members.take(128),
                     )
                     elem = json.encodeToJsonElement(trimmedRoom)
-                    elemBytes = elem.toString().toByteArray(StandardCharsets.UTF_8).size + 1
+                    elemBytes = elem.toString().toByteArray(StandardCharsets.UTF_8).size + (if (packed.isEmpty()) 0 else 1)
                     truncatedByBytes = true
                 }
-                if (packed.isNotEmpty() && bytesUsed + elemBytes > MAX_LIST_MESSAGES_RESPONSE_BYTES) {
+                if (elemBytes > payloadBudget) {
+                    val minimalRoom = room.copy(
+                        name = room.name?.take(128),
+                        description = null,
+                        relays = room.relays.take(4),
+                        members = emptyList(),
+                    )
+                    elem = json.encodeToJsonElement(minimalRoom)
+                    elemBytes = elem.toString().toByteArray(StandardCharsets.UTF_8).size + (if (packed.isEmpty()) 0 else 1)
+                    truncatedByBytes = true
+                }
+                if (bytesUsed + elemBytes > payloadBudget) {
                     truncatedByBytes = true
                     break
                 }
@@ -567,22 +592,33 @@ class BridgeIpcServer(
                 limit = limit,
                 includeNotices = includeNotices,
             )
-            // Keep the single JSON-lines response safely below the 64 KiB IPC frame bound by
-            // packing the newest matching messages first and flipping `truncated = true` if older
-            // messages do not fit within MAX_LIST_MESSAGES_RESPONSE_BYTES.
+            // Keep the complete serialized JSON-lines response (including caller id + envelope)
+            // strictly within MAX_LIST_RESPONSE_BYTES (<= 64 KiB including newline) by packing
+            // the newest matching messages first and setting `truncated = true` if older entries
+            // do not fit.
+            val normalizedRoomId = roomId.trim().lowercase()
+            val envelopeBytes = buildJsonObject {
+                if (id != null) put("id", id)
+                put("ok", true)
+                put("room_id", normalizedRoomId)
+                put("truncated", true)
+                put("messages", buildJsonArray {})
+            }.toString().toByteArray(StandardCharsets.UTF_8).size
+            val payloadBudget = (MAX_LIST_RESPONSE_BYTES - envelopeBytes).coerceAtLeast(0)
             val packedReversed = ArrayList<JsonElement>(result.messages.size)
             var bytesUsed = 0
             var truncatedByBytes = false
             for (msg in result.messages.asReversed()) {
+                val sep = if (packedReversed.isEmpty()) 0 else 1
                 var elem = json.encodeToJsonElement(msg)
-                var elemBytes = elem.toString().toByteArray(StandardCharsets.UTF_8).size + 1
-                if (elemBytes > MAX_LIST_MESSAGES_RESPONSE_BYTES) {
+                var elemBytes = elem.toString().toByteArray(StandardCharsets.UTF_8).size + sep
+                if (elemBytes > payloadBudget) {
                     val clipped = msg.copy(text = msg.text.take(4096) + "…")
                     elem = json.encodeToJsonElement(clipped)
-                    elemBytes = elem.toString().toByteArray(StandardCharsets.UTF_8).size + 1
+                    elemBytes = elem.toString().toByteArray(StandardCharsets.UTF_8).size + sep
                     truncatedByBytes = true
                 }
-                if (packedReversed.isNotEmpty() && bytesUsed + elemBytes > MAX_LIST_MESSAGES_RESPONSE_BYTES) {
+                if (bytesUsed + elemBytes > payloadBudget) {
                     truncatedByBytes = true
                     break
                 }
@@ -593,7 +629,7 @@ class BridgeIpcServer(
             buildJsonObject {
                 if (id != null) put("id", id)
                 put("ok", true)
-                put("room_id", roomId.trim().lowercase())
+                put("room_id", normalizedRoomId)
                 put("truncated", result.truncated || truncatedByBytes)
                 put("messages", buildJsonArray { packedReversed.forEach { add(it) } })
             }
@@ -951,7 +987,8 @@ class BridgeIpcServer(
 
     companion object {
         private const val MAX_LINE_BYTES = 64 * 1024
-        internal const val MAX_LIST_MESSAGES_RESPONSE_BYTES = 56 * 1024
+        internal const val MAX_IPC_ID_BYTES = 256
+        internal const val MAX_LIST_RESPONSE_BYTES = MAX_LINE_BYTES - 1
         internal const val SUBSCRIBER_QUEUE_CAPACITY = 256
         internal const val DEFAULT_SUBSCRIBER_ACK_TIMEOUT_MS = 2_000L
         private val CANONICAL_PROFILE_NAME_REGEX = Regex("^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$")

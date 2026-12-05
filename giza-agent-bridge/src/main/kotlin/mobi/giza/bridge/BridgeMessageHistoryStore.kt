@@ -83,6 +83,7 @@ class BridgeMessageHistoryStore(
     }
     private val historyFile: Path = stateDir.resolve("message-history.json")
     private var state: PersistedMessageHistory = load()
+    internal var onBeforePersist: (() -> Unit)? = null
 
     init {
         require(maxRooms >= 1) { "maxRooms must be positive" }
@@ -98,12 +99,13 @@ class BridgeMessageHistoryStore(
         return runCatching {
             json.decodeFromString<PersistedMessageHistory>(Files.readString(historyFile))
         }.getOrElse { err ->
-            logger.w("Recovering from corrupt disposable message-history.json: ${err.message}")
+            logger.w("Recovering from corrupt disposable message-history.json (${err::class.simpleName ?: "Exception"})")
             PersistedMessageHistory()
         }
     }
 
     private fun persist(nextState: PersistedMessageHistory) {
+        onBeforePersist?.invoke()
         BridgeDurableFiles.atomicWriteDurable(
             dir = stateDir,
             target = historyFile,

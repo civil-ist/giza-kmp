@@ -25,6 +25,7 @@ import com.vitorpamplona.quartz.nipC7Chats.ChatEvent
 import com.vitorpamplona.quartz.utils.TimeUtils
 import java.io.BufferedReader
 import java.io.BufferedWriter
+import java.io.IOException
 import java.net.StandardProtocolFamily
 import java.net.UnixDomainSocketAddress
 import java.nio.channels.Channels
@@ -591,10 +592,21 @@ class BridgeHistoryAndPrReviewTest {
                 )
                 assertTrue(sendResp["ok"]!!.jsonPrimitive.boolean, "send big-$i failed: $sendResp")
             }
+            // Oversized caller id (> 256 bytes) is rejected cleanly.
+            val oversizedIdResp = ipcCall(
+                socketPath,
+                buildJsonObject {
+                    put("id", "x".repeat(BridgeIpcServer.MAX_IPC_ID_BYTES + 1))
+                    put("op", "list_rooms")
+                    put("profile", "pr-kimi")
+                },
+            )
+            assertFalse(oversizedIdResp["ok"]!!.jsonPrimitive.boolean)
+
             val packedResp = ipcCall(
                 socketPath,
                 buildJsonObject {
-                    put("id", "lm-big")
+                    put("id", "i".repeat(BridgeIpcServer.MAX_IPC_ID_BYTES))
                     put("op", "list_messages")
                     put("profile", "pr-kimi")
                     put("room_id", roomId)
@@ -849,6 +861,137 @@ class BridgeHistoryAndPrReviewTest {
             assertEquals(1, drained)
             assertEquals(0, engine.stateStore.pendingProtocolPublishCount())
             assertTrue(transport.published.any { it.kind == BridgePrReviewAttestation.KIND && it.verify() })
+            engine.stop()
+
+            // 4) Timeout -> revoke pr_review_allowed_repos -> cold restart -> flush MUST publish zero kind:31981 events.
+            val revokeDir = stateDir.resolve("revoke-replay")
+            val preRevokeTransport = RecordingTransport().apply {
+                nextOutcome = BridgePublishOutcome(
+                    acceptedCount = 0,
+                    timedOutCount = 1,
+                    relayResults = listOf(
+                        BridgeRelayPublishResult("wss://relay.twentyone.ist", BridgeRelayPublishStatus.AMBIGUOUS, "ok-timeout"),
+                    ),
+                )
+            }
+            val preRevokeEngine = BridgeProfileEngine(
+                config = BridgeProfileConfig(
+                    name = "pr-glm",
+                    privateKeyHex = privHex,
+                    relays = listOf("wss://relay.twentyone.ist"),
+                    allowedUsersHex = setOf(adminPub),
+                    allowedGroupsHex = emptySet(),
+                    stateDir = revokeDir,
+                    prReviewAllowedRepos = setOf("civil-ist/giza-kmp"),
+                ),
+                transport = preRevokeTransport,
+                onInboundMessage = { true },
+            )
+            assertFailsWith<IllegalStateException> {
+                preRevokeEngine.publishPrReview(
+                    BridgePrReviewRequest(
+                        repo = "civil-ist/giza-kmp",
+                        pr = 32,
+                        commit = commitSha,
+                        verdict = "approve",
+                        panel = panelPub,
+                        summary = "Queued before repo revocation",
+                    ),
+                )
+            }
+            assertEquals(1, preRevokeEngine.stateStore.pendingProtocolPublishCount())
+            preRevokeEngine.stop()
+
+            val postRevokeTransport = RecordingTransport()
+            val postRevokeEngine = BridgeProfileEngine(
+                config = BridgeProfileConfig(
+                    name = "pr-glm",
+                    privateKeyHex = privHex,
+                    relays = listOf("wss://relay.twentyone.ist"),
+                    allowedUsersHex = setOf(adminPub),
+                    allowedGroupsHex = emptySet(),
+                    stateDir = revokeDir,
+                    prReviewAllowedRepos = emptySet(),
+                ),
+                transport = postRevokeTransport,
+                onInboundMessage = { true },
+            )
+            postRevokeEngine.start()
+            val revokedDrained = postRevokeEngine.flushPendingPublishes()
+            assertEquals(0, revokedDrained)
+            assertEquals(0, postRevokeEngine.stateStore.pendingProtocolPublishCount())
+            assertTrue(
+                postRevokeTransport.published.none { it.kind == BridgePrReviewAttestation.KIND },
+                "Revoked kind:31981 review must never publish on cold-restart replay",
+            )
+            postRevokeEngine.stop()
+        } finally {
+            stateDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun outboundHistoryWriteFailureRetainsOutboxAndRecoversAcrossColdRestart() = runBlocking {
+        val stateDir = Files.createTempDirectory("giza-history-crash-recovery-test")
+        try {
+            val admin = NostrSignerInternal(KeyPair())
+            val coReviewer = NostrSignerInternal(KeyPair())
+            val agentKey = KeyPair()
+            val agentPrivHex = agentKey.privKey!!.toHexKey()
+            val agentPubHex = NostrSignerInternal(agentKey).pubKey.lowercase()
+
+            val group = CurrentProfileGroupFactory.createGroup(
+                signer = admin,
+                nostrGroupId = RandomInstance.bytes(32),
+                relays = listOf("wss://relay.twentyone.ist"),
+                profile = GroupProfileV1(name = "Recovery Room", description = ""),
+            )
+            group.addMember(CurrentProfileGroupFactory.createKeyPackage(coReviewer).keyPackage.toTlsBytes())
+            val roomId = group.roomId().lowercase()
+
+            val cfg = BridgeProfileConfig(
+                name = "pr-kimi",
+                privateKeyHex = agentPrivHex,
+                relays = listOf("wss://relay.twentyone.ist"),
+                allowedUsersHex = setOf(admin.pubKey.lowercase()),
+                allowedGroupsHex = setOf(roomId),
+                stateDir = stateDir,
+            )
+
+            // 1) Join room and simulate a history-write failure AFTER relay acceptance on the direct path.
+            val t1 = RecordingTransport()
+            val e1 = BridgeProfileEngine(config = cfg, transport = t1, onInboundMessage = { true })
+            e1.start()
+            val kpEvent = t1.published.filterIsInstance<KeyPackageEvent>().last()
+            val welcomeBytes = group.addMember(kpEvent.decodedKeyPackageTlsBytes()).welcomeBytes!!
+            val wrap = buildGiftWrappedWelcome(admin, agentPubHex, welcomeBytes, kpEvent.id, listOf("wss://relay.twentyone.ist"))
+            assertNotNull(e1.handleGiftWrap(wrap))
+
+            e1.historyStore.onBeforePersist = { throw IOException("simulated history I/O failure on direct path") }
+            assertFailsWith<IOException> {
+                e1.sendMessageWithReceipt(roomId = roomId, text = "Must survive direct history failure")
+            }
+            // Outbox recovery copy must still exist because history persistence failed before outbox deletion.
+            assertEquals(1, e1.stateStore.pendingChatPublishCount())
+            assertEquals(0, e1.listMessages(roomId).messages.size)
+            e1.stop()
+
+            // 2) Cold-restart a brand-new engine: simulate a transient history-write failure on replay too.
+            val t2 = RecordingTransport()
+            val e2 = BridgeProfileEngine(config = cfg, transport = t2, onInboundMessage = { true })
+            e2.historyStore.onBeforePersist = { throw IOException("simulated history I/O failure on replay") }
+            e2.start()
+            assertEquals(1, e2.stateStore.pendingChatPublishCount())
+            assertEquals(0, e2.listMessages(roomId).messages.size)
+
+            // 3) Clear fault and flush again: history is recorded and outbox row is cleaned up.
+            e2.historyStore.onBeforePersist = null
+            assertEquals(1, e2.flushPendingPublishes())
+            assertEquals(0, e2.stateStore.pendingChatPublishCount())
+            val recovered = e2.listMessages(roomId).messages
+            assertEquals(1, recovered.size)
+            assertEquals("Must survive direct history failure", recovered[0].text)
+            e2.stop()
         } finally {
             stateDir.toFile().deleteRecursively()
         }

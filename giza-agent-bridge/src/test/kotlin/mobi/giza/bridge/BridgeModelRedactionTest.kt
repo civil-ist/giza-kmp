@@ -62,8 +62,15 @@ class BridgeModelRedactionTest {
             createdAt = 1_700_000_000L,
             text = storedMessageCanary,
         )
+        val outboundPublish = StoredOutboundPublish(
+            eventId = "99".repeat(32),
+            eventJson = "{}",
+            relays = listOf("wss://relay.twentyone.ist"),
+            historyMessage = storedMessage,
+        )
 
-        val rendered = listOf(config, bundle, dkg, frostItem, storedMessage).joinToString("\n") { it.toString() }
+        val rendered = listOf(config, bundle, dkg, frostItem, storedMessage, outboundPublish)
+            .joinToString("\n") { it.toString() }
         for (canary in listOf(
             privKeyCanary,
             initPrivCanary,

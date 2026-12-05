@@ -380,6 +380,16 @@ class BridgeProfileEngine(
                     mutex.withLock { if (!stopped) stateStore.removePendingPublish(item.eventId) }
                     continue
                 }
+                if (ev.kind == BridgePrReviewAttestation.KIND &&
+                    !BridgePrReviewAttestation.isAuthorizedForReplay(ev, config.prReviewAllowedRepos)
+                ) {
+                    logger.w(
+                        "Dropping queued kind:31981 PR review ${item.eventId.take(8)}…: " +
+                            "repository is no longer authorized in pr_review_allowed_repos",
+                    )
+                    mutex.withLock { if (!stopped) stateStore.removePendingPublish(item.eventId) }
+                    continue
+                }
                 val relays = BridgeRelayUrlPolicy.resolveAllowedRelaysOrDefault(
                     requestedRelays = item.relays,
                     fallbackRelays = config.relays,
@@ -416,17 +426,34 @@ class BridgeProfileEngine(
                 }
                 val outcome = transport.publishWithOutcome(ev, relays, signer = signer)
                 val remaining = resolveRemainingRetryRelays(relays, outcome, retainOnOpaqueZero = true)
+                var historyRecordFailed = false
                 mutex.withLock {
                     if (!stopped) {
-                        stateStore.updatePendingPublishRelays(item.eventId, remaining)
+                        // Persist history BEFORE removing/updating the outbox row so a crash or
+                        // history I/O failure retains the outbox recovery copy for the next retry
+                        // (`historyStore.record` is idempotent by event_id).
                         if (outcome.acceptedCount > 0 && item.historyMessage != null) {
                             val activeRoomIds = stateStore.allRooms().mapTo(HashSet()) { it.roomId }
-                            historyStore.record(item.historyMessage, activeRoomIds = activeRoomIds)
+                            try {
+                                historyStore.record(item.historyMessage, activeRoomIds = activeRoomIds)
+                            } catch (err: Throwable) {
+                                historyRecordFailed = true
+                                logger.w(
+                                    "Retaining outbox row ${item.eventId.take(8)}… after history persistence failure " +
+                                        "(${err::class.simpleName ?: "Exception"})",
+                                )
+                            }
                         }
-                        if (outcome.acceptedCount <= 0 && remaining.isEmpty() && item.approvalPrompt != null) {
-                            stateStore.removeUnsettledApprovalPrompt(item.approvalPrompt.promptEventId)
+                        if (!historyRecordFailed) {
+                            stateStore.updatePendingPublishRelays(item.eventId, remaining)
+                            if (outcome.acceptedCount <= 0 && remaining.isEmpty() && item.approvalPrompt != null) {
+                                stateStore.removeUnsettledApprovalPrompt(item.approvalPrompt.promptEventId)
+                            }
                         }
                     }
+                }
+                if (historyRecordFailed) {
+                    continue
                 }
                 if (outcome.acceptedCount > 0) {
                     accepted += 1
@@ -1848,11 +1875,13 @@ class BridgeProfileEngine(
         val remainingRelays = resolveRemainingRetryRelays(relays, outcome, retainOnOpaqueZero = false)
         mutex.withLock {
             if (!stopped) {
-                stateStore.updatePendingPublishRelays(sent.groupEvent.id, remainingRelays)
+                // Record history BEFORE deleting/updating the outbox row so a crash or history
+                // write failure retains the outbox recovery copy for idempotent replay.
                 if (outcome.acceptedCount > 0 && sentHistoryRecord != null) {
                     val activeRoomIds = stateStore.allRooms().mapTo(HashSet()) { it.roomId }
                     historyStore.record(sentHistoryRecord, activeRoomIds = activeRoomIds)
                 }
+                stateStore.updatePendingPublishRelays(sent.groupEvent.id, remainingRelays)
             }
         }
         if (outcome.acceptedCount <= 0) {
