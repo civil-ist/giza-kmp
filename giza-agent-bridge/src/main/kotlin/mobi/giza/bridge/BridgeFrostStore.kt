@@ -58,6 +58,7 @@ data class StoredDkgSession(
     @SerialName("public_shares") val publicShares: List<String> = emptyList(),
     @SerialName("derived_room_id") val derivedRoomId: String? = null,
     @SerialName("failure_reason") val failureReason: String? = null,
+    @SerialName("proposal_sent") val proposalSent: Boolean = true,
 ) {
     /** 0-based ChillDKG / FROST participant ID map keyed by lowercase Nostr pubkey. */
     fun participantIds(): Map<String, Int> {
@@ -104,6 +105,8 @@ data class StoredFrostSession(
     val declines: Map<String, String> = emptyMap(),
     @SerialName("signed_events_json") val signedEventsJson: List<String> = emptyList(),
     @SerialName("failure_reason") val failureReason: String? = null,
+    @SerialName("proposal_sent") val proposalSent: Boolean = true,
+    @SerialName("signer_set_sent") val signerSetSent: Boolean = true,
 ) {
     fun declinesThatAbandon(): Int = (participantCount - threshold) + 1
 }
@@ -211,6 +214,12 @@ class BridgeFrostStore(
         persist()
     }
 
+    fun deleteDkg(sessionId: String) {
+        if (snapshot.dkgSessions.remove(sessionId) != null) {
+            persist()
+        }
+    }
+
     fun getFrost(sessionId: String): StoredFrostSession? = snapshot.frostSessions[sessionId]
 
     fun allFrost(): List<StoredFrostSession> = snapshot.frostSessions.values.toList()
@@ -218,6 +227,12 @@ class BridgeFrostStore(
     fun saveFrost(session: StoredFrostSession) {
         snapshot.frostSessions[session.id] = session
         persist()
+    }
+
+    fun deleteFrost(sessionId: String) {
+        if (snapshot.frostSessions.remove(sessionId) != null) {
+            persist()
+        }
     }
 
     fun stashPendingDkg(sessionId: String, rumor: StoredPendingRumor): Boolean =

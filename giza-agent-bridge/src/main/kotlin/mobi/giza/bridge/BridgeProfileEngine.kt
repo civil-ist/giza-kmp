@@ -434,9 +434,12 @@ class BridgeProfileEngine(
                     )
                 }
             }
-            val (nextPublishes, nextNotes) = if (accepted > 0 && !stopped) {
+            // Resume any deferred DKG/FROST ceremonies after EVERY completed flush pass whenever
+            // protocol outbox capacity is available — including empty-outbox restarts and
+            // rejection-only drains where accepted == 0.
+            val (nextPublishes, nextNotes) = if (!stopped) {
                 mutex.withLock {
-                    if (stopped) {
+                    if (stopped || stateStore.pendingProtocolPublishCount() >= maxPendingOutboundProtocol) {
                         emptyList<Pair<Event, List<String>>>() to emptyList<BridgeFrostNotification>()
                     } else {
                         ensureRestoredLocked()
@@ -1421,33 +1424,56 @@ class BridgeProfileEngine(
         notes: List<BridgeFrostNotification>,
     ) {
         withActiveSideEffectOrDefault(Unit) {
-            for ((ev, rawRelays) in toPublish) {
-                if (stopped) return@withActiveSideEffectOrDefault
-                val relays = BridgeRelayUrlPolicy.resolveAllowedRelaysOrDefault(
-                    requestedRelays = rawRelays,
-                    fallbackRelays = config.relays,
-                    maxCount = BridgeRelayUrlPolicy.MAX_RELAYS_PER_PUBLISH,
-                )
-                if (relays.isEmpty()) {
-                    logger.w(
-                        "Skipping publish of ${ev.id.take(8)}… (kind=${ev.kind}): " +
-                            "all requested target relays were rejected by relay URL policy",
+            var currentPublishes = toPublish
+            var currentNotes = notes
+            while (!stopped) {
+                var drainedAny = false
+                for ((ev, rawRelays) in currentPublishes) {
+                    if (stopped) return@withActiveSideEffectOrDefault
+                    val relays = BridgeRelayUrlPolicy.resolveAllowedRelaysOrDefault(
+                        requestedRelays = rawRelays,
+                        fallbackRelays = config.relays,
+                        maxCount = BridgeRelayUrlPolicy.MAX_RELAYS_PER_PUBLISH,
                     )
-                    continue
+                    if (relays.isEmpty()) {
+                        logger.w(
+                            "Skipping publish of ${ev.id.take(8)}… (kind=${ev.kind}): " +
+                                "all requested target relays were rejected by relay URL policy",
+                        )
+                        continue
+                    }
+                    val outcome = transport.publishWithOutcome(ev, relays, signer = signer)
+                    val remaining = resolveRemainingRetryRelays(relays, outcome, retainOnOpaqueZero = true)
+                    mutex.withLock {
+                        if (!stopped) {
+                            stateStore.updatePendingPublishRelays(ev.id, remaining)
+                            if (remaining.isEmpty()) drainedAny = true
+                        }
+                    }
+                    if (remaining.isNotEmpty()) {
+                        logger.w(
+                            "Event ${ev.id.take(8)}… (kind=${ev.kind}) retained in durable outbox for " +
+                                "${remaining.size} relay(s)",
+                        )
+                    }
                 }
-                val outcome = transport.publishWithOutcome(ev, relays, signer = signer)
-                val remaining = resolveRemainingRetryRelays(relays, outcome, retainOnOpaqueZero = true)
-                mutex.withLock { if (!stopped) stateStore.updatePendingPublishRelays(ev.id, remaining) }
-                if (remaining.isNotEmpty()) {
-                    logger.w(
-                        "Event ${ev.id.take(8)}… (kind=${ev.kind}) retained in durable outbox for " +
-                            "${remaining.size} relay(s)",
-                    )
+                for (note in currentNotes) {
+                    if (stopped) return@withActiveSideEffectOrDefault
+                    onFrostNotification(note)
                 }
-            }
-            for (note in notes) {
-                if (stopped) return@withActiveSideEffectOrDefault
-                onFrostNotification(note)
+                if (stopped || !drainedAny) break
+                val (nextPublishes, nextNotes) = mutex.withLock {
+                    if (stopped || stateStore.pendingProtocolPublishCount() >= maxPendingOutboundProtocol) {
+                        emptyList<Pair<Event, List<String>>>() to emptyList<BridgeFrostNotification>()
+                    } else {
+                        ensureRestoredLocked()
+                        frostEngine.resumePendingCeremonies()
+                        drainOutboundPublishesLocked() to drainFrostNotificationsLocked()
+                    }
+                }
+                if (nextPublishes.isEmpty() && nextNotes.isEmpty()) break
+                currentPublishes = nextPublishes
+                currentNotes = nextNotes
             }
         }
     }

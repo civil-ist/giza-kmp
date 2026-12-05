@@ -203,10 +203,13 @@ internal class BridgeSubscriptionDispatcher(
 ) {
     private val logger = Logger.withTag("BridgeSubscriptionDispatcher")
     private val channel = Channel<Event>(capacity = capacity)
-    private val pendingCount = AtomicInteger(0)
-    private val overflowed = AtomicBoolean(false)
-    private val drainMutex = Mutex()
+    private val stateLock = Any()
+    private var pendingCount: Int = 0
+    private var overflowed: Boolean = false
+    private var overflowEpoch: Long = 0L
     private var drainedSignal: CompletableDeferred<Unit> = CompletableDeferred<Unit>().apply { complete(Unit) }
+
+    internal var beforeEnqueueCommitForTest: (() -> Unit)? = null
 
     private val workerJob: Job = scope.launch {
         for (event in channel) {
@@ -215,69 +218,87 @@ internal class BridgeSubscriptionDispatcher(
             } catch (err: Exception) {
                 logger.e("Error handling dispatched event ${event.id.take(8)}…", err)
             } finally {
-                if (pendingCount.decrementAndGet() == 0) {
-                    drainMutex.withLock {
-                        if (pendingCount.get() == 0) {
-                            drainedSignal.complete(Unit)
-                        }
-                    }
+                val signalToComplete = synchronized(stateLock) {
+                    pendingCount -= 1
+                    if (pendingCount == 0) drainedSignal else null
                 }
+                signalToComplete?.complete(Unit)
             }
         }
     }
 
     /**
-     * Attempts to enqueue [event] in FIFO order. Returns `true` if queued, or `false` if the
-     * queue is saturated or already latched in overflow (in which case [onOverflow] is invoked
-     * once to close the relay stream for lossless catch-up replay).
+     * Attempts to enqueue [event] in FIFO order. Linearizes overflow/epoch/session validation,
+     * `channel.trySend`, and `pendingCount` acquisition under [stateLock] (invoking [onOverflow]
+     * strictly outside the lock) so a producer that entered before an overflow/drain/reset cycle
+     * can never enqueue a stale pre-reset event after the latch clears.
      */
-    fun tryEnqueue(event: Event): Boolean {
-        if (overflowed.get()) return false
-        pendingCount.incrementAndGet()
-        if (drainMutex.tryLock()) {
-            try {
-                if (drainedSignal.isCompleted) {
-                    drainedSignal = CompletableDeferred()
+    fun tryEnqueue(
+        event: Event,
+        isSessionActive: () -> Boolean = { true },
+    ): Boolean {
+        val entryEpoch = synchronized(stateLock) {
+            if (overflowed || !isSessionActive()) return false
+            overflowEpoch
+        }
+        beforeEnqueueCommitForTest?.invoke()
+        var invokeOverflow = false
+        val enqueued = synchronized(stateLock) {
+            if (overflowed || overflowEpoch != entryEpoch || !isSessionActive()) {
+                false
+            } else {
+                val sent = channel.trySend(event)
+                if (sent.isSuccess) {
+                    pendingCount += 1
+                    if (drainedSignal.isCompleted) {
+                        drainedSignal = CompletableDeferred()
+                    }
+                    true
+                } else {
+                    if (!overflowed) {
+                        overflowed = true
+                        overflowEpoch += 1
+                        invokeOverflow = true
+                    }
+                    false
                 }
-            } finally {
-                drainMutex.unlock()
             }
         }
-        val sent = channel.trySend(event)
-        if (sent.isSuccess) return true
-
-        if (pendingCount.decrementAndGet() == 0 && drainMutex.tryLock()) {
-            try {
-                if (pendingCount.get() == 0) drainedSignal.complete(Unit)
-            } finally {
-                drainMutex.unlock()
-            }
-        }
-        if (overflowed.compareAndSet(false, true)) {
+        if (invokeOverflow) {
             onOverflow()
         }
-        return false
+        return enqueued
     }
 
-    fun isOverflowed(): Boolean = overflowed.get()
+    fun isOverflowed(): Boolean = synchronized(stateLock) { overflowed }
 
     /**
      * Latches this subscription into gap-recovery overflow mode (for example when Ktor's
      * bounded WebSocket incoming channel overflows on any relay sharing this subscription),
-     * refusing all further post-gap events from peer relays and invoking [onOverflow] once to
-     * close every peer relay session for coordinated drain-then-reconnect replay.
+     * refusing all further post-gap events from peer relays and invoking [onOverflow] once
+     * (outside [stateLock]) to close every peer relay session for coordinated drain-then-reconnect.
      */
     fun triggerOverflow() {
-        if (overflowed.compareAndSet(false, true)) {
+        val invokeOverflow = synchronized(stateLock) {
+            if (!overflowed) {
+                overflowed = true
+                overflowEpoch += 1
+                true
+            } else {
+                false
+            }
+        }
+        if (invokeOverflow) {
             onOverflow()
         }
     }
 
-    /** Waits for every already-queued event to finish processing, then clears the overflow latch. */
+    /** Waits for every already-queued event to finish processing, then atomically clears the overflow latch. */
     suspend fun awaitDrainedAndReset() {
-        while (pendingCount.get() > 0) {
-            val signal = drainMutex.withLock {
-                if (pendingCount.get() == 0) {
+        while (true) {
+            val signal = synchronized(stateLock) {
+                if (pendingCount == 0) {
+                    overflowed = false
                     null
                 } else {
                     if (drainedSignal.isCompleted) {
@@ -286,9 +307,9 @@ internal class BridgeSubscriptionDispatcher(
                     drainedSignal
                 }
             }
-            signal?.await()
+            if (signal == null) return
+            signal.await()
         }
-        overflowed.set(false)
     }
 
     fun close() {
@@ -686,7 +707,7 @@ class KtorBridgeNostrTransport(
                 val subId = array[1].jsonPrimitive.contentOrNull ?: return
                 val eventJson = array[2].toString()
                 val event = Event.fromJsonOrNull(eventJson) ?: return
-                dispatchBoundEvent(key, subId, event)
+                dispatchBoundEvent(key, subId, event, session = session)
             }
         }
     }
@@ -700,12 +721,14 @@ class KtorBridgeNostrTransport(
         RelayKey(relayUrl.trim().trimEnd('/'), authPubkey.lowercase()),
         subId,
         event,
+        session = null,
     )
 
     private fun dispatchBoundEvent(
         key: RelayKey,
         subId: String,
         event: Event,
+        session: DefaultClientWebSocketSession? = null,
     ): Boolean {
         val spec = subscriptions[subId] ?: return false
         if (key.url !in spec.relays || key.authPubkey != spec.authPubkey) {
@@ -723,7 +746,7 @@ class KtorBridgeNostrTransport(
             return false
         }
         val dispatcher = ensureDispatcher(subId)
-        return dispatcher.tryEnqueue(event)
+        return dispatcher.tryEnqueue(event) { session == null || sessions[key] === session }
     }
 
     private suspend fun sendEventAndAwaitOk(

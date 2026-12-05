@@ -31,6 +31,8 @@ import java.net.ServerSocket
 import java.nio.file.Files
 import java.security.MessageDigest
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.io.encoding.Base64
@@ -1068,6 +1070,7 @@ class BridgeOutboxAndBoundsTest {
         val relay1FirstConnClosed = CompletableDeferred<Unit>()
         val relay2FirstConnClosed = CompletableDeferred<Unit>()
         val relay2Connected = CompletableDeferred<Unit>()
+        val relay2Reconnected = CompletableDeferred<Unit>()
         val catchUpDelivered = CompletableDeferred<String>()
         val relay1Connections = AtomicInteger(0)
         val relay2Connections = AtomicInteger(0)
@@ -1146,6 +1149,7 @@ class BridgeOutboxAndBoundsTest {
                 // Reconnect on relay2 after drain completes.
                 val sock2 = srv.accept()
                 relay2Connections.incrementAndGet()
+                relay2Reconnected.complete(Unit)
                 sock2.use { s ->
                     val input = s.getInputStream()
                     val output = s.getOutputStream()
@@ -1215,6 +1219,7 @@ class BridgeOutboxAndBoundsTest {
             // Unblock acceptedEvent1 so drain completes, overflow latch clears, and relays reconnect & replay.
             releaseAcceptedEvent1.complete(Unit)
             val deliveredCatchUp = withTimeout(10_000L) { catchUpDelivered.await() }
+            withTimeout(10_000L) { relay2Reconnected.await() }
             assertEquals(catchUpEvent.id, deliveredCatchUp)
             assertFalse(postGapEvent.id in deliveredIds, "Post-gap event must never have been applied")
             assertTrue(relay1Connections.get() >= 2, "relay1 must reconnect after drain")
@@ -1595,6 +1600,460 @@ class BridgeOutboxAndBoundsTest {
         } finally {
             tempDir1.toFile().deleteRecursively()
             tempDir2.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `capacity-1 proposal resumes host key immediately and empty or rejection-only flushes resume deferred ceremonies`(): Unit = runBlocking {
+        val tempDir = Files.createTempDirectory("giza-bridge-cap1-resume-")
+        try {
+            val peer = NostrSignerInternal(KeyPair())
+            val agentKey = KeyPair()
+            val relay = "wss://relay.twentyone.ist"
+            val config = BridgeProfileConfig(
+                name = "cap1-bot",
+                privateKeyHex = agentKey.privKey!!.toHexKey(),
+                relays = listOf(relay),
+                allowedUsersHex = setOf(peer.pubKey.lowercase()),
+                allowedGroupsHex = emptySet(),
+                stateDir = tempDir,
+            )
+
+            // 1. Capacity-1 proposal: DKG_PROPOSAL fills slot 1/1 and defers DKG_HOST_KEY;
+            //    immediate flushSideEffects publishes DKG_PROPOSAL and immediately resumes & publishes DKG_HOST_KEY.
+            val transport1 = RecordingOutcomeTransport()
+            val engine1 = BridgeProfileEngine(
+                config = config,
+                transport = transport1,
+                onInboundMessage = { true },
+                maxPendingOutboundProtocol = 1,
+            )
+            val dkg1 = engine1.proposeDkg(BridgeFrostTransportKind.NIP17, "cap1-room", 2, setOf(peer.pubKey.lowercase()))
+            val wraps1 = transport1.published.map { it.first }.filter { it.kind == GiftWrapEvent.KIND }
+            assertEquals(2, wraps1.size, "Both DKG_PROPOSAL and resumed DKG_HOST_KEY must be published at capacity 1")
+            val stored1 = assertNotNull(engine1.frostStore.getDkg(dkg1.id))
+            assertTrue(stored1.proposalSent)
+            assertTrue(engine1.pubkeyHex in stored1.hostKeys)
+            assertTrue(engine1.stateStore.pendingPublishes().isEmpty())
+
+            // 2. Empty-outbox restart: session on disk with unsent host key and EMPTY pendingPublishes
+            //    must resume on cold-restart flushPendingPublishes().
+            val emptyRestartSessionId = RandomInstance.bytes(32).toHexKey()
+            engine1.frostStore.saveDkg(
+                StoredDkgSession(
+                    id = emptyRestartSessionId,
+                    transport = BridgeFrostTransportKind.NIP17,
+                    chatRoomId = "cap1-room",
+                    coordinatorPubkey = peer.pubKey.lowercase(),
+                    threshold = 2,
+                    participants = listOf(engine1.pubkeyHex, peer.pubKey.lowercase()).sorted(),
+                    hostPublicKey = engine1.frostEngine.hostPublicKeyHex,
+                    round1Random = RandomInstance.bytes(32).toHexKey(),
+                    round2AuxRandom = RandomInstance.bytes(32).toHexKey(),
+                    approved = true,
+                    stage = BridgeDkgStage.COLLECTING_HOST_KEYS,
+                    proposalSent = true,
+                ),
+            )
+            assertTrue(engine1.stateStore.pendingPublishes().isEmpty())
+
+            val restartTransport = RecordingOutcomeTransport()
+            val restartedEngine = BridgeProfileEngine(
+                config = config,
+                transport = restartTransport,
+                onInboundMessage = { true },
+                maxPendingOutboundProtocol = 1,
+            )
+            assertEquals(0, restartedEngine.flushPendingPublishes(), "Outbox started empty")
+            assertTrue(
+                restartedEngine.pubkeyHex in assertNotNull(restartedEngine.frostStore.getDkg(emptyRestartSessionId)).hostKeys,
+                "Empty-outbox flush on restart must resume deferred host key",
+            )
+            assertEquals(1, restartTransport.published.count { it.first.kind == GiftWrapEvent.KIND })
+
+            // 3. Rejection-only drain: filler rejected (accepted == 0, outbox freed) MUST still resume deferred session.
+            val rejSessionId = RandomInstance.bytes(32).toHexKey()
+            restartedEngine.frostStore.saveDkg(
+                StoredDkgSession(
+                    id = rejSessionId,
+                    transport = BridgeFrostTransportKind.NIP17,
+                    chatRoomId = "cap1-room",
+                    coordinatorPubkey = peer.pubKey.lowercase(),
+                    threshold = 2,
+                    participants = listOf(restartedEngine.pubkeyHex, peer.pubKey.lowercase()).sorted(),
+                    hostPublicKey = restartedEngine.frostEngine.hostPublicKeyHex,
+                    round1Random = RandomInstance.bytes(32).toHexKey(),
+                    round2AuxRandom = RandomInstance.bytes(32).toHexKey(),
+                    approved = true,
+                    stage = BridgeDkgStage.COLLECTING_HOST_KEYS,
+                    proposalSent = true,
+                ),
+            )
+            val rejectedFiller = peer.sign(EventTemplate<Event>(TimeUtils.now(), GiftWrapEvent.KIND, emptyArray(), "rejected-filler"))
+            restartedEngine.stateStore.enqueuePendingPublish(
+                StoredOutboundPublish(
+                    eventId = rejectedFiller.id,
+                    eventJson = rejectedFiller.toJson(),
+                    relays = listOf(relay),
+                    isProtocolEvent = true,
+                ),
+            )
+            restartTransport.published.clear()
+            restartTransport.publishHandler = { ev, targets ->
+                if (ev.id == rejectedFiller.id) {
+                    BridgePublishOutcome(
+                        acceptedCount = 0,
+                        failureReasons = targets.map { "$it: blocked: policy" },
+                        relayResults = targets.map {
+                            BridgeRelayPublishResult(it, BridgeRelayPublishStatus.REJECTED, "blocked: policy")
+                        },
+                    )
+                } else {
+                    BridgePublishOutcome(
+                        acceptedCount = targets.size,
+                        relayResults = targets.map { BridgeRelayPublishResult(it, BridgeRelayPublishStatus.ACCEPTED) },
+                    )
+                }
+            }
+            assertEquals(0, restartedEngine.flushPendingPublishes(), "Filler was rejected so accepted == 0")
+            assertTrue(
+                restartedEngine.pubkeyHex in assertNotNull(restartedEngine.frostStore.getDkg(rejSessionId)).hostKeys,
+                "Rejection-only drain must still resume deferred DKG ceremony",
+            )
+            assertTrue(
+                restartTransport.published.any { it.first.id != rejectedFiller.id && it.first.kind == GiftWrapEvent.KIND },
+                "Deferred host key wrap must be published after rejection-only drain",
+            )
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `crash between proposal enqueue and session update recovers both DKG and FROST proposals across restart`(): Unit = runBlocking {
+        val tempDir1 = Files.createTempDirectory("giza-bridge-prop-crash-1-")
+        val tempDir2 = Files.createTempDirectory("giza-bridge-prop-crash-2-")
+        try {
+            val relay = "wss://relay.twentyone.ist"
+            val key1 = KeyPair()
+            val key2 = KeyPair()
+            val pub1 = key1.pubKey.toHexKey().lowercase()
+            val pub2 = key2.pubKey.toHexKey().lowercase()
+            val cfg1 = BridgeProfileConfig(
+                name = "coord-crash",
+                privateKeyHex = key1.privKey!!.toHexKey(),
+                relays = listOf(relay),
+                allowedUsersHex = setOf(pub2),
+                allowedGroupsHex = emptySet(),
+                stateDir = tempDir1,
+            )
+            val cfg2 = BridgeProfileConfig(
+                name = "peer-crash",
+                privateKeyHex = key2.privKey!!.toHexKey(),
+                relays = listOf(relay),
+                allowedUsersHex = setOf(pub1),
+                allowedGroupsHex = emptySet(),
+                stateDir = tempDir2,
+            )
+            class SimulatedPostEnqueueCrash : RuntimeException("crash right after bridge-state enqueue")
+
+            // 1. Crash right after DKG_PROPOSAL commits to bridge-state.json (before proposalSent=true save).
+            val preCrashTransport1 = RecordingOutcomeTransport()
+            val preCrashEngine1 = BridgeProfileEngine(config = cfg1, transport = preCrashTransport1, onInboundMessage = { true })
+            preCrashEngine1.stateStore.onBridgeStateDirSynced = { throw SimulatedPostEnqueueCrash() }
+            assertFailsWith<SimulatedPostEnqueueCrash> {
+                preCrashEngine1.proposeDkg(BridgeFrostTransportKind.NIP17, "crash-room", 2, setOf(pub2))
+            }
+            preCrashEngine1.stateStore.onBridgeStateDirSynced = null
+
+            // Cold restart coordinator from disk: session (with round randomness) AND queued proposal BOTH survive!
+            val transport1 = RecordingOutcomeTransport()
+            val transport2 = RecordingOutcomeTransport()
+            val engine1 = BridgeProfileEngine(config = cfg1, transport = transport1, onInboundMessage = { true })
+            val engine2 = BridgeProfileEngine(config = cfg2, transport = transport2, onInboundMessage = { true })
+            val recoveredDkg = engine1.frostStore.allDkg().single()
+            assertFalse(recoveredDkg.proposalSent, "Proposal-pending flag should be false prior to recovery")
+            assertEquals(1, engine1.stateStore.pendingPublishes().size, "DKG_PROPOSAL must be durably queued")
+
+            val deliveredWraps = HashSet<String>()
+            suspend fun pumpRelays() {
+                repeat(12) {
+                    var progressed = false
+                    for ((ev, _) in transport1.published.toList()) {
+                        if (ev.kind == GiftWrapEvent.KIND && deliveredWraps.add("1->2:${ev.id}")) {
+                            engine2.handleGiftWrap(ev)
+                            progressed = true
+                        }
+                    }
+                    for ((ev, _) in transport2.published.toList()) {
+                        if (ev.kind == GiftWrapEvent.KIND && deliveredWraps.add("2->1:${ev.id}")) {
+                            engine1.handleGiftWrap(ev)
+                            progressed = true
+                        }
+                    }
+                    if (!progressed) return
+                }
+            }
+
+            engine1.flushPendingPublishes()
+            pumpRelays()
+            engine2.approveDkg(recoveredDkg.id)
+            pumpRelays()
+            assertEquals(BridgeDkgStage.COMPLETE, engine1.frostStore.getDkg(recoveredDkg.id)?.stage)
+            assertEquals(BridgeDkgStage.COMPLETE, engine2.frostStore.getDkg(recoveredDkg.id)?.stage)
+            assertTrue(engine1.frostStore.getDkg(recoveredDkg.id)!!.proposalSent)
+
+            // 2. Crash right after FROST_PROPOSAL commits to bridge-state.json (before proposalSent=true save).
+            engine1.stateStore.onBridgeStateDirSynced = { throw SimulatedPostEnqueueCrash() }
+            assertFailsWith<SimulatedPostEnqueueCrash> {
+                engine1.proposeFrostSigning(
+                    transportKind = BridgeFrostTransportKind.NIP17,
+                    chatRoomId = "crash-room",
+                    dkgSessionId = recoveredDkg.id,
+                    kind = 31980,
+                    tags = arrayOf(arrayOf("d", "pr-29-crash")),
+                    content = "APPROVE",
+                )
+            }
+            engine1.stateStore.onBridgeStateDirSynced = null
+
+            // Cold restart coordinator from disk: FROST session (with nonceRandom) AND queued proposal BOTH survive!
+            val transport1b = RecordingOutcomeTransport()
+            val engine1b = BridgeProfileEngine(config = cfg1, transport = transport1b, onInboundMessage = { true })
+            val recoveredFrost = engine1b.frostStore.allFrost().single()
+            assertFalse(recoveredFrost.proposalSent)
+            assertEquals(1, engine1b.stateStore.pendingPublishes().size)
+
+            suspend fun pumpRelaysAfterRestart() {
+                repeat(12) {
+                    var progressed = false
+                    for ((ev, _) in transport1b.published.toList()) {
+                        if (ev.kind == GiftWrapEvent.KIND && deliveredWraps.add("1b->2:${ev.id}")) {
+                            engine2.handleGiftWrap(ev)
+                            progressed = true
+                        }
+                    }
+                    for ((ev, _) in transport2.published.toList()) {
+                        if (ev.kind == GiftWrapEvent.KIND && deliveredWraps.add("2->1b:${ev.id}")) {
+                            engine1b.handleGiftWrap(ev)
+                            progressed = true
+                        }
+                    }
+                    if (!progressed) return
+                }
+            }
+
+            engine1b.flushPendingPublishes()
+            pumpRelaysAfterRestart()
+            engine2.approveFrostSigning(recoveredFrost.id)
+            pumpRelaysAfterRestart()
+            assertEquals(BridgeFrostStage.COMPLETE, engine1b.frostStore.getFrost(recoveredFrost.id)?.stage)
+            assertTrue(engine1b.frostStore.getFrost(recoveredFrost.id)!!.proposalSent)
+            assertTrue(transport1b.published.any { it.first.kind == 31980 })
+        } finally {
+            tempDir1.toFile().deleteRecursively()
+            tempDir2.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `crash after FROST signer-set persistence followed by late lower-ID nonce never forks chosen signer set`(): Unit = runBlocking {
+        val dirs = List(3) { Files.createTempDirectory("giza-bridge-signerset-fork-$it-") }
+        try {
+            val relay = "wss://relay.twentyone.ist"
+            val keys = List(3) { KeyPair() }
+            val pubs = keys.map { it.pubKey.toHexKey().lowercase() }
+            val transports = MutableList(3) { RecordingOutcomeTransport() }
+            val configs = List(3) { idx ->
+                BridgeProfileConfig(
+                    name = "signer-$idx",
+                    privateKeyHex = keys[idx].privKey!!.toHexKey(),
+                    relays = listOf(relay),
+                    allowedUsersHex = pubs.filterIndexed { i, _ -> i != idx }.toSet(),
+                    allowedGroupsHex = emptySet(),
+                    stateDir = dirs[idx],
+                )
+            }
+            val engines = MutableList(3) { idx ->
+                BridgeProfileEngine(config = configs[idx], transport = transports[idx], onInboundMessage = { true })
+            }
+
+            // Deliver NIP-17 wraps selectively by p-tag recipient.
+            val delivered = HashSet<String>()
+            suspend fun pumpAll(activeEngines: List<BridgeProfileEngine>, activeTransports: List<RecordingOutcomeTransport>) {
+                repeat(16) {
+                    var progressed = false
+                    for (src in activeTransports.indices) {
+                        for ((ev, _) in activeTransports[src].published.toList()) {
+                            if (ev.kind != GiftWrapEvent.KIND) continue
+                            val recipient = ev.tags.firstOrNull { it.size >= 2 && it[0] == "p" }?.get(1)?.lowercase() ?: continue
+                            val dst = pubs.indexOf(recipient)
+                            if (dst >= 0 && delivered.add("$src->$dst:${ev.id}")) {
+                                activeEngines[dst].handleGiftWrap(ev)
+                                progressed = true
+                            }
+                        }
+                    }
+                    if (!progressed) return
+                }
+            }
+
+            // Complete 2-of-3 DKG across all 3 participants.
+            val dkg = engines[0].proposeDkg(
+                transportKind = BridgeFrostTransportKind.NIP17,
+                chatRoomId = "fork-room",
+                threshold = 2,
+                participantPubkeys = setOf(pubs[1], pubs[2]),
+            )
+            pumpAll(engines, transports)
+            engines[1].approveDkg(dkg.id)
+            engines[2].approveDkg(dkg.id)
+            pumpAll(engines, transports)
+            val dkgKey = assertNotNull(engines[0].frostStore.getDkg(dkg.id))
+            assertEquals(BridgeDkgStage.COMPLETE, dkgKey.stage)
+
+            // Identify indices by 0-based FROST signerId: pick signerId=2 as coordinator so signers [1, 2]
+            // reach threshold FIRST, and signerId=0 arrives LATE after a simulated crash!
+            val idMap = dkgKey.participantIds()
+            val idx0 = pubs.indexOfFirst { idMap[it] == 0 }
+            val idx1 = pubs.indexOfFirst { idMap[it] == 1 }
+            val idx2 = pubs.indexOfFirst { idMap[it] == 2 }
+            assertTrue(idx0 >= 0 && idx1 >= 0 && idx2 >= 0)
+
+            val frost = engines[idx2].proposeFrostSigning(
+                transportKind = BridgeFrostTransportKind.NIP17,
+                chatRoomId = "fork-room",
+                dkgSessionId = dkg.id,
+                kind = 31980,
+                tags = arrayOf(arrayOf("d", "pr-29-signerset")),
+                content = "APPROVE",
+            )
+
+            // Deliver coordinator(idx2)'s proposal + nonce to idx1 and idx0, and have BOTH approve locally
+            // WITHOUT delivering idx0's nonce to coordinator yet.
+            for ((ev, _) in transports[idx2].published.toList()) {
+                if (ev.kind != GiftWrapEvent.KIND) continue
+                val recipient = ev.tags.firstOrNull { it.size >= 2 && it[0] == "p" }?.get(1)?.lowercase() ?: continue
+                val dst = pubs.indexOf(recipient)
+                if (dst >= 0 && delivered.add("$idx2->$dst:${ev.id}")) {
+                    engines[dst].handleGiftWrap(ev)
+                }
+            }
+            engines[idx1].approveFrostSigning(frost.id)
+            engines[idx0].approveFrostSigning(frost.id)
+
+            // Collect idx1's nonce wrap destined for coordinator(idx2) and idx0's late nonce wrap destined for coordinator(idx2).
+            val idx1WrapsToCoord = transports[idx1].published.map { it.first }
+                .filter { ev -> ev.kind == GiftWrapEvent.KIND && ev.tags.any { it.size >= 2 && it[0] == "p" && it[1].equals(pubs[idx2], ignoreCase = true) } }
+            val idx0WrapsToCoord = transports[idx0].published.map { it.first }
+                .filter { ev -> ev.kind == GiftWrapEvent.KIND && ev.tags.any { it.size >= 2 && it[0] == "p" && it[1].equals(pubs[idx2], ignoreCase = true) } }
+            assertTrue(idx1WrapsToCoord.isNotEmpty() && idx0WrapsToCoord.isNotEmpty())
+
+            // Simulate fatal process crash on coordinator(idx2) RIGHT AFTER FROST_SIGNER_SET commits to
+            // bridge-state.json (and BEFORE signerSetSent=true is saved to frost-state.json)!
+            class SimulatedSignerSetCrash : Error("crash right after signer-set outbox enqueue")
+            engines[idx2].stateStore.onBridgeStateDirSynced = { throw SimulatedSignerSetCrash() }
+            assertFailsWith<SimulatedSignerSetCrash> {
+                for (w in idx1WrapsToCoord) {
+                    if (delivered.add("$idx1->$idx2:${w.id}")) {
+                        engines[idx2].handleGiftWrap(w)
+                    }
+                }
+            }
+            engines[idx2].stateStore.onBridgeStateDirSynced = null
+
+            // Cold-restart coordinator(idx2) from disk!
+            val restartedCoordTransport = RecordingOutcomeTransport()
+            val restartedCoord = BridgeProfileEngine(
+                config = configs[idx2],
+                transport = restartedCoordTransport,
+                onInboundMessage = { true },
+            )
+            engines[idx2] = restartedCoord
+            transports[idx2] = restartedCoordTransport
+
+            val preLateFrost = assertNotNull(restartedCoord.frostStore.getFrost(frost.id))
+            assertEquals(listOf(1, 2), preLateFrost.signerIds, "Chosen signer set [1, 2] must be persisted before broadcast")
+            assertFalse(preLateFrost.signerSetSent, "signerSetSent must remain false prior to recovery")
+            val persistedAggNonce = assertNotNull(preLateFrost.items.single().aggregatedNonce)
+
+            // Deliver LATE lower-ID nonce from signerId=0 BEFORE flushing!
+            for (w in idx0WrapsToCoord) {
+                if (delivered.add("$idx0->$idx2:${w.id}")) {
+                    restartedCoord.handleGiftWrap(w)
+                }
+            }
+
+            // Chosen signer set and aggregated nonce MUST NOT fork to [0, 1]!
+            val afterLateFrost = assertNotNull(restartedCoord.frostStore.getFrost(frost.id))
+            assertEquals(listOf(1, 2), afterLateFrost.signerIds, "Late lower-ID nonce must NEVER fork persisted signer set")
+            assertEquals(persistedAggNonce, afterLateFrost.items.single().aggregatedNonce)
+            assertTrue(afterLateFrost.signerSetSent)
+
+            // Flush & pump remaining messages -> 2-of-3 FROST completes cleanly using [1, 2]!
+            restartedCoord.flushPendingPublishes()
+            pumpAll(engines, transports)
+            assertEquals(BridgeFrostStage.COMPLETE, restartedCoord.frostStore.getFrost(frost.id)?.stage)
+            assertTrue(restartedCoordTransport.published.any { it.first.kind == 31980 })
+        } finally {
+            dirs.forEach { it.toFile().deleteRecursively() }
+        }
+    }
+
+    @Test
+    fun `dispatcher tryEnqueue paused before state lock rejects stale event across overflow-drain-reset cycle`(): Unit = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val delivered = CopyOnWriteArrayList<String>()
+        val freshDelivered = CompletableDeferred<String>()
+        val overflowInvocations = AtomicInteger(0)
+        val signer = NostrSignerInternal(KeyPair())
+        val staleEvent = signer.sign(EventTemplate<Event>(TimeUtils.now(), 1, emptyArray(), "stale-before-overflow"))
+        val freshEvent = signer.sign(EventTemplate<Event>(TimeUtils.now(), 1, emptyArray(), "fresh-after-reset"))
+
+        val dispatcher = BridgeSubscriptionDispatcher(
+            scope = scope,
+            capacity = 8,
+            onEvent = { ev ->
+                delivered += ev.id
+                if (ev.id == freshEvent.id) freshDelivered.complete(ev.id)
+            },
+            onOverflow = { overflowInvocations.incrementAndGet() },
+        )
+        try {
+            val producerPaused = CountDownLatch(1)
+            val allowProducerResume = CountDownLatch(1)
+            dispatcher.beforeEnqueueCommitForTest = {
+                producerPaused.countDown()
+                allowProducerResume.await(5, TimeUnit.SECONDS)
+            }
+
+            val staleResult = CompletableDeferred<Boolean>()
+            val producerJob = launch(Dispatchers.IO) {
+                staleResult.complete(dispatcher.tryEnqueue(staleEvent))
+            }
+            assertTrue(producerPaused.await(5, TimeUnit.SECONDS), "Producer must pause before acquiring stateLock")
+
+            // While producer is paused after passing initial check, another relay triggers overflow,
+            // drains (pendingCount == 0), and resets overflowed back to false!
+            dispatcher.triggerOverflow()
+            assertEquals(1, overflowInvocations.get())
+            assertTrue(dispatcher.isOverflowed())
+            dispatcher.awaitDrainedAndReset()
+            assertFalse(dispatcher.isOverflowed())
+
+            // Resume stale producer -> epoch mismatch inside stateLock MUST reject staleEvent!
+            allowProducerResume.countDown()
+            assertFalse(withTimeout(5_000L) { staleResult.await() }, "Stale pre-overflow producer must be rejected after reset")
+            producerJob.join()
+
+            // Fresh post-reset enqueue succeeds and is the ONLY event delivered.
+            dispatcher.beforeEnqueueCommitForTest = null
+            assertTrue(dispatcher.tryEnqueue(freshEvent))
+            assertEquals(freshEvent.id, withTimeout(5_000L) { freshDelivered.await() })
+            assertEquals(listOf(freshEvent.id), delivered.toList())
+        } finally {
+            dispatcher.close()
+            scope.cancel()
         }
     }
 }
