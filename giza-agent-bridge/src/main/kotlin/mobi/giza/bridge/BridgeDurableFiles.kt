@@ -8,6 +8,17 @@ import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
 import java.nio.file.attribute.PosixFilePermissions
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+
+@Serializable
+internal data class IdentityQuarantineJournal(
+    @SerialName("target_owner_pubkey") val targetOwnerPubkey: String,
+    @SerialName("previous_owner_tag") val previousOwnerTag: String,
+    @SerialName("quarantine_dir_name") val quarantineDirName: String,
+    val files: List<String>,
+)
 
 /**
  * Crash-durable, mode-0600 atomic file persistence for bridge MLS sender ratchets, group states,
@@ -56,6 +67,129 @@ internal object BridgeDurableFiles {
         }
     }
 
+    private const val QUARANTINE_JOURNAL_NAME = ".identity-quarantine-journal.json"
+    private val journalJson = Json { ignoreUnknownKeys = true; encodeDefaults = true; prettyPrint = false }
+    internal var onDirectoryFsyncedForTest: ((Path) -> Unit)? = null
+
+    /**
+     * Crash-resumable multi-file identity quarantine:
+     *  1. Persist and `fsync` a durable rotation journal BEFORE moving the first file.
+     *  2. Move every listed regular file that still exists in [stateDir] into
+     *     `quarantined-identities/<quarantineDirName>/` and `fsync` directories after each move.
+     *  3. Delete and `fsync` the journal ONLY after every listed file has been moved out of
+     *     [stateDir].
+     *
+     * Calling [resumeQuarantineIfPresent] at startup before loading or migrating any store files
+     * completes any rotation interrupted by a crash at any prefix of the move list.
+     */
+    internal fun quarantineFilesCrashSafe(
+        stateDir: Path,
+        targetOwnerPubkey: String,
+        previousOwnerTag: String,
+        files: List<Path>,
+        onProgressForTest: ((stage: String, movedCount: Int) -> Unit)? = null,
+    ): Path? {
+        val fileNames = files.mapNotNull { it.fileName?.toString() }.distinct()
+        val hasAnyExisting = fileNames.any { name ->
+            val p = stateDir.resolve(name)
+            Files.exists(p) && Files.isRegularFile(p)
+        }
+        if (!hasAnyExisting) return null
+
+        val safeTag = previousOwnerTag
+            .lowercase()
+            .replace(Regex("[^a-z0-9_-]"), "")
+            .ifBlank { "unknown" }
+            .take(32)
+        val quarantineRoot = stateDir.resolve("quarantined-identities")
+        Files.createDirectories(quarantineRoot)
+        runCatching {
+            Files.setPosixFilePermissions(quarantineRoot, PosixFilePermissions.fromString("rwx------"))
+        }
+        val baseName = "$safeTag-${System.currentTimeMillis()}"
+        var dirName = baseName
+        var suffix = 1
+        while (Files.exists(quarantineRoot.resolve(dirName))) {
+            dirName = "$baseName-$suffix"
+            suffix += 1
+        }
+
+        val journal = IdentityQuarantineJournal(
+            targetOwnerPubkey = targetOwnerPubkey.lowercase(),
+            previousOwnerTag = safeTag,
+            quarantineDirName = dirName,
+            files = fileNames,
+        )
+        val journalPath = stateDir.resolve(QUARANTINE_JOURNAL_NAME)
+        atomicWriteDurable(
+            dir = stateDir,
+            target = journalPath,
+            tmpPrefix = ".identity-quarantine-journal.",
+            content = journalJson.encodeToString(journal),
+        )
+        onProgressForTest?.invoke("__journal__", 0)
+        return executeAndClearQuarantineJournal(stateDir, journal, onProgressForTest)
+    }
+
+    internal fun resumeQuarantineIfPresent(
+        stateDir: Path,
+        onProgressForTest: ((stage: String, movedCount: Int) -> Unit)? = null,
+    ): Path? {
+        val journalPath = stateDir.resolve(QUARANTINE_JOURNAL_NAME)
+        if (!Files.exists(journalPath)) return null
+        if (!Files.isRegularFile(journalPath)) {
+            throw IllegalStateException("Identity quarantine journal is not a regular file: $journalPath")
+        }
+        val journal = journalJson.decodeFromString<IdentityQuarantineJournal>(Files.readString(journalPath))
+        return executeAndClearQuarantineJournal(stateDir, journal, onProgressForTest)
+    }
+
+    private fun executeAndClearQuarantineJournal(
+        stateDir: Path,
+        journal: IdentityQuarantineJournal,
+        onProgressForTest: ((stage: String, movedCount: Int) -> Unit)?,
+    ): Path {
+        val quarantineRoot = stateDir.resolve("quarantined-identities")
+        Files.createDirectories(quarantineRoot)
+        runCatching {
+            Files.setPosixFilePermissions(quarantineRoot, PosixFilePermissions.fromString("rwx------"))
+        }
+        val quarantineDir = quarantineRoot.resolve(journal.quarantineDirName).normalize()
+        require(quarantineDir.parent == quarantineRoot) {
+            "Invalid quarantine directory name: ${journal.quarantineDirName}"
+        }
+        Files.createDirectories(quarantineDir)
+        runCatching {
+            Files.setPosixFilePermissions(quarantineDir, PosixFilePermissions.fromString("rwx------"))
+        }
+        // Persist directory entries for `quarantined-identities/` and `quarantineDir` BEFORE
+        // the first rename so a power failure after moving a file can never remove the source
+        // from `stateDir` while losing `quarantineDir` from `quarantineRoot`.
+        fsyncDirectoryBestEffort(stateDir)
+        fsyncDirectoryBestEffort(quarantineRoot)
+        fsyncDirectoryBestEffort(quarantineDir)
+        var moved = 0
+        for (fileName in journal.files) {
+            val source = stateDir.resolve(fileName).normalize()
+            if (source.parent != stateDir.normalize()) continue
+            if (!Files.exists(source) || !Files.isRegularFile(source)) continue
+            val destination = quarantineDir.resolve(fileName)
+            try {
+                Files.move(source, destination, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+            } catch (_: Exception) {
+                Files.move(source, destination, StandardCopyOption.REPLACE_EXISTING)
+            }
+            moved += 1
+            fsyncDirectoryBestEffort(quarantineDir)
+            fsyncDirectoryBestEffort(stateDir)
+            onProgressForTest?.invoke(fileName, moved)
+        }
+        fsyncDirectoryBestEffort(quarantineRoot)
+        Files.deleteIfExists(stateDir.resolve(QUARANTINE_JOURNAL_NAME))
+        fsyncDirectoryBestEffort(stateDir)
+        return quarantineDir
+    }
+
     private fun fsyncDirectoryBestEffort(dir: Path) {
         // Directory FileChannel.open(READ) + force(true) is supported on Linux/Unix POSIX
         // filesystems and makes the atomic rename crash-durable; Windows/non-POSIX targets
@@ -65,5 +199,6 @@ internal object BridgeDurableFiles {
                 dirChannel.force(true)
             }
         }
+        onDirectoryFsyncedForTest?.invoke(dir)
     }
 }

@@ -66,12 +66,79 @@ class BridgeFrostEngine(
     private val publishSignedEvents: suspend (List<Event>) -> Unit = { events ->
         events.forEach { publishSignedEvent(it) }
     },
+    private val publishFrostSignedEvents: suspend (frostSessionId: String, events: List<Event>) -> Unit = { _, events ->
+        publishSignedEvents(events)
+    },
     private val onNotify: suspend (BridgeFrostNotification) -> Unit = {},
     private val nowEpochSecProvider: () -> Long = { TimeUtils.now() },
 ) {
     private val logger = Logger.withTag("BridgeFrostEngine[$profileName]")
+    private val selfLower: String = pubkeyHex.lowercase()
+    private val allowedUsersLower: Set<String> = allowedUsersHex.mapTo(HashSet()) { it.lowercase() }
     private val hostSecretKey: PrivateKey = BridgeFrostProtocol.deriveHostSecretKey(privateKeyBytes)
     val hostPublicKeyHex: String = BridgeFrostProtocol.deriveHostPublicKey(privateKeyBytes).value.toByteArray().toHexKey()
+
+    private fun isAuthorizedPeer(pubkey: HexKey): Boolean {
+        val lower = pubkey.lowercase()
+        return lower == selfLower || lower in allowedUsersLower
+    }
+
+    private fun dkgAuthorizationViolation(session: StoredDkgSession): String? {
+        val participantsLower = session.participants.map { it.lowercase() }
+        if (selfLower !in participantsLower) {
+            return "Current identity ${selfLower.take(8)}… is not a participant in DKG ${session.id.take(8)}…"
+        }
+        if (!session.hostPublicKey.equals(hostPublicKeyHex, ignoreCase = true)) {
+            return "DKG ${session.id.take(8)}… belongs to a rotated or different host identity"
+        }
+        if (!isAuthorizedPeer(session.coordinatorPubkey)) {
+            return "DKG ${session.id.take(8)}… coordinator ${session.coordinatorPubkey.take(8)}… is not allowlisted"
+        }
+        val unauthorizedPeers = participantsLower.filterNot { isAuthorizedPeer(it) }
+        if (unauthorizedPeers.isNotEmpty()) {
+            return "DKG ${session.id.take(8)}… includes non-allowlisted participant(s): " +
+                unauthorizedPeers.joinToString { "${it.take(8)}…" }
+        }
+        return null
+    }
+
+    private fun frostAuthorizationViolation(
+        session: StoredFrostSession,
+        key: StoredDkgSession,
+    ): String? {
+        dkgAuthorizationViolation(key)?.let { return it }
+        val expectedSignerId = key.participantIds()[selfLower]
+        if (expectedSignerId == null || expectedSignerId != session.signerId) {
+            return "FROST ${session.id.take(8)}… signerId does not match current identity ${selfLower.take(8)}…"
+        }
+        if (!isAuthorizedPeer(session.coordinatorPubkey)) {
+            return "FROST ${session.id.take(8)}… coordinator ${session.coordinatorPubkey.take(8)}… is not allowlisted"
+        }
+        return null
+    }
+
+    /**
+     * Revalidates a persisted DKG session against current profile identity, host key, coordinator,
+     * and participant allowlist. Returns `null` when authorized, or a violation reason otherwise.
+     */
+    fun dkgSessionAuthorizationError(sessionId: String): String? {
+        val session = store.getDkg(sessionId)
+            ?: return "Unknown DKG session ${sessionId.take(8)}…"
+        return dkgAuthorizationViolation(session)
+    }
+
+    /**
+     * Revalidates a persisted FROST session (and its backing DKG key) against current profile
+     * identity, host key, signer ID, coordinator, and participant allowlist. Returns `null` when
+     * authorized, or a violation reason otherwise.
+     */
+    fun frostSessionAuthorizationError(sessionId: String): String? {
+        val session = store.getFrost(sessionId)
+            ?: return "Unknown FROST session ${sessionId.take(8)}…"
+        val key = store.getDkg(session.dkgSessionId)
+            ?: return "Missing backing DKG session ${session.dkgSessionId.take(8)}…"
+        return frostAuthorizationViolation(session, key)
+    }
 
     // =========================================================================
     // ChillDKG
@@ -85,9 +152,16 @@ class BridgeFrostEngine(
         subject: String? = null,
         parentChatRoomId: String? = null,
     ): StoredDkgSession {
-        val members = (participantPubkeys.map { it.lowercase() } + pubkeyHex.lowercase()).toSortedSet()
+        val members = (participantPubkeys.map { it.lowercase() } + selfLower).toSortedSet()
         require(members.size >= 2) { "ChillDKG requires at least 2 participants" }
         require(threshold in 2..members.size) { "Threshold $threshold must be in 2..${members.size}" }
+        val unauthorizedPeers = members.filterNot { isAuthorizedPeer(it) }
+        if (unauthorizedPeers.isNotEmpty()) {
+            throw IllegalStateException(
+                "Refusing ChillDKG proposal with non-allowlisted participant(s): " +
+                    unauthorizedPeers.joinToString { "${it.take(8)}…" },
+            )
+        }
 
         val sessionId = RandomInstance.bytes(32).toHexKey()
         val session = StoredDkgSession(
@@ -142,11 +216,17 @@ class BridgeFrostEngine(
 
     /**
      * Retries any approved/declined in-flight DKG or FROST ceremonies that were deferred due to
-     * protocol outbox backpressure once outbox capacity frees up.
+     * protocol outbox backpressure once outbox capacity frees up, strictly re-checking current
+     * profile identity and allowlist authorization before every resumed action.
      */
     suspend fun resumePendingCeremonies() {
         for (dkg in store.allDkg()) {
             if (dkg.approved && dkg.stage != BridgeDkgStage.COMPLETE && dkg.stage != BridgeDkgStage.FAILED) {
+                val violation = dkgAuthorizationViolation(dkg)
+                if (violation != null) {
+                    logger.w("Blocking resume of DKG ${dkg.id.take(8)}…: $violation")
+                    continue
+                }
                 advanceDkg(dkg.id)
             }
         }
@@ -155,6 +235,16 @@ class BridgeFrostEngine(
                 frost.stage != BridgeFrostStage.COMPLETE &&
                 frost.stage != BridgeFrostStage.FAILED
             ) {
+                val key = store.getDkg(frost.dkgSessionId)
+                val violation = if (key == null) {
+                    "Missing backing DKG session ${frost.dkgSessionId.take(8)}…"
+                } else {
+                    frostAuthorizationViolation(frost, key)
+                }
+                if (violation != null) {
+                    logger.w("Blocking resume of FROST ${frost.id.take(8)}…: $violation")
+                    continue
+                }
                 advanceFrost(frost.id)
             }
         }
@@ -165,6 +255,9 @@ class BridgeFrostEngine(
             ?: throw IllegalArgumentException("Unknown DKG session: $sessionId")
         if (existing.stage == BridgeDkgStage.COMPLETE || existing.stage == BridgeDkgStage.FAILED) {
             return existing
+        }
+        dkgAuthorizationViolation(existing)?.let { violation ->
+            throw IllegalStateException("Refusing to approve unauthorized DKG session: $violation")
         }
         val updated = existing.copy(
             approved = true,
@@ -191,6 +284,10 @@ class BridgeFrostEngine(
         }
         val sessionId = BridgeFrostProtocol.parseDkgSessionId(rumor.tags) ?: return
         val sender = rumor.pubKey.lowercase()
+        if (!isAuthorizedPeer(sender)) {
+            logger.w("Dropping DKG rumor ${rumor.id.take(8)}… from non-allowlisted sender ${sender.take(8)}…")
+            return
+        }
 
         var session = if (rumor.kind == BridgeFrostProtocol.DKG_PROPOSAL) {
             acceptDkgProposal(transport, chatRoomId.lowercase(), rumor, sessionId)
@@ -215,11 +312,20 @@ class BridgeFrostEngine(
         val alive = recordDkgMessage(session, rumor, sender)
         if (!alive) return
 
-        // Replay any messages that arrived before the proposal, revalidating freshness per item
-        // immediately before recording so entries that expire mid-backlog cannot mutate state.
+        // Replay any messages that arrived before the proposal, revalidating sender allowlist,
+        // session authorization, and freshness per item immediately before recording so revoked
+        // senders or expired entries can never mutate or terminally fail the session.
         if (rumor.kind == BridgeFrostProtocol.DKG_PROPOSAL) {
             for (pending in store.takePendingDkg(sessionId)) {
                 val ev = Event.fromJsonOrNull(pending.eventJson) ?: continue
+                val pendingSender = ev.pubKey.lowercase()
+                if (!isAuthorizedPeer(pendingSender)) {
+                    logger.w(
+                        "Dropping stashed DKG rumor ${ev.id.take(8)}… from revoked/non-allowlisted sender " +
+                            "${pendingSender.take(8)}… on replay for session $sessionId",
+                    )
+                    continue
+                }
                 val itemNow = nowEpochSecProvider()
                 if (!BridgeProfileEngine.isProtocolRumorFresh(
                         ev,
@@ -232,7 +338,11 @@ class BridgeFrostEngine(
                 }
                 val current = store.getDkg(sessionId) ?: break
                 if (current.stage == BridgeDkgStage.FAILED || current.stage == BridgeDkgStage.COMPLETE) break
-                recordDkgMessage(current, ev, ev.pubKey.lowercase())
+                dkgAuthorizationViolation(current)?.let { violation ->
+                    logger.w("Halting DKG backlog replay for $sessionId: $violation")
+                    return
+                }
+                recordDkgMessage(current, ev, pendingSender)
             }
         }
 
@@ -245,17 +355,31 @@ class BridgeFrostEngine(
         rumor: Event,
         sessionId: String,
     ): StoredDkgSession? {
-        store.getDkg(sessionId)?.let { return it }
+        store.getDkg(sessionId)?.let { existing ->
+            dkgAuthorizationViolation(existing)?.let { violation ->
+                logger.w("Refusing DKG re-proposal for unauthorized session $sessionId: $violation")
+                return null
+            }
+            return existing
+        }
 
         val coordinator = rumor.pubKey.lowercase()
-        if (coordinator !in allowedUsersHex && coordinator != pubkeyHex.lowercase()) {
+        if (!isAuthorizedPeer(coordinator)) {
             logger.w("Refusing DKG proposal $sessionId from unallowlisted coordinator ${coordinator.take(8)}…")
             return null
         }
 
         val participants = BridgeFrostProtocol.parseParticipantsFromPTags(rumor).toSortedSet()
-        if (pubkeyHex.lowercase() !in participants) {
+        if (selfLower !in participants) {
             logger.d("Ignoring DKG proposal $sessionId that does not include this profile")
+            return null
+        }
+        val unauthorizedPeers = participants.filterNot { isAuthorizedPeer(it) }
+        if (unauthorizedPeers.isNotEmpty()) {
+            logger.w(
+                "Refusing DKG proposal $sessionId with non-allowlisted participant(s): " +
+                    unauthorizedPeers.joinToString { "${it.take(8)}…" },
+            )
             return null
         }
         if (participants.size < 2) return null
@@ -301,6 +425,14 @@ class BridgeFrostEngine(
         sender: HexKey,
     ): Boolean {
         val current = store.getDkg(session.id) ?: return false
+        if (!isAuthorizedPeer(sender)) {
+            logger.w("Refusing to record DKG rumor ${rumor.id.take(8)}… from non-allowlisted sender ${sender.take(8)}…")
+            return false
+        }
+        dkgAuthorizationViolation(current)?.let { violation ->
+            logger.w("Refusing to record DKG rumor ${rumor.id.take(8)}… for unauthorized session ${current.id.take(8)}…: $violation")
+            return false
+        }
         if (sender !in current.participants) return true
 
         when (rumor.kind) {
@@ -350,8 +482,12 @@ class BridgeFrostEngine(
         var session = store.getDkg(sessionId) ?: return
         if (session.stage == BridgeDkgStage.COMPLETE || session.stage == BridgeDkgStage.FAILED) return
         if (!session.approved) return
+        dkgAuthorizationViolation(session)?.let { violation ->
+            logger.w("Refusing to advance DKG ${session.id.take(8)}…: $violation")
+            return
+        }
 
-        val self = pubkeyHex.lowercase()
+        val self = selfLower
         val isCoordinator = session.coordinatorPubkey == self
 
         try {
@@ -560,8 +696,11 @@ class BridgeFrostEngine(
         require(key.stage == BridgeDkgStage.COMPLETE && key.secretShare != null && key.thresholdPublicKey != null) {
             "DKG session ${key.id} is not complete"
         }
+        dkgAuthorizationViolation(key)?.let { violation ->
+            throw IllegalStateException("Refusing to propose FROST signing under unauthorized DKG key: $violation")
+        }
 
-        val self = pubkeyHex.lowercase()
+        val self = selfLower
         val signerId = key.participantIds()[self]
             ?: throw IllegalStateException("Profile $profileName holds no share in DKG ${key.id}")
 
@@ -634,6 +773,11 @@ class BridgeFrostEngine(
             return existing
         }
         require(!existing.declined) { "Session $sessionId was already declined" }
+        val key = store.getDkg(existing.dkgSessionId)
+            ?: throw IllegalStateException("Missing backing DKG key for FROST session $sessionId")
+        frostAuthorizationViolation(existing, key)?.let { violation ->
+            throw IllegalStateException("Refusing to approve unauthorized FROST session: $violation")
+        }
         val updated = existing.copy(
             approved = true,
             stage = if (existing.stage == BridgeFrostStage.AWAITING_APPROVAL) {
@@ -654,6 +798,11 @@ class BridgeFrostEngine(
             return existing
         }
         require(!existing.approved) { "Session $sessionId was already approved" }
+        val key = store.getDkg(existing.dkgSessionId)
+            ?: throw IllegalStateException("Missing backing DKG key for FROST session $sessionId")
+        frostAuthorizationViolation(existing, key)?.let { violation ->
+            throw IllegalStateException("Refusing to decline unauthorized FROST session: $violation")
+        }
         val cleanReason = reason.ifBlank { "Declined by $profileName" }
         val updated = existing.copy(declined = true, declineReason = cleanReason)
         store.saveFrost(updated)
@@ -673,6 +822,10 @@ class BridgeFrostEngine(
         }
         val sessionId = BridgeFrostProtocol.parseFrostSessionId(rumor.tags) ?: return
         val sender = rumor.pubKey.lowercase()
+        if (!isAuthorizedPeer(sender)) {
+            logger.w("Dropping FROST rumor ${rumor.id.take(8)}… from non-allowlisted sender ${sender.take(8)}…")
+            return
+        }
 
         val session = if (rumor.kind == BridgeFrostProtocol.FROST_PROPOSAL) {
             acceptFrostProposal(transport, chatRoomId.lowercase(), rumor, sessionId)
@@ -682,13 +835,6 @@ class BridgeFrostEngine(
 
         if (session == null) {
             if (rumor.kind != BridgeFrostProtocol.FROST_PROPOSAL) {
-                val isKnownSigner = sender == pubkeyHex.lowercase() ||
-                    sender in allowedUsersHex ||
-                    store.allDkg().any { it.stage == BridgeDkgStage.COMPLETE && sender in it.participants }
-                if (!isKnownSigner) {
-                    logger.w("Dropping pre-proposal FROST rumor for $sessionId from unknown signer ${sender.take(8)}…")
-                    return
-                }
                 val stashed = store.stashPendingFrost(
                     sessionId,
                     StoredPendingRumor(transport, chatRoomId.lowercase(), rumor.toJson()),
@@ -707,6 +853,14 @@ class BridgeFrostEngine(
         if (rumor.kind == BridgeFrostProtocol.FROST_PROPOSAL) {
             for (pending in store.takePendingFrost(sessionId)) {
                 val ev = Event.fromJsonOrNull(pending.eventJson) ?: continue
+                val pendingSender = ev.pubKey.lowercase()
+                if (!isAuthorizedPeer(pendingSender)) {
+                    logger.w(
+                        "Dropping stashed FROST rumor ${ev.id.take(8)}… from revoked/non-allowlisted sender " +
+                            "${pendingSender.take(8)}… on replay for session $sessionId",
+                    )
+                    continue
+                }
                 val itemNow = nowEpochSecProvider()
                 if (!BridgeProfileEngine.isProtocolRumorFresh(
                         ev,
@@ -719,7 +873,12 @@ class BridgeFrostEngine(
                 }
                 val current = store.getFrost(sessionId) ?: break
                 if (current.stage == BridgeFrostStage.FAILED || current.stage == BridgeFrostStage.COMPLETE) break
-                recordFrostMessage(current, ev, ev.pubKey.lowercase())
+                val key = store.getDkg(current.dkgSessionId) ?: break
+                frostAuthorizationViolation(current, key)?.let { violation ->
+                    logger.w("Halting FROST backlog replay for $sessionId: $violation")
+                    return
+                }
+                recordFrostMessage(current, ev, pendingSender)
             }
         }
 
@@ -733,6 +892,16 @@ class BridgeFrostEngine(
         sessionId: String,
     ): StoredFrostSession? {
         store.getFrost(sessionId)?.let { existing ->
+            val key = store.getDkg(existing.dkgSessionId)
+            val violation = if (key == null) {
+                "Missing backing DKG session ${existing.dkgSessionId.take(8)}…"
+            } else {
+                frostAuthorizationViolation(existing, key)
+            }
+            if (violation != null) {
+                logger.w("Refusing FROST re-proposal for unauthorized session $sessionId: $violation")
+                return null
+            }
             // Immutable items invariant: never let a re-proposed session swap unsigned events under an existing nonce!
             val proposed = BridgeFrostProtocol.decodeProposal(rumor.content)
             if (proposed != null && proposed.map { it.id } != existing.items.map { it.eventId }) {
@@ -747,14 +916,18 @@ class BridgeFrostEngine(
             logger.w("Dropping FROST proposal $sessionId: unknown or incomplete key $dkgSessionId")
             return null
         }
+        dkgAuthorizationViolation(key)?.let { violation ->
+            logger.w("Dropping FROST proposal $sessionId: $violation")
+            return null
+        }
 
         val sender = rumor.pubKey.lowercase()
         val participantIds = key.participantIds()
-        if (sender !in participantIds) {
-            logger.w("Dropping FROST proposal $sessionId from non-participant ${sender.take(8)}…")
+        if (sender !in participantIds || !isAuthorizedPeer(sender)) {
+            logger.w("Dropping FROST proposal $sessionId from unauthorized/non-participant ${sender.take(8)}…")
             return null
         }
-        val selfSignerId = participantIds[pubkeyHex.lowercase()] ?: return null
+        val selfSignerId = participantIds[selfLower] ?: return null
 
         val generation = BridgeFrostProtocol.parseFrostGeneration(rumor.tags)
         if (generation != 0) {
@@ -844,6 +1017,14 @@ class BridgeFrostEngine(
     ): Boolean {
         val current = store.getFrost(session.id) ?: return false
         val key = store.getDkg(current.dkgSessionId) ?: return false
+        if (!isAuthorizedPeer(sender)) {
+            logger.w("Refusing to record FROST rumor ${rumor.id.take(8)}… from non-allowlisted sender ${sender.take(8)}…")
+            return false
+        }
+        frostAuthorizationViolation(current, key)?.let { violation ->
+            logger.w("Refusing to record FROST rumor ${rumor.id.take(8)}… for unauthorized session ${current.id.take(8)}…: $violation")
+            return false
+        }
         val participants = key.participantIds().keys
         if (sender !in participants) return true
 
@@ -910,10 +1091,14 @@ class BridgeFrostEngine(
         if (session.stage == BridgeFrostStage.COMPLETE || session.stage == BridgeFrostStage.FAILED) return
 
         val key = store.getDkg(session.dkgSessionId) ?: return
+        frostAuthorizationViolation(session, key)?.let { violation ->
+            logger.w("Refusing to advance FROST ${session.id.take(8)}…: $violation")
+            return
+        }
         val thresholdPublicKey = key.thresholdPublicKey ?: return
         val secretShareHex = key.secretShare ?: return
 
-        val self = pubkeyHex.lowercase()
+        val self = selfLower
         val isCoordinator = session.coordinatorPubkey == self
 
         try {
@@ -1154,7 +1339,7 @@ class BridgeFrostEngine(
                 logger.i(
                     "Enqueueing ${publicEvents.size} verified FROST public event(s) for session ${session.id}",
                 )
-                publishSignedEvents(publicEvents)
+                publishFrostSignedEvents(session.id, publicEvents)
             }
         }
 

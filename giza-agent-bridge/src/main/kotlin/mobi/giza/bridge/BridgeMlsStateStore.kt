@@ -1,16 +1,22 @@
 package mobi.giza.bridge
 
 import co.touchlab.kermit.Logger
+import com.vitorpamplona.marmot.groups.MarmotGroupPolicy
 import com.vitorpamplona.marmot.groups.MlsGroupStateStore
+import com.vitorpamplona.marmot.mip00KeyPackages.KeyPackageUtils
+import com.vitorpamplona.mls.group.MlsGroup
+import com.vitorpamplona.mls.group.MlsGroupState
 import com.vitorpamplona.mls.group.OwnSenderRatchet
+import com.vitorpamplona.mls.tree.Credential
+import com.vitorpamplona.quartz.marmot.mip00KeyPackages.KeyPackageEvent
+import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.core.hexToByteArray
 import com.vitorpamplona.quartz.nip01Core.core.toHexKey
+import com.vitorpamplona.quartz.nip01Core.crypto.verify
 import com.vitorpamplona.quartz.utils.TimeUtils
 import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.StandardCopyOption
-import java.nio.file.attribute.PosixFilePermissions
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -26,9 +32,57 @@ data class StoredKeyPackageBundle(
     val createdAt: Long,
     val consumed: Boolean = false,
     val signedEventJson: String? = null,
+    @SerialName("owner_pubkey") val ownerPubkey: String? = null,
 ) {
+    /**
+     * Verifies that this persisted bundle belongs strictly to [expectedPubkeyHex]:
+     * - explicit `ownerPubkey` (when recorded) must match;
+     * - any embedded `signedEventJson` must parse as a validly signed `kind:30443` event authored
+     *   by [expectedPubkeyHex];
+     * - the decoded MLS KeyPackage Basic credential identity must match [expectedPubkeyHex].
+     */
+    fun matchesOwner(expectedPubkeyHex: HexKey): Boolean {
+        val expected = expectedPubkeyHex.trim().lowercase()
+        if (expected.isEmpty()) return false
+        if (ownerPubkey != null && !ownerPubkey.equals(expected, ignoreCase = true)) {
+            return false
+        }
+        if (signedEventJson != null) {
+            val ev = Event.fromJsonOrNull(signedEventJson) ?: return false
+            if (ev.kind != KeyPackageEvent.KIND) return false
+            if (!ev.pubKey.equals(expected, ignoreCase = true)) return false
+            if (!ev.verify()) return false
+        }
+        val credentialOwner = extractMlsCredentialPubkeyHex() ?: return false
+        return credentialOwner.equals(expected, ignoreCase = true)
+    }
+
+    internal fun extractMlsCredentialPubkeyHex(): String? {
+        val kp = runCatching { KeyPackageUtils.decodeKeyPackage(keyPackageTlsHex.hexToByteArray()) }
+            .getOrNull() ?: return null
+        val basic = kp.leafNode.credential as? Credential.Basic ?: return null
+        val bytes = basic.identity
+        return when (bytes.size) {
+            32 -> bytes.toHexKey().lowercase()
+            64 -> bytes.decodeToString().lowercase().takeIf { HEX_64_REGEX.matches(it) }
+            else -> null
+        }
+    }
+
+    internal fun inferredOwnerPubkey(): String? {
+        ownerPubkey?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }?.let { return it }
+        signedEventJson?.let { raw ->
+            Event.fromJsonOrNull(raw)?.pubKey?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }?.let { return it }
+        }
+        return extractMlsCredentialPubkeyHex()
+    }
+
     override fun toString(): String =
         "StoredKeyPackageBundle(eventId=${eventId.take(8)}…, dTag=$dTag, consumed=$consumed, privateKeys=<secret>)"
+
+    companion object {
+        private val HEX_64_REGEX = Regex("^[0-9a-f]{64}$")
+    }
 }
 
 @Serializable
@@ -47,7 +101,15 @@ data class StoredOutboundPublish(
     @SerialName("approval_prompt") val approvalPrompt: StoredApprovalPrompt? = null,
     @SerialName("is_protocol_event") val isProtocolEvent: Boolean = false,
     @SerialName("history_message") val historyMessage: BridgeStoredMessage? = null,
-)
+    @SerialName("ceremony_dkg_id") val ceremonyDkgSessionId: String? = null,
+    @SerialName("ceremony_frost_id") val ceremonyFrostSessionId: String? = null,
+    @SerialName("outbound_schema_version") val outboundSchemaVersion: Int = OUTBOUND_SCHEMA_VERSION_LEGACY,
+) {
+    companion object {
+        const val OUTBOUND_SCHEMA_VERSION_LEGACY: Int = 0
+        const val OUTBOUND_SCHEMA_VERSION_CLASSIFIED: Int = 2
+    }
+}
 
 /**
  * Thrown when the non-evicting durable outbound chat or protocol outbox is at capacity.
@@ -74,6 +136,7 @@ data class StoredApprovalPrompt(
 @Serializable
 private data class PersistedBridgeIndex(
     val version: Int = 1,
+    @SerialName("owner_pubkey") val ownerPubkey: String? = null,
     val groups: Map<String, String> = emptyMap(),
     val retainedEpochs: Map<String, List<String>> = emptyMap(),
     val senderRatchets: Map<String, String> = emptyMap(),
@@ -88,9 +151,11 @@ private data class PersistedBridgeIndex(
 @Serializable
 private data class PersistedInboundDeliveryState(
     val version: Int = 1,
+    @SerialName("owner_pubkey") val ownerPubkey: String? = null,
     val processedEventIds: List<String> = emptyList(),
     val pendingInboundDeliveries: List<BridgeInboundMessage> = emptyList(),
     val approvalPrompts: List<StoredApprovalPrompt> = emptyList(),
+    @SerialName("settled_approval_tombstones") val settledApprovalTombstones: Map<String, Long> = emptyMap(),
 )
 
 /**
@@ -99,13 +164,18 @@ private data class PersistedInboundDeliveryState(
  *
  * Persists MLS cryptographic/room state in `bridge-state.json` and all inbound delivery /
  * deduplication / approval-settlement state (`processedEventIds`, `pendingInboundDeliveries`,
- * `approvalPrompts`) together in a single atomically-replaced `inbound-delivery-state.json`
- * file so outbox eviction, processed-event marks, and approval settlement are crash-atomic.
+ * `approvalPrompts`, `settledApprovalTombstones`) together in a single atomically-replaced
+ * `inbound-delivery-state.json` file so outbox eviction, processed-event marks, and approval
+ * settlement (including tombstones surviving prompt-history eviction) are crash-atomic.
  */
 class BridgeMlsStateStore(
     private val stateDir: Path,
+    ownerPubkey: HexKey? = null,
+    private val quarantineSiblingStateFiles: List<Path> = emptyList(),
+    onQuarantineProgressForTest: ((stage: String, movedCount: Int) -> Unit)? = null,
 ) : MlsGroupStateStore {
 
+    private val normalizedOwnerPubkey: String? = ownerPubkey?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
     private val logger = Logger.withTag("BridgeMlsStateStore")
     private val json = Json {
         ignoreUnknownKeys = true
@@ -114,23 +184,89 @@ class BridgeMlsStateStore(
     private val indexFile: Path = stateDir.resolve("bridge-state.json")
     private val deliveryStateFile: Path = stateDir.resolve("inbound-delivery-state.json")
     private val legacyOutboxFile: Path = stateDir.resolve("inbound-outbox.json")
-    private var state: PersistedBridgeIndex = loadIndex()
-    private var deliveryState: PersistedInboundDeliveryState = loadDeliveryState()
+    private var state: PersistedBridgeIndex
+    private var deliveryState: PersistedInboundDeliveryState
     private var stagedSenderRatchets: MutableMap<String, String>? = null
 
     internal var onDeliveryStateFileSynced: ((Path) -> Unit)? = null
     internal var onBridgeStateDirSynced: ((Path) -> Unit)? = null
     internal var bridgeStatePersistCount: Int = 0
         private set
+    internal var quarantinedIdentityDir: Path? = null
+        private set
 
     init {
+        // 1. Crash-resumable quarantine recovery MUST run BEFORE reading or migrating any state
+        //    files so an interrupted key-rotation move can never leave an orphaned legacy file
+        //    (such as `inbound-outbox.json`) to be imported under the replacement identity.
+        val resumedQuarantine = BridgeDurableFiles.resumeQuarantineIfPresent(
+            stateDir = stateDir,
+            onProgressForTest = onQuarantineProgressForTest,
+        )
+        if (resumedQuarantine != null) {
+            quarantinedIdentityDir = resumedQuarantine
+            logger.w("Resumed interrupted identity quarantine in $stateDir -> $resumedQuarantine")
+        }
+
+        state = loadIndex()
+        deliveryState = loadDeliveryState()
+
+        val hadIndexFile = Files.exists(indexFile)
+        val hadDeliveryFile = Files.exists(deliveryStateFile)
+        val hadLegacyOutboxFile = Files.isRegularFile(legacyOutboxFile)
+        var quarantined = resumedQuarantine != null
+        if (normalizedOwnerPubkey != null) {
+            val quarantineTag = evaluateIdentityQuarantineTag(
+                expectedOwner = normalizedOwnerPubkey,
+                hadLegacyOutboxFile = hadLegacyOutboxFile,
+            )
+            if (quarantineTag != null) {
+                logger.w(
+                    "Quarantining mismatched or unproven legacy state in $stateDir " +
+                        "(reason=$quarantineTag, current=${normalizedOwnerPubkey.take(8)}…)",
+                )
+                val toQuarantine = LinkedHashSet<Path>().apply {
+                    add(indexFile)
+                    add(deliveryStateFile)
+                    add(legacyOutboxFile)
+                    addAll(quarantineSiblingStateFiles)
+                }.toList()
+                quarantinedIdentityDir = BridgeDurableFiles.quarantineFilesCrashSafe(
+                    stateDir = stateDir,
+                    targetOwnerPubkey = normalizedOwnerPubkey,
+                    previousOwnerTag = quarantineTag,
+                    files = toQuarantine,
+                    onProgressForTest = onQuarantineProgressForTest,
+                ) ?: quarantinedIdentityDir
+                state = PersistedBridgeIndex(ownerPubkey = normalizedOwnerPubkey)
+                deliveryState = PersistedInboundDeliveryState(ownerPubkey = normalizedOwnerPubkey)
+                persist()
+                commitDeliveryState(deliveryState)
+                quarantined = true
+            } else {
+                if (state.ownerPubkey == null) {
+                    state = state.copy(ownerPubkey = normalizedOwnerPubkey)
+                    if (hadIndexFile) persist()
+                }
+                if (deliveryState.ownerPubkey == null) {
+                    val stamped = deliveryState.copy(ownerPubkey = normalizedOwnerPubkey)
+                    if (hadDeliveryFile) {
+                        commitDeliveryState(stamped)
+                    } else {
+                        deliveryState = stamped
+                    }
+                }
+            }
+        }
+
         // Idempotent migration from legacy inline bridge-state.json fields and legacy
         // inbound-outbox.json into the single atomic inbound-delivery-state.json file.
-        val hasLegacyOutbox = Files.isRegularFile(legacyOutboxFile)
-        val hasLegacyIndexFields =
+        val hasLegacyOutbox = !quarantined && Files.isRegularFile(legacyOutboxFile)
+        val hasLegacyIndexFields = !quarantined && (
             state.processedEventIds.isNotEmpty() ||
                 state.pendingInboundDeliveries.isNotEmpty() ||
                 state.approvalPrompts.isNotEmpty()
+            )
         if (hasLegacyOutbox || hasLegacyIndexFields) {
             val legacyOutboxItems: List<BridgeInboundMessage> = if (hasLegacyOutbox) {
                 json.decodeFromString(Files.readString(legacyOutboxFile))
@@ -153,12 +289,20 @@ class BridgeMlsStateStore(
                 for (p in deliveryState.approvalPrompts) put(p.promptEventId.lowercase(), p)
             }.values.toList()
 
+            val mergedTombstones = LinkedHashMap(deliveryState.settledApprovalTombstones).apply {
+                for (p in mergedPrompts) {
+                    if (p.settled) putIfAbsent(p.promptEventId.lowercase(), p.expiresAt)
+                }
+            }
+
             commitDeliveryState(
                 PersistedInboundDeliveryState(
                     version = 1,
+                    ownerPubkey = normalizedOwnerPubkey ?: deliveryState.ownerPubkey,
                     processedEventIds = mergedProcessed,
                     pendingInboundDeliveries = mergedDeliveries,
                     approvalPrompts = mergedPrompts,
+                    settledApprovalTombstones = mergedTombstones,
                 ),
             )
             if (hasLegacyIndexFields) {
@@ -173,26 +317,153 @@ class BridgeMlsStateStore(
                 runCatching { Files.deleteIfExists(legacyOutboxFile) }
             }
         }
+        backfillSettledApprovalTombstones()
         reconcilePendingOutboundApprovalPrompts()
+    }
+
+    private fun extractGroupOwnerPubkeyHex(encodedGroupStateHex: String): String? {
+        val decoded = runCatching { MlsGroupState.decodeTls(encodedGroupStateHex.hexToByteArray()) }
+            .getOrNull() ?: return null
+        val group = runCatching { MlsGroup.restore(decoded, MarmotGroupPolicy) }
+            .getOrNull() ?: return null
+        return group.memberIdentityHex(decoded.myLeafIndex)?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+    }
+
+    private fun hasAnyPersistedLegacyData(hadLegacyOutboxFile: Boolean): Boolean =
+        hadLegacyOutboxFile ||
+            state.groups.isNotEmpty() ||
+            state.retainedEpochs.isNotEmpty() ||
+            state.senderRatchets.isNotEmpty() ||
+            state.bundles.isNotEmpty() ||
+            state.rooms.isNotEmpty() ||
+            state.pendingPublishes.isNotEmpty() ||
+            state.processedEventIds.isNotEmpty() ||
+            state.pendingInboundDeliveries.isNotEmpty() ||
+            state.approvalPrompts.isNotEmpty() ||
+            deliveryState.processedEventIds.isNotEmpty() ||
+            deliveryState.pendingInboundDeliveries.isNotEmpty() ||
+            deliveryState.approvalPrompts.isNotEmpty() ||
+            deliveryState.settledApprovalTombstones.isNotEmpty()
+
+    /**
+     * Returns a non-null quarantine tag if the persisted state in `stateDir` belongs to a
+     * different identity OR contains non-empty legacy data whose ownership cannot be proven to
+     * match [expectedOwner] (fail-closed against legacy groups/rooms/ratchets/outbox leakage).
+     */
+    private fun evaluateIdentityQuarantineTag(
+        expectedOwner: String,
+        hadLegacyOutboxFile: Boolean,
+    ): String? {
+        val observedOwners = LinkedHashSet<String>()
+        state.ownerPubkey?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }?.let { observedOwners += it }
+        deliveryState.ownerPubkey?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }?.let { observedOwners += it }
+        for (bundle in state.bundles) {
+            bundle.inferredOwnerPubkey()?.let { observedOwners += it }
+        }
+        var hasUnverifiableGroup = false
+        for (groupHex in state.groups.values) {
+            val groupOwner = extractGroupOwnerPubkeyHex(groupHex)
+            if (groupOwner != null) {
+                observedOwners += groupOwner
+            } else {
+                hasUnverifiableGroup = true
+            }
+        }
+        for (prompt in deliveryState.approvalPrompts) {
+            prompt.agentPubkey.trim().lowercase().takeIf { it.isNotEmpty() }?.let { observedOwners += it }
+        }
+        for (prompt in state.approvalPrompts) {
+            prompt.agentPubkey.trim().lowercase().takeIf { it.isNotEmpty() }?.let { observedOwners += it }
+        }
+        for (pending in state.pendingPublishes) {
+            pending.approvalPrompt?.agentPubkey?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }?.let {
+                observedOwners += it
+            }
+            val ev = Event.fromJsonOrNull(pending.eventJson) ?: continue
+            if (ev.kind == KeyPackageEvent.KIND || ev.kind == BridgePrReviewAttestation.KIND) {
+                ev.pubKey.trim().lowercase().takeIf { it.isNotEmpty() }?.let { observedOwners += it }
+            }
+        }
+
+        val mismatchedOwner = observedOwners.firstOrNull { !it.equals(expectedOwner, ignoreCase = true) }
+        if (mismatchedOwner != null) {
+            return mismatchedOwner.take(16)
+        }
+        if (hasUnverifiableGroup) {
+            return "unverified-group"
+        }
+        // Fail closed when non-empty legacy state (e.g. rooms/ratchets/processed IDs/outbox) has
+        // no authoritative owner_pubkey and no cryptographically verifiable owner binding.
+        if (observedOwners.isEmpty() && hasAnyPersistedLegacyData(hadLegacyOutboxFile)) {
+            return "unproven-legacy"
+        }
+        return null
+    }
+
+    fun ownerPubkey(): String? = state.ownerPubkey
+
+    private fun backfillSettledApprovalTombstones() {
+        val missing = deliveryState.approvalPrompts
+            .filter { it.settled && it.promptEventId.lowercase() !in deliveryState.settledApprovalTombstones }
+        if (missing.isEmpty()) return
+        val nextTombstones = LinkedHashMap(deliveryState.settledApprovalTombstones)
+        for (prompt in missing) {
+            nextTombstones[prompt.promptEventId.lowercase()] = prompt.expiresAt
+        }
+        commitDeliveryState(deliveryState.copy(settledApprovalTombstones = nextTombstones))
     }
 
     /**
      * Heals a crash between the atomic outbound `bridge-state.json` commit (which embeds
      * `StoredOutboundPublish.approvalPrompt`) and the subsequent `inbound-delivery-state.json`
      * write so a replayed approval prompt on restart always has a live [StoredApprovalPrompt]
-     * available to settle replies.
+     * available to settle replies — while NEVER resurrecting a prompt that has already been
+     * settled (tracked via durable `settledApprovalTombstones` independent of history trimming).
      */
     private fun reconcilePendingOutboundApprovalPrompts() {
         val embeddedPrompts = state.pendingPublishes.mapNotNull { it.approvalPrompt }
         if (embeddedPrompts.isEmpty()) return
+        val now = TimeUtils.now()
+        val settledIds = HashSet<String>(deliveryState.settledApprovalTombstones.keys).apply {
+            for (p in deliveryState.approvalPrompts) {
+                if (p.settled) add(p.promptEventId.lowercase())
+            }
+        }
+        val staleEmbeddedIds = embeddedPrompts
+            .map { it.promptEventId.lowercase() }
+            .filter { it in settledIds }
+            .toSet()
+        if (staleEmbeddedIds.isNotEmpty()) {
+            clearPendingOutboundApprovalPrompts(staleEmbeddedIds)
+        }
         val existingIds = deliveryState.approvalPrompts.mapTo(HashSet()) { it.promptEventId.lowercase() }
-        val missing = embeddedPrompts.filter { it.promptEventId.lowercase() !in existingIds }
+        val missing = embeddedPrompts.filter { prompt ->
+            val id = prompt.promptEventId.lowercase()
+            id !in settledIds && id !in existingIds && now < prompt.expiresAt
+        }
         if (missing.isEmpty()) return
         var merged = deliveryState.approvalPrompts
         for (prompt in missing) {
-            merged = trimApprovalPrompts(merged + prompt, nowEpochSec = TimeUtils.now())
+            merged = trimApprovalPrompts(merged + prompt, nowEpochSec = now)
         }
         commitDeliveryState(deliveryState.copy(approvalPrompts = merged))
+    }
+
+    private fun clearPendingOutboundApprovalPrompts(promptEventIdsLower: Set<String>) {
+        if (promptEventIdsLower.isEmpty()) return
+        var changed = false
+        val updated = state.pendingPublishes.map { existing ->
+            val embedded = existing.approvalPrompt
+            if (embedded != null && embedded.promptEventId.lowercase() in promptEventIdsLower) {
+                changed = true
+                existing.copy(approvalPrompt = null)
+            } else {
+                existing
+            }
+        }
+        if (!changed) return
+        state = state.copy(pendingPublishes = updated)
+        persist()
     }
 
     private fun loadIndex(): PersistedBridgeIndex {
@@ -303,6 +574,16 @@ class BridgeMlsStateStore(
             bundles = state.bundles.map { if (it.eventId == eventId) it.copy(consumed = true) else it }
         )
         persist()
+    }
+
+    fun removeMismatchedBundles(expectedOwner: HexKey): Int {
+        val retained = state.bundles.filter { it.matchesOwner(expectedOwner) }
+        val removed = state.bundles.size - retained.size
+        if (removed > 0) {
+            state = state.copy(bundles = retained)
+            persist()
+        }
+        return removed
     }
 
     fun allBundles(): List<StoredKeyPackageBundle> = state.bundles
@@ -578,25 +859,79 @@ class BridgeMlsStateStore(
         }
     }
 
+    fun isApprovalPromptSettled(promptEventId: HexKey): Boolean {
+        val id = promptEventId.lowercase()
+        return id in deliveryState.settledApprovalTombstones ||
+            deliveryState.approvalPrompts.any { it.settled && it.promptEventId.equals(id, ignoreCase = true) }
+    }
+
+    fun settledApprovalTombstones(): Map<String, Long> = deliveryState.settledApprovalTombstones
+
+    private fun pruneSettledApprovalTombstones(
+        tombstones: Map<String, Long>,
+        nowEpochSec: Long,
+    ): Map<String, Long> {
+        if (tombstones.isEmpty()) return tombstones
+        val referencedByOutbox = state.pendingPublishes
+            .mapNotNull { it.approvalPrompt?.promptEventId?.lowercase() }
+            .toSet()
+        val kept = LinkedHashMap<String, Long>(tombstones.size)
+        for ((id, expiresAt) in tombstones) {
+            // Never drop a settlement tombstone while the prompt is still unexpired or still
+            // referenced by any pending outbound publish row.
+            if (expiresAt > nowEpochSec || id in referencedByOutbox) {
+                kept[id] = expiresAt
+            }
+        }
+        return kept
+    }
+
     fun saveApprovalPrompt(prompt: StoredApprovalPrompt, nowEpochSec: Long = TimeUtils.now()) {
+        if (!prompt.settled && isApprovalPromptSettled(prompt.promptEventId)) {
+            logger.w("Refusing to reopen already-settled approval prompt ${prompt.promptEventId.take(8)}…")
+            return
+        }
         val withoutDup = deliveryState.approvalPrompts.filterNot {
             it.promptEventId.equals(prompt.promptEventId, ignoreCase = true)
         } + prompt
         val trimmed = trimApprovalPrompts(withoutDup, nowEpochSec)
-        commitDeliveryState(deliveryState.copy(approvalPrompts = trimmed))
+        val nextTombstones = if (prompt.settled) {
+            pruneSettledApprovalTombstones(
+                deliveryState.settledApprovalTombstones + (prompt.promptEventId.lowercase() to prompt.expiresAt),
+                nowEpochSec,
+            )
+        } else {
+            pruneSettledApprovalTombstones(deliveryState.settledApprovalTombstones, nowEpochSec)
+        }
+        commitDeliveryState(
+            deliveryState.copy(
+                approvalPrompts = trimmed,
+                settledApprovalTombstones = nextTombstones,
+            ),
+        )
     }
 
     /**
      * Ensures [prompt] is durably persisted in `inbound-delivery-state.json` without overwriting
-     * an already-present (settled or live) prompt with the same `promptEventId`. Used both during
-     * startup reconciliation and immediately before replaying a pending outbound approval event so
-     * an in-process flush can never publish/delete the recovery copy before the live prompt exists.
+     * an already-present (settled or live) prompt or resurrecting an evicted settled prompt whose
+     * durable tombstone is recorded in `settledApprovalTombstones`. Used immediately before
+     * replaying a pending outbound approval event so an in-process flush can never publish/delete
+     * the recovery copy before the live prompt exists while remaining immune to post-settlement
+     * resurrection.
      */
     fun ensureApprovalPromptPersisted(
         prompt: StoredApprovalPrompt,
         nowEpochSec: Long = TimeUtils.now(),
     ) {
-        if (deliveryState.approvalPrompts.any { it.promptEventId.equals(prompt.promptEventId, ignoreCase = true) }) {
+        val idLower = prompt.promptEventId.lowercase()
+        if (isApprovalPromptSettled(idLower)) {
+            clearPendingOutboundApprovalPrompts(setOf(idLower))
+            return
+        }
+        if (deliveryState.approvalPrompts.any { it.promptEventId.equals(idLower, ignoreCase = true) }) {
+            return
+        }
+        if (nowEpochSec >= prompt.expiresAt) {
             return
         }
         saveApprovalPrompt(prompt, nowEpochSec = nowEpochSec)
@@ -660,6 +995,7 @@ class BridgeMlsStateStore(
         replyCreatedAt: Long,
         buildDelivery: (StoredApprovalPrompt) -> BridgeInboundMessage,
     ): StoredApprovalPrompt? {
+        if (isApprovalPromptSettled(promptEventId)) return null
         val normalizedChoice = choice.trim().lowercase()
         val idx = deliveryState.approvalPrompts.indexOfFirst { prompt ->
             prompt.roomId.equals(roomId, ignoreCase = true) &&
@@ -683,6 +1019,11 @@ class BridgeMlsStateStore(
         val updatedPrompts = deliveryState.approvalPrompts.toMutableList()
         updatedPrompts[idx] = settled
 
+        val nextTombstones = pruneSettledApprovalTombstones(
+            deliveryState.settledApprovalTombstones + (settled.promptEventId.lowercase() to settled.expiresAt),
+            nowEpochSec,
+        )
+
         val delivery = buildDelivery(settled)
         val candidateOutbox = deliveryState.pendingInboundDeliveries.filterNot {
             it.eventId.equals(delivery.eventId, ignoreCase = true)
@@ -693,10 +1034,17 @@ class BridgeMlsStateStore(
         commitDeliveryState(
             deliveryState.copy(
                 approvalPrompts = updatedPrompts,
+                settledApprovalTombstones = nextTombstones,
                 pendingInboundDeliveries = retainedOutbox,
                 processedEventIds = nextProcessed,
             ),
         )
+        // Best-effort clear of the embedded recovery copy on any still-pending outbound publish
+        // row; even if a crash precedes this second write, `settledApprovalTombstones` above is
+        // already durable and prevents both restart reconciliation and flush from reopening it.
+        runCatching {
+            clearPendingOutboundApprovalPrompts(setOf(settled.promptEventId.lowercase()))
+        }
         return settled
     }
 

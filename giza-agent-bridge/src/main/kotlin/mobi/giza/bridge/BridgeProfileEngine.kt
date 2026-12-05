@@ -47,6 +47,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -146,13 +148,28 @@ class BridgeProfileEngine(
     private val keyPair = KeyPair(privKey = config.privateKeyHex.hexToByteArray())
     val signer = NostrSignerInternal(keyPair)
     val pubkeyHex: HexKey = signer.pubKey.lowercase()
+    private val hostPublicKeyHex: HexKey =
+        BridgeFrostProtocol.deriveHostPublicKey(config.privateKeyHex.hexToByteArray()).value.toByteArray().toHexKey()
 
-    val stateStore = BridgeMlsStateStore(config.stateDir)
-    val frostStore = BridgeFrostStore(config.stateDir)
+    val stateStore = BridgeMlsStateStore(
+        stateDir = config.stateDir,
+        ownerPubkey = pubkeyHex,
+        quarantineSiblingStateFiles = listOf(
+            config.stateDir.resolve("frost-state.json"),
+            config.stateDir.resolve("message-history.json"),
+        ),
+    )
+    val frostStore = BridgeFrostStore(
+        stateDir = config.stateDir,
+        ownerPubkey = pubkeyHex,
+        ownerHostPubkey = hostPublicKeyHex,
+    )
     val historyStore = BridgeMessageHistoryStore(config.stateDir)
     val groupManager = MlsGroupManager(stateStore)
     val inbound = MarmotInboundProcessor(groupManager, KeyPackageRotationManager())
     val outbound = MarmotOutboundProcessor(groupManager)
+
+    internal var afterSendCommitBeforePublishForTest: (suspend () -> Unit)? = null
 
     private val mutex = Mutex()
     private val inboundFlushMutex = Mutex()
@@ -182,6 +199,14 @@ class BridgeProfileEngine(
         },
         publishSignedEvents = { signedEvents ->
             enqueueDurablePublishesLocked(signedEvents, config.relays, isProtocolEvent = true)
+        },
+        publishFrostSignedEvents = { frostSessionId, signedEvents ->
+            enqueueDurablePublishesLocked(
+                events = signedEvents,
+                relays = config.relays,
+                isProtocolEvent = true,
+                ceremonyFrostSessionId = frostSessionId,
+            )
         },
         onNotify = { note ->
             pendingFrostNotifications += note
@@ -380,6 +405,73 @@ class BridgeProfileEngine(
                     mutex.withLock { if (!stopped) stateStore.removePendingPublish(item.eventId) }
                     continue
                 }
+                if ((ev.kind == KeyPackageEvent.KIND || ev.kind == BridgePrReviewAttestation.KIND) &&
+                    !ev.pubKey.equals(pubkeyHex, ignoreCase = true)
+                ) {
+                    logger.w(
+                        "Dropping queued kind=${ev.kind} event ${item.eventId.take(8)}…: " +
+                            "author ${ev.pubKey.take(8)}… does not match current profile identity ${pubkeyHex.take(8)}…",
+                    )
+                    mutex.withLock { if (!stopped) stateStore.removePendingPublish(item.eventId) }
+                    continue
+                }
+                if (ev.kind == GiftWrapEvent.KIND) {
+                    val recipient = ev.tags.firstOrNull { it.size >= 2 && it[0] == "p" }?.get(1)?.lowercase()
+                    if (recipient != null && recipient != pubkeyHex && recipient !in config.allowedUsersHex) {
+                        logger.w(
+                            "Dropping queued NIP-17 gift wrap ${item.eventId.take(8)}…: " +
+                                "recipient ${recipient.take(8)}… is no longer allowlisted",
+                        )
+                        mutex.withLock { if (!stopped) stateStore.removePendingPublish(item.eventId) }
+                        continue
+                    }
+                }
+                val isLegacyUnclassifiedGroupEvent =
+                    ev.kind == GroupEvent.KIND &&
+                        item.outboundSchemaVersion < StoredOutboundPublish.OUTBOUND_SCHEMA_VERSION_CLASSIFIED
+                val isCeremonyCapableRow = ev.kind == GiftWrapEvent.KIND ||
+                    ev.kind in BridgeFrostProtocol.PUBLIC_PUBLISH_KINDS ||
+                    (ev.kind == GroupEvent.KIND && (item.isProtocolEvent || isLegacyUnclassifiedGroupEvent))
+                if (item.ceremonyDkgSessionId != null || item.ceremonyFrostSessionId != null) {
+                    val ceremonyViolation = mutex.withLock {
+                        if (stopped) {
+                            "stopped"
+                        } else {
+                            item.ceremonyDkgSessionId?.let { frostEngine.dkgSessionAuthorizationError(it) }
+                                ?: item.ceremonyFrostSessionId?.let { frostEngine.frostSessionAuthorizationError(it) }
+                        }
+                    }
+                    if (ceremonyViolation != null) {
+                        if (!stopped) {
+                            logger.w(
+                                "Dropping queued ceremony event ${item.eventId.take(8)}… (kind=${ev.kind}): " +
+                                    ceremonyViolation,
+                            )
+                            mutex.withLock { if (!stopped) stateStore.removePendingPublish(item.eventId) }
+                        }
+                        continue
+                    }
+                } else if (isCeremonyCapableRow) {
+                    // Fail closed on legacy unbound ceremony-capable protocol rows (MARMOT
+                    // ceremony ciphertexts — including pre-`is_protocol_event` kind:445 rows
+                    // lacking `outbound_schema_version >= 2` — NIP-17 wraps, and public FROST
+                    // outputs) because session-wide identity/host-key/coordinator/participant
+                    // authorization cannot be proven without an explicit persisted ceremony binding.
+                    logger.w(
+                        "Dropping unbound legacy ceremony-capable event ${item.eventId.take(8)}… " +
+                            "(kind=${ev.kind}, protocol=${item.isProtocolEvent}, " +
+                            "schema=${item.outboundSchemaVersion}): missing ceremony session binding",
+                    )
+                    mutex.withLock {
+                        if (!stopped) {
+                            stateStore.removePendingPublish(item.eventId)
+                            if (item.approvalPrompt != null) {
+                                stateStore.removeUnsettledApprovalPrompt(item.approvalPrompt.promptEventId)
+                            }
+                        }
+                    }
+                    continue
+                }
                 if (ev.kind == BridgePrReviewAttestation.KIND &&
                     !BridgePrReviewAttestation.isAuthorizedForReplay(ev, config.prReviewAllowedRepos)
                 ) {
@@ -561,7 +653,7 @@ class BridgeProfileEngine(
         )
     }
 
-    suspend fun publishPrReview(request: BridgePrReviewRequest): BridgePublishedPrReview {
+    suspend fun publishPrReview(request: BridgePrReviewRequest): BridgePublishedPrReview = withActiveSideEffectOrThrow {
         val (signedEvent, dTag, targetRelays) = mutex.withLock {
             check(!stopped) { "Profile engine ${config.name} has been stopped" }
             ensureRestoredLocked()
@@ -602,21 +694,24 @@ class BridgeProfileEngine(
                     eventJson = signed.toJson(),
                     relays = resolvedRelays,
                     isProtocolEvent = true,
+                    outboundSchemaVersion = StoredOutboundPublish.OUTBOUND_SCHEMA_VERSION_CLASSIFIED,
                 ),
             )
             Triple(signed, builtDTag, resolvedRelays)
         }
         val publishInvoked = AtomicBoolean(false)
         val outcome = try {
-            withActiveSideEffectOrThrow {
-                publishInvoked.set(true)
-                transport.publishWithOutcome(signedEvent, targetRelays, signer = signer)
-            }
+            currentCoroutineContext().ensureActive()
+            check(!stopped) { "Profile engine ${config.name} has been stopped" }
+            publishInvoked.set(true)
+            transport.publishWithOutcome(signedEvent, targetRelays, signer = signer)
         } catch (err: Throwable) {
             if (!publishInvoked.get()) {
                 withContext(NonCancellable) {
                     mutex.withLock {
-                        stateStore.removePendingPublish(signedEvent.id)
+                        if (!stopped) {
+                            stateStore.removePendingPublish(signedEvent.id)
+                        }
                     }
                 }
             }
@@ -656,7 +751,7 @@ class BridgeProfileEngine(
                     "retained in durable outbox for ${remainingRelays.size} remaining relay(s)",
             )
         }
-        return BridgePublishedPrReview(
+        BridgePublishedPrReview(
             signedEvent = signedEvent,
             dTag = dTag,
             acceptedRelays = outcome.acceptedCount,
@@ -688,7 +783,7 @@ class BridgeProfileEngine(
             profile = config.name,
             pubkey = pubkeyHex,
             connectedRelays = transport.connectedRelayCount(),
-            keyPackageValid = stateStore.activeBundle() != null,
+            keyPackageValid = stateStore.activeBundle()?.matchesOwner(pubkeyHex) == true,
             joinedRooms = rooms,
         )
     }
@@ -743,7 +838,7 @@ class BridgeProfileEngine(
      * Ensures this agent has an unconsumed current-profile `kind:30443` KeyPackage published
      * on its configured relays. Returns the signed `KeyPackageEvent` if newly published.
      */
-    suspend fun ensureActiveKeyPackage(forceRotate: Boolean = false): KeyPackageEvent? {
+    suspend fun ensureActiveKeyPackage(forceRotate: Boolean = false): KeyPackageEvent? = withActiveSideEffectOrThrow {
         val (newlyCreated, toPublish) = mutex.withLock {
             check(!stopped) { "Profile engine ${config.name} has been stopped" }
             ensureRestoredLocked()
@@ -751,11 +846,11 @@ class BridgeProfileEngine(
             pair
         }
         if (toPublish != null) {
-            withActiveSideEffectOrThrow {
-                transport.publish(toPublish, config.relays, signer = signer)
-            }
+            currentCoroutineContext().ensureActive()
+            check(!stopped) { "Profile engine ${config.name} has been stopped" }
+            transport.publish(toPublish, config.relays, signer = signer)
         }
-        return newlyCreated
+        newlyCreated
     }
 
     private suspend fun ensureActiveKeyPackageEventLocked(forceRotate: Boolean = false): Event? =
@@ -770,17 +865,29 @@ class BridgeProfileEngine(
     }
 
     private suspend fun ensureActiveKeyPackagePairLocked(forceRotate: Boolean = false): Pair<KeyPackageEvent?, Event?> {
+        val removedMismatched = stateStore.removeMismatchedBundles(pubkeyHex)
+        if (removedMismatched > 0) {
+            logger.w(
+                "Removed $removedMismatched persisted KeyPackage bundle(s) whose author or MLS identity " +
+                    "did not match current profile pubkey ${pubkeyHex.take(8)}…",
+            )
+        }
         val existing = if (!forceRotate) stateStore.activeBundle() else null
-        if (existing != null && existing.signedEventJson != null) {
+        if (existing != null && existing.signedEventJson != null && existing.matchesOwner(pubkeyHex)) {
             val existingEvent = Event.fromJsonOrNull(existing.signedEventJson)
-            if (existingEvent != null) {
+            if (existingEvent != null &&
+                existingEvent.kind == KeyPackageEvent.KIND &&
+                existingEvent.pubKey.equals(pubkeyHex, ignoreCase = true) &&
+                existingEvent.verify()
+            ) {
                 logger.i("Queued active KeyPackage ${existingEvent.id.take(8)}… (slot ${existing.dTag}) for publish")
                 return null to existingEvent
             }
         }
         val now = TimeUtils.now()
         val bundle = CurrentProfileGroupFactory.createKeyPackage(signer)
-        val dTag = stateStore.allBundles().lastOrNull()?.dTag ?: KeyPackageUtils.generateRandomDTag()
+        val dTag = stateStore.allBundles().lastOrNull { it.matchesOwner(pubkeyHex) }?.dTag
+            ?: KeyPackageUtils.generateRandomDTag()
         val template = KeyPackageEvent.buildCurrentProfileFrom(
             keyPackage = bundle.keyPackage,
             dTagSlot = dTag,
@@ -799,6 +906,7 @@ class BridgeProfileEngine(
                 createdAt = now,
                 consumed = false,
                 signedEventJson = signedEvent.toJson(),
+                ownerPubkey = pubkeyHex,
             )
         )
         logger.i("Created current-profile KeyPackage ${signedEvent.id.take(8)}… (slot $dTag)")
@@ -886,8 +994,7 @@ class BridgeProfileEngine(
 
     private fun isKnownFrostPeerLocked(pubkey: HexKey): Boolean {
         val lower = pubkey.lowercase()
-        if (lower in config.allowedUsersHex || lower == pubkeyHex) return true
-        return frostStore.allDkg().any { lower in it.participants }
+        return lower in config.allowedUsersHex || lower == pubkeyHex
     }
 
     private fun markGiftWrapProcessedLocked(wrapEvent: Event, seal: Event? = null, rumor: Event? = null) {
@@ -996,7 +1103,7 @@ class BridgeProfileEngine(
         val welcomeBytes = runCatching { Base64.decode(welcomeEvent.welcomeBase64()) }.getOrNull()
             ?: return null
 
-        val unconsumedBundles = stateStore.unconsumedBundles()
+        val unconsumedBundles = stateStore.unconsumedBundles().filter { it.matchesOwner(pubkeyHex) }
         val matchedBundle = WelcomeBundleMatch.select(
             welcomeBytes = welcomeBytes,
             candidates = unconsumedBundles,
@@ -1337,12 +1444,20 @@ class BridgeProfileEngine(
                 else -> {
                     val now = TimeUtils.now()
                     if (BridgeFrostProtocol.isDkgKind(innerEvent.kind)) {
+                        if (senderIdentity != pubkeyHex && senderIdentity !in config.allowedUsersHex) {
+                            logger.w("Dropping Marmot DKG rumor ${innerEvent.id.take(8)}… from non-allowlisted sender ${senderIdentity.take(8)}…")
+                            return result
+                        }
                         if (!isProtocolRumorFresh(innerEvent, CEREMONY_EXPIRY_FLOOR_SECONDS, now)) {
                             logger.w("Dropping expired or malformed-expiry Marmot DKG rumor ${innerEvent.id.take(8)}…")
                             return result
                         }
                         frostEngine.handleDkgRumor(BridgeFrostTransportKind.MARMOT, mapping.roomId, innerEvent)
                     } else if (BridgeFrostProtocol.isFrostKind(innerEvent.kind)) {
+                        if (senderIdentity != pubkeyHex && senderIdentity !in config.allowedUsersHex) {
+                            logger.w("Dropping Marmot FROST rumor ${innerEvent.id.take(8)}… from non-allowlisted sender ${senderIdentity.take(8)}…")
+                            return result
+                        }
                         if (!isProtocolRumorFresh(innerEvent, SIGNING_EXPIRY_FLOOR_SECONDS, now)) {
                             logger.w("Dropping expired or malformed-expiry Marmot FROST rumor ${innerEvent.id.take(8)}…")
                             return result
@@ -1454,6 +1569,8 @@ class BridgeProfileEngine(
         events: List<Event>,
         relays: List<String>,
         isProtocolEvent: Boolean = true,
+        ceremonyDkgSessionId: String? = null,
+        ceremonyFrostSessionId: String? = null,
     ) {
         if (events.isEmpty()) return
         val targetRelays = BridgeRelayUrlPolicy.resolveAllowedRelaysOrDefault(
@@ -1489,6 +1606,9 @@ class BridgeProfileEngine(
                 eventJson = event.toJson(),
                 relays = targetRelays,
                 isProtocolEvent = isProtocolEvent,
+                ceremonyDkgSessionId = ceremonyDkgSessionId,
+                ceremonyFrostSessionId = ceremonyFrostSessionId,
+                outboundSchemaVersion = StoredOutboundPublish.OUTBOUND_SCHEMA_VERSION_CLASSIFIED,
             )
         }
         stateStore.enqueuePendingPublishes(batchItems)
@@ -1506,7 +1626,10 @@ class BridgeProfileEngine(
         content: String,
     ) {
         val now = TimeUtils.now()
-        val floorSeconds = if (BridgeFrostProtocol.isDkgKind(kind)) {
+        val isDkg = BridgeFrostProtocol.isDkgKind(kind)
+        val ceremonyDkgSessionId = if (isDkg) BridgeFrostProtocol.parseDkgSessionId(tags) else null
+        val ceremonyFrostSessionId = if (BridgeFrostProtocol.isFrostKind(kind)) BridgeFrostProtocol.parseFrostSessionId(tags) else null
+        val floorSeconds = if (isDkg) {
             CEREMONY_EXPIRY_FLOOR_SECONDS
         } else {
             SIGNING_EXPIRY_FLOOR_SECONDS
@@ -1556,6 +1679,9 @@ class BridgeProfileEngine(
                             eventJson = built.toJson(),
                             relays = targetRelays,
                             isProtocolEvent = true,
+                            ceremonyDkgSessionId = ceremonyDkgSessionId,
+                            ceremonyFrostSessionId = ceremonyFrostSessionId,
+                            outboundSchemaVersion = StoredOutboundPublish.OUTBOUND_SCHEMA_VERSION_CLASSIFIED,
                         ),
                     )
                     built
@@ -1614,7 +1740,13 @@ class BridgeProfileEngine(
                     )
                     wraps += wrap
                 }
-                enqueueDurablePublishesLocked(wraps, targetRelays, isProtocolEvent = true)
+                enqueueDurablePublishesLocked(
+                    events = wraps,
+                    relays = targetRelays,
+                    isProtocolEvent = true,
+                    ceremonyDkgSessionId = ceremonyDkgSessionId,
+                    ceremonyFrostSessionId = ceremonyFrostSessionId,
+                )
             }
         }
     }
@@ -1712,7 +1844,7 @@ class BridgeProfileEngine(
         threadRootEventId: HexKey? = null,
         noticeKind: String? = null,
         approval: BridgeApprovalPrompt? = null,
-    ): BridgeSentMessage {
+    ): BridgeSentMessage = withActiveSideEffectOrThrow {
         var createdPromptId: HexKey? = null
         val (sent, relays, sentHistoryRecord) = mutex.withLock {
             check(!stopped) { "Profile engine ${config.name} has been stopped" }
@@ -1839,6 +1971,7 @@ class BridgeProfileEngine(
                         approvalPrompt = pendingApprovalPrompt,
                         isProtocolEvent = false,
                         historyMessage = historyRecord,
+                        outboundSchemaVersion = StoredOutboundPublish.OUTBOUND_SCHEMA_VERSION_CLASSIFIED,
                     ),
                 )
                 signed
@@ -1853,20 +1986,24 @@ class BridgeProfileEngine(
         }
         val publishInvoked = AtomicBoolean(false)
         val outcome = try {
-            withActiveSideEffectOrThrow {
-                publishInvoked.set(true)
-                transport.publishWithOutcome(sent.groupEvent, relays, signer = signer)
-            }
+            afterSendCommitBeforePublishForTest?.invoke()
+            currentCoroutineContext().ensureActive()
+            check(!stopped) { "Profile engine ${config.name} has been stopped" }
+            publishInvoked.set(true)
+            transport.publishWithOutcome(sent.groupEvent, relays, signer = signer)
         } catch (err: Throwable) {
             if (!publishInvoked.get() && createdPromptId != null) {
-                // Pre-send cancellation of an approval request removes both the unpublished prompt
-                // and its outbox row so it neither consumes approval capacity nor publishes later.
-                // Ordinary chat sends retain their atomically persisted outbox row so a stop() or
-                // cancellation after ratchet commit never loses the already-ratcheted ciphertext.
+                // Pre-send caller cancellation of an approval request removes both the unpublished
+                // prompt and its outbox row so it neither consumes approval capacity nor publishes
+                // later. Never mutate shared disk state once `stopped` is set (reload/stop fence):
+                // the entire send is tracked in `activeSideEffects`, so `stop()` waits for us to
+                // exit cleanly without overwriting replacement-engine state.
                 withContext(NonCancellable) {
                     mutex.withLock {
-                        stateStore.removePendingPublish(sent.groupEvent.id)
-                        stateStore.removeUnsettledApprovalPrompt(createdPromptId)
+                        if (!stopped) {
+                            stateStore.removePendingPublish(sent.groupEvent.id)
+                            stateStore.removeUnsettledApprovalPrompt(createdPromptId)
+                        }
                     }
                 }
             }
@@ -1902,7 +2039,9 @@ class BridgeProfileEngine(
             if (createdPromptId != null) {
                 withContext(NonCancellable) {
                     mutex.withLock {
-                        stateStore.removeUnsettledApprovalPrompt(createdPromptId)
+                        if (!stopped) {
+                            stateStore.removeUnsettledApprovalPrompt(createdPromptId)
+                        }
                     }
                 }
             }
@@ -1921,7 +2060,7 @@ class BridgeProfileEngine(
                     "retained in durable outbox for ${remainingRelays.size} remaining relay(s)",
             )
         }
-        return sent
+        sent
     }
 
     companion object {
