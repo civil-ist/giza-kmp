@@ -426,6 +426,9 @@ class BridgeProfileEngine(
                         continue
                     }
                 }
+                val isCeremonyCapableRow = ev.kind == GiftWrapEvent.KIND ||
+                    ev.kind in BridgeFrostProtocol.PUBLIC_PUBLISH_KINDS ||
+                    (ev.kind == GroupEvent.KIND && item.isProtocolEvent)
                 if (item.ceremonyDkgSessionId != null || item.ceremonyFrostSessionId != null) {
                     val ceremonyViolation = mutex.withLock {
                         if (stopped) {
@@ -445,6 +448,17 @@ class BridgeProfileEngine(
                         }
                         continue
                     }
+                } else if (isCeremonyCapableRow) {
+                    // Fail closed on legacy unbound ceremony-capable protocol rows (MARMOT
+                    // ceremony ciphertexts, NIP-17 wraps, and public FROST outputs) because
+                    // session-wide identity/host-key/coordinator/participant authorization cannot
+                    // be proven without an explicit persisted ceremony binding.
+                    logger.w(
+                        "Dropping unbound legacy ceremony-capable event ${item.eventId.take(8)}… " +
+                            "(kind=${ev.kind}, protocol=${item.isProtocolEvent}): missing ceremony session binding",
+                    )
+                    mutex.withLock { if (!stopped) stateStore.removePendingPublish(item.eventId) }
+                    continue
                 }
                 if (ev.kind == BridgePrReviewAttestation.KIND &&
                     !BridgePrReviewAttestation.isAuthorizedForReplay(ev, config.prReviewAllowedRepos)

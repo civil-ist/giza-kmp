@@ -1379,8 +1379,9 @@ class BridgeOutboxAndBoundsTest {
                 maxPendingOutboundProtocol = 2,
             )
 
-            // Pre-fill 1 protocol slot so only 1 slot remains free while a 3-party NIP-17 broadcast needs 2 wraps.
-            val filler = peer1.sign(EventTemplate<Event>(TimeUtils.now(), GiftWrapEvent.KIND, emptyArray(), "filler"))
+            // Pre-fill 1 protocol slot (non-ceremony self-authored KeyPackage) so only 1 slot
+            // remains free while a 3-party NIP-17 broadcast needs 2 wraps.
+            val filler = engine.signer.sign(EventTemplate<Event>(TimeUtils.now(), KeyPackageEvent.KIND, emptyArray(), "filler"))
             engine.stateStore.enqueuePendingPublish(
                 StoredOutboundPublish(
                     eventId = filler.id,
@@ -1555,7 +1556,7 @@ class BridgeOutboxAndBoundsTest {
                     },
                 )
             }
-            val filler = NostrSignerInternal(key2).sign(EventTemplate<Event>(TimeUtils.now(), GiftWrapEvent.KIND, emptyArray(), "bp-filler"))
+            val filler = engine1.signer.sign(EventTemplate<Event>(TimeUtils.now(), KeyPackageEvent.KIND, emptyArray(), "bp-filler"))
             engine1.stateStore.enqueuePendingPublish(
                 StoredOutboundPublish(
                     eventId = filler.id,
@@ -1690,7 +1691,7 @@ class BridgeOutboxAndBoundsTest {
                     proposalSent = true,
                 ),
             )
-            val rejectedFiller = peer.sign(EventTemplate<Event>(TimeUtils.now(), GiftWrapEvent.KIND, emptyArray(), "rejected-filler"))
+            val rejectedFiller = restartedEngine.signer.sign(EventTemplate<Event>(TimeUtils.now(), KeyPackageEvent.KIND, emptyArray(), "rejected-filler"))
             restartedEngine.stateStore.enqueuePendingPublish(
                 StoredOutboundPublish(
                     eventId = rejectedFiller.id,

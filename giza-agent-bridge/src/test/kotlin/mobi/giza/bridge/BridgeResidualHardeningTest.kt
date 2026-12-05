@@ -1517,4 +1517,173 @@ class BridgeResidualHardeningTest {
             tempDir.toFile().deleteRecursively()
         }
     }
+
+    /**
+     * PR #34 round-2 pr-kimi P1 #1: Upgrade regression covering all three unbound legacy
+     * ceremony-capable outbound row types — MARMOT ceremony GroupEvent, public FROST kind:31980,
+     * and NIP-17 GiftWrapEvent addressed to a still-allowed recipient — verifying all three fail
+     * closed (dropped without publishing) while ordinary chat GroupEvents still replay cleanly.
+     */
+    @Test
+    fun `upgrade fails closed on unbound legacy MARMOT ceremony, public FROST, and NIP-17 outbound rows`(): Unit = runBlocking {
+        val tempDir = Files.createTempDirectory("giza-bridge-legacy-unbound-ceremony-")
+        try {
+            val agentKey = KeyPair()
+            val peerAllowed = NostrSignerInternal(KeyPair())
+            val allowedHex = peerAllowed.pubKey.lowercase()
+            val relay = "wss://relay.twentyone.ist"
+            val config = BridgeProfileConfig(
+                name = "unbound-legacy-agent",
+                privateKeyHex = agentKey.privKey!!.toHexKey(),
+                relays = listOf(relay),
+                allowedUsersHex = setOf(allowedHex),
+                allowedGroupsHex = emptySet(),
+                stateDir = tempDir,
+            )
+
+            val transport = ScriptedTransport()
+            val engine = BridgeProfileEngine(
+                config = config,
+                transport = transport,
+                onInboundMessage = { true },
+            )
+
+            // 1. Legacy unbound MARMOT ceremony GroupEvent (kind:445, isProtocolEvent=true, no ceremony IDs).
+            val legacyMarmotCeremony = NostrSignerInternal(KeyPair()).sign(
+                GroupEvent.build(
+                    encryptedContentBase64 = "ZmFrZS1tYXJtb3QtY2VyZW1vbnk=",
+                    nostrGroupId = "aa".repeat(32),
+                ),
+            )
+            // 2. Legacy unbound public FROST output (kind:31980, isProtocolEvent=true, no ceremony IDs).
+            val legacyPublicFrost = NostrSignerInternal(KeyPair()).sign(
+                EventTemplate<Event>(
+                    createdAt = TimeUtils.now(),
+                    kind = 31980,
+                    tags = arrayOf(arrayOf("d", "civil-ist/giza-kmp#34:legacy")),
+                    content = "APPROVE",
+                ),
+            )
+            // 3. Legacy unbound NIP-17 GiftWrapEvent addressed to a STILL-ALLOWED recipient (`allowedHex`).
+            val legacyNip17WrapToAllowed = GiftWrapEvent.create(
+                SealEvent.create(
+                    event = RumorAssembler.assembleRumor(
+                        pubKey = engine.pubkeyHex,
+                        ev = EventTemplate<Event>(TimeUtils.now(), BridgeFrostProtocol.DKG_HOST_KEY, emptyArray(), "legacy-hk"),
+                    ),
+                    encryptTo = allowedHex,
+                    signer = engine.signer,
+                ),
+                allowedHex,
+            )
+            // 4. Ordinary chat GroupEvent (kind:445, isProtocolEvent=false) MUST still replay cleanly.
+            val ordinaryChat = NostrSignerInternal(KeyPair()).sign(
+                GroupEvent.build(
+                    encryptedContentBase64 = "ZmFrZS1jaGF0",
+                    nostrGroupId = "bb".repeat(32),
+                ),
+            )
+
+            engine.stateStore.enqueuePendingPublishes(
+                listOf(
+                    StoredOutboundPublish(
+                        eventId = legacyMarmotCeremony.id,
+                        eventJson = legacyMarmotCeremony.toJson(),
+                        relays = listOf(relay),
+                        isProtocolEvent = true,
+                    ),
+                    StoredOutboundPublish(
+                        eventId = legacyPublicFrost.id,
+                        eventJson = legacyPublicFrost.toJson(),
+                        relays = listOf(relay),
+                        isProtocolEvent = true,
+                    ),
+                    StoredOutboundPublish(
+                        eventId = legacyNip17WrapToAllowed.id,
+                        eventJson = legacyNip17WrapToAllowed.toJson(),
+                        relays = listOf(relay),
+                        isProtocolEvent = true,
+                    ),
+                    StoredOutboundPublish(
+                        eventId = ordinaryChat.id,
+                        eventJson = ordinaryChat.toJson(),
+                        relays = listOf(relay),
+                        isProtocolEvent = false,
+                    ),
+                ),
+            )
+            assertEquals(4, engine.stateStore.pendingPublishes().size)
+
+            // Flush must drop all three unbound legacy ceremony rows and publish ONLY ordinaryChat.
+            assertEquals(1, engine.flushPendingPublishes())
+            assertEquals(listOf(ordinaryChat.id), transport.published.map { it.first.id })
+            assertTrue(engine.stateStore.pendingPublishes().isEmpty())
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    /**
+     * PR #34 round-2 pr-kimi P1 #2: `quarantineRoot` (`quarantined-identities/`) must be fsynced
+     * immediately after creating `quarantineDir` and strictly BEFORE the first file rename so a
+     * power loss cannot durably unlink a source file while losing the new quarantine directory.
+     */
+    @Test
+    fun `quarantine fsyncs quarantineRoot before the first file rename`(): Unit = runBlocking {
+        val tempDir = Files.createTempDirectory("giza-bridge-quarantine-fsync-order-")
+        try {
+            val oldKey = KeyPair()
+            val newKey = KeyPair()
+            val kemalHex = KeyPair().pubKey.toHexKey().lowercase()
+            val relay = "wss://relay.twentyone.ist"
+            val oldConfig = BridgeProfileConfig(
+                name = "fsync-order-agent",
+                privateKeyHex = oldKey.privKey!!.toHexKey(),
+                relays = listOf(relay),
+                allowedUsersHex = setOf(kemalHex),
+                allowedGroupsHex = emptySet(),
+                stateDir = tempDir,
+            )
+            val oldEngine = BridgeProfileEngine(
+                config = oldConfig,
+                transport = ScriptedTransport(),
+                onInboundMessage = { true },
+            )
+            oldEngine.prepareStart()
+            oldEngine.stop()
+
+            val events = CopyOnWriteArrayList<String>()
+            val quarantineRoot = tempDir.resolve("quarantined-identities").normalize()
+            BridgeDurableFiles.onDirectoryFsyncedForTest = { dir ->
+                val norm = dir.normalize()
+                if (norm == quarantineRoot) {
+                    events += "fsync:quarantineRoot"
+                } else if (norm.parent == quarantineRoot) {
+                    events += "fsync:quarantineDir"
+                }
+            }
+            try {
+                val store = BridgeMlsStateStore(
+                    stateDir = tempDir,
+                    ownerPubkey = newKey.pubKey.toHexKey().lowercase(),
+                    onQuarantineProgressForTest = { stage, _ ->
+                        events += "progress:$stage"
+                    },
+                )
+                assertNotNull(store.quarantinedIdentityDir)
+            } finally {
+                BridgeDurableFiles.onDirectoryFsyncedForTest = null
+            }
+
+            val journalIdx = events.indexOf("progress:__journal__")
+            val rootFsyncIdx = events.indexOf("fsync:quarantineRoot")
+            val firstMoveIdx = events.indexOfFirst { it.startsWith("progress:") && it != "progress:__journal__" }
+            assertTrue(journalIdx >= 0, "Expected durable journal creation event ($events)")
+            assertTrue(rootFsyncIdx > journalIdx, "quarantineRoot must be fsynced after journal creation ($events)")
+            assertTrue(firstMoveIdx > rootFsyncIdx, "quarantineRoot MUST be fsynced BEFORE the first file rename ($events)")
+        } finally {
+            BridgeDurableFiles.onDirectoryFsyncedForTest = null
+            tempDir.toFile().deleteRecursively()
+        }
+    }
 }

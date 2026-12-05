@@ -69,6 +69,7 @@ internal object BridgeDurableFiles {
 
     private const val QUARANTINE_JOURNAL_NAME = ".identity-quarantine-journal.json"
     private val journalJson = Json { ignoreUnknownKeys = true; encodeDefaults = true; prettyPrint = false }
+    internal var onDirectoryFsyncedForTest: ((Path) -> Unit)? = null
 
     /**
      * Crash-resumable multi-file identity quarantine:
@@ -161,6 +162,12 @@ internal object BridgeDurableFiles {
         runCatching {
             Files.setPosixFilePermissions(quarantineDir, PosixFilePermissions.fromString("rwx------"))
         }
+        // Persist directory entries for `quarantined-identities/` and `quarantineDir` BEFORE
+        // the first rename so a power failure after moving a file can never remove the source
+        // from `stateDir` while losing `quarantineDir` from `quarantineRoot`.
+        fsyncDirectoryBestEffort(stateDir)
+        fsyncDirectoryBestEffort(quarantineRoot)
+        fsyncDirectoryBestEffort(quarantineDir)
         var moved = 0
         for (fileName in journal.files) {
             val source = stateDir.resolve(fileName).normalize()
@@ -192,5 +199,6 @@ internal object BridgeDurableFiles {
                 dirChannel.force(true)
             }
         }
+        onDirectoryFsyncedForTest?.invoke(dir)
     }
 }
