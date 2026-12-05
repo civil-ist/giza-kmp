@@ -27,7 +27,10 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -357,6 +360,9 @@ class BridgeIpcServer(
                 val response = when (op) {
                     "reload_profile" -> handleReloadProfile(id, req)
                     "profile_status" -> handleProfileStatus(id, req)
+                    "list_rooms" -> handleListRooms(id, req)
+                    "list_messages" -> handleListMessages(id, req)
+                    "publish_pr_review" -> handlePublishPrReview(id, req)
                     "send" -> handleSend(id, req)
                     "dkg_list" -> handleDkgList(id, req)
                     "dkg_propose" -> handleDkgPropose(id, req)
@@ -478,6 +484,207 @@ class BridgeIpcServer(
                 put("joined_rooms", json.encodeToJsonElement(status.joinedRooms))
             }
         }.getOrElse { err -> errorJson(id, err.message ?: "status failed") }
+    }
+
+    private fun JsonObject.stringOrNull(key: String): String? {
+        val elem = this[key] ?: return null
+        if (elem is JsonNull) return null
+        return runCatching { elem.jsonPrimitive }.getOrNull()?.takeIf { it.isString }?.contentOrNull
+    }
+
+    private suspend fun handleListRooms(id: String?, req: JsonObject): JsonObject {
+        val rawName = req.stringOrNull("profile")
+            ?: return errorJson(id, "missing profile name")
+        val (name, engine) = lookupEngine(rawName)
+        if (name == null) return errorJson(id, "invalid profile name: $rawName")
+        if (engine == null) return errorJson(id, "profile not loaded: $name")
+        return runCatching {
+            val localNamesByPubkey = engines.values.associate { it.pubkeyHex to it.config.name }
+            val rooms = engine.listRooms(localNamesByPubkey)
+            buildJsonObject {
+                if (id != null) put("id", id)
+                put("ok", true)
+                put("rooms", json.encodeToJsonElement(rooms))
+            }
+        }.getOrElse { err -> errorJson(id, err.message ?: "list_rooms failed") }
+    }
+
+    private suspend fun handleListMessages(id: String?, req: JsonObject): JsonObject {
+        val rawName = req.stringOrNull("profile")
+            ?: return errorJson(id, "missing profile name")
+        val roomId = req.stringOrNull("room_id")
+            ?: return errorJson(id, "missing room_id")
+        val threadRootEventId = req["thread_root_event_id"]?.takeUnless { it is JsonNull }?.let { elem ->
+            runCatching { elem.jsonPrimitive }.getOrNull()?.takeIf { it.isString }?.contentOrNull
+                ?: return errorJson(id, "thread_root_event_id must be a string")
+        }
+        val since = req["since"]?.takeUnless { it is JsonNull }?.let { elem ->
+            runCatching { elem.jsonPrimitive }.getOrNull()?.takeIf { !it.isString }?.longOrNull
+                ?: return errorJson(id, "since must be an integer unix timestamp")
+        }
+        val limit = req["limit"]?.takeUnless { it is JsonNull }?.let { elem ->
+            val parsed = runCatching { elem.jsonPrimitive }.getOrNull()?.takeIf { !it.isString }?.intOrNull
+                ?: return errorJson(id, "limit must be a positive integer")
+            if (parsed <= 0) return errorJson(id, "limit must be a positive integer")
+            parsed.coerceAtMost(BridgeMessageHistoryStore.MAX_QUERY_LIMIT)
+        } ?: BridgeMessageHistoryStore.DEFAULT_QUERY_LIMIT
+        val includeNotices = req["include_notices"]?.takeUnless { it is JsonNull }?.let { elem ->
+            runCatching { elem.jsonPrimitive }.getOrNull()?.takeIf { !it.isString }?.booleanOrNull
+                ?: return errorJson(id, "include_notices must be a boolean")
+        } ?: true
+
+        val (name, engine) = lookupEngine(rawName)
+        if (name == null) return errorJson(id, "invalid profile name: $rawName")
+        if (engine == null) return errorJson(id, "profile not loaded: $name")
+        return runCatching {
+            val result = engine.listMessages(
+                roomId = roomId,
+                threadRootEventId = threadRootEventId,
+                since = since,
+                limit = limit,
+                includeNotices = includeNotices,
+            )
+            // Keep the single JSON-lines response safely below the 64 KiB IPC frame bound by
+            // packing the newest matching messages first and flipping `truncated = true` if older
+            // messages do not fit within MAX_LIST_MESSAGES_RESPONSE_BYTES.
+            val packedReversed = ArrayList<JsonElement>(result.messages.size)
+            var bytesUsed = 0
+            var truncatedByBytes = false
+            for (msg in result.messages.asReversed()) {
+                var elem = json.encodeToJsonElement(msg)
+                var elemBytes = elem.toString().toByteArray(StandardCharsets.UTF_8).size + 1
+                if (elemBytes > MAX_LIST_MESSAGES_RESPONSE_BYTES) {
+                    val clipped = msg.copy(text = msg.text.take(4096) + "…")
+                    elem = json.encodeToJsonElement(clipped)
+                    elemBytes = elem.toString().toByteArray(StandardCharsets.UTF_8).size + 1
+                    truncatedByBytes = true
+                }
+                if (packedReversed.isNotEmpty() && bytesUsed + elemBytes > MAX_LIST_MESSAGES_RESPONSE_BYTES) {
+                    truncatedByBytes = true
+                    break
+                }
+                packedReversed += elem
+                bytesUsed += elemBytes
+            }
+            packedReversed.reverse()
+            buildJsonObject {
+                if (id != null) put("id", id)
+                put("ok", true)
+                put("room_id", roomId.trim().lowercase())
+                put("truncated", result.truncated || truncatedByBytes)
+                put("messages", buildJsonArray { packedReversed.forEach { add(it) } })
+            }
+        }.getOrElse { err -> errorJson(id, err.message ?: "list_messages failed") }
+    }
+
+    private suspend fun handlePublishPrReview(id: String?, req: JsonObject): JsonObject {
+        val rawName = req.stringOrNull("profile")
+            ?: return errorJson(id, "missing profile name")
+        val repo = req.stringOrNull("repo")
+            ?: return errorJson(id, "missing repo")
+        val pr = req["pr"]?.let {
+            runCatching { it.jsonPrimitive }.getOrNull()?.takeIf { prim -> !prim.isString }?.intOrNull
+        } ?: return errorJson(id, "missing or invalid pr number")
+        val commit = req.stringOrNull("commit")
+            ?: return errorJson(id, "missing commit")
+        val verdict = req.stringOrNull("verdict")
+            ?: return errorJson(id, "missing verdict")
+        val panel = req.stringOrNull("panel")
+            ?: return errorJson(id, "missing panel")
+        val summary = req.stringOrNull("summary")
+            ?: return errorJson(id, "missing summary")
+
+        val blocking = req["blocking"]?.takeUnless { it is JsonNull }?.let { elem ->
+            runCatching {
+                elem.jsonArray.map { item ->
+                    val obj = item.jsonObject
+                    BridgePrReviewBlockingFinding(
+                        severity = obj.stringOrNull("severity")
+                            ?: throw IllegalArgumentException("blocking item missing severity"),
+                        location = obj.stringOrNull("location")
+                            ?: throw IllegalArgumentException("blocking item missing location"),
+                        issue = obj.stringOrNull("issue")
+                            ?: throw IllegalArgumentException("blocking item missing issue"),
+                        fix = obj.stringOrNull("fix")
+                            ?: throw IllegalArgumentException("blocking item missing fix"),
+                    )
+                }
+            }.getOrElse { err ->
+                return errorJson(id, "invalid blocking payload: ${err.message}")
+            }
+        } ?: emptyList()
+
+        val nonBlocking = req["non_blocking"]?.takeUnless { it is JsonNull }?.let { elem ->
+            runCatching {
+                elem.jsonArray.map { item ->
+                    val obj = item.jsonObject
+                    BridgePrReviewNonBlockingNote(
+                        severity = obj.stringOrNull("severity")
+                            ?: throw IllegalArgumentException("non_blocking item missing severity"),
+                        location = obj.stringOrNull("location")
+                            ?: throw IllegalArgumentException("non_blocking item missing location"),
+                        note = obj.stringOrNull("note")
+                            ?: throw IllegalArgumentException("non_blocking item missing note"),
+                    )
+                }
+            }.getOrElse { err ->
+                return errorJson(id, "invalid non_blocking payload: ${err.message}")
+            }
+        } ?: emptyList()
+
+        val checks = req["checks"]?.takeUnless { it is JsonNull }?.let { elem ->
+            runCatching {
+                elem.jsonArray.map { item ->
+                    runCatching { item.jsonPrimitive }.getOrNull()?.takeIf { it.isString }?.contentOrNull
+                        ?: throw IllegalArgumentException("checks entries must be strings")
+                }
+            }.getOrElse { err ->
+                return errorJson(id, "invalid checks payload: ${err.message}")
+            }
+        } ?: emptyList()
+
+        val relays = req["relays"]?.takeUnless { it is JsonNull }?.let { elem ->
+            runCatching {
+                elem.jsonArray.map { item ->
+                    runCatching { item.jsonPrimitive }.getOrNull()?.takeIf { it.isString }?.contentOrNull
+                        ?: throw IllegalArgumentException("relays entries must be strings")
+                }
+            }.getOrElse { err ->
+                return errorJson(id, "invalid relays payload: ${err.message}")
+            }
+        } ?: emptyList()
+
+        val (name, engine) = lookupEngine(rawName)
+        if (name == null) return errorJson(id, "invalid profile name: $rawName")
+        if (engine == null) return errorJson(id, "profile not loaded: $name")
+
+        return runCatching {
+            val published = engine.publishPrReview(
+                BridgePrReviewRequest(
+                    repo = repo,
+                    pr = pr,
+                    commit = commit,
+                    verdict = verdict,
+                    panel = panel,
+                    summary = summary,
+                    blocking = blocking,
+                    nonBlocking = nonBlocking,
+                    checks = checks,
+                    relays = relays,
+                ),
+            )
+            buildJsonObject {
+                if (id != null) put("id", id)
+                put("ok", true)
+                put("event_id", published.signedEvent.id)
+                put("pubkey", published.signedEvent.pubKey.lowercase())
+                put("kind", published.signedEvent.kind)
+                put("d_tag", published.dTag)
+                put("accepted_relays", published.acceptedRelays)
+                put("queued_retry_relays", published.queuedRetryRelays)
+                put("signed_event_json", published.signedEvent.toJson())
+            }
+        }.getOrElse { err -> errorJson(id, err.message ?: "publish_pr_review failed") }
     }
 
     private suspend fun handleSend(id: String?, req: JsonObject): JsonObject {
@@ -721,6 +928,7 @@ class BridgeIpcServer(
 
     companion object {
         private const val MAX_LINE_BYTES = 64 * 1024
+        internal const val MAX_LIST_MESSAGES_RESPONSE_BYTES = 56 * 1024
         internal const val SUBSCRIBER_QUEUE_CAPACITY = 256
         internal const val DEFAULT_SUBSCRIBER_ACK_TIMEOUT_MS = 2_000L
         private val CANONICAL_PROFILE_NAME_REGEX = Regex("^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$")

@@ -408,7 +408,8 @@ class BridgeMlsStateStore(
         val kind = com.vitorpamplona.quartz.nip01Core.core.Event.fromJsonOrNull(item.eventJson)?.kind
             ?: return false
         return kind == com.vitorpamplona.quartz.nip59Giftwrap.wraps.GiftWrapEvent.KIND ||
-            kind in BridgeFrostProtocol.PUBLIC_PUBLISH_KINDS
+            kind in BridgeFrostProtocol.PUBLIC_PUBLISH_KINDS ||
+            kind == BridgePrReviewAttestation.KIND
     }
 
     fun updatePendingPublishRelays(eventId: String, remainingRelays: List<String>) {

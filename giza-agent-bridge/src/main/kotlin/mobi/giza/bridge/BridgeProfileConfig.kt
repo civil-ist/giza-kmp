@@ -17,6 +17,7 @@ data class ProfileJsonMetadata(
     @SerialName("allowed_users") val allowedUsers: List<String> = emptyList(),
     @SerialName("allowed_groups") val allowedGroups: List<String> = emptyList(),
     @SerialName("require_mention") val requireMention: Boolean = true,
+    @SerialName("pr_review_allowed_repos") val prReviewAllowedRepos: List<String> = emptyList(),
 )
 
 /**
@@ -31,6 +32,7 @@ data class BridgeProfileConfig(
     val allowedGroupsHex: Set<String>,
     val requireMention: Boolean = true,
     val stateDir: Path,
+    val prReviewAllowedRepos: Set<String> = emptySet(),
 ) {
     init {
         require(HEX_64.matches(privateKeyHex)) { "privateKeyHex must be 64 hex characters" }
@@ -42,12 +44,21 @@ data class BridgeProfileConfig(
             "all configured relay URLs must be valid wss:// URLs (or opted-in loopback ws://)"
         }
         require(allowedUsersHex.isNotEmpty()) { "at least one allowed user is required" }
+        require(prReviewAllowedRepos.size <= MAX_PR_REVIEW_ALLOWED_REPOS) {
+            "at most $MAX_PR_REVIEW_ALLOWED_REPOS pr_review_allowed_repos entries are permitted"
+        }
+        require(prReviewAllowedRepos.all { BridgePrReviewAttestation.validateRepoSlugOrNull(it) != null }) {
+            "all pr_review_allowed_repos entries must be valid owner/repo slugs"
+        }
     }
 
     override fun toString(): String =
-        "BridgeProfileConfig(name=$name, privateKeyHex=<secret>, relays=${relays.size}, allowedUsers=${allowedUsersHex.size}, allowedGroups=${allowedGroupsHex.size}, requireMention=$requireMention)"
+        "BridgeProfileConfig(name=$name, privateKeyHex=<secret>, relays=${relays.size}, " +
+            "allowedUsers=${allowedUsersHex.size}, allowedGroups=${allowedGroupsHex.size}, " +
+            "requireMention=$requireMention, prReviewAllowedRepos=${prReviewAllowedRepos.size})"
 
     companion object {
+        internal const val MAX_PR_REVIEW_ALLOWED_REPOS = 64
         private val HEX_64 = Regex("^[0-9a-fA-F]{64}$")
         private const val BECH32_CHARS = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
         private val BECH32_GENERATORS = intArrayOf(0x3b6a57b2, 0x26508e6d, 0x1ea119fa, 0x3d4233dd, 0x2a1462b3)
@@ -74,6 +85,10 @@ data class BridgeProfileConfig(
                 require(HEX_64.matches(it)) { "Invalid group id: $it" }
                 it.lowercase()
             }
+            val prReviewAllowedRepos = meta.prReviewAllowedRepos.mapTo(LinkedHashSet()) { raw ->
+                BridgePrReviewAttestation.validateRepoSlugOrNull(raw)
+                    ?: throw IllegalArgumentException("Invalid pr_review_allowed_repos entry: $raw")
+            }
             return BridgeProfileConfig(
                 name = meta.name,
                 privateKeyHex = privateKeyHex.lowercase(),
@@ -82,6 +97,7 @@ data class BridgeProfileConfig(
                 allowedGroupsHex = allowedGroups,
                 requireMention = meta.requireMention,
                 stateDir = profileDir.resolve("giza-bridge-state"),
+                prReviewAllowedRepos = prReviewAllowedRepos,
             )
         }
 
