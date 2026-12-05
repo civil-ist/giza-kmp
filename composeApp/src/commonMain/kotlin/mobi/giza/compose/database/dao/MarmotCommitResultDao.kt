@@ -5,11 +5,27 @@ import androidx.room3.Query
 import androidx.room3.Upsert
 import mobi.giza.compose.database.model.MarmotCommitResult
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
+import kotlin.time.Instant
 
 @Dao
 interface MarmotCommitResultDao {
     @Query("SELECT * FROM MarmotCommitResult WHERE id = :nostrEventId")
     suspend fun getMarmotCommitRequestById(nostrEventId: HexKey): MarmotCommitResult?
+
+    /**
+     * Durably records that post-publish Welcome/invite follow-through for [nostrEventId] has
+     * completed so neither a retry after a crash before `PUBLISHED` status persistence nor a
+     * second relay's `OK` can duplicate Welcome payloads or transcript announcements.
+     */
+    @Query(
+        "UPDATE MarmotCommitResult " +
+            "SET viewedAt = :completedAt, updatedAt = :completedAt " +
+            "WHERE id = :nostrEventId AND viewedAt IS NULL"
+    )
+    suspend fun markPublishFollowThroughCompleted(
+        nostrEventId: HexKey,
+        completedAt: Instant,
+    ): Int
 
     @Upsert
     suspend fun upsert(marmotCommitResult: MarmotCommitResult)

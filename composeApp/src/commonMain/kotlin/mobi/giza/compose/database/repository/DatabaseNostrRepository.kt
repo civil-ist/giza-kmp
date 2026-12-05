@@ -736,6 +736,10 @@ class DatabaseNostrRepository(
                 // has no Welcome to send once it is applied.
                 if (marmotCommitResult.peerKeyPackageEventId == MarmotCommitResult.NO_INVITEE) return@let
 
+                // Post-publish Welcome/invite follow-through already completed durably (either on
+                // another relay or before a crash prior to marking this request PUBLISHED).
+                if (marmotCommitResult.viewedAt != null) return@let
+
                 if (marmotCommitResult.isOneMemberInitialGroupCreation.not()) {
                     logger.d("Deliver Welcome")
                     database.chatRoomDao().findChatRoomById(marmotCommitResult.chatRoomId)?.let { localChatRoom ->
@@ -755,6 +759,10 @@ class DatabaseNostrRepository(
                                     .getMarmotKeyPackageById(marmotCommitResult.peerKeyPackageEventId)
                                     ?.publicKey,
                                 reason = "the commit carried no invitation",
+                            )
+                            database.marmotCommitResultDao().markPublishFollowThroughCompleted(
+                                nostrEventId = target.nostrEventId,
+                                completedAt = Clock.System.now(),
                             )
                             return@let
                         }
@@ -782,6 +790,10 @@ class DatabaseNostrRepository(
                                 peerKeyPackageEventId = marmotCommitResult.peerKeyPackageEventId,
                             )
                         }
+                        database.marmotCommitResultDao().markPublishFollowThroughCompleted(
+                            nostrEventId = target.nostrEventId,
+                            completedAt = Clock.System.now(),
+                        )
                     }
                 }
             }

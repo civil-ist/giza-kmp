@@ -15,6 +15,7 @@ import mobi.giza.compose.database.model.ChatMessage
 import mobi.giza.compose.database.model.ChatMessageBroadcastNostrEventReceiptRelation
 import mobi.giza.compose.database.model.ChatMessageBroadcastNostrEventRequestRelation
 import mobi.giza.compose.database.model.ChatRoom
+import mobi.giza.compose.database.model.MarmotCommitResult
 import mobi.giza.compose.database.model.NostrEvent
 import mobi.giza.compose.database.model.Profile
 import mobi.giza.compose.database.model.SynchronizeNostrEventRequest
@@ -351,6 +352,122 @@ class BroadcastReceiptReconciliationJvmTest {
             .single { it.chatMessage.id == chatMessageId }
         val receiptRelation = assertNotNull(local.chatMessageBroadcastNostrEventReceiptRelation)
         assertEquals(existingReceiptId, receiptRelation.broadcastNostrEventReceiptId)
+    }
+
+    @Test
+    fun `failure after Welcome follow-through leaves retry idempotent without false failure or duplicate transcript lines`(): Unit = runBlocking {
+        val eventId = "6666eeee".padEnd(64, '0')
+        val peerKeyPackageId = "1".repeat(64)
+        val (_, _, requests) = seedRoomAndOutboundMessage(
+            eventId = eventId,
+            relays = listOf("wss://relay.twentyone.ist/" to BroadcastStatus.PROCESSING),
+        )
+        val req = requests.single()
+
+        database.marmotCommitResultDao().upsert(
+            MarmotCommitResult(
+                id = eventId,
+                userPublicKey = senderPubKey,
+                peerKeyPackageEventId = peerKeyPackageId,
+                chatRoomId = roomId,
+                isOneMemberInitialGroupCreation = false,
+                commitBytes = byteArrayOf(1, 2, 3),
+                welcomeBytes = byteArrayOf(4, 5, 6),
+                groupInfoBytes = null,
+                createdAt = eventCreatedAt,
+            )
+        )
+
+        // Abort the final BroadcastNostrEventRequest status flip AFTER Welcome follow-through succeeds.
+        database.useWriterConnection { conn ->
+            conn.usePrepared(
+                "CREATE TEMP TRIGGER fail_broadcast_status_publish " +
+                    "BEFORE UPDATE ON BroadcastNostrEventRequest " +
+                    "WHEN NEW.status = 'published' " +
+                    "BEGIN SELECT RAISE(ABORT, 'simulated-status-flip-failure'); END"
+            ) { it.step() }
+        }
+
+        assertFailsWith<Throwable> {
+            repository.broadcastProcessed(req, BroadcastStatus.PUBLISHED)
+        }
+
+        // Welcome was queued and announced once, durable marker was written, request stays non-terminal.
+        assertEquals(
+            BroadcastStatus.PROCESSING,
+            database.broadcastNostrEventRequestDao().getBroadcastNostrEventRequestById(req.id)?.status,
+        )
+        assertNotNull(database.marmotCommitResultDao().getMarmotCommitRequestById(eventId)?.viewedAt)
+        assertEquals(1, database.giftWrapPayloadDao().getAllGiftWrapUnsigned().size)
+        val linesAfterFirst = database.chatMessageDao().getChatMessagesByChatRoomId(roomId)
+        assertEquals(1, linesAfterFirst.count { it.chatMessage.messageType == ChatMessage.TYPE_MEMBER_INVITE_SENT })
+        assertEquals(0, linesAfterFirst.count { it.chatMessage.messageType == ChatMessage.TYPE_MEMBER_INVITE_FAILED })
+
+        // Clear simulated failure and retry finalization.
+        database.useWriterConnection { conn ->
+            conn.usePrepared("DROP TRIGGER temp.fail_broadcast_status_publish") { it.step() }
+        }
+        repository.broadcastProcessed(req, BroadcastStatus.PUBLISHED)
+
+        assertEquals(
+            BroadcastStatus.PUBLISHED,
+            database.broadcastNostrEventRequestDao().getBroadcastNostrEventRequestById(req.id)?.status,
+        )
+        assertEquals(1, database.broadcastNostrEventReceiptDao().getAllBroadcastNostrEventReceipts().size)
+        assertEquals(1, database.giftWrapPayloadDao().getAllGiftWrapUnsigned().size)
+        val linesAfterRetry = database.chatMessageDao().getChatMessagesByChatRoomId(roomId)
+        assertEquals(1, linesAfterRetry.count { it.chatMessage.messageType == ChatMessage.TYPE_MEMBER_INVITE_SENT })
+        assertEquals(0, linesAfterRetry.count { it.chatMessage.messageType == ChatMessage.TYPE_MEMBER_INVITE_FAILED })
+    }
+
+    @Test
+    fun `mid-deliveryWelcome crash with pre-existing GiftWrapPayload recovers without duplicate-key error or false failure`(): Unit = runBlocking {
+        val eventId = "5555ffff".padEnd(64, '0')
+        val peerKeyPackageId = "2".repeat(64)
+        val (_, _, requests) = seedRoomAndOutboundMessage(
+            eventId = eventId,
+            relays = listOf("wss://relay.twentyone.ist/" to BroadcastStatus.PROCESSING),
+        )
+        val req = requests.single()
+
+        val commitResult = MarmotCommitResult(
+            id = eventId,
+            userPublicKey = senderPubKey,
+            peerKeyPackageEventId = peerKeyPackageId,
+            chatRoomId = roomId,
+            isOneMemberInitialGroupCreation = false,
+            commitBytes = byteArrayOf(7, 8, 9),
+            welcomeBytes = byteArrayOf(10, 11, 12),
+            groupInfoBytes = null,
+            createdAt = eventCreatedAt,
+        )
+        database.marmotCommitResultDao().upsert(commitResult)
+
+        // Seed exact state left by a crash right after GiftWrapPayload insert inside deliveryWelcome
+        // and BEFORE markPublishFollowThroughCompleted or BroadcastNostrEventRequest status flip.
+        val firstDelivered = database.marmotOutboundDao().deliveryWelcome(
+            chatRoomId = roomId,
+            userPublicKey = senderPubKey,
+            welcomeBytes = commitResult.welcomeBytes!!,
+            peerKeyPackageEventId = peerKeyPackageId,
+            createdAt = eventCreatedAt,
+            relays = mobi.giza.compose.nostr.Relays.DefaultDMRelayList.map { it.url },
+        )
+        assertTrue(firstDelivered)
+        assertNull(database.marmotCommitResultDao().getMarmotCommitRequestById(eventId)?.viewedAt)
+
+        // Retry finalization: deliveryWelcome must treat the existing payload as already queued,
+        // NOT throw a duplicate-key exception or emit TYPE_MEMBER_INVITE_FAILED.
+        repository.broadcastProcessed(req, BroadcastStatus.PUBLISHED)
+
+        assertEquals(
+            BroadcastStatus.PUBLISHED,
+            database.broadcastNostrEventRequestDao().getBroadcastNostrEventRequestById(req.id)?.status,
+        )
+        assertNotNull(database.marmotCommitResultDao().getMarmotCommitRequestById(eventId)?.viewedAt)
+        assertEquals(1, database.giftWrapPayloadDao().getAllGiftWrapUnsigned().size)
+        val lines = database.chatMessageDao().getChatMessagesByChatRoomId(roomId)
+        assertEquals(0, lines.count { it.chatMessage.messageType == ChatMessage.TYPE_MEMBER_INVITE_FAILED })
     }
 
     @Test
