@@ -1373,7 +1373,7 @@ class BridgeProfileEngine(
             throw err
         }
         if (outcome.acceptedCount <= 0) {
-            if (outcome.timedOutCount > 0) {
+            if (outcome.hasAmbiguousDelivery) {
                 mutex.withLock {
                     if (!stopped) {
                         stateStore.enqueuePendingPublish(
@@ -1385,9 +1385,21 @@ class BridgeProfileEngine(
                         )
                     }
                 }
+                if (outcome.timedOutCount > 0) {
+                    throw IllegalStateException(
+                        "Relay publish timed out waiting for OK for message ${sent.groupEvent.id.take(8)}… " +
+                            "(ok-timeout; queued for idempotent retry)"
+                    )
+                }
+                val detail = outcome.failureReasons.takeIf { it.isNotEmpty() }?.joinToString("; ")
                 throw IllegalStateException(
-                    "Relay publish timed out waiting for OK for message ${sent.groupEvent.id.take(8)}… " +
-                        "(ok-timeout; queued for idempotent retry)"
+                    if (detail != null) {
+                        "Relay publish outcome ambiguous for message ${sent.groupEvent.id.take(8)}… " +
+                            "($detail; queued for idempotent retry)"
+                    } else {
+                        "Relay publish outcome ambiguous for message ${sent.groupEvent.id.take(8)}… " +
+                            "(queued for idempotent retry)"
+                    }
                 )
             }
             if (createdPromptId != null) {

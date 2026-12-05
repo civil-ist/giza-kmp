@@ -79,16 +79,22 @@ data class BridgeSubscriptionFilter(
 /**
  * Detailed result of publishing one Nostr event across a set of relays.
  *
- * Distinguishes definite acceptance ([acceptedCount]), ambiguous in-flight
- * timeouts where the event frame was already written onto a live WebSocket
- * ([timedOutCount]), and explicit per-relay rejection/disconnect reasons
- * ([failureReasons]).
+ * Distinguishes definite acceptance ([acceptedCount]), ambiguous post-write
+ * outcomes where the `EVENT` frame may already have reached a relay without a
+ * definitive `OK` ([timedOutCount], [ambiguousCount] — including `ok-timeout`,
+ * `disconnected`, and `superseded`), and explicit per-relay rejection/failure
+ * reasons ([failureReasons]).
  */
 data class BridgePublishOutcome(
     val acceptedCount: Int,
     val timedOutCount: Int = 0,
+    val ambiguousCount: Int = 0,
     val failureReasons: List<String> = emptyList(),
-)
+) {
+    /** True when at least one relay had an ambiguous post-write outcome (`ok-timeout`, `disconnected`, etc.). */
+    val hasAmbiguousDelivery: Boolean
+        get() = timedOutCount > 0 || ambiguousCount > 0
+}
 
 /**
  * Minimal Nostr relay transport seam for `giza-agent-bridge`, allowing deterministic
@@ -239,6 +245,7 @@ class KtorBridgeNostrTransport(
     private data class PublishAck(
         val accepted: Boolean,
         val message: String,
+        val ambiguous: Boolean = false,
     )
 
     private data class SubscriptionSpec(
@@ -374,7 +381,7 @@ class KtorBridgeNostrTransport(
                     readySignals[key] = CompletableDeferred()
                     latestChallenges.remove(key)
                     pendingAuthEvents.entries.removeIf { it.value == key }
-                    val disconnectedAck = PublishAck(accepted = false, message = "disconnected")
+                    val disconnectedAck = PublishAck(accepted = false, message = "disconnected", ambiguous = true)
                     pendingPublishAcks.entries.removeIf { entry ->
                         if (entry.key.first == key) {
                             entry.value.complete(disconnectedAck)
@@ -577,7 +584,7 @@ class KtorBridgeNostrTransport(
     ): PublishAck {
         val ackDeferred = CompletableDeferred<PublishAck>()
         val ackKey = key to eventId
-        pendingPublishAcks[ackKey]?.complete(PublishAck(false, "superseded"))
+        pendingPublishAcks[ackKey]?.complete(PublishAck(false, "superseded", ambiguous = true))
         pendingPublishAcks[ackKey] = ackDeferred
         val sent = runCatching {
             sendLocks.computeIfAbsent(key) { Mutex() }.withLock {
@@ -586,12 +593,12 @@ class KtorBridgeNostrTransport(
         }.isSuccess
         if (!sent) {
             pendingPublishAcks.remove(ackKey, ackDeferred)
-            return PublishAck(false, "send-failed")
+            return PublishAck(false, "send-failed", ambiguous = false)
         }
         val ack = withTimeoutOrNull(PUBLISH_OK_TIMEOUT_MS) { ackDeferred.await() }
         if (ack == null) {
             pendingPublishAcks.remove(ackKey, ackDeferred)
-            return PublishAck(false, "ok-timeout")
+            return PublishAck(false, "ok-timeout", ambiguous = true)
         }
         return ack
     }
@@ -644,7 +651,7 @@ class KtorBridgeNostrTransport(
                     } catch (ce: CancellationException) {
                         throw ce
                     } catch (err: Exception) {
-                        PublishAck(false, err.message ?: "publish-error")
+                        PublishAck(false, err.message ?: "publish-error", ambiguous = true)
                     }
                     url to ack
                 }
@@ -652,6 +659,7 @@ class KtorBridgeNostrTransport(
         }
         var acceptedCount = 0
         var timedOutCount = 0
+        var ambiguousCount = 0
         val failureReasons = mutableListOf<String>()
         for ((url, ack) in results) {
             if (isAcceptedAck(ack)) {
@@ -659,6 +667,9 @@ class KtorBridgeNostrTransport(
             } else {
                 if (ack.message == "ok-timeout") {
                     timedOutCount += 1
+                }
+                if (ack.ambiguous) {
+                    ambiguousCount += 1
                 }
                 val reason = ack.message.ifBlank { "rejected" }
                 failureReasons += "$url: $reason"
@@ -668,6 +679,7 @@ class KtorBridgeNostrTransport(
         return BridgePublishOutcome(
             acceptedCount = acceptedCount,
             timedOutCount = timedOutCount,
+            ambiguousCount = ambiguousCount,
             failureReasons = failureReasons,
         )
     }
@@ -734,7 +746,7 @@ class KtorBridgeNostrTransport(
                         latestChallenges.remove(key)
                         sendLocks.remove(key)
                         pendingAuthEvents.entries.removeIf { it.value == key }
-                        val disconnectedAck = PublishAck(accepted = false, message = "disconnected")
+                        val disconnectedAck = PublishAck(accepted = false, message = "disconnected", ambiguous = true)
                         pendingPublishAcks.entries.removeIf { entry ->
                             if (entry.key.first == key) {
                                 entry.value.complete(disconnectedAck)

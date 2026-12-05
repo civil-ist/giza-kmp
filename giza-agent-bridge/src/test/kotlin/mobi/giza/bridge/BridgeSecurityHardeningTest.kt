@@ -49,6 +49,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
@@ -2003,6 +2004,272 @@ class BridgeSecurityHardeningTest {
 
             engine.stop()
         } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `disconnect after writing EVENT frame classifies as ambiguous, retains approval prompt, and replays same event ID on reconnect`() = runBlocking {
+        val tempDir = Files.createTempDirectory("giza-bridge-disconnect-ambiguous-")
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val json = Json { ignoreUnknownKeys = true }
+        val serverSocket = java.net.ServerSocket(0, 8, java.net.InetAddress.getByName("127.0.0.1"))
+        val relayUrl = "ws://127.0.0.1:${serverSocket.localPort}"
+        val groupEventAttempts = java.util.concurrent.atomic.AtomicInteger(0)
+        val disconnectedGroupEventId = CompletableDeferred<String>()
+        val replayedGroupEventId = CompletableDeferred<String>()
+        val keyPackageEventReceived = CompletableDeferred<KeyPackageEvent>()
+
+        fun readHttpHeaders(input: java.io.InputStream): String {
+            val out = java.io.ByteArrayOutputStream()
+            var state = 0
+            while (true) {
+                val b = input.read()
+                if (b < 0) break
+                out.write(b)
+                state = when (state) {
+                    0 -> if (b == '\r'.code) 1 else 0
+                    1 -> if (b == '\n'.code) 2 else if (b == '\r'.code) 1 else 0
+                    2 -> if (b == '\r'.code) 3 else 0
+                    3 -> if (b == '\n'.code) 4 else if (b == '\r'.code) 1 else 0
+                    else -> 0
+                }
+                if (state == 4) break
+            }
+            return out.toString(StandardCharsets.US_ASCII)
+        }
+
+        fun readExact(input: java.io.InputStream, len: Int): ByteArray? {
+            val buf = ByteArray(len)
+            var off = 0
+            while (off < len) {
+                val n = input.read(buf, off, len - off)
+                if (n < 0) return null
+                off += n
+            }
+            return buf
+        }
+
+        fun readWsFrame(input: java.io.InputStream): Pair<Int, ByteArray>? {
+            val h = readExact(input, 2) ?: return null
+            val opcode = h[0].toInt() and 0x0F
+            val masked = (h[1].toInt() and 0x80) != 0
+            var length = (h[1].toInt() and 0x7F).toLong()
+            if (length == 126L) {
+                val ext = readExact(input, 2) ?: return null
+                length = (((ext[0].toInt() and 0xFF) shl 8) or (ext[1].toInt() and 0xFF)).toLong()
+            } else if (length == 127L) {
+                val ext = readExact(input, 8) ?: return null
+                length = 0L
+                for (b in ext) length = (length shl 8) or (b.toLong() and 0xFFL)
+            }
+            val mask = if (masked) (readExact(input, 4) ?: return null) else null
+            val payload = readExact(input, length.toInt()) ?: return null
+            if (mask != null) {
+                for (i in payload.indices) {
+                    payload[i] = (payload[i].toInt() xor mask[i % 4].toInt()).toByte()
+                }
+            }
+            return opcode to payload
+        }
+
+        fun sendWsText(output: java.io.OutputStream, text: String) {
+            val bytes = text.toByteArray(StandardCharsets.UTF_8)
+            synchronized(output) {
+                output.write(0x81)
+                when {
+                    bytes.size < 126 -> output.write(bytes.size)
+                    bytes.size <= 0xFFFF -> {
+                        output.write(126)
+                        output.write((bytes.size ushr 8) and 0xFF)
+                        output.write(bytes.size and 0xFF)
+                    }
+                    else -> error("test frame too large")
+                }
+                output.write(bytes)
+                output.flush()
+            }
+        }
+
+        val relayAcceptJob = scope.launch(Dispatchers.IO) {
+            while (!serverSocket.isClosed) {
+                val sock = runCatching { serverSocket.accept() }.getOrNull() ?: break
+                launch(Dispatchers.IO) {
+                    sock.use { client ->
+                        val input = client.getInputStream()
+                        val output = client.getOutputStream()
+                        val headers = readHttpHeaders(input)
+                        val keyLine = headers.lineSequence()
+                            .firstOrNull { it.startsWith("Sec-WebSocket-Key:", ignoreCase = true) }
+                            ?: return@use
+                        val wsKey = keyLine.substringAfter(":").trim()
+                        val acceptHash = java.security.MessageDigest.getInstance("SHA-1")
+                            .digest((wsKey + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").toByteArray(StandardCharsets.US_ASCII))
+                        val acceptVal = Base64.encode(acceptHash)
+                        val handshake = "HTTP/1.1 101 Switching Protocols\r\n" +
+                            "Upgrade: websocket\r\n" +
+                            "Connection: Upgrade\r\n" +
+                            "Sec-WebSocket-Accept: $acceptVal\r\n\r\n"
+                        output.write(handshake.toByteArray(StandardCharsets.US_ASCII))
+                        output.flush()
+
+                        while (!client.isClosed) {
+                            val (opcode, payload) = readWsFrame(input) ?: break
+                            when (opcode) {
+                                8 -> break
+                                9 -> {
+                                    // Pong
+                                    synchronized(output) {
+                                        output.write(0x8A)
+                                        output.write(payload.size)
+                                        output.write(payload)
+                                        output.flush()
+                                    }
+                                }
+                                1 -> {
+                                    val text = payload.toString(StandardCharsets.UTF_8)
+                                    val arr = runCatching { json.parseToJsonElement(text).jsonArray }.getOrNull() ?: continue
+                                    val frameType = arr.getOrNull(0)?.jsonPrimitive?.content ?: continue
+                                    when (frameType) {
+                                        "REQ" -> {
+                                            val subId = arr.getOrNull(1)?.jsonPrimitive?.content ?: continue
+                                            sendWsText(output, """["EOSE","$subId"]""")
+                                        }
+                                        "EVENT" -> {
+                                            val evObj = arr.getOrNull(1)?.jsonObject ?: continue
+                                            val evId = evObj["id"]?.jsonPrimitive?.content ?: continue
+                                            val evKind = evObj["kind"]?.jsonPrimitive?.content?.toIntOrNull() ?: continue
+                                            if (evKind == KeyPackageEvent.KIND) {
+                                                Event.fromJsonOrNull(evObj.toString())?.let { ev ->
+                                                    if (ev is KeyPackageEvent) keyPackageEventReceived.complete(ev)
+                                                }
+                                                sendWsText(output, """["OK","$evId",true,""]""")
+                                            } else if (evKind == GroupEvent.KIND) {
+                                                val attempt = groupEventAttempts.incrementAndGet()
+                                                if (attempt == 1) {
+                                                    // Drop connection AFTER receiving the EVENT frame and BEFORE sending OK.
+                                                    disconnectedGroupEventId.complete(evId)
+                                                    break
+                                                } else {
+                                                    replayedGroupEventId.complete(evId)
+                                                    sendWsText(output, """["OK","$evId",true,""]""")
+                                                }
+                                            } else {
+                                                sendWsText(output, """["OK","$evId",true,""]""")
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        val transport = KtorBridgeNostrTransport(scope)
+        val kemal = NostrSignerInternal(KeyPair())
+        val kemalHex = kemal.pubKey.lowercase()
+        val agentKey = KeyPair()
+        val group = CurrentProfileGroupFactory.createGroup(
+            signer = kemal,
+            nostrGroupId = RandomInstance.bytes(32),
+            relays = listOf(relayUrl),
+            profile = GroupProfileV1(name = "Disconnect Room", description = ""),
+        )
+        val roomId = group.roomId().lowercase()
+        val delivered = CopyOnWriteArrayList<BridgeInboundMessage>()
+        val engine = BridgeProfileEngine(
+            config = BridgeProfileConfig(
+                name = "disconnect-ops",
+                privateKeyHex = agentKey.privKey!!.toHexKey(),
+                relays = listOf(relayUrl),
+                allowedUsersHex = setOf(kemalHex),
+                allowedGroupsHex = setOf(roomId),
+                requireMention = false,
+                stateDir = tempDir,
+            ),
+            transport = transport,
+            onInboundMessage = { delivered += it; true },
+        )
+
+        try {
+            engine.start()
+            val kpEvent = withTimeout(5_000L) { keyPackageEventReceived.await() }
+            val kpBytes = KeyPackageUtils.decodeKeyPackage(Base64.decode(kpEvent.content)).toTlsBytes()
+            val addRes = group.addMember(kpBytes)
+            assertNotNull(engine.handleGiftWrap(buildWelcomeWrap(kemal, engine.pubkeyHex, addRes.welcomeBytes!!, kpEvent.id, relayUrl)))
+
+            // First publish hits the real loopback relay: server receives the EVENT frame, then drops socket without OK.
+            val err = assertFailsWith<IllegalStateException> {
+                engine.sendMessageWithReceipt(
+                    roomId = roomId,
+                    text = "Approve across disconnect?",
+                    approval = BridgeApprovalPrompt(
+                        requestId = "req-disconnect-1",
+                        command = "deploy-disconnect.sh",
+                        reason = "ops",
+                        choices = listOf("once", "deny"),
+                    ),
+                )
+            }
+            assertTrue(
+                err.message.orEmpty().contains("disconnected", ignoreCase = true) &&
+                    err.message.orEmpty().contains("queued for idempotent retry", ignoreCase = true),
+                "Expected ambiguous disconnect retry error, got: ${err.message}",
+            )
+            val firstId = withTimeout(3_000L) { disconnectedGroupEventId.await() }
+
+            // Prompt MUST be retained on disk and the exact signed event MUST be queued for same-ID replay.
+            assertEquals(1, engine.stateStore.pendingPublishes().size, "Disconnect-after-EVENT must enqueue pendingPublishes")
+            assertEquals(firstId, engine.stateStore.pendingPublishes().single().eventId)
+            val retainedPrompt = BridgeMlsStateStore(tempDir).approvalPrompts().single { it.requestId == "req-disconnect-1" }
+            assertFalse(retainedPrompt.settled, "Prompt must stay live after ambiguous post-write disconnect")
+
+            // Once KtorBridgeNostrTransport reconnects (automatic 1s backoff + onReconnect -> flushPendingPublishes),
+            // the exact same signed event ID is replayed and accepted with OK true.
+            val replayedId = withTimeout(8_000L) { replayedGroupEventId.await() }
+            assertEquals(firstId, replayedId, "Reconnect replay must publish the exact same signed event ID")
+            withTimeout(5_000L) {
+                while (engine.stateStore.pendingPublishes().isNotEmpty()) {
+                    delay(50L)
+                }
+            }
+
+            // Human approval reply settles the retained prompt cleanly.
+            val replyRumor = RumorAssembler.assembleRumor(
+                pubKey = kemalHex,
+                ev = EventTemplate(
+                    createdAt = TimeUtils.now(),
+                    kind = ChatEvent.KIND,
+                    tags = arrayOf(
+                        arrayOf("e", retainedPrompt.promptEventId, "", "reply"),
+                        arrayOf("p", engine.pubkeyHex),
+                        arrayOf(BridgeProfileEngine.APPROVAL_REPLY_TAG_NAME, "req-disconnect-1", "once"),
+                    ),
+                    content = "Approved after reconnect",
+                ),
+            )
+            val replyEvent = NostrSignerInternal(KeyPair()).sign(
+                GroupEvent.build(
+                    encryptedContentBase64 = GroupEventEncryption.encrypt(
+                        group.encrypt(MarmotAppEvent.fromEvent(replyRumor).encodeToPayload()),
+                        group.exporterSecret(),
+                    ),
+                    nostrGroupId = group.routingId(),
+                ),
+            )
+            engine.handleGroupEvent(replyEvent)
+            assertEquals(1, delivered.size)
+            assertEquals("req-disconnect-1", delivered.single().approvalReply?.requestId)
+            assertEquals("once", delivered.single().approvalReply?.choice)
+            assertEquals(retainedPrompt.promptEventId, delivered.single().approvalReply?.promptEventId)
+        } finally {
+            engine.stop()
+            transport.close()
+            relayAcceptJob.cancel()
+            runCatching { serverSocket.close() }
+            scope.cancel()
             tempDir.toFile().deleteRecursively()
         }
     }
