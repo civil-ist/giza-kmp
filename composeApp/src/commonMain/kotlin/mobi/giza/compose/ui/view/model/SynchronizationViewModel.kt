@@ -40,9 +40,13 @@ import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withTimeout
+import mobi.giza.compose.nostr.FailedBroadcastRetryTracker
+import mobi.giza.compose.nostr.normalizedRelayComparisonKey
+import kotlin.time.Clock
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collectLatest
@@ -133,6 +137,9 @@ class SynchronizationViewModel(
          */
         private val PUBLISH_ATTEMPT_TIMEOUT = (RelayPool.PUBLISH_TIMEOUT * 2).milliseconds
 
+        /** Cadence for sweeping `failed` broadcasts whose target relay is connected. */
+        private val FAILED_BROADCAST_RETRY_SWEEP_INTERVAL = 30.seconds
+
         /**
          * Hard ceiling on one REQ or negentropy exchange. Both hold a subscription slot for
          * their whole life, and a relay that opens a subscription and then goes quiet owes us
@@ -191,6 +198,10 @@ class SynchronizationViewModel(
 
     /** Caps how many publishes may be in flight while the queue drains a backlog. */
     private val publishSlots = Semaphore(MAX_CONCURRENT_PUBLISHES)
+
+    /** Per-session bounded backoff state for in-session retries of `failed` broadcasts. */
+    private val failedBroadcastRetryTracker = FailedBroadcastRetryTracker()
+    private val failedBroadcastRetryMutex = Mutex()
 
     /**
      * Caps how many REQ/NEG-OPEN subscriptions may be open at once.
@@ -287,7 +298,11 @@ class SynchronizationViewModel(
                             // written. docs/robust-group-admins.md, Phase 6.
                             runCatching { chatRepository.reconcileAdminFlags() }
                                 .onFailure { logger.e("Could not bring admin flags in line", it) }
+                            failedBroadcastRetryMutex.withLock {
+                                failedBroadcastRetryTracker.reset()
+                            }
                             launch(Dispatchers.IO) { observePendingBroadcastNostrEventRequests(keyPair) }
+                            launch(Dispatchers.IO) { retryFailedBroadcasts() }
                             // Runs until cancelled rather than draining a queue, but it
                             // belongs here for the same reason the pumps do: it needs the
                             // active wallet's key pair, and a wallet switch must tear it down.
@@ -942,6 +957,11 @@ class SynchronizationViewModel(
                                 status,
                                 reason = nostrPublishResult.error?.message,
                             )
+                            if (status == BroadcastStatus.PUBLISHED || status == BroadcastStatus.REJECTED) {
+                                failedBroadcastRetryMutex.withLock {
+                                    failedBroadcastRetryTracker.clear(localBroadcastNostrEventRequest.broadcastNostrEventRequest.id)
+                                }
+                            }
                         }
                         }
                       } catch (e: CancellationException) {
@@ -968,5 +988,63 @@ class SynchronizationViewModel(
                   }
                 }
             }
+    }
+
+    /**
+     * Retries transient `failed` broadcasts within the same session whenever their target relay
+     * reconnects or after an exponential backoff while the relay is connected. Never touches
+     * `processing` (in-flight) or terminal `rejected` rows.
+     */
+    private suspend fun retryFailedBroadcasts(): Unit = coroutineScope {
+        launch {
+            var previousConnected = emptyMap<String, Boolean>()
+            relaysSocketManager.userRelayPoolStatus.collect { statusByUrl ->
+                val currentNormalized = buildMap<String, Boolean> {
+                    statusByUrl.forEach { (url, connected) ->
+                        val key = normalizedRelayComparisonKey(url)
+                        put(key, (this[key] == true) || connected)
+                    }
+                }
+                val newlyConnected = currentNormalized.entries
+                    .filter { (relayKey, isConnected) ->
+                        isConnected && previousConnected[relayKey] != true
+                    }
+                    .mapTo(HashSet()) { it.key }
+                previousConnected = currentNormalized
+
+                if (newlyConnected.isNotEmpty()) {
+                    sweepFailedBroadcasts(reconnectedRelays = newlyConnected)
+                }
+            }
+        }
+
+        launch {
+            while (currentCoroutineContext().isActive) {
+                delay(FAILED_BROADCAST_RETRY_SWEEP_INTERVAL)
+                sweepFailedBroadcasts(reconnectedRelays = emptySet())
+            }
+        }
+    }
+
+    private suspend fun sweepFailedBroadcasts(reconnectedRelays: Set<String>) {
+        guardPump("failed broadcast retry sweep") {
+            val connectedRelays = relaysSocketManager.userRelayPoolStatus.value
+                .filterValues { it }
+                .keys
+            if (connectedRelays.isEmpty() && reconnectedRelays.isEmpty()) return
+
+            failedBroadcastRetryMutex.withLock {
+                val failed = nostrRepository.getFailedBroadcastNostrEventRequests()
+                val idsToRequeue = failedBroadcastRetryTracker.selectIdsToRequeue(
+                    failedRequests = failed,
+                    connectedRelays = connectedRelays,
+                    reconnectedRelays = reconnectedRelays,
+                    now = Clock.System.now(),
+                )
+                if (idsToRequeue.isNotEmpty()) {
+                    nostrRepository.requeueFailedBroadcastNostrEventRequests(idsToRequeue)
+                }
+            }
+        }
     }
 }
