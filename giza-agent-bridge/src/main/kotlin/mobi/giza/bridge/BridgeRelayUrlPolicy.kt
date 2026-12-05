@@ -1,5 +1,6 @@
 package mobi.giza.bridge
 
+import co.touchlab.kermit.Logger
 import java.net.URI
 import java.net.URISyntaxException
 
@@ -12,6 +13,8 @@ import java.net.URISyntaxException
  * via `GIZA_ALLOW_LOOPBACK_WS=1|true|yes` (or test override).
  */
 object BridgeRelayUrlPolicy {
+    private val logger = Logger.withTag("BridgeRelayUrlPolicy")
+
     const val LOOPBACK_WS_ENV_VAR = "GIZA_ALLOW_LOOPBACK_WS"
     const val MAX_URL_LENGTH = 2048
     const val MAX_ROOM_RELAYS = 16
@@ -19,6 +22,8 @@ object BridgeRelayUrlPolicy {
     const val MAX_SUBSCRIPTION_RELAYS = 64
     const val MAX_PUBLISH_CONCURRENCY = 8
     const val MAX_FRAME_BYTES = 2L * 1024L * 1024L
+    const val WS_INCOMING_CHANNEL_CAPACITY = 256
+    const val WS_OUTGOING_CHANNEL_CAPACITY = 256
 
     @Volatile
     internal var allowLoopbackCleartextOverride: Boolean? = null
@@ -62,6 +67,7 @@ object BridgeRelayUrlPolicy {
             return null
         }
         if (uri.userInfo != null) return null
+        if (uri.rawFragment != null) return null
         if (uri.port == 0 || uri.port > 65535) return null
         val scheme = uri.scheme?.lowercase() ?: return null
         val host = uri.host?.lowercase()?.takeIf { it.isNotBlank() } ?: return null
@@ -84,13 +90,47 @@ object BridgeRelayUrlPolicy {
         if (maxCount <= 0) return emptyList()
         val result = ArrayList<String>(minOf(rawRelays.size, maxCount))
         val seen = HashSet<String>()
+        var truncatedCount = 0
         for (raw in rawRelays) {
             val normalized = normalizeAllowedRelayUrlOrNull(raw, allowLoopbackCleartext) ?: continue
             if (seen.add(normalized)) {
-                result += normalized
-                if (result.size >= maxCount) break
+                if (result.size < maxCount) {
+                    result += normalized
+                } else {
+                    truncatedCount += 1
+                }
             }
         }
+        if (truncatedCount > 0) {
+            logger.w("Truncated $truncatedCount relay URL(s) exceeding cap ($maxCount)")
+        }
         return result
+    }
+
+    /**
+     * Resolves relay URLs while failing closed whenever a caller supplied a nonempty relay list
+     * whose entries were all rejected by policy.
+     *
+     * Only an originally empty (or all-blank) [requestedRelays] list falls back to [fallbackRelays].
+     */
+    fun resolveAllowedRelaysOrDefault(
+        requestedRelays: Collection<String>,
+        fallbackRelays: Collection<String>,
+        maxCount: Int = MAX_RELAYS_PER_PUBLISH,
+        allowLoopbackCleartext: Boolean = isLoopbackCleartextEnabled(),
+    ): List<String> {
+        val nonBlankRequested = requestedRelays.filter { it.isNotBlank() }
+        if (nonBlankRequested.isEmpty()) {
+            return sanitizeRelayUrls(
+                rawRelays = fallbackRelays,
+                maxCount = maxCount,
+                allowLoopbackCleartext = allowLoopbackCleartext,
+            )
+        }
+        return sanitizeRelayUrls(
+            rawRelays = nonBlankRequested,
+            maxCount = maxCount,
+            allowLoopbackCleartext = allowLoopbackCleartext,
+        )
     }
 }

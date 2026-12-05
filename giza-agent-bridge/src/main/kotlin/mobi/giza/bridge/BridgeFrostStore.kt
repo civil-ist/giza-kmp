@@ -140,6 +140,34 @@ class BridgeFrostStore(
     private val file: Path = stateDir.resolve("frost-state.json")
     private var snapshot: BridgeFrostSnapshot = loadFromDisk()
 
+    init {
+        if (migrateLegacyPendingTimestamps(nowSeconds())) {
+            persist()
+        }
+    }
+
+    /**
+     * Stamps pre-upgrade pending DKG/FROST rumors that lack a `received_at` field (`<= 0`)
+     * with [migrationNow] so upgrading the bridge does not immediately delete valid in-flight
+     * ceremony rumors before their proposal arrives. Persisted once on load so normal TTL
+     * expiration applies afterward.
+     */
+    private fun migrateLegacyPendingTimestamps(migrationNow: Long): Boolean {
+        val stamp = migrationNow.coerceAtLeast(1L)
+        var migrated = false
+        for (map in listOf(snapshot.pendingDkgBySession, snapshot.pendingFrostBySession)) {
+            for ((_, list) in map) {
+                for (i in list.indices) {
+                    if (list[i].receivedAt <= 0L) {
+                        list[i] = list[i].copy(receivedAt = stamp)
+                        migrated = true
+                    }
+                }
+            }
+        }
+        return migrated
+    }
+
     private fun loadFromDisk(): BridgeFrostSnapshot {
         if (!Files.exists(file)) return BridgeFrostSnapshot()
         if (!Files.isRegularFile(file)) {

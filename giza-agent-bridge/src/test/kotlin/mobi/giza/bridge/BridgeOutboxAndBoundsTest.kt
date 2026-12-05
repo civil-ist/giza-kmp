@@ -21,9 +21,17 @@ import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerInternal
 import com.vitorpamplona.quartz.nip59Giftwrap.rumors.RumorAssembler
 import com.vitorpamplona.quartz.nip59Giftwrap.seals.SealEvent
 import com.vitorpamplona.quartz.nip59Giftwrap.wraps.GiftWrapEvent
+import com.vitorpamplona.quartz.nipC7Chats.ChatEvent
 import com.vitorpamplona.quartz.utils.TimeUtils
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.io.OutputStream
+import java.net.InetAddress
+import java.net.ServerSocket
 import java.nio.file.Files
+import java.security.MessageDigest
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
@@ -34,13 +42,22 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import mobi.giza.compose.extensions.exporterSecret
 import mobi.giza.compose.managers.roomId
+import mobi.giza.compose.managers.routingId
 
 @OptIn(ExperimentalEncodingApi::class)
 class BridgeOutboxAndBoundsTest {
@@ -133,6 +150,7 @@ class BridgeOutboxAndBoundsTest {
             assertNull(BridgeRelayUrlPolicy.normalizeAllowedRelayUrlOrNull("http://relay.example.com"))
             assertNull(BridgeRelayUrlPolicy.normalizeAllowedRelayUrlOrNull("https://relay.example.com"))
             assertNull(BridgeRelayUrlPolicy.normalizeAllowedRelayUrlOrNull("wss://user:secret@relay.example.com"))
+            assertNull(BridgeRelayUrlPolicy.normalizeAllowedRelayUrlOrNull("wss://relay.example.com#fragment"))
 
             BridgeRelayUrlPolicy.allowLoopbackCleartextOverride = true
             assertEquals("ws://127.0.0.1:8080", BridgeRelayUrlPolicy.normalizeAllowedRelayUrlOrNull("ws://127.0.0.1:8080/"))
@@ -553,6 +571,586 @@ class BridgeOutboxAndBoundsTest {
             assertEquals(0, store.pendingFrostRumorCount())
         } finally {
             tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    private fun readHttpHeaders(input: InputStream): String {
+        val buf = ByteArrayOutputStream()
+        var matched = 0
+        while (true) {
+            val b = input.read()
+            if (b == -1) break
+            buf.write(b)
+            matched = when {
+                (matched == 0 || matched == 2) && b == '\r'.code -> matched + 1
+                (matched == 1 || matched == 3) && b == '\n'.code -> matched + 1
+                b == '\r'.code -> 1
+                else -> 0
+            }
+            if (matched == 4) break
+        }
+        return buf.toString(Charsets.UTF_8)
+    }
+
+    private fun writeWsHandshake(output: OutputStream, requestHeaders: String) {
+        val keyLine = requestHeaders.lineSequence()
+            .firstOrNull { it.startsWith("Sec-WebSocket-Key:", ignoreCase = true) }
+            ?: error("Missing Sec-WebSocket-Key")
+        val clientKey = keyLine.substringAfter(':').trim()
+        val acceptHash = MessageDigest.getInstance("SHA-1")
+            .digest((clientKey + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").toByteArray(Charsets.US_ASCII))
+        val accept = Base64.encode(acceptHash)
+        val response = "HTTP/1.1 101 Switching Protocols\r\n" +
+            "Upgrade: websocket\r\n" +
+            "Connection: Upgrade\r\n" +
+            "Sec-WebSocket-Accept: $accept\r\n\r\n"
+        output.write(response.toByteArray(Charsets.US_ASCII))
+        output.flush()
+    }
+
+    private fun writeServerTextFrame(output: OutputStream, payload: String) {
+        val bytes = payload.toByteArray(Charsets.UTF_8)
+        output.write(0x81)
+        when {
+            bytes.size < 126 -> output.write(bytes.size)
+            bytes.size <= 0xFFFF -> {
+                output.write(126)
+                output.write((bytes.size ushr 8) and 0xFF)
+                output.write(bytes.size and 0xFF)
+            }
+            else -> {
+                output.write(127)
+                val len = bytes.size.toLong()
+                for (shift in 56 downTo 0 step 8) {
+                    output.write(((len ushr shift) and 0xFFL).toInt())
+                }
+            }
+        }
+        output.write(bytes)
+        output.flush()
+    }
+
+    private fun readClientTextFrame(input: InputStream): String? {
+        val b0 = input.read()
+        if (b0 == -1) return null
+        val opcode = b0 and 0x0F
+        val b1 = input.read()
+        if (b1 == -1) return null
+        val masked = (b1 and 0x80) != 0
+        var len = (b1 and 0x7F).toLong()
+        if (len == 126L) {
+            val hi = input.read()
+            val lo = input.read()
+            if (hi == -1 || lo == -1) return null
+            len = ((hi shl 8) or lo).toLong()
+        } else if (len == 127L) {
+            len = 0L
+            repeat(8) {
+                val next = input.read()
+                if (next == -1) return null
+                len = (len shl 8) or next.toLong()
+            }
+        }
+        val mask = if (masked) ByteArray(4).also {
+            var off = 0
+            while (off < 4) {
+                val r = input.read(it, off, 4 - off)
+                if (r <= 0) return null
+                off += r
+            }
+        } else null
+        val data = ByteArray(len.toInt())
+        var off = 0
+        while (off < data.size) {
+            val r = input.read(data, off, data.size - off)
+            if (r <= 0) return null
+            off += r
+        }
+        if (mask != null) {
+            for (i in data.indices) {
+                data[i] = (data[i].toInt() xor mask[i % 4].toInt()).toByte()
+            }
+        }
+        if (opcode == 0x8) return null
+        return data.toString(Charsets.UTF_8)
+    }
+
+    @Test
+    fun `transient OK false refusals retain durable outbox events while known-terminal prefixes reject`(): Unit = runBlocking {
+        // Unit checks on OK classification.
+        assertEquals(BridgeRelayPublishStatus.ACCEPTED, KtorBridgeNostrTransport.classifyOkResponse(true, ""))
+        assertEquals(BridgeRelayPublishStatus.ACCEPTED, KtorBridgeNostrTransport.classifyOkResponse(false, "duplicate: already have this event"))
+        assertEquals(BridgeRelayPublishStatus.RETRYABLE_FAILURE, KtorBridgeNostrTransport.classifyOkResponse(false, "rate-limited: slow down"))
+        assertEquals(BridgeRelayPublishStatus.RETRYABLE_FAILURE, KtorBridgeNostrTransport.classifyOkResponse(false, "error: storage busy"))
+        assertEquals(BridgeRelayPublishStatus.RETRYABLE_FAILURE, KtorBridgeNostrTransport.classifyOkResponse(false, "auth-required: authenticate first"))
+        assertEquals(BridgeRelayPublishStatus.RETRYABLE_FAILURE, KtorBridgeNostrTransport.classifyOkResponse(false, ""))
+        assertEquals(BridgeRelayPublishStatus.RETRYABLE_FAILURE, KtorBridgeNostrTransport.classifyOkResponse(false, "temporary overload"))
+        assertEquals(BridgeRelayPublishStatus.REJECTED, KtorBridgeNostrTransport.classifyOkResponse(false, "blocked: banned pubkey"))
+        assertEquals(BridgeRelayPublishStatus.REJECTED, KtorBridgeNostrTransport.classifyOkResponse(false, "invalid: bad signature"))
+        assertEquals(BridgeRelayPublishStatus.REJECTED, KtorBridgeNostrTransport.classifyOkResponse(false, "pow: difficulty 20 required"))
+        assertEquals(BridgeRelayPublishStatus.REJECTED, KtorBridgeNostrTransport.classifyOkResponse(false, "restricted: read-only"))
+
+        // Real-socket loopback test: relay returns `rate-limited:` on attempt 1, then accepts same event ID on retry.
+        val prevOverride = BridgeRelayUrlPolicy.allowLoopbackCleartextOverride
+        BridgeRelayUrlPolicy.allowLoopbackCleartextOverride = true
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val server = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
+        val relayUrl = "ws://127.0.0.1:${server.localPort}"
+        val seenEventIds = CopyOnWriteArrayList<String>()
+        val json = Json { ignoreUnknownKeys = true }
+        val serverJob = scope.launch(Dispatchers.IO) {
+            server.use { srv ->
+                val sock = srv.accept()
+                sock.use { s ->
+                    val input = s.getInputStream()
+                    val output = s.getOutputStream()
+                    val hdrs = readHttpHeaders(input)
+                    writeWsHandshake(output, hdrs)
+                    var attempts = 0
+                    while (true) {
+                        val msg = readClientTextFrame(input) ?: break
+                        val arr = runCatching { json.parseToJsonElement(msg).jsonArray }.getOrNull() ?: continue
+                        if (arr.firstOrNull()?.jsonPrimitive?.content == "EVENT") {
+                            val id = arr[1].jsonObject["id"]!!.jsonPrimitive.content
+                            seenEventIds += id
+                            attempts += 1
+                            if (attempts == 1) {
+                                writeServerTextFrame(output, """["OK","$id",false,"rate-limited: slow down"]""")
+                            } else {
+                                writeServerTextFrame(output, """["OK","$id",true,""]""")
+                                break
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        val transport = KtorBridgeNostrTransport(scope = scope)
+        try {
+            val signer = NostrSignerInternal(KeyPair())
+            val ev = signer.sign(EventTemplate<Event>(TimeUtils.now(), 1, emptyArray(), "frost-protocol-msg"))
+            val first = transport.publishWithOutcome(ev, listOf(relayUrl), signer = signer)
+            assertEquals(0, first.acceptedCount)
+            assertEquals(listOf(relayUrl), first.retryableRelays)
+            assertTrue(first.rejectedRelays.isEmpty())
+
+            val second = transport.publishWithOutcome(ev, first.retryableRelays, signer = signer)
+            assertEquals(1, second.acceptedCount)
+            assertTrue(second.retryableRelays.isEmpty())
+            assertEquals(listOf(ev.id, ev.id), seenEventIds.toList())
+        } finally {
+            transport.close()
+            serverJob.cancel()
+            runCatching { server.close() }
+            scope.cancel()
+            BridgeRelayUrlPolicy.allowLoopbackCleartextOverride = prevOverride
+        }
+    }
+
+    @Test
+    fun `all-rejected room and pending relay lists fail closed without sending to config relays`(): Unit = runBlocking {
+        val tempDir = Files.createTempDirectory("giza-bridge-fail-closed-relays-")
+        val prevOverride = BridgeRelayUrlPolicy.allowLoopbackCleartextOverride
+        try {
+            BridgeRelayUrlPolicy.allowLoopbackCleartextOverride = false
+            val kemal = NostrSignerInternal(KeyPair())
+            val agentKey = KeyPair()
+            val transport = RecordingOutcomeTransport()
+            val engine = BridgeProfileEngine(
+                config = BridgeProfileConfig(
+                    name = "fail-closed-bot",
+                    privateKeyHex = agentKey.privKey!!.toHexKey(),
+                    relays = listOf("wss://default.example.com"),
+                    allowedUsersHex = setOf(kemal.pubKey.lowercase()),
+                    allowedGroupsHex = emptySet(),
+                    requireMention = false,
+                    stateDir = tempDir,
+                ),
+                transport = transport,
+                onInboundMessage = { true },
+            )
+            val kpEvent = engine.ensureActiveKeyPackage()!!
+
+            // 1. Welcome whose declared room relays are ALL disallowed by policy MUST be refused (not redirected to default).
+            val badRelaysGroup = CurrentProfileGroupFactory.createGroup(
+                signer = kemal,
+                nostrGroupId = RandomInstance.bytes(32),
+                relays = listOf("ws://cleartext-only.evil.test"),
+                profile = GroupProfileV1(name = "Bad Relays DM", description = ""),
+            )
+            val badAdd = badRelaysGroup.addMember(kpEvent.decodedKeyPackageTlsBytes())
+            val rejectedJoin = engine.handleGiftWrap(
+                buildGiftWrappedWelcome(
+                    inviter = kemal,
+                    recipientPubkey = engine.pubkeyHex,
+                    welcomeBytes = badAdd.welcomeBytes!!,
+                    keyPackageEventId = kpEvent.id,
+                    relays = listOf("wss://default.example.com"),
+                ),
+            )
+            assertNull(rejectedJoin, "Welcome with all-rejected room relays must fail closed")
+            assertTrue(engine.stateStore.allRooms().isEmpty())
+            assertEquals(1, engine.stateStore.unconsumedBundles().size, "Rejected Welcome must leave KeyPackage unconsumed")
+
+            // 2. Existing room whose stored relays are ALL disallowed fails closed on send with ZERO transport calls.
+            val goodGroup = CurrentProfileGroupFactory.createGroup(
+                signer = kemal,
+                nostrGroupId = RandomInstance.bytes(32),
+                relays = listOf("wss://room-only.example.com"),
+                profile = GroupProfileV1(name = "Room Relay DM", description = ""),
+            )
+            val goodAdd = goodGroup.addMember(kpEvent.decodedKeyPackageTlsBytes())
+            val joined = assertNotNull(
+                engine.handleGiftWrap(
+                    buildGiftWrappedWelcome(
+                        inviter = kemal,
+                        recipientPubkey = engine.pubkeyHex,
+                        welcomeBytes = goodAdd.welcomeBytes!!,
+                        keyPackageEventId = kpEvent.id,
+                        relays = listOf("wss://default.example.com"),
+                    ),
+                ),
+            )
+            // Replace stored room relays with a nonempty all-rejected list and verify send fails closed.
+            engine.stateStore.saveRoomMapping(joined.copy(relays = listOf("ws://disallowed-room.evil.test")))
+            transport.published.clear()
+            val persistsBeforeSend = engine.stateStore.bridgeStatePersistCount
+            assertFailsWith<IllegalStateException> {
+                engine.sendMessageWithReceipt(joined.roomId, "must-never-leak-to-default-relay")
+            }
+            assertEquals(0, transport.published.size, "Zero events may be published when all room relays are rejected")
+            assertEquals(persistsBeforeSend, engine.stateStore.bridgeStatePersistCount, "Ratchet must not advance on rejected relays")
+            assertTrue(engine.stateStore.pendingPublishes().isEmpty())
+
+            // 3. Pending publish with all-rejected target relays must NOT fall back to config.relays on flush.
+            val dummyEvent = kemal.sign(EventTemplate<Event>(TimeUtils.now(), 1, emptyArray(), "queued"))
+            engine.stateStore.enqueuePendingPublish(
+                StoredOutboundPublish(
+                    eventId = dummyEvent.id,
+                    eventJson = dummyEvent.toJson(),
+                    relays = listOf("ws://disallowed-pending.evil.test"),
+                ),
+            )
+            transport.published.clear()
+            assertEquals(0, engine.flushPendingPublishes())
+            assertEquals(0, transport.published.size, "Flush must never redirect rejected relays to config.relays")
+        } finally {
+            BridgeRelayUrlPolicy.allowLoopbackCleartextOverride = prevOverride
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `legacy frost-state without received_at migrates cleanly and replays pre-proposal rumors`() {
+        val tempDir = Files.createTempDirectory("giza-bridge-legacy-frost-migrate-")
+        try {
+            val clock = AtomicLong(2_000_000L)
+            // Write pre-upgrade JSON missing `received_at` on both DKG and FROST pending rumors.
+            val legacyJson = """
+                {
+                  "dkgSessions": {},
+                  "frostSessions": {},
+                  "pendingDkgBySession": {
+                    "legacy-dkg-1": [
+                      {"transport":"MARMOT","chat_room_id":"room-a","event_json":"{\"id\":\"dkg1\"}"}
+                    ]
+                  },
+                  "pendingFrostBySession": {
+                    "legacy-frost-1": [
+                      {"transport":"MARMOT","chat_room_id":"room-a","event_json":"{\"id\":\"frost1\"}"}
+                    ]
+                  }
+                }
+            """.trimIndent()
+            Files.writeString(tempDir.resolve("frost-state.json"), legacyJson)
+
+            // Opening upgraded store migrates timestamps durably and preserves rumors within TTL.
+            val migrated = BridgeFrostStore(
+                stateDir = tempDir,
+                maxPendingAgeSeconds = 60L,
+                nowSeconds = { clock.get() },
+            )
+            clock.addAndGet(30L)
+            val dkgReplayed = migrated.takePendingDkg("legacy-dkg-1")
+            assertEquals(1, dkgReplayed.size, "Legacy DKG rumor must survive upgrade and replay")
+            assertEquals(2_000_000L, dkgReplayed.single().receivedAt)
+
+            // Re-opening after TTL verifies the migrated timestamp was persisted (not reset on restart).
+            clock.addAndGet(90L)
+            val afterTtl = BridgeFrostStore(
+                stateDir = tempDir,
+                maxPendingAgeSeconds = 60L,
+                nowSeconds = { clock.get() },
+            )
+            assertTrue(
+                afterTtl.takePendingFrost("legacy-frost-1").isEmpty(),
+                "Migrated legacy FROST rumor must expire normally once TTL elapses",
+            )
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `outbound commit stages sender ratchet atomically, heals crash before prompt write, and rejects chat at outbox capacity`(): Unit = runBlocking {
+        val tempDir = Files.createTempDirectory("giza-bridge-atomic-tx-cap-")
+        try {
+            val kemal = NostrSignerInternal(KeyPair())
+            val kemalHex = kemal.pubKey.lowercase()
+            val agentKey = KeyPair()
+            val relay = "wss://relay.twentyone.ist"
+            val config = BridgeProfileConfig(
+                name = "atomic-bot",
+                privateKeyHex = agentKey.privKey!!.toHexKey(),
+                relays = listOf(relay),
+                allowedUsersHex = setOf(kemalHex),
+                allowedGroupsHex = emptySet(),
+                requireMention = false,
+                stateDir = tempDir,
+            )
+            val transport = RecordingOutcomeTransport()
+            val delivered = CopyOnWriteArrayList<BridgeInboundMessage>()
+            val engine = BridgeProfileEngine(
+                config = config,
+                transport = transport,
+                onInboundMessage = { delivered += it; true },
+                maxPendingOutboundChat = 2,
+                maxPendingOutboundProtocol = 2,
+            )
+            val kp = engine.ensureActiveKeyPackage()!!
+            val kemalGroup = CurrentProfileGroupFactory.createGroup(
+                signer = kemal,
+                nostrGroupId = RandomInstance.bytes(32),
+                relays = listOf(relay),
+                profile = GroupProfileV1(name = "Atomic TX Room", description = ""),
+            )
+            val add = kemalGroup.addMember(kp.decodedKeyPackageTlsBytes())
+            val roomId = kemalGroup.roomId().lowercase()
+            assertNotNull(
+                engine.handleGiftWrap(
+                    buildGiftWrappedWelcome(
+                        inviter = kemal,
+                        recipientPubkey = engine.pubkeyHex,
+                        welcomeBytes = add.welcomeBytes!!,
+                        keyPackageEventId = kp.id,
+                        relays = listOf(relay),
+                    ),
+                ),
+            )
+
+            // 1. Verify sender ratchet is staged and committed in ONE single bridge-state.json write (not two).
+            transport.publishHandler = { _, _ ->
+                BridgePublishOutcome(
+                    acceptedCount = 0,
+                    timedOutCount = 1,
+                    failureReasons = listOf("$relay: ok-timeout"),
+                    relayResults = listOf(BridgeRelayPublishResult(relay, BridgeRelayPublishStatus.AMBIGUOUS, "ok-timeout")),
+                )
+            }
+            val persistsBefore = engine.stateStore.bridgeStatePersistCount
+            assertFailsWith<IllegalStateException> {
+                engine.sendMessageWithReceipt(roomId, "single-write-check")
+            }
+            // Persist count: 1 atomic commit (ratchet + group + outbox) + 1 updatePendingPublishRelays after publish.
+            // Verify ratchet was NOT persisted as a separate write inside buildGroupEventFromBytes.
+            assertEquals(persistsBefore + 2, engine.stateStore.bridgeStatePersistCount)
+            assertEquals(1, engine.stateStore.pendingChatPublishCount())
+
+            // 2. Crash between bridge-state.json commit and inbound-delivery-state.json saveApprovalPrompt:
+            //    cold restart MUST reconcile the embedded approval prompt and settle a reply after replay.
+            class SimulatedBetweenWritesCrash : RuntimeException("crash right after bridge-state commit")
+            val farFutureExpiry = TimeUtils.now() + 3600L
+            engine.stateStore.onBridgeStateDirSynced = { throw SimulatedBetweenWritesCrash() }
+            assertFailsWith<SimulatedBetweenWritesCrash> {
+                engine.sendMessageWithReceipt(
+                    roomId = roomId,
+                    text = "Approve crash-reconciled command?",
+                    approval = BridgeApprovalPrompt(
+                        requestId = "req-crash-heal",
+                        command = "deploy --dry-run",
+                        reason = "ops",
+                        choices = listOf("once", "deny"),
+                        expiresAt = farFutureExpiry,
+                    ),
+                )
+            }
+            engine.stateStore.onBridgeStateDirSynced = null
+            // inbound-delivery-state.json was NOT written yet before the simulated crash:
+            assertTrue(
+                engine.stateStore.approvalPrompts().none { it.requestId == "req-crash-heal" },
+                "Pre-restart in-memory delivery state should not have received saveApprovalPrompt yet",
+            )
+
+            // Cold restart reconciles the embedded prompt from bridge-state.json into inbound-delivery-state.json.
+            val recoveredTransport = RecordingOutcomeTransport()
+            val recoveredDelivered = CopyOnWriteArrayList<BridgeInboundMessage>()
+            val recoveredEngine = BridgeProfileEngine(
+                config = config,
+                transport = recoveredTransport,
+                onInboundMessage = { recoveredDelivered += it; true },
+                maxPendingOutboundChat = 2,
+                maxPendingOutboundProtocol = 2,
+            )
+            val reconciledPrompt = recoveredEngine.stateStore.approvalPrompts()
+                .singleOrNull { it.requestId == "req-crash-heal" }
+            assertNotNull(reconciledPrompt, "Cold restart must reconcile embedded approval prompt from bridge-state.json")
+            assertFalse(reconciledPrompt.settled)
+            assertEquals(2, recoveredEngine.stateStore.pendingChatPublishCount())
+
+            // 3. Outbox at capacity (2/2): a 3rd chat send MUST fail closed BEFORE encrypting/ratcheting
+            //    and MUST NOT evict the oldest pending chat message.
+            recoveredTransport.published.clear()
+            val persistsAtCap = recoveredEngine.stateStore.bridgeStatePersistCount
+            val capErr = assertFailsWith<IllegalStateException> {
+                recoveredEngine.sendMessageWithReceipt(roomId, "must-fail-at-capacity")
+            }
+            assertTrue(capErr.message.orEmpty().contains("at capacity"))
+            assertEquals(persistsAtCap, recoveredEngine.stateStore.bridgeStatePersistCount, "Must reject before ratchet/disk write")
+            assertEquals(0, recoveredTransport.published.size)
+            assertEquals(2, recoveredEngine.stateStore.pendingChatPublishCount(), "Oldest pending chat must never be silently evicted")
+
+            // Flush both queued chat messages; verify both decrypt cleanly AND the reconciled prompt settles.
+            assertEquals(2, recoveredEngine.flushPendingPublishes())
+            assertTrue(recoveredEngine.stateStore.pendingPublishes().isEmpty())
+            val replayedEvents = recoveredTransport.published.map { (ev, _) ->
+                ev as? GroupEvent ?: GroupEvent(ev.id, ev.pubKey, ev.createdAt, ev.tags, ev.content, ev.sig)
+            }
+            assertEquals(
+                listOf("single-write-check", "Approve crash-reconciled command?"),
+                replayedEvents.map { decryptChatText(kemalGroup, it) },
+            )
+            val replyRumor = RumorAssembler.assembleRumor(
+                pubKey = kemalHex,
+                ev = EventTemplate(
+                    createdAt = TimeUtils.now(),
+                    kind = ChatEvent.KIND,
+                    tags = arrayOf(
+                        arrayOf("e", reconciledPrompt.promptEventId, "", "reply"),
+                        arrayOf("p", recoveredEngine.pubkeyHex),
+                        arrayOf(BridgeProfileEngine.APPROVAL_REPLY_TAG_NAME, "req-crash-heal", "once"),
+                    ),
+                    content = "Approved",
+                ),
+            )
+            val replyGroupEvent = NostrSignerInternal(KeyPair()).sign(
+                GroupEvent.build(
+                    encryptedContentBase64 = GroupEventEncryption.encrypt(
+                        kemalGroup.encrypt(MarmotAppEvent.fromEvent(replyRumor).encodeToPayload()),
+                        kemalGroup.exporterSecret(),
+                    ),
+                    nostrGroupId = kemalGroup.routingId(),
+                ),
+            )
+            recoveredEngine.handleGroupEvent(replyGroupEvent)
+            assertEquals(1, recoveredDelivered.size)
+            assertEquals("req-crash-heal", recoveredDelivered.single().approvalReply?.requestId)
+            assertEquals("once", recoveredDelivered.single().approvalReply?.choice)
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `bounded websocket incoming channel closes overflowing flood session and reconnects for catch-up replay`(): Unit = runBlocking {
+        val prevOverride = BridgeRelayUrlPolicy.allowLoopbackCleartextOverride
+        BridgeRelayUrlPolicy.allowLoopbackCleartextOverride = true
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val server = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
+        val relayUrl = "ws://127.0.0.1:${server.localPort}"
+        val signer = NostrSignerInternal(KeyPair())
+        val firstFrameStalled = CompletableDeferred<Unit>()
+        val releaseFrameLoop = CompletableDeferred<Unit>()
+        val catchUpDelivered = CompletableDeferred<String>()
+        val connectionCount = AtomicInteger(0)
+        val firstConnClosedByClient = CompletableDeferred<Unit>()
+
+        val catchUpEvent = signer.sign(EventTemplate<Event>(TimeUtils.now(), 1, emptyArray(), "catch-up-after-flood"))
+        val noticePayload = """["NOTICE","${"f".repeat(1024)}"]"""
+
+        val serverJob = scope.launch(Dispatchers.IO) {
+            val json = Json { ignoreUnknownKeys = true }
+            server.use { srv ->
+                // Connection 1: accept REQ, then blast 64 legal-sized NOTICE frames (bypassing
+                // subscription dispatcher completely) while receive loop is stalled on frame 1 so
+                // Ktor's bounded incoming channel (`ChannelOverflow.CLOSE`) MUST close the session.
+                val sock1 = srv.accept()
+                connectionCount.incrementAndGet()
+                sock1.use { s ->
+                    val input = s.getInputStream()
+                    val output = s.getOutputStream()
+                    writeWsHandshake(output, readHttpHeaders(input))
+                    readClientTextFrame(input) ?: return@use
+                    try {
+                        repeat(64) {
+                            writeServerTextFrame(output, noticePayload)
+                        }
+                        while (readClientTextFrame(input) != null) {
+                            // wait for client Close/EOF triggered by ChannelOverflow.CLOSE
+                        }
+                    } catch (_: Throwable) {
+                        // Expected disconnect when Ktor closes the overflowing session.
+                    } finally {
+                        firstConnClosedByClient.complete(Unit)
+                    }
+                }
+
+                // Connection 2: client automatically reconnects -> replay catch-up EVENT cleanly.
+                val sock2 = srv.accept()
+                connectionCount.incrementAndGet()
+                sock2.use { s ->
+                    val input = s.getInputStream()
+                    val output = s.getOutputStream()
+                    writeWsHandshake(output, readHttpHeaders(input))
+                    val reqMsg = readClientTextFrame(input) ?: return@use
+                    val subId = json.parseToJsonElement(reqMsg).jsonArray[1].jsonPrimitive.content
+                    writeServerTextFrame(output, """["EVENT","$subId",${catchUpEvent.toJson()}]""")
+                    delay(500L)
+                }
+            }
+        }
+
+        val transport = KtorBridgeNostrTransport(
+            scope = scope,
+            subscriptionQueueCapacity = 2048,
+            incomingChannelCapacity = 2,
+            outgoingChannelCapacity = 4,
+        )
+        transport.beforeHandleFrameForTest = {
+            if (firstFrameStalled.complete(Unit)) {
+                releaseFrameLoop.await()
+            }
+        }
+        try {
+            assertEquals(2, transport.incomingChannelCapacity())
+            assertEquals(4, transport.outgoingChannelCapacity())
+
+            transport.updateSubscription(
+                subscriptionId = "flood-sub",
+                relays = listOf(relayUrl),
+                filters = listOf(BridgeSubscriptionFilter(kinds = listOf(1))),
+                signer = null,
+            ) { ev ->
+                if (ev.id == catchUpEvent.id) {
+                    catchUpDelivered.complete(ev.id)
+                }
+            }
+
+            withTimeout(10_000L) {
+                firstFrameStalled.await()
+                firstConnClosedByClient.await()
+            }
+            // Release stalled frame handler so maintainRelay finishes teardown and reconnects.
+            releaseFrameLoop.complete(Unit)
+            val deliveredId = withTimeout(10_000L) { catchUpDelivered.await() }
+            assertEquals(catchUpEvent.id, deliveredId)
+            assertTrue(connectionCount.get() >= 2, "Expected reconnect after Ktor ChannelOverflow.CLOSE")
+        } finally {
+            releaseFrameLoop.complete(Unit)
+            transport.close()
+            serverJob.cancel()
+            runCatching { server.close() }
+            scope.cancel()
+            BridgeRelayUrlPolicy.allowLoopbackCleartextOverride = prevOverride
         }
     }
 }

@@ -11,6 +11,7 @@ import io.ktor.client.engine.cio.CIO
 import io.ktor.client.plugins.websocket.DefaultClientWebSocketSession
 import io.ktor.client.plugins.websocket.WebSockets
 import io.ktor.client.plugins.websocket.webSocketSession
+import io.ktor.websocket.ChannelOverflow
 import io.ktor.websocket.CloseReason
 import io.ktor.websocket.Frame
 import io.ktor.websocket.close
@@ -288,14 +289,27 @@ class KtorBridgeNostrTransport(
     private val subscriptionQueueCapacity: Int = SUBSCRIPTION_QUEUE_CAPACITY,
     private val maxFrameBytes: Long = BridgeRelayUrlPolicy.MAX_FRAME_BYTES,
     private val maxPublishConcurrency: Int = BridgeRelayUrlPolicy.MAX_PUBLISH_CONCURRENCY,
+    private val incomingChannelCapacity: Int = BridgeRelayUrlPolicy.WS_INCOMING_CHANNEL_CAPACITY,
+    private val outgoingChannelCapacity: Int = BridgeRelayUrlPolicy.WS_OUTGOING_CHANNEL_CAPACITY,
 ) : BridgeNostrTransport {
     private val logger = Logger.withTag("KtorBridgeNostrTransport")
     private val json = Json { ignoreUnknownKeys = true }
-    private val publishSemaphore = Semaphore(maxPublishConcurrency.coerceAtLeast(1))
+    private val effectiveIncomingCapacity = incomingChannelCapacity.coerceAtLeast(1)
+    private val effectiveOutgoingCapacity = outgoingChannelCapacity.coerceAtLeast(1)
     private val client = HttpClient(CIO) {
         install(WebSockets) {
             pingIntervalMillis = 30_000L
             maxFrameSize = maxFrameBytes
+            channels {
+                incoming = bounded(
+                    capacity = effectiveIncomingCapacity,
+                    onOverflow = ChannelOverflow.CLOSE,
+                )
+                outgoing = bounded(
+                    capacity = effectiveOutgoingCapacity,
+                    onOverflow = ChannelOverflow.SUSPEND,
+                )
+            }
         }
     }
 
@@ -340,6 +354,7 @@ class KtorBridgeNostrTransport(
     private val sendLocks = ConcurrentHashMap<RelayKey, Mutex>()
     private val pendingAuthEvents = ConcurrentHashMap<String, RelayKey>()
     private val pendingPublishAcks = ConcurrentHashMap<Pair<RelayKey, String>, CompletableDeferred<PublishAck>>()
+    internal var beforeHandleFrameForTest: (suspend () -> Unit)? = null
 
     override fun connectedRelayCount(): Int = sessions.keys.map { it.url }.distinct().size
 
@@ -431,6 +446,7 @@ class KtorBridgeNostrTransport(
                             logger.w("Dropping oversized WebSocket frame (${frame.data.size} bytes > $maxFrameBytes) from ${key.url}")
                             continue
                         }
+                        beforeHandleFrameForTest?.invoke()
                         handleRelayMessage(key, opened, frame.readText())
                     }
                 }
@@ -560,8 +576,15 @@ class KtorBridgeNostrTransport(
 
     internal fun maxFrameSizeBytes(): Long = maxFrameBytes
 
+    internal fun incomingChannelCapacity(): Int = effectiveIncomingCapacity
+
+    internal fun outgoingChannelCapacity(): Int = effectiveOutgoingCapacity
+
     private suspend fun handleRelayMessage(key: RelayKey, session: DefaultClientWebSocketSession, raw: String) {
-        if (!isInboundFrameWithinLimit(raw.toByteArray(Charsets.UTF_8).size.toLong())) {
+        // Fast check before UTF-8 re-encoding (UTF-8 is at most 3 bytes per UTF-16 code unit).
+        if (raw.length.toLong() * 3L > maxFrameBytes &&
+            !isInboundFrameWithinLimit(raw.toByteArray(Charsets.UTF_8).size.toLong())
+        ) {
             logger.w("Dropping oversized relay payload (> $maxFrameBytes bytes) from ${key.url}")
             return
         }
@@ -596,16 +619,12 @@ class KtorBridgeNostrTransport(
                     }
                     return
                 }
-                val ackStatus = if (accepted || msg.startsWith("duplicate:", ignoreCase = true)) {
-                    BridgeRelayPublishStatus.ACCEPTED
-                } else {
-                    BridgeRelayPublishStatus.REJECTED
-                }
+                val ackStatus = classifyOkResponse(accepted = accepted, message = msg)
                 pendingPublishAcks.remove(key to fullId)?.complete(PublishAck(accepted, msg, ackStatus))
                 if (accepted) {
                     logger.i("Relay ${key.url} accepted event $eventId… ${if (msg.isNotBlank()) "($msg)" else ""}".trim())
                 } else {
-                    logger.w("Relay ${key.url} rejected event $eventId…: $msg")
+                    logger.w("Relay ${key.url} returned OK false ($ackStatus) for event $eventId…: $msg")
                 }
             }
 
@@ -759,10 +778,13 @@ class KtorBridgeNostrTransport(
             add(json.parseToJsonElement(event.toJson()))
         }.toString()
         val authPub = signer?.pubKey?.lowercase().orEmpty()
+        // Bound per-publish relay fan-out without allowing one profile's slow relay to starve
+        // other profiles' FROST/DKG traffic on the shared transport instance.
+        val publishWaveSemaphore = Semaphore(maxPublishConcurrency.coerceAtLeast(1))
         val results = coroutineScope {
             validUrls.map { url ->
                 async {
-                    publishSemaphore.withPermit {
+                    publishWaveSemaphore.withPermit {
                         val ack = try {
                             val key = RelayKey(url, authPub)
                             val session = awaitSessionForKey(key, signer)
@@ -925,5 +947,29 @@ class KtorBridgeNostrTransport(
         private const val PUBLISH_OK_TIMEOUT_MS = 25_000L
         private const val AUTH_WAIT_TIMEOUT_MS = 5_000L
         private const val SUBSCRIPTION_QUEUE_CAPACITY = 2048
+        private val TERMINAL_OK_FALSE_PREFIXES = listOf(
+            "blocked:",
+            "invalid:",
+            "pow:",
+            "restricted:",
+        )
+
+        /**
+         * Classifies a NIP-01 `OK` response conservatively so transient or unknown relay
+         * refusals (e.g., `rate-limited:`, `error:`, `auth-required:`, blank/custom strings)
+         * retain the exact signed event in the durable outbox for same-ID retry rather than
+         * deleting protocol ciphertext. Only explicit known-terminal NIP-01 prefixes are
+         * treated as permanent [BridgeRelayPublishStatus.REJECTED].
+         */
+        internal fun classifyOkResponse(accepted: Boolean, message: String): BridgeRelayPublishStatus {
+            val trimmed = message.trim()
+            if (accepted || trimmed.startsWith("duplicate:", ignoreCase = true)) {
+                return BridgeRelayPublishStatus.ACCEPTED
+            }
+            if (TERMINAL_OK_FALSE_PREFIXES.any { trimmed.startsWith(it, ignoreCase = true) }) {
+                return BridgeRelayPublishStatus.REJECTED
+            }
+            return BridgeRelayPublishStatus.RETRYABLE_FAILURE
+        }
     }
 }

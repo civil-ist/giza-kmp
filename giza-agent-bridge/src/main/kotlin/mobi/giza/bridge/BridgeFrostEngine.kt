@@ -156,7 +156,13 @@ class BridgeFrostEngine(
 
         if (session == null) {
             if (rumor.kind != BridgeFrostProtocol.DKG_PROPOSAL) {
-                store.stashPendingDkg(sessionId, StoredPendingRumor(transport, chatRoomId.lowercase(), rumor.toJson()))
+                val stashed = store.stashPendingDkg(
+                    sessionId,
+                    StoredPendingRumor(transport, chatRoomId.lowercase(), rumor.toJson()),
+                )
+                if (!stashed) {
+                    logger.w("Dropped pre-proposal DKG rumor ${rumor.id.take(8)}… for $sessionId (stash rejected or cap reached)")
+                }
             }
             return
         }
@@ -608,7 +614,13 @@ class BridgeFrostEngine(
                     logger.w("Dropping pre-proposal FROST rumor for $sessionId from unknown signer ${sender.take(8)}…")
                     return
                 }
-                store.stashPendingFrost(sessionId, StoredPendingRumor(transport, chatRoomId.lowercase(), rumor.toJson()))
+                val stashed = store.stashPendingFrost(
+                    sessionId,
+                    StoredPendingRumor(transport, chatRoomId.lowercase(), rumor.toJson()),
+                )
+                if (!stashed) {
+                    logger.w("Dropped pre-proposal FROST rumor ${rumor.id.take(8)}… for $sessionId (stash rejected or cap reached)")
+                }
             }
             return
         }
