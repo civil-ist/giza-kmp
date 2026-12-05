@@ -40,15 +40,17 @@ class FailedBroadcastRetryTrackerTest {
             ).isEmpty()
         )
 
-        // At 30s: selected despite trailing slash difference.
-        assertEquals(
-            listOf(1L),
-            tracker.selectIdsToRequeue(
-                failedRequests = listOf(req),
-                connectedRelays = setOf("wss://relay.twentyone.ist"),
-                now = t0 + 30.seconds,
-            )
+        // At 30s: selected despite trailing slash difference; attempt count increments on recordRequeued.
+        val at30 = t0 + 30.seconds
+        val selected = tracker.selectIdsToRequeue(
+            failedRequests = listOf(req),
+            connectedRelays = setOf("wss://relay.twentyone.ist"),
+            now = at30,
         )
+        assertEquals(listOf(1L), selected)
+        assertEquals(0, tracker.attemptCount(1L), "selection alone must not consume attempts before DB requeue")
+
+        tracker.recordRequeued(selected, at30)
         assertEquals(1, tracker.attemptCount(1L))
     }
 
@@ -92,28 +94,27 @@ class FailedBroadcastRetryTrackerTest {
                 "attempt ${idx + 1} fired too early",
             )
 
-            // At backoff boundary: selected.
-            assertEquals(
-                listOf(42L),
-                tracker.selectIdsToRequeue(
-                    failedRequests = listOf(req),
-                    connectedRelays = connected,
-                    now = failTime + delaySecs.seconds,
-                ),
-                "attempt ${idx + 1} did not fire at ${delaySecs}s",
+            // At backoff boundary: selected and recorded.
+            val retryTime = failTime + delaySecs.seconds
+            val selected = tracker.selectIdsToRequeue(
+                failedRequests = listOf(req),
+                connectedRelays = connected,
+                now = retryTime,
             )
+            assertEquals(listOf(42L), selected, "attempt ${idx + 1} did not fire at ${delaySecs}s")
+            tracker.recordRequeued(selected, retryTime)
 
             // Intermediate sweep while row is in-flight (`pending`/`processing`) must not wipe attempt count.
             assertTrue(
                 tracker.selectIdsToRequeue(
                     failedRequests = emptyList(),
                     connectedRelays = connected,
-                    now = failTime + (delaySecs + 10).seconds,
+                    now = retryTime + 10.seconds,
                 ).isEmpty()
             )
             assertEquals(idx + 1, tracker.attemptCount(42L))
 
-            failTime += (delaySecs + 30).seconds
+            failTime = retryTime + 30.seconds
         }
 
         // 7th retry is suppressed once maxAttempts is reached.
@@ -158,5 +159,50 @@ class FailedBroadcastRetryTrackerTest {
                 now = t0 + 5.seconds,
             )
         )
+    }
+
+    @Test
+    fun `exhausted rows are never evicted or restarted when maxTrackedIds capacity is reached`() {
+        val tracker = FailedBroadcastRetryTracker(
+            maxAttempts = 1,
+            maxTrackedIds = 2,
+            staleEntryTtl = 120.seconds,
+        )
+        val connected = setOf("wss://relay.twentyone.ist")
+        val r1 = request(id = 1, updatedAt = t0)
+        val r2 = request(id = 2, updatedAt = t0)
+        val r3 = request(id = 3, updatedAt = t0)
+
+        val t1 = t0 + 30.seconds
+        val firstBatch = tracker.selectIdsToRequeue(
+            failedRequests = listOf(r1, r2, r3),
+            connectedRelays = connected,
+            now = t1,
+        )
+        // Capacity is 2, so r1 and r2 are tracked; r3 fails closed.
+        assertEquals(listOf(1L, 2L), firstBatch)
+        tracker.recordRequeued(firstBatch, t1)
+
+        // Even well past staleEntryTtl, active exhausted rows r1 and r2 stay pinned and are never restarted.
+        val t2 = t1 + 300.seconds
+        val secondBatch = tracker.selectIdsToRequeue(
+            failedRequests = listOf(r1, r2, r3),
+            connectedRelays = connected,
+            reconnectedRelays = connected,
+            now = t2,
+        )
+        assertTrue(secondBatch.isEmpty(), "exhausted rows must never be evicted to restart their budget")
+        assertEquals(1, tracker.attemptCount(1L))
+        assertEquals(1, tracker.attemptCount(2L))
+
+        // Once r2 leaves the failed set (e.g. reconciled via echo) and ages past staleEntryTtl, its slot frees up for r3.
+        val t3 = t2 + 120.seconds
+        val thirdBatch = tracker.selectIdsToRequeue(
+            failedRequests = listOf(r1, r3),
+            connectedRelays = connected,
+            now = t3,
+        )
+        assertEquals(listOf(3L), thirdBatch)
+        assertEquals(1, tracker.attemptCount(1L), "r1 remains exhausted while still failed")
     }
 }

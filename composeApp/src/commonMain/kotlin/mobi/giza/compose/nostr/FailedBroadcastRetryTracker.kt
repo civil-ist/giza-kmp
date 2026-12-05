@@ -24,8 +24,9 @@ internal fun normalizedRelayComparisonKey(relayURL: String): String =
  * - Only retries rows whose target relay is currently connected (or just reconnected).
  * - Applies exponential backoff (`30s, 60s, 120s, 240s, 480s, 600s`) on periodic sweeps and a short
  *   cooldown (`5s`) on reconnect transitions so a flapping socket cannot hammer a relay.
- * - Caps retries per request ID per session at [maxAttempts] and preserves attempt counts while a
- *   retried row is temporarily in `pending`/`processing`.
+ * - Caps retries per request ID per session at [maxAttempts], preserves attempt counts while a
+ *   retried row is temporarily in `pending`/`processing`, and fails closed at [maxTrackedIds]
+ *   instead of evicting exhausted entries and restarting their retry budget.
  */
 class FailedBroadcastRetryTracker(
     private val maxAttempts: Int = MAX_IN_SESSION_RETRIES,
@@ -33,6 +34,7 @@ class FailedBroadcastRetryTracker(
     private val maxDelay: Duration = MAX_RETRY_DELAY,
     private val reconnectCooldown: Duration = RECONNECT_COOLDOWN,
     private val maxTrackedIds: Int = MAX_TRACKED_IDS,
+    private val staleEntryTtl: Duration = MAX_RETRY_DELAY * 2,
 ) {
     companion object {
         const val MAX_IN_SESSION_RETRIES = 6
@@ -42,7 +44,12 @@ class FailedBroadcastRetryTracker(
         const val MAX_TRACKED_IDS = 1_024
     }
 
-    private val attemptsById = LinkedHashMap<Long, Int>()
+    private data class TrackedAttempt(
+        val attempts: Int,
+        val lastSeenAt: Instant,
+    )
+
+    private val attemptsById = LinkedHashMap<Long, TrackedAttempt>()
 
     /** Forget retry history for a request that reached a terminal state (`published` / `rejected`). */
     fun clear(requestId: Long) {
@@ -54,7 +61,7 @@ class FailedBroadcastRetryTracker(
         attemptsById.clear()
     }
 
-    fun attemptCount(requestId: Long): Int = attemptsById[requestId] ?: 0
+    fun attemptCount(requestId: Long): Int = attemptsById[requestId]?.attempts ?: 0
 
     fun backoffForAttempt(attemptIndex: Int): Duration {
         val clampedShift = attemptIndex.coerceIn(0, 10)
@@ -62,12 +69,38 @@ class FailedBroadcastRetryTracker(
         return if (candidate > maxDelay) maxDelay else candidate
     }
 
+    /**
+     * Selects failed request IDs eligible for retry right now without mutating attempt counts
+     * until [recordRequeued] confirms the database update succeeded.
+     */
     fun selectIdsToRequeue(
         failedRequests: List<BroadcastNostrEventRequest>,
         connectedRelays: Set<String>,
         reconnectedRelays: Set<String> = emptySet(),
         now: Instant,
     ): List<Long> {
+        val activeFailedIds = failedRequests
+            .asSequence()
+            .filter { it.status == BroadcastStatus.FAILED }
+            .mapTo(HashSet(failedRequests.size)) { it.id }
+        // Refresh last-seen timestamps for all currently failed rows (including exhausted ones) so
+        // active/exhausted rows are pinned and never pruned.
+        for (id in activeFailedIds) {
+            val tracked = attemptsById[id]
+            if (tracked != null) {
+                attemptsById[id] = tracked.copy(lastSeenAt = now)
+            }
+        }
+        // Only prune entries that are no longer in `failed` AND have remained absent beyond
+        // `staleEntryTtl` (e.g., reconciled via echo without an explicit `clear()` call).
+        val staleIterator = attemptsById.entries.iterator()
+        while (staleIterator.hasNext()) {
+            val (id, tracked) = staleIterator.next()
+            if (id !in activeFailedIds && now >= tracked.lastSeenAt + staleEntryTtl) {
+                staleIterator.remove()
+            }
+        }
+
         if (failedRequests.isEmpty()) return emptyList()
 
         val normalizedConnected = connectedRelays.mapTo(HashSet(connectedRelays.size)) {
@@ -78,13 +111,21 @@ class FailedBroadcastRetryTracker(
         }
 
         val selected = mutableListOf<Long>()
+        var projectedTrackedSize = attemptsById.size
         for (request in failedRequests) {
             if (request.status != BroadcastStatus.FAILED) continue
             val relayKey = normalizedRelayComparisonKey(request.relayURL)
             val isReconnected = relayKey in normalizedReconnected
             if (!isReconnected && relayKey !in normalizedConnected) continue
 
-            val attempts = attemptsById[request.id] ?: 0
+            val existing = attemptsById[request.id]
+            if (existing == null && projectedTrackedSize >= maxTrackedIds) {
+                // Fail closed at capacity rather than evicting exhausted rows and restarting
+                // their retry budget.
+                continue
+            }
+
+            val attempts = existing?.attempts ?: 0
             if (attempts >= maxAttempts) continue
 
             val requiredDelay = if (isReconnected) {
@@ -94,18 +135,21 @@ class FailedBroadcastRetryTracker(
             }
             if (now < request.updatedAt + requiredDelay) continue
 
-            attemptsById.remove(request.id)
-            attemptsById[request.id] = attempts + 1
-            evictOldestIfNeeded()
+            if (existing == null) {
+                projectedTrackedSize += 1
+            }
             selected.add(request.id)
         }
         return selected
     }
 
-    private fun evictOldestIfNeeded() {
-        while (attemptsById.size > maxTrackedIds) {
-            val oldest = attemptsById.entries.firstOrNull()?.key ?: break
-            attemptsById.remove(oldest)
+    /** Records that [ids] were successfully requeued in the database. */
+    fun recordRequeued(ids: Collection<Long>, now: Instant) {
+        for (id in ids) {
+            val existing = attemptsById[id]
+            if (existing == null && attemptsById.size >= maxTrackedIds) continue
+            val nextAttempts = (existing?.attempts ?: 0) + 1
+            attemptsById[id] = TrackedAttempt(attempts = nextAttempts, lastSeenAt = now)
         }
     }
 }

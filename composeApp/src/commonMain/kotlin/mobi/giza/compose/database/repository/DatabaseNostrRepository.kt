@@ -667,32 +667,56 @@ class DatabaseNostrRepository(
             status = status,
             updatedAt = Clock.System.now(),
         )
-        database.broadcastNostrEventRequestDao().upsert(target)
 
         if (status == BroadcastStatus.REJECTED) {
-            discardCommitRejectedEverywhere(target.nostrEventId, reason)
+            // Run rejection follow-through before persisting terminal REJECTED so a crash or throw
+            // leaves the row non-terminal and safely resumable instead of stranded.
+            discardCommitRejectedEverywhere(
+                nostrEventId = target.nostrEventId,
+                reason = reason,
+                excludingRequestId = target.id,
+            )
+            database.broadcastNostrEventRequestDao().upsert(target)
+            return@withLock
         }
 
         if (status == BroadcastStatus.PUBLISHED) {
-            val broadcastNostrEventReceiptId = database.broadcastNostrEventReceiptDao().upsert(
-                mobi.giza.compose.database.model.BroadcastNostrEventReceipt(
+            // Complete idempotent receipt, relation, and commit follow-through BEFORE marking the
+            // broadcast row PUBLISHED. If any step throws or the process crashes mid-flight, the
+            // row stays non-terminal so the caller's failure handler, retry sweep, or echo path
+            // can cleanly resume finalization without duplicating receipts.
+            val existingReceipt = database.broadcastNostrEventReceiptDao()
+                .getAcceptedReceiptByEventAndRelay(
                     nostrEventId = target.nostrEventId,
-                    unsignedNostrEventId = target.unsignedNostrEventId,
-                    isAccepted = true,
-                    relayURL = target.relayURL
+                    relayURL = target.relayURL,
                 )
-            )
+            val broadcastNostrEventReceiptId = existingReceipt?.id
+                ?: database.broadcastNostrEventReceiptDao().upsert(
+                    mobi.giza.compose.database.model.BroadcastNostrEventReceipt(
+                        nostrEventId = target.nostrEventId,
+                        unsignedNostrEventId = target.unsignedNostrEventId,
+                        isAccepted = true,
+                        relayURL = target.relayURL
+                    )
+                )
 
             database.chatMessageBroadcastNostrEventRequestRelationDao().getChatMessageBroadcastNostrEventRequestRelationByBroadcastRequest(
                 broadcastNostrEventRequestId = target.id
             )?.let { chatMessageBroadcastNostrEventRequestRelation ->
                 // This is actually a chatMessage related broadcast event...
-                database.chatMessageBroadcastNostrEventReceiptRelationDao().upsert(
-                    mobi.giza.compose.database.model.ChatMessageBroadcastNostrEventReceiptRelation(
+                val existingRelation = database.chatMessageBroadcastNostrEventReceiptRelationDao()
+                    .getByChatMessageAndReceipt(
                         chatMessageId = chatMessageBroadcastNostrEventRequestRelation.chatMessageId,
-                        broadcastNostrEventReceiptId = broadcastNostrEventReceiptId
+                        broadcastNostrEventReceiptId = broadcastNostrEventReceiptId,
                     )
-                )
+                if (existingRelation == null) {
+                    database.chatMessageBroadcastNostrEventReceiptRelationDao().upsert(
+                        mobi.giza.compose.database.model.ChatMessageBroadcastNostrEventReceiptRelation(
+                            chatMessageId = chatMessageBroadcastNostrEventRequestRelation.chatMessageId,
+                            broadcastNostrEventReceiptId = broadcastNostrEventReceiptId
+                        )
+                    )
+                }
             }
 
             database.marmotCommitResultDao().getMarmotCommitRequestById(
@@ -761,7 +785,12 @@ class DatabaseNostrRepository(
                     }
                 }
             }
+
+            database.broadcastNostrEventRequestDao().upsert(target)
+            return@withLock
         }
+
+        database.broadcastNostrEventRequestDao().upsert(target)
     }
 
     /**
@@ -778,11 +807,15 @@ class DatabaseNostrRepository(
      * was made and the line is the only account the user gets. See
      * docs/marmot-v2.md, Phase 6.
      */
-    private suspend fun discardCommitRejectedEverywhere(nostrEventId: HexKey, reason: String?) {
+    private suspend fun discardCommitRejectedEverywhere(
+        nostrEventId: HexKey,
+        reason: String?,
+        excludingRequestId: Long? = null,
+    ) {
         val marmotCommitResult = database.marmotCommitResultDao().getMarmotCommitRequestById(nostrEventId) ?: return
         val obligationId = marmotCommitResult.obligationId ?: return
         val requests = database.broadcastNostrEventRequestDao().getBroadcastNostrEventRequestsByNostrEventId(nostrEventId)
-        if (requests.any { it.status != BroadcastStatus.REJECTED }) return
+        if (requests.any { it.id != excludingRequestId && it.status != BroadcastStatus.REJECTED }) return
 
         if (!database.marmotEngine.discardRejected(obligationId)) return
         logger.w("Commit $nostrEventId rejected by every relay in scope; its obligation is discarded: $reason")
@@ -890,16 +923,41 @@ class DatabaseNostrRepository(
     }
 
     /**
-     * When a relay serves back an event that exactly matches a locally stored outbound event,
-     * reconcile any non-terminal (`pending` / `processing` / `failed`) broadcast request for
-     * that relay to [BroadcastStatus.PUBLISHED]. This recovers receipts when a publish timed out
-     * waiting for `OK` but the relay accepted and later echoed (or synced) the event.
+     * Returns true when [existing] is a locally stored outbound event (one with queued broadcast
+     * requests) and [incoming] carries the same ID with mismatched signed fields. Refusing to
+     * upsert in this case prevents a relay from using a later `createdAt` to overwrite our local
+     * outbound row before reconciliation runs (`NostrDao.storeNostrEvent` upserts when
+     * `incoming.createdAt > stored.createdAt`).
+     */
+    private suspend fun isMismatchedOutboundOverwrite(
+        existing: NostrEvent?,
+        incoming: NostrEvent,
+    ): Boolean {
+        if (existing == null || matchesStoredEvent(existing, incoming)) return false
+        return database.broadcastNostrEventRequestDao()
+            .getBroadcastNostrEventRequestsByNostrEventId(incoming.id)
+            .isNotEmpty()
+    }
+
+    /**
+     * When a relay serves back an event that exactly matches a pre-existing locally stored
+     * outbound event (captured before `storeNostrEvent`), reconcile any non-terminal
+     * (`pending` / `processing` / `failed`) broadcast request for that relay to
+     * [BroadcastStatus.PUBLISHED]. This recovers receipts when a publish timed out waiting for
+     * `OK` but the relay accepted and later echoed (or synced) the event.
      */
     private suspend fun reconcileBroadcastRequestsFromRelay(
         nostrEvent: NostrEvent,
+        preExistingEvent: NostrEvent?,
         relayURL: String,
     ) {
+        if (preExistingEvent == null) return
         try {
+            if (!matchesStoredEvent(preExistingEvent, nostrEvent)) {
+                logger.w("Ignoring mismatched relay echo during broadcast reconciliation: id=${nostrEvent.id.take(8)}… relay=$relayURL")
+                return
+            }
+
             val requests = database.broadcastNostrEventRequestDao()
                 .getBroadcastNostrEventRequestsByNostrEventId(nostrEvent.id)
             if (requests.isEmpty()) return
@@ -912,12 +970,6 @@ class DatabaseNostrRepository(
                     normalizedRelayComparisonKey(req.relayURL) == normalizedRelay
             }
             if (matching.isEmpty()) return
-
-            val stored = database.nostrEventDao().getNostrEventById(nostrEvent.id) ?: return
-            if (!matchesStoredEvent(stored, nostrEvent)) {
-                logger.w("Ignoring mismatched relay echo during broadcast reconciliation: id=${nostrEvent.id.take(8)}… relay=$relayURL")
-                return
-            }
 
             matching.forEach { request ->
                 broadcastProcessed(request, BroadcastStatus.PUBLISHED)
@@ -947,25 +999,32 @@ class DatabaseNostrRepository(
         val hostKeySeed = hostKeySeedOf(activeKeyPair)
         val signer = signerOf(activeKeyPair)
         var pendingDirectMessage: PendingMarmotDirectMessage? = null
+        var preExistingEvent: NostrEvent? = null
         var stored = false
         remotePreOpenMutex.withLock {
             val preOpened = preOpenIfRemote(nostrEvent, activeKeyPair)
         storeNostrEventMutex.withLock {
             logger.d("saveNostrEvent: id=${nostrEvent.id.take(8)}… kind=${nostrEvent.kind}")
             try {
-                pendingDirectMessage = database.nostrDao().storeNostrEvent(
-                    nostrEvent.copy(
-                        broadcastedAt = nostrEvent.createdAt,
-                    ),
-                    synchronizationRelayURLs = synchronizationRelayURLs,
-                    relayURL = synchronizeNostrEventRequest.relayURL,
-                    level = synchronizeNostrEventRequest.level,
-                    activeKeyPair = activeKeyPair,
-                    preOpened = preOpened,
-                    hostKeySeed = hostKeySeed,
-                    signer = signer,
-                )
-                stored = true
+                val existing = database.nostrEventDao().getNostrEventById(nostrEvent.id)
+                preExistingEvent = existing
+                if (isMismatchedOutboundOverwrite(existing, nostrEvent)) {
+                    logger.w("Ignoring mismatched relay event for locally stored outbound event: id=${nostrEvent.id.take(8)}… relay=${synchronizeNostrEventRequest.relayURL}")
+                } else {
+                    pendingDirectMessage = database.nostrDao().storeNostrEvent(
+                        nostrEvent.copy(
+                            broadcastedAt = nostrEvent.createdAt,
+                        ),
+                        synchronizationRelayURLs = synchronizationRelayURLs,
+                        relayURL = synchronizeNostrEventRequest.relayURL,
+                        level = synchronizeNostrEventRequest.level,
+                        activeKeyPair = activeKeyPair,
+                        preOpened = preOpened,
+                        hostKeySeed = hostKeySeed,
+                        signer = signer,
+                    )
+                    stored = true
+                }
 
                 database.synchronizeNostrEventRequestDao().upsert(
                     synchronizeNostrEventRequest.copy(
@@ -980,7 +1039,7 @@ class DatabaseNostrRepository(
         }
         }
         if (stored) {
-            reconcileBroadcastRequestsFromRelay(nostrEvent, synchronizeNostrEventRequest.relayURL)
+            reconcileBroadcastRequestsFromRelay(nostrEvent, preExistingEvent, synchronizeNostrEventRequest.relayURL)
         }
         completeDirectMessageIfRemote(pendingDirectMessage, activeKeyPair, signer, nostrEvent.id)
         drainConfederationIfRemote(nostrEvent, activeKeyPair, hostKeySeed, signer)
@@ -999,6 +1058,7 @@ class DatabaseNostrRepository(
         // used to skip the lock, which was survivable only while a single queue was the one
         // thing writing — a live subscription writing alongside a backfill is not that.
         var pendingDirectMessage: PendingMarmotDirectMessage? = null
+        var preExistingEvent: NostrEvent? = null
         var stored = false
         remotePreOpenMutex.withLock {
             val preOpened = preOpenIfRemote(nostrEvent, activeKeyPair)
@@ -1006,17 +1066,23 @@ class DatabaseNostrRepository(
             logger.d("saveNostrEvent: id=${nostrEvent.id.take(8)}… kind=${nostrEvent.kind}")
 
             try {
-                pendingDirectMessage = database.nostrDao().storeNostrEvent(
-                    nostrEvent,
-                    relayURL = negentropySynchronizeRequest.relayURL,
-                    synchronizationRelayURLs = synchronizationRelayURLs,
-                    level = negentropySynchronizeRequest.level,
-                    activeKeyPair = activeKeyPair,
-                    preOpened = preOpened,
-                    hostKeySeed = hostKeySeed,
-                    signer = signer,
-                )
-                stored = true
+                val existing = database.nostrEventDao().getNostrEventById(nostrEvent.id)
+                preExistingEvent = existing
+                if (isMismatchedOutboundOverwrite(existing, nostrEvent)) {
+                    logger.w("Ignoring mismatched relay event for locally stored outbound event: id=${nostrEvent.id.take(8)}… relay=${negentropySynchronizeRequest.relayURL}")
+                } else {
+                    pendingDirectMessage = database.nostrDao().storeNostrEvent(
+                        nostrEvent,
+                        relayURL = negentropySynchronizeRequest.relayURL,
+                        synchronizationRelayURLs = synchronizationRelayURLs,
+                        level = negentropySynchronizeRequest.level,
+                        activeKeyPair = activeKeyPair,
+                        preOpened = preOpened,
+                        hostKeySeed = hostKeySeed,
+                        signer = signer,
+                    )
+                    stored = true
+                }
 
                 database.negentropySynchronizeRequestDao().upsert(
                     negentropySynchronizeRequest.copy(
@@ -1029,7 +1095,7 @@ class DatabaseNostrRepository(
         }
         }
         if (stored) {
-            reconcileBroadcastRequestsFromRelay(nostrEvent, negentropySynchronizeRequest.relayURL)
+            reconcileBroadcastRequestsFromRelay(nostrEvent, preExistingEvent, negentropySynchronizeRequest.relayURL)
         }
         completeDirectMessageIfRemote(pendingDirectMessage, activeKeyPair, signer, nostrEvent.id)
         drainConfederationIfRemote(nostrEvent, activeKeyPair, hostKeySeed, signer)
@@ -1045,6 +1111,7 @@ class DatabaseNostrRepository(
         val hostKeySeed = hostKeySeedOf(activeKeyPair)
         val signer = signerOf(activeKeyPair)
         var pendingDirectMessage: PendingMarmotDirectMessage? = null
+        var preExistingEvent: NostrEvent? = null
         var stored = false
         remotePreOpenMutex.withLock {
             val preOpened = preOpenIfRemote(nostrEvent, activeKeyPair)
@@ -1052,24 +1119,30 @@ class DatabaseNostrRepository(
             logger.d("saveNostrEvent (live): id=${nostrEvent.id.take(8)}… kind=${nostrEvent.kind}")
 
             try {
-                pendingDirectMessage = database.nostrDao().storeNostrEvent(
-                    nostrEvent,
-                    relayURL = relayURL,
-                    synchronizationRelayURLs = synchronizationRelayURLs,
-                    level = level,
-                    activeKeyPair = activeKeyPair,
-                    preOpened = preOpened,
-                    hostKeySeed = hostKeySeed,
-                    signer = signer,
-                )
-                stored = true
+                val existing = database.nostrEventDao().getNostrEventById(nostrEvent.id)
+                preExistingEvent = existing
+                if (isMismatchedOutboundOverwrite(existing, nostrEvent)) {
+                    logger.w("Ignoring mismatched relay event for locally stored outbound event: id=${nostrEvent.id.take(8)}… relay=$relayURL")
+                } else {
+                    pendingDirectMessage = database.nostrDao().storeNostrEvent(
+                        nostrEvent,
+                        relayURL = relayURL,
+                        synchronizationRelayURLs = synchronizationRelayURLs,
+                        level = level,
+                        activeKeyPair = activeKeyPair,
+                        preOpened = preOpened,
+                        hostKeySeed = hostKeySeed,
+                        signer = signer,
+                    )
+                    stored = true
+                }
             } catch (e: Throwable) {
                 logger.e("Failed to save nostr event ${nostrEvent.id}", e)
             }
         }
         }
         if (stored) {
-            reconcileBroadcastRequestsFromRelay(nostrEvent, relayURL)
+            reconcileBroadcastRequestsFromRelay(nostrEvent, preExistingEvent, relayURL)
         }
         completeDirectMessageIfRemote(pendingDirectMessage, activeKeyPair, signer, nostrEvent.id)
         drainConfederationIfRemote(nostrEvent, activeKeyPair, hostKeySeed, signer)

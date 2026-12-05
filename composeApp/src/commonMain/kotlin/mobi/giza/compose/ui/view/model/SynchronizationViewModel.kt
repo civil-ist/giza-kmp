@@ -1034,15 +1034,19 @@ class SynchronizationViewModel(
             if (connectedRelays.isEmpty() && reconnectedRelays.isEmpty()) return
 
             failedBroadcastRetryMutex.withLock {
+                val now = Clock.System.now()
                 val failed = nostrRepository.getFailedBroadcastNostrEventRequests()
                 val idsToRequeue = failedBroadcastRetryTracker.selectIdsToRequeue(
                     failedRequests = failed,
                     connectedRelays = connectedRelays,
                     reconnectedRelays = reconnectedRelays,
-                    now = Clock.System.now(),
+                    now = now,
                 )
                 if (idsToRequeue.isNotEmpty()) {
-                    nostrRepository.requeueFailedBroadcastNostrEventRequests(idsToRequeue)
+                    val requeued = nostrRepository.requeueFailedBroadcastNostrEventRequests(idsToRequeue)
+                    if (requeued > 0) {
+                        failedBroadcastRetryTracker.recordRequeued(idsToRequeue, now)
+                    }
                 }
             }
         }

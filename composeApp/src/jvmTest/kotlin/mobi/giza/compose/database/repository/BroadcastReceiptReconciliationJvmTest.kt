@@ -1,34 +1,43 @@
 package mobi.giza.compose.database.repository
 
 import androidx.room3.Room
+import androidx.room3.useWriterConnection
 import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.builder.getRoomDatabase
+import mobi.giza.compose.database.model.BroadcastNostrEventReceipt
 import mobi.giza.compose.database.model.BroadcastNostrEventRequest
 import mobi.giza.compose.database.model.BroadcastStatus
 import mobi.giza.compose.database.model.ChatMessage
+import mobi.giza.compose.database.model.ChatMessageBroadcastNostrEventReceiptRelation
 import mobi.giza.compose.database.model.ChatMessageBroadcastNostrEventRequestRelation
 import mobi.giza.compose.database.model.ChatRoom
 import mobi.giza.compose.database.model.NostrEvent
 import mobi.giza.compose.database.model.Profile
+import mobi.giza.compose.database.model.SynchronizeNostrEventRequest
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
 
 /**
  * Verifies broadcast delivery receipt reconciliation and failure-state invariants:
- * - Relay echo (live / sync) matching our stored signed event turns a timed-out `failed`
- *   broadcast into `published` and attaches the chat message receipt so the UI clock clears.
+ * - Relay echo (live / sync) matching our pre-existing stored signed event turns a timed-out
+ *   `failed` broadcast into `published` and attaches the chat message receipt so the UI clock clears.
  * - A late timeout cannot regress an already-`published` row or emit duplicate receipts.
- * - Forged echoes with mismatched signature/content cannot spoof delivery.
+ * - Forged echoes (including later-`createdAt` payloads) cannot overwrite our local outbound event
+ *   or spoof delivery.
+ * - Partial failure during `PUBLISHED` finalization leaves the request non-terminal and safely
+ *   recoverable without duplicating receipts or receipt relations.
  * - Terminal `rejected` rows stay `rejected` and surface `isBroadcastRejectedEverywhere`.
  * - Bounded in-session requeue only touches `failed` rows.
  */
@@ -203,6 +212,145 @@ class BroadcastReceiptReconciliationJvmTest {
             database.broadcastNostrEventRequestDao().getBroadcastNostrEventRequestById(req.id)?.status,
         )
         assertTrue(database.broadcastNostrEventReceiptDao().getAllBroadcastNostrEventReceipts().isEmpty())
+    }
+
+    @Test
+    fun `later-timestamp forged relay echo cannot overwrite stored outbound event or spoof receipt`() = runBlocking {
+        val eventId = "6bf7ffe0".padEnd(64, '0')
+        val (event, _, requests) = seedRoomAndOutboundMessage(
+            eventId = eventId,
+            relays = listOf("wss://relay.twentyone.ist/" to BroadcastStatus.FAILED),
+        )
+        val req = requests.single()
+
+        // Same ID, later createdAt (which NostrDao.storeNostrEvent would otherwise upsert), tampered content & sig.
+        val laterForged = event.copy(
+            createdAt = event.createdAt + 60.seconds,
+            content = "forged-payload",
+            sig = "f".repeat(128),
+        )
+
+        // Live subscription path.
+        repository.saveNostrEvent(
+            nostrEvent = laterForged,
+            relayURL = "wss://relay.twentyone.ist",
+            synchronizationRelayURLs = listOf("wss://relay.twentyone.ist"),
+            level = 0,
+            activeKeyPair = keyPair,
+        )
+
+        // SynchronizeNostrEventRequest path as well.
+        val syncReq = SynchronizeNostrEventRequest(
+            id = "sync-req-forged-1",
+            relayURL = "wss://relay.twentyone.ist",
+            synchronizationFilters = emptyArray(),
+            purpose = "test-forged",
+            level = 0,
+        )
+        database.synchronizeNostrEventRequestDao().insert(listOf(syncReq))
+        repository.saveNostrEvent(
+            nostrEvent = laterForged,
+            synchronizeNostrEventRequest = syncReq,
+            synchronizationRelayURLs = listOf("wss://relay.twentyone.ist"),
+            activeKeyPair = keyPair,
+        )
+
+        // Broadcast remains failed, no receipt created, and local outbound event row is intact.
+        assertEquals(
+            BroadcastStatus.FAILED,
+            database.broadcastNostrEventRequestDao().getBroadcastNostrEventRequestById(req.id)?.status,
+        )
+        assertTrue(database.broadcastNostrEventReceiptDao().getAllBroadcastNostrEventReceipts().isEmpty())
+        val storedAfter = assertNotNull(database.nostrEventDao().getNostrEventById(eventId))
+        assertEquals(event.sig, storedAfter.sig)
+        assertEquals(event.content, storedAfter.content)
+        assertEquals(event.createdAt.epochSeconds, storedAfter.createdAt.epochSeconds)
+    }
+
+    @Test
+    fun `partial failure during PUBLISHED finalization leaves request recoverable without duplicate receipts`(): Unit = runBlocking {
+        val eventId = "8888cccc".padEnd(64, '0')
+        val (_, chatMessageId, requests) = seedRoomAndOutboundMessage(
+            eventId = eventId,
+            relays = listOf("wss://relay.twentyone.ist/" to BroadcastStatus.PROCESSING),
+        )
+        val req = requests.single()
+
+        // Simulate a mid-finalization SQLite failure during receipt insert.
+        database.useWriterConnection { conn ->
+            conn.usePrepared(
+                "CREATE TEMP TRIGGER fail_receipt_insert " +
+                    "BEFORE INSERT ON BroadcastNostrEventReceipt " +
+                    "BEGIN SELECT RAISE(ABORT, 'simulated-receipt-write-failure'); END"
+            ) { it.step() }
+        }
+
+        assertFailsWith<Throwable> {
+            repository.broadcastProcessed(req, BroadcastStatus.PUBLISHED)
+        }
+
+        // Request was NOT prematurely flipped to PUBLISHED, so error recovery can mark it FAILED.
+        assertEquals(
+            BroadcastStatus.PROCESSING,
+            database.broadcastNostrEventRequestDao().getBroadcastNostrEventRequestById(req.id)?.status,
+        )
+        repository.broadcastProcessed(req, BroadcastStatus.FAILED)
+        assertEquals(
+            BroadcastStatus.FAILED,
+            database.broadcastNostrEventRequestDao().getBroadcastNostrEventRequestById(req.id)?.status,
+        )
+
+        // Clear the simulated failure and retry finalization.
+        database.useWriterConnection { conn ->
+            conn.usePrepared("DROP TRIGGER temp.fail_receipt_insert") { it.step() }
+        }
+        repository.broadcastProcessed(req, BroadcastStatus.PUBLISHED)
+
+        assertEquals(
+            BroadcastStatus.PUBLISHED,
+            database.broadcastNostrEventRequestDao().getBroadcastNostrEventRequestById(req.id)?.status,
+        )
+        assertEquals(1, database.broadcastNostrEventReceiptDao().getAllBroadcastNostrEventReceipts().size)
+        val local = database.chatMessageDao().getChatMessagesByChatRoomId(roomId)
+            .single { it.chatMessage.id == chatMessageId }
+        assertNotNull(local.chatMessageBroadcastNostrEventReceiptRelation)
+    }
+
+    @Test
+    fun `crash recovery with pre-existing receipt finalizes PUBLISHED without duplicating receipt or relation`() = runBlocking {
+        val eventId = "7777dddd".padEnd(64, '0')
+        val (_, chatMessageId, requests) = seedRoomAndOutboundMessage(
+            eventId = eventId,
+            relays = listOf("wss://relay.twentyone.ist/" to BroadcastStatus.PROCESSING),
+        )
+        val req = requests.single()
+
+        // Seed exact state left by a crash after receipt + relation write and before status flip.
+        val existingReceiptId = database.broadcastNostrEventReceiptDao().upsert(
+            BroadcastNostrEventReceipt(
+                nostrEventId = eventId,
+                isAccepted = true,
+                relayURL = req.relayURL,
+            )
+        )
+        database.chatMessageBroadcastNostrEventReceiptRelationDao().upsert(
+            ChatMessageBroadcastNostrEventReceiptRelation(
+                chatMessageId = chatMessageId,
+                broadcastNostrEventReceiptId = existingReceiptId,
+            )
+        )
+
+        repository.broadcastProcessed(req, BroadcastStatus.PUBLISHED)
+
+        assertEquals(
+            BroadcastStatus.PUBLISHED,
+            database.broadcastNostrEventRequestDao().getBroadcastNostrEventRequestById(req.id)?.status,
+        )
+        assertEquals(1, database.broadcastNostrEventReceiptDao().getAllBroadcastNostrEventReceipts().size)
+        val local = database.chatMessageDao().getChatMessagesByChatRoomId(roomId)
+            .single { it.chatMessage.id == chatMessageId }
+        val receiptRelation = assertNotNull(local.chatMessageBroadcastNostrEventReceiptRelation)
+        assertEquals(existingReceiptId, receiptRelation.broadcastNostrEventReceiptId)
     }
 
     @Test

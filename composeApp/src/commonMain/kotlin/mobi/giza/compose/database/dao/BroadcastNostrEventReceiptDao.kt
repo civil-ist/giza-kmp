@@ -16,6 +16,16 @@ interface BroadcastNostrEventReceiptDao {
     @Query("SELECT * FROM BroadcastNostrEventReceipt WHERE nostrEventId = :nostrEventId")
     fun getBroadcastNostrEventReceiptByNostrEventId(nostrEventId: String): Flow<mobi.giza.compose.database.model.BroadcastNostrEventReceipt?>
 
+    @Query(
+        "SELECT * FROM BroadcastNostrEventReceipt " +
+            "WHERE nostrEventId = :nostrEventId AND relayURL = :relayURL AND isAccepted = 1 " +
+            "ORDER BY id ASC LIMIT 1"
+    )
+    suspend fun getAcceptedReceiptByEventAndRelay(
+        nostrEventId: String,
+        relayURL: String,
+    ): mobi.giza.compose.database.model.BroadcastNostrEventReceipt?
+
     @Upsert
     suspend fun upsert(broadcastNostrEventReceipt: mobi.giza.compose.database.model.BroadcastNostrEventReceipt): Long
 }
