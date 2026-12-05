@@ -116,12 +116,29 @@ object PromotionEvents {
     const val TARGET_TAG = "target"
     const val OFFER_TAG = "offer"
     const val HOST_KEY_TAG = "host"
+    const val MEMBER_INCARNATION_TAG = "member_incarnation"
 
-    fun offerTags(chatRoomId: HexKey, target: HexKey): Array<Array<String>> =
-        arrayOf(DTag.assemble(chatRoomId), arrayOf(TARGET_TAG, target))
+    fun offerTags(
+        chatRoomId: HexKey,
+        target: HexKey,
+        memberIncarnation: String? = null,
+    ): Array<Array<String>> = buildList {
+        add(DTag.assemble(chatRoomId))
+        add(arrayOf(TARGET_TAG, target))
+        if (memberIncarnation != null) add(arrayOf(MEMBER_INCARNATION_TAG, memberIncarnation))
+    }.toTypedArray()
 
-    fun acceptTags(chatRoomId: HexKey, offerId: HexKey, hostPublicKey: HexKey): Array<Array<String>> =
-        arrayOf(DTag.assemble(chatRoomId), arrayOf(OFFER_TAG, offerId), arrayOf(HOST_KEY_TAG, hostPublicKey))
+    fun acceptTags(
+        chatRoomId: HexKey,
+        offerId: HexKey,
+        hostPublicKey: HexKey,
+        memberIncarnation: String? = null,
+    ): Array<Array<String>> = buildList {
+        add(DTag.assemble(chatRoomId))
+        add(arrayOf(OFFER_TAG, offerId))
+        add(arrayOf(HOST_KEY_TAG, hostPublicKey))
+        if (memberIncarnation != null) add(arrayOf(MEMBER_INCARNATION_TAG, memberIncarnation))
+    }.toTypedArray()
 
     fun handoverTags(chatRoomId: HexKey, target: HexKey): Array<Array<String>> =
         arrayOf(DTag.assemble(chatRoomId), arrayOf(TARGET_TAG, target))

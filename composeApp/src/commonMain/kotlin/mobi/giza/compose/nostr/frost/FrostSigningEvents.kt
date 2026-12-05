@@ -215,7 +215,7 @@ object FrostSigningEvents {
      */
     fun decodeProposal(content: String): List<Event>? {
         if (!content.trimStart().startsWith("[")) {
-            return Event.fromJsonOrNull(content)?.let { listOf(it) }
+            return mobi.giza.compose.extensions.parseEventQuietlyOrNull(content)?.let { listOf(it) }
         }
 
         val elements = runCatching { CommonJson.parseToJsonElement(content).jsonArray }
@@ -223,6 +223,8 @@ object FrostSigningEvents {
             ?.takeIf { it.isNotEmpty() }
             ?: return null
 
-        return elements.map { element -> Event.fromJsonOrNull(element.toString()) ?: return null }
+        return elements.map { element ->
+            mobi.giza.compose.extensions.parseEventQuietlyOrNull(element.toString()) ?: return null
+        }
     }
 }

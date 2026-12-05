@@ -91,6 +91,23 @@ object ShareGenerations {
     }
 
     /**
+     * Non-retired participant ids in [key] at [generation], including when [generation] is
+     * still [ShareGenerationState.PENDING]. Returns `null` when [generation] is negative or
+     * unknown to this device.
+     *
+     * Unlike [at], this reads pending generations' rosters so signing sessions targeting a
+     * pending generation do not fall back to an older active generation whose retired members
+     * are no longer authorized participants.
+     */
+    suspend fun participantIdsAt(database: GizaDatabase, key: DkgSession, generation: Int): Map<HexKey, Int>? {
+        if (generation == 0) return ceremony(database, key).participantIds
+        if (generation < 0) return null
+
+        val row = database.keyShareDao().getGeneration(key.id, generation) ?: return null
+        return fromRow(database, row).participantIds
+    }
+
+    /**
      * The hash of a public-share table that a signed key state carries, so a
      * device can check its own table against the one the group signed: SHA-256
      * of the 33-byte shares in participant order.

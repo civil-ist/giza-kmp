@@ -57,20 +57,30 @@ private class HardeningSQLiteConnection(
     private val fileName: String,
 ) : SQLiteConnection by delegate {
     override fun prepare(sql: String): SQLiteStatement {
+        // Wrap all statements (including read-only SELECT/EXPLAIN) on file-backed connections:
+        // after a clean WAL close/reopen, even a read-only SELECT causes SQLite to recreate
+        // -wal and -shm sidecars under the process umask.
         val statement = delegate.prepare(sql)
-        return if (shouldHardenAfterSql(sql)) {
-            HardeningSQLiteStatement(statement, fileName)
-        } else {
-            statement
-        }
+        return HardeningSQLiteStatement(statement, fileName)
     }
 
     override fun close() {
+        var primaryError: Throwable? = null
         try {
             delegate.close()
-        } finally {
-            runCatching { hardenDatabaseFilesAfterOpen(fileName) }
+        } catch (t: Throwable) {
+            primaryError = t
         }
+        try {
+            hardenDatabaseFilesAfterOpen(fileName)
+        } catch (hardenError: Throwable) {
+            if (primaryError != null) {
+                primaryError.addSuppressed(hardenError)
+            } else {
+                throw hardenError
+            }
+        }
+        if (primaryError != null) throw primaryError
     }
 }
 
@@ -79,17 +89,43 @@ private class HardeningSQLiteStatement(
     private val fileName: String,
 ) : SQLiteStatement by delegate {
     override fun step(): Boolean {
-        val hasRow = delegate.step()
-        runCatching { hardenDatabaseFilesAfterOpen(fileName) }
+        var primaryError: Throwable? = null
+        val hasRow = try {
+            delegate.step()
+        } catch (t: Throwable) {
+            primaryError = t
+            false
+        }
+        try {
+            hardenDatabaseFilesAfterOpen(fileName)
+        } catch (hardenError: Throwable) {
+            if (primaryError != null) {
+                primaryError.addSuppressed(hardenError)
+            } else {
+                throw hardenError
+            }
+        }
+        if (primaryError != null) throw primaryError
         return hasRow
     }
 
     override fun close() {
+        var primaryError: Throwable? = null
         try {
             delegate.close()
-        } finally {
-            runCatching { hardenDatabaseFilesAfterOpen(fileName) }
+        } catch (t: Throwable) {
+            primaryError = t
         }
+        try {
+            hardenDatabaseFilesAfterOpen(fileName)
+        } catch (hardenError: Throwable) {
+            if (primaryError != null) {
+                primaryError.addSuppressed(hardenError)
+            } else {
+                throw hardenError
+            }
+        }
+        if (primaryError != null) throw primaryError
     }
 }
 

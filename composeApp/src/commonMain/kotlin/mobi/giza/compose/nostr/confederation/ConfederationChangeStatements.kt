@@ -80,7 +80,7 @@ object ConfederationChangeStatements {
 
         fun othersThan(group: HexKey): List<HexKey> = groups.filter { it != group }
 
-        fun isExpiredAt(epochSeconds: Long): Boolean = epochSeconds > expiresAt
+        fun isExpiredAt(epochSeconds: Long): Boolean = epochSeconds >= expiresAt
     }
 
     /** An endorsement, an objection, or the proposer's withdrawal. */

@@ -190,5 +190,11 @@ class ConfederationChangeStatementsTest {
         assertEquals(ConfederationChangeState.ENDORSED, statusOf(endorse(polis), newest = (now - 1) to "ff".repeat(32)).state, "an older profile is what it replaces")
         assertEquals(ConfederationChangeState.EXPIRED, statusOf(at = expiry + 1).state)
         assertEquals(ConfederationChangeState.EXPIRED, statusOf(endorse(polis), at = expiry + 1).state, "nothing signs past the expiry")
+        // R14: exact expiry second is expired (matches ConfederationChangeRefusal <= now)
+        assertFalse(change.isExpiredAt(expiry - 1))
+        assertTrue(change.isExpiredAt(expiry))
+        assertEquals(ConfederationChangeState.EXPIRED, statusOf(at = expiry).state)
+        assertEquals(ConfederationChangeState.EXPIRED, statusOf(endorse(polis), at = expiry).state, "nothing signs at exact expiry second")
+        assertEquals(ConfederationChangeState.OPEN, statusOf(endorse(polis, expiry), at = now + 60).state, "answer at exact expiry second does not count")
     }
 }

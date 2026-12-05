@@ -225,6 +225,13 @@ object MarmotInboundManager {
         // Handle membership changes...
         database.participantDao().delete(excludedParticipants)
         database.participantDao().upsert(newParticipants)
+        if (excludedParticipants.isNotEmpty()) {
+            PromotionManager.invalidateForMembers(
+                database = database,
+                chatRoomId = localChatRoom.chatRoom.id,
+                removedMembers = excludedParticipants.map { it.participantPublicKey }.toSet(),
+            )
+        }
         AdminFlags.reconcile(database, localChatRoom.chatRoom.id, mlsGroup)
 
         val userPublicKey = localChatRoom.chatRoom.userPublicKey
@@ -417,7 +424,7 @@ object MarmotInboundManager {
                 // neither still has no author and still fails the comparison.
                 val innerAuthor: Pair<Int, HexKey>? = MarmotAppEvent.decodeOrNull(innerJson)
                     ?.let { it.kind to it.pubKey }
-                    ?: Event.fromJsonOrNull(innerJson)?.let { it.kind to it.pubKey }
+                    ?: mobi.giza.compose.extensions.parseEventQuietlyOrNull(innerJson)?.let { it.kind to it.pubKey }
                 logger.d("innerAuthor: $innerAuthor")
 
                 if (innerAuthor != null) {

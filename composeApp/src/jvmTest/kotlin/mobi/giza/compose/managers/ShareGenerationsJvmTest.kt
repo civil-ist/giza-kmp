@@ -369,4 +369,80 @@ class ShareGenerationsJvmTest {
             assertEquals(refreshedPublicShares[i], share.publicKey())
         }
     }
+
+    @Test
+    fun `R7 - retired member in pending generation cannot abort or decline pending-generation session`() = runBlocking<Unit> {
+        val alice = device(0)
+        // Store generation 1 as PENDING with Carol (index 2) RETIRED, while generation 0 remains ACTIVE.
+        alice.db.keyShareDao().upsert(
+            KeyShareGeneration(
+                dkgSessionId = ceremonyId,
+                generation = 1,
+                secretShare = refreshedSecretShares[0].value.toHex(),
+                publicShares = refreshedPublicShares.joinToString(",") { it.value.toHex() },
+                state = ShareGenerationState.PENDING,
+            )
+        )
+        alice.db.keyShareDao().upsert(
+            listOf(
+                KeyShareMember(ceremonyId, 1, 0, members[0], hostKeys[0], ShareStanding.LIVE),
+                KeyShareMember(ceremonyId, 1, 1, members[1], hostKeys[1], ShareStanding.LIVE),
+                KeyShareMember(ceremonyId, 1, 2, members[2], hostKeys[2], ShareStanding.RETIRED),
+            )
+        )
+
+        // Pending generation still cannot sign, but its participant roster does NOT fall back to gen 0.
+        assertNull(ShareGenerations.at(alice.db, alice.key(), 1))
+        assertEquals(setOf(members[0], members[1]), ShareGenerations.participantIdsAt(alice.db, alice.key(), 1)?.keys)
+
+        // Create an open signing session bound to generation 1.
+        val sessionId = "f".repeat(64)
+        alice.db.frostSigningSessionDao().upsert(
+            mobi.giza.compose.database.model.FrostSigningSession(
+                id = sessionId,
+                chatRoomId = adminRoomId,
+                dkgSessionId = ceremonyId,
+                coordinatorPublicKey = members[0],
+                userPublicKey = members[0],
+                signerId = 0,
+                threshold = threshold,
+                participantCount = 2,
+                stage = FrostSigningStage.COLLECTING_NONCES,
+                generation = 1,
+            )
+        )
+
+        val carol = members[2]
+        val forgedFailure = Event(
+            id = "e1".repeat(32),
+            pubKey = carol,
+            createdAt = 1_700_000_010L,
+            kind = FrostSigningEvents.FAILURE,
+            tags = FrostSigningEvents.assembleTags(sessionId = sessionId),
+            content = "retired member abort attempt",
+            sig = "",
+        )
+        FrostSigningManager.processSigningPayload(alice.db, alice.room, forgedFailure, alice.publicKey)
+        assertEquals(
+            FrostSigningStage.COLLECTING_NONCES,
+            alice.session(sessionId)?.stage,
+            "Retired member in pending generation must not abort pending-generation session via FAILURE",
+        )
+
+        val forgedDecline = Event(
+            id = "e2".repeat(32),
+            pubKey = carol,
+            createdAt = 1_700_000_011L,
+            kind = FrostSigningEvents.DECLINE,
+            tags = FrostSigningEvents.assembleTags(sessionId = sessionId),
+            content = "retired member decline attempt",
+            sig = "",
+        )
+        FrostSigningManager.processSigningPayload(alice.db, alice.room, forgedDecline, alice.publicKey)
+        assertNull(
+            alice.db.frostSigningSessionDao().getMessage(sessionId, FrostSigningEvents.DECLINE, carol),
+            "Retired member in pending generation must not have DECLINE recorded",
+        )
+        assertEquals(FrostSigningStage.COLLECTING_NONCES, alice.session(sessionId)?.stage)
+    }
 }

@@ -759,6 +759,38 @@ class ConfederationSigningJvmTest {
     }
 
     @Test
+    fun `R14 - exact expiry second is refused at proposal and fails before completion`() {
+        val change = endorsedChange(content = "Exact-expiry boundary post", kind = TextNoteEvent.KIND)
+        val vouchers = listOf(0, 1, 2).map { voucher(change, it) }
+        val attempt = runBlocking {
+            devices.values.forEach { d -> vouchers.forEach { ConfederationProfileManager.recordVoucher(d.db, it) } }
+            ConfederationSigningManager.propose(
+                proposer.db, confederation.id, proposer.person, TextNoteEvent.KIND, emptyArray(),
+                change.event.content, proposer.nsec, change.event.createdAt, vouchers,
+            )
+        }
+        pump(hold = { it.kind == ConfederationSigningEvents.PARTIALS })
+
+        // Pin wall clock to the exact expiry second (now == change.expiresAt).
+        ConfederationSigningManager.clock = { Instant.fromEpochSeconds(change.expiresAt) }
+        pump()
+        attempts(attempt.id).values.forEach { a ->
+            assertEquals(ConfederationSigningStage.FAILED, a?.stage, "change at exact expiry second must not complete")
+            assertEquals(null, a?.signedEventJson)
+        }
+
+        // Proposing at the exact expiry second is also refused.
+        assertFailsWith<IllegalArgumentException> {
+            runBlocking {
+                ConfederationSigningManager.propose(
+                    proposer.db, confederation.id, proposer.person, TextNoteEvent.KIND, emptyArray(),
+                    change.event.content, proposer.nsec, change.event.createdAt, vouchers,
+                )
+            }
+        }
+    }
+
+    @Test
     fun `M4 - vouchers from two different changes naming the same event id cannot be combined`() {
         val createdAt = now - 5
         val content = "Same event under two change ids"

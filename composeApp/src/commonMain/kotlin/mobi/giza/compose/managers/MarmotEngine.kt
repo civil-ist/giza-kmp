@@ -224,6 +224,7 @@ class MarmotEngine(
      * See docs/mls-skipped-keys.md and docs/marmot-kmp.md, Phase 8.
      */
     suspend fun processGroupEvent(groupEvent: GroupEvent): GroupEventResult {
+        mobi.giza.compose.extensions.QuartzLogRedaction.install()
         ensureRestored()
         val result = RetainedEpochAppGuard.processGroupEventVerified(groupManager, inbound, groupEvent)
         if (result is GroupEventResult.ApplicationMessage) {

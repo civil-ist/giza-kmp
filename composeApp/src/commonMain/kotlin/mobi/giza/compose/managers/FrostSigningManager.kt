@@ -1051,8 +1051,16 @@ object FrostSigningManager {
     ): Boolean {
         val key = database.dkgSessionDao().getSessionById(session.dkgSessionId) ?: return true
         val participants = participantIds(database, key, session).keys
+        // A device that missed a refresh has no row for the proposal's generation yet; allow it
+        // to record its own GENERATION_REFUSAL once so advance() does not re-broadcast it, while
+        // keeping remote DECLINE/FAILURE messages fail-closed for unknown or pending generations.
+        val isOwnUnknownGenerationRefusal =
+            member == session.userPublicKey &&
+                reason == GENERATION_REFUSAL &&
+                ShareGenerations.participantIdsAt(database, key, session.generationOrZero()) == null &&
+                member in ShareGenerations.active(database, key).participantIds.keys
 
-        if (member !in participants) {
+        if (member !in participants && !isOwnUnknownGenerationRefusal) {
             logger.w(
                 "Session ${session.id}: refusal from ${member.take(8)}, who holds no share of " +
                     "key ${key.id}; ignoring"
@@ -1949,8 +1957,7 @@ object FrostSigningManager {
         key: DkgSession,
         session: FrostSigningSession
     ): Map<HexKey, Int> =
-        ShareGenerations.at(database, key, session.generationOrZero())?.participantIds
-            ?: ShareGenerations.active(database, key).participantIds
+        ShareGenerations.participantIdsAt(database, key, session.generationOrZero()).orEmpty()
 
     private suspend fun signerIdOf(
         database: GizaDatabase,

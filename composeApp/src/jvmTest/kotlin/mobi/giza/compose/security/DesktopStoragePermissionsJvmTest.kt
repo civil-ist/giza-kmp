@@ -7,6 +7,7 @@ import java.nio.file.attribute.PosixFilePermissions
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 import kotlinx.coroutines.runBlocking
 import mobi.giza.compose.PlatformContext
@@ -143,6 +144,198 @@ class DesktopStoragePermissionsJvmTest {
             assertEquals("rw-------", posixPerms(shmFile), "repaired aux.db-shm must be 0600")
             assertEquals("rw-------", posixPerms(seedFile), "repaired seed.dat must be 0600")
             assertEquals("rw-r--r--", posixPerms(outsideFile), "symlink target outside appDir must not be modified")
+        }
+    }
+
+    @Test
+    fun `R13 - symlinked app directory, database file, or SQLite sidecar fails closed with SecurityException`() {
+        val root = newTempRoot()
+        val outsideDir = File(root, "outside-dir").apply { mkdirs() }
+        val outsideDb = File(root, "outside.db").apply { writeText("keep-db") }
+        val outsideWal = File(root, "outside.db-wal").apply { writeText("keep-wal") }
+        if (supportsPosix(outsideDir)) {
+            Files.setPosixFilePermissions(outsideDir.toPath(), PosixFilePermissions.fromString("rwxr-xr-x"))
+            Files.setPosixFilePermissions(outsideDb.toPath(), PosixFilePermissions.fromString("rw-r--r--"))
+            Files.setPosixFilePermissions(outsideWal.toPath(), PosixFilePermissions.fromString("rw-r--r--"))
+        }
+
+        // 1. Symlinked application directory root must fail closed.
+        val symlinkAppDir = File(root, "symlink-giza")
+        Files.createSymbolicLink(symlinkAppDir.toPath(), outsideDir.toPath())
+        assertFailsWith<SecurityException> {
+            DesktopStoragePermissions.prepareApplicationDirectory(symlinkAppDir)
+        }
+        assertFailsWith<SecurityException> {
+            PlatformDatabaseBuilder.getDatabaseBuilder(PlatformContext(symlinkAppDir))
+        }
+        if (supportsPosix(outsideDir)) {
+            assertEquals("rwxr-xr-x", posixPerms(outsideDir), "symlinked appDir target must not be modified")
+        }
+
+        // 2. Symlinked database file must fail closed.
+        val appDirForDbLink = File(root, "giza-db-link").apply { mkdirs() }
+        val symlinkDb = File(appDirForDbLink, "aux.db")
+        Files.createSymbolicLink(symlinkDb.toPath(), outsideDb.toPath())
+        assertFailsWith<SecurityException> {
+            DesktopStoragePermissions.hardenDatabaseFiles(symlinkDb)
+        }
+        assertFailsWith<SecurityException> {
+            PlatformDatabaseBuilder.getDatabaseBuilder(PlatformContext(appDirForDbLink))
+        }
+        if (supportsPosix(outsideDb)) {
+            assertEquals("rw-r--r--", posixPerms(outsideDb), "symlinked db target must not be modified")
+        }
+
+        // 3. Symlinked SQLite WAL sidecar must fail closed.
+        val appDirForWalLink = File(root, "giza-wal-link").apply { mkdirs() }
+        val realDb = File(appDirForWalLink, "aux.db").apply { writeText("db") }
+        val symlinkWal = File(appDirForWalLink, "aux.db-wal")
+        Files.createSymbolicLink(symlinkWal.toPath(), outsideWal.toPath())
+        assertFailsWith<SecurityException> {
+            DesktopStoragePermissions.hardenDatabaseFiles(realDb)
+        }
+        if (supportsPosix(outsideWal)) {
+            assertEquals("rw-r--r--", posixPerms(outsideWal), "symlinked WAL target must not be modified")
+        }
+    }
+
+    @Test
+    fun `R13 - permission enforcement and fallback failures fail closed with SecurityException`() {
+        val root = newTempRoot()
+        val appDir = File(root, "giza-fail-closed")
+        try {
+            DesktopStoragePermissions.permissionEnforcerOverrideForTest = { path, _ ->
+                throw SecurityException("Simulated chmod failure on ${path.fileName}")
+            }
+            assertFailsWith<SecurityException> {
+                DesktopStoragePermissions.prepareApplicationDirectory(appDir)
+            }
+            assertFailsWith<SecurityException> {
+                PlatformDatabaseBuilder.getDatabaseBuilder(PlatformContext(appDir))
+            }
+        } finally {
+            DesktopStoragePermissions.permissionEnforcerOverrideForTest = null
+        }
+
+        // Fallback File.set* returning false (e.g. non-existent path) must fail closed.
+        val missingFile = File(root, "does-not-exist.db")
+        assertFailsWith<SecurityException> {
+            DesktopStoragePermissions.enforceFallbackFilePermissions(missingFile, isDirectory = false)
+        }
+    }
+
+    @Test
+    fun `R13 - post-open SQLite write propagates permission failure and still hardens sidecars on SQL error`() = runBlocking {
+        val root = newTempRoot()
+        val appDir = File(root, "giza-post-open")
+        val db = getRoomDatabase(PlatformDatabaseBuilder.getDatabaseBuilder(PlatformContext(appDir)))
+        try {
+            // 1. Seed initial write so aux.db-wal and aux.db-shm exist.
+            db.nostrEventDao().upsert(
+                NostrEvent(
+                    id = "a".repeat(64),
+                    pubKey = "b".repeat(64),
+                    kind = 1,
+                    tags = emptyArray(),
+                    content = "seed",
+                    sig = "c".repeat(128),
+                )
+            )
+            val walFile = File(appDir, "aux.db-wal")
+            val shmFile = File(appDir, "aux.db-shm")
+            assertTrue(walFile.exists(), "aux.db-wal must exist after initial write")
+
+            // 2. Post-open hardening failure must propagate SecurityException instead of failing open.
+            DesktopStoragePermissions.permissionEnforcerOverrideForTest = { path, _ ->
+                throw SecurityException("Simulated post-open hardening failure on ${path.fileName}")
+            }
+            try {
+                assertFailsWith<SecurityException> {
+                    db.nostrEventDao().upsert(
+                        NostrEvent(
+                            id = "d".repeat(64),
+                            pubKey = "b".repeat(64),
+                            kind = 1,
+                            tags = emptyArray(),
+                            content = "must-fail-closed",
+                            sig = "c".repeat(128),
+                        )
+                    )
+                }
+            } finally {
+                DesktopStoragePermissions.permissionEnforcerOverrideForTest = null
+            }
+
+            // 3. Even when SQLite step() throws a SQL error, post-open hardening still runs in finally.
+            if (supportsPosix(appDir)) {
+                Files.setPosixFilePermissions(walFile.toPath(), PosixFilePermissions.fromString("rw-r--r--"))
+                Files.setPosixFilePermissions(shmFile.toPath(), PosixFilePermissions.fromString("rw-r--r--"))
+
+                val rawDriver = mobi.giza.compose.database.builder.SecureDeleteDriver(
+                    androidx.sqlite.driver.bundled.BundledSQLiteDriver()
+                )
+                val conn = rawDriver.open(File(appDir, "aux.db").absolutePath)
+                try {
+                    val stmt = conn.prepare("INSERT INTO NostrEvent(id) VALUES ('x')")
+                    try {
+                        assertFailsWith<Throwable> {
+                            stmt.step()
+                        }
+                    } finally {
+                        stmt.close()
+                    }
+                } finally {
+                    conn.close()
+                }
+                assertEquals("rw-------", posixPerms(walFile), "aux.db-wal must still be hardened when step() throws")
+                assertEquals("rw-------", posixPerms(shmFile), "aux.db-shm must still be hardened when step() throws")
+            }
+        } finally {
+            DesktopStoragePermissions.permissionEnforcerOverrideForTest = null
+            db.close()
+        }
+    }
+
+    @Test
+    fun `R13 - read-only SELECT after clean close and reopen hardens recreated WAL and SHM sidecars to 0600`() = runBlocking {
+        val root = newTempRoot()
+        val appDir = File(root, "giza-readonly-reopen")
+        val walFile = File(appDir, "aux.db-wal")
+        val shmFile = File(appDir, "aux.db-shm")
+
+        // 1. Open, commit one write, and cleanly close so SQLite checkpoints and removes -wal/-shm.
+        val db1 = getRoomDatabase(PlatformDatabaseBuilder.getDatabaseBuilder(PlatformContext(appDir)))
+        try {
+            db1.nostrEventDao().upsert(
+                NostrEvent(
+                    id = "9".repeat(64),
+                    pubKey = "8".repeat(64),
+                    kind = 1,
+                    tags = emptyArray(),
+                    content = "persisted-before-close",
+                    sig = "7".repeat(128),
+                )
+            )
+        } finally {
+            db1.close()
+        }
+        // Ensure sidecars are absent before the read-only reopen (SQLite removes them on clean close).
+        walFile.delete()
+        shmFile.delete()
+
+        // 2. Reopen and issue ONLY a read-only SELECT; SQLite recreates -wal and -shm on the read.
+        val db2 = getRoomDatabase(PlatformDatabaseBuilder.getDatabaseBuilder(PlatformContext(appDir)))
+        try {
+            val found = db2.nostrEventDao().getNostrEventById("9".repeat(64))
+            assertTrue(found != null, "Expected seeded row to be readable after reopen")
+            assertTrue(walFile.exists(), "aux.db-wal must be materialized on read-only WAL reopen")
+            assertTrue(shmFile.exists(), "aux.db-shm must be materialized on read-only WAL reopen")
+            if (supportsPosix(appDir)) {
+                assertEquals("rw-------", posixPerms(walFile), "recreated aux.db-wal must be 0600 after read-only SELECT")
+                assertEquals("rw-------", posixPerms(shmFile), "recreated aux.db-shm must be 0600 after read-only SELECT")
+            }
+        } finally {
+            db2.close()
         }
     }
 

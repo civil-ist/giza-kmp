@@ -64,7 +64,7 @@ data class ConfederationStatus(
     companion object {
         /** [proposal]'s state from the answer rumors [statements] a device holds; anything else among them is ignored. */
         fun of(proposal: Proposal, statements: Collection<Event>, now: Long): ConfederationStatus {
-            val inTime = statements.filter { it.createdAt <= proposal.expiresAt }
+            val inTime = statements.filter { it.createdAt < proposal.expiresAt }
                 .mapNotNull(ConfederationStatements::parseAnswer)
                 .filter { it.answers(proposal) }
 
