@@ -165,11 +165,12 @@ jobs:
             .github/scripts/verify_pr_quorum.py
             .github/scripts/test_verify_pr_quorum.py
 
-      - name: Self-test and verify BIP-340 FROST threshold approval for exact head SHA
-        id: verify
+      - name: Self-test verifier and sync verified kind:31981 PR review trail
+        id: reviews
         if: steps.pr.outputs.eligible == 'true'
         env:
           GROUP_PUBKEY: ${{ vars.CIVILIST_REVIEW_GROUP_PUBKEY }}
+          REVIEWER_PUBKEYS: ${{ vars.CIVILIST_REVIEWER_PUBKEYS }}
           QUORUM_RELAYS: ${{ vars.CIVILIST_QUORUM_RELAYS || 'wss://relay.twentyone.ist' }}
           REPOSITORY: ${{ github.repository }}
           PR_NUMBER: ${{ steps.pr.outputs.number }}
@@ -187,21 +188,66 @@ jobs:
           fi
 
           python3 "$VERIFIER_DIR/test_verify_pr_quorum.py" -v
+
+          SUMMARY_PATH="$RUNNER_TEMP/pr-review-summary.md"
+          rm -f "$SUMMARY_PATH"
+          if [ -n "$REVIEWER_PUBKEYS" ]; then
+            EXTRA_ARGS=()
+            if [ -n "$QUORUM_RELAYS" ]; then
+              EXTRA_ARGS+=(--relays "$QUORUM_RELAYS")
+            fi
+            python3 "$VERIFIER_DIR/verify_pr_quorum.py" \
+              --mode reviews \
+              --group-pubkey "$GROUP_PUBKEY" \
+              --reviewers "$REVIEWER_PUBKEYS" \
+              --repo "$REPOSITORY" \
+              --pr "$PR_NUMBER" \
+              --head-sha "$HEAD_SHA" \
+              "${EXTRA_ARGS[@]}" \
+              --summary-out "$SUMMARY_PATH"
+          fi
+
+          if [ -s "$SUMMARY_PATH" ]; then
+            echo "has_reviews=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_reviews=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Verify BIP-340 FROST threshold approval for exact head SHA
+        id: verify
+        if: steps.pr.outputs.eligible == 'true'
+        env:
+          GROUP_PUBKEY: ${{ vars.CIVILIST_REVIEW_GROUP_PUBKEY }}
+          QUORUM_RELAYS: ${{ vars.CIVILIST_QUORUM_RELAYS || 'wss://relay.twentyone.ist' }}
+          REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ steps.pr.outputs.number }}
+          HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
+        run: |
+          VERIFIER_DIR="trusted-base/.github/scripts"
           EXTRA_ARGS=()
           if [ -n "$QUORUM_RELAYS" ]; then
             EXTRA_ARGS+=(--relays "$QUORUM_RELAYS")
           fi
+          set +e
           RESULT="$(python3 "$VERIFIER_DIR/verify_pr_quorum.py" \
+            --mode quorum \
             --group-pubkey "$GROUP_PUBKEY" \
             --repo "$REPOSITORY" \
             --pr "$PR_NUMBER" \
             --head-sha "$HEAD_SHA" \
             "${EXTRA_ARGS[@]}" \
             --event-file "$RUNNER_TEMP/pr-comments.json")"
-          echo "$RESULT"
-          SAFE_RESULT="$(printf '%s' "$RESULT" | tr '\r\n' '  ')"
-          DELIM="EOF_$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
-          printf 'result<<%s\n%s\n%s\n' "$DELIM" "$SAFE_RESULT" "$DELIM" >> "$GITHUB_OUTPUT"
+          RC=$?
+          set -e
+          if [ "$RC" -eq 0 ]; then
+            echo "$RESULT"
+            echo "quorum_verified=true" >> "$GITHUB_OUTPUT"
+            SAFE_RESULT="$(printf '%s' "$RESULT" | tr '\r\n' '  ')"
+            DELIM="EOF_$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+            printf 'result<<%s\n%s\n%s\n' "$DELIM" "$SAFE_RESULT" "$DELIM" >> "$GITHUB_OUTPUT"
+          else
+            echo "quorum_verified=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Check bot credentials configured
         id: bot-cfg
@@ -218,7 +264,7 @@ jobs:
 
       - name: Mint civilist-quorum-bot installation token
         id: app-token
-        if: steps.pr.outputs.eligible == 'true' && steps.bot-cfg.outputs.enabled == 'true'
+        if: steps.pr.outputs.eligible == 'true' && steps.bot-cfg.outputs.enabled == 'true' && (steps.reviews.outputs.has_reviews == 'true' || steps.verify.outputs.quorum_verified == 'true')
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
         with:
           app-id: ${{ secrets.CIVILIST_BOT_APP_ID }}
@@ -226,8 +272,79 @@ jobs:
           repositories: ${{ github.event.repository.name }}
           permission-pull-requests: write
 
+      - name: Upsert signed kind:31981 PR review trail comment
+        if: steps.pr.outputs.eligible == 'true' && steps.reviews.outputs.has_reviews == 'true' && steps.app-token.outputs.token != ''
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        env:
+          PR_NUMBER: ${{ steps.pr.outputs.number }}
+          HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
+          APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
+        with:
+          github-token: ${{ steps.app-token.outputs.token }}
+          script: |
+            const fs = require('fs');
+            const path = require('path');
+            const owner = context.repo.owner;
+            const repo = context.repo.repo;
+            const defaultBranch = context.payload.repository.default_branch;
+            const pull_number = Number(process.env.PR_NUMBER);
+            const headSha = String(process.env.HEAD_SHA || '').trim().toLowerCase();
+            const appSlug = String(process.env.APP_SLUG || '').trim();
+            if (!appSlug) {
+              throw new Error('Missing app-slug output from actions/create-github-app-token');
+            }
+            const botLogin = `${appSlug}[bot]`;
+            const marker = `<!-- civilist-pr-review:${headSha} -->`;
+            const summaryPath = path.join(process.env.RUNNER_TEMP, 'pr-review-summary.md');
+            const body = fs.readFileSync(summaryPath, 'utf8');
+            if (!body.startsWith(marker)) {
+              throw new Error('Refusing comment upsert: rendered summary missing expected commit marker');
+            }
+
+            // Re-verify live PR state/base/head immediately before commenting (TOCTOU guard)
+            const { data: livePr } = await github.rest.pulls.get({
+              owner,
+              repo,
+              pull_number,
+            });
+            if (livePr.state !== 'open' || livePr.base.ref !== defaultBranch || livePr.head.sha.toLowerCase() !== headSha) {
+              core.info(`Skipping review trail comment: live PR changed (state=${livePr.state}, base=${livePr.base.ref}, head=${livePr.head.sha})`);
+              return;
+            }
+
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              owner,
+              repo,
+              issue_number: pull_number,
+              per_page: 100,
+            });
+            const existing = comments.find(
+              (c) => c && c.user && c.user.login === botLogin && typeof c.body === 'string' && c.body.includes(marker)
+            );
+            if (existing) {
+              if (existing.body.trim() === body.trim()) {
+                core.info(`Review trail comment ${existing.id} already up to date for ${owner}/${repo}#${pull_number}@${headSha}`);
+                return;
+              }
+              await github.rest.issues.updateComment({
+                owner,
+                repo,
+                comment_id: existing.id,
+                body,
+              });
+              core.info(`Updated review trail comment ${existing.id} for ${owner}/${repo}#${pull_number}@${headSha}`);
+            } else {
+              await github.rest.issues.createComment({
+                owner,
+                repo,
+                issue_number: pull_number,
+                body,
+              });
+              core.info(`Created review trail comment for ${owner}/${repo}#${pull_number}@${headSha}`);
+            }
+
       - name: Submit formal GitHub PR APPROVE review
-        if: steps.pr.outputs.eligible == 'true' && steps.app-token.outputs.token != ''
+        if: steps.pr.outputs.eligible == 'true' && steps.verify.outputs.quorum_verified == 'true' && steps.app-token.outputs.token != ''
         uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
         env:
           PR_NUMBER: ${{ steps.pr.outputs.number }}
@@ -300,3 +417,13 @@ jobs:
               ].join('\n'),
             });
             core.info(`Submitted formal APPROVE review for ${owner}/${repo}#${pull_number}@${headSha} as ${botLogin}`);
+
+      - name: Enforce FROST quorum gate
+        if: steps.pr.outputs.eligible == 'true' && steps.verify.outputs.quorum_verified != 'true'
+        env:
+          REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ steps.pr.outputs.number }}
+          HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
+        run: |
+          echo "FAIL: No valid BIP-340 FROST kind:31980 threshold approval verified for $REPOSITORY#$PR_NUMBER@$HEAD_SHA" >&2
+          exit 1

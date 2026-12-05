@@ -24,6 +24,8 @@ from pathlib import Path
 from typing import Any
 
 PR_APPROVAL_KIND = 31980
+PR_REVIEW_KIND = 31981
+PR_REVIEW_SCHEMA_V1 = "civilist.pr-review.v1"
 _WS_MAGIC_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 _MAX_HTTP_HEADER_BYTES = 16 * 1024
 _MAX_WS_FRAME_BYTES = 256 * 1024
@@ -35,8 +37,18 @@ _MAX_COMMENTS_SCANNED = 200
 _MAX_TOTAL_CANDIDATES = 128
 _MAX_BIP340_CHECKS = 32
 _MAX_EVENT_CONTENT_BYTES = 64 * 1024
+_MAX_PR_REVIEW_CONTENT_BYTES = 16 * 1024
+_MAX_PR_REVIEW_SUMMARY_CHARS = 2_000
+_MAX_PR_REVIEW_LOCATION_CHARS = 256
+_MAX_PR_REVIEW_ITEM_TEXT_CHARS = 1_000
+_MAX_PR_REVIEW_CHECK_CHARS = 256
+_MAX_PR_REVIEW_ITEMS = 32
+_MAX_REVIEW_SUMMARY_BYTES = 32 * 1024
 _MAX_EVENT_TAGS = 64
 _LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
+_VALID_REVIEW_VERDICTS = ("approve", "request_changes")
+_VALID_BLOCKING_SEVERITIES = ("P0", "P1")
+_VALID_NON_BLOCKING_SEVERITIES = ("P2", "P3")
 
 _P = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEFFFFFC2F
 _N = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141
@@ -44,8 +56,11 @@ _G = (
     0x79BE667EF9DCBBAC55A06295CE870B07029BFCDB2DCE28D959F2815B16F81798,
     0x483ADA7726A3C4655DA4FBFC0E1108A8FD17B448A68554199C47D08FFB10D4B8,
 )
+_HEX40 = re.compile(r"^[0-9a-fA-F]{40}$")
 _HEX64 = re.compile(r"^[0-9a-fA-F]{64}$")
 _HEX128 = re.compile(r"^[0-9a-fA-F]{128}$")
+_REVIEWER_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+_CTRL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 _FENCE_RE = re.compile(r"```(?:civilist-pr-quorum|json)\s*(\{.*?\})\s*```", re.DOTALL)
 
 
@@ -291,6 +306,398 @@ def extract_candidate_events_from_text(
     return candidates
 
 
+def parse_reviewers(raw: str | None) -> list[tuple[str, str]]:
+    """Parse comma-separated `name=64hex` reviewer pins (e.g. `pr-glm=<hex>,pr-kimi=<hex>`)."""
+    if not raw or not raw.strip():
+        return []
+    seen_names: set[str] = set()
+    seen_pubkeys: set[str] = set()
+    out: list[tuple[str, str]] = []
+    for entry in raw.split(","):
+        token = entry.strip()
+        if not token:
+            continue
+        if "=" not in token:
+            raise ValueError(f"invalid reviewer entry {token!r} (expected name=<64-hex-pubkey>)")
+        name_raw, pub_raw = token.split("=", 1)
+        name = name_raw.strip()
+        pub = pub_raw.strip().lower()
+        if not _REVIEWER_NAME_RE.fullmatch(name):
+            raise ValueError(f"invalid reviewer name {name!r}")
+        if not _HEX64.fullmatch(pub):
+            raise ValueError(f"invalid 64-hex pubkey for reviewer {name!r}")
+        if name.lower() in seen_names:
+            raise ValueError(f"duplicate reviewer name {name!r}")
+        if pub in seen_pubkeys:
+            raise ValueError(f"duplicate reviewer pubkey for {name!r}")
+        seen_names.add(name.lower())
+        seen_pubkeys.add(pub)
+        out.append((name, pub))
+    if len(out) > 16:
+        raise ValueError("at most 16 pinned reviewers are supported")
+    return out
+
+
+def _verify_pr_review_event_detailed(
+    event: dict[str, Any],
+    *,
+    expected_reviewers_by_pubkey: dict[str, str],
+    expected_panel_pubkey: str,
+    expected_repo: str,
+    expected_pr: int,
+    expected_head_sha: str,
+) -> tuple[bool, str, bool, dict[str, Any] | None]:
+    """Verify a signed individual Nostr kind:31981 PR review attestation (`civilist.pr-review.v1`)."""
+    if not _HEX64.fullmatch(expected_panel_pubkey):
+        return False, "expected_panel_pubkey must be 64-char hex", False, None
+    expected_panel = expected_panel_pubkey.lower()
+    expected_sha = expected_head_sha.strip().lower()
+    if not _HEX40.fullmatch(expected_sha):
+        return False, "expected_head_sha must be 40-char hex", False, None
+    if not expected_reviewers_by_pubkey:
+        return False, "expected_reviewers_by_pubkey must not be empty", False, None
+
+    if not isinstance(event, dict):
+        return False, "event must be a JSON object", False, None
+    for field in ("id", "pubkey", "created_at", "kind", "tags", "content", "sig"):
+        if field not in event:
+            return False, f"missing required Nostr field: {field}", False, None
+
+    if not _is_strict_int(event["kind"]) or event["kind"] != PR_REVIEW_KIND:
+        return False, f"unexpected kind {event.get('kind')} (expected {PR_REVIEW_KIND})", False, None
+    if not _is_strict_int(event["created_at"]) or event["created_at"] <= 0:
+        return False, "created_at must be a positive integer", False, None
+
+    if not isinstance(event["pubkey"], str) or not _HEX64.fullmatch(event["pubkey"]):
+        return False, "pubkey must be 64-char hex", False, None
+    pubkey = event["pubkey"].lower()
+    pinned_reviewer = expected_reviewers_by_pubkey.get(pubkey)
+    if pinned_reviewer is None:
+        return False, f"unpinned reviewer pubkey {pubkey[:12]}…", False, None
+
+    if not isinstance(event["id"], str) or not isinstance(event["sig"], str) or not isinstance(event["content"], str):
+        return False, "id, sig, and content must be strings", False, None
+    if not _HEX64.fullmatch(event["id"]):
+        return False, "event id must be 64-char hex", False, None
+    if not _HEX128.fullmatch(event["sig"]):
+        return False, "event sig must be 128-char hex", False, None
+    if len(event["content"].encode("utf-8")) > _MAX_PR_REVIEW_CONTENT_BYTES:
+        return False, f"review content exceeds {_MAX_PR_REVIEW_CONTENT_BYTES} byte limit", False, None
+
+    tags = event["tags"]
+    if not isinstance(tags, list) or len(tags) > _MAX_EVENT_TAGS or not all(
+        isinstance(t, list) and len(t) <= 16 and all(isinstance(elem, str) for elem in t) for t in tags
+    ):
+        return False, "tags must be a bounded JSON array of string arrays", False, None
+
+    expected_d_tag = f"{expected_repo}#{expected_pr}:{expected_sha}"
+    d_tag = (_tag_value(tags, "d") or "").lower()
+    if d_tag != expected_d_tag.lower():
+        return False, f"d tag mismatch: {d_tag!r} != {expected_d_tag.lower()!r}", False, None
+    if _tag_value(tags, "repo") != expected_repo:
+        return False, "repo tag mismatch", False, None
+    if _tag_value(tags, "pr") != str(expected_pr):
+        return False, "pr tag mismatch", False, None
+    if (_tag_value(tags, "commit") or "").lower() != expected_sha:
+        return False, "commit tag mismatch", False, None
+    tag_verdict = (_tag_value(tags, "verdict") or "").strip().lower()
+    if tag_verdict not in _VALID_REVIEW_VERDICTS:
+        return False, f"invalid verdict tag {tag_verdict!r}", False, None
+    if (_tag_value(tags, "panel") or "").lower() != expected_panel:
+        return False, "panel tag mismatch", False, None
+
+    try:
+        body = json.loads(event["content"])
+    except (json.JSONDecodeError, RecursionError) as exc:
+        return False, f"review content is not valid JSON: {exc}", False, None
+    if not isinstance(body, dict):
+        return False, "review content must be a JSON object", False, None
+    if body.get("schema") != PR_REVIEW_SCHEMA_V1:
+        return False, f"unsupported review schema {body.get('schema')!r}", False, None
+    if body.get("repo") != expected_repo:
+        return False, "content.repo mismatch", False, None
+    body_pr = body.get("pr")
+    if not _is_strict_int(body_pr) or body_pr != int(expected_pr):
+        return False, "content.pr mismatch", False, None
+    body_commit = body.get("commit")
+    if not isinstance(body_commit, str) or body_commit.lower() != expected_sha:
+        return False, "content.commit mismatch", False, None
+    body_verdict = body.get("verdict")
+    if not isinstance(body_verdict, str) or body_verdict.strip().lower() != tag_verdict:
+        return False, "content.verdict mismatch", False, None
+
+    summary = body.get("summary")
+    if not isinstance(summary, str) or not summary.strip() or len(summary) > _MAX_PR_REVIEW_SUMMARY_CHARS:
+        return False, "content.summary must be a non-empty bounded string", False, None
+
+    raw_blocking = body.get("blocking", [])
+    if not isinstance(raw_blocking, list) or len(raw_blocking) > _MAX_PR_REVIEW_ITEMS:
+        return False, "content.blocking must be a bounded array", False, None
+    blocking: list[dict[str, str]] = []
+    for item in raw_blocking:
+        if not isinstance(item, dict):
+            return False, "blocking entry must be an object", False, None
+        sev = item.get("severity")
+        loc = item.get("location")
+        issue = item.get("issue")
+        fix = item.get("fix")
+        if not isinstance(sev, str) or sev.strip().upper() not in _VALID_BLOCKING_SEVERITIES:
+            return False, "blocking.severity must be P0 or P1", False, None
+        if not isinstance(loc, str) or not loc.strip() or len(loc) > _MAX_PR_REVIEW_LOCATION_CHARS:
+            return False, "blocking.location must be a non-empty bounded string", False, None
+        if not isinstance(issue, str) or not issue.strip() or len(issue) > _MAX_PR_REVIEW_ITEM_TEXT_CHARS:
+            return False, "blocking.issue must be a non-empty bounded string", False, None
+        if not isinstance(fix, str) or not fix.strip() or len(fix) > _MAX_PR_REVIEW_ITEM_TEXT_CHARS:
+            return False, "blocking.fix must be a non-empty bounded string", False, None
+        blocking.append(
+            {
+                "severity": sev.strip().upper(),
+                "location": loc.strip(),
+                "issue": issue.strip(),
+                "fix": fix.strip(),
+            }
+        )
+    if tag_verdict == "approve" and blocking:
+        return False, "approve verdict must not contain blocking findings", False, None
+    if tag_verdict == "request_changes" and not blocking:
+        return False, "request_changes verdict must include at least one P0/P1 blocking finding", False, None
+
+    raw_non_blocking = body.get("non_blocking", [])
+    if not isinstance(raw_non_blocking, list) or len(raw_non_blocking) > _MAX_PR_REVIEW_ITEMS:
+        return False, "content.non_blocking must be a bounded array", False, None
+    non_blocking: list[dict[str, str]] = []
+    for item in raw_non_blocking:
+        if not isinstance(item, dict):
+            return False, "non_blocking entry must be an object", False, None
+        sev = item.get("severity")
+        loc = item.get("location")
+        note = item.get("note")
+        if not isinstance(sev, str) or sev.strip().upper() not in _VALID_NON_BLOCKING_SEVERITIES:
+            return False, "non_blocking.severity must be P2 or P3", False, None
+        if not isinstance(loc, str) or not loc.strip() or len(loc) > _MAX_PR_REVIEW_LOCATION_CHARS:
+            return False, "non_blocking.location must be a non-empty bounded string", False, None
+        if not isinstance(note, str) or not note.strip() or len(note) > _MAX_PR_REVIEW_ITEM_TEXT_CHARS:
+            return False, "non_blocking.note must be a non-empty bounded string", False, None
+        non_blocking.append(
+            {
+                "severity": sev.strip().upper(),
+                "location": loc.strip(),
+                "note": note.strip(),
+            }
+        )
+
+    raw_checks = body.get("checks", [])
+    if not isinstance(raw_checks, list) or len(raw_checks) > _MAX_PR_REVIEW_ITEMS:
+        return False, "content.checks must be a bounded array", False, None
+    checks: list[str] = []
+    for item in raw_checks:
+        if not isinstance(item, str) or not item.strip() or len(item) > _MAX_PR_REVIEW_CHECK_CHARS:
+            return False, "checks entries must be non-empty bounded strings", False, None
+        checks.append(item.strip())
+
+    computed_id = compute_nostr_event_id(event)
+    if event["id"].lower() != computed_id:
+        return False, "event id does not match canonical NIP-01 hash", False, None
+    sig = event["sig"].lower()
+    if not verify_bip340(bytes.fromhex(computed_id), pubkey, sig):
+        return False, "BIP-340 Schnorr signature verification failed", True, None
+
+    normalized = {
+        "reviewer": pinned_reviewer,
+        "pubkey": pubkey,
+        "event_id": computed_id,
+        "created_at": int(event["created_at"]),
+        "verdict": tag_verdict,
+        "summary": summary.strip(),
+        "blocking": blocking,
+        "non_blocking": non_blocking,
+        "checks": checks,
+    }
+    return (
+        True,
+        f"VERIFIED kind:31981 review {computed_id[:12]}… by {pinned_reviewer} ({tag_verdict})",
+        True,
+        normalized,
+    )
+
+
+def verify_pr_review_event(
+    event: dict[str, Any],
+    *,
+    expected_reviewers_by_pubkey: dict[str, str],
+    expected_panel_pubkey: str,
+    expected_repo: str,
+    expected_pr: int,
+    expected_head_sha: str,
+) -> tuple[bool, str, dict[str, Any] | None]:
+    ok, detail, _, normalized = _verify_pr_review_event_detailed(
+        event,
+        expected_reviewers_by_pubkey=expected_reviewers_by_pubkey,
+        expected_panel_pubkey=expected_panel_pubkey,
+        expected_repo=expected_repo,
+        expected_pr=expected_pr,
+        expected_head_sha=expected_head_sha,
+    )
+    return ok, detail, normalized
+
+
+def collect_verified_pr_reviews(
+    source_batches: list[tuple[str, list[dict[str, Any]]]],
+    *,
+    reviewers: list[tuple[str, str]],
+    expected_panel_pubkey: str,
+    expected_repo: str,
+    expected_pr: int,
+    expected_head_sha: str,
+) -> dict[str, dict[str, Any]]:
+    """Collect the newest BIP-340-verified kind:31981 review per pinned reviewer across sources."""
+    by_pubkey = {pub.lower(): name for name, pub in reviewers}
+    latest_by_name: dict[str, dict[str, Any]] = {}
+    for source, candidates in source_batches:
+        bip340_checks = 0
+        for candidate in candidates:
+            try:
+                ok, _, bip340_performed, parsed = _verify_pr_review_event_detailed(
+                    candidate,
+                    expected_reviewers_by_pubkey=by_pubkey,
+                    expected_panel_pubkey=expected_panel_pubkey,
+                    expected_repo=expected_repo,
+                    expected_pr=expected_pr,
+                    expected_head_sha=expected_head_sha,
+                )
+                if bip340_performed:
+                    bip340_checks += 1
+            except Exception:  # noqa: BLE001 - fail closed per candidate
+                ok, parsed = False, None
+            if ok and parsed is not None:
+                name = parsed["reviewer"]
+                prev = latest_by_name.get(name)
+                if prev is None or (parsed["created_at"], parsed["event_id"]) > (
+                    prev["created_at"],
+                    prev["event_id"],
+                ):
+                    parsed["source"] = source
+                    latest_by_name[name] = parsed
+            if bip340_checks >= _MAX_BIP340_CHECKS:
+                break
+    return latest_by_name
+
+
+def _escape_md_inline(text: str, *, max_chars: int = 400) -> str:
+    """Strictly neutralize HTML, Markdown tables, links, mentions, and control chars in untrusted text."""
+    cleaned = _CTRL_CHARS_RE.sub("", text)
+    cleaned = " ".join(cleaned.replace("\r", " ").replace("\n", " ").split())
+    if len(cleaned) > max_chars:
+        cleaned = cleaned[: max_chars - 1] + "…"
+    cleaned = (
+        cleaned.replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace('"', "&quot;")
+        .replace("'", "&#39;")
+        .replace("|", "\\|")
+        .replace("`", "\\`")
+        .replace("[", "\\[")
+        .replace("]", "\\]")
+        .replace("@", "@\u200b")
+    )
+    return cleaned
+
+
+def _escape_code_span(text: str, *, max_chars: int = 256) -> str:
+    cleaned = _CTRL_CHARS_RE.sub("", text)
+    cleaned = " ".join(cleaned.replace("\r", " ").replace("\n", " ").split())
+    if len(cleaned) > max_chars:
+        cleaned = cleaned[: max_chars - 1] + "…"
+    cleaned = cleaned.replace("`", "'").replace("|", "\\|").replace("<", "&lt;").replace(">", "&gt;")
+    return f"`{cleaned}`"
+
+
+def render_pr_review_summary_markdown(
+    *,
+    repo: str,
+    pr: int,
+    head_sha: str,
+    panel_pubkey: str,
+    reviewers: list[tuple[str, str]],
+    verified_by_name: dict[str, dict[str, Any]],
+) -> str:
+    """Render a strictly escaped GitHub PR comment summarizing verified kind:31981 reviews."""
+    sha_lower = head_sha.strip().lower()
+    marker = f"<!-- civilist-pr-review:{sha_lower} -->"
+    lines: list[str] = [
+        marker,
+        f"### Civilist Signed PR Review Trail (`{sha_lower[:12]}`)",
+        "",
+        "| Reviewer | Verdict | Summary | Attestation |",
+        "| --- | --- | --- | --- |",
+    ]
+    blocking_rows: list[str] = []
+    detail_rows: list[str] = []
+
+    for name, pub in reviewers:
+        rev = verified_by_name.get(name)
+        if rev is None:
+            lines.append(f"| `{name}` | Pending | — | — |")
+            continue
+        verdict_label = "APPROVE" if rev["verdict"] == "approve" else "REQUEST_CHANGES"
+        summary_safe = _escape_md_inline(rev["summary"], max_chars=240)
+        lines.append(f"| `{name}` | **{verdict_label}** | {summary_safe} | `{rev['event_id'][:12]}…` |")
+
+        for finding in rev["blocking"]:
+            blocking_rows.append(
+                f"- **{finding['severity']}** (`{name}`) {_escape_code_span(finding['location'])}: "
+                f"{_escape_md_inline(finding['issue'], max_chars=320)} "
+                f"— *Fix:* {_escape_md_inline(finding['fix'], max_chars=320)}"
+            )
+
+        detail_rows.append(
+            f"- **`{name}`** (`{pub[:12]}…`, event `{rev['event_id']}`): **{verdict_label}**"
+        )
+        for nb in rev["non_blocking"]:
+            detail_rows.append(
+                f"  - {nb['severity']} {_escape_code_span(nb['location'])}: "
+                f"{_escape_md_inline(nb['note'], max_chars=300)}"
+            )
+        if rev["checks"]:
+            safe_checks = ", ".join(_escape_code_span(c, max_chars=120) for c in rev["checks"])
+            detail_rows.append(f"  - Checks: {safe_checks}")
+
+    if blocking_rows:
+        lines.extend(["", "#### Blocking Findings (`P0`/`P1`)", ""])
+        lines.extend(blocking_rows)
+
+    if detail_rows:
+        lines.extend(
+            [
+                "",
+                "<details>",
+                "<summary>Non-blocking notes, checks, and Nostr kind:31981 event IDs</summary>",
+                "",
+            ]
+        )
+        lines.extend(detail_rows)
+        lines.extend(["", "</details>"])
+
+    lines.extend(
+        [
+            "",
+            (
+                f"_Verified BIP-340 `kind:31981` reviews for `{repo}#{pr}@{sha_lower[:12]}` "
+                f"(panel `{panel_pubkey.lower()[:12]}…`). Individual reviews are informational only; "
+                "formal GitHub PR approval remains strictly gated by a threshold-signed `kind:31980` FROST attestation._"
+            ),
+        ]
+    )
+    rendered = "\n".join(lines) + "\n"
+    encoded = rendered.encode("utf-8")
+    if len(encoded) > _MAX_REVIEW_SUMMARY_BYTES:
+        suffix = "\n\n_(Summary truncated to 32 KiB limit.)_\n"
+        budget = _MAX_REVIEW_SUMMARY_BYTES - len(suffix.encode("utf-8"))
+        rendered = encoded[:budget].decode("utf-8", errors="ignore") + suffix
+    return rendered
+
+
 def parse_relays(relays_arg: str | None) -> list[str]:
     if not relays_arg:
         return []
@@ -426,18 +833,23 @@ def _read_http_upgrade_response(sock: socket.socket, buf: bytearray, deadline: f
     return status_line, headers
 
 
-def fetch_relay_approval_events(
+def fetch_relay_events(
     relay_url: str,
     *,
-    group_pubkey: str,
+    kinds: list[int],
+    authors: list[str],
     d_tags: list[str],
     timeout_secs: float = 10.0,
+    limit: int = 10,
 ) -> list[dict[str, Any]]:
-    """Query a Nostr relay over RFC-6455 WebSocket for kind:31980 events by group_pubkey & #d."""
-    if not _HEX64.fullmatch(group_pubkey):
-        raise ValueError("group_pubkey must be 64-char hex")
+    """Query a Nostr relay over RFC-6455 WebSocket for parameterized replaceable events."""
+    if not kinds or not all(_is_strict_int(k) and k >= 0 for k in kinds):
+        raise ValueError("kinds must be a non-empty list of non-negative integers")
+    if not authors or not all(isinstance(a, str) and _HEX64.fullmatch(a) for a in authors):
+        raise ValueError("authors must be a non-empty list of 64-char hex pubkeys")
     if timeout_secs <= 0:
         raise ValueError("timeout_secs must be positive")
+    bounded_limit = max(1, min(int(limit), _MAX_RELAY_EVENTS))
 
     parsed = urllib.parse.urlparse(relay_url)
     scheme = parsed.scheme.lower()
@@ -499,10 +911,10 @@ def fetch_relay_approval_events(
                 "REQ",
                 sub_id,
                 {
-                    "kinds": [PR_APPROVAL_KIND],
-                    "authors": [group_pubkey.lower()],
+                    "kinds": kinds,
+                    "authors": [a.lower() for a in authors],
                     "#d": d_tags,
-                    "limit": 10,
+                    "limit": bounded_limit,
                 },
             ],
             separators=(",", ":"),
@@ -541,6 +953,26 @@ def fetch_relay_approval_events(
             sock.close()
         except OSError:
             pass
+
+
+def fetch_relay_approval_events(
+    relay_url: str,
+    *,
+    group_pubkey: str,
+    d_tags: list[str],
+    timeout_secs: float = 10.0,
+) -> list[dict[str, Any]]:
+    """Query a Nostr relay over RFC-6455 WebSocket for kind:31980 events by group_pubkey & #d."""
+    if not _HEX64.fullmatch(group_pubkey):
+        raise ValueError("group_pubkey must be 64-char hex")
+    return fetch_relay_events(
+        relay_url,
+        kinds=[PR_APPROVAL_KIND],
+        authors=[group_pubkey.lower()],
+        d_tags=d_tags,
+        timeout_secs=timeout_secs,
+        limit=10,
+    )
 
 
 def _load_candidates_from_text(
@@ -582,7 +1014,13 @@ def _load_candidates_from_text(
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Verify a Civilist FROST-signed PR approval attestation.")
+    parser = argparse.ArgumentParser(description="Verify Civilist FROST PR quorum (kind:31980) or individual reviews (kind:31981).")
+    parser.add_argument(
+        "--mode",
+        choices=["quorum", "reviews"],
+        default="quorum",
+        help="Verification mode: 'quorum' (3-of-3 kind:31980 gate, default) or 'reviews' (individual kind:31981 trail)",
+    )
     parser.add_argument("--group-pubkey", required=True, help="Pinned 64-hex derived Giza group public key")
     parser.add_argument("--repo", required=True, help="GitHub repo (owner/name)")
     parser.add_argument("--pr", required=True, type=int, help="Pull request number")
@@ -590,7 +1028,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--relays",
         default="",
-        help="Optional comma-separated Nostr relay URLs (e.g. wss://relay.twentyone.ist) to query for kind:31980",
+        help="Optional comma-separated Nostr relay URLs (e.g. wss://relay.twentyone.ist)",
     )
     parser.add_argument(
         "--relay-timeout",
@@ -600,20 +1038,87 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--event-file",
-        help="Optional path to a JSON event file OR JSON array of GitHub PR comment bodies (reads stdin if both --relays and --event-file are omitted)",
+        help="Optional path to a JSON event file OR JSON array of GitHub PR comment bodies",
+    )
+    parser.add_argument(
+        "--reviewers",
+        default="",
+        help="Comma-separated name=64hex reviewer pins for --mode reviews",
+    )
+    parser.add_argument(
+        "--summary-out",
+        default="",
+        help="Optional output path for rendered Markdown PR review summary (--mode reviews)",
     )
     args = parser.parse_args(argv)
 
     relays = parse_relays(args.relays)
+    sha_lower = args.head_sha.strip().lower()
+    exact_d = f"{args.repo}#{args.pr}:{sha_lower}"
+    d_tags = [exact_d] if exact_d == exact_d.lower() else [exact_d, exact_d.lower()]
+
+    if args.mode == "reviews":
+        reviewers = parse_reviewers(args.reviewers)
+        if not reviewers:
+            print("FAIL: --reviewers is required in --mode reviews", file=sys.stderr)
+            return 2
+        source_batches: list[tuple[str, list[dict[str, Any]]]] = []
+        author_pubkeys = [pub for _, pub in reviewers]
+        for relay_url in relays:
+            try:
+                relay_events = fetch_relay_events(
+                    relay_url,
+                    kinds=[PR_REVIEW_KIND],
+                    authors=author_pubkeys,
+                    d_tags=d_tags,
+                    timeout_secs=args.relay_timeout,
+                    limit=_MAX_RELAY_EVENTS,
+                )
+                if relay_events:
+                    source_batches.append((relay_url, relay_events[:_MAX_TOTAL_CANDIDATES]))
+            except Exception as exc:  # noqa: BLE001 - fail soft per relay
+                print(f"WARN: relay {relay_url} review query failed: {exc}", file=sys.stderr)
+        if args.event_file:
+            raw = Path(args.event_file).read_text(encoding="utf-8")
+            file_candidates = _load_candidates_from_text(raw, max_candidates=_MAX_TOTAL_CANDIDATES)
+            if file_candidates:
+                source_batches.append(("event-file", file_candidates))
+
+        verified_by_name = collect_verified_pr_reviews(
+            source_batches,
+            reviewers=reviewers,
+            expected_panel_pubkey=args.group_pubkey,
+            expected_repo=args.repo,
+            expected_pr=args.pr,
+            expected_head_sha=args.head_sha,
+        )
+        if verified_by_name and args.summary_out:
+            md = render_pr_review_summary_markdown(
+                repo=args.repo,
+                pr=args.pr,
+                head_sha=args.head_sha,
+                panel_pubkey=args.group_pubkey,
+                reviewers=reviewers,
+                verified_by_name=verified_by_name,
+            )
+            Path(args.summary_out).write_text(md, encoding="utf-8")
+        print(
+            json.dumps(
+                {
+                    "verified_count": len(verified_by_name),
+                    "reviewers": {name: rev["verdict"] for name, rev in verified_by_name.items()},
+                },
+                sort_keys=True,
+            )
+        )
+        return 0
+
     # Keep candidate lists and BIP-340 verification budgets strictly independent per source so
     # forged/bad-signature events from one relay (or from comments) can never starve another
     # relay or the PR comment fallback.
-    source_batches: list[tuple[str, list[dict[str, Any]]]] = []
+    source_batches = []
 
     if relays:
-        sha_lower = args.head_sha.strip().lower()
-        exact_d = f"{args.repo}#{args.pr}:{sha_lower}"
-        d_tags = [exact_d] if exact_d == exact_d.lower() else [exact_d, exact_d.lower()]
         for relay_url in relays:
             try:
                 relay_events = fetch_relay_approval_events(

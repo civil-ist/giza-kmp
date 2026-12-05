@@ -18,6 +18,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from verify_pr_quorum import (
     PR_APPROVAL_KIND,
+    PR_REVIEW_KIND,
+    PR_REVIEW_SCHEMA_V1,
     _G,
     _MAX_HTTP_HEADER_BYTES,
     _N,
@@ -30,12 +32,16 @@ from verify_pr_quorum import (
     _read_ws_message,
     _recv_exact,
     _tagged_hash,
+    collect_verified_pr_reviews,
     compute_nostr_event_id,
     fetch_relay_approval_events,
     main,
     parse_relays,
+    parse_reviewers,
+    render_pr_review_summary_markdown,
     verify_bip340,
     verify_pr_approval_event,
+    verify_pr_review_event,
 )
 
 
@@ -91,6 +97,58 @@ def make_signed_approval(
             ["pr", str(pr)],
             ["commit", head_sha],
             ["verdict", verdict],
+        ],
+        "content": content,
+    }
+    event["id"] = compute_nostr_event_id(event)
+    _, event["sig"] = _sign_bip340_test_only(bytes.fromhex(event["id"]), privkey_int)
+    return pubkey_hex, event
+
+
+def make_signed_review(
+    privkey_int: int,
+    *,
+    reviewer: str = "pr-glm",
+    panel_pubkey: str = "99" * 32,
+    repo: str = "civil-ist/giza-kmp",
+    pr: int = 32,
+    commit: str = "d4ce1981677d6d10a48ffe77cc30f60f6f9d7650",
+    verdict: str = "approve",
+    summary: str = "Verified cleanly",
+    blocking: list[dict] | None = None,
+    non_blocking: list[dict] | None = None,
+    checks: list[str] | None = None,
+    created_at: int = 1796154100,
+) -> tuple[str, dict]:
+    p_pt = _point_mul(_G, privkey_int)
+    assert p_pt is not None
+    pubkey_hex = p_pt[0].to_bytes(32, "big").hex()
+    content = json.dumps(
+        {
+            "schema": PR_REVIEW_SCHEMA_V1,
+            "reviewer": reviewer,
+            "repo": repo,
+            "pr": pr,
+            "commit": commit,
+            "verdict": verdict,
+            "summary": summary,
+            "blocking": blocking or [],
+            "non_blocking": non_blocking or [],
+            "checks": checks or [],
+        },
+        separators=(",", ":"),
+    )
+    event = {
+        "pubkey": pubkey_hex,
+        "created_at": created_at,
+        "kind": PR_REVIEW_KIND,
+        "tags": [
+            ["d", f"{repo}#{pr}:{commit}"],
+            ["repo", repo],
+            ["pr", str(pr)],
+            ["commit", commit],
+            ["verdict", verdict],
+            ["panel", panel_pubkey],
         ],
         "content": content,
     }
@@ -721,6 +779,233 @@ class PrQuorumVerifierTests(unittest.TestCase):
             self.assertEqual(rc2, 0)
         finally:
             verify_pr_quorum.fetch_relay_approval_events = original_fetch
+
+    def test_parse_reviewers_validates_and_rejects_duplicates(self) -> None:
+        p1, _ = make_signed_review(71)
+        p2, _ = make_signed_review(73)
+        parsed = parse_reviewers(f"pr-glm={p1}, pr-kimi={p2.upper()}")
+        self.assertEqual(parsed, [("pr-glm", p1), ("pr-kimi", p2)])
+        with self.assertRaises(ValueError):
+            parse_reviewers(f"pr-glm={p1},pr-glm={p2}")
+        with self.assertRaises(ValueError):
+            parse_reviewers(f"pr-glm={p1},pr-kimi={p1}")
+        with self.assertRaises(ValueError):
+            parse_reviewers("bad-entry-without-equals")
+
+    def test_kind_31981_review_verification_and_guardrails(self) -> None:
+        panel_pub, _ = make_signed_approval(privkey_int=79)
+        sha = "d4ce1981677d6d10a48ffe77cc30f60f6f9d7650"
+        glm_pub, approve_ev = make_signed_review(
+            83,
+            reviewer="spoofed-self-label",
+            panel_pubkey=panel_pub,
+            verdict="approve",
+            summary="Clean diff and 56/56 tests pass",
+            checks=[":giza-agent-bridge:test: pass"],
+        )
+        kimi_pub, req_changes_ev = make_signed_review(
+            89,
+            reviewer="pr-kimi",
+            panel_pubkey=panel_pub,
+            verdict="request_changes",
+            summary="1 P1 blocker",
+            blocking=[
+                {
+                    "severity": "P1",
+                    "location": "BridgeIpcServer.kt:42",
+                    "issue": "Unbounded line size",
+                    "fix": "Cap at 56 KiB",
+                }
+            ],
+            non_blocking=[
+                {
+                    "severity": "P2",
+                    "location": "BridgeIpcServer.kt:99",
+                    "note": "Clarify docstring",
+                }
+            ],
+        )
+        unpinned_pub, unpinned_ev = make_signed_review(97, panel_pubkey=panel_pub)
+        pinned = {glm_pub: "pr-glm", kimi_pub: "pr-kimi"}
+
+        ok1, _, parsed1 = verify_pr_review_event(
+            approve_ev,
+            expected_reviewers_by_pubkey=pinned,
+            expected_panel_pubkey=panel_pub,
+            expected_repo="civil-ist/giza-kmp",
+            expected_pr=32,
+            expected_head_sha=sha,
+        )
+        self.assertTrue(ok1)
+        assert parsed1 is not None
+        # Must use pinned reviewer alias, never self-claimed body.reviewer.
+        self.assertEqual(parsed1["reviewer"], "pr-glm")
+
+        ok2, _, parsed2 = verify_pr_review_event(
+            req_changes_ev,
+            expected_reviewers_by_pubkey=pinned,
+            expected_panel_pubkey=panel_pub,
+            expected_repo="civil-ist/giza-kmp",
+            expected_pr=32,
+            expected_head_sha=sha,
+        )
+        self.assertTrue(ok2)
+        assert parsed2 is not None
+        self.assertEqual(len(parsed2["blocking"]), 1)
+
+        # Unpinned author fails closed.
+        ok_unpinned, reason_unpinned, _ = verify_pr_review_event(
+            unpinned_ev,
+            expected_reviewers_by_pubkey=pinned,
+            expected_panel_pubkey=panel_pub,
+            expected_repo="civil-ist/giza-kmp",
+            expected_pr=32,
+            expected_head_sha=sha,
+        )
+        self.assertFalse(ok_unpinned)
+        self.assertIn("unpinned", reason_unpinned)
+
+        # Contradictory approve with blocking finding fails closed.
+        _, bad_approve = make_signed_review(
+            83,
+            panel_pubkey=panel_pub,
+            verdict="approve",
+            blocking=[{"severity": "P1", "location": "A.kt:1", "issue": "X", "fix": "Y"}],
+        )
+        ok_bad_approve, _, _ = verify_pr_review_event(
+            bad_approve,
+            expected_reviewers_by_pubkey=pinned,
+            expected_panel_pubkey=panel_pub,
+            expected_repo="civil-ist/giza-kmp",
+            expected_pr=32,
+            expected_head_sha=sha,
+        )
+        self.assertFalse(ok_bad_approve)
+
+        # request_changes with empty blocking list fails closed.
+        _, bad_rc = make_signed_review(
+            89,
+            panel_pubkey=panel_pub,
+            verdict="request_changes",
+            blocking=[],
+        )
+        ok_bad_rc, _, _ = verify_pr_review_event(
+            bad_rc,
+            expected_reviewers_by_pubkey=pinned,
+            expected_panel_pubkey=panel_pub,
+            expected_repo="civil-ist/giza-kmp",
+            expected_pr=32,
+            expected_head_sha=sha,
+        )
+        self.assertFalse(ok_bad_rc)
+
+        # Wrong panel pubkey fails closed.
+        ok_wrong_panel, _, _ = verify_pr_review_event(
+            approve_ev,
+            expected_reviewers_by_pubkey=pinned,
+            expected_panel_pubkey="11" * 32,
+            expected_repo="civil-ist/giza-kmp",
+            expected_pr=32,
+            expected_head_sha=sha,
+        )
+        self.assertFalse(ok_wrong_panel)
+
+    def test_kind_31981_markdown_escaping_and_cli_reviews_mode_end_to_end(self) -> None:
+        panel_pub, _ = make_signed_approval(privkey_int=101)
+        sha = "d4ce1981677d6d10a48ffe77cc30f60f6f9d7650"
+        glm_pub, older_ev = make_signed_review(
+            103,
+            panel_pubkey=panel_pub,
+            verdict="request_changes",
+            summary="Older veto <script>alert(1)</script> | <!-- civilist-pr-review:fake --> @admin",
+            blocking=[
+                {
+                    "severity": "P0",
+                    "location": "Foo.kt:10 | `bad`",
+                    "issue": "Injected <img src=x onerror=1> [click](javascript:evil)",
+                    "fix": "Escape HTML & Markdown",
+                }
+            ],
+            created_at=1796154100,
+        )
+        kimi_pub, kimi_ev = make_signed_review(
+            107,
+            panel_pubkey=panel_pub,
+            verdict="approve",
+            summary="Approved cleanly",
+            created_at=1796154200,
+        )
+        gpt_pub, _ = make_signed_review(109, panel_pubkey=panel_pub)
+
+        # Test latest-wins semantics + safe escaping.
+        relay_url, reqs, thread = self._run_mock_nostr_relay([older_ev, kimi_ev])
+        with tempfile.TemporaryDirectory() as tmp:
+            summary_out = Path(tmp) / "summary.md"
+            rc = main(
+                [
+                    "--mode",
+                    "reviews",
+                    "--group-pubkey",
+                    panel_pub,
+                    "--reviewers",
+                    f"pr-glm={glm_pub},pr-kimi={kimi_pub},pr-gpt={gpt_pub}",
+                    "--repo",
+                    "civil-ist/giza-kmp",
+                    "--pr",
+                    "32",
+                    "--head-sha",
+                    sha,
+                    "--relays",
+                    relay_url,
+                    "--relay-timeout",
+                    "5",
+                    "--summary-out",
+                    str(summary_out),
+                ]
+            )
+            thread.join(timeout=3.0)
+            self.assertEqual(rc, 0)
+            self.assertEqual(reqs[0][2]["kinds"], [PR_REVIEW_KIND])
+            self.assertTrue(summary_out.is_file())
+            md = summary_out.read_text(encoding="utf-8")
+            self.assertTrue(md.startswith(f"<!-- civilist-pr-review:{sha} -->\n"))
+            self.assertIn("| `pr-glm` | **REQUEST_CHANGES** |", md)
+            self.assertIn("| `pr-kimi` | **APPROVE** |", md)
+            self.assertIn("| `pr-gpt` | Pending |", md)
+            # Untrusted HTML/script/comment/mention payloads must be neutralized.
+            self.assertNotIn("<script>", md)
+            self.assertNotIn("<img ", md)
+            self.assertNotIn("<!-- civilist-pr-review:fake -->", md)
+            self.assertNotIn("@admin", md)
+            self.assertIn("informational only", md)
+
+        # Newer approve from pr-glm supersedes older request_changes.
+        _, newer_ev = make_signed_review(
+            103,
+            panel_pubkey=panel_pub,
+            verdict="approve",
+            summary="Fixed in follow-up",
+            created_at=1796154300,
+        )
+        collected = collect_verified_pr_reviews(
+            [("relay", [older_ev, newer_ev])],
+            reviewers=[("pr-glm", glm_pub), ("pr-kimi", kimi_pub)],
+            expected_panel_pubkey=panel_pub,
+            expected_repo="civil-ist/giza-kmp",
+            expected_pr=32,
+            expected_head_sha=sha,
+        )
+        self.assertEqual(collected["pr-glm"]["verdict"], "approve")
+        self.assertEqual(collected["pr-glm"]["event_id"], newer_ev["id"])
+        rendered = render_pr_review_summary_markdown(
+            repo="civil-ist/giza-kmp",
+            pr=32,
+            head_sha=sha,
+            panel_pubkey=panel_pub,
+            reviewers=[("pr-glm", glm_pub), ("pr-kimi", kimi_pub)],
+            verified_by_name=collected,
+        )
+        self.assertNotIn("Blocking Findings", rendered)
 
 
 if __name__ == "__main__":
