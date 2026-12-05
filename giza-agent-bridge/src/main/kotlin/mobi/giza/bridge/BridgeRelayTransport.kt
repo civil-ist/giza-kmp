@@ -32,6 +32,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -206,6 +207,7 @@ internal class BridgeSubscriptionDispatcher(
     private val stateLock = Any()
     private var pendingCount: Int = 0
     private var overflowed: Boolean = false
+    private var closed: Boolean = false
     private var overflowEpoch: Long = 0L
     private var overflowActionPending: Boolean = false
     private var activeRecoveryEpoch: Long = -1L
@@ -214,6 +216,8 @@ internal class BridgeSubscriptionDispatcher(
 
     internal var beforeEnqueueCommitForTest: (() -> Unit)? = null
     internal var beforePeerWaiterRecheckForTest: ((Long) -> Unit)? = null
+    internal var onRecoveryOwnerAcquiredForTest: ((Long) -> Unit)? = null
+    internal var onPeerWaiterRegisteredForTest: ((Long) -> Unit)? = null
 
     private val workerJob: Job = scope.launch {
         for (event in channel) {
@@ -224,7 +228,7 @@ internal class BridgeSubscriptionDispatcher(
             } finally {
                 val signalToComplete = synchronized(stateLock) {
                     pendingCount -= 1
-                    if (pendingCount == 0 && !overflowActionPending) drainedSignal else null
+                    if (closed || (pendingCount == 0 && !overflowActionPending)) drainedSignal else null
                 }
                 signalToComplete?.complete(Unit)
             }
@@ -238,7 +242,7 @@ internal class BridgeSubscriptionDispatcher(
             val signalToComplete = synchronized(stateLock) {
                 if (overflowEpoch == triggeredEpoch) {
                     overflowActionPending = false
-                    if (pendingCount == 0) drainedSignal else null
+                    if (closed || pendingCount == 0) drainedSignal else null
                 } else {
                     null
                 }
@@ -258,13 +262,13 @@ internal class BridgeSubscriptionDispatcher(
         isSessionActive: () -> Boolean = { true },
     ): Boolean {
         val entryEpoch = synchronized(stateLock) {
-            if (overflowed || !isSessionActive()) return false
+            if (closed || overflowed || !isSessionActive()) return false
             overflowEpoch
         }
         beforeEnqueueCommitForTest?.invoke()
         var triggeredEpoch: Long? = null
         val enqueued = synchronized(stateLock) {
-            if (overflowed || overflowEpoch != entryEpoch || !isSessionActive()) {
+            if (closed || overflowed || overflowEpoch != entryEpoch || !isSessionActive()) {
                 false
             } else {
                 val sent = channel.trySend(event)
@@ -291,8 +295,10 @@ internal class BridgeSubscriptionDispatcher(
 
     fun isOverflowed(): Boolean = synchronized(stateLock) { overflowed }
 
+    fun isClosed(): Boolean = synchronized(stateLock) { closed }
+
     fun currentOverflowEpochOrNull(): Long? = synchronized(stateLock) {
-        if (overflowed) overflowEpoch else null
+        if (!closed && overflowed) overflowEpoch else null
     }
 
     /**
@@ -303,7 +309,7 @@ internal class BridgeSubscriptionDispatcher(
      */
     fun triggerOverflow() {
         val triggeredEpoch: Long? = synchronized(stateLock) {
-            if (!overflowed) {
+            if (!closed && !overflowed) {
                 overflowed = true
                 overflowEpoch += 1
                 overflowActionPending = true
@@ -320,18 +326,20 @@ internal class BridgeSubscriptionDispatcher(
      * begins). Only one recovery owner per overflow generation clears `overflowed = false`—and
      * only once `pendingCount == 0 && !overflowActionPending && overflowEpoch == token`—while
      * peer relay loops await that owner's completion. A stale drainer from an older epoch can
-     * never clear a newer overflow generation's latch.
+     * never clear a newer overflow generation's latch, and closing the dispatcher terminates all
+     * waiters immediately without resetting overflow state or admitting further events.
      */
     suspend fun awaitDrainedAndReset(expectedEpoch: Long? = null) {
         val token = expectedEpoch ?: synchronized(stateLock) {
+            if (closed) return
             if (overflowed) overflowEpoch else null
         }
         if (token == null) {
-            // Non-overflow drain wait: wait until currently queued events finish without ever
-            // clearing an overflow latch (even if a concurrent overflow begins while waiting).
+            // Non-overflow drain wait: wait until currently queued events finish (or dispatcher
+            // closes) without ever clearing an overflow latch.
             while (true) {
                 val signal = synchronized(stateLock) {
-                    if (pendingCount == 0) {
+                    if (closed || pendingCount == 0) {
                         null
                     } else {
                         if (drainedSignal.isCompleted) {
@@ -346,7 +354,7 @@ internal class BridgeSubscriptionDispatcher(
         }
         while (true) {
             val (isOwner, completion) = synchronized(stateLock) {
-                if (!overflowed || overflowEpoch != token) {
+                if (closed || !overflowed || overflowEpoch != token) {
                     return
                 }
                 if (activeRecoveryEpoch == token && activeRecoveryCompletion != null) {
@@ -359,14 +367,16 @@ internal class BridgeSubscriptionDispatcher(
                 }
             }
             if (!isOwner) {
+                onPeerWaiterRegisteredForTest?.invoke(token)
                 completion.await()
                 beforePeerWaiterRecheckForTest?.invoke(token)
                 continue
             }
             try {
+                onRecoveryOwnerAcquiredForTest?.invoke(token)
                 while (true) {
                     val signal = synchronized(stateLock) {
-                        if (!overflowed || overflowEpoch != token) {
+                        if (closed || !overflowed || overflowEpoch != token) {
                             null
                         } else if (pendingCount == 0 && !overflowActionPending) {
                             overflowed = false
@@ -397,8 +407,23 @@ internal class BridgeSubscriptionDispatcher(
     }
 
     fun close() {
+        val (drainToComplete, recoveryToComplete) = synchronized(stateLock) {
+            if (closed) {
+                null to null
+            } else {
+                closed = true
+                overflowActionPending = false
+                val drain = drainedSignal
+                val recovery = activeRecoveryCompletion
+                activeRecoveryEpoch = -1L
+                activeRecoveryCompletion = null
+                drain to recovery
+            }
+        }
         channel.close()
         workerJob.cancel()
+        drainToComplete?.complete(Unit)
+        recoveryToComplete?.complete(Unit)
     }
 }
 
@@ -541,6 +566,7 @@ class KtorBridgeNostrTransport(
     private suspend fun drainOverflowedSubscriptionsFor(key: RelayKey): Boolean {
         var hadOverflow = false
         while (true) {
+            currentCoroutineContext().ensureActive()
             var sawOverflowInPass = false
             for ((subId, spec) in subscriptions) {
                 if (key.url !in spec.relays || key.authPubkey != spec.authPubkey) continue
@@ -564,6 +590,7 @@ class KtorBridgeNostrTransport(
         while (currentCoroutineContext().isActive && relayLoops[key]?.generation == generation) {
             var session: DefaultClientWebSocketSession? = null
             var authSignal: CompletableDeferred<Boolean>? = null
+            var skippedResubscribeBecauseDisplaced = false
             try {
                 val opened = client.webSocketSession(key.url)
                 if (relayLoops[key]?.generation != generation) {
@@ -576,23 +603,31 @@ class KtorBridgeNostrTransport(
                 authCompletedSignals[key] = signal
                 latestChallenges.remove(key)
                 sessions[key] = opened
-                readySignals.computeIfAbsent(key) { CompletableDeferred() }.complete(true)
                 backoffMs = 1_000L
                 val authLabel = if (key.authPubkey.isNotEmpty()) " (auth=${key.authPubkey.take(8)}…)" else ""
                 logger.i("Connected to relay ${key.url}$authLabel")
-                resubscribeRelay(key, opened)
-                for (frame in opened.incoming) {
-                    if (relayLoops[key]?.generation != generation) break
-                    if (sessions[key] !== opened) break
-                    if (frame is Frame.Text) {
-                        if (!isInboundFrameWithinLimit(frame.data.size.toLong())) {
-                            logger.w("Dropping oversized WebSocket frame (${frame.data.size} bytes > $maxFrameBytes) from ${key.url}")
-                            continue
-                        }
-                        beforeHandleFrameForTest?.invoke()
+                // Drain matching overflowed subscriptions after registering `sessions[key]` and
+                // before issuing REQ so a relay waking from backoff cannot issue REQ into an
+                // active overflow latch (and any newer overflow during drain displaces `opened`).
+                val drainedOnConnect = drainOverflowedSubscriptionsFor(key)
+                if (relayLoops[key]?.generation == generation && sessions[key] === opened) {
+                    readySignals.computeIfAbsent(key) { CompletableDeferred() }.complete(true)
+                    resubscribeRelay(key, opened)
+                    for (frame in opened.incoming) {
+                        if (relayLoops[key]?.generation != generation) break
                         if (sessions[key] !== opened) break
-                        handleRelayMessage(key, opened, frame.readText())
+                        if (frame is Frame.Text) {
+                            if (!isInboundFrameWithinLimit(frame.data.size.toLong())) {
+                                logger.w("Dropping oversized WebSocket frame (${frame.data.size} bytes > $maxFrameBytes) from ${key.url}")
+                                continue
+                            }
+                            beforeHandleFrameForTest?.invoke()
+                            if (sessions[key] !== opened) break
+                            handleRelayMessage(key, opened, frame.readText())
+                        }
                     }
+                } else if (drainedOnConnect) {
+                    skippedResubscribeBecauseDisplaced = true
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -634,7 +669,7 @@ class KtorBridgeNostrTransport(
                 }
             }
             if (!currentCoroutineContext().isActive || relayLoops[key]?.generation != generation) break
-            val recoveredFromOverflow = drainOverflowedSubscriptionsFor(key)
+            val recoveredFromOverflow = drainOverflowedSubscriptionsFor(key) || skippedResubscribeBecauseDisplaced
             if (recoveredFromOverflow) {
                 backoffMs = 1_000L
             } else {
@@ -647,11 +682,13 @@ class KtorBridgeNostrTransport(
     private suspend fun resubscribeRelay(key: RelayKey, session: DefaultClientWebSocketSession) {
         val reconnectCallbacks = LinkedHashSet<suspend () -> Unit>()
         subscriptions.forEach { (subId, spec) ->
+            if (sessions[key] !== session) return
             if (key.url in spec.relays && key.authPubkey == spec.authPubkey) {
                 sendReq(key, session, subId, spec.filters)
                 spec.onReconnect?.let { reconnectCallbacks += it }
             }
         }
+        if (sessions[key] !== session) return
         reconnectCallbacks.forEach { callback ->
             scope.launch {
                 runCatching { callback() }

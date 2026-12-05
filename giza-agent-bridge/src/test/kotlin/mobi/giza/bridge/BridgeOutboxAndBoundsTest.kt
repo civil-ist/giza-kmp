@@ -33,6 +33,7 @@ import java.security.MessageDigest
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.io.encoding.Base64
@@ -2092,9 +2093,20 @@ class BridgeOutboxAndBoundsTest {
             val epoch1 = assertNotNull(dispatcher.currentOverflowEpochOrNull())
             assertEquals(1L, epoch1)
 
-            // 2. Start Waiter A (becomes epoch-1 owner) and Waiter B (peer waiter on epoch 1).
+            // 2. Start Waiter A (becomes epoch-1 owner) and Waiter B (peer waiter on epoch 1)
+            //    using explicit registration latches instead of timing sleeps.
+            val epoch1OwnerAcquired = CountDownLatch(1)
+            val epoch1PeerRegistered = CountDownLatch(1)
+            val epoch2OwnerAcquired = CountDownLatch(1)
             val peerBRecheckPaused = CountDownLatch(1)
             val allowPeerBRecheck = CountDownLatch(1)
+            dispatcher.onRecoveryOwnerAcquiredForTest = { tok ->
+                if (tok == epoch1) epoch1OwnerAcquired.countDown()
+                if (tok == 2L) epoch2OwnerAcquired.countDown()
+            }
+            dispatcher.onPeerWaiterRegisteredForTest = { tok ->
+                if (tok == epoch1) epoch1PeerRegistered.countDown()
+            }
             dispatcher.beforePeerWaiterRecheckForTest = { tok ->
                 if (tok == epoch1) {
                     peerBRecheckPaused.countDown()
@@ -2103,9 +2115,9 @@ class BridgeOutboxAndBoundsTest {
             }
 
             val waiterA = launch(Dispatchers.IO) { dispatcher.awaitDrainedAndReset(expectedEpoch = epoch1) }
-            delay(50L)
+            assertTrue(epoch1OwnerAcquired.await(5, TimeUnit.SECONDS), "Waiter A must acquire epoch-1 ownership")
             val waiterB = launch(Dispatchers.IO) { dispatcher.awaitDrainedAndReset(expectedEpoch = epoch1) }
-            delay(50L)
+            assertTrue(epoch1PeerRegistered.await(5, TimeUnit.SECONDS), "Waiter B must register as epoch-1 peer")
 
             // 3. Drain event1 -> Waiter A clears epoch 1 and finishes; Waiter B wakes and pauses BEFORE recheck.
             releaseEvent1.complete(Unit)
@@ -2133,7 +2145,7 @@ class BridgeOutboxAndBoundsTest {
 
             // 6. Even an epoch-2 drainer must wait until epoch-2 onOverflow finishes closing peer sessions.
             val epoch2Drainer = launch(Dispatchers.IO) { dispatcher.awaitDrainedAndReset(expectedEpoch = epoch2) }
-            delay(50L)
+            assertTrue(epoch2OwnerAcquired.await(5, TimeUnit.SECONDS), "Epoch-2 drainer must acquire ownership")
             assertTrue(dispatcher.isOverflowed(), "Epoch 2 must remain latched while onOverflow is still running")
             assertFalse(epoch2Drainer.isCompleted)
 
@@ -2148,6 +2160,314 @@ class BridgeOutboxAndBoundsTest {
             releaseEvent1.complete(Unit)
             dispatcher.close()
             scope.cancel()
+        }
+    }
+
+    @Test
+    fun `reconnect during backoff drains active overflow before issuing REQ and replays events`(): Unit = runBlocking {
+        val prevOverride = BridgeRelayUrlPolicy.allowLoopbackCleartextOverride
+        BridgeRelayUrlPolicy.allowLoopbackCleartextOverride = true
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val serverA = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
+        val serverB = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
+        val relayAUrl = "ws://127.0.0.1:${serverA.localPort}"
+        val relayBUrl = "ws://127.0.0.1:${serverB.localPort}"
+        val signer = NostrSignerInternal(KeyPair())
+
+        val event1 = signer.sign(EventTemplate<Event>(TimeUtils.now(), 1, emptyArray(), "backoff-in-flight-1"))
+        val event2 = signer.sign(EventTemplate<Event>(TimeUtils.now(), 1, emptyArray(), "backoff-queued-2"))
+        val event3Overflow = signer.sign(EventTemplate<Event>(TimeUtils.now(), 1, emptyArray(), "backoff-overflow-3"))
+        val replayEvent = signer.sign(EventTemplate<Event>(TimeUtils.now(), 1, emptyArray(), "backoff-replayed-after-drain"))
+
+        val relayAFirstDisconnected = CompletableDeferred<Unit>()
+        val relayASecondConnected = CompletableDeferred<Unit>()
+        val relayASecondReqReceived = CompletableDeferred<String>()
+        val relayBFirstClosed = CompletableDeferred<Unit>()
+        val event1Entered = CompletableDeferred<Unit>()
+        val releaseEvent1 = CompletableDeferred<Unit>()
+        val replayDelivered = CompletableDeferred<String>()
+        val drainReleased = AtomicBoolean(false)
+        val reqSentBeforeDrainReleased = AtomicBoolean(false)
+
+        val serverAJob = scope.launch(Dispatchers.IO) {
+            val json = Json { ignoreUnknownKeys = true }
+            serverA.use { srv ->
+                // Connection 1: immediately drop after WS handshake so relayA enters normal backoff.
+                val sock1 = srv.accept()
+                sock1.use { s ->
+                    val input = s.getInputStream()
+                    val output = s.getOutputStream()
+                    writeWsHandshake(output, readHttpHeaders(input))
+                    readClientTextFrame(input)
+                }
+                relayAFirstDisconnected.complete(Unit)
+
+                // Connection 2: relayA wakes from backoff WHILE relayB's overflow is still latched!
+                val sock2 = srv.accept()
+                sock2.use { s ->
+                    val input = s.getInputStream()
+                    val output = s.getOutputStream()
+                    writeWsHandshake(output, readHttpHeaders(input))
+                    relayASecondConnected.complete(Unit)
+                    val reqMsg = readClientTextFrame(input) ?: return@use
+                    if (!drainReleased.get()) {
+                        reqSentBeforeDrainReleased.set(true)
+                    }
+                    val subId = json.parseToJsonElement(reqMsg).jsonArray[1].jsonPrimitive.content
+                    relayASecondReqReceived.complete(subId)
+                    writeServerTextFrame(output, """["EVENT","$subId",${replayEvent.toJson()}]""")
+                    replayDelivered.await()
+                }
+            }
+        }
+
+        val serverBJob = scope.launch(Dispatchers.IO) {
+            val json = Json { ignoreUnknownKeys = true }
+            serverB.use { srv ->
+                val sock1 = srv.accept()
+                sock1.use { s ->
+                    val input = s.getInputStream()
+                    val output = s.getOutputStream()
+                    writeWsHandshake(output, readHttpHeaders(input))
+                    val reqMsg = readClientTextFrame(input) ?: return@use
+                    val subId = json.parseToJsonElement(reqMsg).jsonArray[1].jsonPrimitive.content
+                    // Wait until relayA is in backoff, then overflow the shared subscription on relayB.
+                    relayAFirstDisconnected.await()
+                    writeServerTextFrame(output, """["EVENT","$subId",${event1.toJson()}]""")
+                    event1Entered.await()
+                    writeServerTextFrame(output, """["EVENT","$subId",${event2.toJson()}]""")
+                    writeServerTextFrame(output, """["EVENT","$subId",${event3Overflow.toJson()}]""")
+                    try {
+                        while (readClientTextFrame(input) != null) {
+                            // Wait for client close on overflow.
+                        }
+                    } catch (_: Throwable) {
+                        // Expected close.
+                    } finally {
+                        relayBFirstClosed.complete(Unit)
+                    }
+                }
+            }
+        }
+
+        val transport = KtorBridgeNostrTransport(scope = scope, subscriptionQueueCapacity = 1)
+        try {
+            transport.updateSubscription(
+                subscriptionId = "shared-backoff-sub",
+                relays = listOf(relayAUrl, relayBUrl),
+                filters = listOf(BridgeSubscriptionFilter(kinds = listOf(1))),
+                signer = null,
+            ) { ev ->
+                if (ev.id == event1.id && event1Entered.complete(Unit)) {
+                    releaseEvent1.await()
+                }
+                if (ev.id == replayEvent.id) {
+                    replayDelivered.complete(ev.id)
+                }
+            }
+
+            // 1. Wait for relayB to latch overflow AND relayA to reconnect from backoff while STILL overflowed.
+            withTimeout(10_000L) {
+                relayBFirstClosed.await()
+                relayASecondConnected.await()
+            }
+            assertTrue(
+                transport.isSubscriptionOverflowedForTest("shared-backoff-sub"),
+                "Subscription must still be overflowed when relayA reconnects from backoff",
+            )
+            assertFalse(
+                relayASecondReqReceived.isCompleted,
+                "relayA must NOT issue REQ while shared subscription is still latched in overflow recovery",
+            )
+
+            // 2. Release stalled event1 -> drain finishes, overflow clears, relayA issues REQ and replays event.
+            drainReleased.set(true)
+            releaseEvent1.complete(Unit)
+            assertEquals("shared-backoff-sub", withTimeout(10_000L) { relayASecondReqReceived.await() })
+            assertFalse(
+                reqSentBeforeDrainReleased.get(),
+                "relayA must only send REQ after overflow drain completes",
+            )
+            assertEquals(replayEvent.id, withTimeout(10_000L) { replayDelivered.await() })
+        } finally {
+            releaseEvent1.complete(Unit)
+            replayDelivered.complete("")
+            transport.close()
+            serverAJob.cancel()
+            serverBJob.cancel()
+            runCatching { serverA.close() }
+            runCatching { serverB.close() }
+            scope.cancel()
+            BridgeRelayUrlPolicy.allowLoopbackCleartextOverride = prevOverride
+        }
+    }
+
+    @Test
+    fun `removing an overflowed subscription with queued events unblocks shared-relay recovery for surviving subscriptions`(): Unit = runBlocking {
+        val signer = NostrSignerInternal(KeyPair())
+
+        // Part 1: Dispatcher-level terminal close unblocks both recovery owner and peer waiters
+        // when pendingCount > 0 without clearing overflowed or admitting post-close events.
+        val unitScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val unitEv1 = signer.sign(EventTemplate<Event>(TimeUtils.now(), 1, emptyArray(), "unit-close-1"))
+        val unitEv2 = signer.sign(EventTemplate<Event>(TimeUtils.now(), 1, emptyArray(), "unit-close-2"))
+        val unitEvPostClose = signer.sign(EventTemplate<Event>(TimeUtils.now(), 1, emptyArray(), "unit-close-post"))
+        val unitEv1Entered = CompletableDeferred<Unit>()
+        val unitReleaseEv1 = CompletableDeferred<Unit>()
+        val unitDispatcher = BridgeSubscriptionDispatcher(
+            scope = unitScope,
+            capacity = 4,
+            onEvent = { ev ->
+                if (ev.id == unitEv1.id && unitEv1Entered.complete(Unit)) {
+                    unitReleaseEv1.await()
+                }
+            },
+            onOverflow = {},
+        )
+        try {
+            assertTrue(unitDispatcher.tryEnqueue(unitEv1))
+            withTimeout(5_000L) { unitEv1Entered.await() }
+            assertTrue(unitDispatcher.tryEnqueue(unitEv2))
+            unitDispatcher.triggerOverflow()
+            val epoch1 = assertNotNull(unitDispatcher.currentOverflowEpochOrNull())
+
+            val ownerLatch = CountDownLatch(1)
+            val peerLatch = CountDownLatch(1)
+            unitDispatcher.onRecoveryOwnerAcquiredForTest = { tok -> if (tok == epoch1) ownerLatch.countDown() }
+            unitDispatcher.onPeerWaiterRegisteredForTest = { tok -> if (tok == epoch1) peerLatch.countDown() }
+
+            val ownerJob = launch(Dispatchers.IO) { unitDispatcher.awaitDrainedAndReset(expectedEpoch = epoch1) }
+            assertTrue(ownerLatch.await(5, TimeUnit.SECONDS))
+            val peerJob = launch(Dispatchers.IO) { unitDispatcher.awaitDrainedAndReset(expectedEpoch = epoch1) }
+            assertTrue(peerLatch.await(5, TimeUnit.SECONDS))
+
+            // Close while unitEv1 is still stalled AND unitEv2 is still queued (pendingCount == 2).
+            unitDispatcher.close()
+            withTimeout(5_000L) {
+                ownerJob.join()
+                peerJob.join()
+            }
+            assertTrue(unitDispatcher.isClosed())
+            assertTrue(unitDispatcher.isOverflowed(), "Terminal close must NOT reset overflow latch to false")
+            assertEquals(null, unitDispatcher.currentOverflowEpochOrNull())
+            assertFalse(unitDispatcher.tryEnqueue(unitEvPostClose), "Closed dispatcher must never admit events")
+        } finally {
+            unitReleaseEv1.complete(Unit)
+            unitDispatcher.close()
+            unitScope.cancel()
+        }
+
+        // Part 2: End-to-end shared-relay test — removing an overflowed subscription with queued
+        // events unblocks the shared relay loop so a surviving subscription reconnects and receives events.
+        val prevOverride = BridgeRelayUrlPolicy.allowLoopbackCleartextOverride
+        BridgeRelayUrlPolicy.allowLoopbackCleartextOverride = true
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val server = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
+        val relayUrl = "ws://127.0.0.1:${server.localPort}"
+
+        val overflowEv1 = signer.sign(EventTemplate<Event>(TimeUtils.now(), 1, emptyArray(), "shared-ovf-1"))
+        val overflowEv2 = signer.sign(EventTemplate<Event>(TimeUtils.now(), 1, emptyArray(), "shared-ovf-2"))
+        val overflowEv3 = signer.sign(EventTemplate<Event>(TimeUtils.now(), 1, emptyArray(), "shared-ovf-3"))
+        val survivorEv = signer.sign(EventTemplate<Event>(TimeUtils.now(), 1, emptyArray(), "shared-survivor-ok"))
+
+        val overflowEv1Entered = CompletableDeferred<Unit>()
+        val releaseOverflowEv1 = CompletableDeferred<Unit>()
+        val conn1Closed = CompletableDeferred<Unit>()
+        val survivorDelivered = CompletableDeferred<String>()
+        val conn2SubIds = CopyOnWriteArrayList<String>()
+
+        val serverJob = scope.launch(Dispatchers.IO) {
+            val json = Json { ignoreUnknownKeys = true }
+            server.use { srv ->
+                // Connection 1: wait for both subscriptions' REQs, then overflow sub-overflow.
+                val sock1 = srv.accept()
+                sock1.use { s ->
+                    val input = s.getInputStream()
+                    val output = s.getOutputStream()
+                    writeWsHandshake(output, readHttpHeaders(input))
+                    val seenSubs = mutableSetOf<String>()
+                    while (seenSubs.size < 2) {
+                        val msg = readClientTextFrame(input) ?: return@use
+                        val arr = json.parseToJsonElement(msg).jsonArray
+                        if (arr[0].jsonPrimitive.content == "REQ") {
+                            seenSubs += arr[1].jsonPrimitive.content
+                        }
+                    }
+                    writeServerTextFrame(output, """["EVENT","sub-overflow",${overflowEv1.toJson()}]""")
+                    overflowEv1Entered.await()
+                    writeServerTextFrame(output, """["EVENT","sub-overflow",${overflowEv2.toJson()}]""")
+                    writeServerTextFrame(output, """["EVENT","sub-overflow",${overflowEv3.toJson()}]""")
+                    try {
+                        while (readClientTextFrame(input) != null) {
+                            // Wait for client close on overflow.
+                        }
+                    } catch (_: Throwable) {
+                        // Expected close.
+                    } finally {
+                        conn1Closed.complete(Unit)
+                    }
+                }
+
+                // Connection 2: shared relay MUST unblock after removeSubscription("sub-overflow"),
+                // reconnect, re-issue REQ for sub-survivor, and deliver survivorEv.
+                val sock2 = srv.accept()
+                sock2.use { s ->
+                    val input = s.getInputStream()
+                    val output = s.getOutputStream()
+                    writeWsHandshake(output, readHttpHeaders(input))
+                    val reqMsg = readClientTextFrame(input) ?: return@use
+                    val arr = json.parseToJsonElement(reqMsg).jsonArray
+                    val subId = arr[1].jsonPrimitive.content
+                    conn2SubIds += subId
+                    writeServerTextFrame(output, """["EVENT","$subId",${survivorEv.toJson()}]""")
+                    survivorDelivered.await()
+                }
+            }
+        }
+
+        val transport = KtorBridgeNostrTransport(scope = scope, subscriptionQueueCapacity = 1)
+        try {
+            transport.updateSubscription(
+                subscriptionId = "sub-overflow",
+                relays = listOf(relayUrl),
+                filters = listOf(BridgeSubscriptionFilter(kinds = listOf(1))),
+                signer = null,
+            ) { ev ->
+                if (ev.id == overflowEv1.id && overflowEv1Entered.complete(Unit)) {
+                    releaseOverflowEv1.await()
+                }
+            }
+            transport.updateSubscription(
+                subscriptionId = "sub-survivor",
+                relays = listOf(relayUrl),
+                filters = listOf(BridgeSubscriptionFilter(kinds = listOf(1))),
+                signer = null,
+            ) { ev ->
+                if (ev.id == survivorEv.id) {
+                    survivorDelivered.complete(ev.id)
+                }
+            }
+
+            withTimeout(10_000L) {
+                overflowEv1Entered.await()
+                conn1Closed.await()
+            }
+            assertTrue(transport.isSubscriptionOverflowedForTest("sub-overflow"))
+
+            // Remove sub-overflow WITHOUT releasing overflowEv1 while sub-survivor retains the relay!
+            transport.removeSubscription("sub-overflow")
+
+            // Shared relay must unblock, reconnect, subscribe ONLY to sub-survivor, and deliver survivorEv.
+            assertEquals(survivorEv.id, withTimeout(10_000L) { survivorDelivered.await() })
+            assertEquals(listOf("sub-survivor"), conn2SubIds.toList())
+        } finally {
+            releaseOverflowEv1.complete(Unit)
+            survivorDelivered.complete("")
+            transport.close()
+            serverJob.cancel()
+            runCatching { server.close() }
+            scope.cancel()
+            BridgeRelayUrlPolicy.allowLoopbackCleartextOverride = prevOverride
         }
     }
 }
