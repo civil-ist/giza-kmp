@@ -729,10 +729,9 @@ class KtorBridgeNostrTransport(
         }
     }
 
-    private fun closeRelaySessionsForSubscription(subId: String) {
-        val spec = subscriptions[subId] ?: return
-        for (url in spec.relays) {
-            val key = RelayKey(url, spec.authPubkey)
+    private fun closeRelaySessionsFor(relays: Collection<String>, authPubkey: String) {
+        for (url in relays) {
+            val key = RelayKey(url, authPubkey)
             // Remove synchronously so peer relay read loops stop dispatching immediately even
             // before the asynchronous WebSocket close frame finishes tearing down the socket.
             val session = sessions.remove(key) ?: continue
@@ -744,20 +743,29 @@ class KtorBridgeNostrTransport(
         }
     }
 
+    private fun closeRelaySessionsForSubscription(subId: String) {
+        val spec = subscriptions[subId] ?: return
+        closeRelaySessionsFor(spec.relays, spec.authPubkey)
+    }
+
     private fun ensureDispatcher(subId: String): BridgeSubscriptionDispatcher =
         subscriptionDispatchers.computeIfAbsent(subId) {
-            BridgeSubscriptionDispatcher(
+            lateinit var created: BridgeSubscriptionDispatcher
+            created = BridgeSubscriptionDispatcher(
                 scope = scope,
                 capacity = subscriptionQueueCapacity,
                 onEvent = { event ->
+                    if (subscriptionDispatchers[subId] !== created) return@BridgeSubscriptionDispatcher
                     val spec = subscriptions[subId] ?: return@BridgeSubscriptionDispatcher
                     spec.onEvent(event)
                 },
                 onOverflow = {
+                    if (subscriptionDispatchers[subId] !== created) return@BridgeSubscriptionDispatcher
                     logger.w("Subscription $subId saturated (capacity=$subscriptionQueueCapacity); closing relay session for lossless catch-up replay")
                     closeRelaySessionsForSubscription(subId)
                 },
             )
+            created
         }
 
     internal fun isInboundFrameWithinLimit(byteCount: Long): Boolean = byteCount in 0..maxFrameBytes
@@ -1045,12 +1053,27 @@ class KtorBridgeNostrTransport(
         ).toSet()
         val authPub = signer?.pubKey?.lowercase().orEmpty()
         subscriptions[subscriptionId] = SubscriptionSpec(normalized, filters, authPub, onReconnect, onEvent)
-        ensureDispatcher(subscriptionId)
+        val dispatcher = ensureDispatcher(subscriptionId)
         ensureRelaysFor(normalized, signer = signer)
+        // If this subscription is currently latched in overflow recovery, never issue direct REQs
+        // onto already-connected relays (their replay would be dropped by the latched dispatcher).
+        // Instead displace every session in the updated relay set so all loops join the existing
+        // drain and issue REQ only after recovery resets.
+        if (dispatcher.currentOverflowEpochOrNull() != null) {
+            closeRelaySessionsFor(normalized, authPub)
+            return
+        }
         for (url in normalized) {
             val key = RelayKey(url, authPub)
             val session = sessions[key] ?: continue
+            if (dispatcher.currentOverflowEpochOrNull() != null) {
+                closeRelaySessionsFor(normalized, authPub)
+                return
+            }
             runCatching { sendReq(key, session, subscriptionId, filters) }
+        }
+        if (dispatcher.currentOverflowEpochOrNull() != null) {
+            closeRelaySessionsFor(normalized, authPub)
         }
     }
 
@@ -1068,7 +1091,9 @@ class KtorBridgeNostrTransport(
             if (session != null) {
                 runCatching {
                     sendLocks.computeIfAbsent(key) { Mutex() }.withLock {
-                        session.send(Frame.Text(closeWire))
+                        if (!subscriptions.containsKey(subscriptionId)) {
+                            session.send(Frame.Text(closeWire))
+                        }
                     }
                 }
             }

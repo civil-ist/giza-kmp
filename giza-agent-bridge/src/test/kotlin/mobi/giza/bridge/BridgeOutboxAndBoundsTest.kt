@@ -2470,4 +2470,203 @@ class BridgeOutboxAndBoundsTest {
             BridgeRelayUrlPolicy.allowLoopbackCleartextOverride = prevOverride
         }
     }
+
+    @Test
+    fun `updating an overflowed subscription onto an already-connected relay displaces it and replays after drain`(): Unit = runBlocking {
+        val prevOverride = BridgeRelayUrlPolicy.allowLoopbackCleartextOverride
+        BridgeRelayUrlPolicy.allowLoopbackCleartextOverride = true
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val serverA = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
+        val serverB = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
+        val relayAUrl = "ws://127.0.0.1:${serverA.localPort}"
+        val relayBUrl = "ws://127.0.0.1:${serverB.localPort}"
+        val signer = NostrSignerInternal(KeyPair())
+
+        val ev1 = signer.sign(EventTemplate<Event>(TimeUtils.now(), 1, emptyArray(), "expand-ovf-1"))
+        val ev2 = signer.sign(EventTemplate<Event>(TimeUtils.now(), 1, emptyArray(), "expand-ovf-2"))
+        val ev3 = signer.sign(EventTemplate<Event>(TimeUtils.now(), 1, emptyArray(), "expand-ovf-3"))
+        val relayBReplayEvent = signer.sign(EventTemplate<Event>(TimeUtils.now(), 1, emptyArray(), "expand-relayB-replay"))
+        val survivingEvent = signer.sign(EventTemplate<Event>(TimeUtils.now(), 1, emptyArray(), "surviving-sub-event"))
+
+        val ev1Entered = CompletableDeferred<Unit>()
+        val releaseEv1 = CompletableDeferred<Unit>()
+        val relayAConn1Closed = CompletableDeferred<Unit>()
+        val relayBConn1Ready = CompletableDeferred<Unit>()
+        val relayBConn1Closed = CompletableDeferred<Unit>()
+        val relayBConn2ExpandedReq = CompletableDeferred<Unit>()
+        val relayBReplayDelivered = CompletableDeferred<String>()
+        val survivingDelivered = CompletableDeferred<String>()
+        val drainReleased = AtomicBoolean(false)
+        val reqSentToRelayBConn1ForExpandingSub = AtomicBoolean(false)
+        val reqSentToRelayBConn2BeforeDrain = AtomicBoolean(false)
+
+        val serverAJob = scope.launch(Dispatchers.IO) {
+            val json = Json { ignoreUnknownKeys = true }
+            serverA.use { srv ->
+                val sock1 = srv.accept()
+                sock1.use { s ->
+                    val input = s.getInputStream()
+                    val output = s.getOutputStream()
+                    writeWsHandshake(output, readHttpHeaders(input))
+                    val reqMsg = readClientTextFrame(input) ?: return@use
+                    val subId = json.parseToJsonElement(reqMsg).jsonArray[1].jsonPrimitive.content
+                    writeServerTextFrame(output, """["EVENT","$subId",${ev1.toJson()}]""")
+                    ev1Entered.await()
+                    writeServerTextFrame(output, """["EVENT","$subId",${ev2.toJson()}]""")
+                    writeServerTextFrame(output, """["EVENT","$subId",${ev3.toJson()}]""")
+                    try {
+                        while (readClientTextFrame(input) != null) {
+                            // Wait for client close on overflow.
+                        }
+                    } catch (_: Throwable) {
+                        // Expected close.
+                    } finally {
+                        relayAConn1Closed.complete(Unit)
+                    }
+                }
+            }
+        }
+
+        val serverBJob = scope.launch(Dispatchers.IO) {
+            val json = Json { ignoreUnknownKeys = true }
+            serverB.use { srv ->
+                // Connection 1: already connected via surviving-sub. If updateSubscription mistakenly
+                // sends REQ for expanding-sub on this connection while overflow is latched, replay
+                // immediately (which would be dropped by the latched dispatcher!).
+                val sock1 = srv.accept()
+                sock1.use { s ->
+                    val input = s.getInputStream()
+                    val output = s.getOutputStream()
+                    writeWsHandshake(output, readHttpHeaders(input))
+                    val firstReq = readClientTextFrame(input) ?: return@use
+                    assertEquals("surviving-sub", json.parseToJsonElement(firstReq).jsonArray[1].jsonPrimitive.content)
+                    relayBConn1Ready.complete(Unit)
+                    try {
+                        while (true) {
+                            val msg = readClientTextFrame(input) ?: break
+                            val arr = json.parseToJsonElement(msg).jsonArray
+                            if (arr[0].jsonPrimitive.content == "REQ" && arr[1].jsonPrimitive.content == "expanding-sub") {
+                                reqSentToRelayBConn1ForExpandingSub.set(true)
+                                writeServerTextFrame(output, """["EVENT","expanding-sub",${relayBReplayEvent.toJson()}]""")
+                            }
+                        }
+                    } catch (_: Throwable) {
+                        // Expected displacement close when updateSubscription expands onto relayB.
+                    } finally {
+                        relayBConn1Closed.complete(Unit)
+                    }
+                }
+
+                // Connection 2: relayB must reconnect ONLY after expanding-sub drains and resets,
+                // then resubscribe both surviving-sub and expanding-sub and deliver both replays.
+                val sock2 = srv.accept()
+                sock2.use { s ->
+                    val input = s.getInputStream()
+                    val output = s.getOutputStream()
+                    writeWsHandshake(output, readHttpHeaders(input))
+                    val seenSubs = mutableSetOf<String>()
+                    while (seenSubs.size < 2) {
+                        val msg = readClientTextFrame(input) ?: return@use
+                        val arr = json.parseToJsonElement(msg).jsonArray
+                        if (arr[0].jsonPrimitive.content == "REQ") {
+                            val subId = arr[1].jsonPrimitive.content
+                            seenSubs += subId
+                            if (subId == "expanding-sub") {
+                                if (!drainReleased.get()) {
+                                    reqSentToRelayBConn2BeforeDrain.set(true)
+                                }
+                                relayBConn2ExpandedReq.complete(Unit)
+                                writeServerTextFrame(output, """["EVENT","expanding-sub",${relayBReplayEvent.toJson()}]""")
+                            } else if (subId == "surviving-sub") {
+                                writeServerTextFrame(output, """["EVENT","surviving-sub",${survivingEvent.toJson()}]""")
+                            }
+                        }
+                    }
+                    relayBReplayDelivered.await()
+                    survivingDelivered.await()
+                }
+            }
+        }
+
+        val transport = KtorBridgeNostrTransport(scope = scope, subscriptionQueueCapacity = 1)
+        try {
+            // 1. Keep relayB connected via a surviving subscription.
+            transport.updateSubscription(
+                subscriptionId = "surviving-sub",
+                relays = listOf(relayBUrl),
+                filters = listOf(BridgeSubscriptionFilter(kinds = listOf(1))),
+                signer = null,
+            ) { ev ->
+                if (ev.id == survivingEvent.id) {
+                    survivingDelivered.complete(ev.id)
+                }
+            }
+            withTimeout(10_000L) { relayBConn1Ready.await() }
+
+            // 2. Start expanding-sub on relayA only and overflow it while ev1 stalls the worker.
+            val expandingHandler: suspend (Event) -> Unit = { ev ->
+                if (ev.id == ev1.id && ev1Entered.complete(Unit)) {
+                    releaseEv1.await()
+                }
+                if (ev.id == relayBReplayEvent.id) {
+                    relayBReplayDelivered.complete(ev.id)
+                }
+            }
+            transport.updateSubscription(
+                subscriptionId = "expanding-sub",
+                relays = listOf(relayAUrl),
+                filters = listOf(BridgeSubscriptionFilter(kinds = listOf(1))),
+                signer = null,
+                onEvent = expandingHandler,
+            )
+            withTimeout(10_000L) {
+                ev1Entered.await()
+                relayAConn1Closed.await()
+            }
+            assertTrue(transport.isSubscriptionOverflowedForTest("expanding-sub"))
+            assertFalse(relayBConn1Closed.isCompleted, "relayB should still be connected before subscription expands")
+
+            // 3. Expand overflowed expanding-sub onto already-connected relayB BEFORE releasing ev1.
+            transport.updateSubscription(
+                subscriptionId = "expanding-sub",
+                relays = listOf(relayAUrl, relayBUrl),
+                filters = listOf(BridgeSubscriptionFilter(kinds = listOf(1))),
+                signer = null,
+                onEvent = expandingHandler,
+            )
+
+            // relayB's existing session must be displaced WITHOUT receiving a premature REQ for expanding-sub.
+            withTimeout(10_000L) { relayBConn1Closed.await() }
+            assertFalse(
+                reqSentToRelayBConn1ForExpandingSub.get(),
+                "updateSubscription must NOT send REQ onto already-connected relayB while overflowed",
+            )
+            assertFalse(
+                relayBConn2ExpandedReq.isCompleted,
+                "relayB must wait for expanding-sub drain before issuing REQ on reconnect",
+            )
+
+            // 4. Release ev1 -> drain finishes, overflow clears, relayB reconnects and replays both subs cleanly.
+            drainReleased.set(true)
+            releaseEv1.complete(Unit)
+            withTimeout(10_000L) { relayBConn2ExpandedReq.await() }
+            assertFalse(
+                reqSentToRelayBConn2BeforeDrain.get(),
+                "relayB reconnect REQ must only be sent after overflow drain completes",
+            )
+            assertEquals(relayBReplayEvent.id, withTimeout(10_000L) { relayBReplayDelivered.await() })
+            assertEquals(survivingEvent.id, withTimeout(10_000L) { survivingDelivered.await() })
+        } finally {
+            releaseEv1.complete(Unit)
+            relayBReplayDelivered.complete("")
+            survivingDelivered.complete("")
+            transport.close()
+            serverAJob.cancel()
+            serverBJob.cancel()
+            runCatching { serverA.close() }
+            runCatching { serverB.close() }
+            scope.cancel()
+            BridgeRelayUrlPolicy.allowLoopbackCleartextOverride = prevOverride
+        }
+    }
 }
