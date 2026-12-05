@@ -42,6 +42,8 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import mobi.giza.compose.extensions.exporterSecret
 import mobi.giza.compose.managers.roomId
 import mobi.giza.compose.managers.routingId
@@ -866,6 +868,651 @@ class BridgeResidualHardeningTest {
             assertFailsWith<IllegalStateException> {
                 rotatedFrostEngine.approveDkg(dkgSessionId)
             }
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    /**
+     * PR #34 pr-gpt P1: Legacy `bridge-state.json` containing only MLS groups/rooms (no
+     * `owner_pubkey`, no bundles, no prompts) must still detect old-identity ownership from the
+     * group's own leaf (quarantining on rotation, stamping cleanly on same-identity upgrade), and
+     * unproven legacy state with no verifiable owner must fail closed by quarantining.
+     */
+    @Test
+    fun `legacy groups-only and unproven legacy state are quarantined on key rotation`(): Unit = runBlocking {
+        val groupsOnlyDir = Files.createTempDirectory("giza-bridge-r2-groups-only-")
+        val unprovenDir = Files.createTempDirectory("giza-bridge-r2-unproven-")
+        try {
+            val oldKey = KeyPair()
+            val oldSigner = NostrSignerInternal(oldKey)
+            val oldPub = oldSigner.pubKey.lowercase()
+            val newKey = KeyPair()
+            val newPub = newKey.pubKey.toHexKey().lowercase()
+            val peer = NostrSignerInternal(KeyPair())
+            val relay = "wss://relay.twentyone.ist"
+
+            // 1. Build a real MLS group owned by `oldSigner` and persist a legacy `bridge-state.json`
+            //    with ONLY `groups` and `rooms` (no `owner_pubkey`, no bundles, no prompts).
+            val oldGroup = CurrentProfileGroupFactory.createGroup(
+                signer = oldSigner,
+                nostrGroupId = RandomInstance.bytes(32),
+                relays = listOf(relay),
+                profile = GroupProfileV1(name = "Legacy Group", description = ""),
+            )
+            val routingId = oldGroup.routingId().lowercase()
+            val roomId = oldGroup.roomId().lowercase()
+            val rawLegacyStore = BridgeMlsStateStore(groupsOnlyDir)
+            rawLegacyStore.save(routingId, oldGroup.saveState().encodeTls())
+            rawLegacyStore.saveRoomMapping(StoredRoomMapping(routingId, roomId, isDm = false, relays = listOf(relay)))
+            assertNull(rawLegacyStore.ownerPubkey())
+            assertTrue(rawLegacyStore.allBundles().isEmpty())
+
+            // 1a. Same-identity upgrade MUST preserve the group and stamp `owner_pubkey = oldPub`.
+            val sameIdCopyDir = Files.createTempDirectory("giza-bridge-r2-groups-same-")
+            try {
+                Files.copy(groupsOnlyDir.resolve("bridge-state.json"), sameIdCopyDir.resolve("bridge-state.json"))
+                val sameIdStore = BridgeMlsStateStore(sameIdCopyDir, ownerPubkey = oldPub)
+                assertNull(sameIdStore.quarantinedIdentityDir, "Same-identity legacy groups-only upgrade must not quarantine")
+                assertEquals(oldPub, sameIdStore.ownerPubkey())
+                assertEquals(1, sameIdStore.allRooms().size)
+            } finally {
+                sameIdCopyDir.toFile().deleteRecursively()
+            }
+
+            // 1b. Rotated identity MUST detect `oldPub` from the MLS group leaf and quarantine!
+            val rotatedConfig = BridgeProfileConfig(
+                name = "rot-groups-only",
+                privateKeyHex = newKey.privKey!!.toHexKey(),
+                relays = listOf(relay),
+                allowedUsersHex = setOf(peer.pubKey.lowercase()),
+                allowedGroupsHex = emptySet(),
+                stateDir = groupsOnlyDir,
+            )
+            val rotatedEngine = BridgeProfileEngine(
+                config = rotatedConfig,
+                transport = ScriptedTransport(),
+                onInboundMessage = { true },
+            )
+            val qDir = assertNotNull(
+                rotatedEngine.stateStore.quarantinedIdentityDir,
+                "Groups-only legacy state must be quarantined on key rotation",
+            )
+            assertTrue(Files.isRegularFile(qDir.resolve("bridge-state.json")))
+            assertEquals(newPub, rotatedEngine.stateStore.ownerPubkey())
+            assertTrue(rotatedEngine.stateStore.allRooms().isEmpty(), "Old-identity rooms must not survive rotation")
+            assertTrue(rotatedEngine.stateStore.listGroups().isEmpty(), "Old-identity MLS groups must not survive rotation")
+
+            // 2. Unproven legacy state (rooms only, no owner_pubkey, no groups, no bundles) MUST fail closed.
+            val unprovenRawStore = BridgeMlsStateStore(unprovenDir)
+            unprovenRawStore.saveRoomMapping(
+                StoredRoomMapping(routingId = "aa".repeat(32), roomId = "bb".repeat(32), isDm = true, relays = listOf(relay)),
+            )
+            val unprovenChecked = BridgeMlsStateStore(unprovenDir, ownerPubkey = newPub)
+            assertNotNull(
+                unprovenChecked.quarantinedIdentityDir,
+                "Non-empty legacy state whose ownership cannot be proven must fail closed and quarantine",
+            )
+            assertTrue(unprovenChecked.allRooms().isEmpty())
+            assertEquals(newPub, unprovenChecked.ownerPubkey())
+        } finally {
+            groupsOnlyDir.toFile().deleteRecursively()
+            unprovenDir.toFile().deleteRecursively()
+        }
+    }
+
+    /**
+     * PR #34 pr-kimi P1 #1: Identity quarantine must be crash-resumable across EVERY interruption
+     * prefix (after journal write, after moving owner-bearing files before `inbound-outbox.json`,
+     * after moving `inbound-outbox.json`, after moving `frost-state.json`) so no surviving legacy
+     * outbox/FROST/history file can ever be imported under the replacement identity.
+     */
+    @Test
+    fun `identity quarantine is crash-resumable across every file-move interruption prefix`(): Unit = runBlocking {
+        class SimulatedQuarantineCrash : Error("simulated crash during identity quarantine")
+
+        val oldKey = KeyPair()
+        val newKey = KeyPair()
+        val kemal = NostrSignerInternal(KeyPair())
+        val kemalHex = kemal.pubKey.lowercase()
+        val relay = "wss://relay.twentyone.ist"
+        val json = Json { ignoreUnknownKeys = true }
+
+        val stages = listOf(
+            "__journal__",
+            "bridge-state.json",
+            "inbound-delivery-state.json",
+            "inbound-outbox.json",
+            "frost-state.json",
+        )
+        for (crashStage in stages) {
+            val tempDir = Files.createTempDirectory("giza-bridge-quarantine-crash-$crashStage-")
+            try {
+                // Seed a full old-identity directory including legacy `inbound-outbox.json` carrying
+                // a settled approval delivery that must NEVER leak into the new identity.
+                val oldConfig = BridgeProfileConfig(
+                    name = "crash-rot-agent",
+                    privateKeyHex = oldKey.privKey!!.toHexKey(),
+                    relays = listOf(relay),
+                    allowedUsersHex = setOf(kemalHex),
+                    allowedGroupsHex = emptySet(),
+                    stateDir = tempDir,
+                )
+                val oldEngine = BridgeProfileEngine(
+                    config = oldConfig,
+                    transport = ScriptedTransport(),
+                    onInboundMessage = { true },
+                )
+                oldEngine.prepareStart()
+                oldEngine.stateStore.markEventProcessed("11".repeat(32))
+                oldEngine.frostStore.saveDkg(
+                    StoredDkgSession(
+                        id = "22".repeat(32),
+                        transport = BridgeFrostTransportKind.NIP17,
+                        chatRoomId = "old-room",
+                        coordinatorPubkey = oldEngine.pubkeyHex,
+                        threshold = 2,
+                        participants = listOf(oldEngine.pubkeyHex, kemalHex).sorted(),
+                        hostPublicKey = oldEngine.frostEngine.hostPublicKeyHex,
+                        round1Random = "33".repeat(32),
+                        round2AuxRandom = "44".repeat(32),
+                        approved = true,
+                        stage = BridgeDkgStage.COLLECTING_HOST_KEYS,
+                    ),
+                )
+                oldEngine.historyStore.record(
+                    BridgeStoredMessage(
+                        roomId = "55".repeat(32),
+                        routingId = "66".repeat(32),
+                        isDm = true,
+                        eventId = "77".repeat(32),
+                        senderPubkey = kemalHex,
+                        createdAt = TimeUtils.now(),
+                        text = "old history",
+                    ),
+                )
+                oldEngine.stop()
+
+                // Write a surviving legacy `inbound-outbox.json` with an old approval delivery.
+                val oldApprovalDelivery = BridgeInboundMessage(
+                    profile = "crash-rot-agent",
+                    roomId = "55".repeat(32),
+                    routingId = "66".repeat(32),
+                    isDm = true,
+                    senderPubkey = kemalHex,
+                    eventId = "88".repeat(32),
+                    createdAt = TimeUtils.now(),
+                    text = "once",
+                    approvalReply = BridgeApprovalReply(
+                        requestId = "req-old-approval",
+                        choice = "once",
+                        targetPubkey = oldEngine.pubkeyHex,
+                        promptEventId = "99".repeat(32),
+                        commandHash = "aa".repeat(32),
+                    ),
+                )
+                Files.writeString(
+                    tempDir.resolve("inbound-outbox.json"),
+                    json.encodeToString(listOf(oldApprovalDelivery)),
+                )
+
+                val newPub = newKey.pubKey.toHexKey().lowercase()
+                val siblingFiles = listOf(
+                    tempDir.resolve("frost-state.json"),
+                    tempDir.resolve("message-history.json"),
+                )
+
+                // Simulate crash right at `crashStage` during quarantine.
+                assertFailsWith<SimulatedQuarantineCrash> {
+                    BridgeMlsStateStore(
+                        stateDir = tempDir,
+                        ownerPubkey = newPub,
+                        quarantineSiblingStateFiles = siblingFiles,
+                        onQuarantineProgressForTest = { stage, _ ->
+                            if (stage == crashStage) throw SimulatedQuarantineCrash()
+                        },
+                    )
+                }
+                assertTrue(
+                    Files.exists(tempDir.resolve(".identity-quarantine-journal.json")),
+                    "Durable quarantine journal must still exist after crash at $crashStage",
+                )
+
+                // Cold restart with the replacement identity MUST resume quarantine before loading
+                // or migrating `inbound-outbox.json`, leaving zero old-identity artifacts active.
+                val newConfig = oldConfig.copy(privateKeyHex = newKey.privKey!!.toHexKey())
+                val delivered = CopyOnWriteArrayList<BridgeInboundMessage>()
+                val restarted = BridgeProfileEngine(
+                    config = newConfig,
+                    transport = ScriptedTransport(),
+                    onInboundMessage = { delivered += it; true },
+                )
+                val qDir = assertNotNull(
+                    restarted.stateStore.quarantinedIdentityDir,
+                    "Restart after crash at $crashStage must report resumed quarantine directory",
+                )
+                assertFalse(
+                    Files.exists(tempDir.resolve(".identity-quarantine-journal.json")),
+                    "Journal must be cleared once resumed quarantine finishes (stage=$crashStage)",
+                )
+                for (expected in listOf(
+                    "bridge-state.json",
+                    "inbound-delivery-state.json",
+                    "inbound-outbox.json",
+                    "frost-state.json",
+                    "message-history.json",
+                )) {
+                    assertTrue(
+                        Files.isRegularFile(qDir.resolve(expected)),
+                        "Expected $expected in quarantine dir after resuming crash at $crashStage",
+                    )
+                }
+                assertTrue(
+                    restarted.stateStore.pendingInboundDeliveries().isEmpty(),
+                    "Old inbound-outbox.json must NEVER be imported after crash at $crashStage",
+                )
+                assertEquals(0, restarted.flushPendingInboundDeliveries())
+                assertTrue(delivered.isEmpty())
+                assertTrue(restarted.frostStore.allDkg().isEmpty())
+                assertTrue(restarted.historyStore.query("55".repeat(32), limit = 10).messages.isEmpty())
+            } finally {
+                tempDir.toFile().deleteRecursively()
+            }
+        }
+    }
+
+    /**
+     * PR #34 pr-kimi P1 #2: Persisted MARMOT and NIP-17 ceremony messages in the outbound outbox
+     * must be bound to their DKG/FROST session and revalidated against current identity, host key,
+     * coordinator, and ALL participants before every replay — dropping rows even for still-allowed
+     * recipients when another participant or the coordinator was revoked.
+     */
+    @Test
+    fun `outbox replay drops persisted MARMOT and NIP-17 ceremony messages when any participant is revoked`(): Unit = runBlocking {
+        val tempDirNip17 = Files.createTempDirectory("giza-bridge-outbox-ceremony-nip17-")
+        val tempDirMarmot = Files.createTempDirectory("giza-bridge-outbox-ceremony-marmot-")
+        try {
+            val agentKey = KeyPair()
+            val peerAllowed = NostrSignerInternal(KeyPair())
+            val peerRevoked = NostrSignerInternal(KeyPair())
+            val allowedHex = peerAllowed.pubKey.lowercase()
+            val revokedHex = peerRevoked.pubKey.lowercase()
+            val relay = "wss://relay.twentyone.ist"
+
+            // Part A: 3-party NIP-17 DKG where `peerRevoked` is revoked on reload while `peerAllowed`
+            // remains allowlisted -> BOTH queued NIP-17 gift wraps (including the one to `peerAllowed`)
+            // MUST be dropped on flush!
+            val nip17Config = BridgeProfileConfig(
+                name = "nip17-outbox-agent",
+                privateKeyHex = agentKey.privKey!!.toHexKey(),
+                relays = listOf(relay),
+                allowedUsersHex = setOf(allowedHex, revokedHex),
+                allowedGroupsHex = emptySet(),
+                stateDir = tempDirNip17,
+            )
+            val failTransport1 = ScriptedTransport().apply {
+                publishHandler = { _, targets ->
+                    BridgePublishOutcome(
+                        acceptedCount = 0,
+                        relayResults = targets.map {
+                            BridgeRelayPublishResult(it, BridgeRelayPublishStatus.RETRYABLE_FAILURE, "rate-limited")
+                        },
+                    )
+                }
+            }
+            val engine1 = BridgeProfileEngine(
+                config = nip17Config,
+                transport = failTransport1,
+                onInboundMessage = { true },
+            )
+            val dkgNip17 = engine1.proposeDkg(
+                transportKind = BridgeFrostTransportKind.NIP17,
+                chatRoomId = "nip17-3party",
+                threshold = 2,
+                participantPubkeys = setOf(allowedHex, revokedHex),
+            )
+            assertTrue(
+                engine1.stateStore.pendingPublishes().any { it.ceremonyDkgSessionId == dkgNip17.id },
+                "Queued NIP-17 ceremony rows must record ceremonyDkgSessionId",
+            )
+            // Verify at least one queued wrap targets the still-allowed peer.
+            assertTrue(
+                engine1.stateStore.pendingPublishes().any { row ->
+                    Event.fromJsonOrNull(row.eventJson)?.tags?.any { it.size >= 2 && it[0] == "p" && it[1].equals(allowedHex, ignoreCase = true) } == true
+                },
+            )
+            engine1.stop()
+
+            val nip17ReloadedTransport = ScriptedTransport()
+            val engine1Reloaded = BridgeProfileEngine(
+                config = nip17Config.copy(allowedUsersHex = setOf(allowedHex)),
+                transport = nip17ReloadedTransport,
+                onInboundMessage = { true },
+            )
+            assertEquals(0, engine1Reloaded.flushPendingPublishes())
+            assertTrue(
+                nip17ReloadedTransport.published.isEmpty(),
+                "Outbox replay must drop ALL queued NIP-17 ceremony wraps (even to still-allowed peers) once a participant is revoked",
+            )
+            assertTrue(engine1Reloaded.stateStore.pendingPublishes().isEmpty())
+
+            // Part B: MARMOT group DKG proposal queued in outbox -> must be dropped on reload when a
+            // participant in the ceremony is revoked!
+            val marmotConfig = BridgeProfileConfig(
+                name = "marmot-outbox-agent",
+                privateKeyHex = agentKey.privKey!!.toHexKey(),
+                relays = listOf(relay),
+                allowedUsersHex = setOf(allowedHex, revokedHex),
+                allowedGroupsHex = emptySet(),
+                stateDir = tempDirMarmot,
+            )
+            val marmotTransport1 = ScriptedTransport()
+            val marmotEngine1 = BridgeProfileEngine(
+                config = marmotConfig,
+                transport = marmotTransport1,
+                onInboundMessage = { true },
+            )
+            val kp = assertNotNull(marmotEngine1.ensureActiveKeyPackage())
+            val group = CurrentProfileGroupFactory.createGroup(
+                signer = peerAllowed,
+                nostrGroupId = RandomInstance.bytes(32),
+                relays = listOf(relay),
+                profile = GroupProfileV1(name = "Marmot Ceremony Room", description = ""),
+            )
+            val add = group.addMember(kp.decodedKeyPackageTlsBytes())
+            val marmotRoomId = group.roomId().lowercase()
+            assertNotNull(
+                marmotEngine1.handleGiftWrap(
+                    buildGiftWrappedWelcome(
+                        inviter = peerAllowed,
+                        recipientPubkey = marmotEngine1.pubkeyHex,
+                        welcomeBytes = add.welcomeBytes!!,
+                        keyPackageEventId = kp.id,
+                        relays = listOf(relay),
+                    ),
+                ),
+            )
+            marmotEngine1.flushPendingPublishes()
+            // Now force transient outage so the MARMOT DKG GroupEvent stays queued in outbox.
+            marmotTransport1.publishHandler = { _, targets ->
+                BridgePublishOutcome(
+                    acceptedCount = 0,
+                    relayResults = targets.map {
+                        BridgeRelayPublishResult(it, BridgeRelayPublishStatus.RETRYABLE_FAILURE, "outage")
+                    },
+                )
+            }
+            val dkgMarmot = marmotEngine1.proposeDkg(
+                transportKind = BridgeFrostTransportKind.MARMOT,
+                chatRoomId = marmotRoomId,
+                threshold = 2,
+                participantPubkeys = setOf(allowedHex, revokedHex),
+            )
+            assertTrue(
+                marmotEngine1.stateStore.pendingPublishes().any { it.ceremonyDkgSessionId == dkgMarmot.id },
+                "Queued MARMOT ceremony GroupEvent must record ceremonyDkgSessionId",
+            )
+            marmotEngine1.stop()
+
+            val marmotReloadedTransport = ScriptedTransport()
+            val marmotEngineReloaded = BridgeProfileEngine(
+                config = marmotConfig.copy(allowedUsersHex = setOf(allowedHex)),
+                transport = marmotReloadedTransport,
+                onInboundMessage = { true },
+            )
+            assertEquals(0, marmotEngineReloaded.flushPendingPublishes())
+            assertTrue(
+                marmotReloadedTransport.published.isEmpty(),
+                "Outbox replay must drop queued MARMOT ceremony GroupEvents once a participant is revoked",
+            )
+            assertTrue(marmotEngineReloaded.stateStore.pendingPublishes().isEmpty())
+        } finally {
+            tempDirNip17.toFile().deleteRecursively()
+            tempDirMarmot.toFile().deleteRecursively()
+        }
+    }
+
+    /**
+     * PR #34 pr-kimi P1 #3: Stashed pre-proposal DKG/FROST rumors (e.g. FAILURE or DECLINE) from
+     * a sender who is later revoked must be dropped during backlog replay on an allowed proposal /
+     * re-proposal so a revoked sender cannot terminally fail a session.
+     */
+    @Test
+    fun `backlog replay drops stashed DKG and FROST failure or decline rumors from revoked senders`(): Unit = runBlocking {
+        val tempDir = Files.createTempDirectory("giza-bridge-backlog-revoked-")
+        try {
+            val selfKey = KeyPair()
+            val selfPub = selfKey.pubKey.toHexKey().lowercase()
+            val peerAllowedKey = KeyPair()
+            val peerAllowedPub = peerAllowedKey.pubKey.toHexKey().lowercase()
+            val peerRevokedKey = KeyPair()
+            val peerRevokedPub = peerRevokedKey.pubKey.toHexKey().lowercase()
+            val now = TimeUtils.now()
+            val roomId = listOf(selfPub, peerAllowedPub).sorted().joinToString(":")
+
+            // 1. Pre-revocation: stash DKG_FAILURE and FROST_FAILURE/FROST_DECLINE rumors from
+            //    `peerRevoked` into the persisted BridgeFrostStore.
+            val dkgSessionId = RandomInstance.bytes(32).toHexKey()
+            val frostSessionId = RandomInstance.bytes(32).toHexKey()
+            val preStore = BridgeFrostStore(tempDir)
+            val stashedDkgFailure = RumorAssembler.assembleRumor(
+                pubKey = peerRevokedPub,
+                ev = EventTemplate<Event>(
+                    createdAt = now,
+                    kind = BridgeFrostProtocol.DKG_FAILURE,
+                    tags = BridgeFrostProtocol.assembleDkgTags(
+                        sessionId = dkgSessionId,
+                        recipients = listOf(selfPub, peerAllowedPub),
+                    ) + arrayOf(
+                        BridgeProfileEngine.EXPIRATION_TAG_NAME,
+                        (now + BridgeProfileEngine.CEREMONY_EXPIRY_FLOOR_SECONDS).toString(),
+                    ),
+                    content = "malicious-revoked-abort",
+                ),
+            )
+            assertTrue(
+                preStore.stashPendingDkg(
+                    dkgSessionId,
+                    StoredPendingRumor(BridgeFrostTransportKind.NIP17, roomId, stashedDkgFailure.toJson(), receivedAt = now),
+                ),
+            )
+
+            // Also persist a completed 2-party DKG between [self, peerAllowed] + stash FROST_FAILURE
+            // and FROST_DECLINE from `peerRevoked` for `frostSessionId`.
+            val completedDkgId = RandomInstance.bytes(32).toHexKey()
+            val selfHostPub = BridgeFrostProtocol.deriveHostPublicKey(selfKey.privKey!!).value.toByteArray().toHexKey()
+            val allowedHostPub = BridgeFrostProtocol.deriveHostPublicKey(peerAllowedKey.privKey!!).value.toByteArray().toHexKey()
+            val completedDkg = StoredDkgSession(
+                id = completedDkgId,
+                transport = BridgeFrostTransportKind.NIP17,
+                chatRoomId = roomId,
+                coordinatorPubkey = peerAllowedPub,
+                threshold = 2,
+                participants = listOf(selfPub, peerAllowedPub).sorted(),
+                hostPublicKey = selfHostPub,
+                round1Random = "11".repeat(32),
+                round2AuxRandom = "22".repeat(32),
+                approved = true,
+                stage = BridgeDkgStage.COMPLETE,
+                hostKeys = mapOf(selfPub to selfHostPub, peerAllowedPub to allowedHostPub),
+                thresholdPublicKey = selfHostPub,
+                secretShare = selfKey.privKey!!.toHexKey(),
+                publicShares = listOf(selfHostPub, allowedHostPub),
+                derivedRoomId = "33".repeat(32),
+            )
+            preStore.saveDkg(completedDkg)
+            val stashedFrostFailure = RumorAssembler.assembleRumor(
+                pubKey = peerRevokedPub,
+                ev = EventTemplate<Event>(
+                    createdAt = now,
+                    kind = BridgeFrostProtocol.FROST_FAILURE,
+                    tags = BridgeFrostProtocol.assembleFrostTags(
+                        sessionId = frostSessionId,
+                        recipients = listOf(selfPub, peerAllowedPub),
+                    ) + arrayOf(
+                        BridgeProfileEngine.EXPIRATION_TAG_NAME,
+                        (now + BridgeProfileEngine.SIGNING_EXPIRY_FLOOR_SECONDS).toString(),
+                    ),
+                    content = "revoked-frost-abort",
+                ),
+            )
+            val stashedFrostDecline = RumorAssembler.assembleRumor(
+                pubKey = peerRevokedPub,
+                ev = EventTemplate<Event>(
+                    createdAt = now,
+                    kind = BridgeFrostProtocol.FROST_DECLINE,
+                    tags = BridgeFrostProtocol.assembleFrostTags(
+                        sessionId = frostSessionId,
+                        recipients = listOf(selfPub, peerAllowedPub),
+                    ) + arrayOf(
+                        BridgeProfileEngine.EXPIRATION_TAG_NAME,
+                        (now + BridgeProfileEngine.SIGNING_EXPIRY_FLOOR_SECONDS).toString(),
+                    ),
+                    content = "revoked-frost-decline",
+                ),
+            )
+            assertTrue(
+                preStore.stashPendingFrost(
+                    frostSessionId,
+                    StoredPendingRumor(BridgeFrostTransportKind.NIP17, roomId, stashedFrostFailure.toJson(), receivedAt = now),
+                ),
+            )
+            assertTrue(
+                preStore.stashPendingFrost(
+                    frostSessionId,
+                    StoredPendingRumor(BridgeFrostTransportKind.NIP17, roomId, stashedFrostDecline.toJson(), receivedAt = now),
+                ),
+            )
+
+            // 2. Cold restart with `peerRevoked` REMOVED from `allowedUsersHex`.
+            val postStore = BridgeFrostStore(tempDir, ownerPubkey = selfPub, ownerHostPubkey = selfHostPub)
+            val frostEngine = BridgeFrostEngine(
+                profileName = "backlog-test",
+                pubkeyHex = selfPub,
+                privateKeyBytes = selfKey.privKey!!,
+                allowedUsersHex = setOf(peerAllowedPub),
+                store = postStore,
+                sendRumor = { _, _, _, _, _, _ -> },
+                nowEpochSecProvider = { now + 5L },
+            )
+
+            // 2a. Deliver allowed DKG_PROPOSAL -> stashed DKG_FAILURE from revoked peer MUST be dropped!
+            val dkgProposal = RumorAssembler.assembleRumor(
+                pubKey = peerAllowedPub,
+                ev = EventTemplate<Event>(
+                    createdAt = now + 5L,
+                    kind = BridgeFrostProtocol.DKG_PROPOSAL,
+                    tags = BridgeFrostProtocol.assembleDkgTags(
+                        sessionId = dkgSessionId,
+                        recipients = listOf(selfPub),
+                        threshold = 2,
+                    ) + arrayOf(
+                        BridgeProfileEngine.EXPIRATION_TAG_NAME,
+                        (now + 5L + BridgeProfileEngine.CEREMONY_EXPIRY_FLOOR_SECONDS).toString(),
+                    ),
+                    content = "",
+                ),
+            )
+            frostEngine.handleDkgRumor(BridgeFrostTransportKind.NIP17, roomId, dkgProposal)
+            val dkgState = assertNotNull(postStore.getDkg(dkgSessionId))
+            assertEquals(
+                BridgeDkgStage.AWAITING_APPROVAL,
+                dkgState.stage,
+                "Stashed DKG_FAILURE from revoked sender must NOT fail the session during backlog replay",
+            )
+
+            // 2b. Deliver allowed FROST_PROPOSAL -> stashed FROST_FAILURE/DECLINE from revoked peer MUST be dropped!
+            val groupPubKeyHex = BridgeFrostProtocol.deriveSharedKey(selfHostPub, BridgeFrostProtocol.MARMOT_ADMIN_GROUP_PATH).hex
+            val unsigned = BridgeFrostProtocol.unsignedEventOf(
+                groupPubKeyHex = groupPubKeyHex,
+                kind = 31980,
+                tags = arrayOf(arrayOf("d", "backlog-check")),
+                content = "APPROVE",
+                createdAt = now + 5L,
+            )
+            val frostProposal = RumorAssembler.assembleRumor(
+                pubKey = peerAllowedPub,
+                ev = EventTemplate<Event>(
+                    createdAt = now + 5L,
+                    kind = BridgeFrostProtocol.FROST_PROPOSAL,
+                    tags = BridgeFrostProtocol.assembleFrostTags(
+                        sessionId = frostSessionId,
+                        recipients = listOf(selfPub),
+                        dkgSessionId = completedDkgId,
+                    ) + arrayOf(
+                        BridgeProfileEngine.EXPIRATION_TAG_NAME,
+                        (now + 5L + BridgeProfileEngine.SIGNING_EXPIRY_FLOOR_SECONDS).toString(),
+                    ),
+                    content = BridgeFrostProtocol.encodeProposal(listOf(unsigned)),
+                ),
+            )
+            frostEngine.handleFrostRumor(BridgeFrostTransportKind.NIP17, roomId, frostProposal)
+            val frostState = assertNotNull(postStore.getFrost(frostSessionId))
+            assertEquals(
+                BridgeFrostStage.AWAITING_APPROVAL,
+                frostState.stage,
+                "Stashed FROST_FAILURE/DECLINE from revoked sender must NOT fail the session during backlog replay",
+            )
+            assertTrue(frostState.declines.isEmpty())
+
+            // 2c. Also verify a revoked-participant existing session refuses re-proposal backlog replay!
+            val revokedSessionId = RandomInstance.bytes(32).toHexKey()
+            postStore.saveDkg(
+                StoredDkgSession(
+                    id = revokedSessionId,
+                    transport = BridgeFrostTransportKind.NIP17,
+                    chatRoomId = roomId,
+                    coordinatorPubkey = peerAllowedPub,
+                    threshold = 2,
+                    participants = listOf(selfPub, peerAllowedPub, peerRevokedPub).sorted(),
+                    hostPublicKey = selfHostPub,
+                    round1Random = "66".repeat(32),
+                    round2AuxRandom = "77".repeat(32),
+                    approved = false,
+                    stage = BridgeDkgStage.AWAITING_APPROVAL,
+                ),
+            )
+            val revokedReproposalFailure = RumorAssembler.assembleRumor(
+                pubKey = peerRevokedPub,
+                ev = EventTemplate<Event>(
+                    createdAt = now,
+                    kind = BridgeFrostProtocol.DKG_FAILURE,
+                    tags = BridgeFrostProtocol.assembleDkgTags(
+                        sessionId = revokedSessionId,
+                        recipients = listOf(selfPub, peerAllowedPub),
+                    ) + arrayOf(
+                        BridgeProfileEngine.EXPIRATION_TAG_NAME,
+                        (now + BridgeProfileEngine.CEREMONY_EXPIRY_FLOOR_SECONDS).toString(),
+                    ),
+                    content = "revoked-reproposal-abort",
+                ),
+            )
+            postStore.stashPendingDkg(
+                revokedSessionId,
+                StoredPendingRumor(BridgeFrostTransportKind.NIP17, roomId, revokedReproposalFailure.toJson(), receivedAt = now),
+            )
+            val allowedReproposal = RumorAssembler.assembleRumor(
+                pubKey = peerAllowedPub,
+                ev = EventTemplate<Event>(
+                    createdAt = now + 5L,
+                    kind = BridgeFrostProtocol.DKG_PROPOSAL,
+                    tags = BridgeFrostProtocol.assembleDkgTags(
+                        sessionId = revokedSessionId,
+                        recipients = listOf(selfPub, peerRevokedPub),
+                        threshold = 2,
+                    ) + arrayOf(
+                        BridgeProfileEngine.EXPIRATION_TAG_NAME,
+                        (now + 5L + BridgeProfileEngine.CEREMONY_EXPIRY_FLOOR_SECONDS).toString(),
+                    ),
+                    content = "",
+                ),
+            )
+            frostEngine.handleDkgRumor(BridgeFrostTransportKind.NIP17, roomId, allowedReproposal)
+            assertEquals(
+                BridgeDkgStage.AWAITING_APPROVAL,
+                assertNotNull(postStore.getDkg(revokedSessionId)).stage,
+                "Allowed re-proposal on a session with a revoked participant must NOT replay revoked FAILURE",
+            )
         } finally {
             tempDir.toFile().deleteRecursively()
         }

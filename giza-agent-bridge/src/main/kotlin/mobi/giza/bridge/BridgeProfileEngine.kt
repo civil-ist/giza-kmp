@@ -200,6 +200,14 @@ class BridgeProfileEngine(
         publishSignedEvents = { signedEvents ->
             enqueueDurablePublishesLocked(signedEvents, config.relays, isProtocolEvent = true)
         },
+        publishFrostSignedEvents = { frostSessionId, signedEvents ->
+            enqueueDurablePublishesLocked(
+                events = signedEvents,
+                relays = config.relays,
+                isProtocolEvent = true,
+                ceremonyFrostSessionId = frostSessionId,
+            )
+        },
         onNotify = { note ->
             pendingFrostNotifications += note
         },
@@ -415,6 +423,26 @@ class BridgeProfileEngine(
                                 "recipient ${recipient.take(8)}… is no longer allowlisted",
                         )
                         mutex.withLock { if (!stopped) stateStore.removePendingPublish(item.eventId) }
+                        continue
+                    }
+                }
+                if (item.ceremonyDkgSessionId != null || item.ceremonyFrostSessionId != null) {
+                    val ceremonyViolation = mutex.withLock {
+                        if (stopped) {
+                            "stopped"
+                        } else {
+                            item.ceremonyDkgSessionId?.let { frostEngine.dkgSessionAuthorizationError(it) }
+                                ?: item.ceremonyFrostSessionId?.let { frostEngine.frostSessionAuthorizationError(it) }
+                        }
+                    }
+                    if (ceremonyViolation != null) {
+                        if (!stopped) {
+                            logger.w(
+                                "Dropping queued ceremony event ${item.eventId.take(8)}… (kind=${ev.kind}): " +
+                                    ceremonyViolation,
+                            )
+                            mutex.withLock { if (!stopped) stateStore.removePendingPublish(item.eventId) }
+                        }
                         continue
                     }
                 }
@@ -1514,6 +1542,8 @@ class BridgeProfileEngine(
         events: List<Event>,
         relays: List<String>,
         isProtocolEvent: Boolean = true,
+        ceremonyDkgSessionId: String? = null,
+        ceremonyFrostSessionId: String? = null,
     ) {
         if (events.isEmpty()) return
         val targetRelays = BridgeRelayUrlPolicy.resolveAllowedRelaysOrDefault(
@@ -1549,6 +1579,8 @@ class BridgeProfileEngine(
                 eventJson = event.toJson(),
                 relays = targetRelays,
                 isProtocolEvent = isProtocolEvent,
+                ceremonyDkgSessionId = ceremonyDkgSessionId,
+                ceremonyFrostSessionId = ceremonyFrostSessionId,
             )
         }
         stateStore.enqueuePendingPublishes(batchItems)
@@ -1566,7 +1598,10 @@ class BridgeProfileEngine(
         content: String,
     ) {
         val now = TimeUtils.now()
-        val floorSeconds = if (BridgeFrostProtocol.isDkgKind(kind)) {
+        val isDkg = BridgeFrostProtocol.isDkgKind(kind)
+        val ceremonyDkgSessionId = if (isDkg) BridgeFrostProtocol.parseDkgSessionId(tags) else null
+        val ceremonyFrostSessionId = if (BridgeFrostProtocol.isFrostKind(kind)) BridgeFrostProtocol.parseFrostSessionId(tags) else null
+        val floorSeconds = if (isDkg) {
             CEREMONY_EXPIRY_FLOOR_SECONDS
         } else {
             SIGNING_EXPIRY_FLOOR_SECONDS
@@ -1616,6 +1651,8 @@ class BridgeProfileEngine(
                             eventJson = built.toJson(),
                             relays = targetRelays,
                             isProtocolEvent = true,
+                            ceremonyDkgSessionId = ceremonyDkgSessionId,
+                            ceremonyFrostSessionId = ceremonyFrostSessionId,
                         ),
                     )
                     built
@@ -1674,7 +1711,13 @@ class BridgeProfileEngine(
                     )
                     wraps += wrap
                 }
-                enqueueDurablePublishesLocked(wraps, targetRelays, isProtocolEvent = true)
+                enqueueDurablePublishesLocked(
+                    events = wraps,
+                    relays = targetRelays,
+                    isProtocolEvent = true,
+                    ceremonyDkgSessionId = ceremonyDkgSessionId,
+                    ceremonyFrostSessionId = ceremonyFrostSessionId,
+                )
             }
         }
     }

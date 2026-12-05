@@ -1,8 +1,11 @@
 package mobi.giza.bridge
 
 import co.touchlab.kermit.Logger
+import com.vitorpamplona.marmot.groups.MarmotGroupPolicy
 import com.vitorpamplona.marmot.groups.MlsGroupStateStore
 import com.vitorpamplona.marmot.mip00KeyPackages.KeyPackageUtils
+import com.vitorpamplona.mls.group.MlsGroup
+import com.vitorpamplona.mls.group.MlsGroupState
 import com.vitorpamplona.mls.group.OwnSenderRatchet
 import com.vitorpamplona.mls.tree.Credential
 import com.vitorpamplona.quartz.marmot.mip00KeyPackages.KeyPackageEvent
@@ -98,6 +101,8 @@ data class StoredOutboundPublish(
     @SerialName("approval_prompt") val approvalPrompt: StoredApprovalPrompt? = null,
     @SerialName("is_protocol_event") val isProtocolEvent: Boolean = false,
     @SerialName("history_message") val historyMessage: BridgeStoredMessage? = null,
+    @SerialName("ceremony_dkg_id") val ceremonyDkgSessionId: String? = null,
+    @SerialName("ceremony_frost_id") val ceremonyFrostSessionId: String? = null,
 )
 
 /**
@@ -161,6 +166,7 @@ class BridgeMlsStateStore(
     private val stateDir: Path,
     ownerPubkey: HexKey? = null,
     private val quarantineSiblingStateFiles: List<Path> = emptyList(),
+    onQuarantineProgressForTest: ((stage: String, movedCount: Int) -> Unit)? = null,
 ) : MlsGroupStateStore {
 
     private val normalizedOwnerPubkey: String? = ownerPubkey?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
@@ -172,8 +178,8 @@ class BridgeMlsStateStore(
     private val indexFile: Path = stateDir.resolve("bridge-state.json")
     private val deliveryStateFile: Path = stateDir.resolve("inbound-delivery-state.json")
     private val legacyOutboxFile: Path = stateDir.resolve("inbound-outbox.json")
-    private var state: PersistedBridgeIndex = loadIndex()
-    private var deliveryState: PersistedInboundDeliveryState = loadDeliveryState()
+    private var state: PersistedBridgeIndex
+    private var deliveryState: PersistedInboundDeliveryState
     private var stagedSenderRatchets: MutableMap<String, String>? = null
 
     internal var onDeliveryStateFileSynced: ((Path) -> Unit)? = null
@@ -184,16 +190,34 @@ class BridgeMlsStateStore(
         private set
 
     init {
+        // 1. Crash-resumable quarantine recovery MUST run BEFORE reading or migrating any state
+        //    files so an interrupted key-rotation move can never leave an orphaned legacy file
+        //    (such as `inbound-outbox.json`) to be imported under the replacement identity.
+        val resumedQuarantine = BridgeDurableFiles.resumeQuarantineIfPresent(
+            stateDir = stateDir,
+            onProgressForTest = onQuarantineProgressForTest,
+        )
+        if (resumedQuarantine != null) {
+            quarantinedIdentityDir = resumedQuarantine
+            logger.w("Resumed interrupted identity quarantine in $stateDir -> $resumedQuarantine")
+        }
+
+        state = loadIndex()
+        deliveryState = loadDeliveryState()
+
         val hadIndexFile = Files.exists(indexFile)
         val hadDeliveryFile = Files.exists(deliveryStateFile)
-        var quarantined = false
+        val hadLegacyOutboxFile = Files.isRegularFile(legacyOutboxFile)
+        var quarantined = resumedQuarantine != null
         if (normalizedOwnerPubkey != null) {
-            val persistedOwner = detectPersistedOwnerPubkey()
-            if (persistedOwner != null && !persistedOwner.equals(normalizedOwnerPubkey, ignoreCase = true)) {
+            val quarantineTag = evaluateIdentityQuarantineTag(
+                expectedOwner = normalizedOwnerPubkey,
+                hadLegacyOutboxFile = hadLegacyOutboxFile,
+            )
+            if (quarantineTag != null) {
                 logger.w(
-                    "Detected profile identity rotation in $stateDir " +
-                        "(previous=${persistedOwner.take(8)}…, current=${normalizedOwnerPubkey.take(8)}…); " +
-                        "quarantining old-identity state instead of reusing it",
+                    "Quarantining mismatched or unproven legacy state in $stateDir " +
+                        "(reason=$quarantineTag, current=${normalizedOwnerPubkey.take(8)}…)",
                 )
                 val toQuarantine = LinkedHashSet<Path>().apply {
                     add(indexFile)
@@ -201,11 +225,13 @@ class BridgeMlsStateStore(
                     add(legacyOutboxFile)
                     addAll(quarantineSiblingStateFiles)
                 }.toList()
-                quarantinedIdentityDir = BridgeDurableFiles.quarantineFiles(
+                quarantinedIdentityDir = BridgeDurableFiles.quarantineFilesCrashSafe(
                     stateDir = stateDir,
-                    previousOwnerTag = persistedOwner.take(16),
+                    targetOwnerPubkey = normalizedOwnerPubkey,
+                    previousOwnerTag = quarantineTag,
                     files = toQuarantine,
-                )
+                    onProgressForTest = onQuarantineProgressForTest,
+                ) ?: quarantinedIdentityDir
                 state = PersistedBridgeIndex(ownerPubkey = normalizedOwnerPubkey)
                 deliveryState = PersistedInboundDeliveryState(ownerPubkey = normalizedOwnerPubkey)
                 persist()
@@ -289,24 +315,81 @@ class BridgeMlsStateStore(
         reconcilePendingOutboundApprovalPrompts()
     }
 
-    private fun detectPersistedOwnerPubkey(): String? {
-        state.ownerPubkey?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }?.let { return it }
-        deliveryState.ownerPubkey?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }?.let { return it }
-        for (bundle in state.bundles.asReversed()) {
-            bundle.inferredOwnerPubkey()?.let { return it }
+    private fun extractGroupOwnerPubkeyHex(encodedGroupStateHex: String): String? {
+        val decoded = runCatching { MlsGroupState.decodeTls(encodedGroupStateHex.hexToByteArray()) }
+            .getOrNull() ?: return null
+        val group = runCatching { MlsGroup.restore(decoded, MarmotGroupPolicy) }
+            .getOrNull() ?: return null
+        return group.memberIdentityHex(decoded.myLeafIndex)?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+    }
+
+    private fun hasAnyPersistedLegacyData(hadLegacyOutboxFile: Boolean): Boolean =
+        hadLegacyOutboxFile ||
+            state.groups.isNotEmpty() ||
+            state.retainedEpochs.isNotEmpty() ||
+            state.senderRatchets.isNotEmpty() ||
+            state.bundles.isNotEmpty() ||
+            state.rooms.isNotEmpty() ||
+            state.pendingPublishes.isNotEmpty() ||
+            state.processedEventIds.isNotEmpty() ||
+            state.pendingInboundDeliveries.isNotEmpty() ||
+            state.approvalPrompts.isNotEmpty() ||
+            deliveryState.processedEventIds.isNotEmpty() ||
+            deliveryState.pendingInboundDeliveries.isNotEmpty() ||
+            deliveryState.approvalPrompts.isNotEmpty() ||
+            deliveryState.settledApprovalTombstones.isNotEmpty()
+
+    /**
+     * Returns a non-null quarantine tag if the persisted state in `stateDir` belongs to a
+     * different identity OR contains non-empty legacy data whose ownership cannot be proven to
+     * match [expectedOwner] (fail-closed against legacy groups/rooms/ratchets/outbox leakage).
+     */
+    private fun evaluateIdentityQuarantineTag(
+        expectedOwner: String,
+        hadLegacyOutboxFile: Boolean,
+    ): String? {
+        val observedOwners = LinkedHashSet<String>()
+        state.ownerPubkey?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }?.let { observedOwners += it }
+        deliveryState.ownerPubkey?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }?.let { observedOwners += it }
+        for (bundle in state.bundles) {
+            bundle.inferredOwnerPubkey()?.let { observedOwners += it }
         }
-        for (prompt in deliveryState.approvalPrompts.asReversed()) {
-            prompt.agentPubkey.trim().lowercase().takeIf { it.isNotEmpty() }?.let { return it }
+        var hasUnverifiableGroup = false
+        for (groupHex in state.groups.values) {
+            val groupOwner = extractGroupOwnerPubkeyHex(groupHex)
+            if (groupOwner != null) {
+                observedOwners += groupOwner
+            } else {
+                hasUnverifiableGroup = true
+            }
         }
-        for (prompt in state.approvalPrompts.asReversed()) {
-            prompt.agentPubkey.trim().lowercase().takeIf { it.isNotEmpty() }?.let { return it }
+        for (prompt in deliveryState.approvalPrompts) {
+            prompt.agentPubkey.trim().lowercase().takeIf { it.isNotEmpty() }?.let { observedOwners += it }
         }
-        for (pending in state.pendingPublishes.asReversed()) {
-            pending.approvalPrompt?.agentPubkey?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }?.let { return it }
+        for (prompt in state.approvalPrompts) {
+            prompt.agentPubkey.trim().lowercase().takeIf { it.isNotEmpty() }?.let { observedOwners += it }
+        }
+        for (pending in state.pendingPublishes) {
+            pending.approvalPrompt?.agentPubkey?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }?.let {
+                observedOwners += it
+            }
             val ev = Event.fromJsonOrNull(pending.eventJson) ?: continue
             if (ev.kind == KeyPackageEvent.KIND || ev.kind == BridgePrReviewAttestation.KIND) {
-                ev.pubKey.trim().lowercase().takeIf { it.isNotEmpty() }?.let { return it }
+                ev.pubKey.trim().lowercase().takeIf { it.isNotEmpty() }?.let { observedOwners += it }
             }
+        }
+
+        val mismatchedOwner = observedOwners.firstOrNull { !it.equals(expectedOwner, ignoreCase = true) }
+        if (mismatchedOwner != null) {
+            return mismatchedOwner.take(16)
+        }
+        if (hasUnverifiableGroup) {
+            return "unverified-group"
+        }
+        // Fail closed when non-empty legacy state (e.g. rooms/ratchets/processed IDs/outbox) has
+        // no authoritative owner_pubkey and no cryptographically verifiable owner binding.
+        if (observedOwners.isEmpty() && hasAnyPersistedLegacyData(hadLegacyOutboxFile)) {
+            return "unproven-legacy"
         }
         return null
     }

@@ -146,21 +146,27 @@ class BridgeFrostStore(
     private val normalizedOwnerHostPubkey: String? = ownerHostPubkey?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true; prettyPrint = false }
     private val file: Path = stateDir.resolve("frost-state.json")
-    private var snapshot: BridgeFrostSnapshot = loadFromDisk()
+    private var snapshot: BridgeFrostSnapshot
     internal var quarantinedIdentityDir: Path? = null
         private set
 
     init {
+        val resumed = BridgeDurableFiles.resumeQuarantineIfPresent(stateDir)
+        if (resumed != null) {
+            quarantinedIdentityDir = resumed
+        }
+        snapshot = loadFromDisk()
         val hadFile = Files.exists(file)
         var dirty = false
         if (normalizedOwnerPubkey != null) {
             val mismatchedOwnerTag = detectMismatchedOwnerTag(normalizedOwnerPubkey, normalizedOwnerHostPubkey)
             if (mismatchedOwnerTag != null) {
-                quarantinedIdentityDir = BridgeDurableFiles.quarantineFiles(
+                quarantinedIdentityDir = BridgeDurableFiles.quarantineFilesCrashSafe(
                     stateDir = stateDir,
+                    targetOwnerPubkey = normalizedOwnerPubkey,
                     previousOwnerTag = mismatchedOwnerTag,
                     files = listOf(file),
-                )
+                ) ?: quarantinedIdentityDir
                 snapshot = BridgeFrostSnapshot(ownerPubkey = normalizedOwnerPubkey)
                 dirty = true
             } else if (snapshot.ownerPubkey == null) {
@@ -181,7 +187,12 @@ class BridgeFrostStore(
         if (persistedOwner != null) {
             return if (persistedOwner != expectedOwner) persistedOwner.take(16) else null
         }
-        if (snapshot.dkgSessions.isEmpty()) return null
+        val hasAnyLegacyData = snapshot.dkgSessions.isNotEmpty() ||
+            snapshot.frostSessions.isNotEmpty() ||
+            snapshot.pendingDkgBySession.isNotEmpty() ||
+            snapshot.pendingFrostBySession.isNotEmpty()
+        if (!hasAnyLegacyData) return null
+        if (snapshot.dkgSessions.isEmpty()) return "unproven-frost"
         val matchesCurrent = snapshot.dkgSessions.values.any { dkg ->
             val inParticipants = dkg.participants.any { it.equals(expectedOwner, ignoreCase = true) }
             val hostMatches = expectedHostPub == null || dkg.hostPublicKey.equals(expectedHostPub, ignoreCase = true)
