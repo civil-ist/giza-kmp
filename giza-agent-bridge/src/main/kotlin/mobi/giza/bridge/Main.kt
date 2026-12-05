@@ -51,8 +51,8 @@ fun main(args: Array<String>) {
     )
 
     runBlocking {
-        ipcServer.loadExistingProfiles()
         ipcServer.startServer()
+        ipcServer.loadExistingProfiles()
     }
     logger.i("giza-agent-bridge running (profilesRoot=$profilesRoot, socket=$socketPath)")
     shutdownLatch.await()

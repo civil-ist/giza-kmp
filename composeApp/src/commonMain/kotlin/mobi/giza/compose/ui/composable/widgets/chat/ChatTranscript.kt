@@ -262,28 +262,13 @@ fun ChatTranscript(
                         val mainApprovalPromptKeys = remember(partitioned.mainMessages) {
                             partitioned.mainMessages
                                 .asSequence()
-                                .filter { it.chatMessage.messageType == ChatMessage.TYPE_AGENT_APPROVAL }
-                                .mapNotNull { msg ->
-                                    AgentApprovals.decodeRequestOrNull(msg.chatMessage.content)?.let { req ->
-                                        AgentApprovals.ApprovalKey(
-                                            requestId = req.requestId,
-                                            agentPubkey = msg.chatMessage.senderPublicKey.lowercase(),
-                                        )
-                                    }
-                                }
+                                .mapNotNull { AgentApprovals.keyForPromptOrNull(it) }
                                 .toSet()
                         }
                         val visibleMainMessages = remember(partitioned.mainMessages, mainApprovalPromptKeys) {
                             partitioned.mainMessages.filterNot { item ->
-                                if (item.chatMessage.messageType != ChatMessage.TYPE_AGENT_APPROVAL_REPLY) {
-                                    false
-                                } else {
-                                    val reply = AgentApprovals.decodeReplyOrNull(item.chatMessage.content)
-                                    reply != null && AgentApprovals.ApprovalKey(
-                                        requestId = reply.requestId,
-                                        agentPubkey = reply.targetAgentPubkey.lowercase(),
-                                    ) in mainApprovalPromptKeys
-                                }
+                                val key = AgentApprovals.keyForReplyOrNull(item)
+                                key != null && key in mainApprovalPromptKeys
                             }
                         }
                         val collapsedMainEntries = remember(visibleMainMessages) {

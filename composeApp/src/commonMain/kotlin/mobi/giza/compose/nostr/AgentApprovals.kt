@@ -96,7 +96,30 @@ object AgentApprovals {
     data class ApprovalKey(
         val requestId: String,
         val agentPubkey: HexKey,
+        val promptEventId: HexKey,
     )
+
+    fun keyForPromptOrNull(message: LocalChatMessage): ApprovalKey? {
+        if (message.chatMessage.messageType != ChatMessage.TYPE_AGENT_APPROVAL) return null
+        val req = decodeRequestOrNull(message.chatMessage.content) ?: return null
+        val promptEventId = ChatThreads.normalizeEventIdOrNull(message.chatMessage.marmotInnerEventId) ?: return null
+        return ApprovalKey(
+            requestId = req.requestId,
+            agentPubkey = message.chatMessage.senderPublicKey.lowercase(),
+            promptEventId = promptEventId,
+        )
+    }
+
+    fun keyForReplyOrNull(message: LocalChatMessage): ApprovalKey? {
+        if (message.chatMessage.messageType != ChatMessage.TYPE_AGENT_APPROVAL_REPLY) return null
+        val reply = decodeReplyOrNull(message.chatMessage.content) ?: return null
+        val promptEventId = ChatThreads.normalizeEventIdOrNull(reply.promptEventId) ?: return null
+        return ApprovalKey(
+            requestId = reply.requestId,
+            agentPubkey = reply.targetAgentPubkey.lowercase(),
+            promptEventId = promptEventId,
+        )
+    }
 
     sealed interface ApprovalResolution {
         data object Pending : ApprovalResolution
@@ -106,6 +129,7 @@ object AgentApprovals {
             val deciderPubkey: HexKey,
             val deciderIsUser: Boolean,
             val deciderDisplayName: String?,
+            val decidedAtEpochSec: Long? = null,
         ) : ApprovalResolution
     }
 
@@ -203,27 +227,35 @@ object AgentApprovals {
     fun extractApprovalReply(tags: Array<Array<String>>, content: String): ApprovalReply? {
         var requestId: String? = null
         var choice: ApprovalChoice? = null
-        var promptEventId: HexKey? = null
+        var replyTagCount = 0
         val targetPubkeys = LinkedHashSet<HexKey>()
+        val replyEventIds = LinkedHashSet<HexKey>()
 
         for (tag in tags) {
-            if (tag.size >= 3 && tag[0] == TAG_REPLY) {
+            if (tag.isNotEmpty() && tag[0] == TAG_REPLY) {
+                replyTagCount++
+                if (replyTagCount > 1 || tag.size < 3) return null
                 val candidateId = tag[1].trim()
                 val candidateChoice = ApprovalChoice.fromWireOrNull(tag[2])
-                if (REQUEST_ID_REGEX.matches(candidateId) && candidateChoice != null) {
-                    requestId = candidateId
-                    choice = candidateChoice
-                }
-            } else if (tag.size >= 2 && tag[0] == "p") {
-                ChatThreads.normalizeEventIdOrNull(tag[1])?.let { targetPubkeys += it }
+                if (!REQUEST_ID_REGEX.matches(candidateId) || candidateChoice == null) return null
+                requestId = candidateId
+                choice = candidateChoice
+            } else if (tag.isNotEmpty() && tag[0] == "p") {
+                if (tag.size < 2) return null
+                val normalized = ChatThreads.normalizeEventIdOrNull(tag[1]) ?: return null
+                targetPubkeys += normalized
             } else if (tag.size >= 4 && tag[0] == "e" && tag[3] == "reply") {
-                ChatThreads.normalizeEventIdOrNull(tag[1])?.let { promptEventId = it }
+                val normalized = ChatThreads.normalizeEventIdOrNull(tag[1]) ?: return null
+                replyEventIds += normalized
             }
         }
 
         val resolvedId = requestId ?: return null
         val resolvedChoice = choice ?: return null
         val singleTarget = targetPubkeys.singleOrNull() ?: return null
+        // Fail closed on multiple distinct e/reply tags so UI and bridge can never bind to different prompts.
+        if (replyEventIds.size > 1) return null
+        val promptEventId = replyEventIds.singleOrNull()
 
         return ApprovalReply(
             requestId = resolvedId,
@@ -304,13 +336,28 @@ object AgentApprovals {
     }
 
     /**
-     * Resolves all structured [ChatMessage.TYPE_AGENT_APPROVAL_REPLY] settlements present in
-     * [messages], keyed strictly by `(requestId, targetAgentPubkey)`.
+     * Resolves all valid structured [ChatMessage.TYPE_AGENT_APPROVAL_REPLY] settlements present in
+     * [messages], bound strictly to `(requestId, targetAgentPubkey, promptEventId)` against a live
+     * prompt in [messages].
      *
-     * Chronologically earliest valid reply wins so duplicate clicks cannot overwrite the first
-     * decision.
+     * Enforces:
+     * - exact `promptEventId` matching a prompt authored by `targetAgentPubkey` with matching `requestId`,
+     * - decider cannot be the requesting agent itself (no self-settlement),
+     * - choice must be one of the choices offered by the prompt,
+     * - decision timestamp must precede the prompt's expiry (`expiresAtEpochSec`),
+     * - chronologically earliest valid reply wins so later replies cannot overwrite settlement.
      */
     fun resolveDecisions(messages: List<LocalChatMessage>): Map<ApprovalKey, ApprovalResolution.Decided> {
+        val promptsByEventId = LinkedHashMap<HexKey, Pair<LocalChatMessage, ApprovalRequest>>()
+        for (item in messages) {
+            if (item.chatMessage.messageType != ChatMessage.TYPE_AGENT_APPROVAL) continue
+            val eventId = ChatThreads.normalizeEventIdOrNull(item.chatMessage.marmotInnerEventId) ?: continue
+            val req = decodeRequestOrNull(item.chatMessage.content) ?: continue
+            if (eventId !in promptsByEventId) {
+                promptsByEventId[eventId] = item to req
+            }
+        }
+
         val sortedReplies = messages
             .filter { it.chatMessage.messageType == ChatMessage.TYPE_AGENT_APPROVAL_REPLY }
             .sortedWith(compareBy<LocalChatMessage>({ it.chatMessage.createdAt }, { it.chatMessage.id }))
@@ -320,13 +367,31 @@ object AgentApprovals {
             val reply = decodeReplyOrNull(item.chatMessage.content) ?: continue
             val choice = reply.parsedChoice ?: continue
             val target = ChatThreads.normalizeEventIdOrNull(reply.targetAgentPubkey) ?: continue
-            val key = ApprovalKey(requestId = reply.requestId, agentPubkey = target)
+            val promptEventId = ChatThreads.normalizeEventIdOrNull(reply.promptEventId) ?: continue
+
+            // The requesting agent cannot settle its own approval prompt.
+            if (item.chatMessage.senderPublicKey.equals(target, ignoreCase = true)) continue
+
+            val (promptMsg, promptReq) = promptsByEventId[promptEventId] ?: continue
+            if (!promptMsg.chatMessage.senderPublicKey.equals(target, ignoreCase = true)) continue
+            if (promptReq.requestId != reply.requestId) continue
+            if (choice !in promptReq.allowedChoices) continue
+
+            val decidedAt = item.chatMessage.createdAt.epochSeconds
+            if (promptReq.isExpired(decidedAt)) continue
+
+            val key = ApprovalKey(
+                requestId = reply.requestId,
+                agentPubkey = target,
+                promptEventId = promptEventId,
+            )
             if (key !in decisions) {
                 decisions[key] = ApprovalResolution.Decided(
                     choice = choice,
                     deciderPubkey = item.chatMessage.senderPublicKey,
                     deciderIsUser = item.chatMessage.isUserMessage,
                     deciderDisplayName = item.profile?.humanReadableNameOrPubkey(),
+                    decidedAtEpochSec = decidedAt,
                 )
             }
         }
@@ -339,11 +404,24 @@ object AgentApprovals {
         decisions: Map<ApprovalKey, ApprovalResolution.Decided>,
         nowEpochSec: Long,
     ): ApprovalResolution {
-        val key = ApprovalKey(
-            requestId = request.requestId,
-            agentPubkey = promptMessage.chatMessage.senderPublicKey.lowercase(),
-        )
-        decisions[key]?.let { return it }
+        val agentPubkey = promptMessage.chatMessage.senderPublicKey.lowercase()
+        val promptEventId = ChatThreads.normalizeEventIdOrNull(promptMessage.chatMessage.marmotInnerEventId)
+        if (promptEventId != null) {
+            val key = ApprovalKey(
+                requestId = request.requestId,
+                agentPubkey = agentPubkey,
+                promptEventId = promptEventId,
+            )
+            val candidate = decisions[key]
+            if (candidate != null &&
+                !candidate.deciderPubkey.equals(agentPubkey, ignoreCase = true) &&
+                candidate.choice in request.allowedChoices &&
+                (request.expiresAtEpochSec == null ||
+                    (candidate.decidedAtEpochSec != null && !request.isExpired(candidate.decidedAtEpochSec)))
+            ) {
+                return candidate
+            }
+        }
         return if (request.isExpired(nowEpochSec)) {
             ApprovalResolution.Expired
         } else {

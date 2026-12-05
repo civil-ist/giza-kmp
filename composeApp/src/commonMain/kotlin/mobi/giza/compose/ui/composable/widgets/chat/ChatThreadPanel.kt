@@ -125,28 +125,13 @@ fun ChatThreadPanel(
     val threadPromptKeys = remember(thread.replies) {
         thread.replies
             .asSequence()
-            .filter { it.chatMessage.messageType == ChatMessage.TYPE_AGENT_APPROVAL }
-            .mapNotNull { msg ->
-                AgentApprovals.decodeRequestOrNull(msg.chatMessage.content)?.let { req ->
-                    AgentApprovals.ApprovalKey(
-                        requestId = req.requestId,
-                        agentPubkey = msg.chatMessage.senderPublicKey.lowercase(),
-                    )
-                }
-            }
+            .mapNotNull { AgentApprovals.keyForPromptOrNull(it) }
             .toSet()
     }
     val visibleReplies = remember(thread.replies, threadPromptKeys) {
         thread.replies.filterNot { item ->
-            if (item.chatMessage.messageType != ChatMessage.TYPE_AGENT_APPROVAL_REPLY) {
-                false
-            } else {
-                val reply = AgentApprovals.decodeReplyOrNull(item.chatMessage.content)
-                reply != null && AgentApprovals.ApprovalKey(
-                    requestId = reply.requestId,
-                    agentPubkey = reply.targetAgentPubkey.lowercase(),
-                ) in threadPromptKeys
-            }
+            val key = AgentApprovals.keyForReplyOrNull(item)
+            key != null && key in threadPromptKeys
         }
     }
     val collapsedReplies = remember(visibleReplies) {

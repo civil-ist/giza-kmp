@@ -14,7 +14,10 @@ import java.nio.file.Path
 import java.nio.file.attribute.PosixFilePermissions
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
@@ -22,6 +25,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonArray
@@ -45,14 +49,21 @@ class BridgeIpcServer(
     private val profilesRoot: Path,
     private val transport: BridgeNostrTransport,
     private val scope: CoroutineScope,
+    private val subscriberAckTimeoutMs: Long = DEFAULT_SUBSCRIBER_ACK_TIMEOUT_MS,
 ) {
     private val logger = Logger.withTag("BridgeIpcServer")
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val engines = ConcurrentHashMap<String, BridgeProfileEngine>()
     private val enginesByCanonicalDir = ConcurrentHashMap<Path, BridgeProfileEngine>()
+    private val profileLifecycleMutex = Mutex()
     private val subscribers = CopyOnWriteArrayList<SubscriberSink>()
     private var serverChannel: ServerSocketChannel? = null
     private var acceptJob: Job? = null
+
+    private class QueuedSubscriberLine(
+        val line: String,
+        val ack: CompletableDeferred<Boolean>? = null,
+    )
 
     private inner class SubscriberSink(
         val profileFilter: String?,
@@ -61,16 +72,24 @@ class BridgeIpcServer(
         private val writeMutex: Mutex,
         queueCapacity: Int = SUBSCRIBER_QUEUE_CAPACITY,
     ) {
-        private val queue = Channel<String>(capacity = queueCapacity)
-        private val writerJob: Job = scope.launch(Dispatchers.IO) {
+        private val queue = Channel<QueuedSubscriberLine>(
+            capacity = queueCapacity,
+            onUndeliveredElement = { it.ack?.complete(false) },
+        )
+        private val writerJob: Job = scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
             try {
-                for (line in queue) {
-                    val ok = writeMutex.withLock {
-                        runCatching {
-                            writer.write(line)
-                            writer.newLine()
-                            writer.flush()
-                        }.isSuccess
+                for (item in queue) {
+                    var ok = false
+                    try {
+                        ok = writeMutex.withLock {
+                            runCatching {
+                                writer.write(item.line)
+                                writer.newLine()
+                                writer.flush()
+                            }.isSuccess
+                        }
+                    } finally {
+                        item.ack?.complete(ok)
                     }
                     if (!ok) {
                         closeSlowOrDead("write failed")
@@ -78,20 +97,43 @@ class BridgeIpcServer(
                     }
                 }
             } finally {
+                drainQueuedAcksAsFailed()
                 subscribers.remove(this@SubscriberSink)
             }
         }
 
+        fun start() {
+            writerJob.start()
+        }
+
+        private fun drainQueuedAcksAsFailed() {
+            while (true) {
+                val pending = queue.tryReceive().getOrNull() ?: break
+                pending.ack?.complete(false)
+            }
+        }
+
         fun tryEnqueue(line: String): Boolean {
-            val result = queue.trySend(line)
+            val result = queue.trySend(QueuedSubscriberLine(line))
             if (result.isSuccess) return true
             closeSlowOrDead("subscriber queue full or closed")
             return false
         }
 
+        fun tryEnqueueWithAck(line: String): CompletableDeferred<Boolean>? {
+            val ack = CompletableDeferred<Boolean>()
+            val result = queue.trySend(QueuedSubscriberLine(line, ack))
+            if (result.isSuccess) return ack
+            ack.complete(false)
+            closeSlowOrDead("subscriber queue full or closed")
+            return null
+        }
+
         fun closeSlowOrDead(reason: String) {
             subscribers.remove(this)
             queue.close()
+            drainQueuedAcksAsFailed()
+            queue.cancel()
             writerJob.cancel()
             runCatching { channel.close() }
             logger.d("Disconnected IPC subscriber ($reason)")
@@ -100,6 +142,8 @@ class BridgeIpcServer(
         fun close() {
             subscribers.remove(this)
             queue.close()
+            drainQueuedAcksAsFailed()
+            queue.cancel()
             writerJob.cancel()
         }
     }
@@ -131,39 +175,65 @@ class BridgeIpcServer(
         return canonicalName to engines[canonicalName]
     }
 
-    private fun registerOrGetEngine(canonicalName: String, canonicalDir: Path, cfg: BridgeProfileConfig): BridgeProfileEngine {
-        val existingByDir = enginesByCanonicalDir[canonicalDir]
-        if (existingByDir != null) {
-            engines.putIfAbsent(canonicalName, existingByDir)
-            return existingByDir
+    private suspend fun stopAndRemoveEngineLocked(canonicalName: String, canonicalDir: Path?) {
+        val byName = engines.remove(canonicalName)
+        val byDir = canonicalDir?.let { enginesByCanonicalDir.remove(it) }
+        if (byName != null) {
+            enginesByCanonicalDir.entries.removeIf { it.value === byName }
+            runCatching { byName.stop() }
+                .onFailure { logger.w("Error stopping replaced profile $canonicalName: ${it.message}") }
+        }
+        if (byDir != null && byDir !== byName) {
+            engines.entries.removeIf { it.value === byDir }
+            runCatching { byDir.stop() }
+                .onFailure { logger.w("Error stopping replaced profile dir $canonicalDir: ${it.message}") }
+        }
+    }
+
+    private suspend fun registerOrReplaceEngineLocked(
+        canonicalName: String,
+        canonicalDir: Path,
+        cfg: BridgeProfileConfig,
+    ): BridgeProfileEngine {
+        val existing = engines[canonicalName] ?: enginesByCanonicalDir[canonicalDir]
+        if (existing != null && existing.config == cfg) {
+            engines[canonicalName] = existing
+            enginesByCanonicalDir[canonicalDir] = existing
+            return existing
+        }
+        if (existing != null) {
+            logger.i("Replacing profile engine $canonicalName due to configuration change")
+            stopAndRemoveEngineLocked(canonicalName, canonicalDir)
         }
         val created = BridgeProfileEngine(cfg, transport, ::broadcastInbound, ::broadcastFrostNotification)
-        val raced = enginesByCanonicalDir.putIfAbsent(canonicalDir, created)
-        val chosen = raced ?: created
-        engines[canonicalName] = chosen
-        return chosen
+        engines[canonicalName] = created
+        enginesByCanonicalDir[canonicalDir] = created
+        return created
     }
 
     suspend fun loadExistingProfiles() {
         val dir = canonicalProfilesBaseDir()
         if (!Files.isDirectory(dir)) return
-        Files.list(dir).use { stream ->
+        val entries = Files.list(dir).use { stream ->
             stream.filter { Files.isDirectory(it) && !it.fileName.toString().startsWith(".") }
-                .forEach { profileDir ->
-                    val rawName = profileDir.fileName.toString()
-                    runCatching {
-                        val (canonicalName, canonicalDir) = resolveProfileDirStrict(rawName)
-                        val cfg = BridgeProfileConfig.loadFromProfileDir(canonicalDir) ?: return@forEach
-                        if (cfg.name != canonicalName) {
-                            throw IllegalArgumentException("profile.json name '${cfg.name}' does not match directory '$canonicalName'")
-                        }
-                        val engine = registerOrGetEngine(canonicalName, canonicalDir, cfg)
-                        scope.launch {
-                            runCatching { engine.start() }
-                                .onFailure { logger.e("Failed to start profile $canonicalName", it) }
-                        }
-                    }.onFailure { logger.w("Skipping profile $rawName: ${it.message}") }
+                .toList()
+        }
+        for (profileDir in entries) {
+            val rawName = profileDir.fileName.toString()
+            runCatching {
+                val (canonicalName, canonicalDir) = resolveProfileDirStrict(rawName)
+                val cfg = BridgeProfileConfig.loadFromProfileDir(canonicalDir) ?: return@runCatching
+                if (cfg.name != canonicalName) {
+                    throw IllegalArgumentException("profile.json name '${cfg.name}' does not match directory '$canonicalName'")
                 }
+                val engine = profileLifecycleMutex.withLock {
+                    registerOrReplaceEngineLocked(canonicalName, canonicalDir, cfg)
+                }
+                scope.launch {
+                    runCatching { engine.start() }
+                        .onFailure { logger.e("Failed to start profile $canonicalName", it) }
+                }
+            }.onFailure { logger.w("Skipping profile $rawName: ${it.message}") }
         }
     }
 
@@ -189,13 +259,19 @@ class BridgeIpcServer(
         acceptJob?.cancel()
         subscribers.toList().forEach { it.closeSlowOrDead("server stopping") }
         subscribers.clear()
+        profileLifecycleMutex.withLock {
+            val all = (engines.values + enginesByCanonicalDir.values).distinct()
+            engines.clear()
+            enginesByCanonicalDir.clear()
+            all.forEach { engine -> runCatching { engine.stop() } }
+        }
         runCatching { serverChannel?.close() }
         Files.deleteIfExists(socketPath)
     }
 
-    private suspend fun broadcastInbound(message: BridgeInboundMessage) {
+    private suspend fun broadcastInbound(message: BridgeInboundMessage): Boolean {
         val line = json.encodeToString(message)
-        broadcastRawLine(message.profile, line)
+        return broadcastRawLineAcknowledged(message.profile, line)
     }
 
     private suspend fun broadcastFrostNotification(note: BridgeFrostNotification) {
@@ -207,6 +283,46 @@ class BridgeIpcServer(
         for (sink in subscribers) {
             if (sink.profileFilter != null && sink.profileFilter != profile) continue
             sink.tryEnqueue(line)
+        }
+    }
+
+    internal suspend fun broadcastRawLineAcknowledged(profile: String, line: String): Boolean {
+        val pending = mutableListOf<Pair<SubscriberSink, CompletableDeferred<Boolean>>>()
+        for (sink in subscribers) {
+            if (sink.profileFilter != null && sink.profileFilter != profile) continue
+            sink.tryEnqueueWithAck(line)?.let { ack -> pending += sink to ack }
+        }
+        if (pending.isEmpty()) return false
+        val firstAccepted = CompletableDeferred<Boolean>()
+        val remaining = AtomicInteger(pending.size)
+        for ((sink, ack) in pending) {
+            val watcher = scope.launch(Dispatchers.IO) {
+                val ok = withTimeoutOrNull(subscriberAckTimeoutMs) { ack.await() } == true
+                if (ok) {
+                    firstAccepted.complete(true)
+                } else if (!ack.isCompleted) {
+                    sink.closeSlowOrDead("subscriber write/ack timeout (${subscriberAckTimeoutMs}ms)")
+                    ack.complete(false)
+                }
+            }
+            watcher.invokeOnCompletion {
+                if (remaining.decrementAndGet() == 0) {
+                    firstAccepted.complete(false)
+                }
+            }
+        }
+        return firstAccepted.await()
+    }
+
+    private suspend fun replayPendingInboundDeliveries(profileFilter: String?) {
+        val targets = if (profileFilter != null) {
+            listOfNotNull(engines[profileFilter])
+        } else {
+            engines.values.distinct()
+        }
+        for (engine in targets) {
+            runCatching { engine.flushPendingInboundDeliveries() }
+                .onFailure { logger.w("Failed replaying pending inbound deliveries for ${engine.config.name}: ${it.message}") }
         }
     }
 
@@ -237,6 +353,7 @@ class BridgeIpcServer(
                 }
                 val id = req["id"]?.jsonPrimitive?.contentOrNull
                 val op = req["op"]?.jsonPrimitive?.contentOrNull ?: req["type"]?.jsonPrimitive?.contentOrNull
+                var subscribedSink: SubscriberSink? = null
                 val response = when (op) {
                     "reload_profile" -> handleReloadProfile(id, req)
                     "profile_status" -> handleProfileStatus(id, req)
@@ -258,6 +375,7 @@ class BridgeIpcServer(
                             registeredSink?.close()
                             registeredSink = sink
                             subscribers.add(sink)
+                            subscribedSink = sink
                             buildJsonObject {
                                 if (id != null) put("id", id)
                                 put("ok", true)
@@ -272,6 +390,13 @@ class BridgeIpcServer(
                     }
                 }
                 sendResponse(writer, writeMutex, response)
+                if (subscribedSink != null) {
+                    subscribedSink.start()
+                    val filter = subscribedSink.profileFilter
+                    scope.launch(Dispatchers.IO) {
+                        replayPendingInboundDeliveries(filter)
+                    }
+                }
             }
         } catch (e: Exception) {
             logger.d("IPC client disconnected: ${e.message}")
@@ -292,26 +417,46 @@ class BridgeIpcServer(
     private suspend fun handleReloadProfile(id: String?, req: JsonObject): JsonObject {
         val rawName = req["profile"]?.jsonPrimitive?.contentOrNull
             ?: return errorJson(id, "missing profile name")
+        val validatedName = validateCanonicalProfileName(rawName)
+            ?: return errorJson(id, "Invalid profile name: $rawName")
         return runCatching {
-            val (canonicalName, profileDir) = resolveProfileDirStrict(rawName)
-            val cfg = BridgeProfileConfig.loadFromProfileDir(profileDir)
-                ?: throw IllegalArgumentException("Profile $canonicalName is not a valid giza profile")
-            if (cfg.name != canonicalName) {
-                throw IllegalArgumentException("profile.json name '${cfg.name}' does not match '$canonicalName'")
-            }
-            val engine = registerOrGetEngine(canonicalName, profileDir, cfg)
-            val (status, toPublish) = engine.prepareStart()
-            scope.launch(Dispatchers.IO) {
-                runCatching { engine.publishEvents(toPublish) }
-                    .onFailure { logger.w("Async startup publish for $canonicalName failed: ${it.message}") }
-            }
-            buildJsonObject {
-                if (id != null) put("id", id)
-                put("ok", true)
-                put("pubkey", status.pubkey)
-                put("key_package_published", status.keyPackageValid)
-                put("connected_relays", status.connectedRelays)
-                put("rooms", status.joinedRooms.size)
+            profileLifecycleMutex.withLock {
+                var resolvedDir: Path? = null
+                val cfg = try {
+                    val (canonicalName, profileDir) = resolveProfileDirStrict(validatedName)
+                    resolvedDir = profileDir
+                    val loaded = BridgeProfileConfig.loadFromProfileDir(profileDir)
+                        ?: throw IllegalArgumentException("Profile $canonicalName is not a valid giza profile")
+                    if (loaded.name != canonicalName) {
+                        throw IllegalArgumentException("profile.json name '${loaded.name}' does not match '$canonicalName'")
+                    }
+                    loaded
+                } catch (err: Throwable) {
+                    // Fail closed: stop and remove any previously active engine even if symlink/path
+                    // validation or config loading fails, so revoked credentials never stay running.
+                    stopAndRemoveEngineLocked(validatedName, resolvedDir)
+                    throw err
+                }
+                val profileDir = resolvedDir!!
+                val engine = registerOrReplaceEngineLocked(validatedName, profileDir, cfg)
+                val (status, toPublish) = try {
+                    engine.prepareStart()
+                } catch (err: Throwable) {
+                    stopAndRemoveEngineLocked(validatedName, profileDir)
+                    throw err
+                }
+                scope.launch(Dispatchers.IO) {
+                    runCatching { engine.publishEvents(toPublish) }
+                        .onFailure { logger.w("Async startup publish for $validatedName failed: ${it.message}") }
+                }
+                buildJsonObject {
+                    if (id != null) put("id", id)
+                    put("ok", true)
+                    put("pubkey", status.pubkey)
+                    put("key_package_published", status.keyPackageValid)
+                    put("connected_relays", status.connectedRelays)
+                    put("rooms", status.joinedRooms.size)
+                }
             }
         }.getOrElse { err -> errorJson(id, err.message ?: "reload failed") }
     }
@@ -577,6 +722,7 @@ class BridgeIpcServer(
     companion object {
         private const val MAX_LINE_BYTES = 64 * 1024
         internal const val SUBSCRIBER_QUEUE_CAPACITY = 256
+        internal const val DEFAULT_SUBSCRIBER_ACK_TIMEOUT_MS = 2_000L
         private val CANONICAL_PROFILE_NAME_REGEX = Regex("^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$")
 
         /**
