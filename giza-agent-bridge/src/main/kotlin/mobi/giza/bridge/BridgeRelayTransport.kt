@@ -12,6 +12,7 @@ import io.ktor.client.plugins.websocket.DefaultClientWebSocketSession
 import io.ktor.client.plugins.websocket.WebSockets
 import io.ktor.client.plugins.websocket.webSocketSession
 import io.ktor.websocket.ChannelOverflow
+import io.ktor.websocket.ChannelOverflowException
 import io.ktor.websocket.CloseReason
 import io.ktor.websocket.Frame
 import io.ktor.websocket.close
@@ -260,6 +261,18 @@ internal class BridgeSubscriptionDispatcher(
 
     fun isOverflowed(): Boolean = overflowed.get()
 
+    /**
+     * Latches this subscription into gap-recovery overflow mode (for example when Ktor's
+     * bounded WebSocket incoming channel overflows on any relay sharing this subscription),
+     * refusing all further post-gap events from peer relays and invoking [onOverflow] once to
+     * close every peer relay session for coordinated drain-then-reconnect replay.
+     */
+    fun triggerOverflow() {
+        if (overflowed.compareAndSet(false, true)) {
+            onOverflow()
+        }
+    }
+
     /** Waits for every already-queued event to finish processing, then clears the overflow latch. */
     suspend fun awaitDrainedAndReset() {
         while (pendingCount.get() > 0) {
@@ -294,6 +307,8 @@ class KtorBridgeNostrTransport(
 ) : BridgeNostrTransport {
     private val logger = Logger.withTag("KtorBridgeNostrTransport")
     private val json = Json { ignoreUnknownKeys = true }
+    private val effectiveMaxPublishConcurrency = maxPublishConcurrency.coerceAtLeast(1)
+    private val transportPublishSemaphore = Semaphore(effectiveMaxPublishConcurrency * 4)
     private val effectiveIncomingCapacity = incomingChannelCapacity.coerceAtLeast(1)
     private val effectiveOutgoingCapacity = outgoingChannelCapacity.coerceAtLeast(1)
     private val client = HttpClient(CIO) {
@@ -403,6 +418,21 @@ class KtorBridgeNostrTransport(
         return sessions[key]
     }
 
+    private fun isChannelOverflowError(err: Throwable): Boolean =
+        generateSequence<Throwable>(err) { it.cause }.any { it is ChannelOverflowException }
+
+    private fun triggerSubscriptionOverflowFor(key: RelayKey, reason: String) {
+        for ((subId, spec) in subscriptions) {
+            if (key.url !in spec.relays || key.authPubkey != spec.authPubkey) continue
+            val dispatcher = ensureDispatcher(subId)
+            logger.w(
+                "Latching subscription $subId into gap recovery ($reason on ${key.url}); " +
+                    "closing peer relays and draining before reconnect",
+            )
+            dispatcher.triggerOverflow()
+        }
+    }
+
     private suspend fun drainOverflowedSubscriptionsFor(key: RelayKey): Boolean {
         var hadOverflow = false
         for ((subId, spec) in subscriptions) {
@@ -441,19 +471,26 @@ class KtorBridgeNostrTransport(
                 resubscribeRelay(key, opened)
                 for (frame in opened.incoming) {
                     if (relayLoops[key]?.generation != generation) break
+                    if (sessions[key] !== opened) break
                     if (frame is Frame.Text) {
                         if (!isInboundFrameWithinLimit(frame.data.size.toLong())) {
                             logger.w("Dropping oversized WebSocket frame (${frame.data.size} bytes > $maxFrameBytes) from ${key.url}")
                             continue
                         }
                         beforeHandleFrameForTest?.invoke()
+                        if (sessions[key] !== opened) break
                         handleRelayMessage(key, opened, frame.readText())
                     }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                logger.w("Relay ${key.url} disconnected: ${e.message}")
+                if (isChannelOverflowError(e)) {
+                    logger.w("Relay ${key.url} WebSocket incoming channel overflowed: ${e.message}")
+                    triggerSubscriptionOverflowFor(key, "websocket-incoming-overflow")
+                } else {
+                    logger.w("Relay ${key.url} disconnected: ${e.message}")
+                }
             } finally {
                 session?.let { opened ->
                     sessions.remove(key, opened)
@@ -547,7 +584,9 @@ class KtorBridgeNostrTransport(
         val spec = subscriptions[subId] ?: return
         for (url in spec.relays) {
             val key = RelayKey(url, spec.authPubkey)
-            val session = sessions[key] ?: continue
+            // Remove synchronously so peer relay read loops stop dispatching immediately even
+            // before the asynchronous WebSocket close frame finishes tearing down the socket.
+            val session = sessions.remove(key) ?: continue
             scope.launch {
                 runCatching {
                     session.close(CloseReason(CloseReason.Codes.TRY_AGAIN_LATER, "subscription-backpressure"))
@@ -579,6 +618,9 @@ class KtorBridgeNostrTransport(
     internal fun incomingChannelCapacity(): Int = effectiveIncomingCapacity
 
     internal fun outgoingChannelCapacity(): Int = effectiveOutgoingCapacity
+
+    internal fun isSubscriptionOverflowedForTest(subId: String): Boolean =
+        subscriptionDispatchers[subId]?.isOverflowed() == true
 
     private suspend fun handleRelayMessage(key: RelayKey, session: DefaultClientWebSocketSession, raw: String) {
         // Fast check before UTF-8 re-encoding (UTF-8 is at most 3 bytes per UTF-16 code unit).
@@ -778,51 +820,53 @@ class KtorBridgeNostrTransport(
             add(json.parseToJsonElement(event.toJson()))
         }.toString()
         val authPub = signer?.pubKey?.lowercase().orEmpty()
-        // Bound per-publish relay fan-out without allowing one profile's slow relay to starve
-        // other profiles' FROST/DKG traffic on the shared transport instance.
-        val publishWaveSemaphore = Semaphore(maxPublishConcurrency.coerceAtLeast(1))
+        // Bound both per-publish fan-out (so one profile's slow relays cannot starve another
+        // profile's FROST/DKG traffic) and transport-wide concurrency across all profiles.
+        val publishWaveSemaphore = Semaphore(effectiveMaxPublishConcurrency)
         val results = coroutineScope {
             validUrls.map { url ->
                 async {
                     publishWaveSemaphore.withPermit {
-                        val ack = try {
-                            val key = RelayKey(url, authPub)
-                            val session = awaitSessionForKey(key, signer)
-                            if (session == null) {
-                                PublishAck(false, "connect-timeout", BridgeRelayPublishStatus.RETRYABLE_FAILURE)
-                            } else {
-                                var res = sendEventAndAwaitOk(key, session, event.id, wire)
-                                if (!isAcceptedAck(res) && signer != null && res.message.contains("auth-required", ignoreCase = true)) {
-                                    val authSignal = authCompletedSignals.computeIfAbsent(key) { CompletableDeferred() }
-                                    if (!authSignal.isCompleted) {
-                                        latestChallenges[key]?.let { challenge ->
-                                            sendAuthForChallenge(key, session, challenge)
+                        transportPublishSemaphore.withPermit {
+                            val ack = try {
+                                val key = RelayKey(url, authPub)
+                                val session = awaitSessionForKey(key, signer)
+                                if (session == null) {
+                                    PublishAck(false, "connect-timeout", BridgeRelayPublishStatus.RETRYABLE_FAILURE)
+                                } else {
+                                    var res = sendEventAndAwaitOk(key, session, event.id, wire)
+                                    if (!isAcceptedAck(res) && signer != null && res.message.contains("auth-required", ignoreCase = true)) {
+                                        val authSignal = authCompletedSignals.computeIfAbsent(key) { CompletableDeferred() }
+                                        if (!authSignal.isCompleted) {
+                                            latestChallenges[key]?.let { challenge ->
+                                                sendAuthForChallenge(key, session, challenge)
+                                            }
+                                        }
+                                        val authed = withTimeoutOrNull(AUTH_WAIT_TIMEOUT_MS) { authSignal.await() } == true
+                                        if (authed) {
+                                            val liveSession = sessions[key] ?: session
+                                            res = sendEventAndAwaitOk(key, liveSession, event.id, wire)
+                                        } else {
+                                            res = PublishAck(
+                                                accepted = false,
+                                                message = res.message.ifBlank { "auth-required" },
+                                                status = BridgeRelayPublishStatus.RETRYABLE_FAILURE,
+                                            )
                                         }
                                     }
-                                    val authed = withTimeoutOrNull(AUTH_WAIT_TIMEOUT_MS) { authSignal.await() } == true
-                                    if (authed) {
-                                        val liveSession = sessions[key] ?: session
-                                        res = sendEventAndAwaitOk(key, liveSession, event.id, wire)
-                                    } else {
-                                        res = PublishAck(
-                                            accepted = false,
-                                            message = res.message.ifBlank { "auth-required" },
-                                            status = BridgeRelayPublishStatus.RETRYABLE_FAILURE,
-                                        )
-                                    }
+                                    res
                                 }
-                                res
+                            } catch (ce: CancellationException) {
+                                throw ce
+                            } catch (err: Exception) {
+                                PublishAck(
+                                    accepted = false,
+                                    message = err.message ?: "publish-error",
+                                    status = BridgeRelayPublishStatus.RETRYABLE_FAILURE,
+                                )
                             }
-                        } catch (ce: CancellationException) {
-                            throw ce
-                        } catch (err: Exception) {
-                            PublishAck(
-                                accepted = false,
-                                message = err.message ?: "publish-error",
-                                status = BridgeRelayPublishStatus.RETRYABLE_FAILURE,
-                            )
+                            url to ack
                         }
-                        url to ack
                     }
                 }
             }.awaitAll()

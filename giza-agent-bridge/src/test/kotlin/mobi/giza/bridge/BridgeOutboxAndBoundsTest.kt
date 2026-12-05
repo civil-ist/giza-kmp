@@ -1051,52 +1051,65 @@ class BridgeOutboxAndBoundsTest {
     }
 
     @Test
-    fun `bounded websocket incoming channel closes overflowing flood session and reconnects for catch-up replay`(): Unit = runBlocking {
+    fun `bounded websocket incoming channel overflow triggers subscription-wide peer closure, rejects post-gap events, drains accepted events, and reconnects`(): Unit = runBlocking {
         val prevOverride = BridgeRelayUrlPolicy.allowLoopbackCleartextOverride
         BridgeRelayUrlPolicy.allowLoopbackCleartextOverride = true
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        val server = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
-        val relayUrl = "ws://127.0.0.1:${server.localPort}"
+        val server1 = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
+        val server2 = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
+        val relay1Url = "ws://127.0.0.1:${server1.localPort}"
+        val relay2Url = "ws://127.0.0.1:${server2.localPort}"
         val signer = NostrSignerInternal(KeyPair())
-        val firstFrameStalled = CompletableDeferred<Unit>()
-        val releaseFrameLoop = CompletableDeferred<Unit>()
-        val catchUpDelivered = CompletableDeferred<String>()
-        val connectionCount = AtomicInteger(0)
-        val firstConnClosedByClient = CompletableDeferred<Unit>()
 
-        val catchUpEvent = signer.sign(EventTemplate<Event>(TimeUtils.now(), 1, emptyArray(), "catch-up-after-flood"))
+        val acceptedEvent1Entered = CompletableDeferred<Unit>()
+        val releaseAcceptedEvent1 = CompletableDeferred<Unit>()
+        val relay1FloodReady = CompletableDeferred<Unit>()
+        val releaseRelay1FrameLoop = CompletableDeferred<Unit>()
+        val relay1FirstConnClosed = CompletableDeferred<Unit>()
+        val relay2FirstConnClosed = CompletableDeferred<Unit>()
+        val relay2Connected = CompletableDeferred<Unit>()
+        val catchUpDelivered = CompletableDeferred<String>()
+        val relay1Connections = AtomicInteger(0)
+        val relay2Connections = AtomicInteger(0)
+        val deliveredIds = CopyOnWriteArrayList<String>()
+
+        val acceptedEvent1 = signer.sign(EventTemplate<Event>(TimeUtils.now(), 1, emptyArray(), "pre-gap-accepted-1"))
+        val postGapEvent = signer.sign(EventTemplate<Event>(TimeUtils.now(), 1, emptyArray(), "post-gap-must-reject"))
+        val catchUpEvent = signer.sign(EventTemplate<Event>(TimeUtils.now(), 1, emptyArray(), "catch-up-after-drain"))
         val noticePayload = """["NOTICE","${"f".repeat(1024)}"]"""
 
-        val serverJob = scope.launch(Dispatchers.IO) {
+        val server1Job = scope.launch(Dispatchers.IO) {
             val json = Json { ignoreUnknownKeys = true }
-            server.use { srv ->
-                // Connection 1: accept REQ, then blast 64 legal-sized NOTICE frames (bypassing
-                // subscription dispatcher completely) while receive loop is stalled on frame 1 so
-                // Ktor's bounded incoming channel (`ChannelOverflow.CLOSE`) MUST close the session.
+            server1.use { srv ->
                 val sock1 = srv.accept()
-                connectionCount.incrementAndGet()
+                relay1Connections.incrementAndGet()
                 sock1.use { s ->
                     val input = s.getInputStream()
                     val output = s.getOutputStream()
                     writeWsHandshake(output, readHttpHeaders(input))
-                    readClientTextFrame(input) ?: return@use
+                    val reqMsg = readClientTextFrame(input) ?: return@use
+                    val subId = json.parseToJsonElement(reqMsg).jsonArray[1].jsonPrimitive.content
+                    // Wait until peer relay2 is also connected before delivering event1 + flooding relay1.
+                    relay2Connected.await()
+                    writeServerTextFrame(output, """["EVENT","$subId",${acceptedEvent1.toJson()}]""")
+                    acceptedEvent1Entered.await()
                     try {
                         repeat(64) {
                             writeServerTextFrame(output, noticePayload)
                         }
                         while (readClientTextFrame(input) != null) {
-                            // wait for client Close/EOF triggered by ChannelOverflow.CLOSE
+                            // wait for client close on ChannelOverflow.CLOSE
                         }
                     } catch (_: Throwable) {
                         // Expected disconnect when Ktor closes the overflowing session.
                     } finally {
-                        firstConnClosedByClient.complete(Unit)
+                        relay1FirstConnClosed.complete(Unit)
                     }
                 }
 
-                // Connection 2: client automatically reconnects -> replay catch-up EVENT cleanly.
+                // Reconnect after acceptedEvent1 finishes draining -> replay catchUpEvent.
                 val sock2 = srv.accept()
-                connectionCount.incrementAndGet()
+                relay1Connections.incrementAndGet()
                 sock2.use { s ->
                     val input = s.getInputStream()
                     val output = s.getOutputStream()
@@ -1109,15 +1122,51 @@ class BridgeOutboxAndBoundsTest {
             }
         }
 
+        val server2Job = scope.launch(Dispatchers.IO) {
+            server2.use { srv ->
+                val sock1 = srv.accept()
+                relay2Connections.incrementAndGet()
+                sock1.use { s ->
+                    val input = s.getInputStream()
+                    val output = s.getOutputStream()
+                    writeWsHandshake(output, readHttpHeaders(input))
+                    readClientTextFrame(input) ?: return@use
+                    relay2Connected.complete(Unit)
+                    try {
+                        while (readClientTextFrame(input) != null) {
+                            // Peer relay2 must be closed by subscription-wide overflow recovery on relay1.
+                        }
+                    } catch (_: Throwable) {
+                        // Expected close frame / EOF from client.
+                    } finally {
+                        relay2FirstConnClosed.complete(Unit)
+                    }
+                }
+
+                // Reconnect on relay2 after drain completes.
+                val sock2 = srv.accept()
+                relay2Connections.incrementAndGet()
+                sock2.use { s ->
+                    val input = s.getInputStream()
+                    val output = s.getOutputStream()
+                    writeWsHandshake(output, readHttpHeaders(input))
+                    readClientTextFrame(input)
+                    delay(500L)
+                }
+            }
+        }
+
         val transport = KtorBridgeNostrTransport(
             scope = scope,
             subscriptionQueueCapacity = 2048,
             incomingChannelCapacity = 2,
             outgoingChannelCapacity = 4,
         )
+        val frameCounter = AtomicInteger(0)
         transport.beforeHandleFrameForTest = {
-            if (firstFrameStalled.complete(Unit)) {
-                releaseFrameLoop.await()
+            // Frame 1 is acceptedEvent1; stall frame 2 (first NOTICE) until the flood closes relay1's socket.
+            if (frameCounter.incrementAndGet() == 2 && relay1FloodReady.complete(Unit)) {
+                releaseRelay1FrameLoop.await()
             }
         }
         try {
@@ -1125,32 +1174,427 @@ class BridgeOutboxAndBoundsTest {
             assertEquals(4, transport.outgoingChannelCapacity())
 
             transport.updateSubscription(
-                subscriptionId = "flood-sub",
-                relays = listOf(relayUrl),
+                subscriptionId = "multi-relay-flood",
+                relays = listOf(relay1Url, relay2Url),
                 filters = listOf(BridgeSubscriptionFilter(kinds = listOf(1))),
                 signer = null,
             ) { ev ->
+                deliveredIds += ev.id
+                if (ev.id == acceptedEvent1.id && acceptedEvent1Entered.complete(Unit)) {
+                    releaseAcceptedEvent1.await()
+                }
                 if (ev.id == catchUpEvent.id) {
                     catchUpDelivered.complete(ev.id)
                 }
             }
 
             withTimeout(10_000L) {
-                firstFrameStalled.await()
-                firstConnClosedByClient.await()
+                acceptedEvent1Entered.await()
+                relay1FloodReady.await()
+                relay1FirstConnClosed.await()
             }
-            // Release stalled frame handler so maintainRelay finishes teardown and reconnects.
-            releaseFrameLoop.complete(Unit)
-            val deliveredId = withTimeout(10_000L) { catchUpDelivered.await() }
-            assertEquals(catchUpEvent.id, deliveredId)
-            assertTrue(connectionCount.get() >= 2, "Expected reconnect after Ktor ChannelOverflow.CLOSE")
+            // Release relay1 frame loop so maintainRelay catches ChannelOverflowException and triggers
+            // subscription-wide gap recovery while acceptedEvent1 is STILL stalled in the dispatcher!
+            releaseRelay1FrameLoop.complete(Unit)
+
+            withTimeout(10_000L) {
+                relay2FirstConnClosed.await()
+            }
+            assertTrue(
+                transport.isSubscriptionOverflowedForTest("multi-relay-flood"),
+                "Ktor incoming channel overflow must latch subscription-wide dispatcher overflow",
+            )
+            assertFalse(
+                transport.acceptIncomingEventForTest(relay2Url, "", "multi-relay-flood", postGapEvent),
+                "Post-gap event from peer relay2 must be rejected while subscription is overflowed",
+            )
+            delay(200L)
+            assertEquals(1, relay1Connections.get(), "relay1 must wait for acceptedEvent1 to drain before reconnecting")
+            assertEquals(1, relay2Connections.get(), "relay2 must wait for acceptedEvent1 to drain before reconnecting")
+
+            // Unblock acceptedEvent1 so drain completes, overflow latch clears, and relays reconnect & replay.
+            releaseAcceptedEvent1.complete(Unit)
+            val deliveredCatchUp = withTimeout(10_000L) { catchUpDelivered.await() }
+            assertEquals(catchUpEvent.id, deliveredCatchUp)
+            assertFalse(postGapEvent.id in deliveredIds, "Post-gap event must never have been applied")
+            assertTrue(relay1Connections.get() >= 2, "relay1 must reconnect after drain")
+            assertTrue(relay2Connections.get() >= 2, "relay2 must reconnect after drain")
         } finally {
-            releaseFrameLoop.complete(Unit)
+            releaseRelay1FrameLoop.complete(Unit)
+            releaseAcceptedEvent1.complete(Unit)
             transport.close()
-            serverJob.cancel()
-            runCatching { server.close() }
+            server1Job.cancel()
+            server2Job.cancel()
+            runCatching { server1.close() }
+            runCatching { server2.close() }
             scope.cancel()
             BridgeRelayUrlPolicy.allowLoopbackCleartextOverride = prevOverride
+        }
+    }
+
+    @Test
+    fun `in-process prompt write failure reconciles embedded prompt before flush replay and settles reply`(): Unit = runBlocking {
+        val tempDir = Files.createTempDirectory("giza-bridge-inproc-prompt-heal-")
+        try {
+            val kemal = NostrSignerInternal(KeyPair())
+            val kemalHex = kemal.pubKey.lowercase()
+            val agentKey = KeyPair()
+            val relay = "wss://relay.twentyone.ist"
+            val config = BridgeProfileConfig(
+                name = "prompt-heal-bot",
+                privateKeyHex = agentKey.privKey!!.toHexKey(),
+                relays = listOf(relay),
+                allowedUsersHex = setOf(kemalHex),
+                allowedGroupsHex = emptySet(),
+                requireMention = false,
+                stateDir = tempDir,
+            )
+            val transport = RecordingOutcomeTransport()
+            val delivered = CopyOnWriteArrayList<BridgeInboundMessage>()
+            val engine = BridgeProfileEngine(
+                config = config,
+                transport = transport,
+                onInboundMessage = { delivered += it; true },
+            )
+            val kp = engine.ensureActiveKeyPackage()!!
+            val kemalGroup = CurrentProfileGroupFactory.createGroup(
+                signer = kemal,
+                nostrGroupId = RandomInstance.bytes(32),
+                relays = listOf(relay),
+                profile = GroupProfileV1(name = "Prompt Heal Room", description = ""),
+            )
+            val add = kemalGroup.addMember(kp.decodedKeyPackageTlsBytes())
+            val roomId = kemalGroup.roomId().lowercase()
+            assertNotNull(
+                engine.handleGiftWrap(
+                    buildGiftWrappedWelcome(
+                        inviter = kemal,
+                        recipientPubkey = engine.pubkeyHex,
+                        welcomeBytes = add.welcomeBytes!!,
+                        keyPackageEventId = kp.id,
+                        relays = listOf(relay),
+                    ),
+                ),
+            )
+
+            // 1. Fail inbound-delivery-state.json write AFTER bridge-state.json has committed the outbound row.
+            class SimulatedDeliveryWriteError : RuntimeException("simulated delivery-state write error")
+            val farFutureExpiry = TimeUtils.now() + 3600L
+            engine.stateStore.onDeliveryStateFileSynced = { throw SimulatedDeliveryWriteError() }
+            transport.published.clear()
+            assertFailsWith<SimulatedDeliveryWriteError> {
+                engine.sendMessageWithReceipt(
+                    roomId = roomId,
+                    text = "Approve in-process recovery?",
+                    approval = BridgeApprovalPrompt(
+                        requestId = "req-inproc-heal",
+                        command = "restart-worker",
+                        reason = "ops",
+                        choices = listOf("once", "deny"),
+                        expiresAt = farFutureExpiry,
+                    ),
+                )
+            }
+            assertEquals(1, engine.stateStore.pendingPublishes().size)
+            assertTrue(engine.stateStore.approvalPrompts().none { it.requestId == "req-inproc-heal" })
+
+            // 2. While delivery-state persistence still fails, flushPendingPublishes MUST NOT publish
+            //    or remove the outbox row (preserving the embedded recovery copy).
+            assertEquals(0, engine.flushPendingPublishes())
+            assertEquals(0, transport.published.size)
+            assertEquals(1, engine.stateStore.pendingPublishes().size)
+
+            // 3. Once delivery-state storage recovers, an IN-PROCESS flush (no restart!) reconciles the
+            //    live prompt BEFORE publishing and removes the outbox row cleanly.
+            engine.stateStore.onDeliveryStateFileSynced = null
+            assertEquals(1, engine.flushPendingPublishes())
+            assertEquals(1, transport.published.size)
+            assertTrue(engine.stateStore.pendingPublishes().isEmpty())
+            val livePrompt = engine.stateStore.approvalPrompts().singleOrNull { it.requestId == "req-inproc-heal" }
+            assertNotNull(livePrompt, "In-process flush must reconcile embedded prompt before publishing")
+            assertFalse(livePrompt.settled)
+
+            // 4. Reply settles cleanly in-process AND persists settled across cold restart.
+            val replyRumor = RumorAssembler.assembleRumor(
+                pubKey = kemalHex,
+                ev = EventTemplate(
+                    createdAt = TimeUtils.now(),
+                    kind = ChatEvent.KIND,
+                    tags = arrayOf(
+                        arrayOf("e", livePrompt.promptEventId, "", "reply"),
+                        arrayOf("p", engine.pubkeyHex),
+                        arrayOf(BridgeProfileEngine.APPROVAL_REPLY_TAG_NAME, "req-inproc-heal", "once"),
+                    ),
+                    content = "Approved",
+                ),
+            )
+            val replyEvent = NostrSignerInternal(KeyPair()).sign(
+                GroupEvent.build(
+                    encryptedContentBase64 = GroupEventEncryption.encrypt(
+                        kemalGroup.encrypt(MarmotAppEvent.fromEvent(replyRumor).encodeToPayload()),
+                        kemalGroup.exporterSecret(),
+                    ),
+                    nostrGroupId = kemalGroup.routingId(),
+                ),
+            )
+            engine.handleGroupEvent(replyEvent)
+            assertEquals(1, delivered.size)
+            assertEquals("req-inproc-heal", delivered.single().approvalReply?.requestId)
+            assertEquals("once", delivered.single().approvalReply?.choice)
+            assertTrue(BridgeMlsStateStore(tempDir).approvalPrompts().single { it.requestId == "req-inproc-heal" }.settled)
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `protocol outbox backpressure keeps multi-recipient NIP-17 DKG atomic, retryable, and never marks session FAILED`(): Unit = runBlocking {
+        val tempDir = Files.createTempDirectory("giza-bridge-dkg-backpressure-")
+        try {
+            val peer1 = NostrSignerInternal(KeyPair())
+            val peer2 = NostrSignerInternal(KeyPair())
+            val agentKey = KeyPair()
+            val relay = "wss://relay.twentyone.ist"
+            val transport = RecordingOutcomeTransport()
+            val config = BridgeProfileConfig(
+                name = "dkg-bp-bot",
+                privateKeyHex = agentKey.privKey!!.toHexKey(),
+                relays = listOf(relay),
+                allowedUsersHex = setOf(peer1.pubKey.lowercase(), peer2.pubKey.lowercase()),
+                allowedGroupsHex = emptySet(),
+                requireMention = false,
+                stateDir = tempDir,
+            )
+            // Capacity = 2 protocol entries total.
+            val engine = BridgeProfileEngine(
+                config = config,
+                transport = transport,
+                onInboundMessage = { true },
+                maxPendingOutboundProtocol = 2,
+            )
+
+            // Pre-fill 1 protocol slot so only 1 slot remains free while a 3-party NIP-17 broadcast needs 2 wraps.
+            val filler = peer1.sign(EventTemplate<Event>(TimeUtils.now(), GiftWrapEvent.KIND, emptyArray(), "filler"))
+            engine.stateStore.enqueuePendingPublish(
+                StoredOutboundPublish(
+                    eventId = filler.id,
+                    eventJson = filler.toJson(),
+                    relays = listOf(relay),
+                    isProtocolEvent = true,
+                ),
+            )
+            assertEquals(1, engine.stateStore.pendingProtocolPublishCount())
+
+            // 1. proposeDkg needing 2 NIP-17 gift wraps with only 1 free slot MUST fail atomically with
+            //    BridgeOutboundOutboxFullException (ZERO partial wraps, ZERO orphaned DKG session).
+            assertFailsWith<BridgeOutboundOutboxFullException> {
+                engine.proposeDkg(
+                    transportKind = BridgeFrostTransportKind.NIP17,
+                    chatRoomId = "nip17-room",
+                    threshold = 2,
+                    participantPubkeys = setOf(peer1.pubKey.lowercase(), peer2.pubKey.lowercase()),
+                )
+            }
+            assertEquals(1, engine.stateStore.pendingProtocolPublishCount(), "Must not commit partial 1-of-2 recipient wrap")
+            assertTrue(engine.frostStore.allDkg().isEmpty(), "Failed proposeDkg must not leave orphaned session")
+
+            // 2. Receiving a 3-party NIP-17 DKG_PROPOSAL and approving while only 1 slot is free MUST defer
+            //    host-key broadcast cleanly WITHOUT marking session FAILED or recording hostKeys[self].
+            val sessionId = RandomInstance.bytes(32).toHexKey()
+            val proposalRumor = RumorAssembler.assembleRumor(
+                pubKey = peer1.pubKey.lowercase(),
+                ev = EventTemplate<Event>(
+                    createdAt = TimeUtils.now(),
+                    kind = BridgeFrostProtocol.DKG_PROPOSAL,
+                    tags = BridgeFrostProtocol.assembleDkgTags(
+                        sessionId = sessionId,
+                        recipients = listOf(engine.pubkeyHex, peer2.pubKey.lowercase()),
+                        threshold = 2,
+                    ),
+                    content = "",
+                ),
+            )
+            val seal = SealEvent.create(event = proposalRumor, encryptTo = engine.pubkeyHex, signer = peer1)
+            val wrap = GiftWrapEvent.create(seal, engine.pubkeyHex)
+            engine.handleGiftWrap(wrap)
+
+            val approvedDeferred = engine.approveDkg(sessionId)
+            assertEquals(BridgeDkgStage.COLLECTING_HOST_KEYS, approvedDeferred.stage, "Backpressure must NOT mark DKG FAILED")
+            assertFalse(engine.pubkeyHex in approvedDeferred.hostKeys, "Must not mark host key sent before durable enqueue")
+            assertEquals(1, engine.stateStore.pendingProtocolPublishCount(), "No partial recipient prefix may be persisted")
+
+            // 3. Once the filler drains via flushPendingPublishes(), resumePendingCeremonies() automatically
+            //    enqueues BOTH NIP-17 host-key wraps atomically and publishes them to both peers.
+            transport.published.clear()
+            assertEquals(1, engine.flushPendingPublishes())
+            val resumed = assertNotNull(engine.frostStore.getDkg(sessionId))
+            assertEquals(BridgeDkgStage.COLLECTING_HOST_KEYS, resumed.stage)
+            assertTrue(engine.pubkeyHex in resumed.hostKeys, "Resumed ceremony must send and record host key")
+            val hostKeyWraps = transport.published.map { it.first }.filter { it.id != filler.id && it.kind == GiftWrapEvent.KIND }
+            assertEquals(2, hostKeyWraps.size, "Both NIP-17 recipients must receive host-key gift wraps after drain")
+            assertTrue(engine.stateStore.pendingPublishes().isEmpty())
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `completed public FROST kind 31980 event is not stranded when protocol outbox is full and publishes after drain`(): Unit = runBlocking {
+        val tempDir1 = Files.createTempDirectory("giza-bridge-frost-complete-bp-1-")
+        val tempDir2 = Files.createTempDirectory("giza-bridge-frost-complete-bp-2-")
+        try {
+            val relay = "wss://relay.twentyone.ist"
+            val key1 = KeyPair()
+            val key2 = KeyPair()
+            val pub1 = key1.pubKey.toHexKey().lowercase()
+            val pub2 = key2.pubKey.toHexKey().lowercase()
+            val transport1 = RecordingOutcomeTransport()
+            val transport2 = RecordingOutcomeTransport()
+            val notes1 = CopyOnWriteArrayList<BridgeFrostNotification>()
+
+            val engine1 = BridgeProfileEngine(
+                config = BridgeProfileConfig(
+                    name = "coord-bp",
+                    privateKeyHex = key1.privKey!!.toHexKey(),
+                    relays = listOf(relay),
+                    allowedUsersHex = setOf(pub2),
+                    allowedGroupsHex = emptySet(),
+                    stateDir = tempDir1,
+                ),
+                transport = transport1,
+                onInboundMessage = { true },
+                onFrostNotification = { notes1 += it },
+                maxPendingOutboundProtocol = 2,
+            )
+            val engine2 = BridgeProfileEngine(
+                config = BridgeProfileConfig(
+                    name = "peer-bp",
+                    privateKeyHex = key2.privKey!!.toHexKey(),
+                    relays = listOf(relay),
+                    allowedUsersHex = setOf(pub1),
+                    allowedGroupsHex = emptySet(),
+                    stateDir = tempDir2,
+                ),
+                transport = transport2,
+                onInboundMessage = { true },
+            )
+
+            // Helper to deliver all NIP-17 gift wraps between engine1 and engine2 until quiescent.
+            val deliveredWraps = HashSet<String>()
+            suspend fun pumpRelays() {
+                repeat(12) {
+                    var progressed = false
+                    for ((ev, _) in transport1.published.toList()) {
+                        if (ev.kind == GiftWrapEvent.KIND && deliveredWraps.add("1->2:${ev.id}")) {
+                            engine2.handleGiftWrap(ev)
+                            progressed = true
+                        }
+                    }
+                    for ((ev, _) in transport2.published.toList()) {
+                        if (ev.kind == GiftWrapEvent.KIND && deliveredWraps.add("2->1:${ev.id}")) {
+                            engine1.handleGiftWrap(ev)
+                            progressed = true
+                        }
+                    }
+                    if (!progressed) return
+                }
+            }
+
+            // Complete 2-of-2 DKG between engine1 (coordinator) and engine2.
+            val dkg = engine1.proposeDkg(BridgeFrostTransportKind.NIP17, "bp-room", 2, setOf(pub2))
+            pumpRelays()
+            engine2.approveDkg(dkg.id)
+            pumpRelays()
+            assertEquals(BridgeDkgStage.COMPLETE, engine1.frostStore.getDkg(dkg.id)?.stage)
+            assertEquals(BridgeDkgStage.COMPLETE, engine2.frostStore.getDkg(dkg.id)?.stage)
+
+            // Start 2-of-2 FROST signing for a public kind:31980 event.
+            val frost = engine1.proposeFrostSigning(
+                transportKind = BridgeFrostTransportKind.NIP17,
+                chatRoomId = "bp-room",
+                dkgSessionId = dkg.id,
+                kind = 31980,
+                tags = arrayOf(arrayOf("d", "pr-29")),
+                content = "APPROVE",
+            )
+            // Deliver proposal + nonce + signer set up to peer2's partial signature, then fill engine1's
+            // protocol outbox (1/1) right before delivering peer2's partial signature!
+            pumpRelays()
+            engine2.approveFrostSigning(frost.id)
+            // Intercept engine2's published wraps: deliver nonces first, then pause before final partial.
+            val wrapsFrom2 = transport2.published.map { it.first }.filter { it.kind == GiftWrapEvent.KIND }
+            for (w in wrapsFrom2) {
+                if (deliveredWraps.add("2->1:${w.id}")) {
+                    engine1.handleGiftWrap(w)
+                }
+            }
+            // Now engine1 sent FROST_SIGNER_SET + partial; let engine2 receive signer set and produce its partial.
+            for ((ev, _) in transport1.published.toList()) {
+                if (ev.kind == GiftWrapEvent.KIND && deliveredWraps.add("1->2:${ev.id}")) {
+                    engine2.handleGiftWrap(ev)
+                }
+            }
+            val finalPartialWraps = transport2.published.map { it.first }
+                .filter { it.kind == GiftWrapEvent.KIND && "2->1:${it.id}" !in deliveredWraps }
+            assertTrue(finalPartialWraps.isNotEmpty(), "Expected peer2 partial signature wrap")
+
+            // Put relay1 in transient outage and pre-fill 1 of 2 protocol outbox slots so
+            // FROST_SIGNATURE consumes slot 2/2 and completeFrost's kind:31980 hits backpressure!
+            transport1.publishHandler = { _, targets ->
+                BridgePublishOutcome(
+                    acceptedCount = 0,
+                    failureReasons = targets.map { "$it: rate-limited: outage" },
+                    relayResults = targets.map {
+                        BridgeRelayPublishResult(it, BridgeRelayPublishStatus.RETRYABLE_FAILURE, "rate-limited: outage")
+                    },
+                )
+            }
+            val filler = NostrSignerInternal(key2).sign(EventTemplate<Event>(TimeUtils.now(), GiftWrapEvent.KIND, emptyArray(), "bp-filler"))
+            engine1.stateStore.enqueuePendingPublish(
+                StoredOutboundPublish(
+                    eventId = filler.id,
+                    eventJson = filler.toJson(),
+                    relays = listOf(relay),
+                    isProtocolEvent = true,
+                ),
+            )
+            // Deliver peer2's final partial signature while relay1 is in outage with 1/2 slots used:
+            // FROST_SIGNATURE fills slot 2/2, and completeFrost's kind:31980 hits BridgeOutboundOutboxFullException.
+            for (w in finalPartialWraps) {
+                if (deliveredWraps.add("2->1:${w.id}")) {
+                    engine1.handleGiftWrap(w)
+                }
+            }
+
+            // Session MUST have aggregated signatures, MUST NOT be marked COMPLETE (stranding kind:31980),
+            // and MUST NOT be marked FAILED.
+            val deferredFrost = assertNotNull(engine1.frostStore.getFrost(frost.id))
+            assertEquals(BridgeFrostStage.COLLECTING_PARTIALS, deferredFrost.stage)
+            assertTrue(deferredFrost.items.all { it.signature != null }, "Signatures should already be aggregated")
+            assertTrue(
+                transport1.published.none { it.first.kind == 31980 },
+                "Public kind:31980 event must not have been dropped or prematurely published while outbox full",
+            )
+
+            // Relay recovers -> flushPendingPublishes() drains filler + FROST_SIGNATURE and
+            // resumePendingCeremonies() completes FROST and publishes the verified public kind:31980 event!
+            transport1.publishHandler = null
+            assertEquals(2, engine1.flushPendingPublishes())
+
+            val completedFrost = assertNotNull(engine1.frostStore.getFrost(frost.id))
+            assertEquals(BridgeFrostStage.COMPLETE, completedFrost.stage)
+            assertTrue(
+                transport1.published.any { it.first.kind == 31980 },
+                "Verified public kind:31980 event MUST be published once protocol outbox drains",
+            )
+            assertTrue(
+                notes1.any { it.type == "frost_signed" && it.sessionId == frost.id },
+                "frost_signed notification must be emitted once completion succeeds",
+            )
+            assertTrue(engine1.stateStore.pendingPublishes().isEmpty())
+        } finally {
+            tempDir1.toFile().deleteRecursively()
+            tempDir2.toFile().deleteRecursively()
         }
     }
 }

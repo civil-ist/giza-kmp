@@ -48,6 +48,12 @@ data class StoredOutboundPublish(
     @SerialName("is_protocol_event") val isProtocolEvent: Boolean = false,
 )
 
+/**
+ * Thrown when the non-evicting durable outbound chat or protocol outbox is at capacity.
+ * Treated by DKG/FROST engines as retryable backpressure rather than a terminal ceremony failure.
+ */
+class BridgeOutboundOutboxFullException(message: String) : IllegalStateException(message)
+
 @Serializable
 data class StoredApprovalPrompt(
     @SerialName("room_id") val roomId: String,
@@ -374,16 +380,36 @@ class BridgeMlsStateStore(
     }
 
     fun enqueuePendingPublish(item: StoredOutboundPublish) {
-        val updated = state.pendingPublishes.filterNot { it.eventId == item.eventId } + item
+        enqueuePendingPublishes(listOf(item))
+    }
+
+    /**
+     * Atomically enqueues an entire batch of outbound publishes (for example all distinct
+     * recipients of a NIP-17 DKG/FROST broadcast or all verified public events of a completed
+     * FROST session) in ONE durable write to `bridge-state.json`.
+     */
+    fun enqueuePendingPublishes(items: List<StoredOutboundPublish>) {
+        if (items.isEmpty()) return
+        val incomingIds = items.mapTo(HashSet()) { it.eventId }
+        val updated = state.pendingPublishes.filterNot { it.eventId in incomingIds } + items
         state = state.copy(pendingPublishes = updated)
         persist()
     }
 
     fun pendingChatPublishCount(): Int =
-        state.pendingPublishes.count { !it.isProtocolEvent }
+        state.pendingPublishes.count { !isEffectiveProtocolEvent(it) }
 
     fun pendingProtocolPublishCount(): Int =
-        state.pendingPublishes.count { it.isProtocolEvent }
+        state.pendingPublishes.count { isEffectiveProtocolEvent(it) }
+
+    internal fun isEffectiveProtocolEvent(item: StoredOutboundPublish): Boolean {
+        if (item.isProtocolEvent) return true
+        // Legacy pre-upgrade rows lacked `is_protocol_event`; classify unambiguous protocol kinds.
+        val kind = com.vitorpamplona.quartz.nip01Core.core.Event.fromJsonOrNull(item.eventJson)?.kind
+            ?: return false
+        return kind == com.vitorpamplona.quartz.nip59Giftwrap.wraps.GiftWrapEvent.KIND ||
+            kind in BridgeFrostProtocol.PUBLIC_PUBLISH_KINDS
+    }
 
     fun updatePendingPublishRelays(eventId: String, remainingRelays: List<String>) {
         val distinctRelays = remainingRelays.distinct()
@@ -556,6 +582,22 @@ class BridgeMlsStateStore(
         } + prompt
         val trimmed = trimApprovalPrompts(withoutDup, nowEpochSec)
         commitDeliveryState(deliveryState.copy(approvalPrompts = trimmed))
+    }
+
+    /**
+     * Ensures [prompt] is durably persisted in `inbound-delivery-state.json` without overwriting
+     * an already-present (settled or live) prompt with the same `promptEventId`. Used both during
+     * startup reconciliation and immediately before replaying a pending outbound approval event so
+     * an in-process flush can never publish/delete the recovery copy before the live prompt exists.
+     */
+    fun ensureApprovalPromptPersisted(
+        prompt: StoredApprovalPrompt,
+        nowEpochSec: Long = TimeUtils.now(),
+    ) {
+        if (deliveryState.approvalPrompts.any { it.promptEventId.equals(prompt.promptEventId, ignoreCase = true) }) {
+            return
+        }
+        saveApprovalPrompt(prompt, nowEpochSec = nowEpochSec)
     }
 
     fun approvalPrompts(): List<StoredApprovalPrompt> = deliveryState.approvalPrompts
