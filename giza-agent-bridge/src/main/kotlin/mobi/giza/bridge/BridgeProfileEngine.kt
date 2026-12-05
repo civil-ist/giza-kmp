@@ -37,15 +37,16 @@ import com.vitorpamplona.quartz.nip65RelayList.AdvertisedRelayListEvent
 import com.vitorpamplona.quartz.nipC7Chats.ChatEvent
 import com.vitorpamplona.quartz.utils.TimeUtils
 import java.security.MessageDigest
-import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.buildJsonObject
@@ -143,8 +144,8 @@ class BridgeProfileEngine(
     val outbound = MarmotOutboundProcessor(groupManager)
 
     private val mutex = Mutex()
-    private val activeSideEffects = AtomicInteger(0)
-    private val activeSideEffectsFlow = MutableStateFlow(0)
+    private val sideEffectLock = Any()
+    private val activeSideEffects = LinkedHashSet<Job>()
     private val engineInstanceId: Long = ENGINE_INSTANCE_COUNTER.incrementAndGet()
     internal val giftWrapSubscriptionId: String = "giza:gw:${config.name}:$engineInstanceId"
     internal val groupsSubscriptionId: String = "giza:grp:${config.name}:$engineInstanceId"
@@ -201,50 +202,82 @@ class BridgeProfileEngine(
         statusLocked() to events
     }
 
-    private inline fun <T> withActiveSideEffectOrDefault(default: T, block: () -> T): T {
+    private suspend fun <T> withActiveSideEffectOrDefault(default: T, block: suspend () -> T): T {
         if (stopped) return default
-        activeSideEffectsFlow.value = activeSideEffects.incrementAndGet()
-        if (stopped) {
-            activeSideEffectsFlow.value = activeSideEffects.decrementAndGet()
-            return default
-        }
-        return try {
-            block()
-        } finally {
-            activeSideEffectsFlow.value = activeSideEffects.decrementAndGet()
+        return coroutineScope {
+            val deferred = async(start = CoroutineStart.LAZY) { block() }
+            val registered = synchronized(sideEffectLock) {
+                if (stopped) {
+                    false
+                } else {
+                    activeSideEffects += deferred
+                    true
+                }
+            }
+            if (!registered) {
+                deferred.cancel()
+                return@coroutineScope default
+            }
+            try {
+                deferred.await()
+            } catch (e: CancellationException) {
+                if (stopped) return@coroutineScope default
+                throw e
+            } finally {
+                synchronized(sideEffectLock) { activeSideEffects -= deferred }
+            }
         }
     }
 
-    private inline fun <T> withActiveSideEffectOrThrow(block: () -> T): T {
+    private suspend fun <T> withActiveSideEffectOrThrow(block: suspend () -> T): T {
         check(!stopped) { "Profile engine ${config.name} has been stopped" }
-        activeSideEffectsFlow.value = activeSideEffects.incrementAndGet()
-        if (stopped) {
-            activeSideEffectsFlow.value = activeSideEffects.decrementAndGet()
-            throw IllegalStateException("Profile engine ${config.name} has been stopped")
-        }
-        return try {
-            block()
-        } finally {
-            activeSideEffectsFlow.value = activeSideEffects.decrementAndGet()
+        return coroutineScope {
+            val deferred = async(start = CoroutineStart.LAZY) { block() }
+            val registered = synchronized(sideEffectLock) {
+                if (stopped) {
+                    false
+                } else {
+                    activeSideEffects += deferred
+                    true
+                }
+            }
+            if (!registered) {
+                deferred.cancel()
+                throw IllegalStateException("Profile engine ${config.name} has been stopped")
+            }
+            try {
+                deferred.await()
+            } catch (e: CancellationException) {
+                if (stopped) throw IllegalStateException("Profile engine ${config.name} has been stopped", e)
+                throw e
+            } finally {
+                synchronized(sideEffectLock) { activeSideEffects -= deferred }
+            }
         }
     }
 
     suspend fun stop() {
         val newlyStopped = mutex.withLock {
-            if (stopped) {
-                false
-            } else {
-                stopped = true
-                pendingOutboundPublishes.clear()
-                pendingFrostNotifications.clear()
-                true
+            synchronized(sideEffectLock) {
+                if (stopped) {
+                    false
+                } else {
+                    stopped = true
+                    pendingOutboundPublishes.clear()
+                    pendingFrostNotifications.clear()
+                    true
+                }
             }
         }
         if (!newlyStopped) return
-        // Drain any in-flight publish/notification side effects before tearing down subscriptions
-        // so a stopped engine can never publish or notify after stop() returns.
-        withTimeoutOrNull(5_000L) {
-            activeSideEffectsFlow.first { it == 0 }
+        // Cancel and join every in-flight publish / delivery side effect completely before returning
+        // so a stopped engine can never publish or notify after stop() returns, even when a relay
+        // connect/OK timeout exceeds a fixed wait window.
+        while (true) {
+            val inFlight = synchronized(sideEffectLock) { activeSideEffects.toList() }
+            if (inFlight.isEmpty()) break
+            inFlight.forEach { it.cancel() }
+            inFlight.forEach { it.join() }
         }
         transport.removeSubscription(giftWrapSubscriptionId)
         transport.removeSubscription(groupsSubscriptionId)
@@ -254,7 +287,7 @@ class BridgeProfileEngine(
     suspend fun publishEvents(events: List<Event>) {
         withActiveSideEffectOrDefault(Unit) {
             for (ev in events) {
-                if (stopped) return
+                if (stopped) return@withActiveSideEffectOrDefault
                 val accepted = transport.publish(ev, config.relays, signer = signer)
                 if (accepted <= 0) {
                     logger.w("Startup publish of kind=${ev.kind} ${ev.id.take(8)}… was not accepted by any relay")
@@ -262,6 +295,29 @@ class BridgeProfileEngine(
             }
         }
         flushPendingPublishes()
+        flushPendingInboundDeliveries()
+    }
+
+    /**
+     * Replays any persisted inbound chat / settled-approval deliveries that were durably recorded
+     * before a previous engine stopped or while the sink threw, removing each entry only after
+     * [onInboundMessage] succeeds.
+     */
+    suspend fun flushPendingInboundDeliveries(): Int = withActiveSideEffectOrDefault(0) {
+        val persisted = mutex.withLock {
+            if (stopped) return@withLock emptyList()
+            stateStore.pendingInboundDeliveries()
+        }
+        var deliveredCount = 0
+        for (delivery in persisted) {
+            if (stopped) break
+            onInboundMessage(delivery)
+            mutex.withLock {
+                if (!stopped) stateStore.removePendingInboundDelivery(delivery.eventId)
+            }
+            deliveredCount += 1
+        }
+        deliveredCount
     }
 
     /**
@@ -697,25 +753,20 @@ class BridgeProfileEngine(
 
     suspend fun handleGroupEvent(groupEvent: GroupEvent, authorized: Boolean = false): GroupEventResult? {
         if (stopped) return null
-        val outboundDeliveries = mutableListOf<BridgeInboundMessage>()
         val (result, toPublish, notes) = mutex.withLock {
             if (stopped) return null
             ensureRestoredLocked()
-            val res = processGroupEventLocked(groupEvent, authorized = authorized, deliveries = outboundDeliveries)
+            val res = processGroupEventLocked(groupEvent, authorized = authorized)
             Triple(res, drainOutboundPublishesLocked(), drainFrostNotificationsLocked())
         }
         flushSideEffects(toPublish, notes)
-        for (delivery in outboundDeliveries) {
-            if (stopped) break
-            onInboundMessage(delivery)
-        }
+        flushPendingInboundDeliveries()
         return result
     }
 
     private suspend fun processGroupEventLocked(
         groupEvent: GroupEvent,
         authorized: Boolean,
-        deliveries: MutableList<BridgeInboundMessage>,
     ): GroupEventResult? {
         val routingId = groupEvent.groupId()?.lowercase() ?: return null
         val mapping = stateStore.roomByRoutingId(routingId) ?: return null
@@ -754,7 +805,7 @@ class BridgeProfileEngine(
                     admitted.fold(
                         onSuccess = { innerCommit ->
                             logger.i("Admitted governed commit ${innerCommit.id.take(8)}… in room ${mapping.roomId.take(8)}…")
-                            processGroupEventLocked(innerCommit, authorized = true, deliveries = deliveries)
+                            processGroupEventLocked(innerCommit, authorized = true)
                         },
                         onFailure = { err ->
                             logger.w("Refused governed commit in ${mapping.roomId.take(8)}…: ${err.message}")
@@ -767,7 +818,7 @@ class BridgeProfileEngine(
                     admitted.fold(
                         onSuccess = { innerCommit ->
                             logger.i("Admitted exempt own-commit ${innerCommit.id.take(8)}… in room ${mapping.roomId.take(8)}…")
-                            processGroupEventLocked(innerCommit, authorized = true, deliveries = deliveries)
+                            processGroupEventLocked(innerCommit, authorized = true)
                         },
                         onFailure = { err ->
                             logger.w("Refused own-commit in ${mapping.roomId.take(8)}…: ${err.message}")
@@ -786,7 +837,8 @@ class BridgeProfileEngine(
                         return result
                     }
                     val now = TimeUtils.now()
-                    val replyToEventId = extractReplyToEventId(innerEvent.tags)
+                    val replyToParse = parseReplyToEventId(innerEvent.tags)
+                    val replyToEventId = (replyToParse as? ReplyToParseResult.Single)?.eventId
                     val verifiedApprovalReply: BridgeApprovalReply? = when {
                         hasApprovalReplyTag(innerEvent.tags) -> {
                             // Any event carrying the structured approval reply tag MUST parse cleanly
@@ -831,12 +883,42 @@ class BridgeProfileEngine(
 
                         isTextApprovalCommand(innerEvent.content) -> {
                             // Route text `/approve` / `/deny` commands through the same validated
-                            // atomic settlement path; never forward an unsettled text approval.
+                            // atomic settlement path with strict single-agent targeting and tri-state
+                            // e/reply validation; never forward an unsettled text approval.
                             val parsedText = parseTextApprovalDecision(innerEvent.content)
                             if (parsedText == null) {
                                 logger.w("Dropping malformed text approval command ${innerEvent.id.take(8)}…")
                                 stateStore.markEventProcessed(innerEvent.id)
                                 return result
+                            }
+                            if (replyToParse is ReplyToParseResult.InvalidOrAmbiguous) {
+                                logger.w("Dropping text approval ${innerEvent.id.take(8)}… with malformed or ambiguous e/reply reference")
+                                stateStore.markEventProcessed(innerEvent.id)
+                                return result
+                            }
+                            val targetPubkeyParse = parseTargetPubkey(innerEvent.tags)
+                            when (targetPubkeyParse) {
+                                is TargetPubkeyParseResult.InvalidOrAmbiguous -> {
+                                    logger.w("Dropping text approval ${innerEvent.id.take(8)}… with malformed or multiple p tags")
+                                    stateStore.markEventProcessed(innerEvent.id)
+                                    return result
+                                }
+                                is TargetPubkeyParseResult.Single -> {
+                                    if (!targetPubkeyParse.pubkey.equals(pubkeyHex, ignoreCase = true)) {
+                                        stateStore.markEventProcessed(innerEvent.id)
+                                        return result
+                                    }
+                                }
+                                is TargetPubkeyParseResult.Absent -> {
+                                    // Without a single `p` tag addressing this agent, require an
+                                    // unambiguous `e/reply` cryptographically bound to this agent's
+                                    // promptEventId so untargeted replies cannot settle multiple agents.
+                                    if (replyToParse !is ReplyToParseResult.Single) {
+                                        logger.w("Dropping untargeted text approval ${innerEvent.id.take(8)}… lacking single p tag or e/reply")
+                                        stateStore.markEventProcessed(innerEvent.id)
+                                        return result
+                                    }
+                                }
                             }
                             val targetPrompt = stateStore.findActiveApprovalPrompt(
                                 roomId = mapping.roomId,
@@ -846,7 +928,7 @@ class BridgeProfileEngine(
                                 nowEpochSec = now,
                             )
                             if (targetPrompt == null) {
-                                logger.d("Dropping text approval ${innerEvent.id.take(8)}… with no unambiguous active prompt")
+                                logger.w("Dropping text approval ${innerEvent.id.take(8)}… with no unambiguous active prompt")
                                 stateStore.markEventProcessed(innerEvent.id)
                                 return result
                             }
@@ -885,8 +967,7 @@ class BridgeProfileEngine(
                         stateStore.markEventProcessed(innerEvent.id)
                         return result
                     }
-                    stateStore.markEventProcessed(innerEvent.id)
-                    deliveries += BridgeInboundMessage(
+                    val delivery = BridgeInboundMessage(
                         profile = config.name,
                         roomId = mapping.roomId,
                         routingId = routingId,
@@ -900,6 +981,7 @@ class BridgeProfileEngine(
                         isMentioned = mentioned,
                         approvalReply = verifiedApprovalReply,
                     )
+                    stateStore.recordInboundDelivery(innerEvent.id, delivery)
                 }
 
                 else -> {
@@ -1117,7 +1199,7 @@ class BridgeProfileEngine(
     ) {
         withActiveSideEffectOrDefault(Unit) {
             for ((ev, relays) in toPublish) {
-                if (stopped) return
+                if (stopped) return@withActiveSideEffectOrDefault
                 val accepted = transport.publish(ev, relays, signer = signer)
                 if (accepted > 0) {
                     mutex.withLock { if (!stopped) stateStore.removePendingPublish(ev.id) }
@@ -1126,7 +1208,7 @@ class BridgeProfileEngine(
                 }
             }
             for (note in notes) {
-                if (stopped) return
+                if (stopped) return@withActiveSideEffectOrDefault
                 onFrostNotification(note)
             }
         }
@@ -1373,20 +1455,59 @@ class BridgeProfileEngine(
             return null
         }
 
+        internal sealed interface ReplyToParseResult {
+            data object Absent : ReplyToParseResult
+            data class Single(val eventId: HexKey) : ReplyToParseResult
+            data object InvalidOrAmbiguous : ReplyToParseResult
+        }
+
+        internal sealed interface TargetPubkeyParseResult {
+            data object Absent : TargetPubkeyParseResult
+            data class Single(val pubkey: HexKey) : TargetPubkeyParseResult
+            data object InvalidOrAmbiguous : TargetPubkeyParseResult
+        }
+
+        /**
+         * Parses `e/reply` references as a tri-state result so callers distinguish absent tags
+         * from malformed or multi-target `e/reply` references and fail closed on the latter.
+         */
+        internal fun parseReplyToEventId(tags: Array<Array<String>>): ReplyToParseResult {
+            val replyIds = LinkedHashSet<HexKey>()
+            for (tag in tags) {
+                if (tag.size >= 4 && tag[0] == "e" && tag[3] == "reply") {
+                    val normalized = normalizeHex64OrNull(tag[1]) ?: return ReplyToParseResult.InvalidOrAmbiguous
+                    replyIds += normalized
+                }
+            }
+            return when (replyIds.size) {
+                0 -> ReplyToParseResult.Absent
+                1 -> ReplyToParseResult.Single(replyIds.single())
+                else -> ReplyToParseResult.InvalidOrAmbiguous
+            }
+        }
+
+        internal fun parseTargetPubkey(tags: Array<Array<String>>): TargetPubkeyParseResult {
+            val pubkeys = LinkedHashSet<HexKey>()
+            for (tag in tags) {
+                if (tag.isNotEmpty() && tag[0] == "p") {
+                    if (tag.size < 2) return TargetPubkeyParseResult.InvalidOrAmbiguous
+                    val normalized = normalizeHex64OrNull(tag[1]) ?: return TargetPubkeyParseResult.InvalidOrAmbiguous
+                    pubkeys += normalized
+                }
+            }
+            return when (pubkeys.size) {
+                0 -> TargetPubkeyParseResult.Absent
+                1 -> TargetPubkeyParseResult.Single(pubkeys.single())
+                else -> TargetPubkeyParseResult.InvalidOrAmbiguous
+            }
+        }
+
         /**
          * Returns the single unambiguous `e/reply` event ID, or null if absent, malformed, or
          * if multiple distinct `e/reply` references appear (matching Compose `AgentApprovals`).
          */
-        internal fun extractReplyToEventId(tags: Array<Array<String>>): HexKey? {
-            val replyIds = LinkedHashSet<HexKey>()
-            for (tag in tags) {
-                if (tag.size >= 4 && tag[0] == "e" && tag[3] == "reply") {
-                    val normalized = normalizeHex64OrNull(tag[1]) ?: return null
-                    replyIds += normalized
-                }
-            }
-            return replyIds.singleOrNull()
-        }
+        internal fun extractReplyToEventId(tags: Array<Array<String>>): HexKey? =
+            (parseReplyToEventId(tags) as? ReplyToParseResult.Single)?.eventId
 
         internal fun hasApprovalReplyTag(tags: Array<Array<String>>): Boolean =
             tags.any { it.isNotEmpty() && it[0] == APPROVAL_REPLY_TAG_NAME }
@@ -1398,8 +1519,6 @@ class BridgeProfileEngine(
             var requestId: String? = null
             var choice: String? = null
             var replyTagCount = 0
-            val targetPubkeys = LinkedHashSet<HexKey>()
-            val replyEventIds = LinkedHashSet<HexKey>()
             for (tag in tags) {
                 if (tag.isNotEmpty() && tag[0] == APPROVAL_REPLY_TAG_NAME) {
                     replyTagCount++
@@ -1411,21 +1530,14 @@ class BridgeProfileEngine(
                     }
                     requestId = candidateId
                     choice = candidateChoice
-                } else if (tag.isNotEmpty() && tag[0] == "p") {
-                    if (tag.size < 2) return null
-                    val normalized = normalizeHex64OrNull(tag[1]) ?: return null
-                    targetPubkeys += normalized
-                } else if (tag.size >= 4 && tag[0] == "e" && tag[3] == "reply") {
-                    val normalized = normalizeHex64OrNull(tag[1]) ?: return null
-                    replyEventIds += normalized
                 }
             }
             val resolvedId = requestId ?: return null
             val resolvedChoice = choice ?: return null
-            // Require a single unambiguous target agent pubkey and at most one distinct e/reply target.
-            val singleTarget = targetPubkeys.singleOrNull() ?: return null
-            if (replyEventIds.size > 1) return null
-            val resolvedPromptId = replyEventIds.singleOrNull() ?: replyToEventId
+            val singleTarget = (parseTargetPubkey(tags) as? TargetPubkeyParseResult.Single)?.pubkey ?: return null
+            val replyParse = parseReplyToEventId(tags)
+            if (replyParse is ReplyToParseResult.InvalidOrAmbiguous) return null
+            val resolvedPromptId = (replyParse as? ReplyToParseResult.Single)?.eventId ?: replyToEventId
             return BridgeApprovalReply(
                 requestId = resolvedId,
                 choice = resolvedChoice,
@@ -1476,11 +1588,6 @@ class BridgeProfileEngine(
                 }
             }
             return ParsedTextApproval(choice = choice ?: "once", requestId = requestId)
-        }
-
-        internal fun isDirectedTextApprovalCandidate(text: String, replyToEventId: HexKey?): Boolean {
-            val parsed = parseTextApprovalDecision(text) ?: return false
-            return replyToEventId != null || parsed.requestId != null
         }
     }
 }

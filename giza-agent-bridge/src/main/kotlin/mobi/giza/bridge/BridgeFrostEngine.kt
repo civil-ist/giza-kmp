@@ -165,15 +165,16 @@ class BridgeFrostEngine(
         val alive = recordDkgMessage(session, rumor, sender)
         if (!alive) return
 
-        // Replay any messages that arrived before the proposal, revalidating freshness right before replay.
+        // Replay any messages that arrived before the proposal, revalidating freshness per item
+        // immediately before recording so entries that expire mid-backlog cannot mutate state.
         if (rumor.kind == BridgeFrostProtocol.DKG_PROPOSAL) {
-            val replayNow = nowEpochSecProvider()
             for (pending in store.takePendingDkg(sessionId)) {
                 val ev = Event.fromJsonOrNull(pending.eventJson) ?: continue
+                val itemNow = nowEpochSecProvider()
                 if (!BridgeProfileEngine.isProtocolRumorFresh(
                         ev,
                         BridgeProfileEngine.CEREMONY_EXPIRY_FLOOR_SECONDS,
-                        replayNow,
+                        itemNow,
                     )
                 ) {
                     logger.w("Dropping expired stashed DKG rumor ${ev.id.take(8)}… on replay for session $sessionId")
@@ -610,13 +611,13 @@ class BridgeFrostEngine(
         if (!alive) return
 
         if (rumor.kind == BridgeFrostProtocol.FROST_PROPOSAL) {
-            val replayNow = nowEpochSecProvider()
             for (pending in store.takePendingFrost(sessionId)) {
                 val ev = Event.fromJsonOrNull(pending.eventJson) ?: continue
+                val itemNow = nowEpochSecProvider()
                 if (!BridgeProfileEngine.isProtocolRumorFresh(
                         ev,
                         BridgeProfileEngine.SIGNING_EXPIRY_FLOOR_SECONDS,
-                        replayNow,
+                        itemNow,
                     )
                 ) {
                     logger.w("Dropping expired stashed FROST rumor ${ev.id.take(8)}… on replay for session $sessionId")

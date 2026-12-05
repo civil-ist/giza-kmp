@@ -68,6 +68,7 @@ private data class PersistedBridgeIndex(
     val processedEventIds: List<String> = emptyList(),
     val pendingPublishes: List<StoredOutboundPublish> = emptyList(),
     val approvalPrompts: List<StoredApprovalPrompt> = emptyList(),
+    val pendingInboundDeliveries: List<BridgeInboundMessage> = emptyList(),
 )
 
 /**
@@ -199,6 +200,39 @@ class BridgeMlsStateStore(
 
     fun pendingPublishes(): List<StoredOutboundPublish> = state.pendingPublishes
 
+    /**
+     * Atomically marks [eventId] processed and persists [delivery] in the durable inbound
+     * delivery outbox so an engine stop/reload or transient sink failure never drops a settled
+     * approval decision or chat delivery.
+     */
+    fun recordInboundDelivery(eventId: HexKey, delivery: BridgeInboundMessage) {
+        val nextProcessed = if (eventId in state.processedEventIds) {
+            state.processedEventIds
+        } else {
+            (state.processedEventIds + eventId).takeLast(MAX_PROCESSED_EVENTS)
+        }
+        val nextDeliveries = (state.pendingInboundDeliveries.filterNot {
+            it.eventId.equals(delivery.eventId, ignoreCase = true)
+        } + delivery).takeLast(MAX_PENDING_INBOUND_DELIVERIES)
+        state = state.copy(
+            processedEventIds = nextProcessed,
+            pendingInboundDeliveries = nextDeliveries,
+        )
+        persist()
+    }
+
+    fun pendingInboundDeliveries(): List<BridgeInboundMessage> = state.pendingInboundDeliveries
+
+    fun removePendingInboundDelivery(eventId: HexKey) {
+        if (state.pendingInboundDeliveries.none { it.eventId.equals(eventId, ignoreCase = true) }) return
+        state = state.copy(
+            pendingInboundDeliveries = state.pendingInboundDeliveries.filterNot {
+                it.eventId.equals(eventId, ignoreCase = true)
+            },
+        )
+        persist()
+    }
+
     fun saveApprovalPrompt(prompt: StoredApprovalPrompt) {
         val updated = (state.approvalPrompts.filterNot {
             it.promptEventId.equals(prompt.promptEventId, ignoreCase = true)
@@ -208,20 +242,6 @@ class BridgeMlsStateStore(
     }
 
     fun approvalPrompts(): List<StoredApprovalPrompt> = state.approvalPrompts
-
-    fun hasActiveApprovalPrompt(
-        roomId: HexKey,
-        agentPubkey: HexKey,
-        promptEventId: HexKey? = null,
-        requestId: String? = null,
-        nowEpochSec: Long,
-    ): Boolean = findActiveApprovalPrompt(
-        roomId = roomId,
-        agentPubkey = agentPubkey,
-        promptEventId = promptEventId,
-        requestId = requestId,
-        nowEpochSec = nowEpochSec,
-    ) != null
 
     /**
      * Resolves a single unambiguous active approval prompt for [roomId] + [agentPubkey].
@@ -292,6 +312,7 @@ class BridgeMlsStateStore(
     companion object {
         private const val MAX_PROCESSED_EVENTS = 4096
         private const val MAX_PENDING_PUBLISHES = 512
+        private const val MAX_PENDING_INBOUND_DELIVERIES = 256
         private const val MAX_APPROVAL_PROMPTS = 256
         private const val APPROVAL_CLOCK_SKEW_SECONDS = 300L
     }

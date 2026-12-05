@@ -22,6 +22,7 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -284,10 +285,14 @@ class KtorBridgeNostrTransport(
                     signersByKey[key] = signer
                 }
                 readySignals.computeIfAbsent(key) { CompletableDeferred() }
-                if (!relayLoops.containsKey(key)) {
+                val existing = relayLoops[key]
+                if (existing == null || !existing.job.isActive) {
                     val generation = relayGenerationCounter.incrementAndGet()
-                    val job = scope.launch { maintainRelay(key, generation) }
+                    // Use LAZY start so relayLoops[key] is visibly registered before maintainRelay
+                    // executes its first generation check on any dispatcher thread.
+                    val job = scope.launch(start = CoroutineStart.LAZY) { maintainRelay(key, generation) }
                     relayLoops[key] = RelayLoopHandle(generation, job)
+                    job.start()
                 }
             }
         }

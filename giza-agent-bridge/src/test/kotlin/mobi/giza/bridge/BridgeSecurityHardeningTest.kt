@@ -45,6 +45,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -609,7 +610,37 @@ class BridgeSecurityHardeningTest {
                 tags = arrayOf(arrayOf("e", promptId, "", "reply")),
                 text = "/approve req-text-1 always",
             )
-            assertTrue(delivered.isEmpty(), "Malformed structured and unoffered text approvals must be dropped")
+            // 3b. Text approval addressed to a different agent (`p = otherPub`) MUST be dropped.
+            sendFromHuman(
+                tags = arrayOf(
+                    arrayOf("p", otherPub),
+                    arrayOf("e", promptId, "", "reply"),
+                ),
+                text = "/approve req-text-1 once",
+            )
+            // 3c. Untargeted text approval (no `p` tag and no `e/reply`) MUST be dropped.
+            sendFromHuman(
+                tags = emptyArray(),
+                text = "/approve req-text-1 once",
+            )
+            // 3d. Text approval with malformed or multiple distinct `e/reply` tags (even with `p = agentPub`)
+            // MUST be rejected instead of falling back to matching by requestId alone.
+            sendFromHuman(
+                tags = arrayOf(
+                    arrayOf("p", agentPub),
+                    arrayOf("e", "not-valid-hex", "", "reply"),
+                ),
+                text = "/approve req-text-1 once",
+            )
+            sendFromHuman(
+                tags = arrayOf(
+                    arrayOf("p", agentPub),
+                    arrayOf("e", promptId, "", "reply"),
+                    arrayOf("e", "8".repeat(64), "", "reply"),
+                ),
+                text = "/approve req-text-1 once",
+            )
+            assertTrue(delivered.isEmpty(), "Malformed, untargeted, cross-agent, and unoffered text approvals must be dropped")
             assertFalse(engine.stateStore.approvalPrompts().single { it.promptEventId == promptId }.settled)
 
             // 4. Valid text approval settles atomically once and attaches verified BridgeApprovalReply + commandHash.
@@ -750,6 +781,218 @@ class BridgeSecurityHardeningTest {
                 pubA !in session.hostKeys,
                 "Expired stashed HOST_KEY must be dropped on replay rather than mutating the session",
             )
+
+            // 3. Per-item clock sampling during backlog replay: item 1 is fresh when checked, then
+            // clock advances past item 2's expiry before item 2 is replayed -> item 1 kept, item 2 dropped.
+            val peerC = KeyPair()
+            val pubC = peerC.pubKey.toHexKey()
+            val sessionId2 = "c".repeat(64)
+            val roomId2 = listOf(pubA, pubB, pubC).sorted().joinToString(":")
+            val store2 = BridgeFrostStore(Files.createTempDirectory("giza-bridge-m5-peritem-"))
+            var dynamicNow = 1_800_010_000L
+            var replayTicks = 0
+            val frostEngine2 = BridgeFrostEngine(
+                profileName = "b2",
+                pubkeyHex = pubB,
+                privateKeyBytes = peerB.privKey!!,
+                allowedUsersHex = setOf(pubA, pubC),
+                store = store2,
+                sendRumor = { _, _, _, _, _, _ -> },
+                nowEpochSecProvider = {
+                    if (replayTicks > 0) {
+                        val t = dynamicNow
+                        dynamicNow += 20L
+                        t
+                    } else {
+                        dynamicNow
+                    }
+                },
+            )
+            val hkA = RumorAssembler.assembleRumor(
+                pubKey = pubA,
+                ev = EventTemplate(
+                    createdAt = dynamicNow,
+                    kind = BridgeFrostProtocol.DKG_HOST_KEY,
+                    tags = BridgeFrostProtocol.assembleDkgTags(sessionId = sessionId2, recipients = listOf(pubA, pubB, pubC)) +
+                        arrayOf("expiration", (dynamicNow + 100L).toString()),
+                    content = BridgeFrostProtocol.deriveHostPublicKey(peerA.privKey!!).value.toByteArray().toHexKey(),
+                ),
+            )
+            val hkC = RumorAssembler.assembleRumor(
+                pubKey = pubC,
+                ev = EventTemplate(
+                    createdAt = dynamicNow,
+                    kind = BridgeFrostProtocol.DKG_HOST_KEY,
+                    tags = BridgeFrostProtocol.assembleDkgTags(sessionId = sessionId2, recipients = listOf(pubA, pubB, pubC)) +
+                        arrayOf("expiration", (dynamicNow + 10L).toString()),
+                    content = BridgeFrostProtocol.deriveHostPublicKey(peerC.privKey!!).value.toByteArray().toHexKey(),
+                ),
+            )
+            frostEngine2.handleDkgRumor(BridgeFrostTransportKind.NIP17, roomId2, hkA)
+            frostEngine2.handleDkgRumor(BridgeFrostTransportKind.NIP17, roomId2, hkC)
+
+            // Enable per-call clock advance right before delivering the proposal:
+            // entry check sees t0 (+0), item 1 (hkA, exp t0+100) sees t0+20 -> fresh,
+            // item 2 (hkC, exp t0+10) sees t0+40 -> expired and dropped!
+            replayTicks = 1
+            val proposal2 = RumorAssembler.assembleRumor(
+                pubKey = pubA,
+                ev = EventTemplate(
+                    createdAt = dynamicNow,
+                    kind = BridgeFrostProtocol.DKG_PROPOSAL,
+                    tags = BridgeFrostProtocol.assembleDkgTags(sessionId = sessionId2, threshold = 2, recipients = listOf(pubA, pubB, pubC)) +
+                        arrayOf("expiration", (dynamicNow + BridgeProfileEngine.CEREMONY_EXPIRY_FLOOR_SECONDS).toString()),
+                    content = "",
+                ),
+            )
+            frostEngine2.handleDkgRumor(BridgeFrostTransportKind.NIP17, roomId2, proposal2)
+            val session2 = assertNotNull(store2.getDkg(sessionId2))
+            assertTrue(pubA in session2.hostKeys, "Fresh stashed item 1 must be replayed")
+            assertFalse(pubC in session2.hostKeys, "Item 2 that expired mid-backlog must be dropped on per-item check")
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @OptIn(ExperimentalEncodingApi::class)
+    @Test
+    fun `M1 stop cancels and joins slow in-flight publishes and durable delivery outbox recovers settled approvals across reload`() = runBlocking {
+        val tempDir = Files.createTempDirectory("giza-bridge-durable-stop-")
+        try {
+            val stateDir = tempDir.resolve("state")
+            val agentKey = KeyPair()
+            val kemal = NostrSignerInternal(KeyPair())
+            val kemalHex = kemal.pubKey.lowercase()
+            val relay = "wss://relay.twentyone.ist"
+            val slowPublishEntered = CompletableDeferred<Unit>()
+            val slowPublishCompletedAfterStop = java.util.concurrent.atomic.AtomicBoolean(false)
+
+            val slowTransport = object : BridgeNostrTransport {
+                val base = RecordingTransport()
+                var delayNextOutcome = false
+                override fun connectedRelayCount(): Int = 1
+                override suspend fun ensureRelays(relays: Collection<String>) = Unit
+                override suspend fun publish(event: Event, relays: Collection<String>, signer: NostrSigner?): Int =
+                    base.publish(event, relays, signer)
+                override suspend fun publishWithOutcome(
+                    event: Event,
+                    relays: Collection<String>,
+                    signer: NostrSigner?,
+                ): BridgePublishOutcome {
+                    if (delayNextOutcome) {
+                        slowPublishEntered.complete(Unit)
+                        kotlinx.coroutines.delay(30_000L)
+                        slowPublishCompletedAfterStop.set(true)
+                    }
+                    return BridgePublishOutcome(acceptedCount = 1)
+                }
+                override suspend fun updateSubscription(
+                    subscriptionId: String,
+                    relays: Collection<String>,
+                    filters: List<BridgeSubscriptionFilter>,
+                    signer: NostrSigner?,
+                    onReconnect: (suspend () -> Unit)?,
+                    onEvent: suspend (Event) -> Unit,
+                ) = Unit
+                override suspend fun removeSubscription(subscriptionId: String) = Unit
+                override suspend fun close() = Unit
+            }
+
+            val group = CurrentProfileGroupFactory.createGroup(
+                signer = kemal,
+                nostrGroupId = RandomInstance.bytes(32),
+                relays = listOf(relay),
+                profile = GroupProfileV1(name = "Durable Room", description = ""),
+            )
+            val roomId = group.roomId().lowercase()
+            val cfg = BridgeProfileConfig(
+                name = "durable-ops",
+                privateKeyHex = agentKey.privKey!!.toHexKey(),
+                relays = listOf(relay),
+                allowedUsersHex = setOf(kemalHex),
+                allowedGroupsHex = setOf(roomId),
+                requireMention = true,
+                stateDir = stateDir,
+            )
+
+            var failSink = true
+            val engine1 = BridgeProfileEngine(
+                config = cfg,
+                transport = slowTransport,
+                onInboundMessage = {
+                    if (failSink) throw IllegalStateException("transient sink failure during reload")
+                },
+            )
+            engine1.start()
+            val kpEvent = slowTransport.base.published.filterIsInstance<KeyPackageEvent>().last()
+            val kpBytes = KeyPackageUtils.decodeKeyPackage(Base64.decode(kpEvent.content)).toTlsBytes()
+            val addRes = group.addMember(kpBytes)
+            assertNotNull(engine1.handleGiftWrap(buildWelcomeWrap(kemal, engine1.pubkeyHex, addRes.welcomeBytes!!, kpEvent.id, relay)))
+
+            val receipt = engine1.sendMessageWithReceipt(
+                roomId = roomId,
+                text = "Approve deploy?",
+                approval = BridgeApprovalPrompt(
+                    requestId = "req-durable-1",
+                    command = "deploy.sh",
+                    reason = "release",
+                    choices = listOf("once", "deny"),
+                ),
+            )
+
+            // 1. Settled approval whose sink throws (or is interrupted by reload) stays in durable outbox.
+            val replyRumor = RumorAssembler.assembleRumor(
+                pubKey = kemalHex,
+                ev = EventTemplate(
+                    createdAt = TimeUtils.now(),
+                    kind = ChatEvent.KIND,
+                    tags = arrayOf(
+                        arrayOf("e", receipt.rumorId, "", "reply"),
+                        arrayOf("p", engine1.pubkeyHex),
+                        arrayOf(BridgeProfileEngine.APPROVAL_REPLY_TAG_NAME, "req-durable-1", "once"),
+                    ),
+                    content = "Approved",
+                ),
+            )
+            val replyGroupEvent = NostrSignerInternal(KeyPair()).sign(
+                GroupEvent.build(
+                    encryptedContentBase64 = GroupEventEncryption.encrypt(
+                        group.encrypt(MarmotAppEvent.fromEvent(replyRumor).encodeToPayload()),
+                        group.exporterSecret(),
+                    ),
+                    nostrGroupId = group.routingId(),
+                )
+            )
+            assertFailsWith<IllegalStateException> { engine1.handleGroupEvent(replyGroupEvent) }
+            assertTrue(engine1.stateStore.approvalPrompts().single { it.promptEventId == receipt.rumorId }.settled)
+            assertEquals(1, engine1.stateStore.pendingInboundDeliveries().size)
+
+            // 2. A slow in-flight publish (30s timeout) MUST be cancelled and joined immediately by stop().
+            slowTransport.delayNextOutcome = true
+            val slowJob = async(Dispatchers.IO) {
+                runCatching { engine1.sendMessageWithReceipt(roomId = roomId, text = "should-be-cancelled") }
+            }
+            withTimeout(5_000L) { slowPublishEntered.await() }
+            withTimeout(2_000L) { engine1.stop() }
+            val slowResult = withTimeout(2_000L) { slowJob.await() }
+            assertTrue(slowResult.isFailure, "In-flight publish must fail when engine is stopped")
+            assertFalse(slowPublishCompletedAfterStop.get(), "Cancelled publish must never complete after stop()")
+
+            // 3. Replacement engine loading the same stateDir delivers the persisted settled approval once.
+            val recovered = CopyOnWriteArrayList<BridgeInboundMessage>()
+            val engine2 = BridgeProfileEngine(
+                config = cfg,
+                transport = RecordingTransport(),
+                onInboundMessage = { recovered += it },
+            )
+            engine2.start()
+            assertEquals(1, recovered.size, "Replacement engine must deliver persisted settled approval on startup")
+            val deliveredApproval = assertNotNull(recovered.single().approvalReply)
+            assertEquals("req-durable-1", deliveredApproval.requestId)
+            assertEquals("once", deliveredApproval.choice)
+            assertEquals(BridgeProfileEngine.sha256Hex("deploy.sh"), deliveredApproval.commandHash)
+            assertTrue(engine2.stateStore.pendingInboundDeliveries().isEmpty(), "Delivered approval must be removed from outbox")
+            engine2.stop()
         } finally {
             tempDir.toFile().deleteRecursively()
         }
