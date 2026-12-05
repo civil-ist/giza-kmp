@@ -16,6 +16,7 @@ import kotlinx.coroutines.IO
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -114,9 +115,13 @@ internal class NostrSocketClientImpl(
     /** Test hook invoked right after acquiring a budget lease and before queuing it. */
     internal var afterBudgetAcquireForTest: (suspend () -> Unit)? = null
 
+    /** Test hook invoked inside an abnormally exiting inbound dispatcher's `finally` cleanup. */
+    internal var beforeDispatcherFinallyCleanupForTest: (suspend (Long) -> Unit)? = null
+
     private val queueMutex = Mutex()
     private val pendingInbound = ArrayDeque<QueuedInboundMessage>()
     private var dispatcherRunning: Boolean = false
+    private var inboundDispatcherGeneration: Long = 0L
     private var inboundDispatcherJob: Job? = null
 
     /**
@@ -131,20 +136,26 @@ internal class NostrSocketClientImpl(
     )
     override val incomingMessages: SharedFlow<NostrIncomingMessage> = _incomingMessages.asSharedFlow()
 
-    private suspend fun drainInboundQueue() {
+    internal fun reopenForTest() {
+        closedByClient = false
+    }
+
+    private suspend fun drainInboundQueue(generation: Long) {
         var exitedCleanly = false
         try {
             while (true) {
                 val next: QueuedInboundMessage = queueMutex.withLock {
-                    if (closedByClient || pendingInbound.isEmpty()) {
-                        dispatcherRunning = false
+                    if (closedByClient || generation != inboundDispatcherGeneration || pendingInbound.isEmpty()) {
+                        if (generation == inboundDispatcherGeneration) {
+                            dispatcherRunning = false
+                        }
                         exitedCleanly = true
                         return
                     }
                     pendingInbound.removeFirst()
                 }
                 try {
-                    if (!closedByClient && _incomingMessages.subscriptionCount.value > 0) {
+                    if (!closedByClient && generation == inboundDispatcherGeneration && _incomingMessages.subscriptionCount.value > 0) {
                         _incomingMessages.emit(next.message)
                     }
                 } finally {
@@ -153,14 +164,18 @@ internal class NostrSocketClientImpl(
             }
         } finally {
             if (!exitedCleanly) {
-                clearPendingInboundQueue()
+                withContext(NonCancellable) {
+                    beforeDispatcherFinallyCleanupForTest?.invoke(generation)
+                    clearPendingInboundQueueForGeneration(generation)
+                }
             }
         }
     }
 
-    private suspend fun clearPendingInboundQueue() {
+    private suspend fun clearPendingInboundQueueForGeneration(generation: Long) {
         withContext(NonCancellable) {
             val drained = queueMutex.withLock {
+                if (generation != inboundDispatcherGeneration) return@withLock emptyList()
                 dispatcherRunning = false
                 buildList(pendingInbound.size) {
                     while (pendingInbound.isNotEmpty()) add(pendingInbound.removeFirst())
@@ -385,13 +400,23 @@ internal class NostrSocketClientImpl(
             current
         }
 
-        val dispatcherJob = withContext(NonCancellable) {
+        val (dispatcherJob, drained) = withContext(NonCancellable) {
             queueMutex.withLock {
-                inboundDispatcherJob.also { inboundDispatcherJob = null }
+                inboundDispatcherGeneration += 1L
+                dispatcherRunning = false
+                val job = inboundDispatcherJob.also { inboundDispatcherJob = null }
+                val pending = buildList(pendingInbound.size) {
+                    while (pendingInbound.isNotEmpty()) add(pendingInbound.removeFirst())
+                }
+                job to pending
             }
         }
-        dispatcherJob?.cancel()
-        clearPendingInboundQueue()
+        withContext(NonCancellable) {
+            for (item in drained) {
+                item.lease.release()
+            }
+        }
+        dispatcherJob?.cancelAndJoin()
 
         reconnectJob?.cancel()
         reconnectJob = null
@@ -432,23 +457,25 @@ internal class NostrSocketClientImpl(
         try {
             afterBudgetAcquireForTest?.invoke()
             withContext(NonCancellable) {
-                var shouldStartDispatcher = false
+                var launchGeneration: Long? = null
                 queueMutex.withLock {
                     if (!closedByClient && _incomingMessages.subscriptionCount.value > 0) {
                         pendingInbound.addLast(QueuedInboundMessage(parsed, lease))
                         handedOff = true
                         if (!dispatcherRunning) {
                             dispatcherRunning = true
-                            shouldStartDispatcher = true
+                            val nextGen = ++inboundDispatcherGeneration
+                            launchGeneration = nextGen
                         }
                     }
                 }
-                if (shouldStartDispatcher) {
+                val gen = launchGeneration
+                if (gen != null) {
                     val job = inboundDispatchScope.launch(start = CoroutineStart.UNDISPATCHED) {
-                        drainInboundQueue()
+                        drainInboundQueue(gen)
                     }
                     val cancelNow = queueMutex.withLock {
-                        if (closedByClient) {
+                        if (closedByClient || gen != inboundDispatcherGeneration) {
                             true
                         } else {
                             if (job.isActive) inboundDispatcherJob = job

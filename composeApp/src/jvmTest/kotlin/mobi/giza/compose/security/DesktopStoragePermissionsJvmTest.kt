@@ -296,6 +296,49 @@ class DesktopStoragePermissionsJvmTest {
         }
     }
 
+    @Test
+    fun `R13 - read-only SELECT after clean close and reopen hardens recreated WAL and SHM sidecars to 0600`() = runBlocking {
+        val root = newTempRoot()
+        val appDir = File(root, "giza-readonly-reopen")
+        val walFile = File(appDir, "aux.db-wal")
+        val shmFile = File(appDir, "aux.db-shm")
+
+        // 1. Open, commit one write, and cleanly close so SQLite checkpoints and removes -wal/-shm.
+        val db1 = getRoomDatabase(PlatformDatabaseBuilder.getDatabaseBuilder(PlatformContext(appDir)))
+        try {
+            db1.nostrEventDao().upsert(
+                NostrEvent(
+                    id = "9".repeat(64),
+                    pubKey = "8".repeat(64),
+                    kind = 1,
+                    tags = emptyArray(),
+                    content = "persisted-before-close",
+                    sig = "7".repeat(128),
+                )
+            )
+        } finally {
+            db1.close()
+        }
+        // Ensure sidecars are absent before the read-only reopen (SQLite removes them on clean close).
+        walFile.delete()
+        shmFile.delete()
+
+        // 2. Reopen and issue ONLY a read-only SELECT; SQLite recreates -wal and -shm on the read.
+        val db2 = getRoomDatabase(PlatformDatabaseBuilder.getDatabaseBuilder(PlatformContext(appDir)))
+        try {
+            val found = db2.nostrEventDao().getNostrEventById("9".repeat(64))
+            assertTrue(found != null, "Expected seeded row to be readable after reopen")
+            assertTrue(walFile.exists(), "aux.db-wal must be materialized on read-only WAL reopen")
+            assertTrue(shmFile.exists(), "aux.db-shm must be materialized on read-only WAL reopen")
+            if (supportsPosix(appDir)) {
+                assertEquals("rw-------", posixPerms(walFile), "recreated aux.db-wal must be 0600 after read-only SELECT")
+                assertEquals("rw-------", posixPerms(shmFile), "recreated aux.db-shm must be 0600 after read-only SELECT")
+            }
+        } finally {
+            db2.close()
+        }
+    }
+
     private fun supportsPosix(file: File): Boolean =
         Files.getFileAttributeView(file.toPath(), PosixFileAttributeView::class.java) != null
 

@@ -504,4 +504,79 @@ class AppRelaySecurityJvmTest {
             collector.cancel()
         }
     }
+
+    @Test
+    fun `R10 - gated close and immediate reopen fences stale dispatcher cleanup from draining replacement queue`() = runTest {
+        val testDispatcher = UnconfinedTestDispatcher(testScheduler)
+        val budget = RelayInboundByteBudget(
+            maxPerRelayBytes = 4096L,
+            maxGlobalBytes = 4096L,
+        )
+        val socket = NostrSocketClientImpl(
+            wssUrl = "wss://relay-reopen.example.com",
+            httpClient = HttpClient(),
+            inboundByteBudget = budget,
+            inboundDispatchContext = testDispatcher,
+        )
+
+        val pauseFirstMessage = CompletableDeferred<Unit>()
+        val pauseReopenedMessage = CompletableDeferred<Unit>()
+        val staleFinallyEntered = CompletableDeferred<Unit>()
+        val allowStaleFinally = CompletableDeferred<Unit>()
+        val received = mutableListOf<String>()
+
+        socket.beforeDispatcherFinallyCleanupForTest = { _ ->
+            if (!staleFinallyEntered.isCompleted) {
+                staleFinallyEntered.complete(Unit)
+                allowStaleFinally.await()
+            }
+        }
+
+        val collector = launch(testDispatcher) {
+            socket.incomingMessages.collect { msg ->
+                val text = (msg as NostrIncomingMessage.NoticeMessage).message.orEmpty()
+                received.add(text)
+                when (text) {
+                    "gen1-first" -> pauseFirstMessage.await()
+                    "gen2-first" -> pauseReopenedMessage.await()
+                }
+            }
+        }
+        try {
+            // 1. Start generation 1 with one message paused in collector and one mid-emit in dispatcher.
+            assertTrue(socket.handleIncomingFrame(Frame.Text("""["NOTICE","gen1-first"]""")))
+            assertTrue(socket.handleIncomingFrame(Frame.Text("""["NOTICE","gen1-mid-emit"]""")))
+
+            // 2. Start close() concurrently: it cancels gen 1's dispatcher, which suspends inside its finally hook.
+            val closeJob = launch(testDispatcher) { socket.close() }
+            withTimeout(1_000) { staleFinallyEntered.await() }
+            assertFalse(closeJob.isCompleted, "close() must join the cancelled dispatcher via cancelAndJoin()")
+
+            // 3. Reopen immediately while gen 1's stale finally is still pending, and queue replacement frames.
+            socket.reopenForTest()
+            pauseFirstMessage.complete(Unit)
+            assertTrue(socket.handleIncomingFrame(Frame.Text("""["NOTICE","gen2-first"]""")))
+            assertTrue(socket.handleIncomingFrame(Frame.Text("""["NOTICE","gen2-second"]""")))
+            assertTrue(socket.handleIncomingFrame(Frame.Text("""["NOTICE","gen2-third"]""")))
+
+            // 4. Release gen 1's stale finally cleanup: generation fence must NOT drain gen 2's pending queue.
+            allowStaleFinally.complete(Unit)
+            closeJob.join()
+
+            // 5. Unblock gen 2's collector and verify every replacement frame is delivered in order with 0 leaked bytes.
+            pauseReopenedMessage.complete(Unit)
+            assertEquals(
+                listOf("gen1-first", "gen2-first", "gen2-second", "gen2-third"),
+                received,
+                "Stale cancelled dispatcher cleanup must not drain or break replacement generation",
+            )
+            assertEquals(0L, budget.currentRelayBytes(socket.budgetRelayKey))
+            assertEquals(0L, budget.currentGlobalBytes())
+        } finally {
+            pauseFirstMessage.complete(Unit)
+            pauseReopenedMessage.complete(Unit)
+            allowStaleFinally.complete(Unit)
+            collector.cancel()
+        }
+    }
 }

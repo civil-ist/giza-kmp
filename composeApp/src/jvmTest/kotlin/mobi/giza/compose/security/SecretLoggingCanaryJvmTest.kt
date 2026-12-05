@@ -468,4 +468,63 @@ class SecretLoggingCanaryJvmTest {
             )
         }
     }
+
+    @Test
+    fun `R3 - malformed NIP-17 FROST proposal content logs no plaintext without prior Marmot activity`() = runBlocking {
+        val sender = NostrSignerInternal(KeyPair())
+        val receiverKey = KeyPair()
+        val receiverSigner = NostrSignerInternal(receiverKey)
+        val singleCanary = "CANARY_NIP17_FROST_SINGLE_49182736"
+        val batchCanary = "CANARY_NIP17_FROST_BATCH_63728194"
+
+        // No MarmotEngine or Marmot activity has run; install a fresh raw Quartz sink in withCapturedLogs
+        // to prove neither FrostSigningEvents.decodeProposal nor NIP-17 ingestion logs malformed JSON.
+        withCapturedLogs { capture ->
+            // 1. Direct single and batch malformed proposal decode (both branches of decodeProposal).
+            kotlin.test.assertNull(mobi.giza.compose.nostr.frost.FrostSigningEvents.decodeProposal("NOT_JSON:$singleCanary"))
+            kotlin.test.assertNull(mobi.giza.compose.nostr.frost.FrostSigningEvents.decodeProposal("""["NOT_JSON:$batchCanary"]"""))
+
+            // 2. Real NIP-17 GiftWrap carrying a malformed FROST PROPOSAL rumor through NostrDao.storeNostrEvent.
+            val rumor = RumorAssembler.assembleRumor<com.vitorpamplona.quartz.nip01Core.core.Event>(
+                pubKey = sender.pubKey,
+                ev = com.vitorpamplona.quartz.nip01Core.signers.EventTemplate(
+                    createdAt = TimeUtils.now(),
+                    kind = mobi.giza.compose.nostr.frost.FrostSigningEvents.PROPOSAL,
+                    tags = mobi.giza.compose.nostr.frost.FrostSigningEvents.assembleTags(
+                        sessionId = "ab".repeat(32),
+                        dkgSessionId = "cd".repeat(32),
+                    ) + arrayOf(arrayOf("p", receiverSigner.pubKey)),
+                    content = "NOT_JSON:$singleCanary",
+                ),
+            )
+            val seal = SealEvent.create(event = rumor, encryptTo = receiverSigner.pubKey, signer = sender)
+            val wrap = GiftWrapEvent.create(seal, receiverSigner.pubKey)
+            MarmotStandIn.seedProfile(db, receiverSigner.pubKey, "receiver")
+            runCatching {
+                db.nostrDao().storeNostrEvent(
+                    nostrEvent = mobi.giza.compose.database.model.NostrEvent(
+                        id = wrap.id,
+                        pubKey = wrap.pubKey,
+                        createdAt = Instant.fromEpochSeconds(wrap.createdAt),
+                        kind = wrap.kind,
+                        tags = wrap.tags,
+                        content = wrap.content,
+                        sig = wrap.sig,
+                    ),
+                    relayURL = "wss://relay.example",
+                    synchronizationRelayURLs = emptyList(),
+                    level = 0,
+                    activeKeyPair = receiverKey,
+                )
+            }
+
+            val allLogs = capture.entries.joinToString("\n")
+            assertNoCanaryLeaked(
+                allLogs,
+                "Kermit and Quartz logs on malformed NIP-17 FROST proposal without Marmot activity",
+                singleCanary,
+                batchCanary,
+            )
+        }
+    }
 }

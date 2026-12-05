@@ -57,12 +57,11 @@ private class HardeningSQLiteConnection(
     private val fileName: String,
 ) : SQLiteConnection by delegate {
     override fun prepare(sql: String): SQLiteStatement {
+        // Wrap all statements (including read-only SELECT/EXPLAIN) on file-backed connections:
+        // after a clean WAL close/reopen, even a read-only SELECT causes SQLite to recreate
+        // -wal and -shm sidecars under the process umask.
         val statement = delegate.prepare(sql)
-        return if (shouldHardenAfterSql(sql)) {
-            HardeningSQLiteStatement(statement, fileName)
-        } else {
-            statement
-        }
+        return HardeningSQLiteStatement(statement, fileName)
     }
 
     override fun close() {

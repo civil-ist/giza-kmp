@@ -21,6 +21,7 @@ expect object PlatformDatabaseBuilder {
 fun getRoomDatabase(
     builder: RoomDatabase.Builder<mobi.giza.compose.database.GizaDatabase>
 ): mobi.giza.compose.database.GizaDatabase {
+    mobi.giza.compose.extensions.QuartzLogRedaction.install()
     return builder
         // Everything else Room generates itself. These seven move data rather than
         // only changing shape, which an AutoMigration cannot express: 3->4 rewrites
