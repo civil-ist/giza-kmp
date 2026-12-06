@@ -14,9 +14,14 @@ name: Civilist FROST PR Quorum Check
 # - The verifier scripts are checked out solely from `default_branch` (`giza`),
 #   never from `pull_request.base.sha` or `pull_request.head.sha`.
 # - `civilist-quorum-bot` credentials are ONLY accessed after `verify_pr_quorum.py`
-#   exits 0 for the exact live PR `head_sha` targeting `default_branch`, minting a
-#   short-lived token scoped solely to `pull-requests: write` on this repository to
-#   submit a formal APPROVE pinned to `commit_id: headSha`.
+#   verifies signed `kind:31981` reviews (for review-trail comments) or `kind:31980`
+#   FROST quorum approval for the exact live PR `head_sha` targeting `default_branch`,
+#   minting a short-lived token scoped solely to `pull-requests: write` on this
+#   repository.
+# - `sync-pr-check` runs ONLY after `verify-quorum` verifies FROST quorum on
+#   `workflow_dispatch` or trusted `issue_comment` (never on `pull_request_target`)
+#   and holds `actions: write` solely to re-run a failed `pull_request_target`
+#   `verify-quorum` run for that exact `head_sha` so the PR's check status turns green.
 # - Repository ruleset `Protect giza` enforces `dismiss_stale_reviews_on_push`
 #   and `require_last_push_approval` with no bypass actors so approvals auto-expire
 #   on any subsequent push.
@@ -43,10 +48,6 @@ permissions:
   contents: read
   pull-requests: read
 
-concurrency:
-  group: civilist-frost-quorum-${{ github.event.pull_request.number || github.event.issue.number || inputs.pr_number }}
-  cancel-in-progress: true
-
 jobs:
   verify-quorum:
     if: >-
@@ -56,6 +57,14 @@ jobs:
        github.event.issue.pull_request &&
        github.event.issue.state == 'open' &&
        contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association))
+    concurrency:
+      group: civilist-frost-quorum-${{ github.event.pull_request.number || github.event.issue.number || inputs.pr_number }}
+      cancel-in-progress: false
+    outputs:
+      number: ${{ steps.pr.outputs.number }}
+      head_sha: ${{ steps.pr.outputs.head_sha }}
+      eligible: ${{ steps.pr.outputs.eligible }}
+      quorum_verified: ${{ steps.verify.outputs.quorum_verified }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -68,6 +77,8 @@ jobs:
           sparse-checkout: |
             .github/scripts/collect_pr_comments.js
             .github/scripts/test_collect_pr_comments.js
+            .github/scripts/sync_pr_check.js
+            .github/scripts/test_sync_pr_check.js
             .github/scripts/verify_pr_quorum.py
             .github/scripts/test_verify_pr_quorum.py
 
@@ -154,13 +165,14 @@ jobs:
           fi
 
           VERIFIER_DIR="trusted-base/.github/scripts"
-          if [ ! -f "$VERIFIER_DIR/verify_pr_quorum.py" ] || [ ! -f "$VERIFIER_DIR/test_verify_pr_quorum.py" ] || [ ! -f "$VERIFIER_DIR/collect_pr_comments.js" ] || [ ! -f "$VERIFIER_DIR/test_collect_pr_comments.js" ]; then
+          if [ ! -f "$VERIFIER_DIR/verify_pr_quorum.py" ] || [ ! -f "$VERIFIER_DIR/test_verify_pr_quorum.py" ] || [ ! -f "$VERIFIER_DIR/collect_pr_comments.js" ] || [ ! -f "$VERIFIER_DIR/test_collect_pr_comments.js" ] || [ ! -f "$VERIFIER_DIR/sync_pr_check.js" ] || [ ! -f "$VERIFIER_DIR/test_sync_pr_check.js" ]; then
             echo "Trusted default-branch verifier scripts not found in $VERIFIER_DIR." >&2
             exit 1
           fi
 
           python3 "$VERIFIER_DIR/test_verify_pr_quorum.py" -v
           node --test "$VERIFIER_DIR/test_collect_pr_comments.js"
+          node --test "$VERIFIER_DIR/test_sync_pr_check.js"
 
           SUMMARY_PATH="$RUNNER_TEMP/pr-review-summary.md"
           rm -f "$SUMMARY_PATH"
@@ -400,3 +412,54 @@ jobs:
         run: |
           echo "FAIL: No valid BIP-340 FROST kind:31980 threshold approval verified for $REPOSITORY#$PR_NUMBER@$HEAD_SHA" >&2
           exit 1
+
+  sync-pr-check:
+    needs: [verify-quorum]
+    if: >-
+      github.event_name != 'pull_request_target' &&
+      needs.verify-quorum.outputs.eligible == 'true' &&
+      needs.verify-quorum.outputs.quorum_verified == 'true'
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: write
+    concurrency:
+      group: civilist-frost-check-sync-${{ needs.verify-quorum.outputs.number }}
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Checkout trusted default-branch check-sync script
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: refs/heads/${{ github.event.repository.default_branch }}
+          path: trusted-base
+          persist-credentials: false
+          sparse-checkout: |
+            .github/scripts/sync_pr_check.js
+
+      - name: Re-run failed pull_request_target check for verified head SHA
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        env:
+          PR_NUMBER: ${{ needs.verify-quorum.outputs.number }}
+          HEAD_SHA: ${{ needs.verify-quorum.outputs.head_sha }}
+        with:
+          script: |
+            const path = require('path');
+            const syncPath = path.join(
+              process.env.GITHUB_WORKSPACE || process.cwd(),
+              'trusted-base',
+              '.github',
+              'scripts',
+              'sync_pr_check.js'
+            );
+            const { syncPrCheckRun } = require(syncPath);
+            await syncPrCheckRun({
+              github,
+              core,
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              defaultBranch: context.payload.repository.default_branch,
+              prNumber: process.env.PR_NUMBER,
+              headSha: process.env.HEAD_SHA,
+            });
