@@ -19,9 +19,11 @@ import mobi.giza.compose.security.isMigrationCompleteAnchored
 import mobi.giza.compose.security.recordMigrationCompleteAnchor
 
 /**
- * Coordinates DEK loading, fail-closed missing-key detection, rollback-resistant completion
- * anchoring, and one-time crash-resumable migration of legacy plaintext MLS/FROST columns into
- * authenticated XChaCha20-Poly1305 ciphertexts inside `RoomDatabase.Callback.onOpen`.
+ * Coordinates DEK loading, fail-closed missing-key detection, completion anchoring
+ * (hardware/OS-backed on Android KeyStore & iOS Keychain; file-backed `aux-db-migration.anchor`
+ * under `JvmKeyStore`'s trust boundary on Desktop), and one-time crash-resumable migration of
+ * legacy plaintext MLS/FROST columns into authenticated XChaCha20-Poly1305 ciphertexts inside
+ * `RoomDatabase.Callback.onOpen`.
  */
 class DatabaseSecretCipherHolder(
     internal val keySource: DatabaseSecretKeySource,
@@ -131,10 +133,14 @@ class DatabaseSecretCipherHolder(
         if (existingCipher != null) {
             val currentAnchorId = requireNotNull(anchorId) { "Loaded DEK missing migration anchor id" }
             if (migrationState == DatabaseSecretMigrationState.COMPLETE) {
-                // Ensure the DB-side completion marker and platform anchor are in place (e.g., if
-                // a prior fresh-install open crashed right after sealing COMPLETE).
+                // Ensure both the DB-side completion marker and the platform completion anchor
+                // are in place independently (e.g., if a prior open crashed between writing
+                // COMPLETE, stamping application_id, and recording the anchor, or if a Desktop
+                // anchor was removed while COMPLETE remained intact).
                 if (DatabaseSecretMigration.readApplicationId(connection) != DatabaseSecretMigration.COMPLETE_APPLICATION_ID) {
                     DatabaseSecretMigration.stampCompleteApplicationId(connection)
+                }
+                if (!isMigrationCompleteAnchored(currentAnchorId, source.directory, source.keyName)) {
                     recordMigrationCompleteAnchor(currentAnchorId, source.directory, source.keyName)
                 }
                 initialized = true

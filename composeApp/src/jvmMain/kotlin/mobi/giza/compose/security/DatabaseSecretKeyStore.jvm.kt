@@ -8,6 +8,7 @@ import fr.acinq.bitcoin.crypto.Digest
 import fr.acinq.bitcoin.crypto.hmac
 import fr.acinq.phoenix.security.keyStoreDecryption
 import fr.acinq.phoenix.security.keyStoreEncryption
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.IOException
 import java.nio.ByteBuffer
@@ -17,9 +18,13 @@ import java.nio.file.LinkOption
 import java.nio.file.NoSuchFileException
 import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
+import java.util.Properties
 import okio.Buffer
 import okio.Path
 
+internal const val JVM_KEYSTORE_FILE_NAME: String = "keystore.properties"
+internal const val JVM_KEYSTORE_UPSTREAM_TEMP_FILE_NAME: String = "keystore.properties.tmp"
+internal const val JVM_KEYSTORE_DURABLE_TEMP_FILE_NAME: String = "keystore.properties.durable.tmp"
 internal const val JVM_MIGRATION_ANCHOR_FILE_NAME: String = "aux-db-migration.anchor"
 internal const val JVM_MIGRATION_ANCHOR_TEMP_FILE_NAME: String = "aux-db-migration.anchor.tmp"
 
@@ -95,7 +100,78 @@ private fun defaultJvmDurableReplacer(): DurableAtomicReplacer {
 
 internal var jvmDurableReplacerOverrideForTest: DurableAtomicReplacer? = null
 
-internal actual fun ensurePlatformKeyStorePersisted(keyName: String) = Unit
+/**
+ * Hardens and crash-durably persists `JvmKeyStore`'s `keystore.properties` wrapping-key file
+ * BEFORE any dependent `aux-db-dek.enc`, `aux-db-migration.anchor`, or encrypted SQLite commit.
+ *
+ * Pinned `JvmKeyStore.writeStore` uses a plain `Files.move(REPLACE_EXISTING)` without `fsync`,
+ * `ATOMIC_MOVE`, parent-directory `fsync`, or Win32 `MOVEFILE_WRITE_THROUGH`. This hook:
+ * 1. Rejects symlinks on [dir], `keystore.properties`, `keystore.properties.tmp`, and the
+ *    durable temp path before `JvmKeyStore` can touch them.
+ * 2. Ensures the wrapping key for [keyName] is created and round-trip verified via a probe.
+ * 3. Reads `keystore.properties` without following symlinks, verifies `salt`, `key.<keyName>.iv`,
+ *    and `key.<keyName>.wrapped` are present, and re-persists it through
+ *    [writeDatabaseKeyFileDurably] (`NOFOLLOW_LINKS`, `0600`, `fsync`, strictly atomic
+ *    `ATOMIC_MOVE` + parent-dir `fsync` on POSIX or `MoveFileExW(MOVEFILE_REPLACE_EXISTING |
+ *    MOVEFILE_WRITE_THROUGH)` on Windows) with read-back + decrypt verification.
+ */
+internal actual fun ensurePlatformKeyStorePersisted(keyName: String, dir: Path) {
+    try {
+        hardenDatabaseKeyDirectory(dir)
+        val storePath = dir.resolve(JVM_KEYSTORE_FILE_NAME)
+        verifyDatabaseKeyFileBeforeRead(storePath)
+        verifyDatabaseKeyFileBeforeRead(dir.resolve(JVM_KEYSTORE_UPSTREAM_TEMP_FILE_NAME))
+        verifyDatabaseKeyFileBeforeRead(dir.resolve(JVM_KEYSTORE_DURABLE_TEMP_FILE_NAME))
+
+        val probe = byteArrayOf(0x5A, 0x3C, 0x1E, 0x7F)
+        val (probeIv, probeCiphertext) = keyStoreEncryption(keyName, probe)
+        val preDecrypted = keyStoreDecryption(keyName, probeIv, probeCiphertext)
+        if (!constantTimeEqualsBytes(preDecrypted, probe)) {
+            throw DatabaseSecretKeyException("JVM wrapping key probe round-trip verification failed")
+        }
+
+        val storeBytes = readDatabaseKeyFileNoFollow(storePath)
+            ?: throw DatabaseSecretKeyException(
+                "Expected $JVM_KEYSTORE_FILE_NAME in database key directory before persisting DEK",
+            )
+        if (storeBytes.isEmpty()) {
+            throw DatabaseSecretKeyException("$JVM_KEYSTORE_FILE_NAME is empty")
+        }
+        val props = Properties().apply {
+            ByteArrayInputStream(storeBytes).use { load(it) }
+        }
+        if (
+            props.getProperty("salt").isNullOrBlank() ||
+            props.getProperty("key.$keyName.iv").isNullOrBlank() ||
+            props.getProperty("key.$keyName.wrapped").isNullOrBlank()
+        ) {
+            throw DatabaseSecretKeyException(
+                "$JVM_KEYSTORE_FILE_NAME is missing required salt or wrapped key entry for $keyName",
+            )
+        }
+
+        writeDatabaseKeyFileDurably(
+            dir = dir,
+            fileName = JVM_KEYSTORE_FILE_NAME,
+            temporaryFileName = JVM_KEYSTORE_DURABLE_TEMP_FILE_NAME,
+            bytes = storeBytes,
+        )
+        hardenDatabaseKeyFile(storePath)
+        val readBack = readDatabaseKeyFileNoFollow(storePath)
+            ?: throw DatabaseSecretKeyException("$JVM_KEYSTORE_FILE_NAME missing after durable write")
+        if (!readBack.contentEquals(storeBytes)) {
+            throw DatabaseSecretKeyException("$JVM_KEYSTORE_FILE_NAME durable write verification failed")
+        }
+        val postDecrypted = keyStoreDecryption(keyName, probeIv, probeCiphertext)
+        if (!constantTimeEqualsBytes(postDecrypted, probe)) {
+            throw DatabaseSecretKeyException("JVM wrapping key post-durable-write verification failed")
+        }
+    } catch (err: DatabaseSecretKeyException) {
+        throw err
+    } catch (err: Exception) {
+        throw DatabaseSecretKeyException("Failed to durably persist JVM wrapping-key store", err)
+    }
+}
 
 internal actual fun hardenDatabaseKeyDirectory(dir: Path) {
     val nioDir = File(dir.toString()).toPath()
@@ -215,12 +291,22 @@ internal actual fun hardenDatabaseKeyFile(file: Path) {
 
 /**
  * Persists [anchorId] into an Encrypt-then-MAC (`JvmKeyStore` + HMAC-SHA256), crash-durable,
- * mode-0600 file (`aux-db-migration.anchor`) with zero in-memory cache so completion anchoring
- * survives cold restarts and fails closed on tampering, symlink redirection, or wrong passphrase.
+ * mode-0600 file (`aux-db-migration.anchor`) with zero in-memory cache.
+ *
+ * Narrowed Desktop (JVM) threat-model contract:
+ * Because `JvmKeyStore` is file/passphrase-backed with no hardware TPM or OS keychain, this
+ * anchor enforces fail-closed rejection of `PENDING` replay across cold restarts whenever
+ * `aux-db-migration.anchor` (or SQLite `PRAGMA application_id`, or any encrypted row) remains
+ * intact, and fails closed on tampering, symlink redirection, or wrong passphrase. It explicitly
+ * does **not** guarantee rollback resistance against an attacker with full filesystem control who
+ * deletes/reverts `aux-db-migration.anchor` AND clears `PRAGMA application_id` AND wipes all
+ * encrypted rows; full-directory rollback resistance on Desktop requires a future OS keychain
+ * backend.
  */
 internal actual fun recordMigrationCompleteAnchor(anchorId: String, dir: Path, keyName: String) {
     require(ANCHOR_ID_REGEX.matches(anchorId)) { "Invalid migration anchor id format" }
     try {
+        ensurePlatformKeyStorePersisted(keyName, dir)
         val existing = readAnchoredSetOrEmpty(dir, keyName)
         if (anchorId in existing) return
         val updated = (existing + anchorId).sorted()

@@ -38,7 +38,7 @@ import platform.posix.write
 
 private const val COMPLETE_ANCHOR_ACCOUNT_PREFIX = "giza_db_complete_"
 
-internal actual fun ensurePlatformKeyStorePersisted(keyName: String) {
+internal actual fun ensurePlatformKeyStorePersisted(keyName: String, dir: Path) {
     IosStorageHardening.ensureKeychainKeyPersisted(keyName)
 }
 

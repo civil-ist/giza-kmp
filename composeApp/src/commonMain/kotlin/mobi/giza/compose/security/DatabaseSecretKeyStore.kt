@@ -32,8 +32,19 @@ sealed class DatabaseSecretKeySource {
 
 /**
  * Authenticated state stored inside `aux-db-dek.enc` so legacy plaintext migration is
- * crash-resumable on upgrade and permanently disabled once complete (blocking offline
- * plaintext-injection downgrade attacks).
+ * crash-resumable on upgrade and disabled once complete.
+ *
+ * Anti-downgrade / rollback-resistance boundary by platform:
+ * - **Android (`AndroidKeyStore`) & iOS (`Keychain` `ThisDeviceOnly`):** A DEK-bound completion
+ *   anchor is stored outside the app directory in OS/hardware key storage, rejecting replayed
+ *   `PENDING` key files even if the entire app directory is rolled back.
+ * - **Desktop (JVM):** `JvmKeyStore` is passphrase/file-backed with no hardware TPM or OS keychain
+ *   (see `JvmKeyStore` KDoc). On Desktop, `aux-db-migration.anchor` (Encrypt-then-MAC under
+ *   `JvmKeyStore`), SQLite `PRAGMA application_id`, and single-transaction mixed-state detection
+ *   fail closed against `PENDING` replay whenever any of those artifacts remains intact, but
+ *   Desktop explicitly does **not** claim rollback resistance against an attacker with full
+ *   filesystem rollback/deletion control over the entire app directory until an OS keychain
+ *   replaces `JvmKeyStore`.
  */
 enum class DatabaseSecretMigrationState(val code: Byte) {
     PENDING(0),
@@ -128,7 +139,7 @@ object DatabaseSecretKeyStore {
             "Database DEK must be ${DatabaseSecretCipher.KEY_BYTES} bytes"
         }
         val bytes = try {
-            ensurePlatformKeyStorePersisted(keyName)
+            ensurePlatformKeyStorePersisted(keyName, dir)
             val serialized = encryptAndSerialize(dek, migrationState, keyName)
             verifyRoundTrip(serialized, dek, migrationState, keyName)
             serialized
@@ -304,7 +315,7 @@ object DatabaseSecretKeyStore {
     }
 }
 
-internal expect fun ensurePlatformKeyStorePersisted(keyName: String)
+internal expect fun ensurePlatformKeyStorePersisted(keyName: String, dir: Path)
 
 internal expect fun hardenDatabaseKeyDirectory(dir: Path)
 

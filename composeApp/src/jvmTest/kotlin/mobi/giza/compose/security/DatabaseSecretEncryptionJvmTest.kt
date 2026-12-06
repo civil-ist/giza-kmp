@@ -11,6 +11,7 @@ import java.io.File
 import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.attribute.PosixFilePermissions
+import java.util.concurrent.TimeUnit
 import com.sun.jna.platform.win32.WinBase
 import kotlin.test.AfterTest
 import kotlin.test.Test
@@ -1262,19 +1263,7 @@ class DatabaseSecretEncryptionJvmTest {
 
         // 3. Spawn a brand-new cold JVM process (zero shared memory with this process) to open
         //    the DB and verify the persistent anchor rejects PENDING replay and leaves plaintext unencrypted.
-        val javaBin = File(System.getProperty("java.home"), "bin/java").absolutePath
-        val classpath = System.getProperty("java.class.path")
-        val process = ProcessBuilder(
-            javaBin,
-            "-cp",
-            classpath,
-            "mobi.giza.compose.security.JvmColdReplayProbe",
-            appDir.absolutePath,
-            passphrase,
-            injectedRoomId,
-        ).redirectErrorStream(true).start()
-        val output = process.inputStream.bufferedReader().readText()
-        val exitCode = process.waitFor()
+        val (exitCode, output) = runColdReplayProbe(appDir, passphrase, injectedRoomId)
         assertEquals(0, exitCode, "Cold JVM replay probe must observe DatabaseSecretKeyException (output=$output)")
 
         // Confirm the injected plaintext was NOT silently encrypted and aux-db-dek.enc remained PENDING.
@@ -1286,7 +1275,40 @@ class DatabaseSecretEncryptionJvmTest {
             }
         }
 
-        // 4. Tampering with aux-db-migration.anchor fails closed.
+        // 4. Cold-process valid-old-snapshot anchor (omitting current DEK's anchor ID) still fails
+        //    closed whenever PRAGMA application_id (or any encrypted row) remains intact.
+        val oldSnapshotAnchorId = "0123456789abcdef0123456789abcdef"
+        anchorFile.delete()
+        recordMigrationCompleteAnchor(oldSnapshotAnchorId, appDir.absolutePath.toPath(), fr.acinq.phoenix.security.KeyStoreNames.KEY_NO_AUTH)
+        val validOldSnapshotBytes = anchorFile.readBytes()
+        BundledSQLiteDriver().open(File(appDir, "aux.db").absolutePath).use { conn ->
+            conn.execSQL("PRAGMA application_id = ${mobi.giza.compose.database.crypto.DatabaseSecretMigration.COMPLETE_APPLICATION_ID}")
+        }
+        val (oldSnapExit, oldSnapOut) = runColdReplayProbe(appDir, passphrase, injectedRoomId)
+        assertEquals(0, oldSnapExit, "Valid old anchor snapshot with intact application_id must still fail closed (output=$oldSnapOut)")
+
+        // 5. Cold-process deleted anchor still fails closed while PRAGMA application_id remains intact.
+        anchorFile.delete()
+        val (deletedAnchorExit, deletedAnchorOut) = runColdReplayProbe(appDir, passphrase, injectedRoomId)
+        assertEquals(0, deletedAnchorExit, "Deleted anchor with intact application_id must still fail closed (output=$deletedAnchorOut)")
+
+        // 6. Narrowed Desktop contract boundary: if an attacker with full appDir control simultaneously
+        //    restores a valid old anchor snapshot (omitting current DEK), clears PRAGMA application_id = 0,
+        //    wipes all encrypted rows, AND replays genuine PENDING, the state is indistinguishable from a
+        //    legitimate pre-commit crash under file-backed JvmKeyStore (documenting why full-directory
+        //    rollback resistance on Desktop requires a future OS keychain backend).
+        anchorFile.writeBytes(validOldSnapshotBytes)
+        BundledSQLiteDriver().open(File(appDir, "aux.db").absolutePath).use { conn ->
+            conn.execSQL("PRAGMA application_id = 0")
+        }
+        val (fullRollbackExit, fullRollbackOut) = runColdReplayProbe(appDir, passphrase, injectedRoomId)
+        assertEquals(
+            2,
+            fullRollbackExit,
+            "Narrowed Desktop boundary: simultaneous anchor rollback + application_id reset + encrypted-row wipe clears file-backed guards (output=$fullRollbackOut)",
+        )
+
+        // 7. Restore original anchor bytes and verify tampering with aux-db-migration.anchor fails closed.
         val tamperedAnchor = originalAnchorBytes.copyOf().also {
             it[it.lastIndex] = (it[it.lastIndex].toInt() xor 0xFF).toByte()
         }
@@ -1300,7 +1322,7 @@ class DatabaseSecretEncryptionJvmTest {
             tamperedDb.close()
         }
 
-        // 5. Symlinking aux-db-migration.anchor fails closed.
+        // 8. Symlinking aux-db-migration.anchor fails closed.
         anchorFile.delete()
         val decoy = File(newDir("giza-r12-anchor-decoy"), "decoy.anchor").apply { writeBytes(originalAnchorBytes) }
         Files.createSymbolicLink(anchorFile.toPath(), decoy.toPath())
@@ -1311,6 +1333,158 @@ class DatabaseSecretEncryptionJvmTest {
             }
         } finally {
             symlinkDb.close()
+        }
+    }
+
+    private fun runColdReplayProbe(appDir: File, passphrase: String, roomId: String): Pair<Int, String> {
+        val javaBin = File(System.getProperty("java.home"), "bin/java").absolutePath
+        val classpath = System.getProperty("java.class.path")
+        val process = ProcessBuilder(
+            javaBin,
+            "-cp",
+            classpath,
+            "mobi.giza.compose.security.JvmColdReplayProbe",
+            appDir.absolutePath,
+            passphrase,
+            roomId,
+        ).redirectErrorStream(true).start()
+        val outputBuf = StringBuilder()
+        val reader = Thread {
+            process.inputStream.bufferedReader().use { outputBuf.append(it.readText()) }
+        }.apply { start() }
+        val finished = process.waitFor(30, TimeUnit.SECONDS)
+        if (!finished) {
+            process.destroyForcibly()
+            reader.join(2_000)
+            error("Cold JVM replay probe timed out after 30s (output=$outputBuf)")
+        }
+        reader.join(5_000)
+        return process.exitValue() to outputBuf.toString()
+    }
+
+    @Test
+    fun `R12 - JVM wrapping-key store keystore properties is durably persisted before DEK writes and rejects symlinks`(): Unit = runBlocking {
+        // 1. Verify keystore.properties is durably replaced STRICTLY BEFORE aux-db-dek.enc on first open.
+        val appDir = newDir("giza-r12-keystore-durable")
+        val f = SecretFixture()
+        JvmKeyStore.unlock("keystore-durable-passphrase".toCharArray(), appDir)
+
+        val replacedFiles = mutableListOf<String>()
+        jvmDurableReplacerOverrideForTest = object : DurableAtomicReplacer {
+            override fun replaceDurably(
+                dirPath: java.nio.file.Path,
+                tmpPath: java.nio.file.Path,
+                targetPath: java.nio.file.Path,
+            ) {
+                replacedFiles += targetPath.fileName.toString()
+                PosixDurableAtomicReplacer.replaceDurably(dirPath, tmpPath, targetPath)
+            }
+        }
+        try {
+            val db = openPersistent(appDir)
+            try {
+                writeAllSecretsThroughPublicDaos(db, f)
+            } finally {
+                db.close()
+            }
+        } finally {
+            jvmDurableReplacerOverrideForTest = null
+        }
+
+        val keystoreIdx = replacedFiles.indexOf(JVM_KEYSTORE_FILE_NAME)
+        val dekIdx = replacedFiles.indexOf(DatabaseSecretKeyStore.FILE_NAME)
+        assertTrue(keystoreIdx >= 0, "keystore.properties must be durably replaced via DurableAtomicReplacer")
+        assertTrue(dekIdx > keystoreIdx, "keystore.properties must be durably persisted strictly BEFORE aux-db-dek.enc (order=$replacedFiles)")
+        val storeFile = File(appDir, JVM_KEYSTORE_FILE_NAME)
+        if (Files.getFileStore(storeFile.toPath()).supportsFileAttributeView("posix")) {
+            assertEquals("rw-------", PosixFilePermissions.toString(Files.getPosixFilePermissions(storeFile.toPath())))
+        }
+
+        // 2. If durable replacement of keystore.properties fails, fail closed BEFORE writing aux-db-dek.enc.
+        val failDir = newDir("giza-r12-keystore-fail")
+        JvmKeyStore.lock()
+        JvmKeyStore.unlock("keystore-durable-passphrase".toCharArray(), failDir)
+        jvmDurableReplacerOverrideForTest = object : DurableAtomicReplacer {
+            override fun replaceDurably(
+                dirPath: java.nio.file.Path,
+                tmpPath: java.nio.file.Path,
+                targetPath: java.nio.file.Path,
+            ) {
+                if (targetPath.fileName.toString() == JVM_KEYSTORE_FILE_NAME) {
+                    throw IOException("Simulated keystore.properties durable replace failure")
+                }
+                PosixDurableAtomicReplacer.replaceDurably(dirPath, tmpPath, targetPath)
+            }
+        }
+        try {
+            val db = openPersistent(failDir)
+            try {
+                assertFailsWith<DatabaseSecretKeyException> {
+                    db.chatRoomDao().getChatRoomIdsWithMlsState()
+                }
+            } finally {
+                db.close()
+            }
+        } finally {
+            jvmDurableReplacerOverrideForTest = null
+        }
+        assertFalse(
+            File(failDir, DatabaseSecretKeyStore.FILE_NAME).exists(),
+            "aux-db-dek.enc must never be written when keystore.properties durable persistence fails",
+        )
+
+        // 3. Symlinked keystore.properties.tmp fails closed before JvmKeyStore can overwrite decoy.
+        val symDir = newDir("giza-r12-keystore-symlink")
+        val decoy = File(newDir("giza-r12-keystore-decoy"), "decoy.properties").apply { writeText("decoy-keystore") }
+        JvmKeyStore.lock()
+        JvmKeyStore.unlock("keystore-durable-passphrase".toCharArray(), symDir)
+        val tmpLink = File(symDir, JVM_KEYSTORE_UPSTREAM_TEMP_FILE_NAME).toPath()
+        Files.createSymbolicLink(tmpLink, decoy.toPath())
+        val symDb = openPersistent(symDir)
+        try {
+            assertFailsWith<DatabaseSecretKeyException> {
+                symDb.chatRoomDao().getChatRoomIdsWithMlsState()
+            }
+        } finally {
+            symDb.close()
+        }
+        assertEquals("decoy-keystore", decoy.readText(), "Symlinked keystore.properties.tmp must never overwrite decoy")
+        Files.delete(tmpLink)
+    }
+
+    @Test
+    fun `R12 - COMPLETE open independently repairs a missing JVM anchor even when application_id is already stamped`(): Unit = runBlocking {
+        val appDir = newDir("giza-r12-anchor-repair")
+        val f = SecretFixture()
+        JvmKeyStore.unlock("anchor-repair-passphrase".toCharArray(), appDir)
+        val db1 = openPersistent(appDir)
+        try {
+            writeAllSecretsThroughPublicDaos(db1, f)
+        } finally {
+            db1.close()
+        }
+
+        val anchorFile = File(appDir, JVM_MIGRATION_ANCHOR_FILE_NAME)
+        assertTrue(anchorFile.isFile)
+        assertTrue(anchorFile.delete())
+        assertFalse(anchorFile.exists())
+
+        // Reopening under COMPLETE (with PRAGMA application_id still stamped) must repair the missing anchor.
+        val db2 = openPersistent(appDir)
+        try {
+            assertAllSecretsDecryptCleanly(db2, f)
+        } finally {
+            db2.close()
+        }
+        assertTrue(anchorFile.isFile, "COMPLETE open must independently repair a missing JVM migration anchor")
+        val loaded = requireNotNull(DatabaseSecretKeyStore.loadExisting(appDir.absolutePath.toPath()))
+        try {
+            val anchorId = DatabaseSecretKeyStore.computeMigrationAnchorId(loaded.dek)
+            assertTrue(
+                isMigrationCompleteAnchored(anchorId, appDir.absolutePath.toPath(), fr.acinq.phoenix.security.KeyStoreNames.KEY_NO_AUTH),
+            )
+        } finally {
+            loaded.dek.fill(0)
         }
     }
 
