@@ -3,6 +3,10 @@ package mobi.giza.compose.security
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.attribute.PosixFilePermissions
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import javax.crypto.spec.SecretKeySpec
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
@@ -108,5 +112,80 @@ class DatabaseSecretKeyStoreAndroidTest {
                 bytes = byteArrayOf(4, 5, 6),
             )
         }
+    }
+
+    @Test
+    fun `Cond-1 Android AES-GCM DEK wrap round-trips and rejects tampered ciphertext or AAD`() {
+        val kek = SecretKeySpec(ByteArray(32) { (it + 11).toByte() }, "AES")
+        val dek = ByteArray(32) { (it * 5 + 3).toByte() }
+        val aad = "giza-db-dek-v2\u0002\u0001".encodeToByteArray()
+
+        val sealed = encryptWithAndroidGcmKey(kek, aad, dek)
+        val opened = decryptWithAndroidGcmKey(kek, aad, sealed)
+        assertContentEquals(dek, opened)
+
+        // Flip ciphertext bit -> uniform DatabaseSecretKeyException.
+        val tamperedCt = sealed.copyOf().apply { this[size - 1] = (this[size - 1].toInt() xor 0x01).toByte() }
+        val ctErr = assertFailsWith<DatabaseSecretKeyException> {
+            decryptWithAndroidGcmKey(kek, aad, tamperedCt)
+        }
+        assertEquals("Database key file authentication failed", ctErr.message)
+
+        // Flip AAD migration state byte -> uniform DatabaseSecretKeyException.
+        val wrongAad = "giza-db-dek-v2\u0002\u0000".encodeToByteArray()
+        val aadErr = assertFailsWith<DatabaseSecretKeyException> {
+            decryptWithAndroidGcmKey(kek, wrongAad, sealed)
+        }
+        assertEquals("Database key file authentication failed", aadErr.message)
+    }
+
+    @Test
+    fun `Cond-2 Android withDatabaseKeyDirectoryLock supports reentrancy, serializes threads, and rejects symlinks`() {
+        val dir = newDir("giza-android-lock")
+        val dirPath = dir.absolutePath.toPath()
+
+        // 1. Reentrant acquisition on same thread succeeds without OverlappingFileLockException.
+        val nestedResult = withDatabaseKeyDirectoryLock(dirPath) {
+            withDatabaseKeyDirectoryLock(dirPath) {
+                "reentrant-ok"
+            }
+        }
+        assertEquals("reentrant-ok", nestedResult)
+        val lockFile = File(dir, "aux-db-key.lock")
+        assertTrue(lockFile.isFile, "Lock file must be created inside key directory")
+        if (Files.getFileStore(lockFile.toPath()).supportsFileAttributeView("posix")) {
+            assertEquals("rw-------", PosixFilePermissions.toString(Files.getPosixFilePermissions(lockFile.toPath())))
+        }
+
+        // 2. Concurrent threads serialize strictly (mutual exclusion).
+        val active = AtomicInteger(0)
+        val maxObservedConcurrency = AtomicInteger(0)
+        val startGate = CountDownLatch(1)
+        val doneGate = CountDownLatch(4)
+        val threads = (1..4).map {
+            Thread {
+                startGate.await(5, TimeUnit.SECONDS)
+                withDatabaseKeyDirectoryLock(dirPath) {
+                    val concurrent = active.incrementAndGet()
+                    maxObservedConcurrency.accumulateAndGet(concurrent, ::maxOf)
+                    Thread.sleep(25)
+                    active.decrementAndGet()
+                }
+                doneGate.countDown()
+            }.apply { start() }
+        }
+        startGate.countDown()
+        assertTrue(doneGate.await(10, TimeUnit.SECONDS))
+        threads.forEach { it.join(2000) }
+        assertEquals(1, maxObservedConcurrency.get(), "Directory lock must enforce mutual exclusion")
+
+        // 3. Symlinked lock file fails closed.
+        lockFile.delete()
+        val decoy = File(newDir("giza-android-lock-decoy"), "decoy.lock").apply { writeText("keep") }
+        Files.createSymbolicLink(lockFile.toPath(), decoy.toPath())
+        assertFailsWith<SecurityException> {
+            withDatabaseKeyDirectoryLock(dirPath) { "must-not-run" }
+        }
+        assertEquals("keep", decoy.readText())
     }
 }

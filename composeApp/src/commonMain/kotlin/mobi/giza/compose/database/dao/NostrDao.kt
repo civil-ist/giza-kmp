@@ -88,6 +88,7 @@ import mobi.giza.compose.managers.MarmotEngine.Companion.inRoom
 import mobi.giza.compose.managers.MarmotInboundManager
 import mobi.giza.compose.managers.MarmotReindexSweep
 import mobi.giza.compose.managers.MlsGroupCache
+import mobi.giza.compose.managers.PromotionManager
 import mobi.giza.compose.managers.WelcomeBundleMatch
 import mobi.giza.compose.managers.roomDescription
 import mobi.giza.compose.managers.roomId
@@ -1593,6 +1594,7 @@ abstract class NostrDao(
         // Who administered the room before this event, for the captions a commit's
         // change to it earns. A copy, taken before the engine moves the group.
         val priorAdmins = mlsGroup.currentAdminIdentities()
+        val priorIncarnations = PromotionManager.allMemberIncarnations(mlsGroup)
 
         // Through the engine, not the processor: an application message is the one
         // result that moves state the library writes nothing for, and the engine is
@@ -1609,6 +1611,7 @@ abstract class NostrDao(
             // The live group the manager holds, which the commit just moved.
             mlsGroup = engine.groupManager.getGroup(routingId) ?: mlsGroup,
             priorAdmins = priorAdmins,
+            priorIncarnations = priorIncarnations,
             hostKeySeed = hostKeySeed,
             signer = signer,
         )
@@ -1729,6 +1732,7 @@ abstract class NostrDao(
         activeKeyPair: KeyPair,
         mlsGroup: MlsGroup,
         priorAdmins: Set<HexKey>? = null,
+        priorIncarnations: Map<HexKey, String>? = null,
         hostKeySeed: ByteArray? = null,
         signer: NostrSigner? = null,
     ): PendingMarmotDirectMessage? {
@@ -1740,6 +1744,7 @@ abstract class NostrDao(
                     mlsGroup = mlsGroup,
                     localChatRoom = localChatRoom,
                     priorAdmins = priorAdmins,
+                    priorIncarnations = priorIncarnations,
                 )
             }
             // A member's standalone proposal -- their SelfRemove -- sits in the

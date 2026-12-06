@@ -1,5 +1,7 @@
 package mobi.giza.compose.security
 
+import com.vitorpamplona.crypto.chacha.XChaCha20Poly1305
+import com.vitorpamplona.crypto.random.RandomInstance
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.alloc
@@ -7,14 +9,20 @@ import kotlinx.cinterop.convert
 import kotlinx.cinterop.memScoped
 import kotlinx.cinterop.ptr
 import kotlinx.cinterop.usePinned
+import okio.FileSystem
 import okio.Path
+import okio.SYSTEM
+import platform.Foundation.NSRecursiveLock
 import platform.posix.EINTR
 import platform.posix.ENOENT
 import platform.posix.F_FULLFSYNC
+import platform.posix.LOCK_EX
+import platform.posix.LOCK_UN
 import platform.posix.O_CREAT
 import platform.posix.O_DIRECTORY
 import platform.posix.O_NOFOLLOW
 import platform.posix.O_RDONLY
+import platform.posix.O_RDWR
 import platform.posix.O_TRUNC
 import platform.posix.O_WRONLY
 import platform.posix.S_IFDIR
@@ -26,6 +34,7 @@ import platform.posix.close
 import platform.posix.errno
 import platform.posix.fchmod
 import platform.posix.fcntl
+import platform.posix.flock
 import platform.posix.fstat
 import platform.posix.fsync
 import platform.posix.lstat
@@ -37,8 +46,133 @@ import platform.posix.unlink
 import platform.posix.write
 
 private const val COMPLETE_ANCHOR_ACCOUNT_PREFIX = "giza_db_complete_"
+private const val IOS_AEAD_KEK_ACCOUNT_PREFIX = "giza_db_dek_kek_v2_"
+private const val IOS_KEY_LOCK_FILE_NAME = "aux-db-key.lock"
+private const val IOS_XCHACHA_NONCE_BYTES = 24
+private const val IOS_XCHACHA_TAG_BYTES = 16
 
-internal actual fun <T> withDatabaseKeyDirectoryLock(dir: Path, block: () -> T): T = block()
+private val iosKeyDirProcessLock = NSRecursiveLock()
+private val iosHeldKeyDirLocks = mutableMapOf<String, Int>()
+
+/**
+ * Serializes `aux-db-dek.enc` reads/writes/migrations across both threads in this process
+ * (`NSRecursiveLock`) and concurrent processes/extensions sharing [dir] via an exclusive OS
+ * `flock(LOCK_EX)` on `aux-db-key.lock` opened with `O_NOFOLLOW` and excluded from backups (Cond-2).
+ */
+@OptIn(ExperimentalForeignApi::class)
+internal actual fun <T> withDatabaseKeyDirectoryLock(dir: Path, block: () -> T): T {
+    val dirPath = dir.toString()
+    val lockPath = dir.resolve(IOS_KEY_LOCK_FILE_NAME).toString()
+    iosKeyDirProcessLock.lock()
+    try {
+        assertNotSymlink(dirPath, expectedType = S_IFDIR, allowMissing = true)
+        if (lstatModeOrNull(dirPath) == null) {
+            FileSystem.SYSTEM.createDirectories(dir)
+        }
+        hardenDatabaseKeyDirectory(dir)
+        assertNotSymlink(lockPath, expectedType = S_IFREG, allowMissing = true)
+
+        val canonicalKey = dir.normalized().toString()
+        val depth = iosHeldKeyDirLocks[canonicalKey] ?: 0
+        if (depth > 0) {
+            iosHeldKeyDirLocks[canonicalKey] = depth + 1
+            try {
+                return block()
+            } finally {
+                iosHeldKeyDirLocks[canonicalKey] = depth
+            }
+        }
+
+        val fd = open(lockPath, O_RDWR or O_CREAT or O_NOFOLLOW, 0x180)
+        if (fd < 0) {
+            throw DatabaseSecretKeyException(
+                "Failed to open iOS database key lock file without following symlinks (errno=$errno)",
+            )
+        }
+        try {
+            val fileType = memScoped {
+                val st = alloc<stat>()
+                if (fstat(fd, st.ptr) != 0) {
+                    throw DatabaseSecretKeyException("Failed to fstat iOS database key lock file (errno=$errno)")
+                }
+                st.st_mode.toInt() and S_IFMT
+            }
+            if (fileType != S_IFREG) {
+                throw DatabaseSecretKeyException("iOS database key lock path is not a regular file")
+            }
+            fchmod(fd, 0x180.convert())
+            IosStorageHardening.excludeFromBackupAndProtect(lockPath)
+            while (flock(fd, LOCK_EX) != 0) {
+                if (errno == EINTR) continue
+                throw DatabaseSecretKeyException("Failed to acquire iOS database key directory flock (errno=$errno)")
+            }
+            iosHeldKeyDirLocks[canonicalKey] = 1
+            try {
+                return block()
+            } finally {
+                iosHeldKeyDirLocks.remove(canonicalKey)
+                flock(fd, LOCK_UN)
+            }
+        } finally {
+            close(fd)
+        }
+    } finally {
+        iosKeyDirProcessLock.unlock()
+    }
+}
+
+internal actual fun sealDatabaseDekAead(
+    keyName: String,
+    dir: Path,
+    aad: ByteArray,
+    plaintext: ByteArray,
+): ByteArray {
+    val kek = IosStorageHardening.getOrCreateDeviceOnlyKek(IOS_AEAD_KEK_ACCOUNT_PREFIX + keyName)
+    try {
+        val nonce = RandomInstance.bytes(IOS_XCHACHA_NONCE_BYTES)
+        val ciphertext = XChaCha20Poly1305.encrypt(
+            plaintext = plaintext,
+            ad = aad,
+            nonce = nonce,
+            key = kek,
+        )
+        val out = ByteArray(nonce.size + ciphertext.size)
+        nonce.copyInto(out, destinationOffset = 0)
+        ciphertext.copyInto(out, destinationOffset = nonce.size)
+        return out
+    } finally {
+        kek.fill(0)
+    }
+}
+
+internal actual fun openDatabaseDekAead(
+    keyName: String,
+    dir: Path,
+    aad: ByteArray,
+    sealed: ByteArray,
+): ByteArray {
+    if (sealed.size < IOS_XCHACHA_NONCE_BYTES + IOS_XCHACHA_TAG_BYTES + 1) {
+        throw DatabaseSecretKeyException("Database key file authentication failed")
+    }
+    val kek = IosStorageHardening.loadDeviceOnlyKekOrNull(IOS_AEAD_KEK_ACCOUNT_PREFIX + keyName)
+        ?: throw DatabaseSecretKeyException("iOS Keychain AEAD database wrapping key is missing")
+    try {
+        val nonce = sealed.copyOfRange(0, IOS_XCHACHA_NONCE_BYTES)
+        val ciphertext = sealed.copyOfRange(IOS_XCHACHA_NONCE_BYTES, sealed.size)
+        return try {
+            XChaCha20Poly1305.decrypt(
+                ciphertext = ciphertext,
+                ad = aad,
+                nonce = nonce,
+                key = kek,
+            )
+        } catch (_: Exception) {
+            throw DatabaseSecretKeyException("Database key file authentication failed")
+        }
+    } finally {
+        kek.fill(0)
+    }
+}
 
 internal actual fun ensurePlatformKeyStorePersisted(keyName: String, dir: Path) {
     IosStorageHardening.ensureKeychainKeyPersisted(keyName)

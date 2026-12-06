@@ -181,6 +181,7 @@ object GroupInboxManager {
         database.inboxKeyDao().wipeKeys(chatRoomId, userPublicKey, Clock.System.now())
         database.groupInboxDao().deleteMessages(chatRoomId)
         database.groupInboxDao().deleteWraps(chatRoomId)
+        database.scrubFreedPages()
         database.chatMessageDao().upsert(
             ChatMessage(
                 senderPublicKey = userPublicKey,

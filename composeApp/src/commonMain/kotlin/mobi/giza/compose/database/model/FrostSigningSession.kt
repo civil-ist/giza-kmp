@@ -196,6 +196,23 @@ data class FrostSigningSession(
     @ColumnInfo(defaultValue = "EVENTS")
     val subject: FrostSigningSubject = FrostSigningSubject.EVENTS,
 
+    /**
+     * Monotonic one-way timestamp set atomically when this device produces and records its own
+     * FROST partial signature for this session (simultaneously wiping `FrostSigningItem.nonceRandom`).
+     * Authenticated inside [stateAuthMac] so deleting `FrostSignerMessage(PARTIAL_SIGNATURE)` can
+     * never trick this device into regenerating a second partial signature under the same nonce (H2).
+     */
+    val ownPartialSignedAt: Instant? = null,
+
+    /**
+     * DEK-keyed HMAC-SHA256 authenticating this session's security-critical clear fields
+     * (`dkgSessionId`, `threshold`, `participantCount`, `signerId`, `derivationPath`, `generation`,
+     * `subject`, `stage`, `signerIds`, `signApprovedAt`, `signDeclinedAt`, `ownPartialSignedAt`)
+     * together with every ordered [FrostSigningItem]'s `(itemIndex, eventId, sha256(unsignedEventJson),
+     * aggregatedNonce, signature, nonceConsumed)`. Mandatory non-null in schema v57+ (H2).
+     */
+    val stateAuthMac: String? = null,
+
     override val createdAt: Instant = Clock.System.now(),
     override val updatedAt: Instant = createdAt,
     override val savedAt: Instant = createdAt,

@@ -3,6 +3,7 @@ package mobi.giza.compose.managers
 import co.touchlab.kermit.Logger
 import com.vitorpamplona.marmot.appComponents.AdminPolicyV1
 import com.vitorpamplona.marmot.groups.currentAdminIdentities
+import com.vitorpamplona.mls.codec.TlsWriter
 import com.vitorpamplona.mls.group.MlsGroup
 import com.vitorpamplona.mls.tree.Credential
 import com.vitorpamplona.quartz.nip01Core.core.Event
@@ -12,6 +13,7 @@ import com.vitorpamplona.quartz.nip01Core.core.toHexKey
 import com.vitorpamplona.quartz.nip01Core.crypto.EventHasher
 import fr.acinq.bitcoin.ByteVector
 import fr.acinq.bitcoin.PublicKey
+import fr.acinq.bitcoin.crypto.Digest
 import fr.acinq.bitcoin.crypto.frost.FrostEnrollment
 import kotlin.time.Clock
 import kotlin.time.Instant
@@ -151,7 +153,12 @@ object PromotionManager {
             me,
             PromotionEvents.OFFER,
             "",
-            PromotionEvents.offerTags(localChatRoom.chatRoom.id, target, memberIncarnation = targetIncarnation),
+            PromotionEvents.offerTags(
+                chatRoomId = localChatRoom.chatRoom.id,
+                target = target,
+                memberIncarnation = targetIncarnation,
+                offerEpoch = group.epoch,
+            ),
         )
         announce(
             database, localChatRoom.chatRoom.id, me, ChatMessage.TYPE_ADMIN_OFFERED,
@@ -163,14 +170,33 @@ object PromotionManager {
 
     /**
      * Stable identifier for [member]'s current MLS membership incarnation in [group]:
-     * leaf index plus the leaf's MLS signature public key. Remains unchanged across
-     * ordinary commits and leaf-encryption updates, and changes whenever the member is
-     * removed and re-added with a fresh KeyPackage.
+     * leaf index plus SHA-256 of the full TLS-encoded MLS leaf node (covering signature key,
+     * encryption key, credential, capabilities, leafNodeSource, and lifetime/extensions).
+     * Combined with `offer_epoch` vs `Participant.joinedEpoch`, this rejects both fresh-KeyPackage
+     * and same-leaf / same-key remove-and-re-add consent replays (M2).
      */
     internal fun memberIncarnation(group: MlsGroup, member: HexKey): String? =
         group.members().firstNotNullOfOrNull { (leafIndex, leaf) ->
             val identity = (leaf.credential as? Credential.Basic)?.identity?.toHexKey()
-            if (identity == member) "$leafIndex:${leaf.signatureKey.toHex()}" else null
+            if (identity == member) {
+                val writer = TlsWriter()
+                leaf.encodeTls(writer)
+                val leafDigest = Digest.sha256().hash(writer.toByteArray()).toHex()
+                "v2:$leafIndex:$leafDigest"
+            } else {
+                null
+            }
+        }
+
+    internal fun allMemberIncarnations(group: MlsGroup): Map<HexKey, String> =
+        buildMap {
+            for ((leafIndex, leaf) in group.members()) {
+                val identity = (leaf.credential as? Credential.Basic)?.identity?.toHexKey() ?: continue
+                val writer = TlsWriter()
+                leaf.encodeTls(writer)
+                val leafDigest = Digest.sha256().hash(writer.toByteArray()).toHex()
+                put(identity, "v2:$leafIndex:$leafDigest")
+            }
         }
 
     /**
@@ -211,11 +237,27 @@ object PromotionManager {
     private suspend fun liveGroupOrNull(database: GizaDatabase, chatRoomId: String): MlsGroup? =
         database.chatRoomDao().findChatRoomById(chatRoomId)?.let { database.marmotEngine.groupFor(it.routingId) }
 
-    private fun isOfferValidForLiveGroup(group: MlsGroup?, offer: MarmotInnerEvent, target: HexKey): Boolean {
+    private suspend fun isOfferValidForLiveGroup(
+        database: GizaDatabase,
+        chatRoomId: String,
+        group: MlsGroup?,
+        offer: MarmotInnerEvent,
+        target: HexKey,
+    ): Boolean {
         if (group == null) return true
         val currentIncarnation = memberIncarnation(group, target) ?: return false
         val offerIncarnation = PromotionEvents.value(offer.tags, PromotionEvents.MEMBER_INCARNATION_TAG)
-        return offerIncarnation != null && offerIncarnation == currentIncarnation
+        if (offerIncarnation == null || offerIncarnation != currentIncarnation) return false
+        val joinedEpoch = database.chatRoomDao().findChatRoomById(chatRoomId)
+            ?.localParticipants
+            ?.firstOrNull { it.participant.participantPublicKey == target && it.participant.deletedAt == null }
+            ?.participant
+            ?.joinedEpoch
+        if (joinedEpoch != null) {
+            val offerEpoch = PromotionEvents.value(offer.tags, PromotionEvents.OFFER_EPOCH_TAG)?.toLongOrNull()
+            if (offerEpoch == null || offerEpoch < joinedEpoch) return false
+        }
+        return true
     }
 
     /** An offer to [me] in [chatRoomId] that has not been answered, if there is one. */
@@ -231,7 +273,7 @@ object PromotionManager {
             it.kind == PromotionEvents.OFFER &&
                 PromotionEvents.value(it.tags, PromotionEvents.TARGET_TAG) == me &&
                 it.id !in answered &&
-                isOfferValidForLiveGroup(group, it, me)
+                isOfferValidForLiveGroup(database, chatRoomId, group, it, me)
         } ?: return null
         return Offer(offer.id, offer.publicKey)
     }
@@ -249,7 +291,7 @@ object PromotionManager {
         return events.filter { it.kind == PromotionEvents.OFFER }
             .mapNotNull { offer ->
                 val target = PromotionEvents.value(offer.tags, PromotionEvents.TARGET_TAG) ?: return@mapNotNull null
-                if (!isOfferValidForLiveGroup(group, offer, target)) return@mapNotNull null
+                if (!isOfferValidForLiveGroup(database, chatRoomId, group, offer, target)) return@mapNotNull null
                 target.takeIf { (offer.id to target) !in answered }
             }
             .toSet()
@@ -269,10 +311,12 @@ object PromotionManager {
         }
         val offer = database.marmotInnerEventDao().getById(offerId)
         if (group != null && offer != null) {
-            check(isOfferValidForLiveGroup(group, offer, me)) {
+            check(isOfferValidForLiveGroup(database, localChatRoom.chatRoom.id, group, offer, me)) {
                 "This promotion offer is no longer valid for your current group membership"
             }
         }
+        val offerEpoch = offer?.let { PromotionEvents.value(it.tags, PromotionEvents.OFFER_EPOCH_TAG)?.toLongOrNull() }
+            ?: group?.epoch
         val host = ChillDkgRitualManager.deriveHostPublicKey(nostrPrivateKey).value.toHex()
         send(
             database,
@@ -280,7 +324,13 @@ object PromotionManager {
             me,
             PromotionEvents.ACCEPT,
             "",
-            PromotionEvents.acceptTags(localChatRoom.chatRoom.id, offerId, host, memberIncarnation = currentIncarnation),
+            PromotionEvents.acceptTags(
+                chatRoomId = localChatRoom.chatRoom.id,
+                offerId = offerId,
+                hostPublicKey = host,
+                memberIncarnation = currentIncarnation,
+                offerEpoch = offerEpoch,
+            ),
         )
         announce(database, localChatRoom.chatRoom.id, me, ChatMessage.TYPE_ADMIN_OFFERED, "You accepted becoming an admin. The group signs it next")
     }
@@ -365,9 +415,7 @@ object PromotionManager {
     suspend fun readyToPropose(database: GizaDatabase, localChatRoom: LocalChatRoom, me: HexKey, offer: MarmotInnerEvent): Boolean {
         val target = PromotionEvents.value(offer.tags, PromotionEvents.TARGET_TAG)
         val group = database.marmotEngine.groupFor(localChatRoom.routingId) ?: return false
-        val currentIncarnation = target?.let { memberIncarnation(group, it) }
-        val offerIncarnation = PromotionEvents.value(offer.tags, PromotionEvents.MEMBER_INCARNATION_TAG)
-        if (target == null || currentIncarnation == null || offerIncarnation == null || offerIncarnation != currentIncarnation) {
+        if (target == null || !isOfferValidForLiveGroup(database, localChatRoom.chatRoom.id, group, offer, target)) {
             announce(
                 database, localChatRoom.chatRoom.id, me, ChatMessage.TYPE_CHANGE_NOT_APPLIED,
                 "Couldn't make ${target?.let { nameOf(database, it) } ?: "them"} an admin: they are no longer in the group",
@@ -401,13 +449,21 @@ object PromotionManager {
         return events.filter { it.kind == PromotionEvents.OFFER && it.publicKey == me && it.id !in proposed }.mapNotNull { offer ->
             val target = PromotionEvents.value(offer.tags, PromotionEvents.TARGET_TAG) ?: return@mapNotNull null
             val group = liveGroupsByRoom.getOrPut(offer.chatRoomId) { liveGroupOrNull(database, offer.chatRoomId) }
-            if (!isOfferValidForLiveGroup(group, offer, target)) return@mapNotNull null
+            if (!isOfferValidForLiveGroup(database, offer.chatRoomId, group, offer, target)) return@mapNotNull null
             val currentIncarnation = group?.let { memberIncarnation(it, target) }
+            val offerEpoch = PromotionEvents.value(offer.tags, PromotionEvents.OFFER_EPOCH_TAG)?.toLongOrNull()
             val acceptance = events.lastOrNull { accept ->
                 if (accept.kind != PromotionEvents.ACCEPT || accept.publicKey != target) return@lastOrNull false
                 if (PromotionEvents.value(accept.tags, PromotionEvents.OFFER_TAG) != offer.id) return@lastOrNull false
                 val acceptIncarnation = PromotionEvents.value(accept.tags, PromotionEvents.MEMBER_INCARNATION_TAG)
-                currentIncarnation == null || acceptIncarnation == null || acceptIncarnation == currentIncarnation
+                if (currentIncarnation != null && (acceptIncarnation == null || acceptIncarnation != currentIncarnation)) {
+                    return@lastOrNull false
+                }
+                val acceptEpoch = PromotionEvents.value(accept.tags, PromotionEvents.OFFER_EPOCH_TAG)?.toLongOrNull()
+                if (acceptEpoch != null && acceptEpoch != offerEpoch) {
+                    return@lastOrNull false
+                }
+                true
             } ?: return@mapNotNull null
             offer to acceptance
         }
@@ -434,14 +490,18 @@ object PromotionManager {
         check(me in group.currentAdminIdentities()) { "Only an admin can make someone else one" }
         val currentIncarnation = memberIncarnation(group, target)
         check(currentIncarnation != null) { "They are not in the group any more" }
-        val offerIncarnation = PromotionEvents.value(offer.tags, PromotionEvents.MEMBER_INCARNATION_TAG)
-        check(offerIncarnation != null && offerIncarnation == currentIncarnation) {
+        check(isOfferValidForLiveGroup(database, localChatRoom.chatRoom.id, group, offer, target)) {
             "This promotion offer belongs to a prior membership of this member"
         }
         val acceptIncarnation = PromotionEvents.value(acceptance.tags, PromotionEvents.MEMBER_INCARNATION_TAG)
-        if (acceptIncarnation != null) {
-            check(acceptIncarnation == currentIncarnation) {
-                "This promotion acceptance belongs to a prior membership of this member"
+        check(acceptIncarnation != null && acceptIncarnation == currentIncarnation) {
+            "This promotion acceptance is missing or mismatched for the member's current MLS incarnation"
+        }
+        val offerEpoch = PromotionEvents.value(offer.tags, PromotionEvents.OFFER_EPOCH_TAG)?.toLongOrNull()
+        val acceptEpoch = PromotionEvents.value(acceptance.tags, PromotionEvents.OFFER_EPOCH_TAG)?.toLongOrNull()
+        if (acceptEpoch != null) {
+            check(offerEpoch != null && acceptEpoch == offerEpoch) {
+                "This promotion acceptance epoch does not match the offer"
             }
         }
         check(target !in group.currentAdminIdentities()) { "They are already an admin" }

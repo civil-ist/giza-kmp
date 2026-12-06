@@ -134,6 +134,7 @@ object MarmotInboundManager {
         mlsGroup: MlsGroup,
         announceAdditions: Boolean = true,
         priorAdmins: Set<HexKey>? = null,
+        priorIncarnations: Map<HexKey, String>? = null,
     ) {
         logger.d("processGroupMembershipChanges")
 
@@ -225,11 +226,34 @@ object MarmotInboundManager {
         // Handle membership changes...
         database.participantDao().delete(excludedParticipants)
         database.participantDao().upsert(newParticipants)
-        if (excludedParticipants.isNotEmpty()) {
+        val replacedIncarnationMembers = if (priorIncarnations != null) {
+            val currentIncarnations = PromotionManager.allMemberIncarnations(mlsGroup)
+            currentIncarnations.entries
+                .filter { (member, current) ->
+                    val prior = priorIncarnations[member]
+                    prior != null && prior != current
+                }
+                .map { it.key }
+                .toSet()
+        } else {
+            emptySet()
+        }
+        if (replacedIncarnationMembers.isNotEmpty()) {
+            val updatedReplaced = localChatRoom.localParticipants
+                .map { it.participant }
+                .filter { it.participantPublicKey in replacedIncarnationMembers && it.deletedAt == null }
+                .map { it.copy(joinedEpoch = mlsGroup.epoch) }
+            if (updatedReplaced.isNotEmpty()) {
+                database.participantDao().upsert(updatedReplaced)
+            }
+        }
+        val invalidatedPromotionMembers =
+            excludedParticipants.map { it.participantPublicKey }.toSet() + replacedIncarnationMembers
+        if (invalidatedPromotionMembers.isNotEmpty()) {
             PromotionManager.invalidateForMembers(
                 database = database,
                 chatRoomId = localChatRoom.chatRoom.id,
-                removedMembers = excludedParticipants.map { it.participantPublicKey }.toSet(),
+                removedMembers = invalidatedPromotionMembers,
             )
         }
         AdminFlags.reconcile(database, localChatRoom.chatRoom.id, mlsGroup)

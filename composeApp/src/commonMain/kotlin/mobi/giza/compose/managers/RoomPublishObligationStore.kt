@@ -19,6 +19,7 @@ class RoomPublishObligationStore(
 
     override suspend fun delete(obligationId: HexKey) {
         database.marmotPublishObligationDao().delete(obligationId)
+        database.scrubFreedPages()
     }
 
     override suspend fun loadAll(): List<ByteArray> =

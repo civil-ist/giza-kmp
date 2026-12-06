@@ -781,8 +781,14 @@ object ConfederationRitualManager {
                 seat.group to result.recovery.data.toHex()
             }
             ceremony = update(database, ceremony) {
-                it.copy(recoveryPackages = ConfederationRitualEvents.encodeByGroup(packages), stage = ConfederationCeremonyStage.COMPLETE)
+                it.copy(
+                    recoveryPackages = ConfederationRitualEvents.encodeByGroup(packages),
+                    dealerSeeds = null,
+                    recoveryNonces = null,
+                    stage = ConfederationCeremonyStage.COMPLETE,
+                )
             }
+            database.scrubFreedPages()
             logger.i("Ceremony ${ceremony.id} complete: the confederation's key is ${ceremony.confederationPublicKey?.take(12)}")
             announce(database, ceremony, ChatMessage.TYPE_CONFEDERATION_CEREMONY_COMPLETE, "The confederation's key ceremony finished. Its key is made")
             ConfederationFormation.onComplete(database, ceremony, plan, roster)
@@ -897,7 +903,16 @@ object ConfederationRitualManager {
     private suspend fun fail(database: GizaDatabase, ceremony: ConfederationCeremony, reason: String, culprit: HexKey?) {
         val current = database.confederationCeremonyDao().getCeremony(ceremony.id) ?: ceremony
         if (!current.isRunning) return
-        update(database, current) { it.copy(stage = ConfederationCeremonyStage.FAILED, failureReason = reason, culprit = culprit, dealerSeeds = null) }
+        update(database, current) {
+            it.copy(
+                stage = ConfederationCeremonyStage.FAILED,
+                failureReason = reason,
+                culprit = culprit,
+                dealerSeeds = null,
+                recoveryNonces = null,
+            )
+        }
+        database.scrubFreedPages()
         logger.w("Ceremony ${ceremony.id} failed: $reason")
         announce(database, current, ChatMessage.TYPE_CONFEDERATION_CEREMONY_FAILED, "The confederation's key ceremony ended: $reason")
     }

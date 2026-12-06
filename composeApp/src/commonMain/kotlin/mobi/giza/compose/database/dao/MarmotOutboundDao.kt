@@ -247,7 +247,8 @@ abstract class MarmotOutboundDao(
                 Participant(
                     participantPublicKey = peerPublicKey,
                     chatRoomId = localChatRoom.chatRoom.id,
-                    relayHint = relays.first()
+                    relayHint = relays.first(),
+                    joinedEpoch = mlsGroup.epoch + 1L,
                 )
             )
         )

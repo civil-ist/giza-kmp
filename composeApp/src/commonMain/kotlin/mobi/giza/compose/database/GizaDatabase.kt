@@ -258,7 +258,7 @@ val GENESIS_AT = Instant.fromEpochMilliseconds(1231006505000L)
         UnsignedNostrEvent::class,
         Zap::class
     ],
-    version = 56,
+    version = 57,
     autoMigrations = [
         // v2 only adds the DkgSession/DkgParticipantMessage tables, so Room can
         // generate the migration itself — nothing existing changes shape.
@@ -591,6 +591,10 @@ val GENESIS_AT = Instant.fromEpochMilliseconds(1231006505000L)
         // v56 adds the nullable indexed ChatMessage.threadRootEventId column so kind:9
         // group replies carrying a NIP-10 root marker group into Slack-style threads.
         AutoMigration(from = 55, to = 56),
+        // v57 acts as an at-rest encryption downgrade barrier (H4), adds FrostSigningSession
+        // integrity/latch columns (`ownPartialSignedAt`, `stateAuthMac`, H2), and adds
+        // `Participant.joinedEpoch` for promotion incarnation replay defense (M2).
+        AutoMigration(from = 56, to = 57),
     ]
 )
 @ConstructedBy(GizaDatabaseConstructor::class)
@@ -807,12 +811,64 @@ abstract class GizaDatabase: RoomDatabase() {
      * from one. It is cheap but not free, so it is for the moment a secret is deleted rather than
      * for every write.
      */
+    @kotlin.concurrent.Volatile
+    private var pendingWalScrub: Boolean = false
+
     suspend fun scrubFreedPages() {
-        useWriterConnection { transactor ->
-            transactor.usePrepared("PRAGMA wal_checkpoint(TRUNCATE)") { statement ->
-                while (statement.step()) Unit
+        scrubFreedPagesVerified()
+    }
+
+    /**
+     * Runs any WAL truncate scrub that was deferred because the caller was inside an active
+     * Room `@Transaction` (e.g. `NostrDao.storeNostrEvent` -> `GroupInboxManager.forgetIfNotAdmin`).
+     */
+    suspend fun flushPendingWalScrubIfNeeded(): Boolean {
+        if (!pendingWalScrub) return true
+        return scrubFreedPagesVerified()
+    }
+
+    /**
+     * Runs `PRAGMA wal_checkpoint(TRUNCATE)` with bounded retries for transient concurrent-reader
+     * `busy != 0` contention and verifies `(busy == 0 && log <= 0 && checkpointed <= 0)` (in
+     * non-WAL / in-memory mode SQLite returns `(0, -1, -1)`).
+     *
+     * If invoked inside an active Room transaction (`transactor.inTransaction() == true`), records
+     * `pendingWalScrub = true` and returns `false` without blocking so the enclosing caller can
+     * call [flushPendingWalScrubIfNeeded] immediately after commit (M13).
+     */
+    suspend fun scrubFreedPagesVerified(maxAttempts: Int = 5): Boolean {
+        val attempts = maxAttempts.coerceAtLeast(1)
+        for (attempt in 1..attempts) {
+            val outcome: Int = useWriterConnection { transactor ->
+                if (transactor.inTransaction()) {
+                    pendingWalScrub = true
+                    return@useWriterConnection -1
+                }
+                transactor.usePrepared("PRAGMA wal_checkpoint(TRUNCATE)") { statement ->
+                    if (!statement.step()) {
+                        0
+                    } else {
+                        val busy = statement.getLong(0)
+                        val logFrames = statement.getLong(1)
+                        val checkpointedFrames = statement.getLong(2)
+                        if (busy == 0L && logFrames <= 0L && checkpointedFrames <= 0L) 1 else 0
+                    }
+                }
+            }
+            if (outcome == -1) return false
+            if (outcome == 1) {
+                pendingWalScrub = false
+                return true
+            }
+            if (attempt < attempts) {
+                kotlinx.coroutines.delay(25L * attempt)
             }
         }
+        pendingWalScrub = true
+        co.touchlab.kermit.Logger.withTag("GizaDatabase").w(
+            "wal_checkpoint(TRUNCATE) did not cleanly truncate after $attempts attempt(s); WAL frames remain busy",
+        )
+        return false
     }
 
     suspend fun wipeData() {

@@ -61,25 +61,29 @@ enum class DatabaseSecretMigrationState(val code: Byte) {
 data class LoadedDatabaseDek(
     val dek: ByteArray,
     val migrationState: DatabaseSecretMigrationState,
+    val formatVersion: Int = DatabaseSecretKeyStore.VERSION_V2.toInt(),
 ) {
-    override fun toString(): String = "LoadedDatabaseDek(migrationState=$migrationState, dek=<redacted>)"
+    override fun toString(): String =
+        "LoadedDatabaseDek(migrationState=$migrationState, formatVersion=$formatVersion, dek=<redacted>)"
 }
 
 /**
  * Platform-KeyStore-wrapped database Data Encryption Key (DEK) persisted in `aux-db-dek.enc`.
  *
- * Uses Encrypt-then-MAC (`keyStoreEncryption` + HMAC-SHA256 over the full header, IVs,
- * migration state, and both ciphertexts) following the same platform keystore boundary as
- * `HostKeySeedStore` and `RemoteSignerStore`:
- * - Android: Android KeyStore (`KeyStoreNames.KEY_NO_AUTH`)
- * - iOS: Keychain (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly` + backup-excluded file)
- * - Desktop (JVM): `JvmKeyStore` (Argon2id passphrase-derived key + owner-only `0600` file)
+ * Writes AEAD-native **v2** envelopes on all platforms (with backward-compatible read & uniform
+ * error handling for legacy v1 files, which auto-upgrade to v2 on open):
+ * - Android: dedicated Android KeyStore AES-256-GCM alias (`giza_db_dek_gcm_<keyName>`) with AAD
+ * - iOS: dedicated Keychain `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly` 32-byte KEK +
+ *   XChaCha20-Poly1305 with AAD (zero AES-CBC)
+ * - Desktop (JVM): `JvmKeyStore` AES-256-GCM with AAD-digest binding + owner-only `0600` file
  */
 object DatabaseSecretKeyStore {
     const val FILE_NAME: String = "aux-db-dek.enc"
     const val TEMP_FILE_NAME: String = "aux-db-dek.enc.tmp"
-    private const val VERSION: Byte = 1
-    private const val HMAC_DOMAIN: String = "giza-db-dek-v1"
+    internal const val VERSION_V1: Byte = 1
+    internal const val VERSION_V2: Byte = 2
+    private const val HMAC_DOMAIN_V1: String = "giza-db-dek-v1"
+    private const val AEAD_DOMAIN_V2: String = "giza-db-dek-v2"
     private const val ANCHOR_DOMAIN: String = "giza-db-complete-anchor-v1"
     private const val HMAC_KEY_BYTES: Int = 32
     private const val TAG_BYTES: Int = 32
@@ -119,11 +123,11 @@ object DatabaseSecretKeyStore {
 
                 try {
                     verifyPlatformKeyStoreBeforeRead(dir)
-                    deserializeAndDecrypt(serialized, keyName)
+                    deserializeAndDecrypt(serialized, keyName, dir)
                 } catch (err: DatabaseSecretKeyException) {
                     throw err
-                } catch (err: Exception) {
-                    throw DatabaseSecretKeyException("Failed to decrypt database key file", err)
+                } catch (_: Exception) {
+                    throw DatabaseSecretKeyException("Database key file authentication failed")
                 }
             }
         } catch (err: DatabaseSecretKeyException) {
@@ -152,8 +156,8 @@ object DatabaseSecretKeyStore {
             withDatabaseKeyDirectoryLock(dir) {
                 val bytes = try {
                     ensurePlatformKeyStorePersisted(keyName, dir)
-                    val serialized = encryptAndSerialize(dek, migrationState, keyName)
-                    verifyRoundTrip(serialized, dek, migrationState, keyName)
+                    val serialized = encryptAndSerialize(dek, migrationState, keyName, dir)
+                    verifyRoundTrip(serialized, dek, migrationState, keyName, dir)
                     serialized
                 } catch (err: DatabaseSecretKeyException) {
                     throw err
@@ -182,7 +186,7 @@ object DatabaseSecretKeyStore {
                     if (!readBack.contentEquals(bytes)) {
                         throw DatabaseSecretKeyException("Database key write verification failed")
                     }
-                    verifyRoundTrip(readBack, dek, migrationState, keyName)
+                    verifyRoundTrip(readBack, dek, migrationState, keyName, dir)
                 } catch (err: DatabaseSecretKeyException) {
                     throw err
                 } catch (err: Exception) {
@@ -206,8 +210,9 @@ object DatabaseSecretKeyStore {
         expectedDek: ByteArray,
         expectedState: DatabaseSecretMigrationState,
         keyName: String,
+        dir: Path,
     ) {
-        val loaded = deserializeAndDecrypt(serialized, keyName)
+        val loaded = deserializeAndDecrypt(serialized, keyName, dir)
         try {
             if (!constantTimeEquals(loaded.dek, expectedDek) || loaded.migrationState != expectedState) {
                 throw DatabaseSecretKeyException("Platform KeyStore round-trip verification failed")
@@ -231,7 +236,26 @@ object DatabaseSecretKeyStore {
         }
     }
 
+    /** Serializes a new AEAD-native v2 `aux-db-dek.enc` envelope. */
     internal fun encryptAndSerialize(
+        dek: ByteArray,
+        migrationState: DatabaseSecretMigrationState,
+        keyName: String,
+        dir: Path,
+    ): ByteArray {
+        val header = byteArrayOf(VERSION_V2, migrationState.code)
+        val aad = buildV2Aad(header)
+        val sealed = sealDatabaseDekAead(keyName, dir, aad, dek)
+        require(sealed.size in 1..MAX_CIPHERTEXT_BYTES) { "Unexpected AEAD DEK payload length" }
+        return Buffer()
+            .write(header)
+            .writeInt(sealed.size)
+            .write(sealed)
+            .readByteArray()
+    }
+
+    /** Legacy v1 serializer retained strictly for backward-compatibility upgrade tests. */
+    internal fun encryptAndSerializeLegacyV1ForTest(
         dek: ByteArray,
         migrationState: DatabaseSecretMigrationState,
         keyName: String,
@@ -243,7 +267,7 @@ object DatabaseSecretKeyStore {
             require(iv.size in 1..MAX_IV_BYTES) { "Unexpected KeyStore IV length" }
             require(wrappedHmacIv.size in 1..MAX_IV_BYTES) { "Unexpected wrapped HMAC IV length" }
             val body = Buffer()
-                .writeByte(VERSION.toInt())
+                .writeByte(VERSION_V1.toInt())
                 .writeByte(migrationState.code.toInt())
                 .writeByte(iv.size)
                 .writeByte(wrappedHmacIv.size)
@@ -254,7 +278,7 @@ object DatabaseSecretKeyStore {
                 .write(dekCiphertext)
                 .write(wrappedHmacCiphertext)
                 .readByteArray()
-            val tag = computeTag(hmacKey, body)
+            val tag = computeTagV1(hmacKey, body)
             return Buffer()
                 .write(body)
                 .write(tag)
@@ -267,6 +291,62 @@ object DatabaseSecretKeyStore {
     internal fun deserializeAndDecrypt(
         serialized: ByteArray,
         keyName: String,
+        dir: Path,
+    ): LoadedDatabaseDek {
+        if (serialized.isEmpty()) {
+            throw DatabaseSecretKeyException("Database key file is empty")
+        }
+        return when (val version = serialized[0]) {
+            VERSION_V2 -> deserializeAndDecryptV2(serialized, keyName, dir)
+            VERSION_V1 -> deserializeAndDecryptV1(serialized, keyName)
+            else -> throw DatabaseSecretKeyException(
+                "Unsupported database key file version=${version.toInt() and 0xff}",
+            )
+        }
+    }
+
+    private fun deserializeAndDecryptV2(
+        serialized: ByteArray,
+        keyName: String,
+        dir: Path,
+    ): LoadedDatabaseDek {
+        if (serialized.size < 2 + 4 + 1) {
+            throw DatabaseSecretKeyException("Database key file is truncated")
+        }
+        val stream = Buffer().write(serialized)
+        val version = stream.readByte()
+        if (version != VERSION_V2) {
+            throw DatabaseSecretKeyException("Unsupported database key file version=${version.toInt() and 0xff}")
+        }
+        val stateCode = stream.readByte()
+        val migrationState = DatabaseSecretMigrationState.fromCode(stateCode)
+        val sealedLen = stream.readInt()
+        if (sealedLen !in 1..MAX_CIPHERTEXT_BYTES || stream.size != sealedLen.toLong()) {
+            throw DatabaseSecretKeyException("Database key file has inconsistent ciphertext lengths")
+        }
+        val sealed = stream.readByteArray(sealedLen.toLong())
+        val aad = buildV2Aad(byteArrayOf(version, stateCode))
+        val dek = try {
+            openDatabaseDekAead(keyName, dir, aad, sealed)
+        } catch (err: DatabaseSecretKeyException) {
+            throw err
+        } catch (_: Exception) {
+            throw DatabaseSecretKeyException("Database key file authentication failed")
+        }
+        if (dek.size != DatabaseSecretCipher.KEY_BYTES) {
+            dek.fill(0)
+            throw DatabaseSecretKeyException("Unwrapped database DEK has invalid length")
+        }
+        return LoadedDatabaseDek(
+            dek = dek,
+            migrationState = migrationState,
+            formatVersion = VERSION_V2.toInt(),
+        )
+    }
+
+    private fun deserializeAndDecryptV1(
+        serialized: ByteArray,
+        keyName: String,
     ): LoadedDatabaseDek {
         if (serialized.size < 4 + 8 + TAG_BYTES) {
             throw DatabaseSecretKeyException("Database key file is truncated")
@@ -275,7 +355,7 @@ object DatabaseSecretKeyStore {
         val providedTag = serialized.copyOfRange(serialized.size - TAG_BYTES, serialized.size)
         val stream = Buffer().write(body)
         val version = stream.readByte()
-        if (version != VERSION) {
+        if (version != VERSION_V1) {
             throw DatabaseSecretKeyException("Unsupported database key file version=${version.toInt() and 0xff}")
         }
         val migrationState = DatabaseSecretMigrationState.fromCode(stream.readByte())
@@ -301,30 +381,46 @@ object DatabaseSecretKeyStore {
         val dekCiphertext = stream.readByteArray(dekCiphertextLen.toLong())
         val wrappedHmacCiphertext = stream.readByteArray(wrappedHmacCiphertextLen.toLong())
 
-        val hmacKey = keyStoreDecryption(keyName, wrappedHmacIv, wrappedHmacCiphertext)
-        try {
-            if (hmacKey.size != HMAC_KEY_BYTES) {
-                throw DatabaseSecretKeyException("Unwrapped database HMAC key has invalid length")
+        // Uniform authentication failure across legacy v1 decrypt/padding/HMAC errors so no
+        // padding-vs-MAC distinction can be observed by a caller (Cond-1).
+        val dek = try {
+            val hmacKey = keyStoreDecryption(keyName, wrappedHmacIv, wrappedHmacCiphertext)
+            try {
+                if (hmacKey.size != HMAC_KEY_BYTES) {
+                    throw DatabaseSecretKeyException("Database key file authentication failed")
+                }
+                val expectedTag = computeTagV1(hmacKey, body)
+                if (!constantTimeEquals(providedTag, expectedTag)) {
+                    throw DatabaseSecretKeyException("Database key file authentication failed")
+                }
+            } finally {
+                hmacKey.fill(0)
             }
-            val expectedTag = computeTag(hmacKey, body)
-            if (!constantTimeEquals(providedTag, expectedTag)) {
+            val plain = keyStoreDecryption(keyName, iv, dekCiphertext)
+            if (plain.size != DatabaseSecretCipher.KEY_BYTES) {
+                plain.fill(0)
                 throw DatabaseSecretKeyException("Database key file authentication failed")
             }
-        } finally {
-            hmacKey.fill(0)
+            plain
+        } catch (_: Exception) {
+            throw DatabaseSecretKeyException("Database key file authentication failed")
         }
-
-        val dek = keyStoreDecryption(keyName, iv, dekCiphertext)
-        if (dek.size != DatabaseSecretCipher.KEY_BYTES) {
-            dek.fill(0)
-            throw DatabaseSecretKeyException("Unwrapped database DEK has invalid length")
-        }
-        return LoadedDatabaseDek(dek = dek, migrationState = migrationState)
+        return LoadedDatabaseDek(
+            dek = dek,
+            migrationState = migrationState,
+            formatVersion = VERSION_V1.toInt(),
+        )
     }
 
-    private fun computeTag(hmacKey: ByteArray, body: ByteArray): ByteArray {
+    private fun buildV2Aad(header: ByteArray): ByteArray =
+        Buffer()
+            .writeUtf8(AEAD_DOMAIN_V2)
+            .write(header)
+            .readByteArray()
+
+    private fun computeTagV1(hmacKey: ByteArray, body: ByteArray): ByteArray {
         val authenticated = Buffer()
-            .writeUtf8(HMAC_DOMAIN)
+            .writeUtf8(HMAC_DOMAIN_V1)
             .write(body)
             .readByteArray()
         return Digest.sha256().hmac(hmacKey, authenticated, 64)
@@ -341,6 +437,20 @@ object DatabaseSecretKeyStore {
 }
 
 internal expect fun <T> withDatabaseKeyDirectoryLock(dir: Path, block: () -> T): T
+
+internal expect fun sealDatabaseDekAead(
+    keyName: String,
+    dir: Path,
+    aad: ByteArray,
+    plaintext: ByteArray,
+): ByteArray
+
+internal expect fun openDatabaseDekAead(
+    keyName: String,
+    dir: Path,
+    aad: ByteArray,
+    sealed: ByteArray,
+): ByteArray
 
 internal expect fun ensurePlatformKeyStorePersisted(keyName: String, dir: Path)
 

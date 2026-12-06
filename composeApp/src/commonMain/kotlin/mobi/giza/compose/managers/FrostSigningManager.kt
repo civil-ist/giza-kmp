@@ -1,6 +1,8 @@
 package mobi.giza.compose.managers
 
 import mobi.giza.compose.database.repository.DisappearingSettingsStore
+import androidx.room3.immediateTransaction
+import androidx.room3.useWriterConnection
 import co.touchlab.kermit.Logger
 import com.vitorpamplona.crypto.random.RandomInstance
 import com.vitorpamplona.quartz.nip01Core.core.Event
@@ -29,6 +31,9 @@ import kotlin.time.Instant
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import mobi.giza.compose.database.GizaDatabase
+import mobi.giza.compose.database.crypto.FrostSigningStateAuth
+import mobi.giza.compose.security.DatabaseSecretDecryptionException
+import mobi.giza.compose.security.DatabaseSecretKeyException
 import mobi.giza.compose.database.model.ChatMessage
 import mobi.giza.compose.database.model.DkgSession
 import mobi.giza.compose.database.model.FrostSignerMessage
@@ -1325,6 +1330,11 @@ object FrostSigningManager {
             // coordinator settles the signer set further down this same pass.
             val nonces by lazy {
                 items.mapIndexed { index, item ->
+                    if (item.nonceRandom.isEmpty()) {
+                        throw DatabaseSecretDecryptionException(
+                            "FROST nonce seed already consumed for session ${session.id}",
+                        )
+                    }
                     SecretNonce.generate(
                         sessionRandom = ByteVector32(item.nonceRandom),
                         secretShare = secretShare,
@@ -1386,12 +1396,20 @@ object FrostSigningManager {
             val aggregated = database.frostSigningSessionDao().getItems(sessionId)
             session = moveTo(database, session, FrostSigningStage.COLLECTING_PARTIAL_SIGNATURES)
 
+            // Fail closed if this device's authenticated monotonic latch says we already produced
+            // a partial signature for this session, even if the FrostSignerMessage row was deleted (H2).
+            if (session.ownPartialSignedAt != null && ownPartials == null) {
+                throw DatabaseSecretDecryptionException(
+                    "Partial-signature ledger missing for already-signed FROST session ${session.id}",
+                )
+            }
+
             // A member outside the chosen set has nothing to contribute and is not
             // holding anybody up. They stay in the session to receive the finished
             // signatures like everybody else -- and leaving here rather than
             // building k FROST sessions to do nothing with is the same saving the
             // nonce short-circuit above makes.
-            val signing = session.isSigner() && ownPartials == null
+            val signing = session.isSigner() && ownPartials == null && session.ownPartialSignedAt == null
             val aggregating = session.isCoordinator() && !isSigned(database, session)
             if (!signing && !aggregating) {
                 complete(database, session)
@@ -1424,14 +1442,45 @@ object FrostSigningManager {
                         .orThrow("signing")
                         .toHex()
                 }
-
-                publishOwn(
-                    database,
-                    localChatRoom,
-                    session,
-                    FrostSigningEvents.PARTIAL_SIGNATURE,
-                    joinPayload(partialSignatures)
-                )
+                val partialPayload = joinPayload(partialSignatures)
+                // Commit outbound broadcast queueing, FrostSignerMessage(PARTIAL_SIGNATURE),
+                // monotonic ownPartialSignedAt + stateAuthMac, and wiped nonceRandom seeds inside
+                // ONE atomic SQLite transaction so a crash can never leave an outbound partial
+                // signature queued while nonceRandom stays live on disk (H2).
+                val recorded = database.useWriterConnection { transactor ->
+                    transactor.immediateTransaction {
+                        if (!broadcast(database, localChatRoom, session, FrostSigningEvents.PARTIAL_SIGNATURE, partialPayload)) {
+                            false
+                        } else {
+                            val now = Clock.System.now()
+                            val latestSession = current(database, session)
+                            val latestItems = database.frostSigningSessionDao().getItems(session.id)
+                            val updatedSession = latestSession.copy(
+                                ownPartialSignedAt = latestSession.ownPartialSignedAt ?: now,
+                                updatedAt = now,
+                            )
+                            val wipedItems = latestItems.map { item ->
+                                item.copy(nonceRandom = FrostSigningStateAuth.WIPED_NONCE_SENTINEL)
+                            }
+                            database.frostSigningSessionDao().recordOwnPartialAndWipeSessionNonces(
+                                session = updatedSession,
+                                wipedItems = wipedItems,
+                                message = FrostSignerMessage(
+                                    sessionId = session.id,
+                                    signerPublicKey = session.userPublicKey,
+                                    kind = FrostSigningEvents.PARTIAL_SIGNATURE,
+                                    payload = partialPayload,
+                                ),
+                            )
+                            true
+                        }
+                    }
+                }
+                if (recorded) {
+                    database.scrubFreedPages()
+                    session = current(database, session)
+                    announceStep(database, session, FrostSigningEvents.PARTIAL_SIGNATURE, session.userPublicKey)
+                }
             }
 
             if (aggregating) {
@@ -1461,6 +1510,11 @@ object FrostSigningManager {
             complete(database, session)
         } catch (e: CancellationException) {
             // The sync was torn down mid-step, which says nothing about the session.
+            throw e
+        } catch (e: DatabaseSecretDecryptionException) {
+            // Tamper / integrity failure must fail closed without mutating or re-sealing the row.
+            throw e
+        } catch (e: DatabaseSecretKeyException) {
             throw e
         } catch (e: Throwable) {
             logger.e("Signing session $sessionId failed", e)
@@ -1722,7 +1776,12 @@ object FrostSigningManager {
         signerIds: List<Int>,
         aggregatedNonces: List<HexKey>
     ): Boolean {
+        val currentSession = database.frostSigningSessionDao().getSessionById(session.id) ?: return false
         val items = database.frostSigningSessionDao().getItems(session.id)
+        if (currentSession.signerIds != null || items.any { it.aggregatedNonce != null }) {
+            logger.w("Session ${session.id}: refusing to overwrite already-settled signer set / aggregated nonce")
+            return false
+        }
         if (items.isEmpty() || items.size != aggregatedNonces.size) {
             logger.w(
                 "Session ${session.id}: signer set carries ${aggregatedNonces.size} " +
@@ -1731,10 +1790,12 @@ object FrostSigningManager {
             return false
         }
 
-        database.frostSigningSessionDao().upsertItems(
-            items.mapIndexed { index, item -> item.copy(aggregatedNonce = aggregatedNonces[index]) }
+        val updatedItems = items.mapIndexed { index, item -> item.copy(aggregatedNonce = aggregatedNonces[index]) }
+        val updatedSession = currentSession.copy(
+            signerIds = signerIds.joinToString(","),
+            updatedAt = Clock.System.now(),
         )
-        update(database, session) { it.copy(signerIds = signerIds.joinToString(",")) }
+        database.frostSigningSessionDao().upsertSessionAndItems(updatedSession, updatedItems)
 
         return true
     }
@@ -2214,6 +2275,19 @@ object FrostSigningManager {
         if (updated == current) return current
 
         val stamped = updated.copy(updatedAt = Clock.System.now())
+        val shouldWipeNonces = stamped.stage == FrostSigningStage.COMPLETE ||
+            stamped.stage == FrostSigningStage.FAILED ||
+            stamped.signDeclinedAt != null
+        if (shouldWipeNonces) {
+            val items = database.frostSigningSessionDao().getItems(stamped.id)
+            val hasLiveNonce = items.any { it.nonceRandom.isNotEmpty() }
+            if (hasLiveNonce) {
+                val wipedItems = items.map { it.copy(nonceRandom = FrostSigningStateAuth.WIPED_NONCE_SENTINEL) }
+                database.frostSigningSessionDao().upsertSessionAndItems(stamped, wipedItems)
+                database.scrubFreedPages()
+                return stamped
+            }
+        }
         database.frostSigningSessionDao().upsert(stamped)
 
         return stamped
