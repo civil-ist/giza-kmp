@@ -23,8 +23,10 @@ import java.nio.file.attribute.PosixFilePermissions
  *   and repairing existing installations in place.
  * - On Windows (NTFS): replaces the ACL with a single owner-only ALLOW entry (with
  *   file/directory inheritance on directories).
- * - Symbolic links are never traversed or modified so an untrusted link cannot redirect
- *   permission changes outside the application directory.
+ * - Fails closed (`SecurityException`) if the application root, database file, or any
+ *   SQLite sidecar is a symbolic link, or if owner-only permissions cannot be applied and
+ *   verified. Unrelated child symlinks inside the tree are skipped without following them
+ *   so an untrusted link cannot redirect permission changes outside the directory.
  */
 object DesktopStoragePermissions {
     private val logger = Logger.withTag("DesktopStoragePermissions")
@@ -34,9 +36,15 @@ object DesktopStoragePermissions {
 
     private val SQLITE_SIDECAR_SUFFIXES = listOf("-wal", "-shm", "-journal")
 
+    /** Test hook to simulate permission enforcement failure on hosts without root/custom FS. */
+    internal var permissionEnforcerOverrideForTest: ((Path, Boolean) -> Unit)? = null
+
     /**
      * Creates [appDir] with owner-only permissions if absent and repairs permissions on
      * [appDir] and all existing non-symlink subdirectories and files inside it.
+     *
+     * Throws [SecurityException] if [appDir] is a symlink, not a regular directory, or
+     * owner-only permissions cannot be applied and verified.
      */
     fun prepareApplicationDirectory(appDir: File): File {
         val root = appDir.toPath()
@@ -49,6 +57,10 @@ object DesktopStoragePermissions {
      * Ensures [dbFile]'s parent directory is `0700`, pre-creates [dbFile] with `0600` if
      * it does not yet exist (so SQLite never opens a newly created file under umask `022`),
      * and hardens [dbFile] plus any existing SQLite sidecars (`-wal`, `-shm`, `-journal`).
+     *
+     * Throws [SecurityException] if [dbFile], its parent directory, or any SQLite sidecar
+     * is a symlink, not the expected regular file/directory type, or cannot be restricted
+     * to owner-only permissions.
      */
     fun hardenDatabaseFiles(dbFile: File) {
         val parent = dbFile.parentFile
@@ -58,13 +70,27 @@ object DesktopStoragePermissions {
         ensurePrivateFile(dbFile.toPath(), createIfMissing = true)
         for (suffix in SQLITE_SIDECAR_SUFFIXES) {
             val sidecar = File(dbFile.path + suffix).toPath()
+            if (Files.isSymbolicLink(sidecar)) {
+                throw SecurityException("Refusing to use symlinked SQLite sidecar: $sidecar")
+            }
             if (Files.exists(sidecar, LinkOption.NOFOLLOW_LINKS)) {
-                ensurePrivateFile(sidecar, createIfMissing = false)
+                try {
+                    ensurePrivateFile(sidecar, createIfMissing = false)
+                } catch (err: SecurityException) {
+                    // SQLite can unlink transient sidecars (e.g. -journal) concurrently between
+                    // existence check and hardening; ignore only if the sidecar vanished cleanly.
+                    if (Files.isSymbolicLink(sidecar) || Files.exists(sidecar, LinkOption.NOFOLLOW_LINKS)) {
+                        throw err
+                    }
+                }
             }
         }
     }
 
     internal fun createPrivateDirectory(dir: Path) {
+        if (Files.isSymbolicLink(dir)) {
+            throw SecurityException("Refusing to use symlinked private directory: $dir")
+        }
         if (!Files.exists(dir, LinkOption.NOFOLLOW_LINKS)) {
             val parent = dir.parent
             if (parent != null && !Files.exists(parent)) {
@@ -74,80 +100,119 @@ object DesktopStoragePermissions {
                 try {
                     Files.createDirectory(dir, PosixFilePermissions.asFileAttribute(DIR_POSIX_PERMS))
                 } catch (_: FileAlreadyExistsException) {
-                    // Concurrent creation; fall through to enforce permissions.
+                    // Concurrent creation; re-validate type and enforce permissions below.
                 }
             } else {
                 Files.createDirectories(dir)
             }
         }
+        if (Files.isSymbolicLink(dir) || !Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS)) {
+            throw SecurityException("Private directory path is not a regular directory: $dir")
+        }
         applyOwnerOnlyPermissions(dir, isDirectory = true)
     }
 
     internal fun ensurePrivateFile(file: Path, createIfMissing: Boolean) {
-        if (Files.isSymbolicLink(file)) return
+        if (Files.isSymbolicLink(file)) {
+            throw SecurityException("Refusing to use symlinked private file: $file")
+        }
         if (!Files.exists(file, LinkOption.NOFOLLOW_LINKS)) {
             if (!createIfMissing) return
             if (supportsPosix(file.parent ?: file)) {
                 try {
                     Files.createFile(file, PosixFilePermissions.asFileAttribute(FILE_POSIX_PERMS))
                 } catch (_: FileAlreadyExistsException) {
-                    // Concurrent creation; fall through to enforce permissions.
+                    // Concurrent creation; re-validate type and enforce permissions below.
                 }
             } else {
                 try {
                     Files.createFile(file)
                 } catch (_: FileAlreadyExistsException) {
-                    // Concurrent creation; fall through to enforce permissions.
+                    // Concurrent creation; re-validate type and enforce permissions below.
                 }
             }
+        }
+        if (Files.isSymbolicLink(file) || !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
+            throw SecurityException("Private file path is not a regular file: $file")
         }
         applyOwnerOnlyPermissions(file, isDirectory = false)
     }
 
     private fun repairTree(root: Path) {
-        if (!Files.exists(root, LinkOption.NOFOLLOW_LINKS) || Files.isSymbolicLink(root)) return
+        if (Files.isSymbolicLink(root) || !Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)) {
+            throw SecurityException("Refusing to repair non-directory or symlinked root: $root")
+        }
         applyOwnerOnlyPermissions(root, isDirectory = true)
         val queue = ArrayDeque<Path>()
         queue.add(root)
         while (queue.isNotEmpty()) {
             val current = queue.removeFirst()
-            val children = runCatching {
+            val children = try {
                 Files.list(current).use { stream -> stream.toList() }
-            }.getOrElse { err ->
-                logger.w("Could not enumerate directory entries for permission hardening: ${err.message}")
-                continue
+            } catch (err: Exception) {
+                throw SecurityException(
+                    "Failed to enumerate directory entries for permission hardening (${current.fileName}): ${err.message}",
+                    err,
+                )
             }
             for (child in children) {
+                // Skip unrelated child symlinks without traversing or altering their targets.
                 if (Files.isSymbolicLink(child)) continue
-                if (Files.isDirectory(child, LinkOption.NOFOLLOW_LINKS)) {
-                    applyOwnerOnlyPermissions(child, isDirectory = true)
-                    queue.add(child)
-                } else if (Files.isRegularFile(child, LinkOption.NOFOLLOW_LINKS)) {
-                    applyOwnerOnlyPermissions(child, isDirectory = false)
+                try {
+                    if (Files.isDirectory(child, LinkOption.NOFOLLOW_LINKS)) {
+                        applyOwnerOnlyPermissions(child, isDirectory = true)
+                        queue.add(child)
+                    } else if (Files.isRegularFile(child, LinkOption.NOFOLLOW_LINKS)) {
+                        applyOwnerOnlyPermissions(child, isDirectory = false)
+                    }
+                } catch (err: SecurityException) {
+                    // Tolerate only a non-symlink child that vanished concurrently between listing and chmod.
+                    if (Files.isSymbolicLink(child) || Files.exists(child, LinkOption.NOFOLLOW_LINKS)) {
+                        throw err
+                    }
                 }
             }
         }
     }
 
     internal fun applyOwnerOnlyPermissions(path: Path, isDirectory: Boolean) {
-        if (Files.isSymbolicLink(path) || !Files.exists(path, LinkOption.NOFOLLOW_LINKS)) return
+        if (Files.isSymbolicLink(path)) {
+            throw SecurityException("Refusing to set permissions on symlink: $path")
+        }
+        if (!Files.exists(path, LinkOption.NOFOLLOW_LINKS)) {
+            throw SecurityException("Target path disappeared before permission hardening: $path")
+        }
+        permissionEnforcerOverrideForTest?.let { override ->
+            override(path, isDirectory)
+            return
+        }
 
         val posixView = Files.getFileAttributeView(path, PosixFileAttributeView::class.java, LinkOption.NOFOLLOW_LINKS)
         if (posixView != null) {
             val desired = if (isDirectory) DIR_POSIX_PERMS else FILE_POSIX_PERMS
-            runCatching {
+            try {
                 if (posixView.readAttributes().permissions() != desired) {
                     posixView.setPermissions(desired)
                 }
-            }.onFailure { err ->
+                val verified = posixView.readAttributes().permissions()
+                if (verified != desired) {
+                    throw SecurityException(
+                        "POSIX permissions on ${path.fileName} did not converge to owner-only ($verified != $desired)"
+                    )
+                }
+            } catch (err: SecurityException) {
+                logger.w("Failed to verify POSIX permissions on ${path.fileName}: ${err.message}")
+                throw err
+            } catch (err: Exception) {
                 logger.w("Failed to set POSIX permissions on ${path.fileName}: ${err.message}")
+                throw SecurityException("Failed to enforce POSIX permissions on ${path.fileName}: ${err.message}", err)
             }
             return
         }
 
         val aclView = Files.getFileAttributeView(path, AclFileAttributeView::class.java, LinkOption.NOFOLLOW_LINKS)
         if (aclView != null) {
-            runCatching {
+            try {
                 val owner = aclView.owner
                 val builder = AclEntry.newBuilder()
                     .setType(AclEntryType.ALLOW)
@@ -160,21 +225,33 @@ object DesktopStoragePermissions {
                 if (aclView.acl != desiredAcl) {
                     aclView.acl = desiredAcl
                 }
-            }.onFailure { err ->
+                val verifiedAcl = aclView.acl
+                if (verifiedAcl.isEmpty() || verifiedAcl.any { it.principal() != owner }) {
+                    throw SecurityException("Owner-only ACL verification failed on ${path.fileName}")
+                }
+            } catch (err: SecurityException) {
+                logger.w("Failed to verify owner-only ACL on ${path.fileName}: ${err.message}")
+                throw err
+            } catch (err: Exception) {
                 logger.w("Failed to set owner-only ACL on ${path.fileName}: ${err.message}")
+                throw SecurityException("Failed to enforce owner-only ACL on ${path.fileName}: ${err.message}", err)
             }
             return
         }
 
-        // Fallback for uncommon filesystems lacking both POSIX and ACL views.
-        val file = path.toFile()
-        file.setReadable(false, false)
-        file.setWritable(false, false)
-        file.setExecutable(false, false)
-        file.setReadable(true, true)
-        file.setWritable(true, true)
-        if (isDirectory) {
-            file.setExecutable(true, true)
+        // Fallback for uncommon filesystems lacking both POSIX and ACL views: fail closed if any call fails.
+        enforceFallbackFilePermissions(path.toFile(), isDirectory)
+    }
+
+    internal fun enforceFallbackFilePermissions(file: File, isDirectory: Boolean) {
+        val cleared = file.setReadable(false, false) &&
+            file.setWritable(false, false) &&
+            file.setExecutable(false, false)
+        val granted = file.setReadable(true, true) &&
+            file.setWritable(true, true) &&
+            (!isDirectory || file.setExecutable(true, true))
+        if (!cleared || !granted) {
+            throw SecurityException("Failed to enforce fallback owner-only permissions on ${file.name}")
         }
     }
 

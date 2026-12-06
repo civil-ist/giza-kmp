@@ -93,6 +93,7 @@ class ConfederationStatusTest {
 
     @Test
     fun `expired with nobody rejecting`() {
+        assertEquals(ConfederationProposalState.EXPIRED, status(accept(polis), now = expiresAt).state)
         assertEquals(ConfederationProposalState.EXPIRED, status(accept(polis), now = expiresAt + 1).state)
     }
 

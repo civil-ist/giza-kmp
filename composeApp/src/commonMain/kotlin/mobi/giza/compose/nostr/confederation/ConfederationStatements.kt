@@ -68,7 +68,7 @@ object ConfederationStatements {
         /** Every group but [group]: who a statement by [group] is addressed to. */
         fun othersThan(group: HexKey): List<HexKey> = groups.filter { it != group }
 
-        fun isExpiredAt(epochSeconds: Long): Boolean = epochSeconds > expiresAt
+        fun isExpiredAt(epochSeconds: Long): Boolean = epochSeconds >= expiresAt
     }
 
     /** An answer to a proposal: an acceptance, a rejection or a withdrawal. */

@@ -88,6 +88,7 @@ class ConfederationRemoteSignerJvmTest {
     @AfterTest
     fun tearDown() {
         ConfederationSigningManager.lockedForTest = null
+        ConfederationSigningManager.beforeCompleteCommitForTest = null
         ConfederationSigningManager.forgetSignersForTest()
         network.close()
     }
@@ -786,5 +787,53 @@ class ConfederationRemoteSignerJvmTest {
         } finally {
             prefsDir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun `R8 - withdrawal landing concurrently before remote-signer completion atomically aborts completion`() = runBlocking {
+        val fixture = formedRemoteFixture()
+        val remoteDevice = fixture.device
+        val remoteActor = fixture.actor
+        val remoteSigner = fixture.signer
+        val confederation = fixture.confederation
+
+        val (change, vouchers) = endorsedChange(confederation.id, "Withdrawn right before remote completion")
+        val attempt = propose(fixture, change, vouchers)
+
+        // Inject a proposing-group withdrawal on the remote device right after partials aggregate
+        // and verify, immediately before complete() enters its atomic writer transaction.
+        var withdrawalInjected = false
+        ConfederationSigningManager.beforeCompleteCommitForTest = { targetAttempt ->
+            if (!withdrawalInjected && targetAttempt.userPublicKey == remoteDevice.person && targetAttempt.id == attempt.id) {
+                withdrawalInjected = true
+                val withdrawal = ConfederationChangeStatements.objection(
+                    group = network.groups[0],
+                    change = change,
+                    reason = "Withdrawn mid-flight",
+                    createdAt = Clock.System.now().epochSeconds,
+                )
+                ConfederationProfileManager.recordStatement(
+                    remoteDevice.db,
+                    withdrawal,
+                    ConfederationStatementFixture.seal(network.groupKeys[0], withdrawal),
+                    null,
+                )
+            }
+        }
+
+        pumpWithRemoteDevice(remoteDevice, remoteActor, remoteSigner)
+
+        assertTrue(withdrawalInjected, "Expected race hook to fire on remote device before completion commit")
+        val remoteAttempt = assertNotNull(remoteDevice.db.confederationCeremonyDao().getAttempt(attempt.id))
+        assertEquals(
+            ConfederationSigningStage.FAILED,
+            remoteAttempt.stage,
+            "Remote signer must abort completion when withdrawal committed before atomic completion transaction",
+        )
+        assertNull(remoteAttempt.signedEventJson, "Withdrawn attempt must not store signedEventJson")
+        assertNull(
+            remoteDevice.db.confederationDao().getEvent(change.eventId),
+            "Withdrawn attempt must not persist a signed confederation event",
+        )
     }
 }
