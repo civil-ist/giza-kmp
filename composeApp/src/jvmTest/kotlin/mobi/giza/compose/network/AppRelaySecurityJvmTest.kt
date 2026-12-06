@@ -3,8 +3,12 @@ package mobi.giza.compose.network
 import androidx.room3.Room
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
+import com.vitorpamplona.quartz.nip01Core.relay.commands.toRelay.CloseCmd
+import com.vitorpamplona.quartz.nip01Core.relay.commands.toRelay.ReqCmd
+import com.vitorpamplona.quartz.nip01Core.relay.filters.Filter
 import com.vitorpamplona.quartz.nip01Core.signers.EventTemplate
 import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerInternal
+import com.vitorpamplona.quartz.nip77Negentropy.NegCloseCmd
 import com.vitorpamplona.quartz.utils.TimeUtils
 import io.ktor.client.HttpClient
 import io.ktor.client.plugins.plugin
@@ -25,21 +29,28 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Duration
+import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.channels.SendChannel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.onSubscription
+import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -953,6 +964,286 @@ class AppRelaySecurityJvmTest {
             socket.beforeReceiverJoinForTest = null
             socket.close()
             collector.cancel()
+        }
+    }
+
+    @Test
+    fun `M3 - inbound budget timeout prevents stalled relay from wedging other socket readers and cleans up waiters`() = runBlocking {
+        val noticePayload = """["NOTICE","${"a".repeat(187)}"]"""
+        val budget = RelayInboundByteBudget(
+            maxPerRelayBytes = 800L,
+            maxGlobalBytes = 800L,
+        )
+        val relayA = NostrSocketClientImpl(
+            wssUrl = "wss://stalled-a.example.com",
+            httpClient = HttpClient(),
+            inboundByteBudget = budget,
+            inboundDispatchContext = Dispatchers.Default,
+            inboundBudgetAcquireTimeout = 50.milliseconds,
+        )
+        val relayB = NostrSocketClientImpl(
+            wssUrl = "wss://healthy-b.example.com",
+            httpClient = HttpClient(),
+            inboundByteBudget = budget,
+            inboundDispatchContext = Dispatchers.Default,
+            inboundBudgetAcquireTimeout = 50.milliseconds,
+        )
+
+        val releaseA = CompletableDeferred<Unit>()
+        val receivedA = mutableListOf<NostrIncomingMessage>()
+        val receivedB = mutableListOf<NostrIncomingMessage>()
+        val collectorA = launch(Dispatchers.Default) {
+            relayA.incomingMessages.collect {
+                synchronized(receivedA) { receivedA += it }
+                releaseA.await()
+            }
+        }
+        val collectorB = launch(Dispatchers.Default) {
+            relayB.incomingMessages.collect {
+                synchronized(receivedB) { receivedB += it }
+            }
+        }
+        try {
+            // Wait until both collectors are subscribed.
+            delay(30)
+            // Saturate global budget via relay A (msg 1 paused in collector, msg 2+3 consume 800/800 B).
+            assertTrue(relayA.handleIncomingFrame(Frame.Text(noticePayload)))
+            assertTrue(relayA.handleIncomingFrame(Frame.Text(noticePayload)))
+            assertTrue(relayA.handleIncomingFrame(Frame.Text(noticePayload)))
+            assertEquals(800L, budget.currentGlobalBytes())
+
+            // Relay B's reader MUST return promptly after its 50ms budget acquire timeout (dropping
+            // the frame rather than deadlocking indefinitely), without leaking any bytes.
+            val completed = withTimeout(1_000) {
+                relayB.handleIncomingFrame(Frame.Text(noticePayload))
+            }
+            assertTrue(completed)
+            assertEquals(800L, budget.currentGlobalBytes())
+            assertEquals(0L, budget.currentRelayBytes(relayB.budgetRelayKey))
+            assertTrue(synchronized(receivedB) { receivedB.isEmpty() })
+
+            // Verify Ktor incoming queue bound is tightened (<= 2 frames).
+            assertTrue(MAX_WEBSOCKET_INCOMING_QUEUE <= 2, "Expected bounded Ktor incoming queue <= 2, got $MAX_WEBSOCKET_INCOMING_QUEUE")
+        } finally {
+            releaseA.complete(Unit)
+            relayA.close()
+            relayB.close()
+            collectorA.cancel()
+            collectorB.cancel()
+        }
+    }
+
+    @Test
+    fun `M3 - RelayPool enforces maxSocketClients via LRU idle eviction, protects pinned subscriptions, and skips closeQuery allocation`() = runTest {
+        val testDispatcher = UnconfinedTestDispatcher(testScheduler)
+        val createdSockets = mutableListOf<String>()
+        val closedSockets = mutableListOf<String>()
+
+        class FakeBoundedSocket(override val socketUrl: String) : NostrSocketClient {
+            override var autoReconnect: Boolean = false
+            private val _incoming = MutableSharedFlow<NostrIncomingMessage>(extraBufferCapacity = 16)
+            override val incomingMessages: SharedFlow<NostrIncomingMessage> = _incoming.asSharedFlow()
+            override suspend fun ensureSocketConnectionOrThrow() = Unit
+            override suspend fun close() { closedSockets += socketUrl }
+            override suspend fun sendMESSAGE(text: String, ensureSessionBeforeSend: Boolean) = Unit
+            override suspend fun sendREQ(subscriptionId: String, data: JsonObject) = Unit
+            override suspend fun sendCOUNT(data: JsonObject): String = "count-1"
+            override suspend fun sendCLOSE(subscriptionId: String) = Unit
+            override suspend fun sendEVENT(signedEvent: JsonObject) = Unit
+            override suspend fun sendAUTH(signedEvent: JsonObject) = Unit
+        }
+
+        val factory = object : NostrSocketClientFactory {
+            override fun create(
+                wssUrl: String,
+                incomingCompressionEnabled: Boolean,
+                onSocketConnectionOpened: SocketConnectionOpenedCallback?,
+                onSocketConnectionClosed: SocketConnectionClosedCallback?,
+                onSocketConnectionReopened: SocketConnectionReopenedCallback?,
+            ): NostrSocketClient {
+                createdSockets += wssUrl
+                return FakeBoundedSocket(wssUrl)
+            }
+        }
+        val pool = RelayPool(
+            nostrSocketClientFactory = factory,
+            cachingImportRepository = CachingImportRepository.NO_OP_CACHING_IMPORT_REPOSITORY,
+            scope = CoroutineScope(testDispatcher),
+            maxSocketClients = 2,
+        )
+        try {
+            // 1. closeQuery / closeNegentropySync on unknown relays must NOT allocate sockets.
+            pool.closeQuery(CloseCmd(subId = "sub-x"), "wss://unknown-1.example.com")
+            pool.closeNegentropySync(NegCloseCmd(subId = "neg-x"), "wss://unknown-2.example.com")
+            assertTrue(createdSockets.isEmpty(), "closeQuery/closeNegentropySync must not create sockets for absent relays")
+
+            // 2. Pin r1 with a retained live subscription, add idle r2, then add r3:
+            //    r2 (idle LRU) must be evicted and closed; r1 (pinned) must survive.
+            pool.openLiveSubscription(
+                ReqCmd(subId = "live-1", filters = listOf(Filter(kinds = listOf(1)))),
+                "wss://r1.example.com",
+            )
+            pool.addRelaysIfMissing(setOf(RelayDTO(url = "wss://r2.example.com", read = true, write = true)))
+            assertEquals(2, pool.socketClients.size)
+
+            pool.addRelaysIfMissing(setOf(RelayDTO(url = "wss://r3.example.com", read = true, write = true)))
+            assertEquals(2, pool.socketClients.size)
+            assertEquals(
+                setOf("wss://r1.example.com", "wss://r3.example.com"),
+                pool.socketClients.map { it.socketUrl }.toSet(),
+            )
+            assertTrue("wss://r2.example.com" in closedSockets, "Evicted LRU socket must be closed")
+
+            // 3. Pin r3 as well so all 2 slots are pinned; adding r4 must refuse growth and
+            //    publishEvent to r4 must emit an error result promptly instead of hanging.
+            pool.openLiveSubscription(
+                ReqCmd(subId = "live-3", filters = listOf(Filter(kinds = listOf(1)))),
+                "wss://r3.example.com",
+            )
+            val event = NostrEvent(
+                id = "11".repeat(32),
+                pubKey = "22".repeat(32),
+                kind = 1,
+                tags = emptyArray(),
+                content = "capacity-check",
+                sig = "33".repeat(64),
+            )
+            val publishResult = pool.publishEvent(
+                nostrEvent = event,
+                relays = setOf(RelayDTO(url = "wss://r4.example.com", read = false, write = true)),
+            ).first()
+            assertEquals(2, pool.socketClients.size)
+            assertTrue(publishResult.error is NetworkException)
+            assertEquals("wss://r4.example.com", publishResult.relayUrl)
+        } finally {
+            pool.closePool()
+        }
+    }
+
+    @Test
+    fun `M12 - cancelling or timing out publishEvent collection immediately cancels underlying socket connect and OK wait`() = runBlocking {
+        val connectEntered = CompletableDeferred<Unit>()
+        val connectCancelled = CompletableDeferred<Unit>()
+        var sendEventCalled = false
+
+        val blockingConnectSocket = object : NostrSocketClient {
+            override val socketUrl: String = "wss://slow-connect.example.com"
+            override var autoReconnect: Boolean = false
+            private val _incoming = MutableSharedFlow<NostrIncomingMessage>(extraBufferCapacity = 4)
+            override val incomingMessages: SharedFlow<NostrIncomingMessage> = _incoming.asSharedFlow()
+            override suspend fun ensureSocketConnectionOrThrow() {
+                connectEntered.complete(Unit)
+                try {
+                    awaitCancellation()
+                } catch (e: CancellationException) {
+                    connectCancelled.complete(Unit)
+                    throw e
+                }
+            }
+            override suspend fun close() = Unit
+            override suspend fun sendMESSAGE(text: String, ensureSessionBeforeSend: Boolean) = Unit
+            override suspend fun sendREQ(subscriptionId: String, data: JsonObject) = Unit
+            override suspend fun sendCOUNT(data: JsonObject): String = "c"
+            override suspend fun sendCLOSE(subscriptionId: String) = Unit
+            override suspend fun sendEVENT(signedEvent: JsonObject) { sendEventCalled = true }
+            override suspend fun sendAUTH(signedEvent: JsonObject) = Unit
+        }
+
+        val okWaitEntered = CompletableDeferred<Unit>()
+        val okSocketIncoming = MutableSharedFlow<NostrIncomingMessage>(extraBufferCapacity = 4)
+        val blockingOkSocket = object : NostrSocketClient {
+            override val socketUrl: String = "wss://slow-ok.example.com"
+            override var autoReconnect: Boolean = false
+            override val incomingMessages: SharedFlow<NostrIncomingMessage> = okSocketIncoming.asSharedFlow()
+            override suspend fun ensureSocketConnectionOrThrow() = Unit
+            override suspend fun close() = Unit
+            override suspend fun sendMESSAGE(text: String, ensureSessionBeforeSend: Boolean) = Unit
+            override suspend fun sendREQ(subscriptionId: String, data: JsonObject) = Unit
+            override suspend fun sendCOUNT(data: JsonObject): String = "c"
+            override suspend fun sendCLOSE(subscriptionId: String) = Unit
+            override suspend fun sendEVENT(signedEvent: JsonObject) {
+                okWaitEntered.complete(Unit)
+            }
+            override suspend fun sendAUTH(signedEvent: JsonObject) = Unit
+        }
+
+        val factory = object : NostrSocketClientFactory {
+            override fun create(
+                wssUrl: String,
+                incomingCompressionEnabled: Boolean,
+                onSocketConnectionOpened: SocketConnectionOpenedCallback?,
+                onSocketConnectionClosed: SocketConnectionClosedCallback?,
+                onSocketConnectionReopened: SocketConnectionReopenedCallback?,
+            ): NostrSocketClient = when {
+                wssUrl.contains("slow-connect") -> blockingConnectSocket
+                else -> blockingOkSocket
+            }
+        }
+        val pool = RelayPool(
+            nostrSocketClientFactory = factory,
+            cachingImportRepository = CachingImportRepository.NO_OP_CACHING_IMPORT_REPOSITORY,
+            scope = CoroutineScope(Dispatchers.Default),
+        )
+        try {
+            val event = NostrEvent(
+                id = "44".repeat(32),
+                pubKey = "55".repeat(32),
+                kind = 1,
+                tags = emptyArray(),
+                content = "timeout-cancel-check",
+                sig = "66".repeat(64),
+            )
+
+            // 1. Caller timeout during ensureSocketConnectionOrThrow() must cancel the connect coroutine immediately.
+            assertFailsWith<TimeoutCancellationException> {
+                withTimeout(80) {
+                    pool.publishEvent(
+                        nostrEvent = event,
+                        relays = setOf(RelayDTO(url = "wss://slow-connect.example.com", read = false, write = true)),
+                    ).take(1).collect {}
+                }
+            }
+            withTimeout(1_000) { connectEntered.await() }
+            withTimeout(1_000) { connectCancelled.await() }
+            assertFalse(sendEventCalled, "Cancelled publish attempt must never proceed to sendEVENT")
+
+            // 2. Caller timeout while awaiting OK must immediately unsubscribe the OK waiter from incomingMessages.
+            // Pre-add the relay so RelayPool's persistent NIP-42 AUTH collector is already counted in baseline.
+            pool.addRelaysIfMissing(setOf(RelayDTO(url = "wss://slow-ok.example.com", read = false, write = true)))
+            val baselineSubscribers = withTimeout(1_000) {
+                okSocketIncoming.subscriptionCount.first { it >= 1 }
+            }
+            var peakSubscribers = baselineSubscribers
+            val peakObserver = launch(Dispatchers.Default) {
+                okSocketIncoming.subscriptionCount.collect { count ->
+                    if (count > peakSubscribers) peakSubscribers = count
+                }
+            }
+            try {
+                assertFailsWith<TimeoutCancellationException> {
+                    withTimeout(80) {
+                        pool.publishEvent(
+                            nostrEvent = event,
+                            relays = setOf(RelayDTO(url = "wss://slow-ok.example.com", read = false, write = true)),
+                        ).take(1).collect {}
+                    }
+                }
+                withTimeout(1_000) { okWaitEntered.await() }
+                // Wait briefly for okDeferred cancellation to unwind its SharedFlow subscription.
+                withTimeout(1_000) {
+                    okSocketIncoming.subscriptionCount.first { it == baselineSubscribers }
+                }
+                assertTrue(peakSubscribers > baselineSubscribers, "OK waiter should have subscribed during publish")
+                assertEquals(
+                    baselineSubscribers,
+                    okSocketIncoming.subscriptionCount.value,
+                    "Cancelled publish attempt must not leak an incomingMessages OK subscriber",
+                )
+            } finally {
+                peakObserver.cancel()
+            }
+        } finally {
+            pool.closePool()
         }
     }
 }

@@ -551,4 +551,61 @@ class RemoteMediaSecurityJvmTest {
             RemoteMediaPolicy.clearNat64Prefixes()
         }
     }
+
+    @Test
+    fun `M4 - production SafeRemoteMediaHttpClient auto-detects RFC 7050 NAT64 prefixes and retains them across transient DNS errors`(): Unit = runBlocking {
+        try {
+            RemoteMediaPolicy.clearNat64Prefixes()
+            resetNat64RefreshStateForTest()
+
+            // Simulate an IPv6-only network whose ipv4only.arpa resolves under a /96 NSP.
+            var arpaAnswer: List<String>? = listOf("2001:67c:2b0:db32::192.0.0.170")
+            resolveIpv4OnlyArpaForTest = { arpaAnswer }
+
+            // No manual setNat64Prefixes call: SafeRemoteMediaHttpClient must auto-detect on request.
+            val client = SafeRemoteMediaHttpClient.create(
+                resolvePublicIps = { host ->
+                    when (host) {
+                        "auto-nsp-rebind.example.com" -> listOf("2001:67c:2b0:db32::169.254.169.254")
+                        else -> listOf("93.184.216.34")
+                    }
+                },
+            )
+            try {
+                // 1. Literal IPv6 URL under auto-detected NSP embedding loopback IPv4 is blocked.
+                assertFailsWith<IllegalArgumentException> {
+                    client.get("https://[2001:67c:2b0:db32::127.0.0.1]/img.png")
+                }
+                assertEquals(1, RemoteMediaPolicy.currentNat64Prefixes().size)
+                assertEquals(96, RemoteMediaPolicy.currentNat64Prefixes().single().prefixLengthBits)
+
+                // 2. DNS-resolved AAAA under the same auto-detected NSP embedding metadata IPv4 is blocked.
+                assertFailsWith<IllegalArgumentException> {
+                    client.get("https://auto-nsp-rebind.example.com/img.png")
+                }
+
+                // 3. Transient DNS failure (null) MUST preserve previously detected prefixes.
+                arpaAnswer = null
+                refreshPlatformNat64PrefixesIfStale(force = true)
+                assertEquals(1, RemoteMediaPolicy.currentNat64Prefixes().size)
+                assertNull(
+                    RemoteMediaPolicy.validateRemoteMediaUrlOrNull("https://[2001:67c:2b0:db32::127.0.0.1]/img.png"),
+                    "Transient DNS error must not clear active NAT64 protection",
+                )
+
+                // 4. Definitive non-NAT64 answer (empty IPv6 list) clears stale auto-detected prefixes
+                //    while leaving any manually configured prefixes untouched.
+                RemoteMediaPolicy.setNat64Prefixes(listOf("2001:67c:2b0:db33::/64"))
+                arpaAnswer = emptyList()
+                refreshPlatformNat64PrefixesIfStale(force = true)
+                assertEquals(1, RemoteMediaPolicy.currentNat64Prefixes().size)
+                assertEquals(64, RemoteMediaPolicy.currentNat64Prefixes().single().prefixLengthBits)
+            } finally {
+                client.close()
+            }
+        } finally {
+            resetNat64RefreshStateForTest()
+            RemoteMediaPolicy.clearNat64Prefixes()
+        }
+    }
 }

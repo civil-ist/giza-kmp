@@ -4,6 +4,7 @@ import mobi.giza.compose.database.model.BroadcastNostrEventRequest
 import mobi.giza.compose.database.model.BroadcastStatus
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
@@ -204,5 +205,83 @@ class FailedBroadcastRetryTrackerTest {
         )
         assertEquals(listOf(3L), thirdBatch)
         assertEquals(1, tracker.attemptCount(1L), "r1 remains exhausted while still failed")
+    }
+
+    @Test
+    fun `Low-3 - normalizedRelayComparisonKey preserves ws vs wss scheme and normalizes case and slashes`() {
+        assertEquals(
+            "wss://relay.twentyone.ist",
+            normalizedRelayComparisonKey("WSS://Relay.TwentyOne.IST///"),
+        )
+        assertEquals(
+            "wss://relay.twentyone.ist",
+            normalizedRelayComparisonKey("https://Relay.TwentyOne.IST/"),
+        )
+        assertEquals(
+            "ws://relay.twentyone.ist",
+            normalizedRelayComparisonKey("WS://Relay.TwentyOne.IST/"),
+        )
+        assertNotEquals(
+            normalizedRelayComparisonKey("ws://relay.twentyone.ist/"),
+            normalizedRelayComparisonKey("wss://relay.twentyone.ist/"),
+            "ws:// and wss:// must never collide onto the same comparison key",
+        )
+
+        // Failed request targeting ws:// must not match a connected wss:// relay of the same host.
+        val tracker = FailedBroadcastRetryTracker()
+        val wsReq = request(id = 10, relayURL = "ws://relay.twentyone.ist/", updatedAt = t0)
+        val wssReq = request(id = 11, relayURL = "WSS://Relay.TwentyOne.IST///", updatedAt = t0)
+        val selected = tracker.selectIdsToRequeue(
+            failedRequests = listOf(wsReq, wssReq),
+            connectedRelays = setOf("wss://relay.twentyone.ist"),
+            now = t0 + 30.seconds,
+        )
+        assertEquals(listOf(11L), selected)
+    }
+
+    @Test
+    fun `Low-4 - inFlightRequestIds prevents staleEntryTtl from resetting attempt counts for long-running retries`() {
+        val tracker = FailedBroadcastRetryTracker(
+            maxAttempts = 2,
+            staleEntryTtl = 120.seconds,
+        )
+        val connected = setOf("wss://relay.twentyone.ist")
+        val req = request(id = 99, updatedAt = t0)
+
+        val t1 = t0 + 30.seconds
+        val first = tracker.selectIdsToRequeue(
+            failedRequests = listOf(req),
+            connectedRelays = connected,
+            now = t1,
+        )
+        assertEquals(listOf(99L), first)
+        tracker.recordRequeued(first, t1)
+        assertEquals(1, tracker.attemptCount(99L))
+
+        // Row remains pending/processing beyond staleEntryTtl (e.g. backlog or OS suspension).
+        val t2 = t1 + 180.seconds
+        assertTrue(
+            tracker.selectIdsToRequeue(
+                failedRequests = emptyList(),
+                connectedRelays = connected,
+                now = t2,
+                inFlightRequestIds = setOf(99L),
+            ).isEmpty()
+        )
+        assertEquals(1, tracker.attemptCount(99L), "in-flight row must keep its attempt count past staleEntryTtl")
+
+        // Even another 180s later while still in-flight, attempt count is still preserved.
+        val t3 = t2 + 180.seconds
+        tracker.selectIdsToRequeue(
+            failedRequests = emptyList(),
+            connectedRelays = connected,
+            now = t3,
+            inFlightRequestIds = setOf(99L),
+        )
+        assertEquals(1, tracker.attemptCount(99L))
+
+        // Explicit clear (as delivered via terminalBroadcastRequestIds on echo/publish) frees immediately.
+        tracker.clear(99L)
+        assertEquals(0, tracker.attemptCount(99L))
     }
 }

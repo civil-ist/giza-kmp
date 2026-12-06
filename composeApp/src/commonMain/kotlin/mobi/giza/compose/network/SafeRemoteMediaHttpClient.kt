@@ -49,6 +49,7 @@ internal object SafeRemoteMediaHttpClient {
         resolvePublicIps: suspend (String) -> List<String> = ::resolvePublicRemoteMediaIps,
         maxResponseBytes: Long = RemoteMediaPolicy.MAX_IMAGE_RESPONSE_BYTES,
         hasDisallowedSystemProxy: (String) -> Boolean = ::hasDisallowedSystemProxyForUrl,
+        refreshNat64Prefixes: suspend () -> Unit = { refreshPlatformNat64PrefixesIfStale() },
     ): HttpClient {
         val client = createPlatformSafeRemoteMediaClient(resolvePublicIps)
         installGuards(
@@ -57,6 +58,7 @@ internal object SafeRemoteMediaHttpClient {
             preConnectResolveCheck = !platformClientPinsValidatedDns(),
             maxResponseBytes = maxResponseBytes,
             hasDisallowedSystemProxy = hasDisallowedSystemProxy,
+            refreshNat64Prefixes = refreshNat64Prefixes,
         )
         return client
     }
@@ -66,6 +68,7 @@ internal object SafeRemoteMediaHttpClient {
         resolvePublicIps: suspend (String) -> List<String> = ::resolvePublicRemoteMediaIps,
         maxResponseBytes: Long = RemoteMediaPolicy.MAX_IMAGE_RESPONSE_BYTES,
         hasDisallowedSystemProxy: (String) -> Boolean = ::hasDisallowedSystemProxyForUrl,
+        refreshNat64Prefixes: suspend () -> Unit = { refreshPlatformNat64PrefixesIfStale() },
     ): HttpClient {
         val client = HttpClient(engine) {
             followRedirects = false
@@ -81,6 +84,7 @@ internal object SafeRemoteMediaHttpClient {
             preConnectResolveCheck = true,
             maxResponseBytes = maxResponseBytes,
             hasDisallowedSystemProxy = hasDisallowedSystemProxy,
+            refreshNat64Prefixes = refreshNat64Prefixes,
         )
         return client
     }
@@ -163,6 +167,7 @@ internal object SafeRemoteMediaHttpClient {
         preConnectResolveCheck: Boolean,
         maxResponseBytes: Long,
         hasDisallowedSystemProxy: (String) -> Boolean,
+        refreshNat64Prefixes: suspend () -> Unit,
     ) {
         // Intercept BEFORE HttpReceivePipeline.Before so Ktor's default SaveBody plugin can never
         // eagerly buffer a redirect, disallowed Content-Type, or unbounded chunked response body
@@ -193,6 +198,7 @@ internal object SafeRemoteMediaHttpClient {
         }
 
         client.plugin(HttpSend).intercept { request ->
+            refreshNat64Prefixes()
             var currentRequest = request
             for (redirectCount in 0..RemoteMediaPolicy.MAX_REDIRECTS) {
                 val rawUrl = currentRequest.url.buildString()

@@ -8,12 +8,14 @@ import com.vitorpamplona.marmot.groups.MarmotGroupPolicy
 import com.vitorpamplona.marmot.groups.MlsGroupManager
 import com.vitorpamplona.marmot.mip00KeyPackages.KeyPackageRotationManager
 import com.vitorpamplona.marmot.protocolCore.MarmotPublishGate
+import com.vitorpamplona.marmot.protocolCore.MarmotPublishObligation
 import com.vitorpamplona.marmot.protocolCore.PublishOutcome
 import com.vitorpamplona.mls.group.MlsGroup
 import com.vitorpamplona.mls.group.MlsGroupState
 import com.vitorpamplona.mls.group.OwnSenderRatchet
 import com.vitorpamplona.quartz.marmot.mip03GroupMessages.GroupEvent
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
+import kotlin.time.Clock
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -253,10 +255,93 @@ class MarmotEngine(
         )
         logger.i("Commit ${obligationId.take(8)}… confirmed; ${obligation.groupId.take(8)}… is at epoch ${obligation.pendingState.groupContext.epoch}")
 
+        applyConfirmedCommitSideEffects(obligation)
+    }
+
+    /** Returns the TLS-encoded pending [MarmotPublishObligation] bytes for [obligationId], if still pending. */
+    suspend fun pendingObligationBytes(obligationId: HexKey): ByteArray? {
+        ensureRestored()
+        return gate.allPending().firstOrNull { it.obligationId == obligationId }?.encodeTls()
+    }
+
+    /**
+     * Recovers a commit that was previously discarded via [discardRejected] when a relay later
+     * echoes the exact signed commit event (M9).
+     *
+     * Because RFC 9420 MLS committers cannot apply their own Commit from `UpdatePath` alone once
+     * `pendingState` is dropped, recovery installs the retained [MarmotPublishObligation.pendingState]
+     * strictly when the live group is still at the exact [MarmotPublishObligation.priorState]
+     * (matching epoch and tree hash), or returns `true` idempotently when the group already holds
+     * [MarmotPublishObligation.pendingState]. If the group has already moved to a different branch
+     * or newer epoch, refuses to overwrite live state and returns `false`.
+     */
+    suspend fun recoverRejectedCommit(obligationBytes: ByteArray): Boolean {
+        ensureRestored()
+        val obligation = runCatching { MarmotPublishObligation.decodeTls(obligationBytes) }
+            .onFailure { logger.w("Failed to decode retained rejected obligation: ${it.message}") }
+            .getOrNull()
+            ?: return false
+        val group = groupFor(obligation.groupId) ?: return false
+        val liveState = group.saveState()
+
+        // Idempotent re-echo: pendingState is already installed as the live group state.
+        if (
+            liveState.groupContext.epoch == obligation.pendingState.groupContext.epoch &&
+            liveState.groupContext.treeHash.contentEquals(obligation.pendingState.groupContext.treeHash)
+        ) {
+            return true
+        }
+
+        // Only install if the live group is still at the exact priorState this commit was built from.
+        if (
+            liveState.groupContext.epoch != obligation.priorState.groupContext.epoch ||
+            !liveState.groupContext.treeHash.contentEquals(obligation.priorState.groupContext.treeHash)
+        ) {
+            logger.w(
+                "Cannot recover rejected commit ${obligation.obligationId.take(8)}… for ${obligation.groupId.take(8)}…: " +
+                    "live epoch=${liveState.groupContext.epoch}, expected prior epoch=${obligation.priorState.groupContext.epoch}"
+            )
+            return false
+        }
+
+        // If an unconfirmed local replacement commit is currently staged against the same prior epoch,
+        // release it so the echoed commit (which is now live on a relay) can advance the group cleanly.
+        val conflictingPending = gate.pendingFor(obligation.groupId)
+            .filter { it.priorState.groupContext.epoch == obligation.priorState.groupContext.epoch }
+        for (pending in conflictingPending) {
+            gate.resolve(pending.obligationId, PublishOutcome.FAILED)
+        }
+
+        groupManager.installState(obligation.groupId, obligation.pendingState)
+        inbound.recordLocalCommit(
+            groupId = obligation.groupId,
+            framedCommitBytes = obligation.outboundBytes,
+            sourceEpoch = obligation.priorState.groupContext.epoch,
+            preState = obligation.priorState,
+        )
+        logger.i(
+            "Recovered rejected commit ${obligation.obligationId.take(8)}… from exact relay echo; " +
+                "${obligation.groupId.take(8)}… advanced to epoch ${obligation.pendingState.groupContext.epoch}"
+        )
+
+        applyConfirmedCommitSideEffects(obligation)
+        return true
+    }
+
+    private suspend fun applyConfirmedCommitSideEffects(obligation: MarmotPublishObligation) {
         // The room follows the state it just gained -- a member removed, a group
         // disbanded -- without a caption for what this device asked for itself,
         // which was written when it asked. A disband that has a step left takes it.
         val chatRoomId = database.marmotRoutingDao().chatRoomIdFor(obligation.groupId)
+        val clearedStale = database.withMonotonicStateAdvance {
+            database.marmotCommitResultDao().clearRejectedObligationBytesForRoom(
+                chatRoomId = chatRoomId,
+                updatedAt = Clock.System.now(),
+            )
+        }
+        if (clearedStale > 0) {
+            database.scrubFreedPages()
+        }
         val localChatRoom = database.chatRoomDao().findChatRoomById(chatRoomId) ?: return
         val group = groupManager.getGroup(obligation.groupId) ?: return
         val priorIncarnations = runCatching {

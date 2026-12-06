@@ -60,7 +60,22 @@ object RemoteMediaPolicy {
     private val VALID_NAT64_PREFIX_LENGTHS = setOf(32, 40, 48, 56, 64, 96)
 
     @Volatile
-    private var configuredNat64Prefixes: List<Nat64Prefix> = emptyList()
+    private var manualNat64Prefixes: List<Nat64Prefix> = emptyList()
+
+    @Volatile
+    private var detectedNat64Prefixes: List<Nat64Prefix> = emptyList()
+
+    /**
+     * Returns the merged set of manually configured and automatically detected RFC 6052
+     * network-specific NAT64 prefixes currently enforced by [isDisallowedLocalOrPrivateHost].
+     */
+    fun currentNat64Prefixes(): List<Nat64Prefix> {
+        val manual = manualNat64Prefixes
+        val detected = detectedNat64Prefixes
+        if (manual.isEmpty()) return detected
+        if (detected.isEmpty()) return manual
+        return (manual + detected).distinct()
+    }
 
     /**
      * Configures additional RFC 6052 network-specific NAT64 prefixes (e.g. `"2001:db8:1::/96"` or
@@ -68,12 +83,26 @@ object RemoteMediaPolicy {
      * IPv4 address extracted per RFC 6052 and checked against [isDisallowedIpv4].
      */
     fun setNat64Prefixes(cidrs: Collection<String>) {
-        configuredNat64Prefixes = cidrs.mapNotNull(::parseNat64PrefixOrNull).distinct()
+        manualNat64Prefixes = cidrs.mapNotNull(::parseNat64PrefixOrNull).distinct()
     }
 
-    /** Clears all configured network-specific NAT64 prefixes. */
+    /** Configures additional RFC 6052 network-specific NAT64 prefixes directly without CIDR round-tripping. */
+    fun setNat64Prefixes(prefixes: List<Nat64Prefix>) {
+        manualNat64Prefixes = prefixes.distinct()
+    }
+
+    /**
+     * Updates the auto-detected RFC 6052 network-specific NAT64 prefixes (from OS link properties
+     * or RFC 7050 `ipv4only.arpa` discovery) without clobbering manually configured prefixes.
+     */
+    fun setDetectedNat64Prefixes(prefixes: List<Nat64Prefix>) {
+        detectedNat64Prefixes = prefixes.distinct()
+    }
+
+    /** Clears all configured and auto-detected network-specific NAT64 prefixes. */
     fun clearNat64Prefixes() {
-        configuredNat64Prefixes = emptyList()
+        manualNat64Prefixes = emptyList()
+        detectedNat64Prefixes = emptyList()
     }
 
     /** Parses an RFC 6052 NAT64 prefix in CIDR notation (e.g. `2001:67c:2b0:db32::/96`), or `null` if invalid. */
@@ -392,8 +421,8 @@ object RemoteMediaPolicy {
         if ((h[0] and 0xff00) == 0xff00) return true
         // Documentation 2001:db8::/32
         if (h[0] == 0x2001 && h[1] == 0x0db8) return true
-        // Configured RFC 6052 network-specific NAT64 prefixes
-        val nat64Prefixes = configuredNat64Prefixes
+        // Configured and auto-detected RFC 6052 network-specific NAT64 prefixes
+        val nat64Prefixes = currentNat64Prefixes()
         if (nat64Prefixes.isNotEmpty()) {
             val bytes = hextetsToBytes(h)
             for (prefix in nat64Prefixes) {

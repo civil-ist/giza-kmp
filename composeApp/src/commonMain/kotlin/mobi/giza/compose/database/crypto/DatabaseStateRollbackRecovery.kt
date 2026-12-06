@@ -386,11 +386,20 @@ object DatabaseStateRollbackRecovery {
             connection.execSQL("DELETE FROM `MarmotPublishObligation`")
         }
 
+        val clearedRejectedObligations = countQuery(
+            "SELECT COUNT(*) FROM `MarmotCommitResult` WHERE `rejectedObligationBytes` IS NOT NULL",
+        )
+        if (clearedRejectedObligations > 0) {
+            connection.execSQL(
+                "UPDATE `MarmotCommitResult` SET `rejectedObligationBytes` = NULL WHERE `rejectedObligationBytes` IS NOT NULL",
+            )
+        }
+
         return MlsQuarantineCounts(
             quarantinedRooms = quarantinedRooms,
             clearedSenderRatchets = clearedSenderRatchets,
             clearedRetainedSecrets = clearedRetainedSecrets,
-            clearedPublishObligations = clearedPublishObligations,
+            clearedPublishObligations = clearedPublishObligations + clearedRejectedObligations,
         )
     }
 }

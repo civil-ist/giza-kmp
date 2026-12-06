@@ -330,6 +330,14 @@ internal object RowSecretCodec {
                 "preCommitExporterSecret",
                 result.id,
             ),
+            rejectedObligationBytes = result.rejectedObligationBytes?.let { bytes ->
+                cipher.encryptBytes(
+                    bytes,
+                    "MarmotCommitResult",
+                    "rejectedObligationBytes",
+                    result.id,
+                )
+            },
         )
 
     fun decryptCommitResult(
@@ -349,6 +357,14 @@ internal object RowSecretCodec {
                 "preCommitExporterSecret",
                 result.id,
             ),
+            rejectedObligationBytes = result.rejectedObligationBytes?.let { bytes ->
+                cipher.decryptBytes(
+                    bytes,
+                    "MarmotCommitResult",
+                    "rejectedObligationBytes",
+                    result.id,
+                )
+            },
         )
 }
 

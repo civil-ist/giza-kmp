@@ -27,6 +27,26 @@ interface MarmotCommitResultDao {
         completedAt: Instant,
     ): Int
 
+    @Query(
+        "UPDATE MarmotCommitResult " +
+            "SET rejectedObligationBytes = NULL, updatedAt = :updatedAt " +
+            "WHERE id = :nostrEventId AND rejectedObligationBytes IS NOT NULL"
+    )
+    suspend fun clearRejectedObligationBytes(
+        nostrEventId: HexKey,
+        updatedAt: Instant,
+    ): Int
+
+    @Query(
+        "UPDATE MarmotCommitResult " +
+            "SET rejectedObligationBytes = NULL, updatedAt = :updatedAt " +
+            "WHERE chatRoomId = :chatRoomId AND rejectedObligationBytes IS NOT NULL"
+    )
+    suspend fun clearRejectedObligationBytesForRoom(
+        chatRoomId: HexKey,
+        updatedAt: Instant,
+    ): Int
+
     @Upsert
     suspend fun upsert(marmotCommitResult: MarmotCommitResult)
 }

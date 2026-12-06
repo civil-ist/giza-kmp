@@ -27,6 +27,9 @@ interface BroadcastNostrEventRequestDao {
     @Query("SELECT * FROM BroadcastNostrEventRequest WHERE status = :status ORDER BY updatedAt ASC, id ASC")
     suspend fun getBroadcastNostrEventRequestsByStatus(status: String): List<BroadcastNostrEventRequest>
 
+    @Query("SELECT id FROM BroadcastNostrEventRequest WHERE status IN (:statuses)")
+    suspend fun getBroadcastNostrEventRequestIdsByStatuses(statuses: List<String>): List<Long>
+
     // See NegentropySynchronizeRequestDao: the old `createdAt > :createdAt` bound a
     // once-evaluated `Clock.System.now()` for the life of the Flow. Because Instants are
     // persisted at second resolution, that hid every broadcast enqueued in the observer's

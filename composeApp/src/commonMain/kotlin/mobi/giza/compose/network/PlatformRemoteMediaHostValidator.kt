@@ -1,6 +1,7 @@
 package mobi.giza.compose.network
 
 import io.ktor.client.HttpClient
+import mobi.giza.compose.PlatformContext
 
 /**
  * Resolves [host] and returns validated public numeric IP literals only if every resolved address
@@ -33,3 +34,20 @@ internal expect fun platformClientPinsValidatedDns(): Boolean
  * resolution to the proxy). Callers must fail closed whenever this returns `true`.
  */
 internal expect fun hasDisallowedSystemProxyForUrl(url: String): Boolean
+
+/**
+ * Refreshes [RemoteMediaPolicy] with RFC 6052 network-specific NAT64 prefixes discovered from the
+ * active network (OS link properties and/or RFC 7050 `ipv4only.arpa` resolution) when the cached
+ * detection is stale or [force] is true.
+ *
+ * Transient DNS errors or timeouts retain previously detected prefixes so DNS disruption cannot
+ * clear NAT64 SSRF protection; only a definitive OS link update or definitive `ipv4only.arpa`
+ * answer replaces them.
+ */
+internal expect suspend fun refreshPlatformNat64PrefixesIfStale(force: Boolean = false)
+
+/**
+ * Installs platform NAT64 prefix monitoring (startup probe plus OS network-change callbacks where
+ * supported) so [RemoteMediaPolicy] stays current across network switches.
+ */
+expect fun startPlatformNat64PrefixMonitoring(platformContext: PlatformContext)

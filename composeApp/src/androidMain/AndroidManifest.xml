@@ -3,6 +3,8 @@
 
     <!-- To connect with relays -->
     <uses-permission android:name="android.permission.INTERNET"/>
+    <!-- To observe active network LinkProperties for RFC 6052 NAT64 prefix SSRF protection -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
 
     <!-- To tell you a message arrived. Asked for when notifications are turned on, not at
          first launch. docs/notifications-and-background-sync.md, Phase 6. -->

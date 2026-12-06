@@ -1,7 +1,6 @@
 package mobi.giza.compose.nostr
 
-import com.vitorpamplona.quartz.nip01Core.relay.normalizer.NormalizedRelayUrl
-import com.vitorpamplona.quartz.nip01Core.relay.normalizer.displayUrl
+import com.vitorpamplona.quartz.nip01Core.relay.normalizer.RelayUrlNormalizer
 import mobi.giza.compose.database.model.BroadcastNostrEventRequest
 import mobi.giza.compose.database.model.BroadcastStatus
 import kotlin.time.Duration
@@ -9,12 +8,35 @@ import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
 
 /**
- * Normalizes a relay URL into a canonical comparison key (stripping trailing slashes and case
- * differences) without throwing on malformed input.
+ * Normalizes a relay URL into a scheme-preserving canonical comparison key (lowercasing scheme
+ * and host, canonicalizing default ports and redundant trailing slashes, upgrading `https://` to
+ * `wss://`, and keeping `ws://` distinct from `wss://`) without throwing on malformed input.
  */
-internal fun normalizedRelayComparisonKey(relayURL: String): String =
-    runCatching { NormalizedRelayUrl(relayURL).displayUrl() }
-        .getOrElse { relayURL.trim().trimEnd('/').lowercase() }
+internal fun normalizedRelayComparisonKey(relayURL: String): String {
+    val trimmed = relayURL.trim()
+    if (trimmed.isEmpty()) return ""
+    val schemeUpgraded = if (trimmed.startsWith("https://", ignoreCase = true)) {
+        "wss://" + trimmed.substring(8)
+    } else {
+        trimmed
+    }
+    val collapsedTrailingSlashes = collapseRedundantTrailingSlashes(schemeUpgraded)
+    val normalized = RelayUrlNormalizer.normalizeOrNull(collapsedTrailingSlashes)?.url
+    if (normalized != null) {
+        return normalized.trimEnd('/')
+    }
+    return collapsedTrailingSlashes.lowercase().trimEnd('/')
+}
+
+private fun collapseRedundantTrailingSlashes(url: String): String {
+    val schemeIdx = url.indexOf("://")
+    if (schemeIdx < 0) return url.trimEnd('/')
+    val afterScheme = schemeIdx + 3
+    if (afterScheme >= url.length) return url
+    val queryOrFragment = url.indexOfAny(charArrayOf('?', '#'), startIndex = afterScheme)
+    if (queryOrFragment >= 0) return url
+    return url.trimEnd('/')
+}
 
 /**
  * Bounded in-session retry policy for `BroadcastNostrEventRequest` rows that ended in
@@ -25,8 +47,9 @@ internal fun normalizedRelayComparisonKey(relayURL: String): String =
  * - Applies exponential backoff (`30s, 60s, 120s, 240s, 480s, 600s`) on periodic sweeps and a short
  *   cooldown (`5s`) on reconnect transitions so a flapping socket cannot hammer a relay.
  * - Caps retries per request ID per session at [maxAttempts], preserves attempt counts while a
- *   retried row is temporarily in `pending`/`processing`, and fails closed at [maxTrackedIds]
- *   instead of evicting exhausted entries and restarting their retry budget.
+ *   retried row is in `pending`/`processing` (including long backlogs or app suspension via
+ *   [inFlightRequestIds]), clears entries explicitly on terminal transitions, and fails closed at
+ *   [maxTrackedIds] instead of evicting exhausted entries and restarting their retry budget.
  */
 class FailedBroadcastRetryTracker(
     private val maxAttempts: Int = MAX_IN_SESSION_RETRIES,
@@ -56,7 +79,7 @@ class FailedBroadcastRetryTracker(
         attemptsById.remove(requestId)
     }
 
-    /** Reset all per-session attempt state (e.g., on identity switch). */
+    /** Reset all per-session attempt state (for explicit database wipe or tests; never on profile switch). */
     fun reset() {
         attemptsById.clear()
     }
@@ -72,31 +95,41 @@ class FailedBroadcastRetryTracker(
     /**
      * Selects failed request IDs eligible for retry right now without mutating attempt counts
      * until [recordRequeued] confirms the database update succeeded.
+     *
+     * Pass [inFlightRequestIds] (`pending`/`processing` row IDs currently in the database) so a
+     * retried row that spends longer than [staleEntryTtl] in flight never loses its retry count.
      */
     fun selectIdsToRequeue(
         failedRequests: List<BroadcastNostrEventRequest>,
         connectedRelays: Set<String>,
         reconnectedRelays: Set<String> = emptySet(),
         now: Instant,
+        inFlightRequestIds: Set<Long> = emptySet(),
     ): List<Long> {
         val activeFailedIds = failedRequests
             .asSequence()
             .filter { it.status == BroadcastStatus.FAILED }
             .mapTo(HashSet(failedRequests.size)) { it.id }
-        // Refresh last-seen timestamps for all currently failed rows (including exhausted ones) so
-        // active/exhausted rows are pinned and never pruned.
+        // Refresh last-seen timestamps for all currently failed OR in-flight rows so active,
+        // retried, and exhausted rows stay pinned and never have their retry budget reset.
         for (id in activeFailedIds) {
             val tracked = attemptsById[id]
             if (tracked != null) {
                 attemptsById[id] = tracked.copy(lastSeenAt = now)
             }
         }
-        // Only prune entries that are no longer in `failed` AND have remained absent beyond
-        // `staleEntryTtl` (e.g., reconciled via echo without an explicit `clear()` call).
+        for (id in inFlightRequestIds) {
+            val tracked = attemptsById[id]
+            if (tracked != null) {
+                attemptsById[id] = tracked.copy(lastSeenAt = now)
+            }
+        }
+        // Only prune entries that are neither `failed` nor in-flight AND have remained absent
+        // beyond `staleEntryTtl` (fallback cleanup if an explicit `clear()` notification was missed).
         val staleIterator = attemptsById.entries.iterator()
         while (staleIterator.hasNext()) {
             val (id, tracked) = staleIterator.next()
-            if (id !in activeFailedIds && now >= tracked.lastSeenAt + staleEntryTtl) {
+            if (id !in activeFailedIds && id !in inFlightRequestIds && now >= tracked.lastSeenAt + staleEntryTtl) {
                 staleIterator.remove()
             }
         }

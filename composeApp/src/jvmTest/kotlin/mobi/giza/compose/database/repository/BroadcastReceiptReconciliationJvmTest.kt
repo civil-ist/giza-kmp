@@ -2,12 +2,18 @@ package mobi.giza.compose.database.repository
 
 import androidx.room3.Room
 import androidx.room3.useWriterConnection
+import com.vitorpamplona.marmot.appComponents.CurrentProfileGroupFactory
+import com.vitorpamplona.quartz.marmot.mip03GroupMessages.GroupEvent
+import com.vitorpamplona.quartz.nip01Core.core.toHexKey
 import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
+import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerInternal
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.builder.getRoomDatabase
+import mobi.giza.compose.database.dao.MarmotOutboundDao
 import mobi.giza.compose.database.model.BroadcastNostrEventReceipt
 import mobi.giza.compose.database.model.BroadcastNostrEventRequest
 import mobi.giza.compose.database.model.BroadcastStatus
@@ -16,14 +22,20 @@ import mobi.giza.compose.database.model.ChatMessageBroadcastNostrEventReceiptRel
 import mobi.giza.compose.database.model.ChatMessageBroadcastNostrEventRequestRelation
 import mobi.giza.compose.database.model.ChatRoom
 import mobi.giza.compose.database.model.MarmotCommitResult
+import mobi.giza.compose.database.model.MarmotKeyPackage
 import mobi.giza.compose.database.model.NostrEvent
 import mobi.giza.compose.database.model.Profile
 import mobi.giza.compose.database.model.SynchronizeNostrEventRequest
+import mobi.giza.compose.managers.MarmotEngine
+import mobi.giza.compose.managers.MarmotGroupCreation
+import mobi.giza.compose.managers.SharedKeyDerivation
+import mobi.giza.compose.nostr.MarmotProfile
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -453,7 +465,7 @@ class BroadcastReceiptReconciliationJvmTest {
             createdAt = eventCreatedAt,
             relays = mobi.giza.compose.nostr.Relays.DefaultDMRelayList.map { it.url },
         )
-        assertTrue(firstDelivered)
+        assertEquals(MarmotOutboundDao.WelcomeDeliveryOutcome.QUEUED, firstDelivered)
         assertNull(database.marmotCommitResultDao().getMarmotCommitRequestById(eventId)?.viewedAt)
 
         // Retry finalization: deliveryWelcome must treat the existing payload as already queued,
@@ -471,7 +483,82 @@ class BroadcastReceiptReconciliationJvmTest {
     }
 
     @Test
-    fun `rejected broadcasts stay terminal, surface rejected state, and are skipped by in-session requeue`() = runBlocking {
+    fun `M10 - failed deliveryWelcome leaves viewedAt unset and request retryable until Welcome is actually queued`(): Unit = runBlocking {
+        val eventId = "4444eeee".padEnd(64, '0')
+        val peerKeyPackageId = "3".repeat(64)
+        val (_, _, requests) = seedRoomAndOutboundMessage(
+            eventId = eventId,
+            relays = listOf(
+                "wss://relay-1.example/" to BroadcastStatus.PROCESSING,
+                "wss://relay-2.example/" to BroadcastStatus.PROCESSING,
+            ),
+        )
+        val req1 = requests[0]
+        val req2 = requests[1]
+
+        database.marmotCommitResultDao().upsert(
+            MarmotCommitResult(
+                id = eventId,
+                userPublicKey = senderPubKey,
+                peerKeyPackageEventId = peerKeyPackageId,
+                chatRoomId = roomId,
+                isOneMemberInitialGroupCreation = false,
+                commitBytes = byteArrayOf(1, 2, 3),
+                welcomeBytes = byteArrayOf(4, 5, 6),
+                groupInfoBytes = null,
+                createdAt = eventCreatedAt,
+            )
+        )
+
+        // Simulate a transient SQLite error during GiftWrapPayload insert inside deliveryWelcome.
+        database.useWriterConnection { conn ->
+            conn.usePrepared(
+                "CREATE TEMP TRIGGER fail_welcome_insert " +
+                    "BEFORE INSERT ON GiftWrapPayload " +
+                    "BEGIN SELECT RAISE(ABORT, 'simulated-welcome-write-failure'); END"
+            ) { it.step() }
+        }
+
+        // First relay OK fails during Welcome delivery: must throw, leave viewedAt == null,
+        // and leave req1 non-terminal (NOT PUBLISHED) so retries or relay 2 can deliver Welcome.
+        assertFailsWith<IllegalStateException> {
+            repository.broadcastProcessed(req1, BroadcastStatus.PUBLISHED)
+        }
+        assertNull(
+            database.marmotCommitResultDao().getMarmotCommitRequestById(eventId)?.viewedAt,
+            "Failed deliveryWelcome must NEVER stamp viewedAt as completed",
+        )
+        assertEquals(
+            BroadcastStatus.PROCESSING,
+            database.broadcastNostrEventRequestDao().getBroadcastNostrEventRequestById(req1.id)?.status,
+            "Request must remain non-terminal when Welcome delivery fails",
+        )
+        assertEquals(0, database.giftWrapPayloadDao().getAllGiftWrapUnsigned().size)
+
+        // Clear transient failure; second relay OK succeeds and delivers the Welcome once.
+        database.useWriterConnection { conn ->
+            conn.usePrepared("DROP TRIGGER temp.fail_welcome_insert") { it.step() }
+        }
+        repository.broadcastProcessed(req2, BroadcastStatus.PUBLISHED)
+
+        assertEquals(
+            BroadcastStatus.PUBLISHED,
+            database.broadcastNostrEventRequestDao().getBroadcastNostrEventRequestById(req2.id)?.status,
+        )
+        assertNotNull(database.marmotCommitResultDao().getMarmotCommitRequestById(eventId)?.viewedAt)
+        assertEquals(1, database.giftWrapPayloadDao().getAllGiftWrapUnsigned().size)
+
+        // Retrying req1 now sees viewedAt != null and completes cleanly without duplicating Welcome.
+        repository.broadcastProcessed(req1, BroadcastStatus.PUBLISHED)
+        assertEquals(
+            BroadcastStatus.PUBLISHED,
+            database.broadcastNostrEventRequestDao().getBroadcastNostrEventRequestById(req1.id)?.status,
+        )
+        assertEquals(1, database.giftWrapPayloadDao().getAllGiftWrapUnsigned().size)
+    }
+
+    @Test
+    fun `rejected broadcasts stay terminal under requeue, late timeout, and forged echo, while verified exact echo recovers`() = runBlocking {
         val eventId = "9999aaaa".padEnd(64, '0')
         val (event, chatMessageId, requests) = seedRoomAndOutboundMessage(
             eventId = eventId,
@@ -487,7 +574,22 @@ class BroadcastReceiptReconciliationJvmTest {
         assertNull(local.chatMessageBroadcastNostrEventReceiptRelation)
         assertTrue(local.isBroadcastRejectedEverywhere)
 
-        // Echo and in-session requeue leave terminal REJECTED untouched.
+        // In-session requeue, late FAILED timeout, and forged echo leave REJECTED untouched.
+        assertEquals(0, repository.requeueFailedBroadcastNostrEventRequests(listOf(req.id)))
+        repository.broadcastProcessed(req, BroadcastStatus.FAILED)
+        repository.saveNostrEvent(
+            nostrEvent = event.copy(sig = "f".repeat(128)),
+            relayURL = "wss://relay.twentyone.ist",
+            synchronizationRelayURLs = listOf("wss://relay.twentyone.ist"),
+            level = 0,
+            activeKeyPair = keyPair,
+        )
+        assertEquals(
+            BroadcastStatus.REJECTED,
+            database.broadcastNostrEventRequestDao().getBroadcastNostrEventRequestById(req.id)?.status,
+        )
+
+        // A cryptographically exact echo from the relay proves it persisted the event and recovers REJECTED -> PUBLISHED.
         repository.saveNostrEvent(
             nostrEvent = event,
             relayURL = "wss://relay.twentyone.ist",
@@ -495,11 +597,167 @@ class BroadcastReceiptReconciliationJvmTest {
             level = 0,
             activeKeyPair = keyPair,
         )
-        assertEquals(0, repository.requeueFailedBroadcastNostrEventRequests(listOf(req.id)))
         assertEquals(
-            BroadcastStatus.REJECTED,
+            BroadcastStatus.PUBLISHED,
             database.broadcastNostrEventRequestDao().getBroadcastNostrEventRequestById(req.id)?.status,
         )
+        val recovered = database.chatMessageDao().getChatMessagesByChatRoomId(roomId)
+            .single { it.chatMessage.id == chatMessageId }
+        assertNotNull(recovered.chatMessageBroadcastNostrEventReceiptRelation)
+        assertFalse(recovered.isBroadcastRejectedEverywhere)
+    }
+
+    @Test
+    fun `M9 - exact relay echo recovers a rejected MLS commit across restart and delivers Welcome`() = runBlocking {
+        val chatRepository = DatabaseChatRepository(database, CoroutineScope(Dispatchers.Default))
+        val alice = KeyPair()
+        val alicePub = alice.pubKey.toHexKey()
+        val mlsRoomId = SharedKeyDerivation.marmotGroupId("02" + KeyPair().pubKey.toHexKey())
+
+        suspend fun seedMemberProfile(pub: String) {
+            val evId = pub.take(32).padEnd(64, 'e')
+            database.nostrEventDao().upsert(
+                NostrEvent(id = evId, pubKey = pub, kind = 0, tags = emptyArray(), content = "{}", sig = "0".repeat(128))
+            )
+            database.profileDao().upsert(Profile(publicKey = pub, userName = pub.take(8), nostrEventId = evId))
+        }
+        suspend fun makePeerPackage(peer: KeyPair): MarmotKeyPackage {
+            val pub = peer.pubKey.toHexKey()
+            seedMemberProfile(pub)
+            val kp = CurrentProfileGroupFactory.createKeyPackage(NostrSignerInternal(peer)).keyPackage
+            return MarmotKeyPackage(
+                id = pub,
+                publicKey = pub,
+                tlsEncodedMarmotKeyPackage = kp.toTlsBytes(),
+                profile = MarmotProfile.CURRENT.wireName,
+            )
+        }
+
+        seedMemberProfile(alicePub)
+        val created = MarmotGroupCreation.create(
+            database = database,
+            chatRepository = chatRepository,
+            groupId = mlsRoomId,
+            name = "m9-room",
+            purpose = "Test M9 recovery",
+            adminPublicKeys = setOf(alicePub),
+            minimumAdmins = null,
+            userPublicKey = alicePub,
+            keyPair = alice,
+            profile = MarmotProfile.CURRENT,
+        )
+        assertIs<MarmotGroupCreation.Outcome.Created>(created)
+
+        // Founding Add installs immediately (epoch 0 -> 1).
+        val bob = KeyPair()
+        chatRepository.inviteMember(database.chatRoomDao().findChatRoomById(mlsRoomId)!!, bob.pubKey.toHexKey(), makePeerPackage(bob))
+        val routingId = database.marmotRoutingDao().activeRoutingIdFor(mlsRoomId)
+        assertEquals(1L, database.chatRoomDao().findChatRoomById(mlsRoomId)!!.chatRoom.toMlsGroup()!!.epoch)
+
+        // Invite Charlie into the established room (epoch 1 -> 2 pending obligation).
+        val charlie = KeyPair()
+        chatRepository.inviteMember(database.chatRoomDao().findChatRoomById(mlsRoomId)!!, charlie.pubKey.toHexKey(), makePeerPackage(charlie))
+        assertEquals(1L, database.chatRoomDao().findChatRoomById(mlsRoomId)!!.chatRoom.toMlsGroup()!!.epoch)
+
+        val commitEvent = database.nostrEventDao()
+            .getMLSGroupEvents(since = Instant.fromEpochSeconds(0), limit = 20)
+            .filter { it.kind == GroupEvent.KIND }
+            .single { ev ->
+                database.marmotCommitResultDao().getMarmotCommitRequestById(ev.id)?.peerKeyPackageEventId == charlie.pubKey.toHexKey()
+            }
+        val requests = database.broadcastNostrEventRequestDao().getBroadcastNostrEventRequestsByNostrEventId(commitEvent.id)
+        assertTrue(requests.isNotEmpty())
+
+        // Every relay in scope rejects the commit: active obligation is discarded and room stays at epoch 1,
+        // while an encrypted recovery snapshot is retained on MarmotCommitResult.
+        requests.forEach { req ->
+            repository.broadcastProcessed(req, BroadcastStatus.REJECTED, reason = "blocked: transient policy")
+        }
+        assertEquals(0, database.marmotPublishObligationDao().getAll().size)
+        assertTrue(database.marmotEngine.gate.canPrepareLocalCommit(routingId))
+        assertEquals(1L, database.chatRoomDao().findChatRoomById(mlsRoomId)!!.chatRoom.toMlsGroup()!!.epoch)
+        val retainedBeforeEcho = assertNotNull(
+            database.marmotCommitResultDao().getMarmotCommitRequestById(commitEvent.id)?.rejectedObligationBytes,
+            "Rejected commit must retain encrypted obligation snapshot for exact-echo recovery",
+        )
+        assertTrue(retainedBeforeEcho.isNotEmpty())
+
+        // Forged echo must NOT recover the rejected commit.
+        repository.saveNostrEvent(
+            nostrEvent = commitEvent.copy(sig = "f".repeat(128)),
+            relayURL = requests.first().relayURL,
+            synchronizationRelayURLs = listOf(requests.first().relayURL),
+            level = 0,
+            activeKeyPair = alice,
+        )
+        assertEquals(1L, database.chatRoomDao().findChatRoomById(mlsRoomId)!!.chatRoom.toMlsGroup()!!.epoch)
+
+        // Exact echo arrives (even from an out-of-scope relay after rejection, simulating propagation
+        // or a lying relay): recovers epoch 1 -> 2, adds Charlie, queues Charlie's Welcome, and scrubs snapshot!
+        repository.saveNostrEvent(
+            nostrEvent = commitEvent,
+            relayURL = "wss://propagated-relay.example.com",
+            synchronizationRelayURLs = listOf("wss://propagated-relay.example.com"),
+            level = 0,
+            activeKeyPair = alice,
+        )
+        assertEquals(2L, database.chatRoomDao().findChatRoomById(mlsRoomId)!!.chatRoom.toMlsGroup()!!.epoch)
+        assertTrue(charlie.pubKey.toHexKey() in database.marmotEngine.groupManager.getGroup(routingId)!!.currentMemberIdentities())
+        assertEquals(
+            2,
+            database.giftWrapPayloadDao().getAllGiftWrapUnsigned().count { it.chatRoomId == mlsRoomId && it.kind == 444 },
+            "Recovered commit must deliver Charlie's Welcome (1 for Bob + 1 for Charlie)",
+        )
+        assertNull(
+            database.marmotCommitResultDao().getMarmotCommitRequestById(commitEvent.id)?.rejectedObligationBytes,
+            "Retained rejected obligation bytes must be scrubbed after recovery",
+        )
+        assertNotNull(database.marmotCommitResultDao().getMarmotCommitRequestById(commitEvent.id)?.viewedAt)
+
+        // Verify a fresh MarmotEngine rebuilt from disk (simulating restart) sees epoch 2 with Charlie.
+        val rebuilt = MarmotEngine(database)
+        rebuilt.ensureRestored()
+        assertEquals(2L, rebuilt.groupManager.getGroup(routingId)!!.epoch)
+        assertTrue(charlie.pubKey.toHexKey() in rebuilt.groupManager.getGroup(routingId)!!.currentMemberIdentities())
+    }
+
+    @Test
+    fun `Low-4 - terminalBroadcastRequestIds emits on echo reconciliation and getInFlightBroadcastNostrEventRequestIds tracks pending and processing`() = runBlocking {
+        val eventId = "3333aaaa".padEnd(64, '0')
+        val (event, _, requests) = seedRoomAndOutboundMessage(
+            eventId = eventId,
+            relays = listOf(
+                "wss://relay.twentyone.ist/" to BroadcastStatus.FAILED,
+                "wss://pending.example/" to BroadcastStatus.PENDING,
+                "wss://processing.example/" to BroadcastStatus.PROCESSING,
+            ),
+        )
+        val inFlight = repository.getInFlightBroadcastNostrEventRequestIds()
+        assertEquals(setOf(requests[1].id, requests[2].id), inFlight)
+
+        val terminalIds = mutableListOf<Long>()
+        val collector = launch(Dispatchers.Default) {
+            repository.terminalBroadcastRequestIds.collect { id ->
+                synchronized(terminalIds) { terminalIds += id }
+            }
+        }
+        try {
+            kotlinx.coroutines.delay(25)
+            repository.saveNostrEvent(
+                nostrEvent = event,
+                relayURL = "wss://relay.twentyone.ist",
+                synchronizationRelayURLs = listOf("wss://relay.twentyone.ist"),
+                level = 0,
+                activeKeyPair = keyPair,
+            )
+            kotlinx.coroutines.delay(25)
+            assertTrue(
+                requests[0].id in synchronized(terminalIds) { terminalIds.toList() },
+                "Echo reconciliation must emit terminalBroadcastRequestIds so FailedBroadcastRetryTracker clears immediately",
+            )
+        } finally {
+            collector.cancel()
+        }
     }
 
     @Test

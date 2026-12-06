@@ -51,6 +51,7 @@ internal class NostrSocketClientImpl(
     private val onSocketConnectionReopened: SocketConnectionReopenedCallback? = null,
     private val inboundByteBudget: RelayInboundByteBudget = RelayInboundByteBudget.shared,
     inboundDispatchContext: CoroutineContext = Dispatchers.IO,
+    private val inboundBudgetAcquireTimeout: Duration? = DEFAULT_INBOUND_BUDGET_ACQUIRE_TIMEOUT,
 ) : NostrSocketClient {
 
     val logger = Logger.withTag("NostrSocketClientImpl")
@@ -69,6 +70,16 @@ internal class NostrSocketClientImpl(
 
         /** Maximum accepted decompressed payload size for negotiated zlib binary frames (4 MiB). */
         internal const val MAX_DECOMPRESSED_BYTES: Long = 4L * 1024 * 1024
+
+        /**
+         * Maximum time a socket reader waits for [RelayInboundByteBudget] capacity before dropping
+         * the frame, preventing a stalled collector on another relay from indefinitely wedging
+         * this socket's WebSocket read loop (and ping/pong/close handling).
+         */
+        internal val DEFAULT_INBOUND_BUDGET_ACQUIRE_TIMEOUT: Duration = 5.seconds
+
+        /** Above this character length, log a compact summary rather than allocating chunked log strings. */
+        private const val MAX_LOGGED_FRAME_CHARS: Int = 64_000
     }
 
     /** Outcome of a connect attempt, so the caller can tell a first connect from a repair. */
@@ -361,6 +372,9 @@ internal class NostrSocketClientImpl(
     ): Boolean {
         when (frame) {
             is Frame.Text -> {
+                if (closedByClient || frameEpoch != connectionEpoch || _incomingMessages.subscriptionCount.value == 0) {
+                    return true
+                }
                 if (frame.data.size.toLong() > MAX_FRAME_BYTES) {
                     logger.w { "Dropping oversized text frame (${frame.data.size} bytes) from $socketUrl" }
                     return true
@@ -371,6 +385,9 @@ internal class NostrSocketClientImpl(
             }
 
             is Frame.Binary -> {
+                if (closedByClient || frameEpoch != connectionEpoch || _incomingMessages.subscriptionCount.value == 0) {
+                    return true
+                }
                 if (!incomingCompressionEnabled) {
                     logger.w {
                         "Dropping unexpected binary frame (${frame.data.size} bytes) from $socketUrl " +
@@ -570,13 +587,22 @@ internal class NostrSocketClientImpl(
 
         // Account for both wire bytes and in-memory UTF-16 string size without allocating a copy.
         val accountedBytes = maxOf(wireBytes, text.length.toLong() * 2L).coerceAtLeast(1L)
-        val lease = inboundByteBudget.acquire(budgetRelayKey, accountedBytes)
-        if (lease == null) {
-            logger.w {
-                "Dropping incoming message ($accountedBytes bytes) from $socketUrl: " +
-                    "exceeds inbound byte budget (${inboundByteBudget.maxPerRelayBytes} B)"
+        val lease = when (val acquired = inboundByteBudget.acquireWithTimeout(budgetRelayKey, accountedBytes, inboundBudgetAcquireTimeout)) {
+            is RelayInboundByteBudget.AcquireResult.Acquired -> acquired.lease
+            RelayInboundByteBudget.AcquireResult.Oversized -> {
+                logger.w {
+                    "Dropping incoming message ($accountedBytes bytes) from $socketUrl: " +
+                        "exceeds inbound byte budget (${inboundByteBudget.maxPerRelayBytes} B)"
+                }
+                return
             }
-            return
+            RelayInboundByteBudget.AcquireResult.TimedOut -> {
+                logger.w {
+                    "Dropping incoming message ($accountedBytes bytes) from $socketUrl: " +
+                        "timed out waiting ${inboundBudgetAcquireTimeout} for inbound byte budget"
+                }
+                return
+            }
         }
 
         var handedOff = false
@@ -649,10 +675,14 @@ internal class NostrSocketClientImpl(
         url: String,
         incoming: Boolean,
     ) {
+        val prefix = if (incoming) "<--" else "-->"
+        if (text.length > MAX_LOGGED_FRAME_CHARS) {
+            logger.d("$prefix <frame ${text.length} chars omitted> [$url]")
+            return
+        }
         val chunks = text.chunked(size = 3_500)
         val chunksCount = chunks.size
         chunks.forEachIndexed { index, chunk ->
-            val prefix = if (incoming) "<--" else "-->"
             val suffix = if (index == chunksCount - 1) "[$url]" else ""
             logger.d(
                 "$prefix $chunk $suffix",

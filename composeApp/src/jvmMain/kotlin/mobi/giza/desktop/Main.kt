@@ -51,6 +51,7 @@ import androidx.compose.ui.window.Tray
 import androidx.compose.ui.window.rememberTrayState
 import java.awt.SystemTray
 import mobi.giza.compose.GizaRuntime
+import mobi.giza.compose.network.startPlatformNat64PrefixMonitoring
 import mobi.giza.compose.PlatformContext
 import mobi.giza.compose.defaultGizaDir
 import mobi.giza.compose.security.DesktopKeyStoreBootstrap
@@ -172,9 +173,11 @@ fun main() = application {
                     // subscription; a desktop process is not suspended, so it keeps them for as
                     // long as it runs. docs/notifications-and-background-sync.md, Phase 8.
                     AppLifecycle.keepConnected(AppLifecycle.KEEP_DESKTOP)
+                    val platformContext = PlatformContext(appDir)
+                    startPlatformNat64PrefixMonitoring(platformContext)
                     GizaRuntime.getOrCreate {
                         GizaRuntime(
-                            gizaGlobal = GizaGlobal(platformContext = PlatformContext(appDir)),
+                            gizaGlobal = GizaGlobal(platformContext = platformContext),
                             phoenixGlobal = PhoenixGlobal(
                                 ctx = fr.acinq.phoenix.utils.PlatformContext(applicationDir = appDir),
                             ),

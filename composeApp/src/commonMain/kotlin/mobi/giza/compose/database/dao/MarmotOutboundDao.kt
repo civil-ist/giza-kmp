@@ -457,7 +457,7 @@ abstract class MarmotOutboundDao(
             // `deliveryWelcome` swallows what it catches and reports it as a
             // transcript line instead, so its answer is what says whether this peer
             // was reached -- a runCatching here would see nothing to catch.
-            val delivered = deliveryWelcome(
+            val outcome = deliveryWelcome(
                 chatRoomId = localChatRoom.chatRoom.id,
                 userPublicKey = localChatRoom.chatRoom.userPublicKey,
                 welcomeBytes = welcomeBytes,
@@ -466,7 +466,7 @@ abstract class MarmotOutboundDao(
                 createdAt = Clock.System.now()
             )
 
-            if (!delivered) {
+            if (outcome == WelcomeDeliveryOutcome.FAILED) {
                 logger.e("Failed to deliver the welcome to $peerPublicKey")
                 notAdded.add(peerPublicKey)
             }
@@ -1268,15 +1268,21 @@ abstract class MarmotOutboundDao(
         }
     }
 
+    enum class WelcomeDeliveryOutcome {
+        /** Newly queued the Welcome `GiftWrapPayload` for delivery. */
+        QUEUED,
+        /** Deterministic Welcome `GiftWrapPayload` was already queued by an earlier attempt. */
+        ALREADY_QUEUED,
+        /** Failed to queue the Welcome `GiftWrapPayload`; caller must leave follow-through retryable. */
+        FAILED,
+    }
+
     /**
      * Put the invitee's Welcome on the outbound queue.
      *
-     * Returns whether it got there. The caller cannot see that any other way -- the
-     * body swallows what it catches, deliberately, because on the deferred path this
-     * runs from a relay acknowledgement with no invite screen left to fail back to.
-     * What replaced reporting nothing at all is the [ChatMessage.TYPE_MEMBER_INVITE_FAILED]
-     * line written below, which outlives the screen and is the only account of a
-     * Welcome that never went out.
+     * Returns a [WelcomeDeliveryOutcome] distinguishing newly queued, already queued (idempotent
+     * retry), and failed delivery so deferred commit follow-through never marks a failed Welcome
+     * delivery as completed (M10).
      */
     suspend fun deliveryWelcome(
         chatRoomId: HexKey,
@@ -1285,7 +1291,7 @@ abstract class MarmotOutboundDao(
         peerKeyPackageEventId: HexKey,
         relays: List<String>,
         createdAt: Instant
-    ): Boolean {
+    ): WelcomeDeliveryOutcome {
         try {
             val welcomeBase64 = Base64.encode(
                 source = welcomeBytes
@@ -1323,7 +1329,7 @@ abstract class MarmotOutboundDao(
             // duplicate-key error or emit a false failure announcement.
             if (database.giftWrapPayloadDao().getById(welcomeEventId) != null) {
                 logger.d("Welcome payload $welcomeEventId already queued; skipping duplicate insert")
-                return false
+                return WelcomeDeliveryOutcome.ALREADY_QUEUED
             }
 
             database.giftWrapPayloadDao().insert(
@@ -1345,36 +1351,23 @@ abstract class MarmotOutboundDao(
             // missing key package or profile cost the line and not just the name.
             // `inviteMember` writes it when the invite is made instead; what this
             // function still owes the room is the failure below.
-            database.marmotKeyPackageDao().getMarmotKeyPackageById(peerKeyPackageEventId)?.let { marmotKeyPackage ->
-                // The group's signed work, offered to the member being invited.
-                // Nothing else will ever show it to them: MLS gives a joiner no
-                // history, and a group-signed event never travels -- every device
-                // derives it from a session it took part in, or does without. See
-                // docs/member-chronicle.md.
-                //
-                // **Queued behind the Welcome is not delivered after it.** These
-                // are different transports -- a relay-borne gift wrap and a
-                // kind:445 -- with no ordering between them, and a page that
-                // arrives before the invitee has processed their Welcome is from
-                // an epoch ahead of theirs and is dropped outright rather than
-                // deferred. So this is a latency optimisation and not the
-                // mechanism: what recovers it is the invitee asking for
-                // themselves once they are in, which `ChronicleManager.requestIfEmpty`
-                // does on their first open of the room.
-                //
-                // A push that does not land is therefore the ordinary case rather
-                // than an error, and nothing here reports one to the inviter. It
-                // is inside this function's catch for that reason, alongside the
-                // Welcome it rides behind.
-                ChronicleManager.sendTo(
-                    database = database,
-                    chatRoomId = chatRoomId,
-                    userPublicKey = userPublicKey,
-                    recipient = marmotKeyPackage.publicKey,
-                )
+            runCatching {
+                database.marmotKeyPackageDao().getMarmotKeyPackageById(peerKeyPackageEventId)?.let { marmotKeyPackage ->
+                    // Best-effort chronicle push; once GiftWrapPayload is inserted above, the
+                    // Welcome is durably queued and a chronicle push hiccup must not report
+                    // Welcome delivery as failed.
+                    ChronicleManager.sendTo(
+                        database = database,
+                        chatRoomId = chatRoomId,
+                        userPublicKey = userPublicKey,
+                        recipient = marmotKeyPackage.publicKey,
+                    )
+                }
+            }.onFailure { err ->
+                logger.w("Best-effort chronicle push behind Welcome failed (Welcome remains queued): ${err.message}")
             }
 
-            return true
+            return WelcomeDeliveryOutcome.QUEUED
         } catch (e: Throwable) {
             logger.e("Failed to deliver welcome:", e)
 
@@ -1392,7 +1385,7 @@ abstract class MarmotOutboundDao(
                 )
             }.onFailure { logger.e("Failed to record the undelivered welcome:", it) }
 
-            return false
+            return WelcomeDeliveryOutcome.FAILED
         }
     }
 

@@ -261,7 +261,7 @@ val GENESIS_AT = Instant.fromEpochMilliseconds(1231006505000L)
         UnsignedNostrEvent::class,
         Zap::class
     ],
-    version = 58,
+    version = 59,
     autoMigrations = [
         // v2 only adds the DkgSession/DkgParticipantMessage tables, so Room can
         // generate the migration itself — nothing existing changes shape.
@@ -601,6 +601,10 @@ val GENESIS_AT = Instant.fromEpochMilliseconds(1231006505000L)
         // v58 adds the authenticated `DatabaseStateEpoch` singleton table for monotonic live
         // MLS/FROST state rollback protection (H3) and acts as a v57 downgrade barrier.
         AutoMigration(from = 57, to = 58),
+        // v59 adds nullable `MarmotCommitResult.rejectedObligationBytes` so a commit rejected by
+        // relays in scope can still recover its pending MLS state if a relay later echoes the
+        // exact signed commit event (M9). Encrypted at rest under the database DEK.
+        AutoMigration(from = 58, to = 59),
     ]
 )
 @ConstructedBy(GizaDatabaseConstructor::class)
