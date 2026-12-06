@@ -1413,4 +1413,215 @@ class DatabaseStateRollbackJvmTest {
             }
         }
     }
+
+    @Test
+    fun `H3 - Round 4 P1 #1 interrupted quarantine recovery resumes verified WAL and VACUUM scrub before retiring C and fails closed under busy reader`() = runBlocking<Unit> {
+        val appDir = newDir("giza-h3-interrupted-scrub-recovery")
+        val dirPath = appDir.absolutePath.toPath()
+        JvmKeyStore.unlock("h3-scrub-recovery-passphrase".toCharArray(), appDir)
+        val user = "e5".repeat(32)
+        val roomId = "e6".repeat(32)
+        val sessionId = "e7".repeat(32)
+        val secretNonce = "7f6e5d4c".repeat(8)
+        var anchorId = ""
+        var rawLiveNonceCiphertext = ""
+
+        // 1. Seed DB at epoch 1 with a live FROST signing session and capture its raw encrypted nonce ciphertext.
+        openPersistent(appDir).let { db ->
+            try {
+                seedRoomAndUser(db, user, roomId)
+                val now = Instant.fromEpochSeconds(1_700_000_100L)
+                db.frostSigningSessionDao().upsertSessionAndItems(
+                    FrostSigningSession(
+                        id = sessionId,
+                        chatRoomId = roomId,
+                        coordinatorPublicKey = user,
+                        userPublicKey = user,
+                        dkgSessionId = "dkg-scrub",
+                        threshold = 2,
+                        participantCount = 3,
+                        signerId = 0,
+                        stage = FrostSigningStage.COLLECTING_PARTIAL_SIGNATURES,
+                        signerIds = "0,1",
+                        signApprovedAt = now,
+                        createdAt = now,
+                        updatedAt = now,
+                    ),
+                    listOf(
+                        FrostSigningItem(
+                            sessionId = sessionId,
+                            itemIndex = 0,
+                            eventId = "e8".repeat(32),
+                            unsignedEventJson = """{"kind":1,"content":"scrub-test"}""",
+                            nonceRandom = secretNonce,
+                            aggregatedNonce = "e9".repeat(66),
+                        ),
+                    ),
+                )
+                anchorId = assertNotNull(db.secretCipherHolder.currentAnchorIdForTest())
+                rawLiveNonceCiphertext = db.rawFrostSigningSessionDao().getItems(sessionId).single().nonceRandom
+                assertTrue(DatabaseSecretCipher.isEncryptedText(rawLiveNonceCiphertext))
+            } finally {
+                db.close()
+            }
+        }
+
+        // 2. Open a concurrent reader BEFORE step 2 commits so SQLite keeps the pre-wipe page in
+        //    main aux.db and the wiped epoch-2 commit in aux.db-wal (preventing db.close() from
+        //    auto-checkpointing the WAL, simulating a crash right after SQLite COMMIT and before
+        //    checkpoint/VACUUM or platform retirement!).
+        val busyReader = BundledSQLiteDriver().open(File(appDir, "aux.db").absolutePath)
+        try {
+            busyReader.execSQL("BEGIN")
+            busyReader.prepare("SELECT COUNT(*) FROM `ChatRoom`").use { stmt -> stmt.step() }
+
+            openPersistent(appDir).let { db ->
+                try {
+                    db.useWriterConnection { tx ->
+                        tx.immediateTransaction {
+                            db.withMonotonicStateAdvance {
+                                val s = assertNotNull(db.frostSigningSessionDao().getSessionById(sessionId))
+                                val items = db.frostSigningSessionDao().getItems(sessionId)
+                                db.frostSigningSessionDao().upsertSessionAndItems(
+                                    s.copy(stage = FrostSigningStage.FAILED, failureReason = "interrupted"),
+                                    items.map { it.copy(nonceRandom = "") },
+                                )
+                            }
+                        }
+                    }
+                    assertEquals(
+                        PlatformStateEpochSnapshot(committedEpoch = 1L, pendingEpoch = 2L),
+                        loadPlatformStateEpoch(anchorId, dirPath, KeyStoreNames.KEY_NO_AUTH),
+                    )
+                } finally {
+                    db.close()
+                }
+            }
+
+            fun diskLatin1(): String = appDir.listFiles().orEmpty()
+                .filter { it.name.startsWith("aux.db") && it.isFile }
+                .joinToString("") { it.readBytes().toString(Charsets.ISO_8859_1) }
+
+            // Confirm the pre-wipe ciphertext still lingers on disk (main aux.db / WAL) prior to scrub!
+            assertTrue(
+                rawLiveNonceCiphertext in diskLatin1(),
+                "Pre-wipe ciphertext must still reside in un-scrubbed aux.db/WAL prior to recovery scrub",
+            )
+
+            // 3. While busyReader still holds its read transaction, reopening MUST fail closed
+            //    WITHOUT retiring platform epoch 1!
+            openPersistent(appDir).let { blocked ->
+                try {
+                    assertFailsWith<DatabaseSecretKeyException> {
+                        blocked.frostSigningSessionDao().getSessionById(sessionId)
+                    }
+                } finally {
+                    blocked.close()
+                }
+            }
+            assertEquals(
+                PlatformStateEpochSnapshot(committedEpoch = 1L, pendingEpoch = 2L),
+                loadPlatformStateEpoch(anchorId, dirPath, KeyStoreNames.KEY_NO_AUTH),
+                "Busy-reader scrub failure must NOT retire platform epoch 1",
+            )
+        } finally {
+            runCatching { busyReader.execSQL("ROLLBACK") }
+            busyReader.close()
+        }
+
+        // 4. Once busy reader releases, reopen resumes verified WAL+VACUUM scrub, removes residual
+        //    pre-wipe ciphertext from all aux.db* files on disk, and retires epoch 1 to steady 2!
+        openPersistent(appDir).let { recovered ->
+            try {
+                assertEquals("", recovered.frostSigningSessionDao().getItems(sessionId).single().nonceRandom)
+                assertEquals(2L, recovered.secretCipherHolder.currentCommittedStateEpoch())
+                assertEquals(
+                    PlatformStateEpochSnapshot(committedEpoch = 2L, pendingEpoch = null),
+                    loadPlatformStateEpoch(anchorId, dirPath, KeyStoreNames.KEY_NO_AUTH),
+                )
+            } finally {
+                recovered.close()
+            }
+        }
+        val postScrubDisk = appDir.listFiles().orEmpty()
+            .filter { it.name.startsWith("aux.db") && it.isFile }
+            .joinToString("") { it.readBytes().toString(Charsets.ISO_8859_1) }
+        assertFalse(
+            rawLiveNonceCiphertext in postScrubDisk,
+            "Verified recovery scrub must purge residual pre-wipe ciphertext from all aux.db* files on disk",
+        )
+    }
+
+    @Test
+    fun `H3 - Round 4 P1 #2 two-holder stale-epoch nested write fails closed and never regresses steady JVM epoch anchor`() = runBlocking<Unit> {
+        val appDir = newDir("giza-h3-two-holder-stale-epoch")
+        val dirPath = appDir.absolutePath.toPath()
+        JvmKeyStore.unlock("h3-two-holder-passphrase".toCharArray(), appDir)
+        val user = "f5".repeat(32)
+        val roomId = "f6".repeat(32)
+
+        val dbA = openPersistent(appDir)
+        val dbB = openPersistent(appDir)
+        try {
+            seedRoomAndUser(dbA, user, roomId)
+            // Initialize both holders at epoch 1.
+            assertNotNull(dbA.chatRoomDao().findChatRoomById(roomId))
+            assertNotNull(dbB.chatRoomDao().findChatRoomById(roomId))
+            val anchorId = assertNotNull(dbA.secretCipherHolder.currentAnchorIdForTest())
+            assertEquals(1L, dbA.secretCipherHolder.currentCommittedStateEpoch())
+            assertEquals(1L, dbB.secretCipherHolder.currentCommittedStateEpoch())
+
+            // 1. Holder A commits MLS state at epoch 2 (steady JVM anchor = 2, pending = null).
+            val stateFromA = ByteArray(32) { 0x41 }
+            RoomMlsGroupStateStore(dbA).save(roomId, stateFromA)
+            assertEquals(2L, dbA.secretCipherHolder.currentCommittedStateEpoch())
+            assertEquals(
+                PlatformStateEpochSnapshot(committedEpoch = 2L, pendingEpoch = null),
+                loadPlatformStateEpoch(anchorId, dirPath, KeyStoreNames.KEY_NO_AUTH),
+            )
+
+            // 2. Direct beginPlatformStateEpochAdvance(1 -> 2) against steady 2 MUST fail closed (no anchor regression!).
+            assertFailsWith<DatabaseStateRollbackException> {
+                beginPlatformStateEpochAdvance(
+                    anchorId = anchorId,
+                    committedEpoch = 1L,
+                    nextEpoch = 2L,
+                    dir = dirPath,
+                    keyName = KeyStoreNames.KEY_NO_AUTH,
+                )
+            }
+            assertEquals(
+                PlatformStateEpochSnapshot(committedEpoch = 2L, pendingEpoch = null),
+                loadPlatformStateEpoch(anchorId, dirPath, KeyStoreNames.KEY_NO_AUTH),
+            )
+
+            // 3. Holder B (still cached at epoch 1 with stagedStateEpoch == null) attempts a nested
+            //    @Transaction write -> MUST fail closed BEFORE executing its block, never reusing epoch 2
+            //    and never regressing the JVM anchor back to [1, 2]!
+            var holderBBlockExecuted = false
+            assertFailsWith<DatabaseStateRollbackException> {
+                dbB.useWriterConnection { tx ->
+                    tx.immediateTransaction {
+                        dbB.withMonotonicStateAdvance {
+                            holderBBlockExecuted = true
+                            RoomMlsGroupStateStore(dbB).save(roomId, ByteArray(32) { 0x42 })
+                        }
+                    }
+                }
+            }
+            assertFalse(holderBBlockExecuted, "Stale holder B must fail closed before executing its write block")
+            assertEquals(
+                PlatformStateEpochSnapshot(committedEpoch = 2L, pendingEpoch = null),
+                loadPlatformStateEpoch(anchorId, dirPath, KeyStoreNames.KEY_NO_AUTH),
+            )
+            assertEquals(
+                stateFromA.joinToString("") { "%02x".format(it) },
+                dbA.chatRoomDao().getMlsGroupState(roomId),
+                "Holder A's committed MLS state must remain untouched",
+            )
+        } finally {
+            dbB.close()
+            dbA.close()
+        }
+    }
 }

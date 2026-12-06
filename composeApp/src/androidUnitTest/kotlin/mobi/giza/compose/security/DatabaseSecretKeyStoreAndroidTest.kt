@@ -245,6 +245,11 @@ class DatabaseSecretKeyStoreAndroidTest {
             assertFailsWith<DatabaseStateRollbackException> {
                 beginPlatformStateEpochAdvance(anchorId, committedEpoch = 1L, nextEpoch = 2L, dir = dirPath, keyName = "key")
             }
+            // Regressing steady N+1 (3) back to [N, N+1] ([2, 3]) MUST also fail closed without re-creating alias 2!
+            assertFailsWith<DatabaseStateRollbackException> {
+                beginPlatformStateEpochAdvance(anchorId, committedEpoch = 2L, nextEpoch = 3L, dir = dirPath, keyName = "key")
+            }
+            assertEquals(setOf("giza_db_epoch_${anchorId}_3"), aliases)
             assertFailsWith<DatabaseStateRollbackException> {
                 commitPlatformStateEpochAdvance(anchorId, committedEpoch = 2L, dir = dirPath, keyName = "key")
             }

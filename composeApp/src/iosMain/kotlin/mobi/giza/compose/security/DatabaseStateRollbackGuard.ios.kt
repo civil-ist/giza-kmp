@@ -82,14 +82,14 @@ internal actual fun beginPlatformStateEpochAdvance(
     val account = iosEpochAccountFor(anchorId)
     val existing = IosStorageHardening.readDeviceOnlyStateEpoch(account)?.let(::decodeIosStateEpoch)
     if (existing != null) {
-        val highest = existing.pendingEpoch ?: existing.committedEpoch
-        if (highest > nextEpoch) {
-            throw DatabaseStateRollbackException(
-                "iOS Keychain state epoch ($highest) is ahead of requested advance ($nextEpoch)",
-            )
-        }
         if (existing.committedEpoch == committedEpoch && existing.pendingEpoch == nextEpoch) {
             return
+        }
+        if (existing.committedEpoch != committedEpoch || existing.pendingEpoch != null) {
+            throw DatabaseStateRollbackException(
+                "iOS Keychain state epoch (committed=${existing.committedEpoch}, pending=${existing.pendingEpoch}) " +
+                    "cannot stage non-contiguous advance [$committedEpoch, $nextEpoch]",
+            )
         }
     }
     IosStorageHardening.writeDeviceOnlyStateEpoch(

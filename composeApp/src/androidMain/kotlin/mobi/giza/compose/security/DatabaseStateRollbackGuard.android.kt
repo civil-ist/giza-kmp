@@ -155,10 +155,13 @@ internal actual fun beginPlatformStateEpochAdvance(
         val backend = activeAndroidStateEpochBackend()
         val prefix = epochPrefixFor(anchorId)
         val existing = parseEpochs(prefix, backend.listAliasesWithPrefix(prefix))
-        if (existing.isNotEmpty() && existing.last() > nextEpoch) {
-            throw DatabaseStateRollbackException(
-                "AndroidKeyStore state epoch (${existing.last()}) is ahead of requested advance ($nextEpoch)",
-            )
+        if (existing.isNotEmpty()) {
+            val max = existing.last()
+            if (max > nextEpoch || (max == nextEpoch && committedEpoch !in existing)) {
+                throw DatabaseStateRollbackException(
+                    "AndroidKeyStore state epoch ($existing) is already at or ahead of requested advance [$committedEpoch, $nextEpoch]",
+                )
+            }
         }
         // Keep committedEpoch alias alive while staging nextEpoch so a pre-SQLite-commit crash
         // retains [committedEpoch, nextEpoch].

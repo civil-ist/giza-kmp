@@ -81,14 +81,14 @@ internal actual fun beginPlatformStateEpochAdvance(
             val map = readJvmStateEpochMapOrEmpty(dir, keyName).toMutableMap()
             val existing = map[anchorId]
             if (existing != null) {
-                val highest = existing.pendingEpoch ?: existing.committedEpoch
-                if (highest > nextEpoch) {
-                    throw DatabaseStateRollbackException(
-                        "JVM state epoch ($highest) is ahead of requested advance ($nextEpoch)",
-                    )
-                }
                 if (existing.committedEpoch == committedEpoch && existing.pendingEpoch == nextEpoch) {
                     return@withDatabaseKeyDirectoryLock
+                }
+                if (existing.committedEpoch != committedEpoch || existing.pendingEpoch != null) {
+                    throw DatabaseStateRollbackException(
+                        "JVM state epoch (committed=${existing.committedEpoch}, pending=${existing.pendingEpoch}) " +
+                            "cannot stage non-contiguous advance [$committedEpoch, $nextEpoch]",
+                    )
                 }
             }
             map[anchorId] = PlatformStateEpochSnapshot(committedEpoch = committedEpoch, pendingEpoch = nextEpoch)

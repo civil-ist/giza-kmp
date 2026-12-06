@@ -1,6 +1,8 @@
 package mobi.giza.compose.security
 
 import androidx.sqlite.SQLiteConnection
+import androidx.sqlite.execSQL
+import mobi.giza.compose.database.crypto.DatabaseSecretMigration
 import mobi.giza.compose.database.model.DatabaseStateEpoch
 import okio.Path
 
@@ -181,6 +183,14 @@ internal object DatabaseStateRollbackVerifier {
         // the pre-commit snapshot (which would resurrect wiped FROST nonces / MLS ratchets).
         // Therefore any dbEpoch != pending MUST fail closed (H3).
         if (dbEpoch == pending) {
+            // SQLite committed C+1 (either a normal advance or an interrupted quarantine recovery)
+            // and crashed before platform retired C. Always run verified WAL+VACUUM scrubbing
+            // BEFORE retiring C so an interrupted quarantine recovery or nonce-wipe commit cannot
+            // leave residual secret bytes in freed pages or WAL, and a busy reader fails closed
+            // without retiring C (H3).
+            DatabaseSecretMigration.checkpointTruncateOrThrow(connection)
+            connection.execSQL("VACUUM")
+            DatabaseSecretMigration.checkpointTruncateOrThrow(connection)
             commitPlatformStateEpochAdvance(anchorId, pending, keySource.directory, keySource.keyName)
             return pending
         }

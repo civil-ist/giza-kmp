@@ -229,9 +229,11 @@ class DatabaseSecretCipherHolder(
                     if (!DatabaseStateEpochAuth.verifyMac(activeCipher, currentAnchorId, dbRow.epoch, dbRow.stateMac)) {
                         throw DatabaseStateRollbackException("DatabaseStateEpoch MAC verification failed inside transaction")
                     }
-                    if (dbRow.epoch != baseEpoch && dbRow.epoch != targetEpoch) {
+                    val allowExistingTarget = stagedStateEpoch == targetEpoch
+                    if (dbRow.epoch != baseEpoch && !(allowExistingTarget && dbRow.epoch == targetEpoch)) {
                         throw DatabaseStateRollbackException(
-                            "Live database state epoch mismatch inside transaction: dbEpoch=${dbRow.epoch}, expected=$baseEpoch..$targetEpoch",
+                            "Live database state epoch mismatch inside transaction: dbEpoch=${dbRow.epoch}, expected=$baseEpoch" +
+                                if (allowExistingTarget) "..$targetEpoch" else "",
                         )
                     }
                     val out = withContext(advanceCtx) { block() }
