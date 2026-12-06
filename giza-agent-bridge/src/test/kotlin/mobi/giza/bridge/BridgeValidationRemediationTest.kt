@@ -924,10 +924,12 @@ class BridgeValidationRemediationTest {
             )
 
             val order = CopyOnWriteArrayList<String>()
+            val normalizedStateDir = dir.normalize()
             val historyDir = dir.resolve(BridgeMessageHistoryStore.HISTORY_DIR_NAME).normalize()
             BridgeDurableFiles.onDirectoryFsyncedForTest = { syncedDir ->
-                if (syncedDir.normalize() == historyDir) {
-                    order += "history-dir-fsync"
+                when (syncedDir.normalize()) {
+                    normalizedStateDir -> order += "state-dir-fsync"
+                    historyDir -> order += "history-dir-fsync"
                 }
             }
             engine.historyStore.onAppendSyncedForTest = { _, dirFsynced ->
@@ -937,17 +939,69 @@ class BridgeValidationRemediationTest {
                 order += "outbox-updated"
             }
 
+            // First ever message on a fresh profile (no `message-history/` directory yet):
+            // must fsync parent `stateDir` on directory creation, fsync `historyDir` for both
+            // `meta.json` AND the new shard, and force the shard strictly before outbox removal.
             val accepted = engine.flushPendingPublishes()
             assertEquals(1, accepted)
-            val dirFsyncIdx = order.indexOf("history-dir-fsync")
+            val stateDirFsyncIdx = order.indexOf("state-dir-fsync")
+            val historyDirFsyncCount = order.count { it == "history-dir-fsync" }
+            val lastHistoryDirFsyncIdx = order.lastIndexOf("history-dir-fsync")
             val shardSyncIdx = order.indexOf("shard-synced:true")
             val outboxUpdateIdx = order.indexOf("outbox-updated")
-            assertTrue(dirFsyncIdx >= 0, "New shard creation must fsync message-history directory: $order")
+            assertTrue(stateDirFsyncIdx >= 0, "Creating message-history/ must fsync parent stateDir: $order")
+            assertTrue(
+                historyDirFsyncCount >= 2,
+                "Expected historyDir fsync for both meta.json and new shard creation: $order",
+            )
             assertTrue(shardSyncIdx >= 0, "JSONL append must force shard to disk: $order")
             assertTrue(outboxUpdateIdx >= 0, "Outbox must update after history persistence: $order")
             assertTrue(
-                dirFsyncIdx < outboxUpdateIdx && shardSyncIdx < outboxUpdateIdx,
-                "Shard + history directory fsync must complete strictly before outbox removal: $order",
+                stateDirFsyncIdx < shardSyncIdx &&
+                    lastHistoryDirFsyncIdx < outboxUpdateIdx &&
+                    shardSyncIdx < outboxUpdateIdx,
+                "Parent stateDir fsync, shard force, and historyDir fsync must all complete strictly before outbox removal: $order",
+            )
+
+            // Second room shard when meta.json ALREADY exists: proves new-shard creation itself
+            // fsyncs `historyDir` (without relying on persistMeta()) before outbox removal.
+            order.clear()
+            val roomId2 = "34".repeat(32)
+            val groupEv2 = NostrSignerInternal(KeyPair()).sign(
+                EventTemplate<Event>(
+                    createdAt = now + 1,
+                    kind = GroupEvent.KIND,
+                    tags = arrayOf(arrayOf("h", roomId2)),
+                    content = "ciphertext-history-order-2",
+                ),
+            )
+            engine.stateStore.enqueuePendingPublish(
+                StoredOutboundPublish(
+                    eventId = groupEv2.id,
+                    eventJson = groupEv2.toJson(),
+                    relays = listOf("wss://relay.example.com"),
+                    isProtocolEvent = false,
+                    outboundSchemaVersion = StoredOutboundPublish.OUTBOUND_SCHEMA_VERSION_CLASSIFIED,
+                    historyMessage = BridgeStoredMessage(
+                        roomId = roomId2,
+                        routingId = roomId2,
+                        isDm = false,
+                        eventId = "f0".repeat(32),
+                        senderPubkey = agentHex,
+                        createdAt = now + 1,
+                        text = "durable-order-message-room-2",
+                    ),
+                ),
+            )
+            order.clear()
+            assertEquals(1, engine.flushPendingPublishes())
+            val room2HistoryDirIdx = order.indexOf("history-dir-fsync")
+            val room2ShardIdx = order.indexOf("shard-synced:true")
+            val room2OutboxIdx = order.indexOf("outbox-updated")
+            assertTrue(
+                room2HistoryDirIdx >= 0 && room2ShardIdx >= 0 && room2OutboxIdx >= 0 &&
+                    room2HistoryDirIdx < room2OutboxIdx && room2ShardIdx < room2OutboxIdx,
+                "New shard creation with existing meta.json must independently fsync historyDir before outbox removal: $order",
             )
             engine.stop()
         } finally {
@@ -1060,6 +1114,51 @@ class BridgeValidationRemediationTest {
             )
             assertTrue(
                 engine.historyStore.query(roomId = roomId, nowEpochSec = now).messages.isEmpty(),
+            )
+
+            // Also verify replay-time (in-process post-startup) purge inside flushPendingPublishes()
+            // without a restart: enqueue an expired disappearing row into the live running engine
+            // and confirm flushPendingPublishes() purges it during an ongoing relay outage.
+            val replaySecretText = "REPLAY_TIME_EPHEMERAL_OUTBOX_SECRET_67890"
+            val replayGroupEv = NostrSignerInternal(KeyPair()).sign(
+                EventTemplate<Event>(
+                    createdAt = now - 60,
+                    kind = GroupEvent.KIND,
+                    tags = arrayOf(arrayOf("h", roomId), arrayOf("expiration", (now - 1).toString())),
+                    content = "ciphertext-expired-replay-outbound",
+                ),
+            )
+            engine.stateStore.enqueuePendingPublish(
+                StoredOutboundPublish(
+                    eventId = replayGroupEv.id,
+                    eventJson = replayGroupEv.toJson(),
+                    relays = listOf("wss://relay.example.com"),
+                    isProtocolEvent = false,
+                    outboundSchemaVersion = StoredOutboundPublish.OUTBOUND_SCHEMA_VERSION_CLASSIFIED,
+                    historyMessage = BridgeStoredMessage(
+                        roomId = roomId,
+                        routingId = roomId,
+                        isDm = false,
+                        eventId = "98".repeat(32),
+                        senderPubkey = agentHex,
+                        createdAt = now - 60,
+                        text = replaySecretText,
+                        expiresAt = now - 1,
+                    ),
+                ),
+            )
+            assertTrue(
+                Files.readString(dir.resolve("bridge-state.json")).contains(replaySecretText),
+                "Precondition: replay-time expired plaintext exists on disk before flush",
+            )
+            engine.flushPendingPublishes()
+            assertTrue(
+                engine.stateStore.pendingPublishes().isEmpty(),
+                "flushPendingPublishes() must drop replay-time expired disappearing rows during outage",
+            )
+            assertFalse(
+                Files.readString(dir.resolve("bridge-state.json")).contains(replaySecretText),
+                "Replay-time expired outbound plaintext must be purged from bridge-state.json on flush",
             )
             engine.stop()
         } finally {

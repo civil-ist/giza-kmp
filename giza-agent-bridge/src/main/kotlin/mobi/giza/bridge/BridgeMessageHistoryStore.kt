@@ -349,6 +349,7 @@ class BridgeMessageHistoryStore(
     }
 
     private fun ensureHistoryDir() {
+        var created = false
         if (Files.exists(historyDir, LinkOption.NOFOLLOW_LINKS)) {
             if (Files.isSymbolicLink(historyDir)) {
                 throw IllegalStateException("Message history directory is a symbolic link: $historyDir")
@@ -365,9 +366,15 @@ class BridgeMessageHistoryStore(
             }.onFailure {
                 Files.createDirectories(historyDir)
             }
+            created = true
         }
         runCatching {
             Files.setPosixFilePermissions(historyDir, PosixFilePermissions.fromString("rwx------"))
+        }
+        if (created) {
+            // Persist the new `message-history/` directory entry inside `stateDir` BEFORE writing
+            // meta/shards or removing the corresponding outbox recovery row in `bridge-state.json`.
+            BridgeDurableFiles.fsyncDirectoryBestEffort(stateDir)
         }
     }
 
