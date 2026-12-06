@@ -722,6 +722,158 @@ class BroadcastReceiptReconciliationJvmTest {
     }
 
     @Test
+    fun `M9 - crash during Welcome follow-through after recovery is resumable and superseded replacement commit B cannot be falsely marked published`(): Unit = runBlocking {
+        val chatRepository = DatabaseChatRepository(database, CoroutineScope(Dispatchers.Default))
+        val alice = KeyPair()
+        val alicePub = alice.pubKey.toHexKey()
+        val mlsRoomId = SharedKeyDerivation.marmotGroupId("02" + KeyPair().pubKey.toHexKey())
+
+        suspend fun seedMemberProfile(pub: String) {
+            val evId = pub.take(32).padEnd(64, 'd')
+            database.nostrEventDao().upsert(
+                NostrEvent(id = evId, pubKey = pub, kind = 0, tags = emptyArray(), content = "{}", sig = "0".repeat(128))
+            )
+            database.profileDao().upsert(Profile(publicKey = pub, userName = pub.take(8), nostrEventId = evId))
+        }
+        suspend fun makePeerPackage(peer: KeyPair): MarmotKeyPackage {
+            val pub = peer.pubKey.toHexKey()
+            seedMemberProfile(pub)
+            val kp = CurrentProfileGroupFactory.createKeyPackage(NostrSignerInternal(peer)).keyPackage
+            return MarmotKeyPackage(
+                id = pub,
+                publicKey = pub,
+                tlsEncodedMarmotKeyPackage = kp.toTlsBytes(),
+                profile = MarmotProfile.CURRENT.wireName,
+            )
+        }
+
+        seedMemberProfile(alicePub)
+        assertIs<MarmotGroupCreation.Outcome.Created>(
+            MarmotGroupCreation.create(
+                database = database,
+                chatRepository = chatRepository,
+                groupId = mlsRoomId,
+                name = "m9-superseded-room",
+                purpose = "Test M9 crash resume + superseded B",
+                adminPublicKeys = setOf(alicePub),
+                minimumAdmins = null,
+                userPublicKey = alicePub,
+                keyPair = alice,
+                profile = MarmotProfile.CURRENT,
+            )
+        )
+        val bob = KeyPair()
+        chatRepository.inviteMember(database.chatRoomDao().findChatRoomById(mlsRoomId)!!, bob.pubKey.toHexKey(), makePeerPackage(bob))
+        val routingId = database.marmotRoutingDao().activeRoutingIdFor(mlsRoomId)
+        assertEquals(1L, database.chatRoomDao().findChatRoomById(mlsRoomId)!!.chatRoom.toMlsGroup()!!.epoch)
+
+        // 1. Commit A invites Charlie (epoch 1 -> 2), then all in-scope relays reject it.
+        val charlie = KeyPair()
+        chatRepository.inviteMember(database.chatRoomDao().findChatRoomById(mlsRoomId)!!, charlie.pubKey.toHexKey(), makePeerPackage(charlie))
+        val commitA = database.nostrEventDao()
+            .getMLSGroupEvents(since = Instant.fromEpochSeconds(0), limit = 20)
+            .filter { it.kind == GroupEvent.KIND }
+            .single { ev ->
+                database.marmotCommitResultDao().getMarmotCommitRequestById(ev.id)?.peerKeyPackageEventId == charlie.pubKey.toHexKey()
+            }
+        val reqsA = database.broadcastNostrEventRequestDao().getBroadcastNostrEventRequestsByNostrEventId(commitA.id)
+        reqsA.forEach { repository.broadcastProcessed(it, BroadcastStatus.REJECTED, reason = "blocked: temp") }
+        assertTrue(database.marmotEngine.gate.canPrepareLocalCommit(routingId))
+
+        // 2. Replacement commit B invites Dave (epoch 1 -> 2) while group is still at epoch 1.
+        val dave = KeyPair()
+        chatRepository.inviteMember(database.chatRoomDao().findChatRoomById(mlsRoomId)!!, dave.pubKey.toHexKey(), makePeerPackage(dave))
+        val commitB = database.nostrEventDao()
+            .getMLSGroupEvents(since = Instant.fromEpochSeconds(0), limit = 20)
+            .filter { it.kind == GroupEvent.KIND }
+            .single { ev ->
+                database.marmotCommitResultDao().getMarmotCommitRequestById(ev.id)?.peerKeyPackageEventId == dave.pubKey.toHexKey()
+            }
+        val reqB = database.broadcastNostrEventRequestDao().getBroadcastNostrEventRequestsByNostrEventId(commitB.id).first()
+
+        // 3. Inject a transient failure during Welcome insert when commit A's echo arrives (P1 #6).
+        database.useWriterConnection { conn ->
+            conn.usePrepared(
+                "CREATE TEMP TRIGGER fail_m9_welcome_once " +
+                    "BEFORE INSERT ON GiftWrapPayload " +
+                    "BEGIN SELECT RAISE(ABORT, 'simulated-crash-before-welcome'); END"
+            ) { it.step() }
+        }
+        repository.saveNostrEvent(
+            nostrEvent = commitA,
+            relayURL = reqsA.first().relayURL,
+            synchronizationRelayURLs = listOf(reqsA.first().relayURL),
+            level = 0,
+            activeKeyPair = alice,
+        )
+        // Epoch 2 (Charlie) is installed, but because Welcome failed, A's snapshot was NOT scrubbed
+        // and A's viewedAt is still null so recovery can resume cleanly.
+        assertEquals(2L, database.chatRoomDao().findChatRoomById(mlsRoomId)!!.chatRoom.toMlsGroup()!!.epoch)
+        assertTrue(charlie.pubKey.toHexKey() in database.marmotEngine.groupManager.getGroup(routingId)!!.currentMemberIdentities())
+        assertNotNull(database.marmotCommitResultDao().getMarmotCommitRequestById(commitA.id)?.rejectedObligationBytes)
+        assertNull(database.marmotCommitResultDao().getMarmotCommitRequestById(commitA.id)?.viewedAt)
+
+        // Clear failure and replay commit A's echo: resumes idempotently, delivers Charlie's Welcome,
+        // marks A PUBLISHED, and only now scrubs A's snapshot.
+        database.useWriterConnection { conn ->
+            conn.usePrepared("DROP TRIGGER temp.fail_m9_welcome_once") { it.step() }
+        }
+        repository.saveNostrEvent(
+            nostrEvent = commitA,
+            relayURL = reqsA.first().relayURL,
+            synchronizationRelayURLs = listOf(reqsA.first().relayURL),
+            level = 0,
+            activeKeyPair = alice,
+        )
+        assertEquals(
+            BroadcastStatus.PUBLISHED,
+            database.broadcastNostrEventRequestDao().getBroadcastNostrEventRequestById(reqsA.first().id)?.status,
+        )
+        assertNotNull(database.marmotCommitResultDao().getMarmotCommitRequestById(commitA.id)?.viewedAt)
+        assertNull(database.marmotCommitResultDao().getMarmotCommitRequestById(commitA.id)?.rejectedObligationBytes)
+        val welcomesBeforeBOk = database.giftWrapPayloadDao().getAllGiftWrapUnsigned().count { it.chatRoomId == mlsRoomId && it.kind == 444 }
+        assertEquals(2, welcomesBeforeBOk, "Expected 2 Welcomes so far (Bob + Charlie)")
+
+        // 4. Now a relay replies OK true for superseded replacement commit B (P1 #7):
+        //    MUST NOT mark B PUBLISHED, MUST NOT record an accepted receipt for B, MUST NOT queue Dave's Welcome!
+        repository.broadcastProcessed(reqB, BroadcastStatus.PUBLISHED)
+        assertEquals(
+            BroadcastStatus.REJECTED,
+            database.broadcastNostrEventRequestDao().getBroadcastNostrEventRequestById(reqB.id)?.status,
+            "Superseded replacement commit B must become REJECTED, never PUBLISHED",
+        )
+        assertFalse(
+            database.broadcastNostrEventReceiptDao().hasAcceptedReceiptForEvent(commitB.id),
+            "Superseded replacement commit B must not record an accepted receipt",
+        )
+        assertEquals(
+            welcomesBeforeBOk,
+            database.giftWrapPayloadDao().getAllGiftWrapUnsigned().count { it.chatRoomId == mlsRoomId && it.kind == 444 },
+            "Superseded replacement commit B must NOT deliver Dave's Welcome",
+        )
+        assertNotNull(database.marmotCommitResultDao().getMarmotCommitRequestById(commitB.id)?.deletedAt)
+        assertNull(database.marmotCommitResultDao().getMarmotCommitRequestById(commitB.id)?.rejectedObligationBytes)
+        assertFalse(dave.pubKey.toHexKey() in database.marmotEngine.groupManager.getGroup(routingId)!!.currentMemberIdentities())
+
+        // Even an exact echo of superseded commit B must remain refused and not deliver Dave's Welcome.
+        repository.saveNostrEvent(
+            nostrEvent = commitB,
+            relayURL = reqB.relayURL,
+            synchronizationRelayURLs = listOf(reqB.relayURL),
+            level = 0,
+            activeKeyPair = alice,
+        )
+        assertEquals(
+            BroadcastStatus.REJECTED,
+            database.broadcastNostrEventRequestDao().getBroadcastNostrEventRequestById(reqB.id)?.status,
+        )
+        assertEquals(
+            welcomesBeforeBOk,
+            database.giftWrapPayloadDao().getAllGiftWrapUnsigned().count { it.chatRoomId == mlsRoomId && it.kind == 444 },
+        )
+    }
+
+    @Test
     fun `Low-4 - terminalBroadcastRequestIds emits on echo reconciliation and getInFlightBroadcastNostrEventRequestIds tracks pending and processing`() = runBlocking {
         val eventId = "3333aaaa".padEnd(64, '0')
         val (event, _, requests) = seedRoomAndOutboundMessage(

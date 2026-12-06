@@ -1012,12 +1012,13 @@ class AppRelaySecurityJvmTest {
             assertTrue(relayA.handleIncomingFrame(Frame.Text(noticePayload)))
             assertEquals(800L, budget.currentGlobalBytes())
 
-            // Relay B's reader MUST return promptly after its 50ms budget acquire timeout (dropping
-            // the frame rather than deadlocking indefinitely), without leaking any bytes.
-            val completed = withTimeout(1_000) {
+            // Relay B's reader MUST return promptly after its 50ms budget acquire timeout and return
+            // `false` (signaling session teardown + reconnect/subscription replay instead of silently
+            // dropping ordered events), without leaking any bytes (M3 / P1 #1).
+            val keepReading = withTimeout(1_000) {
                 relayB.handleIncomingFrame(Frame.Text(noticePayload))
             }
-            assertTrue(completed)
+            assertFalse(keepReading, "Budget timeout must return false to recycle session and replay subscriptions")
             assertEquals(800L, budget.currentGlobalBytes())
             assertEquals(0L, budget.currentRelayBytes(relayB.budgetRelayKey))
             assertTrue(synchronized(receivedB) { receivedB.isEmpty() })
@@ -1115,6 +1116,89 @@ class AppRelaySecurityJvmTest {
             assertEquals(2, pool.socketClients.size)
             assertTrue(publishResult.error is NetworkException)
             assertEquals("wss://r4.example.com", publishResult.relayUrl)
+        } finally {
+            pool.closePool()
+        }
+    }
+
+    @Test
+    fun `M3 - cold publishEvent resolves and pins sockets at collection time without reopening evicted clients`() = runTest {
+        val testDispatcher = UnconfinedTestDispatcher(testScheduler)
+        var nextId = 0
+        val connectedInstanceIds = mutableListOf<Int>()
+        val closedInstanceIds = mutableListOf<Int>()
+
+        class TrackedSocket(
+            val instanceId: Int,
+            override val socketUrl: String,
+        ) : NostrSocketClient {
+            override var autoReconnect: Boolean = false
+            private val _incoming = MutableSharedFlow<NostrIncomingMessage>(extraBufferCapacity = 16)
+            override val incomingMessages: SharedFlow<NostrIncomingMessage> = _incoming.asSharedFlow()
+            override suspend fun ensureSocketConnectionOrThrow() {
+                connectedInstanceIds += instanceId
+            }
+            override suspend fun close() {
+                closedInstanceIds += instanceId
+            }
+            override suspend fun sendMESSAGE(text: String, ensureSessionBeforeSend: Boolean) = Unit
+            override suspend fun sendREQ(subscriptionId: String, data: JsonObject) = Unit
+            override suspend fun sendCOUNT(data: JsonObject): String = "c"
+            override suspend fun sendCLOSE(subscriptionId: String) = Unit
+            override suspend fun sendEVENT(signedEvent: JsonObject) {
+                val id = signedEvent["id"]!!.jsonPrimitive.content
+                _incoming.emit(NostrIncomingMessage.OkMessage(eventId = id, success = true, message = ""))
+            }
+            override suspend fun sendAUTH(signedEvent: JsonObject) = Unit
+        }
+
+        val factory = object : NostrSocketClientFactory {
+            override fun create(
+                wssUrl: String,
+                incomingCompressionEnabled: Boolean,
+                onSocketConnectionOpened: SocketConnectionOpenedCallback?,
+                onSocketConnectionClosed: SocketConnectionClosedCallback?,
+                onSocketConnectionReopened: SocketConnectionReopenedCallback?,
+            ): NostrSocketClient = TrackedSocket(++nextId, wssUrl)
+        }
+        val pool = RelayPool(
+            nostrSocketClientFactory = factory,
+            cachingImportRepository = CachingImportRepository.NO_OP_CACHING_IMPORT_REPOSITORY,
+            scope = CoroutineScope(testDispatcher),
+            maxSocketClients = 2,
+        )
+        try {
+            val event = NostrEvent(
+                id = "77".repeat(32),
+                pubKey = "88".repeat(32),
+                kind = 1,
+                tags = emptyArray(),
+                content = "atomic-pin-check",
+                sig = "99".repeat(64),
+            )
+            // Pre-add r1 (instance 1) and obtain cold publish Flow BEFORE collecting.
+            pool.addRelaysIfMissing(setOf(RelayDTO(url = "wss://r1.example.com", read = false, write = true)))
+            val coldPublishFlow = pool.publishEvent(
+                nostrEvent = event,
+                relays = setOf(RelayDTO(url = "wss://r1.example.com", read = false, write = true)),
+            )
+
+            // Evict r1 (instance 1) before coldPublishFlow is collected by adding r2 and r3.
+            pool.addRelaysIfMissing(
+                setOf(
+                    RelayDTO(url = "wss://r2.example.com", read = false, write = true),
+                    RelayDTO(url = "wss://r3.example.com", read = false, write = true),
+                )
+            )
+            assertTrue(1 in closedInstanceIds, "Instance 1 (r1) should have been evicted and closed")
+
+            // Collecting coldPublishFlow MUST admit a fresh in-pool instance (not reopen closed instance 1)
+            // while staying within maxSocketClients == 2.
+            val result = coldPublishFlow.first()
+            assertNull(result.error)
+            assertFalse(1 in connectedInstanceIds, "Evicted zombie socket instance 1 must NEVER be reopened")
+            assertEquals(2, pool.socketClients.size)
+            assertTrue(pool.socketClients.any { it.socketUrl == "wss://r1.example.com" })
         } finally {
             pool.closePool()
         }

@@ -12,6 +12,9 @@ interface MarmotCommitResultDao {
     @Query("SELECT * FROM MarmotCommitResult WHERE id = :nostrEventId")
     suspend fun getMarmotCommitRequestById(nostrEventId: HexKey): MarmotCommitResult?
 
+    @Query("SELECT * FROM MarmotCommitResult WHERE obligationId = :obligationId LIMIT 1")
+    suspend fun getByObligationId(obligationId: HexKey): MarmotCommitResult?
+
     /**
      * Durably records that post-publish Welcome/invite follow-through for [nostrEventId] has
      * completed so neither a retry after a crash before `PUBLISHED` status persistence nor a
@@ -38,6 +41,12 @@ interface MarmotCommitResultDao {
     ): Int
 
     @Query(
+        "SELECT COUNT(*) FROM MarmotCommitResult " +
+            "WHERE chatRoomId = :chatRoomId AND rejectedObligationBytes IS NOT NULL"
+    )
+    suspend fun countRejectedObligationsForRoom(chatRoomId: HexKey): Int
+
+    @Query(
         "UPDATE MarmotCommitResult " +
             "SET rejectedObligationBytes = NULL, updatedAt = :updatedAt " +
             "WHERE chatRoomId = :chatRoomId AND rejectedObligationBytes IS NOT NULL"
@@ -45,6 +54,16 @@ interface MarmotCommitResultDao {
     suspend fun clearRejectedObligationBytesForRoom(
         chatRoomId: HexKey,
         updatedAt: Instant,
+    ): Int
+
+    @Query(
+        "UPDATE MarmotCommitResult " +
+            "SET deletedAt = :supersededAt, rejectedObligationBytes = NULL, updatedAt = :supersededAt " +
+            "WHERE id = :nostrEventId"
+    )
+    suspend fun markSuperseded(
+        nostrEventId: HexKey,
+        supersededAt: Instant,
     ): Int
 
     @Upsert

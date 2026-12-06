@@ -121,20 +121,53 @@ object RemoteMediaPolicy {
     /**
      * Extracts RFC 6052 NAT64 prefixes from IPv6 addresses returned by RFC 7050 resolution of
      * `ipv4only.arpa` (well-known IPv4 addresses `192.0.0.170` and `192.0.0.171`).
+     *
+     * Handles RFC 7050 §3.1 duplicate-WKA ambiguity: when a single IPv6 answer contains a
+     * well-known IPv4 address at multiple RFC 6052 prefix offsets (for example
+     * `2001:67d:c000:aa:0:0:c000:aa` matching both `/96` and `/32`), uses the companion WKA
+     * (`192.0.0.170` vs `192.0.0.171`) to disambiguate the true prefix length, and fails safe
+     * by emitting all matching candidate prefixes if no companion WKA is present.
      */
     fun detectNat64PrefixesFromIpv4OnlyArpa(resolvedIpv6Addresses: Collection<String>): List<Nat64Prefix> {
-        val detected = linkedSetOf<Nat64Prefix>()
         val lengths = listOf(96, 64, 56, 48, 40, 32)
+        // Collect every (prefix, wkaLastOctet) match per address and across the full response set.
+        val perAddressMatches = mutableListOf<List<Pair<Nat64Prefix, Int>>>()
+        val wkasSeenByPrefix = linkedMapOf<Nat64Prefix, MutableSet<Int>>()
+
         for (raw in resolvedIpv6Addresses) {
             val cleaned = raw.trim().removePrefix("[").removeSuffix("]")
             val hextets = parseIpv6Hextets(cleaned) ?: continue
             val bytes = hextetsToBytes(hextets)
+            val matches = mutableListOf<Pair<Nat64Prefix, Int>>()
             for (len in lengths) {
                 if (len != 96 && (bytes[8].toInt() and 0xff) != 0) continue
                 val ipv4 = extractRfc6052Ipv4(bytes, len)
                 if (ipv4[0] == 192 && ipv4[1] == 0 && ipv4[2] == 0 && (ipv4[3] == 170 || ipv4[3] == 171)) {
-                    detected += Nat64Prefix(bytes.copyOfRange(0, len / 8), len)
-                    break
+                    val prefix = Nat64Prefix(bytes.copyOfRange(0, len / 8), len)
+                    matches += prefix to ipv4[3]
+                    wkasSeenByPrefix.getOrPut(prefix) { mutableSetOf() }.add(ipv4[3])
+                }
+            }
+            if (matches.isNotEmpty()) {
+                perAddressMatches += matches
+            }
+        }
+
+        val detected = linkedSetOf<Nat64Prefix>()
+        for (matches in perAddressMatches) {
+            if (matches.size == 1) {
+                detected += matches[0].first
+            } else {
+                // Duplicate WKA in one address: prefer any prefix confirmed by BOTH WKAs (170 & 171);
+                // if no companion WKA was returned to disambiguate, retain all matching candidates
+                // so a shorter true prefix (e.g. /32) can never be masked by a coincidental /96 match.
+                val confirmedByBothWkas = matches
+                    .map { it.first }
+                    .filter { prefix -> (wkasSeenByPrefix[prefix]?.size ?: 0) >= 2 }
+                if (confirmedByBothWkas.isNotEmpty()) {
+                    detected.addAll(confirmedByBothWkas)
+                } else {
+                    matches.forEach { (prefix, _) -> detected += prefix }
                 }
             }
         }

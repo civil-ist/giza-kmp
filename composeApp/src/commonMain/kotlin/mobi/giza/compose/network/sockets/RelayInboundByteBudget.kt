@@ -104,17 +104,36 @@ internal class RelayInboundByteBudget(
             return AcquireResult.Oversized
         }
 
-        val acquired: Lease? = if (timeout != null) {
-            withTimeoutOrNull(timeout) {
-                acquireLoop(relayKey, reservedBytes)
+        var lateAcquiredLease: Lease? = null
+        val acquired: Lease? = try {
+            if (timeout != null) {
+                withTimeoutOrNull(timeout) {
+                    acquireLoop(relayKey, reservedBytes) { lease ->
+                        lateAcquiredLease = lease
+                    }
+                }
+            } else {
+                acquireLoop(relayKey, reservedBytes) { lease ->
+                    lateAcquiredLease = lease
+                }
             }
-        } else {
-            acquireLoop(relayKey, reservedBytes)
+        } catch (e: CancellationException) {
+            // Release any lease reserved inside mutex.withLock right before external cancellation.
+            lateAcquiredLease?.release()
+            throw e
         }
-        return if (acquired != null) AcquireResult.Acquired(acquired) else AcquireResult.TimedOut
+        if (acquired != null) return AcquireResult.Acquired(acquired)
+        // Guard against the cancellation race where acquireLoop reserved a Lease just as
+        // withTimeoutOrNull expired: release any late-acquired lease so global bytes never leak.
+        lateAcquiredLease?.release()
+        return AcquireResult.TimedOut
     }
 
-    private suspend fun acquireLoop(relayKey: String, reservedBytes: Long): Lease {
+    private suspend fun acquireLoop(
+        relayKey: String,
+        reservedBytes: Long,
+        onAcquiredLocked: (Lease) -> Unit,
+    ): Lease {
         while (true) {
             var lease: Lease? = null
             var signal: CompletableDeferred<Unit>? = null
@@ -129,7 +148,9 @@ internal class RelayInboundByteBudget(
                     perRelayUsedBytes[relayKey] = relayUsed + reservedBytes
                     perRelayMessageCounts[relayKey] = relayCount + 1
                     globalUsedBytes += reservedBytes
-                    lease = Lease(this, relayKey, reservedBytes)
+                    val created = Lease(this, relayKey, reservedBytes)
+                    onAcquiredLocked(created)
+                    lease = created
                 } else {
                     signal = CompletableDeferred<Unit>().also { waiters.addLast(it) }
                 }

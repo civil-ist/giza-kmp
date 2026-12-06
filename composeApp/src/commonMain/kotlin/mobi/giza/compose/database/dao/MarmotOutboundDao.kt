@@ -1351,7 +1351,7 @@ abstract class MarmotOutboundDao(
             // missing key package or profile cost the line and not just the name.
             // `inviteMember` writes it when the invite is made instead; what this
             // function still owes the room is the failure below.
-            runCatching {
+            try {
                 database.marmotKeyPackageDao().getMarmotKeyPackageById(peerKeyPackageEventId)?.let { marmotKeyPackage ->
                     // Best-effort chronicle push; once GiftWrapPayload is inserted above, the
                     // Welcome is durably queued and a chronicle push hiccup must not report
@@ -1363,7 +1363,9 @@ abstract class MarmotOutboundDao(
                         recipient = marmotKeyPackage.publicKey,
                     )
                 }
-            }.onFailure { err ->
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (err: Throwable) {
                 logger.w("Best-effort chronicle push behind Welcome failed (Welcome remains queued): ${err.message}")
             }
 

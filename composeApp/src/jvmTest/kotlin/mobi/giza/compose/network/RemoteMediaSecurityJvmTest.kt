@@ -608,4 +608,42 @@ class RemoteMediaSecurityJvmTest {
             RemoteMediaPolicy.clearNat64Prefixes()
         }
     }
+
+    @Test
+    fun `M4 - RFC 7050 duplicate-WKA disambiguates true shorter prefix and fails safe without companion WKA`() {
+        try {
+            RemoteMediaPolicy.clearNat64Prefixes()
+
+            // 1. Both WKAs present: 2001:67d:c000:aa:0:0:c000:aa (192.0.0.170 at both /32 and /96)
+            //    paired with 2001:67d:c000:ab:0:0:c000:aa (192.0.0.171 at /32) MUST disambiguate to /32!
+            val disambiguated = RemoteMediaPolicy.detectNat64PrefixesFromIpv4OnlyArpa(
+                listOf(
+                    "2001:67d:c000:aa:0:0:c000:aa",
+                    "2001:67d:c000:ab:0:0:c000:aa",
+                )
+            )
+            assertEquals(1, disambiguated.size, "Companion WKA must disambiguate duplicate-WKA address to /32")
+            assertEquals(32, disambiguated.single().prefixLengthBits)
+
+            RemoteMediaPolicy.setDetectedNat64Prefixes(disambiguated)
+            assertNull(
+                RemoteMediaPolicy.validateRemoteMediaUrlOrNull("https://[2001:67d:7f00:0001::]/img.png"),
+                "Loopback IPv4 embedded under disambiguated /32 NAT64 prefix must be blocked",
+            )
+
+            // 2. Single ambiguous address with NO companion WKA: must fail safe by blocking all
+            //    matching candidate prefix lengths (/32 AND /96) so the real /32 cannot be bypassed.
+            val failSafe = RemoteMediaPolicy.detectNat64PrefixesFromIpv4OnlyArpa(
+                listOf("2001:67d:c000:aa:0:0:c000:aa")
+            )
+            assertEquals(setOf(32, 96), failSafe.map { it.prefixLengthBits }.toSet())
+            RemoteMediaPolicy.setDetectedNat64Prefixes(failSafe)
+            assertNull(
+                RemoteMediaPolicy.validateRemoteMediaUrlOrNull("https://[2001:67d:7f00:0001::]/img.png"),
+                "Fail-safe duplicate-WKA detection must still block loopback under /32",
+            )
+        } finally {
+            RemoteMediaPolicy.clearNat64Prefixes()
+        }
+    }
 }

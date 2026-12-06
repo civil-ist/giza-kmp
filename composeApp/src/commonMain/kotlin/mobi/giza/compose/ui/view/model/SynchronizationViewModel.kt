@@ -1054,9 +1054,9 @@ class SynchronizationViewModel(
                     inFlightRequestIds = inFlightIds,
                 )
                 if (idsToRequeue.isNotEmpty()) {
-                    val requeued = nostrRepository.requeueFailedBroadcastNostrEventRequests(idsToRequeue)
-                    if (requeued > 0) {
-                        failedBroadcastRetryTracker.recordRequeued(idsToRequeue, now)
+                    val requeuedIds = nostrRepository.requeueFailedBroadcastNostrEventRequestsReturningIds(idsToRequeue)
+                    if (requeuedIds.isNotEmpty()) {
+                        failedBroadcastRetryTracker.recordRequeued(requeuedIds, now)
                     }
                 }
             }

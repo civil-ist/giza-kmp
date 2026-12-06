@@ -349,7 +349,14 @@ internal class NostrSocketClientImpl(
         var failure: Throwable? = null
         try {
             for (frame in incoming) {
-                if (!handleIncomingFrame(frame, frameEpoch = sessionEpoch)) break
+                if (!handleIncomingFrame(frame, frameEpoch = sessionEpoch)) {
+                    if (frame !is Frame.Close) {
+                        failure = mobi.giza.compose.exceptions.NetworkException(
+                            "Inbound byte budget timed out on $socketUrl; recycling session for subscription replay"
+                        )
+                    }
+                    break
+                }
             }
         } catch (error: CancellationException) {
             logger.w("NostrSocketClient::receiveSocketMessages() on $socketUrl cancelled.")
@@ -381,7 +388,7 @@ internal class NostrSocketClientImpl(
                 }
                 val text = frame.readText()
                 logLargeText(text = text, url = socketUrl, incoming = true)
-                emitIncomingMessage(text = text, wireBytes = frame.data.size.toLong(), frameEpoch = frameEpoch)
+                return emitIncomingMessage(text = text, wireBytes = frame.data.size.toLong(), frameEpoch = frameEpoch)
             }
 
             is Frame.Binary -> {
@@ -405,7 +412,7 @@ internal class NostrSocketClientImpl(
                         return true
                     }
                 logLargeText(text = decompressedMessage, url = socketUrl, incoming = true)
-                emitIncomingMessage(text = decompressedMessage, wireBytes = frame.data.size.toLong(), frameEpoch = frameEpoch)
+                return emitIncomingMessage(text = decompressedMessage, wireBytes = frame.data.size.toLong(), frameEpoch = frameEpoch)
             }
 
             is Frame.Close -> {
@@ -581,9 +588,15 @@ internal class NostrSocketClientImpl(
      * under [queueMutex] before [Job.start] so [close] can always observe and `cancelAndJoin`
      * every live dispatcher.
      */
-    private suspend fun emitIncomingMessage(text: String, wireBytes: Long, frameEpoch: Long) {
-        val parsed = text.parseIncomingMessage() ?: return
-        if (closedByClient || frameEpoch != connectionEpoch || _incomingMessages.subscriptionCount.value == 0) return
+    /**
+     * Returns `true` to continue reading frames, or `false` when inbound budget acquisition timed
+     * out so [receiveSocketMessages] tears down the session via [onSessionLost] and lets
+     * [mobi.giza.compose.network.relays.RelayPool] reconnect and replay retained subscriptions
+     * instead of silently creating permanent ordered-event gaps (M3).
+     */
+    private suspend fun emitIncomingMessage(text: String, wireBytes: Long, frameEpoch: Long): Boolean {
+        val parsed = text.parseIncomingMessage() ?: return true
+        if (closedByClient || frameEpoch != connectionEpoch || _incomingMessages.subscriptionCount.value == 0) return true
 
         // Account for both wire bytes and in-memory UTF-16 string size without allocating a copy.
         val accountedBytes = maxOf(wireBytes, text.length.toLong() * 2L).coerceAtLeast(1L)
@@ -594,14 +607,14 @@ internal class NostrSocketClientImpl(
                     "Dropping incoming message ($accountedBytes bytes) from $socketUrl: " +
                         "exceeds inbound byte budget (${inboundByteBudget.maxPerRelayBytes} B)"
                 }
-                return
+                return true
             }
             RelayInboundByteBudget.AcquireResult.TimedOut -> {
                 logger.w {
-                    "Dropping incoming message ($accountedBytes bytes) from $socketUrl: " +
-                        "timed out waiting ${inboundBudgetAcquireTimeout} for inbound byte budget"
+                    "Inbound byte budget timed out after $inboundBudgetAcquireTimeout for $socketUrl " +
+                        "($accountedBytes bytes); recycling session so retained subscriptions replay"
                 }
-                return
+                return false
             }
         }
 
@@ -635,6 +648,7 @@ internal class NostrSocketClientImpl(
                 lease.release()
             }
         }
+        return true
     }
 
     override suspend fun sendMESSAGE(text: String, ensureSessionBeforeSend: Boolean) {

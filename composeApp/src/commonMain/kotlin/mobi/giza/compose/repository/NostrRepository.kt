@@ -151,6 +151,10 @@ interface NostrRepository {
     /** Requeue specific failed broadcast rows back to "pending"; returns the updated row count. */
     suspend fun requeueFailedBroadcastNostrEventRequests(ids: List<Long>): Int = 0
 
+    /** Requeue specific failed broadcast rows back to "pending" and return the exact IDs transitioned. */
+    suspend fun requeueFailedBroadcastNostrEventRequestsReturningIds(ids: List<Long>): List<Long> =
+        if (requeueFailedBroadcastNostrEventRequests(ids) > 0) ids else emptyList()
+
     suspend fun synchronizeNostrEventRequestProcessed(synchronizeNostrEventRequest: SynchronizeNostrEventRequest)
 
     /**

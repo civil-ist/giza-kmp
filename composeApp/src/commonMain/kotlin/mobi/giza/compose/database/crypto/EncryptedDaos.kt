@@ -1147,6 +1147,11 @@ internal class EncryptedMarmotCommitResultDao(
             RowSecretCodec.decryptCommitResult(holder.requireCipher(), it)
         }
 
+    override suspend fun getByObligationId(obligationId: HexKey): MarmotCommitResult? =
+        delegate.getByObligationId(obligationId)?.let {
+            RowSecretCodec.decryptCommitResult(holder.requireCipher(), it)
+        }
+
     override suspend fun upsert(marmotCommitResult: MarmotCommitResult) {
         val cipher = holder.ensureReady(database)
         delegate.upsert(RowSecretCodec.encryptCommitResult(cipher, marmotCommitResult))

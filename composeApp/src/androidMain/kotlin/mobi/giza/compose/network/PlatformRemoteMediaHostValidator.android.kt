@@ -31,6 +31,17 @@ private val lastNat64RefreshMs = AtomicLong(0L)
 private val nat64MonitoringStarted = AtomicBoolean(false)
 private val nat64MonitorScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+/**
+ * Monotonic generation counter and lock protecting OS vs DNS NAT64 prefix state.
+ * Every network change callback or forced refresh bumps [nat64Generation] before suspending on
+ * DNS so a slower callback from an older network can never roll back a newer network's prefixes
+ * or refresh its TTL (M4).
+ */
+private val nat64Generation = AtomicLong(0L)
+private val nat64StateLock = Any()
+private var osDetectedNat64Prefix: RemoteMediaPolicy.Nat64Prefix? = null
+private var dnsDetectedNat64Prefixes: List<RemoteMediaPolicy.Nat64Prefix> = emptyList()
+
 @Volatile
 private var androidConnectivityManager: ConnectivityManager? = null
 
@@ -125,19 +136,42 @@ private suspend fun resolveIpv4OnlyArpaIpv6(): List<String>? =
         }
     }
 
-private suspend fun applyLinkPropertiesAndFallback(linkProperties: LinkProperties?) {
-    val osPrefix = extractOsNat64Prefix(linkProperties)
-    val dnsIpv6 = resolveIpv4OnlyArpaIpv6()
-    val dnsPrefixes = dnsIpv6?.let { RemoteMediaPolicy.detectNat64PrefixesFromIpv4OnlyArpa(it) }
+private fun publishMergedDetectedPrefixesLocked() {
     val combined = buildList {
-        if (osPrefix != null) add(osPrefix)
-        if (dnsPrefixes != null) addAll(dnsPrefixes)
+        osDetectedNat64Prefix?.let { add(it) }
+        addAll(dnsDetectedNat64Prefixes)
     }.distinct()
-    // Replace detected prefixes whenever either OS LinkProperties (API 30+) or DNS gave a
-    // definitive answer; retain prior prefixes if both were unavailable/failed.
-    if (osPrefix != null || dnsIpv6 != null || (linkProperties != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)) {
-        RemoteMediaPolicy.setDetectedNat64Prefixes(combined)
-        lastNat64RefreshMs.set(System.currentTimeMillis())
+    RemoteMediaPolicy.setDetectedNat64Prefixes(combined)
+}
+
+private suspend fun applyLinkPropertiesAndFallback(
+    linkProperties: LinkProperties?,
+    generation: Long,
+) {
+    val osPrefix = extractOsNat64Prefix(linkProperties)
+    val hasOsField = linkProperties != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+    synchronized(nat64StateLock) {
+        if (generation != nat64Generation.get()) return
+        if (hasOsField) {
+            osDetectedNat64Prefix = osPrefix
+            publishMergedDetectedPrefixesLocked()
+        }
+    }
+
+    val dnsIpv6 = resolveIpv4OnlyArpaIpv6()
+    synchronized(nat64StateLock) {
+        // Discard stale results from an older network callback without touching prefixes or TTL.
+        if (generation != nat64Generation.get()) return
+        if (dnsIpv6 != null) {
+            dnsDetectedNat64Prefixes = RemoteMediaPolicy.detectNat64PrefixesFromIpv4OnlyArpa(dnsIpv6)
+            publishMergedDetectedPrefixesLocked()
+            lastNat64RefreshMs.set(System.currentTimeMillis())
+        } else if (osPrefix != null) {
+            // DNS failed/timed out: keep prior dnsDetectedNat64Prefixes intact while ensuring OS prefix is live.
+            publishMergedDetectedPrefixesLocked()
+        }
+        // When dnsIpv6 == null and osPrefix == null, retain prior dnsDetectedNat64Prefixes and
+        // leave lastNat64RefreshMs unchanged so the next request retries instead of caching failure.
     }
 }
 
@@ -145,16 +179,15 @@ internal actual suspend fun refreshPlatformNat64PrefixesIfStale(force: Boolean) 
     val now = System.currentTimeMillis()
     val previous = lastNat64RefreshMs.get()
     if (!force && previous > 0L && now - previous < NAT64_REFRESH_TTL_MS) return
-    if (!lastNat64RefreshMs.compareAndSet(previous, now) && !force) return
-    if (force) lastNat64RefreshMs.set(now)
 
+    val generation = nat64Generation.incrementAndGet()
     val cm = androidConnectivityManager
     val linkProps = if (cm != null) {
         runCatching { cm.getLinkProperties(cm.activeNetwork) }.getOrNull()
     } else {
         null
     }
-    applyLinkPropertiesAndFallback(linkProps)
+    applyLinkPropertiesAndFallback(linkProps, generation)
 }
 
 actual fun startPlatformNat64PrefixMonitoring(platformContext: PlatformContext) {
@@ -168,16 +201,29 @@ actual fun startPlatformNat64PrefixMonitoring(platformContext: PlatformContext) 
         runCatching {
             cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
+                    val generation = nat64Generation.incrementAndGet()
                     val props = runCatching { cm.getLinkProperties(network) }.getOrNull()
-                    nat64MonitorScope.launch { applyLinkPropertiesAndFallback(props) }
+                    nat64MonitorScope.launch { applyLinkPropertiesAndFallback(props, generation) }
                 }
 
                 override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
-                    nat64MonitorScope.launch { applyLinkPropertiesAndFallback(linkProperties) }
+                    val generation = nat64Generation.incrementAndGet()
+                    nat64MonitorScope.launch { applyLinkPropertiesAndFallback(linkProperties, generation) }
                 }
 
                 override fun onLost(network: Network) {
-                    nat64MonitorScope.launch { refreshPlatformNat64PrefixesIfStale(force = true) }
+                    val generation = nat64Generation.incrementAndGet()
+                    synchronized(nat64StateLock) {
+                        if (generation == nat64Generation.get()) {
+                            osDetectedNat64Prefix = null
+                            lastNat64RefreshMs.set(0L)
+                            publishMergedDetectedPrefixesLocked()
+                        }
+                    }
+                    nat64MonitorScope.launch {
+                        val activeProps = runCatching { cm.getLinkProperties(cm.activeNetwork) }.getOrNull()
+                        applyLinkPropertiesAndFallback(activeProps, generation)
+                    }
                 }
             })
         }

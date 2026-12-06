@@ -26,6 +26,12 @@ interface BroadcastNostrEventReceiptDao {
         relayURL: String,
     ): mobi.giza.compose.database.model.BroadcastNostrEventReceipt?
 
+    @Query(
+        "SELECT EXISTS(SELECT 1 FROM BroadcastNostrEventReceipt " +
+            "WHERE nostrEventId = :nostrEventId AND isAccepted = 1)"
+    )
+    suspend fun hasAcceptedReceiptForEvent(nostrEventId: String): Boolean
+
     @Upsert
     suspend fun upsert(broadcastNostrEventReceipt: mobi.giza.compose.database.model.BroadcastNostrEventReceipt): Long
 }

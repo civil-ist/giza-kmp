@@ -23,6 +23,7 @@ private const val NAT64_REFRESH_TTL_MS = 60_000L
 private const val NAT64_DNS_TIMEOUT_MS = 1_500L
 
 private val lastNat64RefreshMs = AtomicLong(0L)
+private val nat64Generation = AtomicLong(0L)
 private val nat64MonitoringStarted = AtomicBoolean(false)
 private val nat64MonitorScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -114,8 +115,7 @@ internal actual suspend fun refreshPlatformNat64PrefixesIfStale(force: Boolean) 
     val now = System.currentTimeMillis()
     val previous = lastNat64RefreshMs.get()
     if (!force && previous > 0L && now - previous < NAT64_REFRESH_TTL_MS) return
-    if (!lastNat64RefreshMs.compareAndSet(previous, now) && !force) return
-    if (force) lastNat64RefreshMs.set(now)
+    val generation = nat64Generation.incrementAndGet()
 
     val testOverride = resolveIpv4OnlyArpaForTest
     val resolvedIpv6: List<String>? = if (testOverride != null) {
@@ -134,9 +134,10 @@ internal actual suspend fun refreshPlatformNat64PrefixesIfStale(force: Boolean) 
             }
         }
     }
-    if (resolvedIpv6 != null) {
+    if (resolvedIpv6 != null && generation == nat64Generation.get()) {
         val detected = RemoteMediaPolicy.detectNat64PrefixesFromIpv4OnlyArpa(resolvedIpv6)
         RemoteMediaPolicy.setDetectedNat64Prefixes(detected)
+        lastNat64RefreshMs.set(System.currentTimeMillis())
     }
 }
 
