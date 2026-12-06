@@ -10,9 +10,13 @@ const path = require('node:path');
 const {
   MAX_COMMENT_BODY_CHARS,
   MAX_RAW_COMMENT_PAGES,
+  MAX_REVIEW_PAGES,
   MAX_TRUSTED_COMMENTS,
   collectTrustedPrComments,
+  findBotReviewTrailComment,
+  hasBotApprovedCommit,
   isCommentForPullRequest,
+  isExpectedBotAuthor,
   parsePositiveCommentId,
 } = require('./collect_pr_comments');
 
@@ -439,4 +443,166 @@ test('R9 - end-to-end with verify_pr_quorum.py verifies valid FROST approval bur
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('Low-5 - reports truncated=true when raw-page cap is hit with older comments remaining', async () => {
+  const spamPages = Array.from({ length: MAX_RAW_COMMENT_PAGES + 3 }, (_, p) =>
+    Array.from({ length: 100 }, (_, i) => ({
+      databaseId: (MAX_RAW_COMMENT_PAGES + 3 - p) * 100 + i,
+      authorAssociation: 'NONE',
+      body: 'spam',
+    }))
+  );
+  const res = await collectTrustedPrComments({
+    github: makeGraphqlMock(spamPages),
+    owner: 'civil-ist',
+    repo: 'giza-kmp',
+    prNumber: 41,
+  });
+  assert.equal(res.rawPagesScanned, MAX_RAW_COMMENT_PAGES);
+  assert.equal(res.truncated, true);
+
+  const shortRes = await collectTrustedPrComments({
+    github: makeGraphqlMock(spamPages.slice(0, 2)),
+    owner: 'civil-ist',
+    repo: 'giza-kmp',
+    prNumber: 41,
+  });
+  assert.equal(shortRes.rawPagesScanned, 2);
+  assert.equal(shortRes.truncated, false);
+});
+
+test('M8 - findBotReviewTrailComment is bounded, ignores spoofed humans, and matches GraphQL Bot author', async () => {
+  assert.equal(isExpectedBotAuthor({ __typename: 'Bot', login: 'civilist-quorum-bot' }, 'civilist-quorum-bot'), true);
+  assert.equal(isExpectedBotAuthor({ __typename: 'Bot', login: 'civilist-quorum-bot[bot]' }, 'civilist-quorum-bot'), true);
+  assert.equal(isExpectedBotAuthor({ __typename: 'User', login: 'civilist-quorum-bot' }, 'civilist-quorum-bot'), false);
+
+  const marker = '<!-- civilist-pr-review:' + 'a'.repeat(40) + ' -->';
+  const spoofedAndNoise = [
+    {
+      databaseId: 500,
+      author: { __typename: 'User', login: 'civilist-quorum-bot' },
+      body: `${marker}\nspoofed human comment`,
+    },
+    {
+      databaseId: 501,
+      author: { __typename: 'Bot', login: 'other-bot' },
+      body: `${marker}\nwrong bot`,
+    },
+  ];
+  const botPage = [
+    {
+      databaseId: 42,
+      author: { __typename: 'Bot', login: 'civilist-quorum-bot' },
+      body: `${marker}\nreal bot summary`,
+    },
+  ];
+
+  const foundGithub = makeGraphqlMock([spoofedAndNoise, botPage]);
+  const found = await findBotReviewTrailComment({
+    github: foundGithub,
+    owner: 'civil-ist',
+    repo: 'giza-kmp',
+    prNumber: 41,
+    appSlug: 'civilist-quorum-bot',
+    marker,
+  });
+  assert.equal(found.rawPagesScanned, 2);
+  assert.equal(found.truncated, false);
+  assert.deepEqual(found.comment, { id: 42, body: `${marker}\nreal bot summary` });
+
+  // External comment flood exceeding MAX_RAW_COMMENT_PAGES must stop cleanly at the cap.
+  const floodPages = Array.from({ length: MAX_RAW_COMMENT_PAGES + 5 }, (_, p) => [
+    {
+      databaseId: 10000 - p,
+      author: { __typename: 'User', login: 'spammer' },
+      body: 'flood',
+    },
+  ]);
+  const floodGithub = makeGraphqlMock(floodPages);
+  const floodRes = await findBotReviewTrailComment({
+    github: floodGithub,
+    owner: 'civil-ist',
+    repo: 'giza-kmp',
+    prNumber: 41,
+    appSlug: 'civilist-quorum-bot',
+    marker,
+  });
+  assert.equal(floodRes.comment, null);
+  assert.equal(floodRes.rawPagesScanned, MAX_RAW_COMMENT_PAGES);
+  assert.equal(floodGithub.calls, MAX_RAW_COMMENT_PAGES);
+  assert.equal(floodRes.truncated, true);
+});
+
+test('M8 - hasBotApprovedCommit is bounded and pins exact bot identity and head SHA', async () => {
+  const headSha = 'b'.repeat(40);
+  const otherSha = 'c'.repeat(40);
+
+  function makeReviewsGraphqlMock(pagesNewestFirst) {
+    let calls = 0;
+    return {
+      get calls() {
+        return calls;
+      },
+      async graphql(_query, variables) {
+        calls += 1;
+        const pageIndex = variables.before === null ? 0 : Number(variables.before.replace('rcursor-', ''));
+        const nodes = pagesNewestFirst[pageIndex] || [];
+        const hasPreviousPage = pageIndex + 1 < pagesNewestFirst.length;
+        return {
+          repository: {
+            pullRequest: {
+              reviews: {
+                pageInfo: {
+                  hasPreviousPage,
+                  startCursor: hasPreviousPage ? `rcursor-${pageIndex + 1}` : null,
+                },
+                nodes,
+              },
+            },
+          },
+        };
+      },
+    };
+  }
+
+  const github = makeReviewsGraphqlMock([
+    [
+      { state: 'APPROVED', commit: { oid: headSha }, author: { __typename: 'User', login: 'civilist-quorum-bot' } },
+      { state: 'APPROVED', commit: { oid: otherSha }, author: { __typename: 'Bot', login: 'civilist-quorum-bot' } },
+      { state: 'COMMENTED', commit: { oid: headSha }, author: { __typename: 'Bot', login: 'civilist-quorum-bot' } },
+    ],
+    [
+      { state: 'APPROVED', commit: { oid: headSha.toUpperCase() }, author: { __typename: 'Bot', login: 'civilist-quorum-bot' } },
+    ],
+  ]);
+
+  const hit = await hasBotApprovedCommit({
+    github,
+    owner: 'civil-ist',
+    repo: 'giza-kmp',
+    prNumber: 41,
+    appSlug: 'civilist-quorum-bot',
+    headSha,
+  });
+  assert.equal(hit.approved, true);
+  assert.equal(hit.rawPagesScanned, 2);
+  assert.equal(hit.truncated, false);
+
+  const floodReviews = Array.from({ length: MAX_REVIEW_PAGES + 4 }, () => [
+    { state: 'COMMENTED', commit: { oid: headSha }, author: { __typename: 'User', login: 'reviewer' } },
+  ]);
+  const floodGithub = makeReviewsGraphqlMock(floodReviews);
+  const miss = await hasBotApprovedCommit({
+    github: floodGithub,
+    owner: 'civil-ist',
+    repo: 'giza-kmp',
+    prNumber: 41,
+    appSlug: 'civilist-quorum-bot',
+    headSha,
+  });
+  assert.equal(miss.approved, false);
+  assert.equal(miss.rawPagesScanned, MAX_REVIEW_PAGES);
+  assert.equal(floodGithub.calls, MAX_REVIEW_PAGES);
+  assert.equal(miss.truncated, true);
 });

@@ -572,9 +572,13 @@ def collect_verified_pr_reviews(
             if ok and parsed is not None:
                 name = parsed["reviewer"]
                 prev = latest_by_name.get(name)
-                if prev is None or (parsed["created_at"], parsed["event_id"]) > (
-                    prev["created_at"],
-                    prev["event_id"],
+                if (
+                    prev is None
+                    or parsed["created_at"] > prev["created_at"]
+                    or (
+                        parsed["created_at"] == prev["created_at"]
+                        and parsed["event_id"] < prev["event_id"]
+                    )
                 ):
                     parsed["source"] = source
                     latest_by_name[name] = parsed
