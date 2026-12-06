@@ -102,33 +102,42 @@ object DatabaseSecretKeyStore {
         dir: Path,
         keyName: String = KeyStoreNames.KEY_NO_AUTH,
     ): LoadedDatabaseDek? {
-        val file = dir.resolve(FILE_NAME)
-        val serialized = try {
-            verifyDatabaseKeyFileBeforeRead(file)
-            readDatabaseKeyFileNoFollow(file) ?: return null
+        return try {
+            withDatabaseKeyDirectoryLock(dir) {
+                val file = dir.resolve(FILE_NAME)
+                val serialized = try {
+                    verifyDatabaseKeyFileBeforeRead(file)
+                    readDatabaseKeyFileNoFollow(file) ?: return@withDatabaseKeyDirectoryLock null
+                } catch (err: DatabaseSecretKeyException) {
+                    throw err
+                } catch (err: Exception) {
+                    throw DatabaseSecretKeyException("Failed to read database key file", err)
+                }
+                if (serialized.isEmpty()) {
+                    throw DatabaseSecretKeyException("Database key file is empty")
+                }
+
+                try {
+                    verifyPlatformKeyStoreBeforeRead(dir)
+                    deserializeAndDecrypt(serialized, keyName)
+                } catch (err: DatabaseSecretKeyException) {
+                    throw err
+                } catch (err: Exception) {
+                    throw DatabaseSecretKeyException("Failed to decrypt database key file", err)
+                }
+            }
         } catch (err: DatabaseSecretKeyException) {
             throw err
         } catch (err: Exception) {
             throw DatabaseSecretKeyException("Failed to read database key file", err)
         }
-        if (serialized.isEmpty()) {
-            throw DatabaseSecretKeyException("Database key file is empty")
-        }
-
-        return try {
-            verifyPlatformKeyStoreBeforeRead(dir)
-            deserializeAndDecrypt(serialized, keyName)
-        } catch (err: DatabaseSecretKeyException) {
-            throw err
-        } catch (err: Exception) {
-            throw DatabaseSecretKeyException("Failed to decrypt database key file", err)
-        }
     }
 
     /**
      * Wraps [dek] and [migrationState] under [keyName], verifies a KeyStore decrypt round-trip
-     * BEFORE touching disk, writes `aux-db-dek.enc` crash-durably (no-follow temp write, fsync,
-     * atomic rename, parent directory fsync), and verifies no-follow read-back + decrypt round-trip.
+     * BEFORE touching disk, writes `aux-db-dek.enc` crash-durably under
+     * [withDatabaseKeyDirectoryLock] (no-follow per-write temp file, fsync, atomic rename, parent
+     * directory fsync), and verifies no-follow read-back + decrypt round-trip.
      */
     fun write(
         dir: Path,
@@ -139,44 +148,57 @@ object DatabaseSecretKeyStore {
         require(dek.size == DatabaseSecretCipher.KEY_BYTES) {
             "Database DEK must be ${DatabaseSecretCipher.KEY_BYTES} bytes"
         }
-        val bytes = try {
-            ensurePlatformKeyStorePersisted(keyName, dir)
-            val serialized = encryptAndSerialize(dek, migrationState, keyName)
-            verifyRoundTrip(serialized, dek, migrationState, keyName)
-            serialized
-        } catch (err: DatabaseSecretKeyException) {
-            throw err
-        } catch (err: Exception) {
-            throw DatabaseSecretKeyException("Failed to wrap database key under platform KeyStore", err)
-        }
-
         try {
-            hardenDatabaseKeyDirectory(dir)
-            if (!FileSystem.SYSTEM.exists(dir)) {
-                FileSystem.SYSTEM.createDirectories(dir)
+            withDatabaseKeyDirectoryLock(dir) {
+                val bytes = try {
+                    ensurePlatformKeyStorePersisted(keyName, dir)
+                    val serialized = encryptAndSerialize(dek, migrationState, keyName)
+                    verifyRoundTrip(serialized, dek, migrationState, keyName)
+                    serialized
+                } catch (err: DatabaseSecretKeyException) {
+                    throw err
+                } catch (err: Exception) {
+                    throw DatabaseSecretKeyException("Failed to wrap database key under platform KeyStore", err)
+                }
+
+                try {
+                    hardenDatabaseKeyDirectory(dir)
+                    if (!FileSystem.SYSTEM.exists(dir)) {
+                        FileSystem.SYSTEM.createDirectories(dir)
+                    }
+                    hardenDatabaseKeyDirectory(dir)
+                    val target = dir.resolve(FILE_NAME)
+                    verifyDatabaseKeyFileBeforeRead(target)
+                    verifyDatabaseKeyFileBeforeRead(dir.resolve(TEMP_FILE_NAME))
+                    writeDatabaseKeyFileDurably(
+                        dir = dir,
+                        fileName = FILE_NAME,
+                        temporaryFileName = uniqueTempFileName(TEMP_FILE_NAME),
+                        bytes = bytes,
+                    )
+                    hardenDatabaseKeyFile(target)
+                    val readBack = readDatabaseKeyFileNoFollow(target)
+                        ?: throw DatabaseSecretKeyException("Database key file missing after durable write")
+                    if (!readBack.contentEquals(bytes)) {
+                        throw DatabaseSecretKeyException("Database key write verification failed")
+                    }
+                    verifyRoundTrip(readBack, dek, migrationState, keyName)
+                } catch (err: DatabaseSecretKeyException) {
+                    throw err
+                } catch (err: Exception) {
+                    throw DatabaseSecretKeyException("Failed to persist database key file", err)
+                }
             }
-            hardenDatabaseKeyDirectory(dir)
-            val target = dir.resolve(FILE_NAME)
-            verifyDatabaseKeyFileBeforeRead(target)
-            verifyDatabaseKeyFileBeforeRead(dir.resolve(TEMP_FILE_NAME))
-            writeDatabaseKeyFileDurably(
-                dir = dir,
-                fileName = FILE_NAME,
-                temporaryFileName = TEMP_FILE_NAME,
-                bytes = bytes,
-            )
-            hardenDatabaseKeyFile(target)
-            val readBack = readDatabaseKeyFileNoFollow(target)
-                ?: throw DatabaseSecretKeyException("Database key file missing after durable write")
-            if (!readBack.contentEquals(bytes)) {
-                throw DatabaseSecretKeyException("Database key write verification failed")
-            }
-            verifyRoundTrip(readBack, dek, migrationState, keyName)
         } catch (err: DatabaseSecretKeyException) {
             throw err
         } catch (err: Exception) {
             throw DatabaseSecretKeyException("Failed to persist database key file", err)
         }
+    }
+
+    private fun uniqueTempFileName(baseTempFileName: String): String {
+        val suffix = RandomInstance.bytes(8).toHex()
+        return "$baseTempFileName.$suffix"
     }
 
     private fun verifyRoundTrip(
@@ -197,13 +219,15 @@ object DatabaseSecretKeyStore {
 
     /** Explicit destructive helper for recovery flows that wipe encrypted local storage. */
     fun deleteForRecovery(dir: Path) {
-        val file = dir.resolve(FILE_NAME)
-        val tmp = dir.resolve(TEMP_FILE_NAME)
-        if (FileSystem.SYSTEM.exists(file)) {
-            FileSystem.SYSTEM.delete(file)
-        }
-        if (FileSystem.SYSTEM.exists(tmp)) {
-            FileSystem.SYSTEM.delete(tmp)
+        withDatabaseKeyDirectoryLock(dir) {
+            val file = dir.resolve(FILE_NAME)
+            val tmp = dir.resolve(TEMP_FILE_NAME)
+            if (FileSystem.SYSTEM.exists(file)) {
+                FileSystem.SYSTEM.delete(file)
+            }
+            if (FileSystem.SYSTEM.exists(tmp)) {
+                FileSystem.SYSTEM.delete(tmp)
+            }
         }
     }
 
@@ -315,6 +339,8 @@ object DatabaseSecretKeyStore {
         return diff == 0
     }
 }
+
+internal expect fun <T> withDatabaseKeyDirectoryLock(dir: Path, block: () -> T): T
 
 internal expect fun ensurePlatformKeyStorePersisted(keyName: String, dir: Path)
 

@@ -18,6 +18,8 @@ import okio.Path
 private const val ANDROID_KEY_STORE = "AndroidKeyStore"
 private const val COMPLETE_ANCHOR_ALIAS_PREFIX = "giza_db_complete_"
 
+internal actual fun <T> withDatabaseKeyDirectoryLock(dir: Path, block: () -> T): T = block()
+
 internal actual fun ensurePlatformKeyStorePersisted(keyName: String, dir: Path) = Unit
 
 internal actual fun verifyPlatformKeyStoreBeforeRead(dir: Path) = Unit

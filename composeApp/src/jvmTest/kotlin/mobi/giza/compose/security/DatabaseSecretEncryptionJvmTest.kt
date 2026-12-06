@@ -1978,12 +1978,13 @@ class DatabaseSecretEncryptionJvmTest {
                 LinkOption.NOFOLLOW_LINKS,
             ).use { lockChannel ->
                 lockChannel.lock().use {
-                    procC = spawnProbe(lockHoldDir, readyC, goC, outC, "proc-c")
-                    waitForFile(readyC, "proc-c", procC!!)
+                    val spawned = spawnProbe(lockHoldDir, readyC, goC, outC, "proc-c")
+                    procC = spawned
+                    waitForFile(readyC, "proc-c", spawned)
                     goC.writeText("go")
                     // Give Child C ample time to reach channel.lock() and confirm it stays blocked.
                     Thread.sleep(400)
-                    assertTrue(procC!!.isAlive, "Child C must block while parent holds keystore.properties.lock")
+                    assertTrue(spawned.isAlive, "Child C must block while parent holds keystore.properties.lock")
                     assertFalse(
                         File(lockHoldDir, JVM_KEYSTORE_FILE_NAME).exists(),
                         "Child C must not create keystore.properties before acquiring keystore.properties.lock",
@@ -1993,7 +1994,7 @@ class DatabaseSecretEncryptionJvmTest {
                 }
             }
 
-            awaitSuccess(procC!!, "proc-c")
+            awaitSuccess(requireNotNull(procC), "proc-c")
         } finally {
             procC?.let { if (it.isAlive) it.destroyForcibly() }
         }
@@ -2009,6 +2010,176 @@ class DatabaseSecretEncryptionJvmTest {
             val iv = Base64.getDecoder().decode(propsC.getProperty("ct.$keyName.iv"))
             val ct = Base64.getDecoder().decode(propsC.getProperty("ct.$keyName.data"))
             assertEquals("probe-proc-c-$keyName", keyStoreDecryption(keyName, iv, ct).decodeToString())
+        }
+    }
+
+    @Test
+    fun `R12 - concurrent desktop processes preconstructing fresh database holders adopt a single DEK and decrypt each others rows`(): Unit = runBlocking {
+        val javaBin = File(System.getProperty("java.home"), "bin/java").absolutePath
+        val classpath = System.getProperty("java.class.path")
+        val passphrase = "two-process-fresh-db-passphrase"
+
+        fun spawnDbProbe(
+            appDir: File,
+            readyFile: File,
+            goFile: File,
+            outputFile: File,
+            roomId: String,
+            secretHex: String,
+        ): Process = ProcessBuilder(
+            javaBin,
+            "-cp",
+            classpath,
+            "mobi.giza.compose.security.JvmConcurrentFreshDbProbe",
+            appDir.absolutePath,
+            passphrase,
+            readyFile.absolutePath,
+            goFile.absolutePath,
+            outputFile.absolutePath,
+            roomId,
+            secretHex,
+        ).redirectErrorStream(true).start()
+
+        fun waitForFile(file: File, label: String, process: Process) {
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(25)
+            while (!file.exists()) {
+                if (!process.isAlive) {
+                    val out = process.inputStream.bufferedReader().readText()
+                    throw AssertionError("Fresh-DB probe $label exited early (code=${process.exitValue()}): $out")
+                }
+                if (System.nanoTime() > deadline) {
+                    process.destroyForcibly()
+                    throw AssertionError("Timed out waiting for fresh-DB probe $label barrier file $file")
+                }
+                Thread.sleep(25)
+            }
+        }
+
+        fun awaitSuccess(process: Process, label: String) {
+            val finished = process.waitFor(30, TimeUnit.SECONDS)
+            if (!finished) {
+                process.destroyForcibly()
+                throw AssertionError("Fresh-DB probe $label timed out after 30s")
+            }
+            val output = process.inputStream.bufferedReader().readText()
+            assertEquals(0, process.exitValue(), "Fresh-DB probe $label failed (exit=${process.exitValue()}): $output")
+        }
+
+        fun loadProps(file: File): Properties = Properties().apply {
+            ByteArrayInputStream(file.readBytes()).use { load(it) }
+        }
+
+        // 1. Two processes both pre-construct GizaDatabase BEFORE aux-db-dek.enc exists (so both
+        //    start with cipher == null), then simultaneously open & write distinct encrypted rows.
+        val raceDir = newDir("giza-r12-two-proc-fresh-db")
+        val coordDir = newDir("giza-r12-two-proc-fresh-db-coord")
+        val readyA = File(coordDir, "ready-a")
+        val readyB = File(coordDir, "ready-b")
+        val goFile = File(coordDir, "go")
+        val outA = File(coordDir, "out-a.properties")
+        val outB = File(coordDir, "out-b.properties")
+        val secretHexA = "aa".repeat(48)
+        val secretHexB = "bb".repeat(48)
+
+        val procA = spawnDbProbe(raceDir, readyA, goFile, outA, "room-proc-a", secretHexA)
+        val procB = spawnDbProbe(raceDir, readyB, goFile, outB, "room-proc-b", secretHexB)
+        try {
+            waitForFile(readyA, "proc-a", procA)
+            waitForFile(readyB, "proc-b", procB)
+            // Confirm aux-db-dek.enc does NOT exist yet while both holders are already constructed.
+            assertFalse(File(raceDir, DatabaseSecretKeyStore.FILE_NAME).exists())
+            goFile.writeText("go")
+
+            awaitSuccess(procA, "proc-a")
+            awaitSuccess(procB, "proc-b")
+        } finally {
+            if (procA.isAlive) procA.destroyForcibly()
+            if (procB.isAlive) procB.destroyForcibly()
+        }
+
+        val dekFile = File(raceDir, DatabaseSecretKeyStore.FILE_NAME)
+        assertTrue(dekFile.isFile, "aux-db-dek.enc must exist after concurrent fresh DB initialization")
+        val diskDekB64 = Base64.getEncoder().encodeToString(dekFile.readBytes())
+        val propsA = loadProps(outA)
+        val propsB = loadProps(outB)
+        assertEquals(diskDekB64, propsA.getProperty("dek.b64"), "Process A saw a different aux-db-dek.enc")
+        assertEquals(diskDekB64, propsB.getProperty("dek.b64"), "Process B saw a different aux-db-dek.enc")
+        val strayTemps = raceDir.listFiles()?.filter { it.name.contains(".tmp") }.orEmpty()
+        assertTrue(strayTemps.isEmpty(), "Expected no leftover temp files after concurrent fresh DB init, found: $strayTemps")
+
+        // Open in parent JVM and verify BOTH processes' rows decrypt cleanly under the single DEK.
+        DesktopKeyStoreBootstrap.unlockDurably(passphrase.toCharArray(), raceDir)
+        val verifyDb = openPersistent(raceDir)
+        try {
+            assertEquals(secretHexA, verifyDb.chatRoomDao().getMlsGroupState("room-proc-a"))
+            assertEquals(secretHexB, verifyDb.chatRoomDao().getMlsGroupState("room-proc-b"))
+            val rawA = requireNotNull(verifyDb.rawChatRoomDao().getMlsGroupState("room-proc-a"))
+            val rawB = requireNotNull(verifyDb.rawChatRoomDao().getMlsGroupState("room-proc-b"))
+            assertTrue(DatabaseSecretCipher.isEncryptedText(rawA) && !rawA.contains(secretHexA))
+            assertTrue(DatabaseSecretCipher.isEncryptedText(rawB) && !rawB.contains(secretHexB))
+        } finally {
+            verifyDb.close()
+        }
+
+        // 2. Deterministic OS lock-hold proof specifically for pre-constructed holder -> DEK adoption:
+        //    Child C unlocks keystore and constructs GizaDatabase (cipher == null), signals readyC,
+        //    parent then holds keystore.properties.lock and releases goC, confirms Child C stays
+        //    blocked with aux-db-dek.enc absent, installs the winning DEK + anchor, and releases the
+        //    lock so Child C adopts the winning DEK verbatim and writes a row decryptable by parent.
+        val adoptDir = newDir("giza-r12-fresh-db-adopt")
+        File(adoptDir, JVM_KEYSTORE_FILE_NAME).writeBytes(File(raceDir, JVM_KEYSTORE_FILE_NAME).readBytes())
+        val readyC = File(coordDir, "ready-c")
+        val goC = File(coordDir, "go-c")
+        val outC = File(coordDir, "out-c.properties")
+        val secretHexC = "cc".repeat(48)
+        val winningDekBytes = dekFile.readBytes()
+        val winningAnchorBytes = File(raceDir, JVM_MIGRATION_ANCHOR_FILE_NAME).readBytes()
+
+        var procC: Process? = null
+        try {
+            val spawned = spawnDbProbe(adoptDir, readyC, goC, outC, "room-proc-c", secretHexC)
+            procC = spawned
+            // Wait until Child C has already finished unlockDurably and constructed GizaDatabase (cipher == null).
+            waitForFile(readyC, "proc-c", spawned)
+            assertFalse(File(adoptDir, DatabaseSecretKeyStore.FILE_NAME).exists())
+
+            val adoptLockPath = File(adoptDir, JVM_KEYSTORE_LOCK_FILE_NAME).toPath()
+            FileChannel.open(
+                adoptLockPath,
+                StandardOpenOption.CREATE,
+                StandardOpenOption.WRITE,
+                LinkOption.NOFOLLOW_LINKS,
+            ).use { lockChannel ->
+                lockChannel.lock().use {
+                    goC.writeText("go")
+                    Thread.sleep(400)
+                    assertTrue(spawned.isAlive, "Child C must block in initializePersistentKeyAndMigrate while OS lock is held")
+                    assertFalse(
+                        File(adoptDir, DatabaseSecretKeyStore.FILE_NAME).exists(),
+                        "Child C must not write aux-db-dek.enc before acquiring OS directory lock",
+                    )
+                    // Simulate Process A winning fresh-DB DEK creation before releasing the OS lock.
+                    File(adoptDir, DatabaseSecretKeyStore.FILE_NAME).writeBytes(winningDekBytes)
+                    File(adoptDir, JVM_MIGRATION_ANCHOR_FILE_NAME).writeBytes(winningAnchorBytes)
+                }
+            }
+
+            awaitSuccess(spawned, "proc-c")
+        } finally {
+            procC?.let { if (it.isAlive) it.destroyForcibly() }
+        }
+
+        assertContentEquals(
+            winningDekBytes,
+            File(adoptDir, DatabaseSecretKeyStore.FILE_NAME).readBytes(),
+            "Child C must adopt the winning aux-db-dek.enc instead of overwriting it",
+        )
+        DesktopKeyStoreBootstrap.unlockDurably(passphrase.toCharArray(), adoptDir)
+        val verifyAdoptDb = openPersistent(adoptDir)
+        try {
+            assertEquals(secretHexC, verifyAdoptDb.chatRoomDao().getMlsGroupState("room-proc-c"))
+        } finally {
+            verifyAdoptDb.close()
         }
     }
 }
@@ -2060,6 +2231,88 @@ object JvmConcurrentBootstrapProbe {
             }
             outputFile.outputStream().use { result.store(it, "probe-$role") }
         } finally {
+            JvmKeyStore.lock()
+        }
+    }
+}
+
+/**
+ * Standalone process entry point spawned by `DatabaseSecretEncryptionJvmTest` to verify that
+ * concurrent desktop processes pre-constructing `GizaDatabase` holders BEFORE `aux-db-dek.enc`
+ * exists serialize DEK initialization under the OS directory lock, adopt a single DEK, and write
+ * SQLite rows decryptable by all processes.
+ */
+object JvmConcurrentFreshDbProbe {
+    @JvmStatic
+    fun main(args: Array<String>) {
+        val appDir = File(args[0])
+        val passphrase = args[1]
+        val readyFile = File(args[2])
+        val goFile = File(args[3])
+        val outputFile = File(args[4])
+        val roomId = args[5]
+        val secretHex = args[6]
+
+        DesktopKeyStoreBootstrap.unlockDurably(passphrase.toCharArray(), appDir)
+        val config = PlatformDatabaseBuilder.getPersistentDatabaseConfig(PlatformContext(appDir))
+        // Pre-construct GizaDatabase BEFORE the barrier while aux-db-dek.enc is still absent,
+        // so both concurrent processes start with DatabaseSecretCipherHolder.cipher == null.
+        val db = getRoomDatabase(
+            builder = config.builder,
+            secretKeySource = DatabaseSecretKeySource.PlatformKeyStore(config.keyDirectory),
+        )
+        try {
+            readyFile.writeText("ready")
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(25)
+            while (!goFile.exists()) {
+                if (System.nanoTime() > deadline) {
+                    System.err.println("Fresh-DB probe $roomId timed out waiting for barrier file $goFile")
+                    kotlin.system.exitProcess(2)
+                }
+                Thread.sleep(10)
+            }
+
+            val userPubKey = KeyPair().pubKey.toHexKey()
+            val eventId = (roomId.hashCode().toUInt().toString(16).padStart(8, '0')).repeat(8)
+            runBlocking {
+                db.nostrEventDao().upsert(
+                    NostrEvent(
+                        id = eventId,
+                        pubKey = userPubKey,
+                        kind = 0,
+                        tags = emptyArray(),
+                        content = "{}",
+                        sig = "0".repeat(128),
+                    ),
+                )
+                db.profileDao().upsert(
+                    Profile(
+                        publicKey = userPubKey,
+                        userName = "probe-$roomId",
+                        nostrEventId = eventId,
+                    ),
+                )
+                db.chatRoomDao().upsert(
+                    ChatRoom(
+                        id = roomId,
+                        userPublicKey = userPubKey,
+                        subject = "probe-$roomId",
+                        description = null,
+                        mlsGroupState = secretHex,
+                    ),
+                )
+                val roundTrip = db.chatRoomDao().getMlsGroupState(roomId)
+                if (roundTrip != secretHex) {
+                    throw AssertionError("Fresh-DB probe $roomId round-trip mismatch")
+                }
+            }
+
+            val dekBytes = File(appDir, DatabaseSecretKeyStore.FILE_NAME).readBytes()
+            val result = Properties()
+            result.setProperty("dek.b64", Base64.getEncoder().encodeToString(dekBytes))
+            outputFile.outputStream().use { result.store(it, "fresh-db-probe-$roomId") }
+        } finally {
+            db.close()
             JvmKeyStore.lock()
         }
     }

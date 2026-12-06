@@ -134,12 +134,18 @@ internal var onBeforeKeystoreDurableReplaceForTest: (() -> Unit)? = null
 private val jvmKeyStoreTempRandom = SecureRandom()
 private val heldJvmKeyStoreLocks = mutableMapOf<java.nio.file.Path, Int>()
 
-private fun uniqueKeystoreDurableTempFileName(): String {
+private fun uniqueDurableTempFileName(baseTempFileName: String): String {
     val suffixBytes = ByteArray(8).also(jvmKeyStoreTempRandom::nextBytes)
     val suffixHex = suffixBytes.joinToString("") { "%02x".format(it.toInt() and 0xff) }
     val pid = runCatching { ProcessHandle.current().pid() }.getOrDefault(0L)
-    return "$JVM_KEYSTORE_DURABLE_TEMP_FILE_NAME.$pid.$suffixHex"
+    return "$baseTempFileName.$pid.$suffixHex"
 }
+
+private fun uniqueKeystoreDurableTempFileName(): String =
+    uniqueDurableTempFileName(JVM_KEYSTORE_DURABLE_TEMP_FILE_NAME)
+
+internal actual fun <T> withDatabaseKeyDirectoryLock(dir: Path, block: () -> T): T =
+    withJvmKeyStoreLock(dir, block)
 
 /**
  * Serializes desktop `keystore.properties` reads, bootstrap initialization, durable rewrites, and
@@ -576,35 +582,37 @@ internal actual fun hardenDatabaseKeyFile(file: Path) {
 internal actual fun recordMigrationCompleteAnchor(anchorId: String, dir: Path, keyName: String) {
     require(ANCHOR_ID_REGEX.matches(anchorId)) { "Invalid migration anchor id format" }
     try {
-        ensurePlatformKeyStorePersisted(keyName, dir)
-        val existing = readAnchoredSetOrEmpty(dir, keyName)
-        if (anchorId in existing) return
-        val updated = (existing + anchorId).sorted()
-        val payload = updated.joinToString("\n").encodeToByteArray()
-        val serialized = encryptAndSerializeAnchorSet(payload, keyName)
-        val preCheck = deserializeAndDecryptAnchorSet(serialized, keyName)
-        if (anchorId !in preCheck) {
-            throw DatabaseSecretKeyException("JVM migration anchor pre-write round-trip failed")
-        }
-        hardenDatabaseKeyDirectory(dir)
-        val target = dir.resolve(JVM_MIGRATION_ANCHOR_FILE_NAME)
-        verifyDatabaseKeyFileBeforeRead(target)
-        verifyDatabaseKeyFileBeforeRead(dir.resolve(JVM_MIGRATION_ANCHOR_TEMP_FILE_NAME))
-        writeDatabaseKeyFileDurably(
-            dir = dir,
-            fileName = JVM_MIGRATION_ANCHOR_FILE_NAME,
-            temporaryFileName = JVM_MIGRATION_ANCHOR_TEMP_FILE_NAME,
-            bytes = serialized,
-        )
-        hardenDatabaseKeyFile(target)
-        val readBack = readDatabaseKeyFileNoFollow(target)
-            ?: throw DatabaseSecretKeyException("JVM migration anchor missing after durable write")
-        if (!readBack.contentEquals(serialized)) {
-            throw DatabaseSecretKeyException("JVM migration anchor write verification failed")
-        }
-        val postCheck = deserializeAndDecryptAnchorSet(readBack, keyName)
-        if (anchorId !in postCheck) {
-            throw DatabaseSecretKeyException("JVM migration anchor post-write round-trip failed")
+        withJvmKeyStoreLock(dir) {
+            ensurePlatformKeyStorePersisted(keyName, dir)
+            val existing = readAnchoredSetOrEmpty(dir, keyName)
+            if (anchorId in existing) return@withJvmKeyStoreLock
+            val updated = (existing + anchorId).sorted()
+            val payload = updated.joinToString("\n").encodeToByteArray()
+            val serialized = encryptAndSerializeAnchorSet(payload, keyName)
+            val preCheck = deserializeAndDecryptAnchorSet(serialized, keyName)
+            if (anchorId !in preCheck) {
+                throw DatabaseSecretKeyException("JVM migration anchor pre-write round-trip failed")
+            }
+            hardenDatabaseKeyDirectory(dir)
+            val target = dir.resolve(JVM_MIGRATION_ANCHOR_FILE_NAME)
+            verifyDatabaseKeyFileBeforeRead(target)
+            verifyDatabaseKeyFileBeforeRead(dir.resolve(JVM_MIGRATION_ANCHOR_TEMP_FILE_NAME))
+            writeDatabaseKeyFileDurably(
+                dir = dir,
+                fileName = JVM_MIGRATION_ANCHOR_FILE_NAME,
+                temporaryFileName = uniqueDurableTempFileName(JVM_MIGRATION_ANCHOR_TEMP_FILE_NAME),
+                bytes = serialized,
+            )
+            hardenDatabaseKeyFile(target)
+            val readBack = readDatabaseKeyFileNoFollow(target)
+                ?: throw DatabaseSecretKeyException("JVM migration anchor missing after durable write")
+            if (!readBack.contentEquals(serialized)) {
+                throw DatabaseSecretKeyException("JVM migration anchor write verification failed")
+            }
+            val postCheck = deserializeAndDecryptAnchorSet(readBack, keyName)
+            if (anchorId !in postCheck) {
+                throw DatabaseSecretKeyException("JVM migration anchor post-write round-trip failed")
+            }
         }
     } catch (err: DatabaseSecretKeyException) {
         throw err
@@ -616,7 +624,9 @@ internal actual fun recordMigrationCompleteAnchor(anchorId: String, dir: Path, k
 internal actual fun isMigrationCompleteAnchored(anchorId: String, dir: Path, keyName: String): Boolean {
     require(ANCHOR_ID_REGEX.matches(anchorId)) { "Invalid migration anchor id format" }
     return try {
-        anchorId in readAnchoredSetOrEmpty(dir, keyName)
+        withJvmKeyStoreLock(dir) {
+            anchorId in readAnchoredSetOrEmpty(dir, keyName)
+        }
     } catch (err: DatabaseSecretKeyException) {
         throw err
     } catch (err: Exception) {

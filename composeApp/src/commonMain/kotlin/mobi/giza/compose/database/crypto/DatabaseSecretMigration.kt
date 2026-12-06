@@ -17,6 +17,7 @@ import mobi.giza.compose.security.DatabaseSecretKeyStore
 import mobi.giza.compose.security.DatabaseSecretMigrationState
 import mobi.giza.compose.security.isMigrationCompleteAnchored
 import mobi.giza.compose.security.recordMigrationCompleteAnchor
+import mobi.giza.compose.security.withDatabaseKeyDirectoryLock
 
 /**
  * Coordinates DEK loading, fail-closed missing-key detection, completion anchoring
@@ -126,6 +127,54 @@ class DatabaseSecretCipherHolder(
     }
 
     private fun initializePersistentKeyAndMigrate(
+        connection: SQLiteConnection,
+        source: DatabaseSecretKeySource.PlatformKeyStore,
+    ) {
+        try {
+            withDatabaseKeyDirectoryLock(source.directory) {
+                // Re-read aux-db-dek.enc AFTER acquiring the cross-process OS directory lock so a
+                // holder pre-constructed while aux-db-dek.enc was absent (or PENDING) adopts the
+                // winning DEK/state created by a peer process instead of generating a conflicting key.
+                if (cipher == null || migrationState != DatabaseSecretMigrationState.COMPLETE) {
+                    val reloaded = DatabaseSecretKeyStore.loadExisting(source.directory, source.keyName)
+                    if (reloaded != null) {
+                        try {
+                            val reloadedAnchorId = DatabaseSecretKeyStore.computeMigrationAnchorId(reloaded.dek)
+                            if (cipher == null) {
+                                cipher = DatabaseSecretCipher(reloaded.dek)
+                                anchorId = reloadedAnchorId
+                                migrationState = reloaded.migrationState
+                            } else {
+                                if (reloadedAnchorId != anchorId) {
+                                    throw DatabaseSecretKeyException(
+                                        "Database key file changed unexpectedly while waiting for initialization lock",
+                                    )
+                                }
+                                migrationState = reloaded.migrationState
+                            }
+                        } finally {
+                            reloaded.dek.fill(0)
+                        }
+                    } else if (cipher != null) {
+                        throw DatabaseSecretKeyException(
+                            "Database key file vanished while waiting for initialization lock",
+                        )
+                    }
+                }
+
+                initializePersistentKeyAndMigrateLocked(connection, source)
+            }
+        } catch (err: DatabaseSecretKeyException) {
+            throw err
+        } catch (err: Exception) {
+            if (err::class.simpleName == "SecurityException") {
+                throw DatabaseSecretKeyException("Database key directory validation failed", err)
+            }
+            throw err
+        }
+    }
+
+    private fun initializePersistentKeyAndMigrateLocked(
         connection: SQLiteConnection,
         source: DatabaseSecretKeySource.PlatformKeyStore,
     ) {
