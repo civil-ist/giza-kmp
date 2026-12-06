@@ -106,6 +106,57 @@ while IFS='|' read -r group artifact version; do
     done
 done < <(awk '$1 == "release" { split($2, a, ":"); if (a[2] !~ /-(jvm|android|iosarm64|iossimulatorarm64)$/) print a[1] "|" a[2] "|" a[3] }' "$LOCK" | sort -u)
 
+# Keep the secondary engine-interop/new probe aligned with the app's catalogue and frozen Magpie lock.
+INTEROP_DIR="docs/tools/engine-interop/new"
+INTEROP_BUILD="$INTEROP_DIR/build.gradle.kts"
+INTEROP_LOCK="$INTEROP_DIR/gradle/magpie.lock"
+INTEROP_PROPS="$INTEROP_DIR/gradle.properties"
+if [[ -d "$INTEROP_DIR" ]]; then
+    for f in "$INTEROP_BUILD" "$INTEROP_LOCK" "$INTEROP_PROPS"; do
+        if [[ ! -f "$f" ]]; then
+            echo "  $f is missing"
+            problems=$((problems + 1))
+        fi
+    done
+    if [[ -f "$INTEROP_PROPS" ]] && ! grep -qE '^[[:space:]]*magpie\.frozenLock[[:space:]]*=[[:space:]]*true[[:space:]]*$' "$INTEROP_PROPS"; then
+        echo "  $INTEROP_PROPS is missing magpie.frozenLock=true"
+        problems=$((problems + 1))
+    fi
+    if [[ -f "$INTEROP_BUILD" && -f "$INTEROP_LOCK" ]]; then
+        while IFS='|' read -r module ref; do
+            group=${module%%:*}
+            artifact=${module#*:}
+            in_magpie=0
+            for g in "${MAGPIE_GROUPS[@]}"; do
+                [[ "$group" == "$g" || "$group" == "$g".* ]] && in_magpie=1
+            done
+            [[ $in_magpie -eq 1 ]] || continue
+            entry=${VERSION[$ref]:-}
+            [[ -n "$entry" ]] || continue
+            version=${entry%%|*}
+
+            if ! grep -qF "\"${group}:${artifact}:${version}\"" "$INTEROP_BUILD"; then
+                echo "  $INTEROP_BUILD does not declare ${group}:${artifact}:${version} (catalogue version)"
+                problems=$((problems + 1))
+            fi
+            for suffix in "" "-jvm"; do
+                root_line=$(grep -E "^release ${group//./\\.}:${artifact}${suffix}:${version//./\\.} " "$LOCK" | head -n 1 || true)
+                if [[ -z "$root_line" ]] || ! grep -qFx "$root_line" "$INTEROP_LOCK"; then
+                    echo "  $INTEROP_LOCK does not match root lock entry for ${group}:${artifact}${suffix}:${version}"
+                    problems=$((problems + 1))
+                fi
+            done
+        done < <(awk '/^\[libraries\]/{l=1; next} /^\[/{l=0} l' "$CATALOG" | sed -nE \
+            's/.*module[[:space:]]*=[[:space:]]*"([^"]+)".*version\.ref[[:space:]]*=[[:space:]]*"([^"]+)".*/\1|\2/p')
+        while IFS= read -r interop_line; do
+            if ! grep -qFx "$interop_line" "$LOCK"; then
+                echo "  $INTEROP_LOCK contains stale or mismatched lock entry not in $LOCK: $interop_line"
+                problems=$((problems + 1))
+            fi
+        done < <(grep -E '^(publisher|release) ' "$INTEROP_LOCK")
+    fi
+fi
+
 echo "magpie-lock-audit: ${#MAGPIE_GROUPS[@]} Magpie groups, $checked catalogue libraries in them, ${#SUFFIXES[@]} modules each, $problems problems"
 
 if [[ $problems -gt 0 ]]; then
