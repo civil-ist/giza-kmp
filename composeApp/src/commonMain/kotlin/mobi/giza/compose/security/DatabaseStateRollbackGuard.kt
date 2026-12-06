@@ -13,6 +13,14 @@ import okio.Path
 class DatabaseStateRollbackException(
     message: String,
     cause: Throwable? = null,
+    /**
+     * `true` ONLY when cold open encountered the exact ambiguous 1-step pending advance state
+     * (`platform = [C, C+1]` and `dbEpoch == C`, valid MAC), which may arise from either an honest
+     * pre-commit crash or an adversarial post-commit/pre-flush snapshot restore. Normal open always
+     * fails closed; callers may offer explicit bounded conservative recovery
+     * (`DatabaseStateRollbackRecovery.recoverAmbiguousPendingEpoch`) ONLY when this flag is `true`.
+     */
+    val isAmbiguousPendingRecovery: Boolean = false,
 ) : DatabaseSecretKeyException(message, cause)
 
 /**
@@ -174,9 +182,11 @@ internal object DatabaseStateRollbackVerifier {
             commitPlatformStateEpochAdvance(anchorId, pending, keySource.directory, keySource.keyName)
             return pending
         }
+        val isAmbiguous = dbEpoch == platform.committedEpoch
         throw DatabaseStateRollbackException(
-            "Ambiguous or rolled-back live MLS/FROST database state during pending epoch advance: " +
+            message = "Ambiguous or rolled-back live MLS/FROST database state during pending epoch advance: " +
                 "dbEpoch=$dbEpoch, platformRange=[${platform.committedEpoch}, $pending]",
+            isAmbiguousPendingRecovery = isAmbiguous,
         )
     }
 }

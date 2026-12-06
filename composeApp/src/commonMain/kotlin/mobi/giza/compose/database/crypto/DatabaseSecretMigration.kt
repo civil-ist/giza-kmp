@@ -69,6 +69,12 @@ class DatabaseSecretCipherHolder(
     private var stagedStateEpoch: Long? = null
 
     @Volatile
+    private var pendingFlushFailure: Boolean = false
+
+    @Volatile
+    internal var beforePlatformEpochCommitForTest: ((Long) -> Unit)? = null
+
+    @Volatile
     private var initialized: Boolean = false
 
     init {
@@ -129,6 +135,8 @@ class DatabaseSecretCipherHolder(
         v2AnchorId = null
         committedStateEpoch = 0L
         stagedStateEpoch = null
+        pendingFlushFailure = false
+        beforePlatformEpochCommitForTest = null
         cipher?.destroy()
         cipher = null
     }
@@ -206,6 +214,11 @@ class DatabaseSecretCipherHolder(
                 val targetEpoch = baseEpoch + 1L
 
                 if (insideOuterTx) {
+                    if (pendingFlushFailure) {
+                        throw DatabaseStateRollbackException(
+                            "Refusing nested transaction write while prior monotonic state-epoch finalization failed",
+                        )
+                    }
                     val dbRow = database.databaseStateEpochDao().get()
                         ?: throw DatabaseStateRollbackException("DatabaseStateEpoch row missing inside transaction")
                     if (!DatabaseStateEpochAuth.verifyMac(activeCipher, currentAnchorId, dbRow.epoch, dbRow.stateMac)) {
@@ -346,15 +359,22 @@ class DatabaseSecretCipherHolder(
         }
         return when (dbRow.epoch) {
             staged -> {
-                commitPlatformStateEpochAdvance(
-                    anchorId = currentAnchorId,
-                    committedEpoch = staged,
-                    dir = persistentSource.directory,
-                    keyName = persistentSource.keyName,
-                )
-                committedStateEpoch = staged
-                stagedStateEpoch = null
-                true
+                try {
+                    beforePlatformEpochCommitForTest?.invoke(staged)
+                    commitPlatformStateEpochAdvance(
+                        anchorId = currentAnchorId,
+                        committedEpoch = staged,
+                        dir = persistentSource.directory,
+                        keyName = persistentSource.keyName,
+                    )
+                    committedStateEpoch = staged
+                    stagedStateEpoch = null
+                    pendingFlushFailure = false
+                    true
+                } catch (err: Throwable) {
+                    pendingFlushFailure = true
+                    throw err
+                }
             }
             committedStateEpoch -> {
                 // Live-process outer-@Transaction rollback: SQLite cleanly rolled back to
@@ -382,15 +402,22 @@ class DatabaseSecretCipherHolder(
                         ),
                     )
                 }
-                commitPlatformStateEpochAdvance(
-                    anchorId = currentAnchorId,
-                    committedEpoch = staged,
-                    dir = persistentSource.directory,
-                    keyName = persistentSource.keyName,
-                )
-                committedStateEpoch = staged
-                stagedStateEpoch = null
-                false
+                try {
+                    beforePlatformEpochCommitForTest?.invoke(staged)
+                    commitPlatformStateEpochAdvance(
+                        anchorId = currentAnchorId,
+                        committedEpoch = staged,
+                        dir = persistentSource.directory,
+                        keyName = persistentSource.keyName,
+                    )
+                    committedStateEpoch = staged
+                    stagedStateEpoch = null
+                    pendingFlushFailure = false
+                    false
+                } catch (err: Throwable) {
+                    pendingFlushFailure = true
+                    throw err
+                }
             }
             else -> {
                 throw DatabaseStateRollbackException(

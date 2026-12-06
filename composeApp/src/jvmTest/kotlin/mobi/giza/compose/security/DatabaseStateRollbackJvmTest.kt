@@ -1,23 +1,34 @@
 package mobi.giza.compose.security
 
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.room3.Room
 import androidx.room3.immediateTransaction
 import androidx.room3.useWriterConnection
 import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import androidx.sqlite.execSQL
+import com.vitorpamplona.crypto.curve25519.Ed25519
+import com.vitorpamplona.marmot.groups.MarmotGroupPolicy
+import com.vitorpamplona.mls.codec.TlsWriter
+import com.vitorpamplona.mls.group.MlsGroup
+import com.vitorpamplona.mls.group.MlsGroupState
 import com.vitorpamplona.mls.group.OwnSenderRatchet
 import com.vitorpamplona.mls.group.RetainedEpochSecrets
-import com.vitorpamplona.mls.codec.TlsWriter
+import com.vitorpamplona.quartz.nip01Core.core.hexToByteArray
 import com.vitorpamplona.quartz.nip01Core.core.toHexKey
 import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
+import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerInternal
 import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerSync
 import com.vitorpamplona.quartz.nip59Giftwrap.seals.SealEvent
 import com.vitorpamplona.quartz.nip59Giftwrap.wraps.GiftWrapEvent
+import fr.acinq.bitcoin.PrivateKey
 import fr.acinq.phoenix.security.JvmKeyStore
 import fr.acinq.phoenix.security.KeyStoreNames
+import fr.acinq.phoenix.utils.preferences.InternalPrefs
+import fr.acinq.phoenix.utils.preferences.UserPrefs
 import java.io.File
 import java.nio.file.Files
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -27,21 +38,33 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Instant
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.builder.getRoomDatabase
+import mobi.giza.compose.database.crypto.DatabaseStateRollbackRecovery
+import mobi.giza.compose.database.model.ChatMessage
 import mobi.giza.compose.database.model.ChatRoom
+import mobi.giza.compose.database.model.ConfederationCeremony
 import mobi.giza.compose.database.model.DkgParticipantMessage
 import mobi.giza.compose.database.model.DkgSession
 import mobi.giza.compose.database.model.FrostSigningItem
 import mobi.giza.compose.database.model.FrostSigningSession
+import mobi.giza.compose.database.model.MarmotGroupEvent
+import mobi.giza.compose.database.model.MarmotInnerEvent
 import mobi.giza.compose.database.model.NostrEvent
+import mobi.giza.compose.database.model.PendingMarmotDirectMessage
 import mobi.giza.compose.database.model.Profile
 import mobi.giza.compose.database.model.types.DkgRitualStage
 import mobi.giza.compose.database.model.types.FrostSigningStage
+import mobi.giza.compose.database.repository.DatabaseNostrRepository
+import mobi.giza.compose.identity.Identity
+import mobi.giza.compose.identity.remote.RemoteSignerConfig
+import mobi.giza.compose.identity.toWalletId
 import mobi.giza.compose.managers.RoomMlsGroupStateStore
 import mobi.giza.compose.nostr.dkg.DkgRitualEvents
 import mobi.giza.compose.nostr.frost.FrostSigningEvents
@@ -802,6 +825,435 @@ class DatabaseStateRollbackJvmTest {
                 }
             } finally {
                 rolledBack.close()
+            }
+        }
+    }
+
+    @Test
+    fun `H3 - Round 2 P1 remote-signer reopenInbox and deferred DM propagate transient flush failures and latch against epoch reuse`() = runBlocking<Unit> {
+        val appDir = newDir("giza-h3-remote-flush-failure")
+        val prefsDir = newDir("giza-h3-remote-prefs")
+        val dirPath = appDir.absolutePath.toPath()
+        JvmKeyStore.unlock("h3-remote-flush-passphrase".toCharArray(), appDir)
+
+        val us = KeyPair()
+        val publicUs = KeyPair(pubKey = us.pubKey)
+        val peer = KeyPair()
+        val usHex = us.pubKey.toHexKey()
+        val peerHex = peer.pubKey.toHexKey()
+        val relay = "wss://relay.example"
+        val roomId = ChatRoom.deriveChatRoomId(setOf(peerHex, usHex))
+        val dkgId = "dkg-remote-flush"
+        val session1 = "a8".repeat(32)
+        val session2 = "a9".repeat(32)
+
+        fun wrapFrostFailure(sessionId: String, createdAtSec: Long): NostrEvent {
+            val signer = NostrSignerSync(peer)
+            val rumorJson = """{"pubkey":"$peerHex","created_at":$createdAtSec,"kind":${FrostSigningEvents.FAILURE},"tags":[["p","$usHex"],["frost_session","$sessionId"]],"content":"abort-$sessionId"}"""
+            val seal = signer.signNormal<SealEvent>(
+                createdAt = createdAtSec,
+                kind = SealEvent.KIND,
+                tags = emptyArray(),
+                content = signer.nip44Encrypt(plaintext = rumorJson, toPublicKey = usHex),
+            )
+            val giftWrap = GiftWrapEvent.create(
+                event = seal,
+                recipientPubKey = usHex,
+                createdAt = createdAtSec + 10L,
+            )
+            return NostrEvent(
+                id = giftWrap.id,
+                pubKey = giftWrap.pubKey,
+                kind = giftWrap.kind,
+                tags = giftWrap.tags,
+                content = giftWrap.content,
+                sig = giftWrap.sig,
+                createdAt = Instant.fromEpochSeconds(giftWrap.createdAt),
+            )
+        }
+
+        val wrap1 = wrapFrostFailure(session1, 1_700_000_500L)
+        val wrap2 = wrapFrostFailure(session2, 1_700_000_600L)
+
+        val db = openPersistent(appDir)
+        try {
+            seedRoomAndUser(db, usHex, roomId)
+            val now = Instant.fromEpochSeconds(1_700_000_050L)
+            db.dkgSessionDao().upsert(
+                DkgSession(
+                    id = dkgId,
+                    chatRoomId = roomId,
+                    coordinatorPublicKey = peerHex,
+                    userPublicKey = usHex,
+                    hostPublicKey = usHex,
+                    threshold = 2,
+                    participantCount = 2,
+                    participantPublicKeys = "$peerHex,$usHex",
+                    round1Random = "11".repeat(32),
+                    round2AuxRandom = "22".repeat(32),
+                    stage = DkgRitualStage.COMPLETE,
+                    createdAt = now,
+                    updatedAt = now,
+                ),
+            )
+            db.dkgSessionDao().upsert(
+                DkgParticipantMessage(
+                    sessionId = dkgId,
+                    participantPublicKey = peerHex,
+                    kind = DkgRitualEvents.HOST_KEY,
+                    payload = peerHex,
+                ),
+            )
+            db.dkgSessionDao().upsert(
+                DkgParticipantMessage(
+                    sessionId = dkgId,
+                    participantPublicKey = usHex,
+                    kind = DkgRitualEvents.HOST_KEY,
+                    payload = usHex,
+                ),
+            )
+            for (sid in listOf(session1, session2)) {
+                db.frostSigningSessionDao().upsertSessionAndItems(
+                    FrostSigningSession(
+                        id = sid,
+                        chatRoomId = roomId,
+                        coordinatorPublicKey = peerHex,
+                        userPublicKey = usHex,
+                        dkgSessionId = dkgId,
+                        threshold = 2,
+                        participantCount = 2,
+                        signerId = 1,
+                        stage = FrostSigningStage.COLLECTING_PARTIAL_SIGNATURES,
+                        signerIds = "0,1",
+                        createdAt = now,
+                        updatedAt = now,
+                    ),
+                    listOf(
+                        FrostSigningItem(
+                            sessionId = sid,
+                            itemIndex = 0,
+                            eventId = sid,
+                            unsignedEventJson = """{"kind":1,"content":"$sid"}""",
+                            nonceRandom = "b9".repeat(32),
+                        ),
+                    ),
+                )
+            }
+            db.nostrDao().storeNostrEvent(wrap1, relay, listOf(relay), 0, publicUs)
+            db.flushPendingStateEpochCommit()
+            db.nostrDao().storeNostrEvent(wrap2, relay, listOf(relay), 0, publicUs)
+            db.flushPendingStateEpochCommit()
+            val anchorId = assertNotNull(db.secretCipherHolder.currentAnchorIdForTest())
+            assertEquals(1L, db.secretCipherHolder.currentCommittedStateEpoch())
+
+            val walletId = PrivateKey(us.privKey!!).publicKey().xOnly().toWalletId()
+            val remoteSigner = NostrSignerInternal(us)
+            val remoteIdentity = Identity.remoteSigner(
+                id = walletId,
+                config = RemoteSignerConfig(
+                    userPublicKey = usHex,
+                    remoteSignerPublicKey = usHex,
+                    relays = listOf(relay),
+                    clientPrivateKey = PrivateKey(us.privKey!!),
+                    hostKeySeed = ByteArray(32) { 7 },
+                ),
+                signer = remoteSigner,
+                userPrefs = UserPrefs(PreferenceDataStoreFactory.createWithPath { File(prefsDir, "user.preferences_pb").absolutePath.toPath() }),
+                internalPrefs = InternalPrefs(PreferenceDataStoreFactory.createWithPath { File(prefsDir, "internal.preferences_pb").absolutePath.toPath() }),
+            )
+            val repository = DatabaseNostrRepository(db, CoroutineScope(Dispatchers.Default), MutableStateFlow(remoteIdentity))
+
+            // Inject a transient failure on the FIRST platform epoch finalization during remote reopenInbox.
+            val flushAttempts = AtomicInteger(0)
+            db.secretCipherHolder.beforePlatformEpochCommitForTest = {
+                if (flushAttempts.incrementAndGet() == 1) {
+                    throw DatabaseSecretKeyException("simulated transient KeyStore/anchor flush failure")
+                }
+            }
+
+            // 1. Remote reopenInbox MUST abort and propagate the flush error instead of swallowing it and continuing to wrap 2!
+            assertFailsWith<DatabaseSecretKeyException> {
+                repository.reopenInbox(publicUs)
+            }
+            // Wrap 1 committed in SQLite (session1 failed), wrap 2 was NEVER processed (session2 still live)!
+            assertEquals(FrostSigningStage.FAILED, db.frostSigningSessionDao().getSessionById(session1)?.stage)
+            assertEquals(FrostSigningStage.COLLECTING_PARTIAL_SIGNATURES, db.frostSigningSessionDao().getSessionById(session2)?.stage)
+
+            // 2. Structural latch check: while prior flush failed, ANY new nested outer-@Transaction write MUST fail closed!
+            assertFailsWith<DatabaseStateRollbackException> {
+                db.useWriterConnection { tx ->
+                    tx.immediateTransaction {
+                        RoomMlsGroupStateStore(db).save(roomId, ByteArray(32) { 0x66 })
+                    }
+                }
+            }
+
+            // 3. Once the transient fault clears, flushing finishes wrap 1 at epoch 2, and re-running remote
+            //    reopenInbox opens wrap 2 cleanly at epoch 3 (distinct epochs, zero reuse!).
+            db.secretCipherHolder.beforePlatformEpochCommitForTest = null
+            assertTrue(db.flushPendingStateEpochCommit())
+            assertEquals(2L, db.secretCipherHolder.currentCommittedStateEpoch())
+            assertEquals(1, repository.reopenInbox(publicUs))
+            assertEquals(FrostSigningStage.FAILED, db.frostSigningSessionDao().getSessionById(session2)?.stage)
+            assertEquals(3L, db.secretCipherHolder.currentCommittedStateEpoch())
+            assertEquals(
+                PlatformStateEpochSnapshot(committedEpoch = 3L, pendingEpoch = null),
+                loadPlatformStateEpoch(anchorId, dirPath, KeyStoreNames.KEY_NO_AUTH),
+            )
+
+            // 4. Deferred-DM path (completeDirectMessageIfRemote): when a flush failure happens inside
+            //    completeDirectMessageIfRemote, it MUST propagate out rather than being swallowed!
+            val dmSigner = NostrSignerSync(peer)
+            val dmSeal = dmSigner.signNormal<SealEvent>(
+                createdAt = 1_700_000_700L,
+                kind = SealEvent.KIND,
+                tags = emptyArray(),
+                content = dmSigner.nip44Encrypt("""{"kind":14,"pubkey":"$peerHex","created_at":1700000700,"tags":[["p","$usHex"]],"content":"hi"}""", usHex),
+            )
+            val dmWrap = GiftWrapEvent.create(event = dmSeal, recipientPubKey = usHex, createdAt = 1_700_000_710L)
+            val dmGroupEventId = "ab".repeat(32)
+            val dmFiledAs = "ac".repeat(32)
+            val dmNow = Instant.fromEpochSeconds(1_700_000_700L)
+            db.nostrEventDao().upsert(
+                NostrEvent(
+                    id = dmGroupEventId,
+                    pubKey = peerHex,
+                    createdAt = dmNow,
+                    kind = 445,
+                    tags = emptyArray(),
+                    content = "",
+                    sig = "00".repeat(64),
+                ),
+            )
+            db.marmotGroupEventDao().upsert(
+                MarmotGroupEvent(
+                    id = dmGroupEventId,
+                    userPublicKey = usHex,
+                    publicKey = peerHex,
+                    chatRoomId = roomId,
+                    signature = "00".repeat(64),
+                    encryptedContent = "",
+                    expiresAt = null,
+                    createdAt = dmNow,
+                ),
+            )
+            db.marmotInnerEventDao().upsert(
+                MarmotInnerEvent(
+                    id = dmFiledAs,
+                    publicKey = peerHex,
+                    chatRoomId = roomId,
+                    tags = emptyArray(),
+                    content = "",
+                    marmotGroupEventId = dmGroupEventId,
+                    createdAt = dmNow,
+                ),
+            )
+            db.chatMessageDao().upsert(
+                ChatMessage(
+                    senderPublicKey = peerHex,
+                    isUserMessage = false,
+                    giftWrapPayloadId = null,
+                    marmotGroupEventId = dmGroupEventId,
+                    marmotInnerEventId = dmFiledAs,
+                    chatRoomId = roomId,
+                    content = "",
+                    messageType = ChatMessage.TYPE_UNDECRYPTABLE_OUTER_LAYER,
+                    createdAt = dmNow,
+                ),
+            )
+            val pendingDm = PendingMarmotDirectMessage(
+                groupEventId = dmGroupEventId,
+                chatRoomId = roomId,
+                wrap = dmWrap,
+                filedAs = dmFiledAs,
+                senderIdentity = peerHex,
+            )
+            // Stage an unflushed epoch advance (simulating a deferred write inside persistRemoteDirectMessage)
+            // and inject a transient flush failure into completeDirectMessageIfRemote.
+            db.useWriterConnection { tx ->
+                tx.immediateTransaction {
+                    RoomMlsGroupStateStore(db).save(roomId, ByteArray(32) { 0x77 })
+                }
+            }
+            val dmFlushAttempts = AtomicInteger(0)
+            db.secretCipherHolder.beforePlatformEpochCommitForTest = {
+                if (dmFlushAttempts.incrementAndGet() == 1) {
+                    throw DatabaseSecretKeyException("simulated deferred-DM transient flush failure")
+                }
+            }
+            assertFailsWith<DatabaseSecretKeyException> {
+                repository.completeDirectMessageIfRemote(pendingDm, publicUs, remoteSigner, dmGroupEventId)
+            }
+            db.secretCipherHolder.beforePlatformEpochCommitForTest = null
+            assertTrue(db.flushPendingStateEpochCommit())
+            assertEquals(4L, db.secretCipherHolder.currentCommittedStateEpoch())
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun `H3 - Round 2 explicit bounded conservative recovery resolves honest pre-commit crash safely and rejects hard rollbacks`() = runBlocking<Unit> {
+        val appDir = newDir("giza-h3-bounded-recovery")
+        val dirPath = appDir.absolutePath.toPath()
+        val keySource = DatabaseSecretKeySource.PlatformKeyStore(dirPath)
+        JvmKeyStore.unlock("h3-recovery-passphrase".toCharArray(), appDir)
+
+        val user = "d5".repeat(32)
+        val roomId = "d6".repeat(32)
+        val sessionId = "d7".repeat(32)
+        val secretNonce = "9e8d7c6b".repeat(8)
+        var anchorId = ""
+
+        // 1. Seed DB with a real MlsGroup (advanced to applicationGeneration = 2), a live FROST
+        //    signing session with secret nonce, and a non-complete ConfederationCeremony with ephemeral seeds.
+        val mlsGroup = MlsGroup.create(
+            KeyPair().pubKey,
+            Ed25519.generateKeyPair().privateKey,
+            emptyList(),
+            policy = MarmotGroupPolicy,
+        )
+        mlsGroup.encrypt(byteArrayOf(1))
+        mlsGroup.encrypt(byteArrayOf(2))
+        val preRecoveryRatchet = assertNotNull(mlsGroup.exportOwnSenderRatchet())
+        assertEquals(2, preRecoveryRatchet.applicationGeneration)
+
+        openPersistent(appDir).let { db ->
+            try {
+                seedRoomAndUser(db, user, roomId)
+                val store = RoomMlsGroupStateStore(db)
+                store.save(roomId, mlsGroup.saveState().encodeTls())
+                assertTrue(store.saveSenderRatchet(roomId, preRecoveryRatchet.encodeTls()))
+                val now = Instant.fromEpochSeconds(1_700_000_100L)
+                db.frostSigningSessionDao().upsertSessionAndItems(
+                    FrostSigningSession(
+                        id = sessionId,
+                        chatRoomId = roomId,
+                        coordinatorPublicKey = user,
+                        userPublicKey = user,
+                        dkgSessionId = "dkg-recovery",
+                        threshold = 2,
+                        participantCount = 3,
+                        signerId = 0,
+                        stage = FrostSigningStage.COLLECTING_PARTIAL_SIGNATURES,
+                        signerIds = "0,1",
+                        signApprovedAt = now,
+                        createdAt = now,
+                        updatedAt = now,
+                    ),
+                    listOf(
+                        FrostSigningItem(
+                            sessionId = sessionId,
+                            itemIndex = 0,
+                            eventId = "d8".repeat(32),
+                            unsignedEventJson = """{"kind":1,"content":"recovery-test"}""",
+                            nonceRandom = secretNonce,
+                            aggregatedNonce = "d9".repeat(66),
+                        ),
+                    ),
+                )
+                db.confederationCeremonyDao().upsert(
+                    ConfederationCeremony(
+                        id = "confed-recovery",
+                        proposalId = "da".repeat(32),
+                        userPublicKey = user,
+                        basisJson = "{}",
+                        dealerSeeds = """{"g":"secret-seed"}""",
+                        recoveryNonces = """{"g":"secret-nonce"}""",
+                    ),
+                )
+                anchorId = assertNotNull(db.secretCipherHolder.currentAnchorIdForTest())
+                assertEquals(3L, db.secretCipherHolder.currentCommittedStateEpoch())
+                db.scrubFreedPagesVerified()
+            } finally {
+                db.close()
+            }
+        }
+
+        val epoch3Snapshot = snapshotDbAndDek(appDir)
+
+        // 2. Simulate honest pre-commit crash: platform stages [3, 4] while aux.db remains at epoch 3.
+        beginPlatformStateEpochAdvance(anchorId, committedEpoch = 3L, nextEpoch = 4L, dir = dirPath, keyName = KeyStoreNames.KEY_NO_AUTH)
+
+        // Normal open MUST still fail closed, flagging isAmbiguousPendingRecovery = true.
+        openPersistent(appDir).let { blocked ->
+            try {
+                val err = assertFailsWith<DatabaseStateRollbackException> {
+                    blocked.frostSigningSessionDao().getSessionById(sessionId)
+                }
+                assertTrue(err.isAmbiguousPendingRecovery, "Ambiguous [3, 4] + dbEpoch=3 must set isAmbiguousPendingRecovery=true")
+            } finally {
+                blocked.close()
+            }
+        }
+
+        // 3. Invoke explicit bounded conservative recovery on the raw SQLite connection.
+        val rawConn = BundledSQLiteDriver().open(File(appDir, "aux.db").absolutePath)
+        val report = try {
+            DatabaseStateRollbackRecovery.recoverAmbiguousPendingEpoch(rawConn, keySource)
+        } finally {
+            rawConn.close()
+        }
+        assertEquals(3L, report.previousEpoch)
+        assertEquals(4L, report.recoveredEpoch)
+        assertEquals(1, report.abortedFrostSessions)
+        assertEquals(1, report.wipedFrostNonces)
+        assertEquals(1, report.advancedMlsGroups)
+        assertEquals(0, report.clearedCorruptMlsGroups)
+        assertEquals(1, report.clearedConfederationCeremonies)
+
+        // 4. Reopen normally: succeeds cleanly at epoch 4, FROST session is FAILED with wiped nonce
+        //    and valid MAC, MLS own sender ratchet fast-forwarded strictly past gen 2 -> gen 3,
+        //    Confederation ceremony secrets cleared, and DKG/room data preserved!
+        openPersistent(appDir).let { recovered ->
+            try {
+                val frostSession = assertNotNull(recovered.frostSigningSessionDao().getSessionById(sessionId))
+                assertEquals(FrostSigningStage.FAILED, frostSession.stage)
+                assertEquals("", recovered.frostSigningSessionDao().getItems(sessionId).single().nonceRandom)
+                assertEquals(4L, recovered.secretCipherHolder.currentCommittedStateEpoch())
+                assertEquals(
+                    PlatformStateEpochSnapshot(committedEpoch = 4L, pendingEpoch = null),
+                    loadPlatformStateEpoch(anchorId, dirPath, KeyStoreNames.KEY_NO_AUTH),
+                )
+
+                val confed = assertNotNull(recovered.confederationCeremonyDao().getCeremony("confed-recovery"))
+                assertNull(confed.dealerSeeds)
+                assertNull(confed.recoveryNonces)
+
+                val savedStateHex = assertNotNull(recovered.chatRoomDao().getMlsGroupState(roomId))
+                val restoredGroup = MlsGroup.restore(MlsGroupState.decodeTls(savedStateHex.hexToByteArray()), MarmotGroupPolicy)
+                val postRecoveryRatchet = assertNotNull(restoredGroup.exportOwnSenderRatchet())
+                assertEquals(
+                    3,
+                    postRecoveryRatchet.applicationGeneration,
+                    "MLS own sender ratchet must advance past potentially-used generation 2 -> 3",
+                )
+                assertNull(recovered.marmotSenderRatchetDao().forChatRoomId(roomId))
+            } finally {
+                recovered.close()
+            }
+        }
+
+        // 5. Boundedness check: explicit recovery MUST FAIL CLOSED on steady-state rollback (epoch 3 vs platform 4)
+        //    and on multi-step rollback ([4, 5] vs dbEpoch 3)!
+        restoreDbAndDek(appDir, epoch3Snapshot)
+        BundledSQLiteDriver().open(File(appDir, "aux.db").absolutePath).let { conn ->
+            try {
+                assertFailsWith<DatabaseStateRollbackException> {
+                    DatabaseStateRollbackRecovery.recoverAmbiguousPendingEpoch(conn, keySource)
+                }
+            } finally {
+                conn.close()
+            }
+        }
+        beginPlatformStateEpochAdvance(anchorId, committedEpoch = 4L, nextEpoch = 5L, dir = dirPath, keyName = KeyStoreNames.KEY_NO_AUTH)
+        BundledSQLiteDriver().open(File(appDir, "aux.db").absolutePath).let { conn ->
+            try {
+                assertFailsWith<DatabaseStateRollbackException> {
+                    DatabaseStateRollbackRecovery.recoverAmbiguousPendingEpoch(conn, keySource)
+                }
+            } finally {
+                conn.close()
             }
         }
     }
