@@ -1,5 +1,6 @@
 package mobi.giza.compose.bunker
 
+import com.vitorpamplona.crypto.random.RandomInstance
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip46RemoteSigner.BunkerRequest
 import com.vitorpamplona.quartz.nip46RemoteSigner.BunkerRequestConnect
@@ -16,58 +17,97 @@ import com.vitorpamplona.quartz.nip46RemoteSigner.BunkerRequestSwitchRelays
 import com.vitorpamplona.quartz.nip46RemoteSigner.server.BunkerRequestProcessor
 import com.vitorpamplona.quartz.nip46RemoteSigner.server.Nip46ConnectDecision
 import com.vitorpamplona.quartz.nip46RemoteSigner.server.Nip46RequestAuthorizer
+import kotlin.time.Clock
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import mobi.giza.compose.extensions.toHex
 
 /**
  * NIP-46 request authorizer for a Giza FROST threshold group bunker.
  *
  * Security invariants:
- * - Fail-closed pairing: clients must present the bunker's pairing [expectedSecret] via
- *   constant-time comparison on `connect`.
+ * - Fail-closed pairing with single-use secret rotation: new clients must present the
+ *   current pairing secret via constant-time comparison on `connect`. Once paired, the
+ *   secret rotates immediately so a copied/shoulder-surfed `bunker://` URI cannot pair
+ *   another client, while already-paired clients reconnect cleanly via `"ack"`.
  * - Signing-only surface: all NIP-04 and NIP-44 ECDH encrypt/decrypt requests are rejected
  *   unconditionally (no threshold ECDH).
  * - Internal protocol protection: `sign_event` requests must pass [GroupBunkerPolicy.validate]
- *   before a FROST signing proposal is even opened in the group room.
+ *   (kind denylist, size bounds, and `created_at` drift bounds) before any FROST signing
+ *   proposal is opened in the group room.
+ * - Per-client sliding-window rate limit on `sign_event` proposals so a buggy or compromised
+ *   paired application cannot flood admin approval queues.
  */
 class GroupBunkerAuthorizer(
-    private val expectedSecret: String,
+    initialSecret: String,
     private val maxPairedClients: Int = 8,
+    private val rotateSecretOnPair: Boolean = true,
+    private val secretGenerator: () -> String = { RandomInstance.bytes(16).toHex() },
+    private val onSecretRotated: ((String) -> Unit)? = null,
+    private val maxSignRequestsPerWindow: Int = DEFAULT_MAX_SIGN_REQUESTS_PER_WINDOW,
+    private val rateLimitWindowMs: Long = DEFAULT_RATE_LIMIT_WINDOW_MS,
+    private val nowMillis: () -> Long = { Clock.System.now().toEpochMilliseconds() },
 ) : Nip46RequestAuthorizer {
 
     private val mutex = Mutex()
+    private var currentSecret: String = initialSecret
     private val _pairedClients = MutableStateFlow<Set<HexKey>>(emptySet())
     val pairedClients: StateFlow<Set<HexKey>> = _pairedClients.asStateFlow()
+
+    // Per-client sliding window of accepted `sign_event` timestamps (epoch ms).
+    private val signTimestamps = mutableMapOf<HexKey, ArrayDeque<Long>>()
 
     override suspend fun isPaired(clientPubKey: HexKey): Boolean =
         clientPubKey.lowercase() in _pairedClients.value
 
+    fun hasPairedClients(): Boolean = _pairedClients.value.isNotEmpty()
+
+    suspend fun currentPairingSecret(): String = mutex.withLock { currentSecret }
+
     override suspend fun onConnect(
         clientPubKey: HexKey,
         request: BunkerRequestConnect,
-    ): Nip46ConnectDecision = mutex.withLock {
-        val normalized = clientPubKey.lowercase()
-        val providedSecret = request.secret
-        if (expectedSecret.isBlank() || providedSecret == null || !constantTimeEquals(expectedSecret, providedSecret)) {
-            return Nip46ConnectDecision.Reject("Invalid or missing bunker pairing secret")
+    ): Nip46ConnectDecision {
+        var rotatedTo: String? = null
+        val decision = mutex.withLock {
+            val normalized = clientPubKey.lowercase()
+            val current = _pairedClients.value
+            // Already-paired clients keep reconnecting cleanly even after the pairing
+            // secret rotated for future pairings.
+            if (normalized in current) {
+                return@withLock Nip46ConnectDecision.Accept(BunkerRequestProcessor.ACK)
+            }
+            val providedSecret = request.secret
+            if (currentSecret.isBlank() || providedSecret == null || !constantTimeEquals(currentSecret, providedSecret)) {
+                return@withLock Nip46ConnectDecision.Reject("Invalid or missing bunker pairing secret")
+            }
+            if (current.size >= maxPairedClients) {
+                return@withLock Nip46ConnectDecision.Reject("Maximum connected clients reached for this group bunker")
+            }
+            _pairedClients.update { it + normalized }
+            if (rotateSecretOnPair) {
+                val fresh = secretGenerator()
+                if (fresh.isNotBlank()) {
+                    currentSecret = fresh
+                    rotatedTo = fresh
+                }
+            }
+            Nip46ConnectDecision.Accept(BunkerRequestProcessor.ACK)
         }
-        val current = _pairedClients.value
-        if (normalized !in current && current.size >= maxPairedClients) {
-            return Nip46ConnectDecision.Reject("Maximum connected clients reached for this group bunker")
-        }
-        _pairedClients.update { it + normalized }
-        Nip46ConnectDecision.Accept(BunkerRequestProcessor.ACK)
+        rotatedTo?.let { onSecretRotated?.invoke(it) }
+        return decision
     }
 
     override suspend fun authorize(
         clientPubKey: HexKey,
         request: BunkerRequest,
     ): Boolean {
-        if (!isPaired(clientPubKey)) return false
+        val normalized = clientPubKey.lowercase()
+        if (normalized !in _pairedClients.value) return false
         return when (request) {
             is BunkerRequestPing,
             is BunkerRequestGetPublicKey,
@@ -75,8 +115,15 @@ class GroupBunkerAuthorizer(
             is BunkerRequestSwitchRelays,
             is BunkerRequestLogout -> true
 
-            is BunkerRequestSign ->
-                GroupBunkerPolicy.validate(request.event) is GroupBunkerPolicy.Decision.Allowed
+            is BunkerRequestSign -> {
+                val nowSeconds = nowMillis() / 1000L
+                val policyOk = GroupBunkerPolicy.validate(
+                    template = request.event,
+                    nowEpochSeconds = nowSeconds,
+                ) is GroupBunkerPolicy.Decision.Allowed
+                if (!policyOk) return false
+                claimSignRateBudget(normalized)
+            }
 
             // Threshold group bunker intentionally refuses all ECDH operations.
             is BunkerRequestNip04Encrypt,
@@ -88,16 +135,38 @@ class GroupBunkerAuthorizer(
         }
     }
 
+    private suspend fun claimSignRateBudget(normalizedClient: HexKey): Boolean = mutex.withLock {
+        if (normalizedClient !in _pairedClients.value) return false
+        if (maxSignRequestsPerWindow <= 0) return false
+        val now = nowMillis()
+        val cutoff = now - rateLimitWindowMs
+        val window = signTimestamps.getOrPut(normalizedClient) { ArrayDeque() }
+        while (window.isNotEmpty() && window.first() < cutoff) {
+            window.removeFirst()
+        }
+        if (window.size >= maxSignRequestsPerWindow) {
+            return false
+        }
+        window.addLast(now)
+        true
+    }
+
     override suspend fun onLogout(clientPubKey: HexKey) {
+        revokeClient(clientPubKey)
+    }
+
+    suspend fun revokeClient(clientPubKey: HexKey) {
         val normalized = clientPubKey.lowercase()
         mutex.withLock {
             _pairedClients.update { it - normalized }
+            signTimestamps.remove(normalized)
         }
     }
 
     suspend fun revokeAll() {
         mutex.withLock {
             _pairedClients.value = emptySet()
+            signTimestamps.clear()
         }
     }
 
@@ -112,5 +181,10 @@ class GroupBunkerAuthorizer(
             diff = diff or (ab xor bb)
         }
         return diff == 0
+    }
+
+    companion object {
+        const val DEFAULT_MAX_SIGN_REQUESTS_PER_WINDOW = 10
+        const val DEFAULT_RATE_LIMIT_WINDOW_MS = 60_000L
     }
 }

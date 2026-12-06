@@ -97,12 +97,25 @@ class GizaRuntime(
 
     /** NIP-46 bunker server hosting keyed groups as org remote signers for external Nostr apps. */
     val groupBunkerManager: GroupBunkerManager by lazy {
-        GroupBunkerManager(
+        val manager = GroupBunkerManager(
             chatRepository = chatRepository,
             frostSigningRepository = frostSigningRepository,
             activeUserPublicKeyProvider = { activeIdentity.value?.nostrPublicKey },
             scope = ioScope,
         )
+        // Stop any active group bunkers when the active signing identity switches or signs out
+        // so a previous identity's listeners can never remain active under a different account.
+        ioScope.launch {
+            var lastPubKey = activeIdentity.value?.nostrPublicKey
+            activeIdentity.collect { identity ->
+                val currentPubKey = identity?.nostrPublicKey
+                if (lastPubKey != null && currentPubKey != lastPubKey) {
+                    manager.stopAll()
+                }
+                lastPubKey = currentPubKey
+            }
+        }
+        manager
     }
 
     val auxDatabaseManager: AuxDatabaseManager = AuxDatabaseManager(gizaGlobal)

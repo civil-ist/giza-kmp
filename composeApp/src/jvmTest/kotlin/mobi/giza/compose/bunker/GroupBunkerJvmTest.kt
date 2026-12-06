@@ -227,7 +227,7 @@ class GroupBunkerJvmTest {
         assertEquals(listOf("wss://ephemeral.mantra.press/"), parsedUri.relays.map { it.url })
 
         val sessionCreated = CompletableDeferred<String>()
-        val authorizer = GroupBunkerAuthorizer(expectedSecret = secret)
+        val authorizer = GroupBunkerAuthorizer(initialSecret = secret)
         val groupSigner = FrostGroupNostrSigner(
             groupSigningPubKey = groupSigningPubKey,
             proposeExternalSigning = { createdAt, kind, tags, content ->
@@ -334,7 +334,7 @@ class GroupBunkerJvmTest {
         val frostRepo = DatabaseFrostSigningRepository(aliceDev.db, this)
         val sessionCreated = CompletableDeferred<String>()
 
-        val authorizer = GroupBunkerAuthorizer(expectedSecret = "s3cr3t")
+        val authorizer = GroupBunkerAuthorizer(initialSecret = "s3cr3t")
         val groupSigner = FrostGroupNostrSigner(
             groupSigningPubKey = groupSigningPubKey,
             proposeExternalSigning = { createdAt, kind, tags, content ->
@@ -379,7 +379,7 @@ class GroupBunkerJvmTest {
     fun `bad pairing secret, ECDH methods, and internal Giza kinds are rejected fail-closed`() = runBlocking {
         val aliceDev = createDevice(alice)
         val frostRepo = DatabaseFrostSigningRepository(aliceDev.db, this)
-        val authorizer = GroupBunkerAuthorizer(expectedSecret = "correct-secret")
+        val authorizer = GroupBunkerAuthorizer(initialSecret = "correct-secret")
         val groupSigner = FrostGroupNostrSigner(
             groupSigningPubKey = groupSigningPubKey,
             proposeExternalSigning = { createdAt, kind, tags, content ->
@@ -452,5 +452,281 @@ class GroupBunkerJvmTest {
         // Confirm zero FROST sessions were ever created for any blocked kind.
         delay(50)
         assertEquals(0, aliceDev.db.frostSigningSessionDao().getSessionsForChatRoom(groupSigningPubKey).size)
+    }
+
+    @Test
+    fun `pairing secret rotates after each new client while paired clients keep reconnecting`() = runBlocking {
+        var nextSecretIdx = 0
+        val generated = listOf("rotated-secret-1", "rotated-secret-2")
+        val rotatedCallbacks = mutableListOf<String>()
+
+        val authorizer = GroupBunkerAuthorizer(
+            initialSecret = "initial-secret",
+            secretGenerator = { generated[nextSecretIdx++] },
+            onSecretRotated = { rotatedCallbacks += it },
+        )
+        val groupSigner = FrostGroupNostrSigner(
+            groupSigningPubKey = groupSigningPubKey,
+            proposeExternalSigning = { _, _, _, _ -> null },
+            observeSession = { kotlinx.coroutines.flow.emptyFlow() },
+            loadSignedEvent = { null },
+        )
+        val processor = BunkerRequestProcessor(signer = groupSigner, relays = { emptySet() }, authorizer = authorizer)
+
+        val clientA = KeyPair().pubKey.toHexKey()
+        val clientB = KeyPair().pubKey.toHexKey()
+
+        // Client A pairs with initial-secret -> secret rotates immediately.
+        val respA = processor.process(
+            clientA,
+            BunkerRequestConnect(id = "a1", remoteKey = groupSigningPubKey, secret = "initial-secret"),
+        )
+        assertEquals(BunkerRequestProcessor.ACK, respA.result)
+        assertEquals(listOf("rotated-secret-1"), rotatedCallbacks)
+        assertEquals("rotated-secret-1", authorizer.currentPairingSecret())
+
+        // Reusing the old secret for a second client B must fail.
+        assertIs<BunkerResponseError>(
+            processor.process(
+                clientB,
+                BunkerRequestConnect(id = "b-stale", remoteKey = groupSigningPubKey, secret = "initial-secret"),
+            ),
+        )
+        assertFalse(authorizer.isPaired(clientB))
+
+        // Client A (already paired) can reconnect without needing the rotated secret.
+        val reconnectA = processor.process(
+            clientA,
+            BunkerRequestConnect(id = "a2", remoteKey = groupSigningPubKey, secret = null),
+        )
+        assertEquals(BunkerRequestProcessor.ACK, reconnectA.result)
+
+        // Client B succeeds with the rotated secret, which rotates again.
+        val respB = processor.process(
+            clientB,
+            BunkerRequestConnect(id = "b-fresh", remoteKey = groupSigningPubKey, secret = "rotated-secret-1"),
+        )
+        assertEquals(BunkerRequestProcessor.ACK, respB.result)
+        assertTrue(authorizer.isPaired(clientB))
+        assertEquals(listOf("rotated-secret-1", "rotated-secret-2"), rotatedCallbacks)
+    }
+
+    @Test
+    fun `created_at drift bounds reject far-future and far-past signing templates`() {
+        val now = 1_765_000_000L
+        assertIs<GroupBunkerPolicy.Decision.Allowed>(
+            GroupBunkerPolicy.validate(
+                kind = 30617,
+                tags = emptyArray(),
+                content = "",
+                createdAt = now,
+                nowEpochSeconds = now,
+            ),
+        )
+        assertIs<GroupBunkerPolicy.Decision.Refused>(
+            GroupBunkerPolicy.validate(
+                kind = 30617,
+                tags = emptyArray(),
+                content = "",
+                createdAt = now + GroupBunkerPolicy.MAX_FUTURE_DRIFT_SECONDS + 1L,
+                nowEpochSeconds = now,
+            ),
+        )
+        assertIs<GroupBunkerPolicy.Decision.Refused>(
+            GroupBunkerPolicy.validate(
+                kind = 30617,
+                tags = emptyArray(),
+                content = "",
+                createdAt = now - GroupBunkerPolicy.MAX_PAST_DRIFT_SECONDS - 1L,
+                nowEpochSeconds = now,
+            ),
+        )
+        assertIs<GroupBunkerPolicy.Decision.Refused>(
+            GroupBunkerPolicy.validate(
+                kind = 1,
+                tags = emptyArray(),
+                content = "hi",
+                createdAt = 0L,
+                nowEpochSeconds = now,
+            ),
+        )
+    }
+
+    @Test
+    fun `per-client sign rate limiter bounds proposals and resets after window`() = runBlocking {
+        var fakeNowMs = 1_765_000_000_000L
+        val authorizer = GroupBunkerAuthorizer(
+            initialSecret = "s",
+            rotateSecretOnPair = false,
+            maxSignRequestsPerWindow = 2,
+            rateLimitWindowMs = 60_000L,
+            nowMillis = { fakeNowMs },
+        )
+        val clientA = KeyPair().pubKey.toHexKey()
+        val clientB = KeyPair().pubKey.toHexKey()
+
+        authorizer.onConnect(clientA, BunkerRequestConnect(id = "cA", remoteKey = groupSigningPubKey, secret = "s"))
+        authorizer.onConnect(clientB, BunkerRequestConnect(id = "cB", remoteKey = groupSigningPubKey, secret = "s"))
+
+        fun signReq(id: String) = BunkerRequestSign(
+            id = id,
+            event = EventTemplate<Event>(
+                createdAt = fakeNowMs / 1000L,
+                kind = 1,
+                tags = emptyArray(),
+                content = "hello",
+            ),
+        )
+
+        assertTrue(authorizer.authorize(clientA, signReq("s1")))
+        assertTrue(authorizer.authorize(clientA, signReq("s2")))
+        assertFalse(authorizer.authorize(clientA, signReq("s3")), "Third request in window must be rate-limited")
+
+        // Independent per-client budget for client B.
+        assertTrue(authorizer.authorize(clientB, signReq("b1")))
+
+        // Advance past window -> client A budget recovers.
+        fakeNowMs += 61_000L
+        assertTrue(authorizer.authorize(clientA, signReq("s4")))
+    }
+
+    @Test
+    fun `concurrent session cap and post-quorum revocation fail closed`() = runBlocking {
+        val aliceDev = createDevice(alice)
+        val bobDev = createDevice(bob)
+        val frostRepo = DatabaseFrostSigningRepository(aliceDev.db, this)
+
+        var authorized = true
+        val firstSessionId = CompletableDeferred<String>()
+
+        val groupSigner = FrostGroupNostrSigner(
+            groupSigningPubKey = groupSigningPubKey,
+            proposeExternalSigning = { createdAt, kind, tags, content ->
+                frostRepo.proposeExternalSigning(aliceDev.room, alice, kind, tags, content, createdAt)
+            },
+            observeSession = { id -> frostRepo.observeSessionById(id) },
+            loadSignedEvent = { id -> frostRepo.signedEvents(frostRepo.getItems(id)).firstOrNull() },
+            signingTimeout = 30.seconds,
+            maxConcurrentSessions = 1,
+            isStillAuthorized = { authorized },
+            onSessionCreated = { id, _ -> firstSessionId.complete(id) },
+        )
+        val authorizer = GroupBunkerAuthorizer(initialSecret = "s", rotateSecretOnPair = false)
+        val processor = BunkerRequestProcessor(signer = groupSigner, relays = { emptySet() }, authorizer = authorizer)
+        val appPubKey = KeyPair().pubKey.toHexKey()
+        processor.process(appPubKey, BunkerRequestConnect(id = "c1", remoteKey = groupSigningPubKey, secret = "s"))
+
+        val template1 = EventTemplate<Event>(
+            createdAt = Clock.System.now().epochSeconds,
+            kind = 1,
+            tags = emptyArray(),
+            content = "first",
+        )
+        val template2 = EventTemplate<Event>(
+            createdAt = Clock.System.now().epochSeconds,
+            kind = 1,
+            tags = emptyArray(),
+            content = "second",
+        )
+
+        val firstDeferred = async(Dispatchers.IO) {
+            processor.process(appPubKey, BunkerRequestSign(id = "s1", event = template1))
+        }
+        val sessionId = firstSessionId.await()
+
+        // Second concurrent sign request must fail closed while maxConcurrentSessions=1 is occupied.
+        val overflowResp = processor.process(appPubKey, BunkerRequestSign(id = "s2", event = template2))
+        assertIs<BunkerResponseError>(overflowResp)
+        assertEquals(1, aliceDev.db.frostSigningSessionDao().getSessionsForChatRoom(groupSigningPubKey).size)
+
+        // Revoke authorization mid-ceremony BEFORE quorum finishes.
+        authorized = false
+        pumpFrostPayloads(aliceDev, bobDev)
+        FrostSigningManager.approve(aliceDev.db, aliceDev.room, sessionId)
+        FrostSigningManager.approve(bobDev.db, bobDev.room, sessionId)
+        pumpFrostPayloads(aliceDev, bobDev)
+
+        val revokedResp = assertIs<BunkerResponseError>(firstDeferred.await())
+        assertTrue(revokedResp.error?.contains("revoked", ignoreCase = true) == true)
+    }
+
+    @Test
+    fun `bunker relay validator rejects plaintext, private IPs, userinfo, and excess relays`() {
+        assertTrue(
+            GroupBunkerManager.validateBunkerRelays(
+                listOf("wss://relay.twentyone.ist", "wss://ephemeral.mantra.press"),
+            ).isSuccess,
+        )
+
+        val rejected = listOf(
+            listOf("ws://relay.twentyone.ist"),
+            listOf("wss://localhost:8080"),
+            listOf("wss://127.0.0.1:7777"),
+            listOf("wss://10.0.0.5"),
+            listOf("wss://169.254.169.254"),
+            listOf("wss://172.16.0.1"),
+            listOf("wss://192.168.1.10"),
+            listOf("wss://100.64.0.1"),
+            listOf("wss://[::1]:8080"),
+            listOf("wss://[fc00::1]"),
+            listOf("wss://[fe80::1]"),
+            listOf("wss://[::ffff:127.0.0.1]"),
+            listOf("wss://user@relay.twentyone.ist"),
+            listOf("wss://a.example", "wss://b.example", "wss://c.example", "wss://d.example", "wss://e.example", "wss://f.example"),
+        )
+        for (candidate in rejected) {
+            assertTrue(
+                GroupBunkerManager.validateBunkerRelays(candidate).isFailure,
+                "Expected relay list $candidate to be rejected",
+            )
+        }
+
+        // Explicit test opt-in allows loopback ws:// relays for hermetic tests.
+        assertTrue(
+            GroupBunkerManager.validateBunkerRelays(
+                listOf("ws://127.0.0.1:7777"),
+                allowInsecureForTest = true,
+            ).isSuccess,
+        )
+    }
+
+    @Test
+    fun `BunkerSanitizer and ProposedEvent strip control chars and bidi overrides from external events`() {
+        assertEquals("safe-name", BunkerSanitizer.clean("  safe\u202E-\u001B\nname  "))
+        assertEquals("ab", BunkerSanitizer.cleanBound("a\u202Eb\u2066c", 2))
+
+        val hostileRepo = Event(
+            id = "1".repeat(64),
+            pubKey = "2".repeat(64),
+            createdAt = 1_765_000_000L,
+            kind = 30617,
+            tags = arrayOf(
+                arrayOf("name", "civilist\u202E-evil\nline2"),
+                arrayOf("description", "desc\u001B[2J\u200Fclean"),
+            ),
+            content = "",
+            sig = "0".repeat(128),
+        )
+        val summary = ProposedEvent.summarize(hostileRepo)
+        assertEquals("Git repository announcement (NIP-34)", summary.label)
+        assertFalse(summary.detail.contains('\u202E'))
+        assertFalse(summary.detail.contains('\u001B'))
+        assertFalse(summary.detail.contains('\n'))
+        assertTrue(summary.detail.contains("civilist-evilline2"))
+
+        // ActiveGroupBunker.toString() must redact the pairing secret (H3 secret-logging hygiene).
+        val secretCanary = "top-secret-pairing-token-999"
+        val active = ActiveGroupBunker(
+            chatRoomId = groupSigningPubKey,
+            groupSigningPubKey = groupSigningPubKey,
+            transportPublicKey = "3".repeat(64),
+            bunkerUri = GroupBunkerManager.buildBunkerUri(
+                transportPubKey = "3".repeat(64),
+                relays = listOf("wss://relay.twentyone.ist"),
+                secret = secretCanary,
+            ),
+            relays = listOf("wss://relay.twentyone.ist"),
+        )
+        assertFalse(active.toString().contains(secretCanary))
     }
 }

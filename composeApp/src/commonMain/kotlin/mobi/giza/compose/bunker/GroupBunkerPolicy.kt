@@ -5,6 +5,7 @@ import com.vitorpamplona.quartz.nip01Core.core.Kind
 import com.vitorpamplona.quartz.nip01Core.signers.EventTemplate
 import com.vitorpamplona.quartz.nip46RemoteSigner.NostrConnectEvent
 import com.vitorpamplona.quartz.nip59Giftwrap.wraps.GiftWrapEvent
+import kotlin.time.Clock
 import mobi.giza.compose.managers.GroupStatementRefusal
 import mobi.giza.compose.nostr.RetiredKinds
 import mobi.giza.compose.nostr.confederation.ConfederationKinds
@@ -23,13 +24,21 @@ import mobi.giza.compose.nostr.subgroup.SubgroupBirthCertificateEvent
  * Every allowed request still requires `t-of-n` human admins to explicitly approve the
  * resulting FROST signing proposal inside Giza (`autoApproveCoordinator = false`).
  * This policy exists as defense in depth so an external app can never smuggle internal
- * Giza governance, key-state, DKG, confederation, inbox, MLS, or retired wallet kinds
- * into the approval queue.
+ * Giza governance, key-state, DKG, confederation, inbox, MLS, retired wallet kinds, or
+ * timestamp-pinning replaceable events into the approval queue.
  */
 object GroupBunkerPolicy {
     const val MAX_CONTENT_BYTES = 64 * 1024
     const val MAX_TAGS = 256
     const val MAX_TAG_ELEMENTS = 32
+
+    /**
+     * Bounds on client-requested `created_at` timestamps relative to wall-clock time.
+     * Prevents far-future timestamp pinning attacks on replaceable/addressable events
+     * (e.g. `kind:0`, `30617`, `30009`) while tolerating minor client clock skew.
+     */
+    const val MAX_FUTURE_DRIFT_SECONDS = 300L // 5 minutes
+    const val MAX_PAST_DRIFT_SECONDS = 3600L // 1 hour
 
     private const val MLS_KEY_PACKAGE_KIND = 443
     private const val MLS_WELCOME_KIND = 444
@@ -68,12 +77,41 @@ object GroupBunkerPolicy {
             kind in RetiredKinds.WALLET ||
             kind in RetiredKinds.GROUP_LIGHTNING
 
-    fun validate(template: EventTemplate<*>): Decision =
-        validate(kind = template.kind, tags = template.tags, content = template.content)
+    fun validate(
+        template: EventTemplate<*>,
+        nowEpochSeconds: Long = Clock.System.now().epochSeconds,
+    ): Decision = validate(
+        kind = template.kind,
+        tags = template.tags,
+        content = template.content,
+        createdAt = template.createdAt,
+        nowEpochSeconds = nowEpochSeconds,
+    )
 
-    fun validate(kind: Kind, tags: Array<Array<String>>, content: String): Decision {
+    fun validate(
+        kind: Kind,
+        tags: Array<Array<String>>,
+        content: String,
+        createdAt: Long? = null,
+        nowEpochSeconds: Long = Clock.System.now().epochSeconds,
+    ): Decision {
         if (isBlockedKind(kind)) {
             return Decision.Refused("Event kind $kind is reserved for internal Giza protocol use")
+        }
+        if (createdAt != null) {
+            if (createdAt <= 0L) {
+                return Decision.Refused("Event created_at timestamp must be positive")
+            }
+            if (createdAt > nowEpochSeconds + MAX_FUTURE_DRIFT_SECONDS) {
+                return Decision.Refused(
+                    "Event created_at is more than ${MAX_FUTURE_DRIFT_SECONDS}s in the future",
+                )
+            }
+            if (createdAt < nowEpochSeconds - MAX_PAST_DRIFT_SECONDS) {
+                return Decision.Refused(
+                    "Event created_at is more than ${MAX_PAST_DRIFT_SECONDS}s in the past",
+                )
+            }
         }
         if (content.encodeToByteArray().size > MAX_CONTENT_BYTES) {
             return Decision.Refused("Event content exceeds ${MAX_CONTENT_BYTES} byte bunker limit")
@@ -87,7 +125,7 @@ object GroupBunkerPolicy {
         val probe = Event(
             id = "",
             pubKey = "",
-            createdAt = 0L,
+            createdAt = createdAt ?: 0L,
             kind = kind,
             tags = tags,
             content = content,
