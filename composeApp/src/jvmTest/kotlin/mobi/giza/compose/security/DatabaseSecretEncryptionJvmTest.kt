@@ -10,10 +10,16 @@ import fr.acinq.phoenix.security.JvmKeyStore
 import fr.acinq.phoenix.security.KeyStoreNames
 import fr.acinq.phoenix.security.keyStoreDecryption
 import fr.acinq.phoenix.security.keyStoreEncryption
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.IOException
+import java.nio.channels.FileChannel
 import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.StandardOpenOption
 import java.nio.file.attribute.PosixFilePermissions
+import java.util.Base64
+import java.util.Properties
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
@@ -1495,12 +1501,14 @@ class DatabaseSecretEncryptionJvmTest {
 
     @Test
     fun `R12 - DesktopKeyStoreBootstrap unlockDurably rejects pre-unlock planted symlinks and initializes salt and keys durably`(): Unit = runBlocking {
-        // 1. Pre-unlock planted symlinks at keystore.properties, keystore.properties.tmp, and
-        //    keystore.properties.durable.tmp MUST fail closed without clobbering decoy targets.
+        // 1. Pre-unlock planted symlinks at keystore.properties, keystore.properties.tmp,
+        //    keystore.properties.durable.tmp, and keystore.properties.lock MUST fail closed
+        //    without clobbering decoy targets.
         for (linkName in listOf(
             JVM_KEYSTORE_FILE_NAME,
             JVM_KEYSTORE_UPSTREAM_TEMP_FILE_NAME,
             JVM_KEYSTORE_DURABLE_TEMP_FILE_NAME,
+            JVM_KEYSTORE_LOCK_FILE_NAME,
         )) {
             val dir = newDir("giza-r12-preunlock-$linkName")
             val decoy = File(newDir("giza-r12-preunlock-decoy"), "decoy.txt").apply { writeText("untouched-$linkName") }
@@ -1513,7 +1521,17 @@ class DatabaseSecretEncryptionJvmTest {
             assertEquals("untouched-$linkName", decoy.readText(), "Planted symlink at $linkName must never clobber decoy")
         }
 
-        // 2. Clean first-use unlockDurably writes salt + KEY_NO_AUTH + KEY_FOR_PINCODE_V1 via
+        // 2. Partial/blank wrapped-key entries MUST fail closed rather than overwriting existing data.
+        val partialDir = newDir("giza-r12-bootstrap-partial")
+        val partialFile = File(partialDir, JVM_KEYSTORE_FILE_NAME)
+        val partialContent = "version=1\nsalt=AAAAAAAAAAAAAAAAAAAAAA==\nkey.${KeyStoreNames.KEY_NO_AUTH}.iv=AAAAAAAAAAAAAAAAAAAAAA==\n"
+        partialFile.writeText(partialContent)
+        assertFailsWith<DatabaseSecretKeyException>("Partial wrapped-key entry must fail closed") {
+            DesktopKeyStoreBootstrap.unlockDurably("bootstrap-passphrase".toCharArray(), partialDir)
+        }
+        assertEquals(partialContent, partialFile.readText(), "Partial keystore.properties must be preserved untouched")
+
+        // 3. Clean first-use unlockDurably writes salt + KEY_NO_AUTH + KEY_FOR_PINCODE_V1 via
         //    writeDatabaseKeyFileDurably (never creating upstream keystore.properties.tmp), and
         //    both keys work immediately through JvmKeyStore without any further upstream writes.
         val freshDir = newDir("giza-r12-bootstrap-fresh")
@@ -1538,8 +1556,11 @@ class DatabaseSecretEncryptionJvmTest {
         assertFalse(File(freshDir, JVM_KEYSTORE_UPSTREAM_TEMP_FILE_NAME).exists())
         val storeFile = File(freshDir, JVM_KEYSTORE_FILE_NAME)
         assertTrue(storeFile.isFile)
+        val lockFile = File(freshDir, JVM_KEYSTORE_LOCK_FILE_NAME)
+        assertTrue(lockFile.isFile)
         if (Files.getFileStore(storeFile.toPath()).supportsFileAttributeView("posix")) {
             assertEquals("rw-------", PosixFilePermissions.toString(Files.getPosixFilePermissions(storeFile.toPath())))
+            assertEquals("rw-------", PosixFilePermissions.toString(Files.getPosixFilePermissions(lockFile.toPath())))
         }
         val beforeEncryptBytes = storeFile.readBytes()
         for (keyName in listOf(KeyStoreNames.KEY_NO_AUTH, KeyStoreNames.KEY_FOR_PINCODE_V1)) {
@@ -1575,7 +1596,7 @@ class DatabaseSecretEncryptionJvmTest {
             openPersistent(appDir)
         }
 
-        // Restore real keystore.properties, then plant a symlink at keystore.properties.tmp.
+        // Restore real keystore.properties, then plant symlinks at keystore.properties.tmp and keystore.properties.lock.
         Files.delete(realStore.toPath())
         Files.move(movedStore.toPath(), realStore.toPath())
         val tmpLink = File(appDir, JVM_KEYSTORE_UPSTREAM_TEMP_FILE_NAME).toPath()
@@ -1584,6 +1605,14 @@ class DatabaseSecretEncryptionJvmTest {
             openPersistent(appDir)
         }
         Files.delete(tmpLink)
+
+        val lockPath = File(appDir, JVM_KEYSTORE_LOCK_FILE_NAME).toPath()
+        Files.deleteIfExists(lockPath)
+        Files.createSymbolicLink(lockPath, movedStore.toPath())
+        assertFailsWith<DatabaseSecretKeyException> {
+            openPersistent(appDir)
+        }
+        Files.delete(lockPath)
 
         // With symlinks removed, cold open succeeds cleanly.
         val db2 = openPersistent(appDir)
@@ -1819,6 +1848,220 @@ class DatabaseSecretEncryptionJvmTest {
             File(dir, DatabaseSecretKeyStore.FILE_NAME).readBytes(),
             "Failed durable replace must preserve prior target file intact",
         )
+    }
+
+    @Test
+    fun `R12 - concurrent desktop processes serialize keystore bootstrap via OS file lock without split-brain keys`(): Unit = runBlocking {
+        val javaBin = File(System.getProperty("java.home"), "bin/java").absolutePath
+        val classpath = System.getProperty("java.class.path")
+        val passphrase = "two-process-bootstrap-passphrase"
+
+        fun spawnProbe(
+            appDir: File,
+            readyFile: File,
+            goFile: File,
+            outputFile: File,
+            role: String,
+        ): Process = ProcessBuilder(
+            javaBin,
+            "-cp",
+            classpath,
+            "mobi.giza.compose.security.JvmConcurrentBootstrapProbe",
+            appDir.absolutePath,
+            passphrase,
+            readyFile.absolutePath,
+            goFile.absolutePath,
+            outputFile.absolutePath,
+            role,
+        ).redirectErrorStream(true).start()
+
+        fun waitForFile(file: File, label: String, process: Process) {
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(25)
+            while (!file.exists()) {
+                if (!process.isAlive) {
+                    val out = process.inputStream.bufferedReader().readText()
+                    throw AssertionError("Probe $label exited early (code=${process.exitValue()}): $out")
+                }
+                if (System.nanoTime() > deadline) {
+                    process.destroyForcibly()
+                    throw AssertionError("Timed out waiting for probe $label barrier file $file")
+                }
+                Thread.sleep(25)
+            }
+        }
+
+        fun awaitSuccess(process: Process, label: String) {
+            val finished = process.waitFor(30, TimeUnit.SECONDS)
+            if (!finished) {
+                process.destroyForcibly()
+                throw AssertionError("Probe $label timed out after 30s")
+            }
+            val output = process.inputStream.bufferedReader().readText()
+            assertEquals(0, process.exitValue(), "Probe $label failed (exit=${process.exitValue()}): $output")
+        }
+
+        fun loadProps(file: File): Properties = Properties().apply {
+            ByteArrayInputStream(file.readBytes()).use { load(it) }
+        }
+
+        // 1. Barrier-synchronized two-process race against a fresh appDir.
+        val raceDir = newDir("giza-r12-two-proc-race")
+        val coordDir = newDir("giza-r12-two-proc-coord")
+        val readyA = File(coordDir, "ready-a")
+        val readyB = File(coordDir, "ready-b")
+        val goFile = File(coordDir, "go")
+        val outA = File(coordDir, "out-a.properties")
+        val outB = File(coordDir, "out-b.properties")
+
+        val procA = spawnProbe(raceDir, readyA, goFile, outA, "proc-a")
+        val procB = spawnProbe(raceDir, readyB, goFile, outB, "proc-b")
+        try {
+            waitForFile(readyA, "proc-a", procA)
+            waitForFile(readyB, "proc-b", procB)
+            // Release both JVMs simultaneously so both race into DesktopKeyStoreBootstrap.unlockDurably.
+            goFile.writeText("go")
+
+            awaitSuccess(procA, "proc-a")
+            awaitSuccess(procB, "proc-b")
+        } finally {
+            if (procA.isAlive) procA.destroyForcibly()
+            if (procB.isAlive) procB.destroyForcibly()
+        }
+
+        val propsA = loadProps(outA)
+        val propsB = loadProps(outB)
+        val diskStore = File(raceDir, JVM_KEYSTORE_FILE_NAME)
+        assertTrue(diskStore.isFile, "keystore.properties must exist after concurrent bootstrap")
+        val diskProps = loadProps(diskStore)
+
+        for (key in listOf(
+            "salt",
+            "key.${KeyStoreNames.KEY_NO_AUTH}.iv",
+            "key.${KeyStoreNames.KEY_NO_AUTH}.wrapped",
+            "key.${KeyStoreNames.KEY_FOR_PINCODE_V1}.iv",
+            "key.${KeyStoreNames.KEY_FOR_PINCODE_V1}.wrapped",
+        )) {
+            val expected = requireNotNull(diskProps.getProperty(key)) { "Missing $key in disk keystore.properties" }
+            assertEquals(expected, propsA.getProperty(key), "Process A diverged on $key")
+            assertEquals(expected, propsB.getProperty(key), "Process B diverged on $key")
+        }
+
+        // Unlock in parent JVM and prove BOTH processes' ciphertexts (for BOTH keys) decrypt cleanly.
+        DesktopKeyStoreBootstrap.unlockDurably(passphrase.toCharArray(), raceDir)
+        for ((role, props) in listOf("proc-a" to propsA, "proc-b" to propsB)) {
+            for (keyName in listOf(KeyStoreNames.KEY_NO_AUTH, KeyStoreNames.KEY_FOR_PINCODE_V1)) {
+                val iv = Base64.getDecoder().decode(props.getProperty("ct.$keyName.iv"))
+                val ct = Base64.getDecoder().decode(props.getProperty("ct.$keyName.data"))
+                val decrypted = keyStoreDecryption(keyName, iv, ct).decodeToString()
+                assertEquals("probe-$role-$keyName", decrypted, "Split-brain mismatch for $role / $keyName")
+            }
+        }
+        val strayTemps = raceDir.listFiles()?.filter { it.name.contains(".tmp") }.orEmpty()
+        assertTrue(strayTemps.isEmpty(), "Expected no leftover temp files after concurrent bootstrap, found: $strayTemps")
+
+        // 2. Deterministic OS lock-hold proof: hold keystore.properties.lock from parent, launch
+        //    Child C, confirm Child C stays blocked with keystore.properties absent, then write
+        //    valid keystore.properties and release the lock so Child C re-reads without overwriting.
+        val lockHoldDir = newDir("giza-r12-os-lock-hold")
+        val lockPath = File(lockHoldDir, JVM_KEYSTORE_LOCK_FILE_NAME).toPath()
+        val readyC = File(coordDir, "ready-c")
+        val goC = File(coordDir, "go-c")
+        val outC = File(coordDir, "out-c.properties")
+        val canonicalStoreBytes = diskStore.readBytes()
+
+        var procC: Process? = null
+        try {
+            FileChannel.open(
+                lockPath,
+                StandardOpenOption.CREATE,
+                StandardOpenOption.WRITE,
+                LinkOption.NOFOLLOW_LINKS,
+            ).use { lockChannel ->
+                lockChannel.lock().use {
+                    procC = spawnProbe(lockHoldDir, readyC, goC, outC, "proc-c")
+                    waitForFile(readyC, "proc-c", procC!!)
+                    goC.writeText("go")
+                    // Give Child C ample time to reach channel.lock() and confirm it stays blocked.
+                    Thread.sleep(400)
+                    assertTrue(procC!!.isAlive, "Child C must block while parent holds keystore.properties.lock")
+                    assertFalse(
+                        File(lockHoldDir, JVM_KEYSTORE_FILE_NAME).exists(),
+                        "Child C must not create keystore.properties before acquiring keystore.properties.lock",
+                    )
+                    // Simulate Process A finishing bootstrap before releasing the OS lock.
+                    File(lockHoldDir, JVM_KEYSTORE_FILE_NAME).writeBytes(canonicalStoreBytes)
+                }
+            }
+
+            awaitSuccess(procC!!, "proc-c")
+        } finally {
+            procC?.let { if (it.isAlive) it.destroyForcibly() }
+        }
+
+        // Child C must have re-read keystore.properties after acquiring the lock and preserved it verbatim.
+        assertContentEquals(
+            canonicalStoreBytes,
+            File(lockHoldDir, JVM_KEYSTORE_FILE_NAME).readBytes(),
+            "Child C must re-read keystore.properties after acquiring OS lock without overwriting it",
+        )
+        val propsC = loadProps(outC)
+        for (keyName in listOf(KeyStoreNames.KEY_NO_AUTH, KeyStoreNames.KEY_FOR_PINCODE_V1)) {
+            val iv = Base64.getDecoder().decode(propsC.getProperty("ct.$keyName.iv"))
+            val ct = Base64.getDecoder().decode(propsC.getProperty("ct.$keyName.data"))
+            assertEquals("probe-proc-c-$keyName", keyStoreDecryption(keyName, iv, ct).decodeToString())
+        }
+    }
+}
+
+/**
+ * Standalone process entry point spawned by `DatabaseSecretEncryptionJvmTest` to verify that
+ * concurrent desktop processes serialize `DesktopKeyStoreBootstrap.unlockDurably` via the OS file
+ * lock (`keystore.properties.lock`) and never overwrite each other's salt or wrapped DEKs.
+ */
+object JvmConcurrentBootstrapProbe {
+    @JvmStatic
+    fun main(args: Array<String>) {
+        val appDir = File(args[0])
+        val passphrase = args[1]
+        val readyFile = File(args[2])
+        val goFile = File(args[3])
+        val outputFile = File(args[4])
+        val role = args[5]
+
+        readyFile.writeText("ready")
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(25)
+        while (!goFile.exists()) {
+            if (System.nanoTime() > deadline) {
+                System.err.println("Probe $role timed out waiting for barrier file $goFile")
+                kotlin.system.exitProcess(2)
+            }
+            Thread.sleep(10)
+        }
+
+        DesktopKeyStoreBootstrap.unlockDurably(passphrase.toCharArray(), appDir)
+        try {
+            val storeProps = Properties().apply {
+                ByteArrayInputStream(File(appDir, JVM_KEYSTORE_FILE_NAME).readBytes()).use { load(it) }
+            }
+            val result = Properties()
+            for (key in listOf(
+                "salt",
+                "key.${KeyStoreNames.KEY_NO_AUTH}.iv",
+                "key.${KeyStoreNames.KEY_NO_AUTH}.wrapped",
+                "key.${KeyStoreNames.KEY_FOR_PINCODE_V1}.iv",
+                "key.${KeyStoreNames.KEY_FOR_PINCODE_V1}.wrapped",
+            )) {
+                result.setProperty(key, requireNotNull(storeProps.getProperty(key)) { "Missing $key" })
+            }
+            for (keyName in listOf(KeyStoreNames.KEY_NO_AUTH, KeyStoreNames.KEY_FOR_PINCODE_V1)) {
+                val (iv, ct) = keyStoreEncryption(keyName, "probe-$role-$keyName".encodeToByteArray())
+                result.setProperty("ct.$keyName.iv", Base64.getEncoder().encodeToString(iv))
+                result.setProperty("ct.$keyName.data", Base64.getEncoder().encodeToString(ct))
+            }
+            outputFile.outputStream().use { result.store(it, "probe-$role") }
+        } finally {
+            JvmKeyStore.lock()
+        }
     }
 }
 

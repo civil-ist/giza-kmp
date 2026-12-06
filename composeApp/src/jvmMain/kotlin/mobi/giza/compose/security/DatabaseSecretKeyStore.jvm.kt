@@ -40,6 +40,7 @@ import org.bouncycastle.crypto.params.Argon2Parameters
 internal const val JVM_KEYSTORE_FILE_NAME: String = "keystore.properties"
 internal const val JVM_KEYSTORE_UPSTREAM_TEMP_FILE_NAME: String = "keystore.properties.tmp"
 internal const val JVM_KEYSTORE_DURABLE_TEMP_FILE_NAME: String = "keystore.properties.durable.tmp"
+internal const val JVM_KEYSTORE_LOCK_FILE_NAME: String = "keystore.properties.lock"
 internal const val JVM_MIGRATION_ANCHOR_FILE_NAME: String = "aux-db-migration.anchor"
 internal const val JVM_MIGRATION_ANCHOR_TEMP_FILE_NAME: String = "aux-db-migration.anchor.tmp"
 
@@ -130,18 +131,88 @@ internal var jvmDurableReplacerOverrideForTest: DurableAtomicReplacer? = null
 
 internal var onBeforeKeystoreDurableReplaceForTest: (() -> Unit)? = null
 
+private val jvmKeyStoreTempRandom = SecureRandom()
+private val heldJvmKeyStoreLocks = mutableMapOf<java.nio.file.Path, Int>()
+
+private fun uniqueKeystoreDurableTempFileName(): String {
+    val suffixBytes = ByteArray(8).also(jvmKeyStoreTempRandom::nextBytes)
+    val suffixHex = suffixBytes.joinToString("") { "%02x".format(it.toInt() and 0xff) }
+    val pid = runCatching { ProcessHandle.current().pid() }.getOrDefault(0L)
+    return "$JVM_KEYSTORE_DURABLE_TEMP_FILE_NAME.$pid.$suffixHex"
+}
+
+/**
+ * Serializes desktop `keystore.properties` reads, bootstrap initialization, durable rewrites, and
+ * `JvmKeyStore.unlock` across both threads in this JVM (`synchronized(JvmKeyStore)`) and distinct
+ * desktop processes sharing [dir] (exclusive OS `FileChannel.lock()` on `keystore.properties.lock`).
+ *
+ * Acquiring `synchronized(JvmKeyStore)` before opening the lock channel prevents intra-JVM
+ * `OverlappingFileLockException`, while `heldJvmKeyStoreLocks` supports reentrant calls on the
+ * owning thread. Symlinked directories or lock files fail closed before any file open.
+ */
+private inline fun <T> withJvmKeyStoreLock(dir: Path, block: () -> T): T {
+    val dirPath = File(dir.toString()).toPath()
+    val lockPath = dirPath.resolve(JVM_KEYSTORE_LOCK_FILE_NAME)
+    return synchronized(JvmKeyStore) {
+        if (Files.isSymbolicLink(dirPath)) {
+            throw SecurityException("Refusing to use symlinked database key directory: $dirPath")
+        }
+        if (Files.isSymbolicLink(lockPath)) {
+            throw SecurityException("Refusing to use symlinked database key lock file: $lockPath")
+        }
+        if (Files.exists(lockPath, LinkOption.NOFOLLOW_LINKS) &&
+            !Files.isRegularFile(lockPath, LinkOption.NOFOLLOW_LINKS)
+        ) {
+            throw SecurityException("Database key lock path is not a regular file: $lockPath")
+        }
+        DesktopStoragePermissions.createPrivateDirectory(dirPath)
+        val canonicalLockKey = dirPath.toRealPath().resolve(JVM_KEYSTORE_LOCK_FILE_NAME)
+        val depth = heldJvmKeyStoreLocks[canonicalLockKey] ?: 0
+        if (depth > 0) {
+            heldJvmKeyStoreLocks[canonicalLockKey] = depth + 1
+            try {
+                return@synchronized block()
+            } finally {
+                heldJvmKeyStoreLocks[canonicalLockKey] = depth
+            }
+        }
+        FileChannel.open(
+            lockPath,
+            StandardOpenOption.CREATE,
+            StandardOpenOption.WRITE,
+            LinkOption.NOFOLLOW_LINKS,
+        ).use { channel ->
+            if (Files.isSymbolicLink(lockPath) || !Files.isRegularFile(lockPath, LinkOption.NOFOLLOW_LINKS)) {
+                throw SecurityException("Database key lock path is not a regular file: $lockPath")
+            }
+            DesktopStoragePermissions.ensurePrivateFile(lockPath, createIfMissing = false)
+            channel.lock().use {
+                heldJvmKeyStoreLocks[canonicalLockKey] = 1
+                try {
+                    block()
+                } finally {
+                    heldJvmKeyStoreLocks.remove(canonicalLockKey)
+                }
+            }
+        }
+    }
+}
+
 /**
  * Crash-durable, symlink-safe desktop entry point for unlocking `JvmKeyStore`.
  *
  * Pinned `JvmKeyStore.writeStore` creates `keystore.properties.tmp` via `outputStream()` and moves
  * it with plain `Files.move(REPLACE_EXISTING)` (no `NOFOLLOW_LINKS`, `0600`, `fsync`, `ATOMIC_MOVE`,
- * parent-dir `fsync`, or Win32 `MOVEFILE_WRITE_THROUGH`). By pre-initializing `keystore.properties`
- * (salt + wrapped `KEY_NO_AUTH` and `KEY_FOR_PINCODE_V1` entries) via [writeDatabaseKeyFileDurably]
- * under `synchronized(JvmKeyStore)` BEFORE calling `JvmKeyStore.unlock(passphrase, appDir)`:
- * - `keystore.properties` and its temp paths are verified non-symlinks before any file open.
+ * parent-dir `fsync`, or Win32 `MOVEFILE_WRITE_THROUGH`). By holding [withJvmKeyStoreLock] across
+ * the full read -> initialize -> durable replace -> `JvmKeyStore.unlock` sequence and
+ * pre-initializing `keystore.properties` (salt + wrapped `KEY_NO_AUTH` and `KEY_FOR_PINCODE_V1`
+ * entries) via [writeDatabaseKeyFileDurably] BEFORE calling `JvmKeyStore.unlock(passphrase, appDir)`:
+ * - `keystore.properties`, its lock file, and its temp paths are verified non-symlinks before any file open.
+ * - Concurrent desktop processes sharing `appDir` serialize on the OS file lock and re-read
+ *   `keystore.properties` after acquiring it, preventing split-brain salt/DEK overwrites.
  * - First-use salt AND data-key writes both go exclusively through our no-follow, mode-`0600`,
- *   crash-durable atomic replacement path, so upstream `JvmKeyStore.writeStore` / `keystore.properties.tmp`
- *   is never touched on desktop startup or key creation.
+ *   per-write-temp-path, crash-durable atomic replacement path, so upstream `JvmKeyStore.writeStore` /
+ *   `keystore.properties.tmp` is never touched on desktop startup or key creation.
  */
 object DesktopKeyStoreBootstrap {
     private val secureRandom = SecureRandom()
@@ -149,10 +220,11 @@ object DesktopKeyStoreBootstrap {
     fun unlockDurably(passphrase: CharArray, appDir: File) {
         require(passphrase.isNotEmpty()) { "passphrase must not be empty" }
         val dir = appDir.absolutePath.toPath()
-        synchronized(JvmKeyStore) {
+        withJvmKeyStoreLock(dir) {
             verifyJvmKeyStorePathsLocked(dir)
 
             val storePath = dir.resolve(JVM_KEYSTORE_FILE_NAME)
+            // Always read keystore.properties AFTER acquiring the cross-process OS file lock.
             val existingBytes = readDatabaseKeyFileNoFollow(storePath)
             val props = Properties()
             if (existingBytes != null) {
@@ -164,6 +236,18 @@ object DesktopKeyStoreBootstrap {
 
             check(props.getProperty("salt") != null || props.keys.none { "$it".startsWith("key.") }) {
                 "key store at $storePath has key material but no salt; refusing to overwrite it"
+            }
+
+            for (name in KEYSTORE_SUPPORTED_KEYS) {
+                val hasIv = props.containsKey("key.$name.iv")
+                val hasWrapped = props.containsKey("key.$name.wrapped")
+                val ivBlank = props.getProperty("key.$name.iv").isNullOrBlank()
+                val wrappedBlank = props.getProperty("key.$name.wrapped").isNullOrBlank()
+                if ((hasIv || hasWrapped) && (ivBlank || wrappedBlank)) {
+                    throw DatabaseSecretKeyException(
+                        "$JVM_KEYSTORE_FILE_NAME has incomplete or blank wrapped-key entry for $name; refusing to overwrite it",
+                    )
+                }
             }
 
             var modified = false
@@ -181,8 +265,7 @@ object DesktopKeyStoreBootstrap {
                 }
 
             val missingKeys = KEYSTORE_SUPPORTED_KEYS.filter { name ->
-                props.getProperty("key.$name.iv").isNullOrBlank() ||
-                    props.getProperty("key.$name.wrapped").isNullOrBlank()
+                !props.containsKey("key.$name.iv") && !props.containsKey("key.$name.wrapped")
             }
 
             if (missingKeys.isNotEmpty()) {
@@ -230,7 +313,7 @@ object DesktopKeyStoreBootstrap {
                 writeDatabaseKeyFileDurably(
                     dir = dir,
                     fileName = JVM_KEYSTORE_FILE_NAME,
-                    temporaryFileName = JVM_KEYSTORE_DURABLE_TEMP_FILE_NAME,
+                    temporaryFileName = uniqueKeystoreDurableTempFileName(),
                     bytes = serialized,
                 )
                 hardenDatabaseKeyFile(storePath)
@@ -277,11 +360,12 @@ private fun verifyJvmKeyStorePathsLocked(dir: Path) {
     verifyDatabaseKeyFileBeforeRead(dir.resolve(JVM_KEYSTORE_FILE_NAME))
     verifyDatabaseKeyFileBeforeRead(dir.resolve(JVM_KEYSTORE_UPSTREAM_TEMP_FILE_NAME))
     verifyDatabaseKeyFileBeforeRead(dir.resolve(JVM_KEYSTORE_DURABLE_TEMP_FILE_NAME))
+    verifyDatabaseKeyFileBeforeRead(dir.resolve(JVM_KEYSTORE_LOCK_FILE_NAME))
 }
 
 internal actual fun verifyPlatformKeyStoreBeforeRead(dir: Path) {
     try {
-        synchronized(JvmKeyStore) {
+        withJvmKeyStoreLock(dir) {
             verifyJvmKeyStorePathsLocked(dir)
         }
     } catch (err: DatabaseSecretKeyException) {
@@ -293,15 +377,16 @@ internal actual fun verifyPlatformKeyStoreBeforeRead(dir: Path) {
 
 /**
  * Hardens and crash-durably persists `JvmKeyStore`'s `keystore.properties` wrapping-key file
- * under `synchronized(JvmKeyStore)` BEFORE any dependent `aux-db-dek.enc`,
- * `aux-db-migration.anchor`, or encrypted SQLite commit.
+ * under [withJvmKeyStoreLock] (`synchronized(JvmKeyStore)` + exclusive OS `FileChannel.lock()`)
+ * BEFORE any dependent `aux-db-dek.enc`, `aux-db-migration.anchor`, or encrypted SQLite commit.
  *
- * Holding `JvmKeyStore`'s monitor across probe -> snapshot -> durable replace serializes against
- * concurrent `JvmKeyStore` key creations (e.g. `KEY_FOR_PINCODE_V1`) so no update can be lost.
+ * Holding both the in-process monitor and cross-process OS lock across probe -> snapshot ->
+ * durable replace serializes against concurrent `JvmKeyStore` key creations (e.g.
+ * `KEY_FOR_PINCODE_V1`) and concurrent desktop processes so no update can be lost.
  */
 internal actual fun ensurePlatformKeyStorePersisted(keyName: String, dir: Path) {
     try {
-        synchronized(JvmKeyStore) {
+        withJvmKeyStoreLock(dir) {
             verifyJvmKeyStorePathsLocked(dir)
             val storePath = dir.resolve(JVM_KEYSTORE_FILE_NAME)
 
@@ -337,7 +422,7 @@ internal actual fun ensurePlatformKeyStorePersisted(keyName: String, dir: Path) 
             writeDatabaseKeyFileDurably(
                 dir = dir,
                 fileName = JVM_KEYSTORE_FILE_NAME,
-                temporaryFileName = JVM_KEYSTORE_DURABLE_TEMP_FILE_NAME,
+                temporaryFileName = uniqueKeystoreDurableTempFileName(),
                 bytes = storeBytes,
             )
             hardenDatabaseKeyFile(storePath)
