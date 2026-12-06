@@ -1007,6 +1007,40 @@ class PrQuorumVerifierTests(unittest.TestCase):
         )
         self.assertNotIn("Blocking Findings", rendered)
 
+    def test_kind_31981_equal_timestamp_tiebreaker_prefers_lowest_event_id(self) -> None:
+        panel_pub, _ = make_signed_approval(privkey_int=107)
+        sha = "d4ce1981677d6d10a48ffe77cc30f60f6f9d7650"
+        glm_pub, ev_a = make_signed_review(
+            109,
+            panel_pubkey=panel_pub,
+            verdict="approve",
+            summary="candidate A",
+            created_at=1796155000,
+        )
+        _, ev_b = make_signed_review(
+            109,
+            panel_pubkey=panel_pub,
+            verdict="request_changes",
+            summary="candidate B",
+            blocking=[{"severity": "P1", "location": "foo.kt:1", "title": "Fix issue"}],
+            created_at=1796155000,
+        )
+        self.assertNotEqual(ev_a["id"], ev_b["id"])
+        low_ev, high_ev = (ev_a, ev_b) if ev_a["id"] < ev_b["id"] else (ev_b, ev_a)
+
+        # Must retain lexicographically lowest event_id (NIP-01/33 addressable replaceable tiebreak)
+        # regardless of arrival order across sources.
+        for order in ([low_ev, high_ev], [high_ev, low_ev]):
+            collected = collect_verified_pr_reviews(
+                [("relay", order)],
+                reviewers=[("pr-glm", glm_pub)],
+                expected_panel_pubkey=panel_pub,
+                expected_repo="civil-ist/giza-kmp",
+                expected_pr=32,
+                expected_head_sha=sha,
+            )
+            self.assertEqual(collected["pr-glm"]["event_id"], low_ev["id"])
+
 
 if __name__ == "__main__":
     unittest.main()

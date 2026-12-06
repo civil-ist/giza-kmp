@@ -17,6 +17,7 @@
 const TRUSTED_ASSOCIATIONS = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
 const MAX_TRUSTED_COMMENTS = 200;
 const MAX_RAW_COMMENT_PAGES = 20;
+const MAX_REVIEW_PAGES = 10;
 const MAX_COMMENT_BODY_CHARS = 32768;
 
 const COMMENTS_PAGE_QUERY = `
@@ -32,6 +33,54 @@ const COMMENTS_PAGE_QUERY = `
             databaseId
             authorAssociation
             body
+          }
+        }
+      }
+    }
+  }
+`;
+
+const BOT_COMMENTS_PAGE_QUERY = `
+  query($owner: String!, $repo: String!, $prNumber: Int!, $before: String) {
+    repository(owner: $owner, name: $repo) {
+      pullRequest(number: $prNumber) {
+        comments(last: 100, before: $before) {
+          pageInfo {
+            hasPreviousPage
+            startCursor
+          }
+          nodes {
+            databaseId
+            author {
+              __typename
+              login
+            }
+            body
+          }
+        }
+      }
+    }
+  }
+`;
+
+const PR_REVIEWS_PAGE_QUERY = `
+  query($owner: String!, $repo: String!, $prNumber: Int!, $before: String) {
+    repository(owner: $owner, name: $repo) {
+      pullRequest(number: $prNumber) {
+        reviews(last: 100, before: $before) {
+          pageInfo {
+            hasPreviousPage
+            startCursor
+          }
+          nodes {
+            state
+            commit {
+              oid
+            }
+            author {
+              __typename
+              login
+            }
           }
         }
       }
@@ -160,6 +209,7 @@ async function collectTrustedPrComments({
       comments: [],
       rawPagesScanned: 0,
       explicitCommentUsed: false,
+      truncated: false,
     };
   }
 
@@ -179,6 +229,7 @@ async function collectTrustedPrComments({
       comments: [pinned],
       rawPagesScanned: 0,
       explicitCommentUsed: true,
+      truncated: false,
     };
   }
 
@@ -206,6 +257,7 @@ async function collectTrustedPrComments({
   const trustedNewestFirst = [];
   let beforeCursor = null;
   let rawPagesScanned = 0;
+  let truncated = false;
 
   while (rawPagesScanned < maxRawPages && trustedNewestFirst.length < paginatedLimit) {
     const resp = await github.graphql(COMMENTS_PAGE_QUERY, {
@@ -242,6 +294,10 @@ async function collectTrustedPrComments({
     if (!hasPreviousPage || typeof startCursor !== 'string' || !startCursor || seenCursors.has(startCursor)) {
       break;
     }
+    if (rawPagesScanned >= maxRawPages) {
+      truncated = true;
+      break;
+    }
     seenCursors.add(startCursor);
     beforeCursor = startCursor;
   }
@@ -254,6 +310,161 @@ async function collectTrustedPrComments({
     comments,
     rawPagesScanned,
     explicitCommentUsed: false,
+    truncated,
+  };
+}
+
+function isExpectedBotAuthor(author, appSlug) {
+  if (!author || author.__typename !== 'Bot' || typeof author.login !== 'string') {
+    return false;
+  }
+  const normalizedSlug = String(appSlug || '').trim().toLowerCase().replace(/\[bot\]$/, '');
+  if (!normalizedSlug) return false;
+  const login = author.login.trim().toLowerCase();
+  return login === normalizedSlug || login === `${normalizedSlug}[bot]`;
+}
+
+/**
+ * Bounded reverse-paginated lookup for the bot's existing review-trail comment for `marker`.
+ * Prevents an unbounded PR comment scan from exhausting API/time budgets before formal APPROVE.
+ */
+async function findBotReviewTrailComment({
+  github,
+  owner,
+  repo,
+  prNumber,
+  appSlug,
+  marker,
+  maxRawPages = MAX_RAW_COMMENT_PAGES,
+}) {
+  if (!Number.isInteger(prNumber) || prNumber <= 0) {
+    throw new Error(`Invalid pull request number: ${prNumber}`);
+  }
+  const normalizedMarker = typeof marker === 'string' ? marker : '';
+  if (!normalizedMarker) {
+    throw new Error('Missing review trail comment marker');
+  }
+  const seenCursors = new Set();
+  let beforeCursor = null;
+  let rawPagesScanned = 0;
+  let truncated = false;
+
+  while (rawPagesScanned < maxRawPages) {
+    const resp = await github.graphql(BOT_COMMENTS_PAGE_QUERY, {
+      owner,
+      repo,
+      prNumber,
+      before: beforeCursor,
+    });
+    rawPagesScanned += 1;
+
+    const conn = resp?.repository?.pullRequest?.comments;
+    const nodes = Array.isArray(conn?.nodes) ? conn.nodes : [];
+    if (nodes.length === 0) break;
+
+    for (let i = nodes.length - 1; i >= 0; i--) {
+      const node = nodes[i];
+      if (!node || !isExpectedBotAuthor(node.author, appSlug)) continue;
+      const id = node.databaseId;
+      if (!Number.isSafeInteger(id) || id <= 0) continue;
+      if (typeof node.body === 'string' && node.body.includes(normalizedMarker)) {
+        return {
+          comment: { id, body: node.body },
+          rawPagesScanned,
+          truncated: false,
+        };
+      }
+    }
+
+    const hasPreviousPage = Boolean(conn?.pageInfo?.hasPreviousPage);
+    const startCursor = conn?.pageInfo?.startCursor;
+    if (!hasPreviousPage || typeof startCursor !== 'string' || !startCursor || seenCursors.has(startCursor)) {
+      break;
+    }
+    if (rawPagesScanned >= maxRawPages) {
+      truncated = true;
+      break;
+    }
+    seenCursors.add(startCursor);
+    beforeCursor = startCursor;
+  }
+
+  return {
+    comment: null,
+    rawPagesScanned,
+    truncated,
+  };
+}
+
+/**
+ * Bounded reverse-paginated check for whether the bot has already submitted a formal APPROVED
+ * review pinned to `headSha`.
+ */
+async function hasBotApprovedCommit({
+  github,
+  owner,
+  repo,
+  prNumber,
+  appSlug,
+  headSha,
+  maxRawPages = MAX_REVIEW_PAGES,
+}) {
+  if (!Number.isInteger(prNumber) || prNumber <= 0) {
+    throw new Error(`Invalid pull request number: ${prNumber}`);
+  }
+  const normalizedHeadSha = String(headSha || '').trim().toLowerCase();
+  if (!/^[0-9a-f]{40}$/.test(normalizedHeadSha)) {
+    throw new Error(`Invalid headSha: ${headSha}`);
+  }
+  const seenCursors = new Set();
+  let beforeCursor = null;
+  let rawPagesScanned = 0;
+  let truncated = false;
+
+  while (rawPagesScanned < maxRawPages) {
+    const resp = await github.graphql(PR_REVIEWS_PAGE_QUERY, {
+      owner,
+      repo,
+      prNumber,
+      before: beforeCursor,
+    });
+    rawPagesScanned += 1;
+
+    const conn = resp?.repository?.pullRequest?.reviews;
+    const nodes = Array.isArray(conn?.nodes) ? conn.nodes : [];
+    if (nodes.length === 0) break;
+
+    for (let i = nodes.length - 1; i >= 0; i--) {
+      const node = nodes[i];
+      if (!node || node.state !== 'APPROVED') continue;
+      if (!isExpectedBotAuthor(node.author, appSlug)) continue;
+      const oid = typeof node.commit?.oid === 'string' ? node.commit.oid.trim().toLowerCase() : '';
+      if (oid === normalizedHeadSha) {
+        return {
+          approved: true,
+          rawPagesScanned,
+          truncated: false,
+        };
+      }
+    }
+
+    const hasPreviousPage = Boolean(conn?.pageInfo?.hasPreviousPage);
+    const startCursor = conn?.pageInfo?.startCursor;
+    if (!hasPreviousPage || typeof startCursor !== 'string' || !startCursor || seenCursors.has(startCursor)) {
+      break;
+    }
+    if (rawPagesScanned >= maxRawPages) {
+      truncated = true;
+      break;
+    }
+    seenCursors.add(startCursor);
+    beforeCursor = startCursor;
+  }
+
+  return {
+    approved: false,
+    rawPagesScanned,
+    truncated,
   };
 }
 
@@ -261,9 +472,15 @@ module.exports = {
   TRUSTED_ASSOCIATIONS,
   MAX_TRUSTED_COMMENTS,
   MAX_RAW_COMMENT_PAGES,
+  MAX_REVIEW_PAGES,
   MAX_COMMENT_BODY_CHARS,
   COMMENTS_PAGE_QUERY,
+  BOT_COMMENTS_PAGE_QUERY,
+  PR_REVIEWS_PAGE_QUERY,
   parsePositiveCommentId,
   isCommentForPullRequest,
+  isExpectedBotAuthor,
   collectTrustedPrComments,
+  findBotReviewTrailComment,
+  hasBotApprovedCommit,
 };

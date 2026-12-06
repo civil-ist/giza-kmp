@@ -131,7 +131,7 @@ jobs:
               return;
             }
 
-            const { comments, rawPagesScanned, explicitCommentUsed } = await collectTrustedPrComments({
+            const { comments, rawPagesScanned, explicitCommentUsed, truncated } = await collectTrustedPrComments({
               github,
               owner: context.repo.owner,
               repo: context.repo.repo,
@@ -144,6 +144,12 @@ jobs:
               `Collected ${comments.length} trusted PR comment(s) across ${rawPagesScanned} GraphQL page(s)` +
               (explicitCommentUsed ? ' (explicit comment_id)' : '')
             );
+            if (truncated) {
+              core.warning(
+                `Trusted PR comment fallback scan reached the ${rawPagesScanned}-page cap with older comments remaining. ` +
+                'If relays are unavailable and an older fallback attestation was missed, re-run via workflow_dispatch with explicit comment_id.'
+              );
+            }
             const commentsPath = path.join(process.env.RUNNER_TEMP, 'pr-comments.json');
             fs.writeFileSync(commentsPath, JSON.stringify(comments));
             core.setOutput('eligible', 'true');
@@ -278,7 +284,6 @@ jobs:
             if (!appSlug) {
               throw new Error('Missing app-slug output from actions/create-github-app-token');
             }
-            const botLogin = `${appSlug}[bot]`;
             const marker = `<!-- civilist-pr-review:${headSha} -->`;
             const summaryPath = path.join(process.env.RUNNER_TEMP, 'pr-review-summary.md');
             const body = fs.readFileSync(summaryPath, 'utf8');
@@ -297,15 +302,27 @@ jobs:
               return;
             }
 
-            const comments = await github.paginate(github.rest.issues.listComments, {
+            const collectorPath = path.join(
+              process.env.GITHUB_WORKSPACE || process.cwd(),
+              'trusted-base',
+              '.github',
+              'scripts',
+              'collect_pr_comments.js'
+            );
+            const { findBotReviewTrailComment } = require(collectorPath);
+            const { comment: existing, rawPagesScanned, truncated } = await findBotReviewTrailComment({
+              github,
               owner,
               repo,
-              issue_number: pull_number,
-              per_page: 100,
+              prNumber: pull_number,
+              appSlug,
+              marker,
             });
-            const existing = comments.find(
-              (c) => c && c.user && c.user.login === botLogin && typeof c.body === 'string' && c.body.includes(marker)
-            );
+            if (truncated) {
+              core.warning(
+                `Bounded review-trail lookup scanned ${rawPagesScanned} GraphQL page(s) without finding an existing marker comment; creating a fresh summary comment.`
+              );
+            }
             if (existing) {
               if (existing.body.trim() === body.trim()) {
                 core.info(`Review trail comment ${existing.id} already up to date for ${owner}/${repo}#${pull_number}@${headSha}`);
@@ -370,21 +387,25 @@ jobs:
               return;
             }
 
-            const reviews = await github.paginate(github.rest.pulls.listReviews, {
+            const path = require('path');
+            const collectorPath = path.join(
+              process.env.GITHUB_WORKSPACE || process.cwd(),
+              'trusted-base',
+              '.github',
+              'scripts',
+              'collect_pr_comments.js'
+            );
+            const { hasBotApprovedCommit } = require(collectorPath);
+            const { approved: alreadyApproved, rawPagesScanned } = await hasBotApprovedCommit({
+              github,
               owner,
               repo,
-              pull_number,
-              per_page: 100,
+              prNumber: pull_number,
+              appSlug,
+              headSha,
             });
-            const alreadyApproved = reviews.some(
-              (r) =>
-                r.state === 'APPROVED' &&
-                r.commit_id === headSha &&
-                r.user &&
-                r.user.login === botLogin
-            );
             if (alreadyApproved) {
-              core.info(`Already formally approved ${owner}/${repo}#${pull_number}@${headSha} as ${botLogin}`);
+              core.info(`Already formally approved ${owner}/${repo}#${pull_number}@${headSha} as ${botLogin} (found within ${rawPagesScanned} GraphQL page(s))`);
               return;
             }
             await github.rest.pulls.createReview({
