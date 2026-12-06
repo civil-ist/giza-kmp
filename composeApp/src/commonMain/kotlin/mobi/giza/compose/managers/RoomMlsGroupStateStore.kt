@@ -44,12 +44,31 @@ class RoomMlsGroupStateStore(
         database.marmotRoutingDao().chatRoomIdFor(nostrGroupId)
 
     override suspend fun save(nostrGroupId: String, state: ByteArray) {
+        save(nostrGroupId, state, advanceRollbackEpoch = true)
+    }
+
+    /**
+     * Saves serialized MLS group state for [nostrGroupId].
+     *
+     * When [advanceRollbackEpoch] is `true` (default — MLS epoch commits, group creation, welcomes),
+     * atomically ratchets the monotonic `DatabaseStateEpoch` so restoring a pre-commit snapshot
+     * fails closed (H3). Inbound `ApplicationMessage` skipped-key cache saves pass `false` so
+     * high-volume inbound sync avoids unnecessary hardware key-slot churn.
+     */
+    suspend fun save(nostrGroupId: String, state: ByteArray, advanceRollbackEpoch: Boolean) {
         val chatRoomId = chatRoomIdFor(nostrGroupId)
         if (!database.chatRoomDao().exists(chatRoomId)) {
             logger.w("No room for $nostrGroupId; its state is not saved")
             return
         }
-        database.chatRoomDao().updateMlsGroupState(chatRoomId, state.toHex())
+        val stateHex = state.toHex()
+        if (advanceRollbackEpoch) {
+            database.withMonotonicStateAdvance {
+                database.chatRoomDao().updateMlsGroupState(chatRoomId, stateHex)
+            }
+        } else {
+            database.chatRoomDao().updateMlsGroupState(chatRoomId, stateHex)
+        }
     }
 
     override suspend fun load(nostrGroupId: String): ByteArray? =
@@ -57,12 +76,14 @@ class RoomMlsGroupStateStore(
 
     override suspend fun delete(nostrGroupId: String) {
         val chatRoomId = chatRoomIdFor(nostrGroupId)
-        database.chatRoomDao().updateMlsGroupState(chatRoomId, null)
-        database.marmotRetainedEpochSecretDao().deleteForChatRoomId(chatRoomId)
-        // A position is only meaningful inside the secret tree that derived it, and
-        // that tree is what just went. The record would be refused on its binder
-        // anyway; going now means no restore has to reason about it.
-        database.marmotSenderRatchetDao().deleteForChatRoomId(chatRoomId)
+        database.withMonotonicStateAdvance {
+            database.chatRoomDao().updateMlsGroupState(chatRoomId, null)
+            database.marmotRetainedEpochSecretDao().deleteForChatRoomId(chatRoomId)
+            // A position is only meaningful inside the secret tree that derived it, and
+            // that tree is what just went. The record would be refused on its binder
+            // anyway; going now means no restore has to reason about it.
+            database.marmotSenderRatchetDao().deleteForChatRoomId(chatRoomId)
+        }
         database.scrubFreedPages()
     }
 
@@ -74,21 +95,28 @@ class RoomMlsGroupStateStore(
     override suspend fun saveRetainedEpochs(nostrGroupId: String, retainedSecrets: List<ByteArray>) {
         val chatRoomId = chatRoomIdFor(nostrGroupId)
         val dao = database.marmotRetainedEpochSecretDao()
-        // Replaced whole rather than merged: the manager's window is the truth and it
-        // trims from the front, so a row it no longer lists has fallen out of it.
-        dao.deleteForChatRoomId(chatRoomId)
-        retainedSecrets.forEach { bytes ->
+        // Decode all retained epoch secrets up front so a malformed TLS payload fails before
+        // touching stored rows, then replace the whole window atomically inside a monotonic
+        // state-epoch advance so crash interruption cannot leave a partial set and same-epoch
+        // snapshot restores cannot silently drop or revert retained keys (H3).
+        val decoded = retainedSecrets.map { bytes ->
             val retained = RetainedEpochSecrets.decodeTls(TlsReader(bytes))
-            dao.insert(
-                MarmotRetainedEpochSecret(
-                    chatRoomId = chatRoomId,
-                    epoch = retained.epoch,
-                    senderDataSecret = retained.senderDataSecret,
-                    encryptionSecret = retained.encryptionSecret,
-                    leafCount = retained.leafCount,
-                    exporterSecret = retained.exporterSecret,
-                )
+            MarmotRetainedEpochSecret(
+                chatRoomId = chatRoomId,
+                epoch = retained.epoch,
+                senderDataSecret = retained.senderDataSecret,
+                encryptionSecret = retained.encryptionSecret,
+                leafCount = retained.leafCount,
+                exporterSecret = retained.exporterSecret,
             )
+        }
+        database.withMonotonicStateAdvance {
+            // Replaced whole rather than merged: the manager's window is the truth and it
+            // trims from the front, so a row it no longer lists has fallen out of it.
+            dao.deleteForChatRoomId(chatRoomId)
+            decoded.forEach { row ->
+                dao.insert(row)
+            }
         }
         database.scrubFreedPages()
     }
@@ -138,15 +166,17 @@ class RoomMlsGroupStateStore(
             logger.w("The sender ratchet record for $nostrGroupId did not decode; falling back to a full save")
             return false
         }
-        database.marmotSenderRatchetDao().upsert(
-            MarmotSenderRatchet(
-                chatRoomId = chatRoomId,
-                epoch = record.epoch,
-                leafIndex = record.leafIndex,
-                applicationGeneration = record.applicationGeneration,
-                record = state,
+        database.withMonotonicStateAdvance {
+            database.marmotSenderRatchetDao().upsert(
+                MarmotSenderRatchet(
+                    chatRoomId = chatRoomId,
+                    epoch = record.epoch,
+                    leafIndex = record.leafIndex,
+                    applicationGeneration = record.applicationGeneration,
+                    record = state,
+                )
             )
-        )
+        }
         return true
     }
 

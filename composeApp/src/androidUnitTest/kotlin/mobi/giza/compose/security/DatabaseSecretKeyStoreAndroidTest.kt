@@ -188,4 +188,73 @@ class DatabaseSecretKeyStoreAndroidTest {
         }
         assertEquals("keep", decoy.readText())
     }
+
+    @Test
+    fun `H3 Android key-alias ratcheting enforces crash-safe N to N+1 advances and retires superseded aliases`() {
+        val dirPath = newDir("giza-android-epoch").absolutePath.toPath()
+        val anchorId = "0123456789abcdef0123456789abcdef"
+        val aliases = LinkedHashSet<String>()
+        val fakeBackend = object : AndroidStateEpochAliasBackend {
+            override fun listAliasesWithPrefix(prefix: String): Set<String> =
+                aliases.filter { it.startsWith(prefix) }.toSet()
+
+            override fun ensureAliasExists(alias: String) {
+                aliases += alias
+            }
+
+            override fun deleteAlias(alias: String) {
+                aliases.remove(alias)
+            }
+        }
+
+        androidStateEpochBackendOverride = fakeBackend
+        try {
+            assertEquals(null, loadPlatformStateEpoch(anchorId, dirPath, "key"))
+
+            // 1. Initialize at epoch 1 -> single alias {1}.
+            initPlatformStateEpoch(anchorId, 1L, dirPath, "key")
+            assertEquals(
+                PlatformStateEpochSnapshot(committedEpoch = 1L, pendingEpoch = null),
+                loadPlatformStateEpoch(anchorId, dirPath, "key"),
+            )
+            assertEquals(setOf("giza_db_epoch_${anchorId}_1"), aliases)
+
+            // 2. Begin advance 1 -> 2 -> both aliases {1, 2} present for crash safety.
+            beginPlatformStateEpochAdvance(anchorId, committedEpoch = 1L, nextEpoch = 2L, dir = dirPath, keyName = "key")
+            assertEquals(
+                PlatformStateEpochSnapshot(committedEpoch = 1L, pendingEpoch = 2L),
+                loadPlatformStateEpoch(anchorId, dirPath, "key"),
+            )
+            assertEquals(setOf("giza_db_epoch_${anchorId}_1", "giza_db_epoch_${anchorId}_2"), aliases)
+
+            // 3. Commit advance to 2 -> alias 1 retired, leaving ONLY {2}.
+            commitPlatformStateEpochAdvance(anchorId, committedEpoch = 2L, dir = dirPath, keyName = "key")
+            assertEquals(
+                PlatformStateEpochSnapshot(committedEpoch = 2L, pendingEpoch = null),
+                loadPlatformStateEpoch(anchorId, dirPath, "key"),
+            )
+            assertEquals(setOf("giza_db_epoch_${anchorId}_2"), aliases)
+
+            // 4. Advance to epoch 3, then verify attempting backwards init / begin / commit fails closed with DatabaseStateRollbackException.
+            beginPlatformStateEpochAdvance(anchorId, committedEpoch = 2L, nextEpoch = 3L, dir = dirPath, keyName = "key")
+            commitPlatformStateEpochAdvance(anchorId, committedEpoch = 3L, dir = dirPath, keyName = "key")
+            assertEquals(setOf("giza_db_epoch_${anchorId}_3"), aliases)
+            assertFailsWith<DatabaseStateRollbackException> {
+                initPlatformStateEpoch(anchorId, 1L, dirPath, "key")
+            }
+            assertFailsWith<DatabaseStateRollbackException> {
+                beginPlatformStateEpochAdvance(anchorId, committedEpoch = 1L, nextEpoch = 2L, dir = dirPath, keyName = "key")
+            }
+            // Regressing steady N+1 (3) back to [N, N+1] ([2, 3]) MUST also fail closed without re-creating alias 2!
+            assertFailsWith<DatabaseStateRollbackException> {
+                beginPlatformStateEpochAdvance(anchorId, committedEpoch = 2L, nextEpoch = 3L, dir = dirPath, keyName = "key")
+            }
+            assertEquals(setOf("giza_db_epoch_${anchorId}_3"), aliases)
+            assertFailsWith<DatabaseStateRollbackException> {
+                commitPlatformStateEpochAdvance(anchorId, committedEpoch = 2L, dir = dirPath, keyName = "key")
+            }
+        } finally {
+            androidStateEpochBackendOverride = null
+        }
+    }
 }

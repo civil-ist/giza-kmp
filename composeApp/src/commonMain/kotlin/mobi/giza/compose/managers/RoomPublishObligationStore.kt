@@ -14,11 +14,15 @@ class RoomPublishObligationStore(
     private val database: GizaDatabase,
 ) : MarmotPublishObligationStore {
     override suspend fun save(obligationId: HexKey, bytes: ByteArray) {
-        database.marmotPublishObligationDao().upsert(MarmotPublishObligation(obligationId, bytes))
+        database.withMonotonicStateAdvance {
+            database.marmotPublishObligationDao().upsert(MarmotPublishObligation(obligationId, bytes))
+        }
     }
 
     override suspend fun delete(obligationId: HexKey) {
-        database.marmotPublishObligationDao().delete(obligationId)
+        database.withMonotonicStateAdvance {
+            database.marmotPublishObligationDao().delete(obligationId)
+        }
         database.scrubFreedPages()
     }
 

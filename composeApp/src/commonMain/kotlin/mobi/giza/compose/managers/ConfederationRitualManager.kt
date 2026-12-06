@@ -780,13 +780,15 @@ object ConfederationRitualManager {
                 ).rightOrFail { return failOut(database, ceremony, "Finalizing this device's share failed: $it", null, actor) }
                 seat.group to result.recovery.data.toHex()
             }
-            ceremony = update(database, ceremony) {
-                it.copy(
-                    recoveryPackages = ConfederationRitualEvents.encodeByGroup(packages),
-                    dealerSeeds = null,
-                    recoveryNonces = null,
-                    stage = ConfederationCeremonyStage.COMPLETE,
-                )
+            ceremony = database.withMonotonicStateAdvance {
+                update(database, ceremony) {
+                    it.copy(
+                        recoveryPackages = ConfederationRitualEvents.encodeByGroup(packages),
+                        dealerSeeds = null,
+                        recoveryNonces = null,
+                        stage = ConfederationCeremonyStage.COMPLETE,
+                    )
+                }
             }
             database.scrubFreedPages()
             logger.i("Ceremony ${ceremony.id} complete: the confederation's key is ${ceremony.confederationPublicKey?.take(12)}")
@@ -903,14 +905,16 @@ object ConfederationRitualManager {
     private suspend fun fail(database: GizaDatabase, ceremony: ConfederationCeremony, reason: String, culprit: HexKey?) {
         val current = database.confederationCeremonyDao().getCeremony(ceremony.id) ?: ceremony
         if (!current.isRunning) return
-        update(database, current) {
-            it.copy(
-                stage = ConfederationCeremonyStage.FAILED,
-                failureReason = reason,
-                culprit = culprit,
-                dealerSeeds = null,
-                recoveryNonces = null,
-            )
+        database.withMonotonicStateAdvance {
+            update(database, current) {
+                it.copy(
+                    stage = ConfederationCeremonyStage.FAILED,
+                    failureReason = reason,
+                    culprit = culprit,
+                    dealerSeeds = null,
+                    recoveryNonces = null,
+                )
+            }
         }
         database.scrubFreedPages()
         logger.w("Ceremony ${ceremony.id} failed: $reason")

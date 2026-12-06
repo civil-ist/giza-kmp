@@ -1,6 +1,8 @@
 package mobi.giza.compose.database.repository
 
 import co.touchlab.kermit.Logger
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import com.vitorpamplona.quartz.marmot.mip00KeyPackages.KeyPackageRelayListEvent
 import com.vitorpamplona.quartz.marmot.mip03GroupMessages.GroupEvent
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
@@ -206,11 +208,13 @@ class DatabaseNostrRepository(
             val signer = signerOf(activeKeyPair)
             // Under the same lock as every other write through indexNostrEvent.
             val opened = storeNostrEventMutex.withLock {
-                database.nostrDao().reopenInbox(
+                val count = database.nostrDao().reopenInbox(
                     activeKeyPair = activeKeyPair,
                     hostKeySeed = hostKeySeed,
                     signer = signer,
                 )
+                database.flushPendingStateEpochCommit()
+                count
             }
             // A remote profile converted to local signing keeps the same deferred MLS work.
             signer?.let { activeSigner ->
@@ -235,22 +239,35 @@ class DatabaseNostrRepository(
             remotePreOpenMutex.withLock {
                 val preOpened = preOpenIfRemote(nostrEvent, activeKeyPair)
                 if (preOpened != null) {
-                    try {
-                        storeNostrEventMutex.withLock {
-                            database.nostrDao().reopenGiftWrap(
-                                nostrEvent = nostrEvent,
-                                relayURL = relayURL,
-                                activeKeyPair = activeKeyPair,
-                                preOpened = preOpened,
-                                hostKeySeed = hostKeySeed,
-                                signer = signer,
-                            )
+                    storeNostrEventMutex.withLock {
+                        var wrapFailedBestEffort = false
+                        try {
+                            try {
+                                database.nostrDao().reopenGiftWrap(
+                                    nostrEvent = nostrEvent,
+                                    relayURL = relayURL,
+                                    activeKeyPair = activeKeyPair,
+                                    preOpened = preOpened,
+                                    hostKeySeed = hostKeySeed,
+                                    signer = signer,
+                                )
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: mobi.giza.compose.security.DatabaseStateRollbackException) {
+                                throw e
+                            } catch (e: Throwable) {
+                                wrapFailedBestEffort = true
+                                logger.w("Gift wrap ${wrap.id} could not be reopened via remote signer", e)
+                            }
+                        } finally {
+                            // Finalize outside best-effort catch (and even on cancellation) so any
+                            // transient epoch-finalization failure aborts processing instead of
+                            // allowing a subsequent wrap to reuse the same epoch (H3).
+                            withContext(NonCancellable) {
+                                database.flushPendingStateEpochCommit()
+                            }
                         }
-                        if (database.giftWrapSealDao().countForMessage(wrap.id) > 0) opened++
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Throwable) {
-                        logger.w("Gift wrap ${wrap.id} could not be reopened via remote signer", e)
+                        if (!wrapFailedBestEffort && database.giftWrapSealDao().countForMessage(wrap.id) > 0) opened++
                     }
                 }
             }
@@ -883,7 +900,7 @@ class DatabaseNostrRepository(
     }
 
     /** Runs deferred NIP-46 work outside both the store mutex and Room, then files atomically. */
-    private suspend fun completeDirectMessageIfRemote(
+    internal suspend fun completeDirectMessageIfRemote(
         pending: PendingMarmotDirectMessage?,
         activeKeyPair: KeyPair,
         signer: NostrSigner?,
@@ -894,16 +911,34 @@ class DatabaseNostrRepository(
             database.nostrDao().deferredRemoteDirectMessages().firstOrNull { it.groupEventId == id }
         } ?: return@withLock
         if (!database.nostrDao().isDeferredRemoteDirectMessage(work)) return@withLock
-        try {
-            val delivery = MarmotDirectMessage.classify(work.wrap, signer, work.senderIdentity)
-            storeNostrEventMutex.withLock {
-                database.nostrDao().persistRemoteDirectMessage(work, activeKeyPair, delivery)
-            }
+        val delivery = try {
+            MarmotDirectMessage.classify(work.wrap, signer, work.senderIdentity)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
             // No final chat row is written, so signer-aware reindexing can retry this event.
             logger.w("Could not open MLS direct message ${work.wrap.id} with the remote signer: ${e.message}")
+            return@withLock
+        }
+        storeNostrEventMutex.withLock {
+            try {
+                try {
+                    database.nostrDao().persistRemoteDirectMessage(work, activeKeyPair, delivery)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: mobi.giza.compose.security.DatabaseStateRollbackException) {
+                    throw e
+                } catch (e: Throwable) {
+                    // No final chat row is written, so signer-aware reindexing can retry this event.
+                    logger.w("Could not persist MLS direct message ${work.wrap.id} with the remote signer: ${e.message}")
+                }
+            } finally {
+                // Finalize outside best-effort catch (and even on cancellation) so a transient
+                // epoch-finalization failure propagates and never allows epoch reuse (H3).
+                withContext(NonCancellable) {
+                    database.flushPendingStateEpochCommit()
+                }
+            }
         }
     }
 
@@ -1044,10 +1079,17 @@ class DatabaseNostrRepository(
                         status = "processed"
                     )
                 )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: mobi.giza.compose.security.DatabaseStateRollbackException) {
+                throw e
             } catch (e: Throwable) {
                 logger.e("Failed to save nostrEvent ${nostrEvent.id}", e)
+            } finally {
+                withContext(NonCancellable) {
+                    database.flushPendingStateEpochCommit()
+                }
             }
-
         }
         }
         if (stored) {
@@ -1102,8 +1144,16 @@ class DatabaseNostrRepository(
                         status = "processed"
                     )
                 )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: mobi.giza.compose.security.DatabaseStateRollbackException) {
+                throw e
             } catch (e: Throwable) {
                 logger.e("Failed to save nostr event ${nostrEvent.id}", e)
+            } finally {
+                withContext(NonCancellable) {
+                    database.flushPendingStateEpochCommit()
+                }
             }
         }
         }
@@ -1150,8 +1200,16 @@ class DatabaseNostrRepository(
                     )
                     stored = true
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: mobi.giza.compose.security.DatabaseStateRollbackException) {
+                throw e
             } catch (e: Throwable) {
                 logger.e("Failed to save nostr event ${nostrEvent.id}", e)
+            } finally {
+                withContext(NonCancellable) {
+                    database.flushPendingStateEpochCommit()
+                }
             }
         }
         }

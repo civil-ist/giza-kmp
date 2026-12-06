@@ -431,6 +431,70 @@ object IosStorageHardening {
             }
         }
 
+    /**
+     * Reads the device-only Keychain monotonic state epoch item (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`),
+     * returning `null` only when `errSecItemNotFound`. Fails closed on any Keychain error or weakened accessibility.
+     */
+    internal fun readDeviceOnlyStateEpoch(account: String): String? {
+        val item = readKeychainItemWithAccessibility(account) ?: return null
+        try {
+            if (!item.isAfterFirstUnlockThisDeviceOnly) {
+                throw DatabaseStateRollbackException(
+                    "iOS Keychain monotonic state epoch item is not AfterFirstUnlockThisDeviceOnly",
+                )
+            }
+            return item.data.decodeToString()
+        } finally {
+            item.data.fill(0)
+        }
+    }
+
+    /**
+     * Atomically updates or creates the device-only Keychain monotonic state epoch item with
+     * `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`, failing closed on any Keychain error.
+     */
+    internal fun writeDeviceOnlyStateEpoch(account: String, payload: String) {
+        val bytes = payload.encodeToByteArray()
+        withKeychainContext(account) { accountRef ->
+            val nsData = memScoped {
+                NSData.create(bytes = allocArrayOf(bytes), length = bytes.size.convert())
+            }
+            val dataRef = CFBridgingRetain(nsData)
+            try {
+                val query = buildDictionary(
+                    kSecClass to kSecClassGenericPassword,
+                    kSecAttrService to serviceRef,
+                    kSecAttrAccount to accountRef,
+                )
+                val attrsToUpdate = buildDictionary(
+                    kSecValueData to dataRef,
+                    kSecAttrAccessible to kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+                )
+                val updateStatus = SecItemUpdate(query, attrsToUpdate)
+                if (updateStatus.toUInt() == noErr) return@withKeychainContext
+                if (updateStatus != errSecItemNotFound) {
+                    throw DatabaseSecretKeyException(
+                        "Failed to update iOS monotonic state epoch (OSStatus=$updateStatus)",
+                    )
+                }
+                val addStatus = addKeychainItemDeviceOnlyStatus(account, bytes)
+                if (addStatus.toUInt() == noErr) return@withKeychainContext
+                if (addStatus == errSecDuplicateItem) {
+                    val retryStatus = SecItemUpdate(query, attrsToUpdate)
+                    if (retryStatus.toUInt() == noErr) return@withKeychainContext
+                    throw DatabaseSecretKeyException(
+                        "Failed to update iOS monotonic state epoch after duplicate race (OSStatus=$retryStatus)",
+                    )
+                }
+                throw DatabaseSecretKeyException(
+                    "Failed to create iOS monotonic state epoch (OSStatus=$addStatus)",
+                )
+            } finally {
+                CFBridgingRelease(dataRef)
+            }
+        }
+    }
+
     private fun keychainItemExists(account: String): Boolean = withKeychainContext(account) { accountRef ->
         val query = buildDictionary(
             kSecClass to kSecClassGenericPassword,
