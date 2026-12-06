@@ -10,10 +10,13 @@ import mobi.giza.compose.database.dao.ChatRoomDao
 import mobi.giza.compose.database.dao.ConfederationCeremonyDao
 import mobi.giza.compose.database.dao.DkgSessionDao
 import mobi.giza.compose.database.dao.FrostSigningSessionDao
+import mobi.giza.compose.database.dao.GovernanceProposalDao
 import mobi.giza.compose.database.dao.GroupDmDao
 import mobi.giza.compose.database.dao.InboxKeyDao
 import mobi.giza.compose.database.dao.KeyShareDao
+import mobi.giza.compose.database.dao.MarmotCommitResultDao
 import mobi.giza.compose.database.dao.MarmotKeyPackageBundleDao
+import mobi.giza.compose.database.dao.MarmotPublishObligationDao
 import mobi.giza.compose.database.dao.MarmotRetainedEpochSecretDao
 import mobi.giza.compose.database.dao.MarmotSenderRatchetDao
 import mobi.giza.compose.database.dao.ShareRefreshDao
@@ -22,6 +25,7 @@ import mobi.giza.compose.database.model.ChatRoom
 import mobi.giza.compose.database.model.ConfederationCeremony
 import mobi.giza.compose.database.model.DkgSession
 import mobi.giza.compose.database.model.FrostSigningItem
+import mobi.giza.compose.database.model.GovernanceProposal
 import mobi.giza.compose.database.model.GroupConversationKey
 import mobi.giza.compose.database.model.GroupDmMessage
 import mobi.giza.compose.database.model.GroupDmOutbound
@@ -32,7 +36,9 @@ import mobi.giza.compose.database.model.InboxKey
 import mobi.giza.compose.database.model.InboxKeyCeremony
 import mobi.giza.compose.database.model.KeyShareGeneration
 import mobi.giza.compose.database.model.KeyShareMember
+import mobi.giza.compose.database.model.MarmotCommitResult
 import mobi.giza.compose.database.model.MarmotKeyPackageBundle
+import mobi.giza.compose.database.model.MarmotPublishObligation
 import mobi.giza.compose.database.model.MarmotRetainedEpochSecret
 import mobi.giza.compose.database.model.MarmotSenderRatchet
 import mobi.giza.compose.database.model.ShareRefreshConfirmation
@@ -271,6 +277,66 @@ internal object RowSecretCodec {
         ceremony.copy(
             dealerSeeds = ceremony.dealerSeeds?.let { cipher.decryptText(it, "ConfederationCeremony", "dealerSeeds", ceremony.id) },
             recoveryNonces = ceremony.recoveryNonces?.let { cipher.decryptText(it, "ConfederationCeremony", "recoveryNonces", ceremony.id) },
+        )
+
+    fun encryptGovernanceProposal(
+        cipher: DatabaseSecretCipher,
+        proposal: GovernanceProposal,
+    ): GovernanceProposal =
+        proposal.copy(
+            priorStateHex = cipher.encryptText(proposal.priorStateHex, "GovernanceProposal", "priorStateHex", proposal.id),
+            pendingStateHex = cipher.encryptText(proposal.pendingStateHex, "GovernanceProposal", "pendingStateHex", proposal.id),
+        )
+
+    fun decryptGovernanceProposal(
+        cipher: DatabaseSecretCipher,
+        proposal: GovernanceProposal,
+    ): GovernanceProposal =
+        proposal.copy(
+            priorStateHex = cipher.decryptText(proposal.priorStateHex, "GovernanceProposal", "priorStateHex", proposal.id),
+            pendingStateHex = cipher.decryptText(proposal.pendingStateHex, "GovernanceProposal", "pendingStateHex", proposal.id),
+        )
+
+    fun encryptPublishObligation(
+        cipher: DatabaseSecretCipher,
+        obligation: MarmotPublishObligation,
+    ): MarmotPublishObligation =
+        obligation.copy(
+            bytes = cipher.encryptBytes(obligation.bytes, "MarmotPublishObligation", "bytes", obligation.obligationId),
+        )
+
+    fun decryptPublishObligation(
+        cipher: DatabaseSecretCipher,
+        obligation: MarmotPublishObligation,
+    ): MarmotPublishObligation =
+        obligation.copy(
+            bytes = cipher.decryptBytes(obligation.bytes, "MarmotPublishObligation", "bytes", obligation.obligationId),
+        )
+
+    fun encryptCommitResult(
+        cipher: DatabaseSecretCipher,
+        result: MarmotCommitResult,
+    ): MarmotCommitResult =
+        result.copy(
+            preCommitExporterSecret = cipher.encryptBytes(
+                result.preCommitExporterSecret,
+                "MarmotCommitResult",
+                "preCommitExporterSecret",
+                result.id,
+            ),
+        )
+
+    fun decryptCommitResult(
+        cipher: DatabaseSecretCipher,
+        result: MarmotCommitResult,
+    ): MarmotCommitResult =
+        result.copy(
+            preCommitExporterSecret = cipher.decryptBytes(
+                result.preCommitExporterSecret,
+                "MarmotCommitResult",
+                "preCommitExporterSecret",
+                result.id,
+            ),
         )
 }
 
@@ -849,5 +915,68 @@ internal class EncryptedConfederationCeremonyDao(
             ceremony
         }
         delegate.upsert(encoded)
+    }
+}
+
+internal class EncryptedGovernanceProposalDao(
+    private val database: GizaDatabase,
+    private val delegate: GovernanceProposalDao,
+    private val holder: DatabaseSecretCipherHolder,
+) : GovernanceProposalDao by delegate {
+    override suspend fun getById(id: String): GovernanceProposal? =
+        delegate.getById(id)?.let { RowSecretCodec.decryptGovernanceProposal(holder.requireCipher(), it) }
+
+    override suspend fun getBySession(sessionId: String): List<GovernanceProposal> =
+        delegate.getBySession(sessionId).map {
+            RowSecretCodec.decryptGovernanceProposal(holder.requireCipher(), it)
+        }
+
+    override suspend fun getForRoom(chatRoomId: String): List<GovernanceProposal> =
+        delegate.getForRoom(chatRoomId).map {
+            RowSecretCodec.decryptGovernanceProposal(holder.requireCipher(), it)
+        }
+
+    override suspend fun upsert(proposal: GovernanceProposal) {
+        val cipher = holder.ensureReady(database)
+        delegate.upsert(RowSecretCodec.encryptGovernanceProposal(cipher, proposal))
+    }
+
+    override fun observeAll(): Flow<List<GovernanceProposal>> =
+        delegate.observeAll().map { list ->
+            val cipher = holder.requireCipher()
+            list.map { RowSecretCodec.decryptGovernanceProposal(cipher, it) }
+        }
+
+    override suspend fun getAll(): List<GovernanceProposal> =
+        delegate.getAll().map { RowSecretCodec.decryptGovernanceProposal(holder.requireCipher(), it) }
+}
+
+internal class EncryptedMarmotPublishObligationDao(
+    private val database: GizaDatabase,
+    private val delegate: MarmotPublishObligationDao,
+    private val holder: DatabaseSecretCipherHolder,
+) : MarmotPublishObligationDao by delegate {
+    override suspend fun upsert(obligation: MarmotPublishObligation) {
+        val cipher = holder.ensureReady(database)
+        delegate.upsert(RowSecretCodec.encryptPublishObligation(cipher, obligation))
+    }
+
+    override suspend fun getAll(): List<MarmotPublishObligation> =
+        delegate.getAll().map { RowSecretCodec.decryptPublishObligation(holder.requireCipher(), it) }
+}
+
+internal class EncryptedMarmotCommitResultDao(
+    private val database: GizaDatabase,
+    private val delegate: MarmotCommitResultDao,
+    private val holder: DatabaseSecretCipherHolder,
+) : MarmotCommitResultDao by delegate {
+    override suspend fun getMarmotCommitRequestById(nostrEventId: HexKey): MarmotCommitResult? =
+        delegate.getMarmotCommitRequestById(nostrEventId)?.let {
+            RowSecretCodec.decryptCommitResult(holder.requireCipher(), it)
+        }
+
+    override suspend fun upsert(marmotCommitResult: MarmotCommitResult) {
+        val cipher = holder.ensureReady(database)
+        delegate.upsert(RowSecretCodec.encryptCommitResult(cipher, marmotCommitResult))
     }
 }

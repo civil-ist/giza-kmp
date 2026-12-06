@@ -10,15 +10,18 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.security.DatabaseSecretCipher
+import mobi.giza.compose.security.DatabaseSecretDecryptionException
 import mobi.giza.compose.security.DatabaseSecretKeyException
 import mobi.giza.compose.security.DatabaseSecretKeySource
 import mobi.giza.compose.security.DatabaseSecretKeyStore
 import mobi.giza.compose.security.DatabaseSecretMigrationState
+import mobi.giza.compose.security.isMigrationCompleteAnchored
+import mobi.giza.compose.security.recordMigrationCompleteAnchor
 
 /**
- * Coordinates DEK loading, fail-closed missing-key detection, and one-time crash-resumable
- * migration of legacy plaintext MLS/FROST columns into authenticated XChaCha20-Poly1305
- * ciphertexts inside `RoomDatabase.Callback.onOpen`.
+ * Coordinates DEK loading, fail-closed missing-key detection, rollback-resistant completion
+ * anchoring, and one-time crash-resumable migration of legacy plaintext MLS/FROST columns into
+ * authenticated XChaCha20-Poly1305 ciphertexts inside `RoomDatabase.Callback.onOpen`.
  */
 class DatabaseSecretCipherHolder(
     internal val keySource: DatabaseSecretKeySource,
@@ -31,6 +34,9 @@ class DatabaseSecretCipherHolder(
 
     @Volatile
     private var migrationState: DatabaseSecretMigrationState? = null
+
+    @Volatile
+    private var anchorId: String? = null
 
     @Volatile
     private var initialized: Boolean = false
@@ -57,9 +63,7 @@ class DatabaseSecretCipherHolder(
                     try {
                         cipher = DatabaseSecretCipher(loaded.dek)
                         migrationState = loaded.migrationState
-                        if (loaded.migrationState == DatabaseSecretMigrationState.COMPLETE) {
-                            initialized = true
-                        }
+                        anchorId = DatabaseSecretKeyStore.computeMigrationAnchorId(loaded.dek)
                     } finally {
                         loaded.dek.fill(0)
                     }
@@ -87,6 +91,7 @@ class DatabaseSecretCipherHolder(
 
     fun destroy() {
         initialized = false
+        anchorId = null
         cipher?.destroy()
         cipher = null
     }
@@ -124,18 +129,52 @@ class DatabaseSecretCipherHolder(
     ) {
         val existingCipher = cipher
         if (existingCipher != null) {
+            val currentAnchorId = requireNotNull(anchorId) { "Loaded DEK missing migration anchor id" }
             if (migrationState == DatabaseSecretMigrationState.COMPLETE) {
+                // Ensure the DB-side completion marker and platform anchor are in place (e.g., if
+                // a prior fresh-install open crashed right after sealing COMPLETE).
+                if (DatabaseSecretMigration.readApplicationId(connection) != DatabaseSecretMigration.COMPLETE_APPLICATION_ID) {
+                    DatabaseSecretMigration.stampCompleteApplicationId(connection)
+                    recordMigrationCompleteAnchor(currentAnchorId, source.directory)
+                }
                 initialized = true
                 return
             }
+
             // Resume an interrupted legacy upgrade whose DEK was persisted with PENDING state.
-            // Always run scrubAfterMigration() before sealing COMPLETE even if migrated == 0,
-            // in case the prior crash happened after COMMIT but before VACUUM / COMPLETE.
-            val migrated = DatabaseSecretMigration.migrateLegacyPlaintextRows(connection, existingCipher)
+            // Because legacy migration executes in a single atomic SQLite transaction, a legitimate
+            // interrupted migration can NEVER contain a mix of encrypted and plaintext rows, and
+            // can NEVER contain plaintext rows after COMPLETE was already anchored in SQLite or the
+            // platform KeyStore / Keychain. Reject any such state as a PENDING replay / injection.
+            val hasPlaintext = DatabaseSecretMigration.hasAnyPlaintextSecretRow(connection)
+            val hasEncrypted = DatabaseSecretMigration.hasAnyEncryptedSecretRow(connection)
+            val appIdComplete =
+                DatabaseSecretMigration.readApplicationId(connection) == DatabaseSecretMigration.COMPLETE_APPLICATION_ID
+            val platformAnchored = isMigrationCompleteAnchored(currentAnchorId, source.directory)
+
+            if (hasPlaintext && (hasEncrypted || appIdComplete || platformAnchored)) {
+                throw DatabaseSecretKeyException(
+                    "Refusing to migrate plaintext rows under PENDING key state: database or platform " +
+                        "anchor already indicates prior encryption completion",
+                )
+            }
+
+            DatabaseSecretMigration.validateNoMalformedEncryptedRows(connection)
+            val migrated = if (hasPlaintext) {
+                DatabaseSecretMigration.migrateLegacyPlaintextRows(connection, existingCipher)
+            } else {
+                0
+            }
+            // Always run verified scrub before sealing COMPLETE even if migrated == 0 (covers a
+            // prior crash after COMMIT and before VACUUM / WAL truncation / COMPLETE sealing).
             scrubAfterMigration(connection)
             if (migrated > 0) {
                 logger.i("Completed resumed at-rest encryption migration for $migrated row(s)")
             }
+
+            DatabaseSecretMigration.stampCompleteApplicationId(connection)
+            recordMigrationCompleteAnchor(currentAnchorId, source.directory)
+
             // Reload DEK bytes from the authenticated PENDING file to re-seal as COMPLETE.
             val loaded = DatabaseSecretKeyStore.loadExisting(source.directory, source.keyName)
                 ?: throw DatabaseSecretKeyException("Database key file vanished during migration")
@@ -155,20 +194,26 @@ class DatabaseSecretCipherHolder(
         }
 
         // aux-db-dek.enc does NOT exist yet. Refuse to generate a fresh DEK if the database
-        // already contains encrypted secrets (fail closed on missing/deleted key file).
-        if (DatabaseSecretMigration.hasAnyEncryptedSecretRow(connection)) {
+        // already contains any encrypted-like secret row (including truncated/corrupt/future-version
+        // envelopes) or is already stamped with the post-migration application_id.
+        if (
+            DatabaseSecretMigration.hasAnyEncryptedSecretRow(connection) ||
+            DatabaseSecretMigration.readApplicationId(connection) == DatabaseSecretMigration.COMPLETE_APPLICATION_ID
+        ) {
             throw DatabaseSecretKeyException(
-                "Database contains encrypted secrets but ${DatabaseSecretKeyStore.FILE_NAME} is missing; " +
-                    "refusing to generate a replacement key",
+                "Database contains encrypted secrets or is marked encryption-complete, but " +
+                    "${DatabaseSecretKeyStore.FILE_NAME} is missing; refusing to generate a replacement key",
             )
         }
 
         val hasLegacyPlaintext = DatabaseSecretMigration.hasAnyPlaintextSecretRow(connection)
         val freshDek = RandomInstance.bytes(DatabaseSecretCipher.KEY_BYTES)
         try {
+            val freshAnchorId = DatabaseSecretKeyStore.computeMigrationAnchorId(freshDek)
             val freshCipher = DatabaseSecretCipher(freshDek)
             if (hasLegacyPlaintext) {
-                // Persist PENDING before touching any DB row so a mid-migration crash resumes cleanly.
+                // Persist PENDING durably before touching any DB row so a mid-migration crash
+                // resumes cleanly with the exact same DEK.
                 DatabaseSecretKeyStore.write(
                     dir = source.directory,
                     dek = freshDek,
@@ -176,13 +221,17 @@ class DatabaseSecretCipherHolder(
                     keyName = source.keyName,
                 )
                 cipher = freshCipher
+                anchorId = freshAnchorId
                 migrationState = DatabaseSecretMigrationState.PENDING
 
                 val migrated = DatabaseSecretMigration.migrateLegacyPlaintextRows(connection, freshCipher)
+                scrubAfterMigration(connection)
                 if (migrated > 0) {
-                    scrubAfterMigration(connection)
                     logger.i("Migrated $migrated legacy plaintext secret row(s) to at-rest encryption")
                 }
+
+                DatabaseSecretMigration.stampCompleteApplicationId(connection)
+                recordMigrationCompleteAnchor(freshAnchorId, source.directory)
 
                 DatabaseSecretKeyStore.write(
                     dir = source.directory,
@@ -193,15 +242,21 @@ class DatabaseSecretCipherHolder(
                 migrationState = DatabaseSecretMigrationState.COMPLETE
                 initialized = true
             } else {
-                // Fresh install with no legacy plaintext rows: seal COMPLETE immediately so
-                // offline plaintext injection can never be silently re-encrypted on future opens.
+                // Either a fresh install OR an existing legacy DB whose last secret row was
+                // previously deleted (potentially leaving plaintext bytes in SQLite free pages or
+                // WAL). Scrub & verify WAL truncation BEFORE sealing COMPLETE so residual legacy
+                // bytes can never survive upgrade.
+                scrubAfterMigration(connection)
                 DatabaseSecretKeyStore.write(
                     dir = source.directory,
                     dek = freshDek,
                     migrationState = DatabaseSecretMigrationState.COMPLETE,
                     keyName = source.keyName,
                 )
+                DatabaseSecretMigration.stampCompleteApplicationId(connection)
+                recordMigrationCompleteAnchor(freshAnchorId, source.directory)
                 cipher = freshCipher
+                anchorId = freshAnchorId
                 migrationState = DatabaseSecretMigrationState.COMPLETE
                 initialized = true
             }
@@ -209,6 +264,7 @@ class DatabaseSecretCipherHolder(
             if (!initialized) {
                 cipher?.destroy()
                 cipher = null
+                anchorId = null
             }
             throw err
         } finally {
@@ -217,18 +273,23 @@ class DatabaseSecretCipherHolder(
     }
 
     private fun scrubAfterMigration(connection: SQLiteConnection) {
-        connection.execSQL("PRAGMA wal_checkpoint(TRUNCATE)")
+        DatabaseSecretMigration.checkpointTruncateOrThrow(connection)
         connection.execSQL("VACUUM")
-        connection.execSQL("PRAGMA wal_checkpoint(TRUNCATE)")
+        DatabaseSecretMigration.checkpointTruncateOrThrow(connection)
     }
 }
 
 /**
- * Row-level legacy plaintext detection and atomic upgrade migration for all 13 MLS/FROST
- * secret-bearing tables in `GizaDatabase`.
+ * Row-level legacy plaintext detection, malformed-envelope validation, and atomic upgrade
+ * migration for all 16 MLS/FROST secret-bearing tables (26 columns) in `GizaDatabase`.
  */
 object DatabaseSecretMigration {
-    private const val BLOB_MAGIC_AND_VERSION_HEX: String = "${DatabaseSecretCipher.BLOB_MAGIC_HEX}01"
+    /** SQLite `PRAGMA application_id` marker (`"GZE1"`) stamped once at-rest encryption completes. */
+    const val COMPLETE_APPLICATION_ID: Long = 0x475A4531L
+
+    private const val BLOB_MAGIC_LEN: Int = 8
+    private const val BLOB_MAGIC_HEX: String = DatabaseSecretCipher.BLOB_MAGIC_HEX
+    private const val TEXT_MAGIC_PREFIX: String = DatabaseSecretCipher.TEXT_MAGIC_PREFIX
 
     internal data class PkColumn(
         val name: String,
@@ -307,6 +368,11 @@ object DatabaseSecretMigration {
             pkColumns = listOf(PkColumn("id")),
             secretColumns = listOf("dealerSeeds", "recoveryNonces"),
         ),
+        TextTableSpec(
+            table = "GovernanceProposal",
+            pkColumns = listOf(PkColumn("id")),
+            secretColumns = listOf("priorStateHex", "pendingStateHex"),
+        ),
     )
 
     internal val BLOB_TABLE_SPECS: List<BlobTableSpec> = listOf(
@@ -320,14 +386,59 @@ object DatabaseSecretMigration {
             pkColumns = listOf(PkColumn("chatRoomId")),
             secretColumns = listOf("record"),
         ),
+        BlobTableSpec(
+            table = "MarmotPublishObligation",
+            pkColumns = listOf(PkColumn("obligationId")),
+            secretColumns = listOf("bytes"),
+        ),
+        BlobTableSpec(
+            table = "MarmotCommitResult",
+            pkColumns = listOf(PkColumn("id")),
+            secretColumns = listOf("preCommitExporterSecret"),
+        ),
     )
 
+    internal fun readApplicationId(connection: SQLiteConnection): Long =
+        connection.prepare("PRAGMA application_id").use { stmt ->
+            if (stmt.step()) stmt.getLong(0) else 0L
+        }
+
+    internal fun stampCompleteApplicationId(connection: SQLiteConnection) {
+        connection.execSQL("PRAGMA application_id = $COMPLETE_APPLICATION_ID")
+    }
+
+    /**
+     * Runs `PRAGMA wal_checkpoint(TRUNCATE)` and fails closed if SQLite reports `busy != 0` or
+     * leaves un-truncated frames in the WAL (in non-WAL mode SQLite returns `(0, -1, -1)`).
+     */
+    internal fun checkpointTruncateOrThrow(connection: SQLiteConnection) {
+        connection.prepare("PRAGMA wal_checkpoint(TRUNCATE)").use { stmt ->
+            if (!stmt.step()) {
+                throw DatabaseSecretKeyException("PRAGMA wal_checkpoint(TRUNCATE) returned no status row")
+            }
+            val busy = stmt.getLong(0)
+            val logFrames = stmt.getLong(1)
+            val checkpointedFrames = stmt.getLong(2)
+            if (busy != 0L || logFrames > 0L || checkpointedFrames > 0L) {
+                throw DatabaseSecretKeyException(
+                    "Unable to guarantee WAL plaintext scrub: wal_checkpoint(TRUNCATE) did not " +
+                        "truncate cleanly (busy=$busy, log=$logFrames, checkpointed=$checkpointedFrames)",
+                )
+            }
+        }
+    }
+
+    /**
+     * Returns `true` if ANY secret column holds an encrypted-like envelope prefix (`giza-aead-v*`
+     * for TEXT or 8-byte `GIZAENC1` magic for BLOB), including truncated or future-version
+     * envelopes so corrupt ciphertext can never be mistaken for plaintext under a replacement DEK.
+     */
     fun hasAnyEncryptedSecretRow(connection: SQLiteConnection): Boolean {
-        val prefixLen = DatabaseSecretCipher.TEXT_PREFIX.length
+        val textPrefixLen = TEXT_MAGIC_PREFIX.length
         for (spec in TEXT_TABLE_SPECS) {
             if (!tableExists(connection, spec.table)) continue
             val where = spec.secretColumns.joinToString(" OR ") { col ->
-                "substr(`$col`, 1, $prefixLen) = '${DatabaseSecretCipher.TEXT_PREFIX}'"
+                "substr(`$col`, 1, $textPrefixLen) = '$TEXT_MAGIC_PREFIX'"
             }
             if (existsQuery(connection, "SELECT 1 FROM `${spec.table}` WHERE $where LIMIT 1")) {
                 return true
@@ -336,7 +447,7 @@ object DatabaseSecretMigration {
         for (spec in BLOB_TABLE_SPECS) {
             if (!tableExists(connection, spec.table)) continue
             val where = spec.secretColumns.joinToString(" OR ") { col ->
-                "(length(`$col`) >= 49 AND upper(hex(substr(`$col`, 1, 9))) = '$BLOB_MAGIC_AND_VERSION_HEX')"
+                "(length(`$col`) >= $BLOB_MAGIC_LEN AND upper(hex(substr(`$col`, 1, $BLOB_MAGIC_LEN))) = '$BLOB_MAGIC_HEX')"
             }
             if (existsQuery(connection, "SELECT 1 FROM `${spec.table}` WHERE $where LIMIT 1")) {
                 return true
@@ -346,11 +457,11 @@ object DatabaseSecretMigration {
     }
 
     fun hasAnyPlaintextSecretRow(connection: SQLiteConnection): Boolean {
-        val prefixLen = DatabaseSecretCipher.TEXT_PREFIX.length
+        val textPrefixLen = TEXT_MAGIC_PREFIX.length
         for (spec in TEXT_TABLE_SPECS) {
             if (!tableExists(connection, spec.table)) continue
             val where = spec.secretColumns.joinToString(" OR ") { col ->
-                "(`$col` IS NOT NULL AND substr(`$col`, 1, $prefixLen) != '${DatabaseSecretCipher.TEXT_PREFIX}')"
+                "(`$col` IS NOT NULL AND substr(`$col`, 1, $textPrefixLen) != '$TEXT_MAGIC_PREFIX')"
             }
             if (existsQuery(connection, "SELECT 1 FROM `${spec.table}` WHERE $where LIMIT 1")) {
                 return true
@@ -359,7 +470,7 @@ object DatabaseSecretMigration {
         for (spec in BLOB_TABLE_SPECS) {
             if (!tableExists(connection, spec.table)) continue
             val where = spec.secretColumns.joinToString(" OR ") { col ->
-                "(`$col` IS NOT NULL AND NOT (length(`$col`) >= 49 AND upper(hex(substr(`$col`, 1, 9))) = '$BLOB_MAGIC_AND_VERSION_HEX'))"
+                "(`$col` IS NOT NULL AND NOT (length(`$col`) >= $BLOB_MAGIC_LEN AND upper(hex(substr(`$col`, 1, $BLOB_MAGIC_LEN))) = '$BLOB_MAGIC_HEX'))"
             }
             if (existsQuery(connection, "SELECT 1 FROM `${spec.table}` WHERE $where LIMIT 1")) {
                 return true
@@ -368,10 +479,59 @@ object DatabaseSecretMigration {
         return false
     }
 
+    /**
+     * Fails closed if any row carries the `giza-aead-v` or `GIZAENC1` envelope magic but is
+     * truncated, corrupt, or has an unsupported version byte.
+     */
+    internal fun validateNoMalformedEncryptedRows(connection: SQLiteConnection) {
+        val textPrefixLen = TEXT_MAGIC_PREFIX.length
+        for (spec in TEXT_TABLE_SPECS) {
+            if (!tableExists(connection, spec.table)) continue
+            val selectCols = spec.secretColumns.joinToString(", ") { "`$it`" }
+            val whereEncLike = spec.secretColumns.joinToString(" OR ") { col ->
+                "substr(`$col`, 1, $textPrefixLen) = '$TEXT_MAGIC_PREFIX'"
+            }
+            connection.prepare("SELECT $selectCols FROM `${spec.table}` WHERE $whereEncLike").use { stmt ->
+                while (stmt.step()) {
+                    for (i in spec.secretColumns.indices) {
+                        if (stmt.isNull(i)) continue
+                        val value = stmt.getText(i)
+                        if (DatabaseSecretCipher.hasEncryptedTextPrefix(value) && !DatabaseSecretCipher.isEncryptedText(value)) {
+                            throw DatabaseSecretDecryptionException(
+                                "Malformed or unsupported encrypted text envelope in ${spec.table}.${spec.secretColumns[i]}",
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        for (spec in BLOB_TABLE_SPECS) {
+            if (!tableExists(connection, spec.table)) continue
+            val selectCols = spec.secretColumns.joinToString(", ") { "`$it`" }
+            val whereEncLike = spec.secretColumns.joinToString(" OR ") { col ->
+                "(length(`$col`) >= $BLOB_MAGIC_LEN AND upper(hex(substr(`$col`, 1, $BLOB_MAGIC_LEN))) = '$BLOB_MAGIC_HEX')"
+            }
+            connection.prepare("SELECT $selectCols FROM `${spec.table}` WHERE $whereEncLike").use { stmt ->
+                while (stmt.step()) {
+                    for (i in spec.secretColumns.indices) {
+                        if (stmt.isNull(i)) continue
+                        val value = stmt.getBlob(i)
+                        if (DatabaseSecretCipher.hasEncryptedBlobMagic(value) && !DatabaseSecretCipher.isEncryptedBytes(value)) {
+                            throw DatabaseSecretDecryptionException(
+                                "Malformed or unsupported encrypted binary envelope in ${spec.table}.${spec.secretColumns[i]}",
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     fun migrateLegacyPlaintextRows(
         connection: SQLiteConnection,
         cipher: DatabaseSecretCipher,
     ): Int {
+        validateNoMalformedEncryptedRows(connection)
         if (!hasAnyPlaintextSecretRow(connection)) return 0
 
         var migratedCount = 0
@@ -409,9 +569,9 @@ object DatabaseSecretMigration {
         cipher: DatabaseSecretCipher,
     ): Int {
         val selectCols = (spec.pkColumns.map { it.name } + spec.secretColumns).joinToString(", ") { "`$it`" }
-        val prefixLen = DatabaseSecretCipher.TEXT_PREFIX.length
+        val textPrefixLen = TEXT_MAGIC_PREFIX.length
         val wherePlain = spec.secretColumns.joinToString(" OR ") { col ->
-            "(`$col` IS NOT NULL AND substr(`$col`, 1, $prefixLen) != '${DatabaseSecretCipher.TEXT_PREFIX}')"
+            "(`$col` IS NOT NULL AND substr(`$col`, 1, $textPrefixLen) != '$TEXT_MAGIC_PREFIX')"
         }
         val rows = mutableListOf<Pair<List<PkValue>, List<String?>>>()
         connection.prepare("SELECT $selectCols FROM `${spec.table}` WHERE $wherePlain").use { stmt ->
@@ -440,7 +600,12 @@ object DatabaseSecretMigration {
                     val bindIndex = idx + 1
                     if (value == null) {
                         updateStmt.bindNull(bindIndex)
-                    } else if (DatabaseSecretCipher.isEncryptedText(value)) {
+                    } else if (DatabaseSecretCipher.hasEncryptedTextPrefix(value)) {
+                        if (!DatabaseSecretCipher.isEncryptedText(value)) {
+                            throw DatabaseSecretDecryptionException(
+                                "Malformed or unsupported encrypted text envelope in ${spec.table}.${spec.secretColumns[idx]}",
+                            )
+                        }
                         updateStmt.bindText(bindIndex, value)
                     } else {
                         updateStmt.bindText(
@@ -474,7 +639,7 @@ object DatabaseSecretMigration {
     ): Int {
         val selectCols = (spec.pkColumns.map { it.name } + spec.secretColumns).joinToString(", ") { "`$it`" }
         val wherePlain = spec.secretColumns.joinToString(" OR ") { col ->
-            "(`$col` IS NOT NULL AND NOT (length(`$col`) >= 49 AND upper(hex(substr(`$col`, 1, 9))) = '$BLOB_MAGIC_AND_VERSION_HEX'))"
+            "(`$col` IS NOT NULL AND NOT (length(`$col`) >= $BLOB_MAGIC_LEN AND upper(hex(substr(`$col`, 1, $BLOB_MAGIC_LEN))) = '$BLOB_MAGIC_HEX'))"
         }
         val rows = mutableListOf<Pair<List<PkValue>, List<ByteArray?>>>()
         connection.prepare("SELECT $selectCols FROM `${spec.table}` WHERE $wherePlain").use { stmt ->
@@ -503,7 +668,12 @@ object DatabaseSecretMigration {
                     val bindIndex = idx + 1
                     if (value == null) {
                         updateStmt.bindNull(bindIndex)
-                    } else if (DatabaseSecretCipher.isEncryptedBytes(value)) {
+                    } else if (DatabaseSecretCipher.hasEncryptedBlobMagic(value)) {
+                        if (!DatabaseSecretCipher.isEncryptedBytes(value)) {
+                            throw DatabaseSecretDecryptionException(
+                                "Malformed or unsupported encrypted binary envelope in ${spec.table}.${spec.secretColumns[idx]}",
+                            )
+                        }
                         updateStmt.bindBlob(bindIndex, value)
                     } else {
                         updateStmt.bindBlob(

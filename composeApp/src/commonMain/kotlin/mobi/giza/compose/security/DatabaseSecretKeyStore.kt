@@ -6,13 +6,11 @@ import fr.acinq.bitcoin.crypto.hmac
 import fr.acinq.phoenix.security.KeyStoreNames
 import fr.acinq.phoenix.security.keyStoreDecryption
 import fr.acinq.phoenix.security.keyStoreEncryption
-import fr.acinq.phoenix.utils.AtomicFileWrite
+import mobi.giza.compose.extensions.toHex
 import okio.Buffer
 import okio.FileSystem
 import okio.Path
 import okio.SYSTEM
-import okio.buffer
-import okio.use
 
 /**
  * Selects where the database's 32-byte at-rest encryption key (DEK) comes from.
@@ -68,13 +66,21 @@ data class LoadedDatabaseDek(
  */
 object DatabaseSecretKeyStore {
     const val FILE_NAME: String = "aux-db-dek.enc"
-    private const val TEMP_FILE_NAME: String = "aux-db-dek.enc.tmp"
+    const val TEMP_FILE_NAME: String = "aux-db-dek.enc.tmp"
     private const val VERSION: Byte = 1
     private const val HMAC_DOMAIN: String = "giza-db-dek-v1"
+    private const val ANCHOR_DOMAIN: String = "giza-db-complete-anchor-v1"
     private const val HMAC_KEY_BYTES: Int = 32
     private const val TAG_BYTES: Int = 32
     private const val MAX_IV_BYTES: Int = 64
     private const val MAX_CIPHERTEXT_BYTES: Int = 4096
+
+    /**
+     * Derives a non-secret 128-bit hex identifier bound to [dek] used to anchor permanent
+     * `COMPLETE` migration completion in the platform KeyStore / Keychain.
+     */
+    internal fun computeMigrationAnchorId(dek: ByteArray): String =
+        Digest.sha256().hmac(dek, ANCHOR_DOMAIN.encodeToByteArray(), 64).toHex().take(32)
 
     /**
      * Loads and authenticates an existing `aux-db-dek.enc`, returning `null` ONLY if the file
@@ -88,19 +94,14 @@ object DatabaseSecretKeyStore {
         val file = dir.resolve(FILE_NAME)
         val serialized = try {
             verifyDatabaseKeyFileBeforeRead(file)
-            if (!FileSystem.SYSTEM.exists(file)) return null
-            val metadata = FileSystem.SYSTEM.metadataOrNull(file)
-                ?: throw DatabaseSecretKeyException("Database key file metadata unreadable")
-            if (metadata.isRegularFile != true) {
-                throw DatabaseSecretKeyException("Database key path is not a regular file")
-            }
-            FileSystem.SYSTEM.source(file).buffer().use { it.readByteArray() }.also {
-                if (it.isEmpty()) throw DatabaseSecretKeyException("Database key file is empty")
-            }
+            readDatabaseKeyFileNoFollow(file) ?: return null
         } catch (err: DatabaseSecretKeyException) {
             throw err
         } catch (err: Exception) {
             throw DatabaseSecretKeyException("Failed to read database key file", err)
+        }
+        if (serialized.isEmpty()) {
+            throw DatabaseSecretKeyException("Database key file is empty")
         }
 
         return try {
@@ -113,8 +114,9 @@ object DatabaseSecretKeyStore {
     }
 
     /**
-     * Wraps [dek] and [migrationState] under [keyName], atomically writes `aux-db-dek.enc`,
-     * and enforces platform file protection / owner-only permissions.
+     * Wraps [dek] and [migrationState] under [keyName], verifies a KeyStore decrypt round-trip
+     * BEFORE touching disk, writes `aux-db-dek.enc` crash-durably (no-follow temp write, fsync,
+     * atomic rename, parent directory fsync), and verifies no-follow read-back + decrypt round-trip.
      */
     fun write(
         dir: Path,
@@ -126,7 +128,10 @@ object DatabaseSecretKeyStore {
             "Database DEK must be ${DatabaseSecretCipher.KEY_BYTES} bytes"
         }
         val bytes = try {
-            encryptAndSerialize(dek, migrationState, keyName)
+            ensurePlatformKeyStorePersisted(keyName)
+            val serialized = encryptAndSerialize(dek, migrationState, keyName)
+            verifyRoundTrip(serialized, dek, migrationState, keyName)
+            serialized
         } catch (err: DatabaseSecretKeyException) {
             throw err
         } catch (err: Exception) {
@@ -142,19 +147,39 @@ object DatabaseSecretKeyStore {
             val target = dir.resolve(FILE_NAME)
             verifyDatabaseKeyFileBeforeRead(target)
             verifyDatabaseKeyFileBeforeRead(dir.resolve(TEMP_FILE_NAME))
-            AtomicFileWrite.writeVerified(
+            writeDatabaseKeyFileDurably(
                 dir = dir,
                 fileName = FILE_NAME,
                 temporaryFileName = TEMP_FILE_NAME,
                 bytes = bytes,
-                check = { readBack -> readBack.contentEquals(bytes) },
-                onMismatch = { DatabaseSecretKeyException("Database key write verification failed") },
             )
             hardenDatabaseKeyFile(target)
+            val readBack = readDatabaseKeyFileNoFollow(target)
+                ?: throw DatabaseSecretKeyException("Database key file missing after durable write")
+            if (!readBack.contentEquals(bytes)) {
+                throw DatabaseSecretKeyException("Database key write verification failed")
+            }
+            verifyRoundTrip(readBack, dek, migrationState, keyName)
         } catch (err: DatabaseSecretKeyException) {
             throw err
         } catch (err: Exception) {
             throw DatabaseSecretKeyException("Failed to persist database key file", err)
+        }
+    }
+
+    private fun verifyRoundTrip(
+        serialized: ByteArray,
+        expectedDek: ByteArray,
+        expectedState: DatabaseSecretMigrationState,
+        keyName: String,
+    ) {
+        val loaded = deserializeAndDecrypt(serialized, keyName)
+        try {
+            if (!constantTimeEquals(loaded.dek, expectedDek) || loaded.migrationState != expectedState) {
+                throw DatabaseSecretKeyException("Platform KeyStore round-trip verification failed")
+            }
+        } finally {
+            loaded.dek.fill(0)
         }
     }
 
@@ -279,8 +304,23 @@ object DatabaseSecretKeyStore {
     }
 }
 
+internal expect fun ensurePlatformKeyStorePersisted(keyName: String)
+
 internal expect fun hardenDatabaseKeyDirectory(dir: Path)
 
 internal expect fun verifyDatabaseKeyFileBeforeRead(file: Path)
 
+internal expect fun readDatabaseKeyFileNoFollow(file: Path): ByteArray?
+
+internal expect fun writeDatabaseKeyFileDurably(
+    dir: Path,
+    fileName: String,
+    temporaryFileName: String,
+    bytes: ByteArray,
+)
+
 internal expect fun hardenDatabaseKeyFile(file: Path)
+
+internal expect fun recordMigrationCompleteAnchor(anchorId: String, dir: Path)
+
+internal expect fun isMigrationCompleteAnchored(anchorId: String, dir: Path): Boolean

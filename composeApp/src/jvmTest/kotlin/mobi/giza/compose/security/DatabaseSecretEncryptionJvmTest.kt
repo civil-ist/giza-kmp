@@ -2,6 +2,8 @@ package mobi.giza.compose.security
 
 import androidx.room3.Room
 import androidx.room3.useWriterConnection
+import androidx.sqlite.driver.bundled.BundledSQLiteDriver
+import androidx.sqlite.execSQL
 import com.vitorpamplona.quartz.nip01Core.core.toHexKey
 import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
 import fr.acinq.phoenix.security.JvmKeyStore
@@ -27,11 +29,14 @@ import mobi.giza.compose.database.model.ConfederationCeremony
 import mobi.giza.compose.database.model.DkgSession
 import mobi.giza.compose.database.model.FrostSigningItem
 import mobi.giza.compose.database.model.FrostSigningSession
+import mobi.giza.compose.database.model.GovernanceProposal
 import mobi.giza.compose.database.model.GroupConversationKey
 import mobi.giza.compose.database.model.InboxKey
 import mobi.giza.compose.database.model.InboxKeyCeremony
 import mobi.giza.compose.database.model.KeyShareGeneration
+import mobi.giza.compose.database.model.MarmotCommitResult
 import mobi.giza.compose.database.model.MarmotKeyPackageBundle
+import mobi.giza.compose.database.model.MarmotPublishObligation
 import mobi.giza.compose.database.model.MarmotRetainedEpochSecret
 import mobi.giza.compose.database.model.MarmotSenderRatchet
 import mobi.giza.compose.database.model.NostrEvent
@@ -56,13 +61,13 @@ class DatabaseSecretEncryptionJvmTest {
         tempDirs.clear()
     }
 
-    private fun openPersistent(appDir: File): GizaDatabase =
-        getRoomDatabase(
-            builder = PlatformDatabaseBuilder.getDatabaseBuilder(PlatformContext(appDir)),
-            secretKeySource = DatabaseSecretKeySource.PlatformKeyStore(
-                PlatformDatabaseBuilder.getDatabaseKeyDirectory(PlatformContext(appDir)),
-            ),
+    private fun openPersistent(appDir: File): GizaDatabase {
+        val config = PlatformDatabaseBuilder.getPersistentDatabaseConfig(PlatformContext(appDir))
+        return getRoomDatabase(
+            builder = config.builder,
+            secretKeySource = DatabaseSecretKeySource.PlatformKeyStore(config.keyDirectory),
         )
+    }
 
     private fun dbFilesBytesAsLatin1(appDir: File): String =
         appDir.listFiles().orEmpty()
@@ -121,6 +126,10 @@ class DatabaseSecretEncryptionJvmTest {
         val groupConvKey: String = "90".repeat(32),
         val dealerSeeds: String = """{"group-a":"secret-dealer-seed-value-001"}""",
         val recoveryNonces: String = """{"group-a":"secret-recovery-nonce-value-001"}""",
+        val govPriorState: String = "e1".repeat(48),
+        val govPendingState: String = "f2".repeat(48),
+        val obligationBytes: ByteArray = "PUBLISH-OBLIGATION-EMBEDDED-MLS-STATE-44B!!".encodeToByteArray(),
+        val preCommitExporterSecret: ByteArray = "PRE-COMMIT-EXPORTER-SECRET-32BYT".encodeToByteArray(),
     ) {
         val allTextSecrets: List<String> = listOf(
             initKey,
@@ -141,6 +150,8 @@ class DatabaseSecretEncryptionJvmTest {
             groupConvKey,
             dealerSeeds,
             recoveryNonces,
+            govPriorState,
+            govPendingState,
         )
 
         val allBlobSecrets: List<ByteArray> = listOf(
@@ -148,6 +159,8 @@ class DatabaseSecretEncryptionJvmTest {
             encryptionSecret,
             exporterSecret,
             ratchetRecord,
+            obligationBytes,
+            preCommitExporterSecret,
         )
     }
 
@@ -308,6 +321,38 @@ class DatabaseSecretEncryptionJvmTest {
                 recoveryNonces = f.recoveryNonces,
             ),
         )
+        db.governanceProposalDao().upsert(
+            GovernanceProposal(
+                id = "gov-1",
+                chatRoomId = f.roomId,
+                routingId = "66".repeat(32),
+                epoch = 3L,
+                frostSigningSessionId = "frost-1",
+                commitEventId = "77".repeat(32),
+                commitEventJson = "{}",
+                priorStateHex = f.govPriorState,
+                pendingStateHex = f.govPendingState,
+            ),
+        )
+        db.marmotPublishObligationDao().upsert(
+            MarmotPublishObligation(
+                obligationId = "88".repeat(32),
+                bytes = f.obligationBytes,
+            ),
+        )
+        db.marmotCommitResultDao().upsert(
+            MarmotCommitResult(
+                id = "99".repeat(32),
+                userPublicKey = f.user,
+                peerKeyPackageEventId = MarmotCommitResult.NO_INVITEE,
+                chatRoomId = f.roomId,
+                isOneMemberInitialGroupCreation = false,
+                commitBytes = byteArrayOf(1, 2, 3),
+                welcomeBytes = null,
+                groupInfoBytes = null,
+                preCommitExporterSecret = f.preCommitExporterSecret,
+            ),
+        )
     }
 
     private suspend fun assertAllSecretsDecryptCleanly(db: GizaDatabase, f: SecretFixture) {
@@ -351,10 +396,20 @@ class DatabaseSecretEncryptionJvmTest {
         val confed = requireNotNull(db.confederationCeremonyDao().getCeremony("confed-1"))
         assertEquals(f.dealerSeeds, confed.dealerSeeds)
         assertEquals(f.recoveryNonces, confed.recoveryNonces)
+
+        val gov = requireNotNull(db.governanceProposalDao().getById("gov-1"))
+        assertEquals(f.govPriorState, gov.priorStateHex)
+        assertEquals(f.govPendingState, gov.pendingStateHex)
+
+        val obligation = db.marmotPublishObligationDao().getAll().single { it.obligationId == "88".repeat(32) }
+        assertContentEquals(f.obligationBytes, obligation.bytes)
+
+        val commitResult = requireNotNull(db.marmotCommitResultDao().getMarmotCommitRequestById("99".repeat(32)))
+        assertContentEquals(f.preCommitExporterSecret, commitResult.preCommitExporterSecret)
     }
 
     @Test
-    fun `R12 - all 13 MLS and FROST secret tables are AEAD-encrypted on disk and survive restart under JvmKeyStore`(): Unit = runBlocking {
+    fun `R12 - all 16 MLS and FROST secret tables are AEAD-encrypted on disk and survive restart under JvmKeyStore`(): Unit = runBlocking {
         val appDir = newDir("giza-r12-roundtrip")
         JvmKeyStore.unlock("strong-passphrase-1".toCharArray(), appDir)
         val f = SecretFixture()
@@ -563,6 +618,38 @@ class DatabaseSecretEncryptionJvmTest {
                     recoveryNonces = f.recoveryNonces,
                 ),
             )
+            legacyDb.rawGovernanceProposalDao().upsert(
+                GovernanceProposal(
+                    id = "gov-1",
+                    chatRoomId = f.roomId,
+                    routingId = "66".repeat(32),
+                    epoch = 3L,
+                    frostSigningSessionId = "frost-1",
+                    commitEventId = "77".repeat(32),
+                    commitEventJson = "{}",
+                    priorStateHex = f.govPriorState,
+                    pendingStateHex = f.govPendingState,
+                ),
+            )
+            legacyDb.rawMarmotPublishObligationDao().upsert(
+                MarmotPublishObligation(
+                    obligationId = "88".repeat(32),
+                    bytes = f.obligationBytes,
+                ),
+            )
+            legacyDb.rawMarmotCommitResultDao().upsert(
+                MarmotCommitResult(
+                    id = "99".repeat(32),
+                    userPublicKey = f.user,
+                    peerKeyPackageEventId = MarmotCommitResult.NO_INVITEE,
+                    chatRoomId = f.roomId,
+                    isOneMemberInitialGroupCreation = false,
+                    commitBytes = byteArrayOf(1, 2, 3),
+                    welcomeBytes = null,
+                    groupInfoBytes = null,
+                    preCommitExporterSecret = f.preCommitExporterSecret,
+                ),
+            )
         } finally {
             legacyDb.close()
         }
@@ -570,7 +657,10 @@ class DatabaseSecretEncryptionJvmTest {
         // Control check: plaintext really IS sitting on disk before upgrade.
         assertTrue(f.mlsState in dbFilesBytesAsLatin1(appDir), "Control: legacy plaintext mlsGroupState should be on disk")
         assertTrue(f.dkgShare in dbFilesBytesAsLatin1(appDir), "Control: legacy plaintext secretShare should be on disk")
+        assertTrue(f.govPriorState in dbFilesBytesAsLatin1(appDir), "Control: legacy plaintext GovernanceProposal should be on disk")
         assertTrue(dbFilesRawBytes(appDir).containsSubarray(f.ratchetRecord), "Control: legacy plaintext ratchet should be on disk")
+        assertTrue(dbFilesRawBytes(appDir).containsSubarray(f.obligationBytes), "Control: legacy plaintext obligation should be on disk")
+        assertTrue(dbFilesRawBytes(appDir).containsSubarray(f.preCommitExporterSecret), "Control: legacy plaintext preCommitExporterSecret should be on disk")
         assertFalse(File(appDir, DatabaseSecretKeyStore.FILE_NAME).exists())
 
         // 2. Open with persistent PlatformKeyStore: migration runs synchronously in onOpen().
@@ -727,39 +817,61 @@ class DatabaseSecretEncryptionJvmTest {
             missingKeyDb.close()
         }
 
-        // 7. Interrupted PENDING migration resumes cleanly and transitions to COMPLETE.
+        // 7. Replaying a genuine authenticated PENDING key file after COMPLETE MUST fail closed
+        //    whenever plaintext is injected (blocking PENDING-replay downgrade attacks).
         dekFile.writeBytes(originalDekBytes)
         val loaded = requireNotNull(DatabaseSecretKeyStore.loadExisting(appDir.absolutePath.toPath()))
         try {
-            // Re-seal DEK as PENDING and insert one raw plaintext row to simulate mid-upgrade crash.
-            DatabaseSecretKeyStore.write(
-                dir = appDir.absolutePath.toPath(),
-                dek = loaded.dek,
-                migrationState = DatabaseSecretMigrationState.PENDING,
-            )
-            val resumeDb = openPersistent(appDir)
+            // Inject a plaintext row into the already-encrypted DB, then replay an authenticated PENDING DEK.
+            val injectDb = openPersistent(appDir)
             try {
-                // Inject a plaintext row before closing, then reopen under PENDING to verify resume.
-                resumeDb.rawChatRoomDao().upsert(
-                    ChatRoom(id = "44".repeat(32), userPublicKey = f.user, subject = "resumed", description = null, mlsGroupState = "55".repeat(32)),
+                injectDb.rawChatRoomDao().upsert(
+                    ChatRoom(id = "44".repeat(32), userPublicKey = f.user, subject = "injected", description = null, mlsGroupState = "55".repeat(32)),
                 )
             } finally {
-                resumeDb.close()
+                injectDb.close()
             }
             DatabaseSecretKeyStore.write(
                 dir = appDir.absolutePath.toPath(),
                 dek = loaded.dek,
                 migrationState = DatabaseSecretMigrationState.PENDING,
             )
-            val resumed = openPersistent(appDir)
+            val replayedDb = openPersistent(appDir)
             try {
-                assertEquals("55".repeat(32), resumed.chatRoomDao().getMlsGroupState("44".repeat(32)))
-                assertTrue(DatabaseSecretCipher.isEncryptedText(requireNotNull(resumed.rawChatRoomDao().getMlsGroupState("44".repeat(32)))))
-                val afterResume = requireNotNull(DatabaseSecretKeyStore.loadExisting(appDir.absolutePath.toPath()))
-                assertEquals(DatabaseSecretMigrationState.COMPLETE, afterResume.migrationState)
-                afterResume.dek.fill(0)
+                assertFailsWith<DatabaseSecretKeyException> {
+                    replayedDb.chatRoomDao().getMlsGroupState("44".repeat(32))
+                }
             } finally {
-                resumed.close()
+                replayedDb.close()
+            }
+            // Even if an attacker also wipes all encrypted rows and resets PRAGMA application_id = 0,
+            // the recorded completion anchor still rejects the replayed PENDING file.
+            BundledSQLiteDriver().open(File(appDir, "aux.db").absolutePath).use { conn ->
+                conn.execSQL("DELETE FROM ChatRoom WHERE id != '${"44".repeat(32)}'")
+                conn.execSQL("DELETE FROM MarmotKeyPackageBundle")
+                conn.execSQL("DELETE FROM MarmotRetainedEpochSecret")
+                conn.execSQL("DELETE FROM MarmotSenderRatchet")
+                conn.execSQL("DELETE FROM DkgSession")
+                conn.execSQL("DELETE FROM KeyShareGeneration")
+                conn.execSQL("DELETE FROM ShareRefreshSession")
+                conn.execSQL("DELETE FROM ShareRepairSession")
+                conn.execSQL("DELETE FROM InboxKeyCeremony")
+                conn.execSQL("DELETE FROM InboxKey")
+                conn.execSQL("DELETE FROM FrostSigningItem")
+                conn.execSQL("DELETE FROM GroupConversationKey")
+                conn.execSQL("DELETE FROM ConfederationCeremony")
+                conn.execSQL("DELETE FROM GovernanceProposal")
+                conn.execSQL("DELETE FROM MarmotPublishObligation")
+                conn.execSQL("DELETE FROM MarmotCommitResult")
+                conn.execSQL("PRAGMA application_id = 0")
+            }
+            val replayedClearedDb = openPersistent(appDir)
+            try {
+                assertFailsWith<DatabaseSecretKeyException> {
+                    replayedClearedDb.chatRoomDao().getMlsGroupState("44".repeat(32))
+                }
+            } finally {
+                replayedClearedDb.close()
             }
         } finally {
             loaded.dek.fill(0)
@@ -839,5 +951,252 @@ class DatabaseSecretEncryptionJvmTest {
             db.close()
         }
         Files.delete(tmpLink)
+    }
+
+    @Test
+    fun `R12 - genuine interrupted PENDING migration resumes cleanly both pre-commit and post-commit`(): Unit = runBlocking {
+        // Case A: Crash after persisting PENDING DEK but BEFORE SQLite COMMIT (all rows still plaintext).
+        val preCommitDir = newDir("giza-r12-pending-precommit")
+        val f = SecretFixture()
+        val legacyDb = getRoomDatabase(PlatformDatabaseBuilder.getDatabaseBuilder(PlatformContext(preCommitDir)))
+        try {
+            seedBaseEntities(legacyDb, f)
+            legacyDb.rawChatRoomDao().upsert(
+                ChatRoom(id = f.roomId, userPublicKey = f.user, subject = "precommit", description = null, mlsGroupState = f.mlsState),
+            )
+        } finally {
+            legacyDb.close()
+        }
+        JvmKeyStore.unlock("pending-resume-passphrase".toCharArray(), preCommitDir)
+        val dek = ByteArray(DatabaseSecretCipher.KEY_BYTES) { (it + 11).toByte() }
+        DatabaseSecretKeyStore.write(
+            dir = preCommitDir.absolutePath.toPath(),
+            dek = dek,
+            migrationState = DatabaseSecretMigrationState.PENDING,
+        )
+        val resumedPreCommit = openPersistent(preCommitDir)
+        try {
+            assertEquals(f.mlsState, resumedPreCommit.chatRoomDao().getMlsGroupState(f.roomId))
+            assertTrue(DatabaseSecretCipher.isEncryptedText(requireNotNull(resumedPreCommit.rawChatRoomDao().getMlsGroupState(f.roomId))))
+            val after = requireNotNull(DatabaseSecretKeyStore.loadExisting(preCommitDir.absolutePath.toPath()))
+            assertEquals(DatabaseSecretMigrationState.COMPLETE, after.migrationState)
+            after.dek.fill(0)
+        } finally {
+            resumedPreCommit.close()
+        }
+        assertFalse(f.mlsState in dbFilesBytesAsLatin1(preCommitDir), "Pre-commit resumed migration must scrub disk plaintext")
+
+        // Case B: Crash after SQLite COMMIT (all rows already encrypted, application_id still 0, DEK still PENDING).
+        val postCommitDir = newDir("giza-r12-pending-postcommit")
+        JvmKeyStore.lock()
+        JvmKeyStore.unlock("pending-resume-passphrase".toCharArray(), postCommitDir)
+        val dekB = ByteArray(DatabaseSecretCipher.KEY_BYTES) { (it + 33).toByte() }
+        val cipherB = DatabaseSecretCipher(dekB)
+        val seedPostCommit = getRoomDatabase(PlatformDatabaseBuilder.getDatabaseBuilder(PlatformContext(postCommitDir)))
+        try {
+            seedBaseEntities(seedPostCommit, f)
+            seedPostCommit.rawChatRoomDao().upsert(
+                ChatRoom(
+                    id = f.roomId,
+                    userPublicKey = f.user,
+                    subject = "postcommit",
+                    description = null,
+                    mlsGroupState = cipherB.encryptText(f.mlsState, "ChatRoom", "mlsGroupState", f.roomId),
+                ),
+            )
+        } finally {
+            seedPostCommit.close()
+            cipherB.destroy()
+        }
+        DatabaseSecretKeyStore.write(
+            dir = postCommitDir.absolutePath.toPath(),
+            dek = dekB,
+            migrationState = DatabaseSecretMigrationState.PENDING,
+        )
+        val resumedPostCommit = openPersistent(postCommitDir)
+        try {
+            assertEquals(f.mlsState, resumedPostCommit.chatRoomDao().getMlsGroupState(f.roomId))
+            val after = requireNotNull(DatabaseSecretKeyStore.loadExisting(postCommitDir.absolutePath.toPath()))
+            assertEquals(DatabaseSecretMigrationState.COMPLETE, after.migrationState)
+            after.dek.fill(0)
+        } finally {
+            resumedPostCommit.close()
+        }
+    }
+
+    @Test
+    fun `R12 - truncated or future-version GIZAENC1 and giza-aead-v envelopes fail closed and never re-encrypt under a replacement DEK`(): Unit = runBlocking {
+        // 1. Truncated GIZAENC1 BLOB without aux-db-dek.enc fails closed on missing-key open.
+        val truncDir = newDir("giza-r12-trunc-blob")
+        val f = SecretFixture()
+        val seedTrunc = getRoomDatabase(PlatformDatabaseBuilder.getDatabaseBuilder(PlatformContext(truncDir)))
+        try {
+            seedBaseEntities(seedTrunc, f)
+            seedTrunc.rawMarmotPublishObligationDao().upsert(
+                MarmotPublishObligation(
+                    obligationId = "88".repeat(32),
+                    bytes = DatabaseSecretCipher.BLOB_MAGIC + byteArrayOf(1, 2, 3), // truncated (< 49 bytes)
+                ),
+            )
+        } finally {
+            seedTrunc.close()
+        }
+        JvmKeyStore.unlock("corrupt-envelope-passphrase".toCharArray(), truncDir)
+        val truncDb = openPersistent(truncDir)
+        try {
+            assertFailsWith<DatabaseSecretKeyException> {
+                truncDb.marmotPublishObligationDao().getAll()
+            }
+            assertFalse(File(truncDir, DatabaseSecretKeyStore.FILE_NAME).exists(), "Must never mint a replacement DEK for truncated GIZAENC1")
+        } finally {
+            truncDb.close()
+        }
+
+        // 2. Version-flipped GIZAENC1\x02... BLOB without aux-db-dek.enc also fails closed.
+        val verDir = newDir("giza-r12-ver-blob")
+        val seedVer = getRoomDatabase(PlatformDatabaseBuilder.getDatabaseBuilder(PlatformContext(verDir)))
+        try {
+            seedBaseEntities(seedVer, f)
+            seedVer.rawMarmotPublishObligationDao().upsert(
+                MarmotPublishObligation(
+                    obligationId = "88".repeat(32),
+                    bytes = DatabaseSecretCipher.BLOB_MAGIC + byteArrayOf(2) + ByteArray(64) { 0x55 },
+                ),
+            )
+        } finally {
+            seedVer.close()
+        }
+        JvmKeyStore.lock()
+        JvmKeyStore.unlock("corrupt-envelope-passphrase".toCharArray(), verDir)
+        val verDb = openPersistent(verDir)
+        try {
+            assertFailsWith<DatabaseSecretKeyException> {
+                verDb.marmotPublishObligationDao().getAll()
+            }
+            assertFalse(File(verDir, DatabaseSecretKeyStore.FILE_NAME).exists(), "Must never mint a replacement DEK for future-version GIZAENC1")
+        } finally {
+            verDb.close()
+        }
+
+        // 3. Future-version giza-aead-v2:... TEXT without aux-db-dek.enc also fails closed.
+        val textDir = newDir("giza-r12-ver-text")
+        val seedText = getRoomDatabase(PlatformDatabaseBuilder.getDatabaseBuilder(PlatformContext(textDir)))
+        try {
+            seedBaseEntities(seedText, f)
+            seedText.rawChatRoomDao().upsert(
+                ChatRoom(id = f.roomId, userPublicKey = f.user, subject = "v2", description = null, mlsGroupState = "giza-aead-v2:AAAA"),
+            )
+        } finally {
+            seedText.close()
+        }
+        JvmKeyStore.lock()
+        JvmKeyStore.unlock("corrupt-envelope-passphrase".toCharArray(), textDir)
+        val textDb = openPersistent(textDir)
+        try {
+            assertFailsWith<DatabaseSecretKeyException> {
+                textDb.chatRoomDao().getMlsGroupState(f.roomId)
+            }
+            assertFalse(File(textDir, DatabaseSecretKeyStore.FILE_NAME).exists(), "Must never mint a replacement DEK for future-version giza-aead-v*")
+        } finally {
+            textDb.close()
+        }
+    }
+
+    @Test
+    fun `R12 - deleted-last-secret legacy database scrubs residual free-page plaintext even when migrated count is zero`(): Unit = runBlocking {
+        val appDir = newDir("giza-r12-deleted-secret-scrub")
+        val f = SecretFixture()
+        val canary = "DELETED_LEGACY_MLS_SECRET_CANARY_9876543210_" + "ab".repeat(32)
+
+        // Create schema + plaintext secret row via raw DAO, then delete the row with
+        // secure_delete=OFF (simulating a pre-R12 install where the last secret was deleted
+        // leaving plaintext bytes inside SQLite free pages).
+        val schemaDb = getRoomDatabase(PlatformDatabaseBuilder.getDatabaseBuilder(PlatformContext(appDir)))
+        try {
+            seedBaseEntities(schemaDb, f)
+            schemaDb.rawChatRoomDao().upsert(
+                ChatRoom(id = f.roomId, userPublicKey = f.user, subject = "gone", description = null, mlsGroupState = canary),
+            )
+        } finally {
+            schemaDb.close()
+        }
+        BundledSQLiteDriver().open(File(appDir, "aux.db").absolutePath).use { conn ->
+            conn.execSQL("PRAGMA secure_delete = OFF")
+            conn.execSQL("DELETE FROM ChatRoom WHERE id = '${f.roomId}'")
+            conn.execSQL("PRAGMA wal_checkpoint(TRUNCATE)")
+        }
+
+        // Control check: deleted plaintext canary is STILL sitting in SQLite free pages on disk.
+        assertTrue(canary in dbFilesBytesAsLatin1(appDir), "Control: deleted pre-R12 secret should linger in free pages before upgrade")
+
+        // Open under R12 PlatformKeyStore (migrated == 0 because 0 live secret rows remain).
+        JvmKeyStore.unlock("deleted-scrub-passphrase".toCharArray(), appDir)
+        val upgraded = openPersistent(appDir)
+        try {
+            assertTrue(upgraded.chatRoomDao().getChatRoomIdsWithMlsState().isEmpty())
+        } finally {
+            upgraded.close()
+        }
+
+        assertFalse(canary in dbFilesBytesAsLatin1(appDir), "R12 upgrade must VACUUM free-page plaintext even when migrated == 0")
+    }
+
+    @Test
+    fun `R12 - busy WAL checkpoint fails closed without sealing COMPLETE and resumes cleanly once reader releases`(): Unit = runBlocking {
+        val appDir = newDir("giza-r12-busy-wal")
+        val f = SecretFixture()
+        val legacyDb = getRoomDatabase(PlatformDatabaseBuilder.getDatabaseBuilder(PlatformContext(appDir)))
+        try {
+            seedBaseEntities(legacyDb, f)
+            legacyDb.rawChatRoomDao().upsert(
+                ChatRoom(id = f.roomId, userPublicKey = f.user, subject = "busy-wal", description = null, mlsGroupState = f.mlsState),
+            )
+        } finally {
+            legacyDb.close()
+        }
+
+        // Hold an active read transaction on a second connection so PRAGMA wal_checkpoint(TRUNCATE)
+        // cannot truncate the WAL and returns busy=1.
+        val dbPath = File(appDir, "aux.db").absolutePath
+        val blockingReader = BundledSQLiteDriver().open(dbPath)
+        try {
+            blockingReader.execSQL("PRAGMA journal_mode = WAL")
+            blockingReader.execSQL("BEGIN")
+            blockingReader.prepare("SELECT id FROM ChatRoom").use { stmt ->
+                while (stmt.step()) {
+                    // Keep read snapshot active to hold WAL read lock.
+                }
+            }
+
+            JvmKeyStore.unlock("busy-wal-passphrase".toCharArray(), appDir)
+            val blockedUpgrade = openPersistent(appDir)
+            try {
+                assertFailsWith<DatabaseSecretKeyException> {
+                    blockedUpgrade.chatRoomDao().getMlsGroupState(f.roomId)
+                }
+                // Migration MUST NOT seal COMPLETE while WAL truncation was busy!
+                val dekAfterBlocked = requireNotNull(DatabaseSecretKeyStore.loadExisting(appDir.absolutePath.toPath()))
+                assertEquals(DatabaseSecretMigrationState.PENDING, dekAfterBlocked.migrationState)
+                dekAfterBlocked.dek.fill(0)
+            } finally {
+                blockedUpgrade.close()
+            }
+        } finally {
+            runCatching { blockingReader.execSQL("COMMIT") }
+            blockingReader.close()
+        }
+
+        // Once the blocking reader releases, reopening resumes PENDING, truncates WAL, scrubs disk,
+        // and seals COMPLETE.
+        val recovered = openPersistent(appDir)
+        try {
+            assertEquals(f.mlsState, recovered.chatRoomDao().getMlsGroupState(f.roomId))
+            val dekAfterRecovery = requireNotNull(DatabaseSecretKeyStore.loadExisting(appDir.absolutePath.toPath()))
+            assertEquals(DatabaseSecretMigrationState.COMPLETE, dekAfterRecovery.migrationState)
+            dekAfterRecovery.dek.fill(0)
+        } finally {
+            recovered.close()
+        }
+        assertFalse(f.mlsState in dbFilesBytesAsLatin1(appDir), "Plaintext must be scrubbed from WAL and DB once resumed")
     }
 }

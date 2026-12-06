@@ -38,11 +38,21 @@ actual object PlatformDatabaseBuilder {
     }
 
     actual fun getDatabaseKeyDirectory(platformContext: PlatformContext): Path {
+        return getPersistentDatabaseConfig(platformContext).keyDirectory
+    }
+
+    actual fun getPersistentDatabaseConfig(platformContext: PlatformContext): PersistentDatabaseConfig {
         IosStorageHardening.hardenLocalStorage()
         val dbFilePath = IosStorageHardening.prepareDatabaseFilePath(documentDirectory())
-        return requireNotNull(dbFilePath.toPath().parent) {
+        val keyDir = requireNotNull(dbFilePath.toPath().parent) {
             "Resolved iOS database path has no parent directory"
         }
+        return PersistentDatabaseConfig(
+            builder = Room.databaseBuilder<GizaDatabase>(
+                name = dbFilePath,
+            ),
+            keyDirectory = keyDir,
+        )
     }
 
 }

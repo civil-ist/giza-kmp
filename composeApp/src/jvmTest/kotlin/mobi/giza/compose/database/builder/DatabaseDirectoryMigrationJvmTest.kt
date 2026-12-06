@@ -272,4 +272,55 @@ class DatabaseDirectoryMigrationJvmTest {
             )
         }
     }
+
+    @Test
+    fun `aux-db-dek enc moves with aux db, rolls back on main db move failure, and sweeps when orphaned`() {
+        val docs = File(newTempRoot(), "Documents-dek-migrate")
+        val dbDir = File(docs, "database").apply { mkdirs() }
+        seedUncheckpointedWalDatabase(docs, "dek-companion-secret")
+        val legacyDek = File(docs, "aux-db-dek.enc").apply { writeBytes(byteArrayOf(1, 2, 3, 4)) }
+        val newDek = File(dbDir, "aux-db-dek.enc")
+
+        val legacyDbPath = File(docs, "aux.db").absolutePath
+        val newDbPath = File(dbDir, "aux.db").absolutePath
+        val baseOps = realFileOps()
+
+        // 1. Failure moving aux.db must roll back aux-db-dek.enc to the legacy directory.
+        val failMainDbMove = object : DatabaseDirectoryMigration.FileOps {
+            override fun exists(path: String): Boolean = baseOps.exists(path)
+            override fun move(srcPath: String, dstPath: String): Boolean {
+                if (srcPath == legacyDbPath && dstPath == newDbPath) return false
+                return baseOps.move(srcPath, dstPath)
+            }
+        }
+        val rolledBack = DatabaseDirectoryMigration.migrateLegacyDatabaseIfNeeded(
+            legacyDbPath = legacyDbPath,
+            newDbPath = newDbPath,
+            ops = failMainDbMove,
+        )
+        assertEquals(legacyDbPath, rolledBack)
+        assertTrue(legacyDek.exists(), "aux-db-dek.enc must be rolled back to legacy directory")
+        assertFalse(newDek.exists(), "aux-db-dek.enc must not stay stranded in database/ after rollback")
+
+        // 2. Normal migration moves aux-db-dek.enc alongside aux.db*.
+        val migrated = DatabaseDirectoryMigration.migrateLegacyDatabaseIfNeeded(
+            legacyDbPath = legacyDbPath,
+            newDbPath = newDbPath,
+            ops = baseOps,
+        )
+        assertEquals(newDbPath, migrated)
+        assertTrue(newDek.exists(), "aux-db-dek.enc must move into database/ with aux.db")
+        assertFalse(legacyDek.exists())
+
+        // 3. Orphaned legacy aux-db-dek.enc is swept into database/ when aux.db is already migrated.
+        Files.move(newDek.toPath(), legacyDek.toPath())
+        val swept = DatabaseDirectoryMigration.migrateLegacyDatabaseIfNeeded(
+            legacyDbPath = legacyDbPath,
+            newDbPath = newDbPath,
+            ops = baseOps,
+        )
+        assertEquals(newDbPath, swept)
+        assertTrue(newDek.exists(), "orphaned legacy aux-db-dek.enc must be swept into database/")
+        assertFalse(legacyDek.exists())
+    }
 }

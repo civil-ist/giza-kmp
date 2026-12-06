@@ -8,10 +8,10 @@ class AuxDatabaseManager(
     gizaGlobal: mobi.giza.compose.GizaGlobal
 ) {
     val auxDatabase by lazy {
-        val keyDir = PlatformDatabaseBuilder.getDatabaseKeyDirectory(gizaGlobal.platformContext)
+        val config = PlatformDatabaseBuilder.getPersistentDatabaseConfig(gizaGlobal.platformContext)
         getRoomDatabase(
-            builder = PlatformDatabaseBuilder.getDatabaseBuilder(gizaGlobal.platformContext),
-            secretKeySource = DatabaseSecretKeySource.PlatformKeyStore(keyDir),
+            builder = config.builder,
+            secretKeySource = DatabaseSecretKeySource.PlatformKeyStore(config.keyDirectory),
         )
     }
 

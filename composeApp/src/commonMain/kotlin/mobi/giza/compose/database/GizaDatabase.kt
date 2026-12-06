@@ -16,10 +16,13 @@ import mobi.giza.compose.database.crypto.EncryptedChatRoomDao
 import mobi.giza.compose.database.crypto.EncryptedConfederationCeremonyDao
 import mobi.giza.compose.database.crypto.EncryptedDkgSessionDao
 import mobi.giza.compose.database.crypto.EncryptedFrostSigningSessionDao
+import mobi.giza.compose.database.crypto.EncryptedGovernanceProposalDao
 import mobi.giza.compose.database.crypto.EncryptedGroupDmDao
 import mobi.giza.compose.database.crypto.EncryptedInboxKeyDao
 import mobi.giza.compose.database.crypto.EncryptedKeyShareDao
+import mobi.giza.compose.database.crypto.EncryptedMarmotCommitResultDao
 import mobi.giza.compose.database.crypto.EncryptedMarmotKeyPackageBundleDao
+import mobi.giza.compose.database.crypto.EncryptedMarmotPublishObligationDao
 import mobi.giza.compose.database.crypto.EncryptedMarmotRetainedEpochSecretDao
 import mobi.giza.compose.database.crypto.EncryptedMarmotSenderRatchetDao
 import mobi.giza.compose.database.crypto.EncryptedShareRefreshDao
@@ -651,6 +654,15 @@ abstract class GizaDatabase: RoomDatabase() {
     private val encryptedMarmotSenderRatchetDao: MarmotSenderRatchetDao by lazy {
         EncryptedMarmotSenderRatchetDao(this, rawMarmotSenderRatchetDao(), secretCipherHolder)
     }
+    private val encryptedGovernanceProposalDao: GovernanceProposalDao by lazy {
+        EncryptedGovernanceProposalDao(this, rawGovernanceProposalDao(), secretCipherHolder)
+    }
+    private val encryptedMarmotPublishObligationDao: MarmotPublishObligationDao by lazy {
+        EncryptedMarmotPublishObligationDao(this, rawMarmotPublishObligationDao(), secretCipherHolder)
+    }
+    private val encryptedMarmotCommitResultDao: MarmotCommitResultDao by lazy {
+        EncryptedMarmotCommitResultDao(this, rawMarmotCommitResultDao(), secretCipherHolder)
+    }
 
     abstract fun broadcastNostrEventReceiptDao(): BroadcastNostrEventReceiptDao
     abstract fun broadcastNostrEventRequestDao(): BroadcastNostrEventRequestDao
@@ -692,7 +704,9 @@ abstract class GizaDatabase: RoomDatabase() {
 
     internal abstract fun rawShareRepairDao(): ShareRepairDao
     fun shareRepairDao(): ShareRepairDao = encryptedShareRepairDao
-    abstract fun governanceProposalDao(): GovernanceProposalDao
+
+    internal abstract fun rawGovernanceProposalDao(): GovernanceProposalDao
+    fun governanceProposalDao(): GovernanceProposalDao = encryptedGovernanceProposalDao
 
     abstract fun groupSignedEventDao(): GroupSignedEventDao
 
@@ -720,7 +734,8 @@ abstract class GizaDatabase: RoomDatabase() {
 
 
 
-    abstract fun marmotCommitResultDao(): MarmotCommitResultDao
+    internal abstract fun rawMarmotCommitResultDao(): MarmotCommitResultDao
+    fun marmotCommitResultDao(): MarmotCommitResultDao = encryptedMarmotCommitResultDao
 
     abstract fun marmotGroupEventDao(): MarmotGroupEventDao
 
@@ -729,7 +744,8 @@ abstract class GizaDatabase: RoomDatabase() {
     internal abstract fun rawMarmotKeyPackageBundleDao(): MarmotKeyPackageBundleDao
     fun marmotKeyPackageBundleDao(): MarmotKeyPackageBundleDao = encryptedMarmotKeyPackageBundleDao
     abstract fun marmotRoutingDao(): MarmotRoutingDao
-    abstract fun marmotPublishObligationDao(): MarmotPublishObligationDao
+    internal abstract fun rawMarmotPublishObligationDao(): MarmotPublishObligationDao
+    fun marmotPublishObligationDao(): MarmotPublishObligationDao = encryptedMarmotPublishObligationDao
 
     abstract fun marmotKeyPackageDao(): MarmotKeyPackageDao
 

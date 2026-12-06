@@ -170,6 +170,7 @@ class DatabaseSecretCipher(dek: ByteArray) {
         const val NONCE_BYTES: Int = 24
         const val TAG_BYTES: Int = 16
         const val ENVELOPE_VERSION: Byte = 1
+        const val TEXT_MAGIC_PREFIX: String = "giza-aead-v"
         const val TEXT_PREFIX: String = "giza-aead-v1:"
         val BLOB_MAGIC: ByteArray = "GIZAENC1".encodeToByteArray()
         const val BLOB_MAGIC_HEX: String = "47495A41454E4331"
@@ -178,13 +179,28 @@ class DatabaseSecretCipher(dek: ByteArray) {
         private const val MIN_RAW_ENVELOPE_BYTES: Int = 1 + NONCE_BYTES + TAG_BYTES
         private const val MIN_BLOB_BYTES: Int = 8 + MIN_RAW_ENVELOPE_BYTES
 
-        fun isEncryptedText(value: String): Boolean = value.startsWith(TEXT_PREFIX)
+        fun hasEncryptedTextPrefix(value: String): Boolean = value.startsWith(TEXT_MAGIC_PREFIX)
 
-        fun isEncryptedBytes(value: ByteArray): Boolean {
-            if (value.size < MIN_BLOB_BYTES) return false
+        fun isEncryptedText(value: String): Boolean {
+            if (!value.startsWith(TEXT_PREFIX)) return false
+            val raw = try {
+                Base64.decode(value.substring(TEXT_PREFIX.length))
+            } catch (_: Exception) {
+                return false
+            }
+            return raw.size >= MIN_RAW_ENVELOPE_BYTES && raw[0] == ENVELOPE_VERSION
+        }
+
+        fun hasEncryptedBlobMagic(value: ByteArray): Boolean {
+            if (value.size < BLOB_MAGIC.size) return false
             for (i in BLOB_MAGIC.indices) {
                 if (value[i] != BLOB_MAGIC[i]) return false
             }
+            return true
+        }
+
+        fun isEncryptedBytes(value: ByteArray): Boolean {
+            if (value.size < MIN_BLOB_BYTES || !hasEncryptedBlobMagic(value)) return false
             return value[BLOB_MAGIC.size] == ENVELOPE_VERSION
         }
 

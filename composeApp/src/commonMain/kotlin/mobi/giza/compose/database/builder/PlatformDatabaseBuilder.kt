@@ -16,6 +16,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
 import okio.Path
 
+data class PersistentDatabaseConfig(
+    val builder: RoomDatabase.Builder<mobi.giza.compose.database.GizaDatabase>,
+    val keyDirectory: Path,
+)
+
 expect object PlatformDatabaseBuilder {
     fun getDatabaseBuilder(platformContext: mobi.giza.compose.PlatformContext): RoomDatabase.Builder<mobi.giza.compose.database.GizaDatabase>
 
@@ -23,6 +28,13 @@ expect object PlatformDatabaseBuilder {
 
     /** Returns the platform-hardened directory that holds `aux-db-dek.enc` for the persistent database. */
     fun getDatabaseKeyDirectory(platformContext: mobi.giza.compose.PlatformContext): Path
+
+    /**
+     * Resolves both the persistent Room database builder and its matching `aux-db-dek.enc`
+     * directory in a single atomic path-resolution pass so the database file and DEK directory
+     * can never diverge across fallback or directory-migration paths.
+     */
+    fun getPersistentDatabaseConfig(platformContext: mobi.giza.compose.PlatformContext): PersistentDatabaseConfig
 }
 
 fun getRoomDatabase(

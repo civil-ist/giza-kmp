@@ -29,6 +29,19 @@ actual object PlatformDatabaseBuilder {
             ?: platformContext.applicationContext.filesDir
         return dbDir.absolutePath.toPath()
     }
+
+    actual fun getPersistentDatabaseConfig(platformContext: PlatformContext): PersistentDatabaseConfig {
+        val appContext = platformContext.applicationContext
+        val dbFile = appContext.getDatabasePath("aux.db")
+        val dbDir = dbFile.parentFile ?: appContext.filesDir
+        return PersistentDatabaseConfig(
+            builder = Room.databaseBuilder<GizaDatabase>(
+                context = appContext,
+                name = dbFile.absolutePath,
+            ),
+            keyDirectory = dbDir.absolutePath.toPath(),
+        )
+    }
 }
 
 internal actual fun hardenDatabaseFilesAfterOpen(fileName: String) = Unit
