@@ -6,16 +6,21 @@ import fr.acinq.phoenix.compose.AppVersion
 import fr.acinq.phoenix.security.KeyStoreNames
 import mobi.giza.compose.database.builder.DatabaseDirectoryMigration
 import kotlinx.cinterop.ExperimentalForeignApi
+import kotlinx.cinterop.alloc
 import kotlinx.cinterop.allocArrayOf
 import kotlinx.cinterop.convert
 import kotlinx.cinterop.memScoped
+import kotlinx.cinterop.ptr
+import kotlinx.cinterop.value
 import platform.CoreFoundation.CFAutorelease
 import platform.CoreFoundation.CFDictionaryAddValue
 import platform.CoreFoundation.CFDictionaryCreateMutable
 import platform.CoreFoundation.CFDictionaryRef
 import platform.CoreFoundation.CFStringRef
 import platform.CoreFoundation.CFTypeRef
+import platform.CoreFoundation.CFTypeRefVar
 import platform.CoreFoundation.kCFBooleanFalse
+import platform.CoreFoundation.kCFBooleanTrue
 import platform.Foundation.CFBridgingRelease
 import platform.Foundation.CFBridgingRetain
 import platform.Foundation.NSData
@@ -31,12 +36,16 @@ import platform.Foundation.create
 import platform.Security.SecItemAdd
 import platform.Security.SecItemCopyMatching
 import platform.Security.SecItemUpdate
+import platform.Security.errSecDuplicateItem
+import platform.Security.errSecItemNotFound
 import platform.Security.kSecAttrAccessible
 import platform.Security.kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
 import platform.Security.kSecAttrAccount
 import platform.Security.kSecAttrService
 import platform.Security.kSecClass
 import platform.Security.kSecClassGenericPassword
+import platform.Security.kSecMatchLimit
+import platform.Security.kSecMatchLimitOne
 import platform.Security.kSecReturnData
 import platform.Security.kSecValueData
 import platform.darwin.noErr
@@ -140,7 +149,8 @@ object IosStorageHardening {
         if (parentDir.endsWith("/$DATABASE_DIR_NAME") && NSFileManager.defaultManager.fileExistsAtPath(parentDir)) {
             excludeFromBackupAndProtect(parentDir)
         }
-        val paths = listOf(dbFilePath) + SQLITE_SIDECAR_SUFFIXES.map { dbFilePath + it }
+        val dekPath = if (parentDir.isNotEmpty()) "$parentDir/${DatabaseSecretKeyStore.FILE_NAME}" else DatabaseSecretKeyStore.FILE_NAME
+        val paths = listOf(dbFilePath, dekPath) + SQLITE_SIDECAR_SUFFIXES.map { dbFilePath + it }
         paths.forEach { path ->
             if (NSFileManager.defaultManager.fileExistsAtPath(path)) {
                 excludeFromBackupAndProtect(path)
@@ -168,7 +178,7 @@ object IosStorageHardening {
         }
     }
 
-    private fun excludeFromBackupAndProtect(path: String) {
+    internal fun excludeFromBackupAndProtect(path: String) {
         val url = NSURL.fileURLWithPath(path)
         val backupKey = NSURLIsExcludedFromBackupKey
         if (backupKey != null) {
@@ -232,6 +242,84 @@ object IosStorageHardening {
         }
     }
 
+    /**
+     * Ensures [keyName] is durably persisted in the iOS Keychain (with `ThisDeviceOnly`
+     * accessibility) and readable back via `SecItemCopyMatching` before any database DEK is
+     * wrapped under it. Fails closed with [DatabaseSecretKeyException] so Phoenix's
+     * `KeyChainHelper.getOrCreateKeyNoAuthRequired()` can never silently wrap a DEK under an
+     * unstored ephemeral random key.
+     */
+    internal fun ensureKeychainKeyPersisted(keyName: String) {
+        val account = when (keyName) {
+            KeyStoreNames.KEY_NO_AUTH,
+            KeyStoreNames.KEY_FOR_PINCODE_V1,
+            -> KeyStoreNames.KEY_NO_AUTH
+            else -> keyName
+        }
+        if (keychainItemReadableNonEmpty(account)) {
+            return
+        }
+        val freshKey = RandomInstance.bytes(32)
+        try {
+            val status = addKeychainItemDeviceOnlyStatus(account, freshKey)
+            if (status.toUInt() != noErr && status != errSecDuplicateItem) {
+                throw DatabaseSecretKeyException(
+                    "Failed to persist iOS Keychain key (OSStatus=$status)",
+                )
+            }
+        } finally {
+            freshKey.fill(0)
+        }
+        if (!keychainItemReadableNonEmpty(account)) {
+            throw DatabaseSecretKeyException("iOS Keychain key read-back verification failed")
+        }
+    }
+
+    /**
+     * Persists a device-only Keychain anchor marking database at-rest migration as permanently
+     * complete so replaying an older `PENDING` key file cannot re-enable plaintext migration.
+     */
+    internal fun recordDeviceOnlyAnchor(account: String) {
+        val status = addKeychainItemDeviceOnlyStatus(account, byteArrayOf(1))
+        if (status.toUInt() != noErr && status != errSecDuplicateItem) {
+            throw DatabaseSecretKeyException("Failed to record iOS migration anchor (OSStatus=$status)")
+        }
+    }
+
+    internal fun isDeviceOnlyAnchorPresent(account: String): Boolean =
+        withKeychainContext(account) { accountRef ->
+            val query = buildDictionary(
+                kSecClass to kSecClassGenericPassword,
+                kSecAttrService to serviceRef,
+                kSecAttrAccount to accountRef,
+                kSecReturnData to kCFBooleanFalse,
+            )
+            val status = SecItemCopyMatching(query, null)
+            when {
+                status.toUInt() == noErr -> true
+                status == errSecItemNotFound -> false
+                else -> throw DatabaseSecretKeyException("Failed to query iOS migration anchor (OSStatus=$status)")
+            }
+        }
+
+    private fun keychainItemReadableNonEmpty(account: String): Boolean =
+        withKeychainContext(account) { accountRef ->
+            val query = buildDictionary(
+                kSecClass to kSecClassGenericPassword,
+                kSecAttrService to serviceRef,
+                kSecAttrAccount to accountRef,
+                kSecReturnData to kCFBooleanTrue,
+                kSecMatchLimit to kSecMatchLimitOne,
+            )
+            memScoped {
+                val result = alloc<CFTypeRefVar>()
+                val status = SecItemCopyMatching(query, result.ptr)
+                if (status.toUInt() != noErr) return@withKeychainContext false
+                val data = CFBridgingRelease(result.value) as? NSData
+                data != null && data.length.toLong() > 0L
+            }
+        }
+
     private fun keychainItemExists(account: String): Boolean = withKeychainContext(account) { accountRef ->
         val query = buildDictionary(
             kSecClass to kSecClassGenericPassword,
@@ -255,6 +343,9 @@ object IosStorageHardening {
     }
 
     private fun addKeychainItemDeviceOnly(account: String, value: ByteArray): Boolean =
+        addKeychainItemDeviceOnlyStatus(account, value).toUInt() == noErr
+
+    private fun addKeychainItemDeviceOnlyStatus(account: String, value: ByteArray): Int =
         withKeychainContext(account) { accountRef ->
             val nsData = memScoped {
                 NSData.create(bytes = allocArrayOf(value), length = value.size.convert())
@@ -268,7 +359,7 @@ object IosStorageHardening {
                     kSecValueData to dataRef,
                     kSecAttrAccessible to kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
                 )
-                SecItemAdd(query, null).toUInt() == noErr
+                SecItemAdd(query, null)
             } finally {
                 CFBridgingRelease(dataRef)
             }

@@ -26,6 +26,7 @@ import mobi.giza.compose.database.builder.getRoomDatabase
 import mobi.giza.compose.database.model.MarmotSenderRatchet
 import mobi.giza.compose.extensions.exporterSecret
 import mobi.giza.compose.managers.OldEngineBlob
+import mobi.giza.compose.security.DatabaseSecretCipher
 
 /**
  * A profile written by the app as it ships, opened by the app as this branch builds it.
@@ -324,6 +325,23 @@ class ShippedProfileUpgradeJvmTest {
         writeShippedProfile()
 
         opened { database ->
+            // Trigger Room's onOpen() at-rest encryption migration first, then capture the
+            // encrypted column bytes before ensureRestored() runs. Because every write uses a
+            // fresh random nonce, any rewrite during restore would change the raw ciphertext.
+            assertEquals(
+                OldEngineBlob.HEX,
+                database.chatRoomDao().getMlsGroupState(OldEngineBlob.ROOM_ID),
+                "the decrypted room state is no longer the bytes quartz 1.15.2 wrote",
+            )
+            val beforeRestoreRaw = assertNotNull(
+                database.rawChatRoomDao().getMlsGroupState(OldEngineBlob.ROOM_ID),
+                "migrated room state missing on disk",
+            )
+            assertTrue(
+                DatabaseSecretCipher.isEncryptedText(beforeRestoreRaw),
+                "legacy plaintext mlsGroupState should be AEAD-encrypted on open",
+            )
+
             database.marmotEngine.ensureRestored()
             // Without this the test asserts the absence of a write by an engine that
             // may be holding nothing: `groupFor` would load the room from its row on
@@ -332,18 +350,17 @@ class ShippedProfileUpgradeJvmTest {
                 database.marmotEngine.groupManager.snapshot(OldEngineBlob.ROOM_ID),
                 "the restore did not pick the room up, so there is no write for this test to be about",
             )
-        }
 
-        onDisk { connection ->
-            val stored = connection.prepare("SELECT mlsGroupState FROM ChatRoom WHERE id = ?").use { statement ->
-                statement.bindText(1, OldEngineBlob.ROOM_ID)
-                statement.step()
-                statement.getText(0)
-            }
+            val afterRestoreRaw = database.rawChatRoomDao().getMlsGroupState(OldEngineBlob.ROOM_ID)
+            assertEquals(
+                beforeRestoreRaw,
+                afterRestoreRaw,
+                "a restore rewrote the room's state; the encrypted bytes on disk changed during ensureRestored()",
+            )
             assertEquals(
                 OldEngineBlob.HEX,
-                stored,
-                "a restore rewrote the room's state; the bytes on disk are no longer the ones quartz 1.15.2 wrote",
+                database.chatRoomDao().getMlsGroupState(OldEngineBlob.ROOM_ID),
+                "the decrypted room state changed during ensureRestored()",
             )
         }
     }

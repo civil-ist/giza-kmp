@@ -904,9 +904,9 @@ abstract class NostrDao(
                                 )
                                 logger.d("marmotKeyPackageBundle: id=${marmotKeyPackageBundle.id.take(8)}… profile=${marmotKeyPackageBundle.profileOrLegacy.wireName}")
 
-                                val initPrivateKey = marmotKeyPackageBundle.ncryptsecInitPrivateKey.hexToByteArray() // TODO: Decrypt
-                                val signaturePrivateKey = marmotKeyPackageBundle.ncryptsecSignaturePrivateKey.hexToByteArray() // TODO: Decrypt
-                                val encryptionPrivateKey = marmotKeyPackageBundle.ncryptsecEncryptionPrivateKey.hexToByteArray() // TODO: Decrypt
+                                val initPrivateKey = marmotKeyPackageBundle.ncryptsecInitPrivateKey.hexToByteArray()
+                                val signaturePrivateKey = marmotKeyPackageBundle.ncryptsecSignaturePrivateKey.hexToByteArray()
+                                val encryptionPrivateKey = marmotKeyPackageBundle.ncryptsecEncryptionPrivateKey.hexToByteArray()
 
                                 val group = MlsGroup.processWelcome(
                                     welcomeBytes,

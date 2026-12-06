@@ -132,17 +132,9 @@ class DatabaseMarmotRepository(
         )
         logger.d("keyPackageEventId: $id (${profile.wireName}, slot $dTag)")
 
-        // ⚠️ SECURITY / KNOWN VULNERABILITY (H1: MLS private keys stored in
-        //  plaintext at rest). Despite the `ncryptsec*` field names, the values
-        //  below are RAW hex private keys (MLS init / encryption / signature).
-        //  Any DB compromise — device backup, forensic extraction, another app
-        //  on a rooted/jailbroken device — yields the group's decryption and
-        //  signing keys, defeating E2E confidentiality and enabling
-        //  impersonation. The same applies to `mlsGroupState` persisted in
-        //  MarmotInboundManager.persistGroup (see the warning there).
-        //  TODO(security): Encrypt these at rest with a platform-backed
-        //   key-encryption-key (Android Keystore / iOS Keychain / a JVM secret
-        //   store) — the intended ncryptsec scheme — before this ships.
+        // Persisted through GizaDatabase.marmotKeyPackageBundleDao(), which encrypts the
+        // three private key columns at rest with XChaCha20-Poly1305 bound to (table, column, id)
+        // under the platform-KeyStore-wrapped database DEK (see EncryptedDaos / DatabaseSecretCipher).
         database.marmotKeyPackageBundleDao().upsert(
             MarmotKeyPackageBundle(
                 id = id,
@@ -151,9 +143,9 @@ class DatabaseMarmotRepository(
                 // through KeyPackageUtils.decodeKeyPackage, which reads either, and the
                 // published event frames it itself when the profile calls for that.
                 tlsEncodedMarmotKeyPackage = bundle.keyPackage.toTlsBytes(),
-                ncryptsecInitPrivateKey = bundle.initPrivateKey.toHex(), // TODO(security): encrypt at rest, do not store raw
-                ncryptsecEncryptionPrivateKey = bundle.encryptionPrivateKey.toHex(), // TODO(security): encrypt at rest, do not store raw
-                ncryptsecSignaturePrivateKey = bundle.signaturePrivateKey.toHex(), // TODO(security): encrypt at rest, do not store raw
+                ncryptsecInitPrivateKey = bundle.initPrivateKey.toHex(),
+                ncryptsecEncryptionPrivateKey = bundle.encryptionPrivateKey.toHex(),
+                ncryptsecSignaturePrivateKey = bundle.signaturePrivateKey.toHex(),
                 profile = profile.wireName,
                 dTag = dTag,
             )

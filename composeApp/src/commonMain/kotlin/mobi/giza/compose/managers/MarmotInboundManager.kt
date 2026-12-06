@@ -816,14 +816,8 @@ object MarmotInboundManager {
             if (localChatRoom == null) {
                 throw MarmotMissingChatGroupException("chatRoom not found in database, skipping")
             } else {
-                // ⚠️ SECURITY / KNOWN VULNERABILITY (H1: MLS group state stored
-                //  in plaintext at rest). `MlsGroupState` contains secret key
-                //  material (signing key, encryption key, epoch secrets) and its
-                //  own KDoc states it "MUST be stored in encrypted local
-                //  storage", yet it is written here as plain hex. See the matching
-                //  warning on the key-package bundle in DatabaseMarmotRepository.
-                //  TODO(security): Encrypt `mlsGroupState` at rest with a
-                //   platform-backed key-encryption-key before this ships.
+                // `chatRoomDao()` transparently AEAD-encrypts `mlsGroupState` at rest
+                // via `DatabaseSecretCipher` using a platform-KeyStore-wrapped DEK.
                 database.chatRoomDao().upsert(
                     localChatRoom.chatRoom.copy(
                         mlsGroupState = encoded.toHex()

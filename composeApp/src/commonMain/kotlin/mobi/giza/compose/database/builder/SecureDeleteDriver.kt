@@ -24,12 +24,16 @@ import androidx.sqlite.execSQL
  * before. See [mobi.giza.compose.database.GizaDatabase.scrubFreedPages] for the write-ahead log,
  * which keeps old page images of its own.
  */
-class SecureDeleteDriver(private val delegate: SQLiteDriver) : SQLiteDriver {
+class SecureDeleteDriver(
+    private val delegate: SQLiteDriver,
+    private val onOpenPolicyCheck: ((isFileBacked: Boolean) -> Unit)? = null,
+) : SQLiteDriver {
     override val hasConnectionPool: Boolean get() = delegate.hasConnectionPool
 
     override fun open(fileName: String): SQLiteConnection {
-        val connection = delegate.open(fileName)
         val isFileBacked = fileName.isNotBlank() && fileName != ":memory:"
+        onOpenPolicyCheck?.invoke(isFileBacked)
+        val connection = delegate.open(fileName)
         try {
             connection.execSQL("PRAGMA secure_delete = ON")
             if (isFileBacked) {

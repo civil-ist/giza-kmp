@@ -6,6 +6,8 @@ import mobi.giza.compose.PlatformContext
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.security.IosStorageHardening
 import kotlinx.cinterop.ExperimentalForeignApi
+import okio.Path
+import okio.Path.Companion.toPath
 import platform.Foundation.NSDocumentDirectory
 import platform.Foundation.NSFileManager
 import platform.Foundation.NSUserDomainMask
@@ -33,6 +35,24 @@ actual object PlatformDatabaseBuilder {
 
     actual fun getInMemoryDatabaseBuilder(platform: PlatformContext): RoomDatabase.Builder<GizaDatabase> {
         return Room.inMemoryDatabaseBuilder()
+    }
+
+    actual fun getDatabaseKeyDirectory(platformContext: PlatformContext): Path {
+        return getPersistentDatabaseConfig(platformContext).keyDirectory
+    }
+
+    actual fun getPersistentDatabaseConfig(platformContext: PlatformContext): PersistentDatabaseConfig {
+        IosStorageHardening.hardenLocalStorage()
+        val dbFilePath = IosStorageHardening.prepareDatabaseFilePath(documentDirectory())
+        val keyDir = requireNotNull(dbFilePath.toPath().parent) {
+            "Resolved iOS database path has no parent directory"
+        }
+        return PersistentDatabaseConfig(
+            builder = Room.databaseBuilder<GizaDatabase>(
+                name = dbFilePath,
+            ),
+            keyDirectory = keyDir,
+        )
     }
 
 }

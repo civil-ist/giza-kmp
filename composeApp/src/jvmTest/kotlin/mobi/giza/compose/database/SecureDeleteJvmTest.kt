@@ -13,11 +13,13 @@ import kotlinx.coroutines.runBlocking
 import androidx.room3.useWriterConnection
 import mobi.giza.compose.database.builder.SecureDeleteDriver
 import mobi.giza.compose.database.builder.getRoomDatabase
+import mobi.giza.compose.database.crypto.DatabaseSecretCipherHolder
 import mobi.giza.compose.database.model.ChatRoom
 import mobi.giza.compose.database.model.DkgSession
 import mobi.giza.compose.database.model.NostrEvent
 import mobi.giza.compose.database.model.Profile
 import mobi.giza.compose.database.model.types.DkgRitualStage
+import mobi.giza.compose.security.DatabaseSecretKeySource
 import java.io.File
 import java.nio.file.Files
 import kotlin.random.Random
@@ -99,10 +101,12 @@ class SecureDeleteJvmTest {
      * control. A deleted row's cell is freed and nothing is written over it, so without
      * secure_delete its bytes stay in the page for certain.
      */
-    private suspend fun storeThenDelete(db: GizaDatabase, deleteRow: Boolean = false) {
+    private suspend fun storeThenDelete(db: GizaDatabase, deleteRow: Boolean = false): String {
         seed(db)
         db.dkgSessionDao().upsert(session(secretShare = share))
         assertEquals(share, db.dkgSessionDao().getSessionById("ceremony")?.secretShare)
+        val storedCiphertext = requireNotNull(db.rawDkgSessionDao().getSessionById("ceremony")?.secretShare)
+        assertFalse(share in bytesOnDisk(), "plaintext share must never be written to disk")
         if (deleteRow) {
             db.useWriterConnection { transactor ->
                 transactor.usePrepared("DELETE FROM DkgSession") { it.step() }
@@ -110,51 +114,63 @@ class SecureDeleteJvmTest {
         } else {
             db.dkgSessionDao().upsert(session(secretShare = null))
         }
+        return storedCiphertext
     }
 
     @Test
     fun `a deleted share leaves no bytes in the database files`() = runBlocking {
         val db = getRoomDatabase(builder())
-        storeThenDelete(db)
+        val storedCiphertext = storeThenDelete(db)
         db.scrubFreedPages()
 
         // Read while the database is open, which is how it is on a phone: a close checkpoints
         // and removes the log, which would hide exactly what the scrub is for.
-        assertFalse(share in bytesOnDisk(), "the deleted share is still in the database files")
+        assertFalse(share in bytesOnDisk(), "the plaintext share must never appear in the database files")
+        assertFalse(storedCiphertext in bytesOnDisk(), "the deleted encrypted share is still in the database files")
         db.close()
     }
 
     @Test
     fun `a deleted row leaves no bytes in the database files`() = runBlocking {
         val db = getRoomDatabase(builder())
-        storeThenDelete(db, deleteRow = true)
+        val storedCiphertext = storeThenDelete(db, deleteRow = true)
         db.scrubFreedPages()
 
-        assertFalse(share in bytesOnDisk(), "the deleted row's share is still in the database files")
+        assertFalse(share in bytesOnDisk(), "the plaintext share must never appear in the database files")
+        assertFalse(storedCiphertext in bytesOnDisk(), "the deleted row's encrypted share is still in the database files")
         db.close()
     }
 
     @Test
     fun `secure delete alone leaves the share in the write-ahead log`() = runBlocking {
         val db = getRoomDatabase(builder())
-        storeThenDelete(db)
+        val storedCiphertext = storeThenDelete(db)
 
-        assertTrue(share in bytesOnDisk(), "nothing to scrub, so the scrub above proves nothing")
+        assertTrue(storedCiphertext in bytesOnDisk(), "nothing to scrub, so the scrub above proves nothing")
         db.scrubFreedPages()
-        assertFalse(share in bytesOnDisk())
+        assertFalse(storedCiphertext in bytesOnDisk())
         db.close()
     }
 
     @Test
     fun `with secure delete off, a deleted row leaves the share in the page`() = runBlocking {
+        val holder = DatabaseSecretCipherHolder(DatabaseSecretKeySource.EphemeralForTest)
         val db = builder()
+            .addCallback(
+                object : RoomDatabase.Callback() {
+                    override suspend fun onOpen(connection: SQLiteConnection) {
+                        holder.onDatabaseOpen(connection)
+                    }
+                },
+            )
             .setDriver(SecureDeleteOff(BundledSQLiteDriver()))
             .setQueryCoroutineContext(Dispatchers.IO)
             .build()
-        storeThenDelete(db, deleteRow = true)
+        db.attachSecretCipherHolder(holder)
+        val storedCiphertext = storeThenDelete(db, deleteRow = true)
         db.scrubFreedPages()
 
-        assertTrue(share in bytesOnDisk(), "the control found nothing, so secure_delete is not what the first test shows")
+        assertTrue(storedCiphertext in bytesOnDisk(), "the control found nothing, so secure_delete is not what the first test shows")
         db.close()
     }
 

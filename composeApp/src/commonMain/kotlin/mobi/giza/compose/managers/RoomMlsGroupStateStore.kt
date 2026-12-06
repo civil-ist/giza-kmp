@@ -29,9 +29,9 @@ import mobi.giza.compose.extensions.toHex
  * creating one: the room row is what carries the state when a room is made, and
  * the manager takes the group over once the row is there.
  *
- * Encryption at rest is what it was: the library's interface says MUST, the app's
- * `TODO(security)` says the same, and moving the bytes behind an interface neither
- * fixes nor worsens it. It does make the eventual fix one class.
+ * Encryption at rest is enforced transparently by the DAO layer (`EncryptedChatRoomDao`,
+ * `EncryptedMarmotRetainedEpochSecretDao`, `EncryptedMarmotSenderRatchetDao`) using
+ * XChaCha20-Poly1305 under the platform-KeyStore-wrapped database DEK.
  *
  * See docs/marmot-v2.md, Phase 5.
  */
