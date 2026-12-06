@@ -2,12 +2,6 @@ package mobi.giza.compose.database.crypto
 
 import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.execSQL
-import com.vitorpamplona.mls.group.MlsGroup
-import com.vitorpamplona.mls.group.MlsGroupState
-import com.vitorpamplona.mls.group.OwnSenderRatchet
-import com.vitorpamplona.quartz.nip01Core.core.hexToByteArray
-import mobi.giza.compose.extensions.toHex
-import com.vitorpamplona.marmot.groups.MarmotGroupPolicy
 import mobi.giza.compose.security.DatabaseSecretCipher
 import mobi.giza.compose.security.DatabaseSecretKeyException
 import mobi.giza.compose.security.DatabaseSecretKeySource
@@ -19,7 +13,7 @@ import mobi.giza.compose.security.loadPlatformStateEpoch
 import mobi.giza.compose.security.withDatabaseKeyDirectoryLock
 
 /**
- * Structured outcome of an explicit, bounded conservative recovery from an ambiguous `[C, C+1]`
+ * Structured outcome of bounded conservative quarantine recovery from an ambiguous `[C, C+1]`
  * pending state-epoch crash where `dbEpoch == C`.
  */
 data class AmbiguousEpochRecoveryReport(
@@ -27,37 +21,40 @@ data class AmbiguousEpochRecoveryReport(
     val recoveredEpoch: Long,
     val abortedFrostSessions: Int,
     val wipedFrostNonces: Int,
-    val advancedMlsGroups: Int,
-    val clearedCorruptMlsGroups: Int,
+    val quarantinedMlsRooms: Int,
+    val clearedSenderRatchets: Int,
+    val clearedRetainedEpochSecrets: Int,
+    val clearedPublishObligations: Int,
     val clearedConfederationCeremonies: Int,
 )
 
 /**
- * Explicit, bounded, authenticated conservative recovery for the exact ambiguous 1-step pending
+ * Bounded, authenticated conservative quarantine recovery for the exact ambiguous 1-step pending
  * state-epoch crash (`platform = [C, C+1]`, `dbEpoch == C`, valid `DatabaseStateEpoch` MAC).
  *
- * Normal database open (`DatabaseStateRollbackVerifier.verifyOrInitializeOnOpen`) ALWAYS fails
- * closed on this state because an honest crash between `beginPlatformStateEpochAdvance` and
- * SQLite `COMMIT` is indistinguishable on disk from an adversarial restore of snapshot `C` after
- * a `C+1` SQLite commit that crashed before platform finalization.
+ * An honest crash between `beginPlatformStateEpochAdvance` and SQLite `COMMIT` is
+ * indistinguishable on disk from an adversarial restore of snapshot `C` after a `C+1` SQLite
+ * commit that crashed before platform finalization. To avoid permanently bricking the user's
+ * database on an honest pre-commit crash while NEVER allowing one-time secret reuse or
+ * disclosure to a member removed in `C+1`:
  *
- * When invoked explicitly by a recovery flow, this helper:
  * 1. Verifies the persisted DEK, `DatabaseStateEpoch` MAC, and exact `[C, C+1]` + `dbEpoch == C`
  *    precondition (rejecting steady-state rollbacks, multi-step rollbacks, missing rows, and
  *    tampered MACs with [DatabaseStateRollbackException]).
- * 2. Inside ONE atomic SQLite `BEGIN IMMEDIATE` transaction, runs conservative one-time-secret
- *    quarantine so even if `C+1` had committed and been rolled back to `C`, zero one-time secrets
- *    can ever be reused:
- *    - Wipes every live `FrostSigningItem.nonceRandom`, transitions every non-terminal
+ * 2. Inside ONE atomic SQLite `BEGIN IMMEDIATE` transaction, runs conservative quarantine:
+ *    - **FROST:** Wipes every live `FrostSigningItem.nonceRandom`, transitions every non-terminal
  *      `FrostSigningSession` to `FAILED`, and reseals `stateAuthMac` under the DEK.
- *    - Clears ephemeral `dealerSeeds` / `recoveryNonces` and marks non-`COMPLETE`
- *      `ConfederationCeremony` rows `FAILED`.
- *    - Fast-forwards every live `ChatRoom.mlsGroupState` own sender ratchet by +1 generation
- *      (after applying any stored `MarmotSenderRatchet`) so the potentially-used generation `g`
- *      can never be reused, and deletes superseded `MarmotSenderRatchet` rows.
- *    - Advances `DatabaseStateEpoch` strictly forward to `C+1` with a fresh DEK-keyed MAC.
+ *    - **Confederation ceremonies:** Clears ephemeral `dealerSeeds` / `recoveryNonces` and marks
+ *      non-`COMPLETE` `ConfederationCeremony` rows `FAILED`.
+ *    - **MLS rooms:** Quarantines all live MLS state (`ChatRoom.mlsGroupState = NULL`, clears
+ *      `MarmotSenderRatchet`, `MarmotRetainedEpochSecret`, and `MarmotPublishObligation`) so an
+ *      ambiguous pre-removal epoch or pre-ratchet state can NEVER be reopened or used to send
+ *      messages; rooms require authoritative MLS rejoin while DKG shares, chat room metadata,
+ *      profiles, and message history survive intact.
+ *    - **Monotonic epoch:** Advances `DatabaseStateEpoch` strictly forward to `C+1` with a fresh
+ *      DEK-keyed MAC.
  * 3. Scrubs freed SQLite pages / WAL (`checkpointTruncateOrThrow` + `VACUUM` + checkpoint) so
- *    wiped nonces do not linger on disk.
+ *    wiped FROST nonces and quarantined MLS epoch secrets do not linger on disk.
  * 4. Retires `C` in platform storage (`commitPlatformStateEpochAdvance(C+1)`), never decrementing
  *    hardware/keychain state.
  */
@@ -110,11 +107,12 @@ object DatabaseStateRollbackRecovery {
                 )
             }
 
-            // Prepare MLS own-sender ratchet advances and FROST quarantine updates atomically.
             var abortedFrostSessions = 0
             var wipedFrostNonces = 0
-            var advancedMlsGroups = 0
-            var clearedCorruptMlsGroups = 0
+            var quarantinedMlsRooms = 0
+            var clearedSenderRatchets = 0
+            var clearedRetainedEpochSecrets = 0
+            var clearedPublishObligations = 0
             var clearedConfederationCeremonies = 0
 
             connection.execSQL("BEGIN IMMEDIATE")
@@ -136,10 +134,14 @@ object DatabaseStateRollbackRecovery {
                 // 2. Conservative Confederation ceremony quarantine: wipe ephemeral seeds/nonces on non-COMPLETE ceremonies.
                 clearedConfederationCeremonies = quarantineConfederationCeremonies(connection)
 
-                // 3. Conservative MLS own-sender ratchet fast-forward (+1 generation) so generation g is never reused.
-                val mlsResult = advanceMlsSenderRatchets(connection, cipher)
-                advancedMlsGroups = mlsResult.first
-                clearedCorruptMlsGroups = mlsResult.second
+                // 3. Conservative MLS room quarantine: never reopen potentially pre-removal or
+                //    pre-ratchet MLS state; clear live MLS group state, sender ratchets, retained
+                //    epoch secrets, and pending publish obligations so rooms require authoritative rejoin.
+                val mlsResult = quarantineMlsRooms(connection)
+                quarantinedMlsRooms = mlsResult.quarantinedRooms
+                clearedSenderRatchets = mlsResult.clearedSenderRatchets
+                clearedRetainedEpochSecrets = mlsResult.clearedRetainedSecrets
+                clearedPublishObligations = mlsResult.clearedPublishObligations
 
                 // 4. Advance DatabaseStateEpoch strictly forward to pending (C+1).
                 val nextMac = DatabaseStateEpochAuth.computeMac(cipher, anchorId, pending)
@@ -151,7 +153,7 @@ object DatabaseStateRollbackRecovery {
                 throw err
             }
 
-            // Scrub freed pages & WAL so wiped FROST nonces / pre-advance MLS ratchets do not linger on disk.
+            // Scrub freed pages & WAL so wiped FROST nonces / quarantined MLS keys do not linger on disk.
             DatabaseSecretMigration.checkpointTruncateOrThrow(connection)
             connection.execSQL("VACUUM")
             DatabaseSecretMigration.checkpointTruncateOrThrow(connection)
@@ -164,8 +166,10 @@ object DatabaseStateRollbackRecovery {
                 recoveredEpoch = pending,
                 abortedFrostSessions = abortedFrostSessions,
                 wipedFrostNonces = wipedFrostNonces,
-                advancedMlsGroups = advancedMlsGroups,
-                clearedCorruptMlsGroups = clearedCorruptMlsGroups,
+                quarantinedMlsRooms = quarantinedMlsRooms,
+                clearedSenderRatchets = clearedSenderRatchets,
+                clearedRetainedEpochSecrets = clearedRetainedEpochSecrets,
+                clearedPublishObligations = clearedPublishObligations,
                 clearedConfederationCeremonies = clearedConfederationCeremonies,
             )
         } finally {
@@ -348,76 +352,45 @@ object DatabaseStateRollbackRecovery {
         return count
     }
 
-    private fun advanceMlsSenderRatchets(
-        connection: SQLiteConnection,
-        cipher: DatabaseSecretCipher,
-    ): Pair<Int, Int> {
-        val rooms = mutableListOf<Pair<String, String>>()
-        connection.prepare(
-            "SELECT `id`, `mlsGroupState` FROM `ChatRoom` WHERE `mlsGroupState` IS NOT NULL",
-        ).use { stmt ->
-            while (stmt.step()) {
-                rooms += stmt.getText(0) to stmt.getText(1)
+    private data class MlsQuarantineCounts(
+        val quarantinedRooms: Int,
+        val clearedSenderRatchets: Int,
+        val clearedRetainedSecrets: Int,
+        val clearedPublishObligations: Int,
+    )
+
+    private fun quarantineMlsRooms(connection: SQLiteConnection): MlsQuarantineCounts {
+        fun countQuery(sql: String): Int {
+            connection.prepare(sql).use { stmt ->
+                return if (stmt.step()) stmt.getLong(0).toInt() else 0
             }
         }
-        if (rooms.isEmpty()) {
-            // Clear any orphaned sender ratchet rows just in case.
+
+        val quarantinedRooms = countQuery("SELECT COUNT(*) FROM `ChatRoom` WHERE `mlsGroupState` IS NOT NULL")
+        if (quarantinedRooms > 0) {
+            connection.execSQL("UPDATE `ChatRoom` SET `mlsGroupState` = NULL WHERE `mlsGroupState` IS NOT NULL")
+        }
+
+        val clearedSenderRatchets = countQuery("SELECT COUNT(*) FROM `MarmotSenderRatchet`")
+        if (clearedSenderRatchets > 0) {
             connection.execSQL("DELETE FROM `MarmotSenderRatchet`")
-            return 0 to 0
         }
 
-        val ratchets = mutableMapOf<String, ByteArray>()
-        connection.prepare("SELECT `chatRoomId`, `record` FROM `MarmotSenderRatchet`").use { stmt ->
-            while (stmt.step()) {
-                ratchets[stmt.getText(0)] = stmt.getBlob(1)
-            }
+        val clearedRetainedSecrets = countQuery("SELECT COUNT(*) FROM `MarmotRetainedEpochSecret`")
+        if (clearedRetainedSecrets > 0) {
+            connection.execSQL("DELETE FROM `MarmotRetainedEpochSecret`")
         }
 
-        var advanced = 0
-        var clearedCorrupt = 0
-        connection.prepare("UPDATE `ChatRoom` SET `mlsGroupState` = ? WHERE `id` = ?").use { updateRoomStmt ->
-            connection.prepare("DELETE FROM `MarmotSenderRatchet` WHERE `chatRoomId` = ?").use { deleteRatchetStmt ->
-                for ((roomId, encryptedState) in rooms) {
-                    val plainStateHex = cipher.decryptText(encryptedState, "ChatRoom", "mlsGroupState", roomId)
-                    val plainRatchetBytes = ratchets[roomId]?.let { enc ->
-                        cipher.decryptBytes(enc, "MarmotSenderRatchet", "record", roomId)
-                    }
-
-                    val updatedStateHex = runCatching {
-                        val decodedState = MlsGroupState.decodeTls(plainStateHex.hexToByteArray())
-                        val group = MlsGroup.restore(decodedState, MarmotGroupPolicy)
-                        if (plainRatchetBytes != null) {
-                            OwnSenderRatchet.decodeTlsOrNull(plainRatchetBytes)?.let { ratchet ->
-                                group.restoreOwnSenderRatchet(ratchet)
-                            }
-                        }
-                        // Consume 1 application sender generation (discarding ciphertext) so any
-                        // generation that could have been committed at C+1 is never reused.
-                        group.encrypt(byteArrayOf(0))
-                        group.saveState().encodeTls().toHex()
-                    }.getOrNull()
-
-                    updateRoomStmt.reset()
-                    updateRoomStmt.clearBindings()
-                    if (updatedStateHex != null) {
-                        val reEncrypted = cipher.encryptText(updatedStateHex, "ChatRoom", "mlsGroupState", roomId)
-                        updateRoomStmt.bindText(1, reEncrypted)
-                        advanced++
-                    } else {
-                        // Fail safe on unreadable/corrupt MLS state so stale ratchet material cannot be reused.
-                        updateRoomStmt.bindNull(1)
-                        clearedCorrupt++
-                    }
-                    updateRoomStmt.bindText(2, roomId)
-                    updateRoomStmt.step()
-
-                    deleteRatchetStmt.reset()
-                    deleteRatchetStmt.clearBindings()
-                    deleteRatchetStmt.bindText(1, roomId)
-                    deleteRatchetStmt.step()
-                }
-            }
+        val clearedPublishObligations = countQuery("SELECT COUNT(*) FROM `MarmotPublishObligation`")
+        if (clearedPublishObligations > 0) {
+            connection.execSQL("DELETE FROM `MarmotPublishObligation`")
         }
-        return advanced to clearedCorrupt
+
+        return MlsQuarantineCounts(
+            quarantinedRooms = quarantinedRooms,
+            clearedSenderRatchets = clearedSenderRatchets,
+            clearedRetainedSecrets = clearedRetainedSecrets,
+            clearedPublishObligations = clearedPublishObligations,
+        )
     }
 }

@@ -650,6 +650,17 @@ abstract class GizaDatabase: RoomDatabase() {
             true
         }
 
+    /**
+     * Returns the structured quarantine report if the most recent database open recovered from an
+     * ambiguous `[C, C+1]` + `dbEpoch == C` interrupted epoch advance, or `null` otherwise.
+     */
+    fun lastAmbiguousRecoveryReport(): mobi.giza.compose.database.crypto.AmbiguousEpochRecoveryReport? =
+        if (::secretCipherHolder.isInitialized) {
+            secretCipherHolder.lastAmbiguousRecoveryReport
+        } else {
+            null
+        }
+
     private val encryptedChatRoomDao: ChatRoomDao by lazy {
         EncryptedChatRoomDao(this, rawChatRoomDao(), secretCipherHolder)
     }

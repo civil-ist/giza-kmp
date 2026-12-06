@@ -8,12 +8,14 @@ import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import androidx.sqlite.execSQL
 import com.vitorpamplona.crypto.curve25519.Ed25519
+import com.vitorpamplona.marmot.appComponents.CurrentProfileGroupFactory
 import com.vitorpamplona.marmot.groups.MarmotGroupPolicy
 import com.vitorpamplona.mls.codec.TlsWriter
 import com.vitorpamplona.mls.group.MlsGroup
 import com.vitorpamplona.mls.group.MlsGroupState
 import com.vitorpamplona.mls.group.OwnSenderRatchet
 import com.vitorpamplona.mls.group.RetainedEpochSecrets
+import com.vitorpamplona.mls.tree.Credential
 import com.vitorpamplona.quartz.nip01Core.core.hexToByteArray
 import com.vitorpamplona.quartz.nip01Core.core.toHexKey
 import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
@@ -56,6 +58,7 @@ import mobi.giza.compose.database.model.FrostSigningItem
 import mobi.giza.compose.database.model.FrostSigningSession
 import mobi.giza.compose.database.model.MarmotGroupEvent
 import mobi.giza.compose.database.model.MarmotInnerEvent
+import mobi.giza.compose.database.model.MarmotPublishObligation
 import mobi.giza.compose.database.model.NostrEvent
 import mobi.giza.compose.database.model.PendingMarmotDirectMessage
 import mobi.giza.compose.database.model.Profile
@@ -404,24 +407,58 @@ class DatabaseStateRollbackJvmTest {
         val committedPostSqliteSnapshot = snapshotDbAndDek(dirA)
 
         // Attack: restore pre-commit aux.db (dbEpoch=1, live FROST nonce) while platform is [1, 2].
+        // Production open runs automatic conservative quarantine: wipes the live FROST nonce, fails
+        // the in-flight signing session (with resealed MAC), scrubs disk bytes, retires epoch 1,
+        // and surfaces lastAmbiguousRecoveryReport so the restored snapshot CANNOT resurrect the nonce!
+        val preAttackAnchorBytes = File(dirA, "aux-db-state-epoch.anchor").readBytes()
         restoreDbAndDek(dirA, preCommitSnapshot)
-        openPersistent(dirA).let { attacked ->
+        openPersistent(dirA).let { quarantined ->
             try {
-                assertFailsWith<DatabaseStateRollbackException> {
-                    attacked.frostSigningSessionDao().getSessionById(sessionId)
-                }
+                val s = assertNotNull(quarantined.frostSigningSessionDao().getSessionById(sessionId))
+                assertEquals(FrostSigningStage.FAILED, s.stage, "Ambiguous pre-commit restore MUST fail in-flight FROST session")
+                assertEquals("", quarantined.frostSigningSessionDao().getItems(sessionId).single().nonceRandom, "Live FROST nonce MUST be wiped")
+                val report = assertNotNull(quarantined.lastAmbiguousRecoveryReport())
+                assertEquals(1L, report.previousEpoch)
+                assertEquals(2L, report.recoveredEpoch)
+                assertEquals(1, report.abortedFrostSessions)
+                assertEquals(1, report.wipedFrostNonces)
+                assertEquals(2L, quarantined.secretCipherHolder.currentCommittedStateEpoch())
+                assertEquals(
+                    PlatformStateEpochSnapshot(committedEpoch = 2L, pendingEpoch = null),
+                    loadPlatformStateEpoch(anchorA, pathA, KeyStoreNames.KEY_NO_AUTH),
+                )
             } finally {
-                attacked.close()
+                quarantined.close()
+            }
+        }
+        // Raw aux.db bytes on disk MUST NOT retain the wiped FROST nonce.
+        assertFalse(
+            "c5".repeat(32) in File(dirA, "aux.db").readBytes().toString(Charsets.ISO_8859_1),
+            "Wiped FROST nonce must be scrubbed from aux.db on disk",
+        )
+        // Once retired to steady-state 2, restoring preCommitSnapshot again MUST strictly fail closed!
+        restoreDbAndDek(dirA, preCommitSnapshot)
+        openPersistent(dirA).let { blocked ->
+            try {
+                val err = assertFailsWith<DatabaseStateRollbackException> {
+                    blocked.frostSigningSessionDao().getSessionById(sessionId)
+                }
+                assertFalse(err.isAmbiguousPendingRecovery)
+            } finally {
+                blocked.close()
             }
         }
 
-        // Side B (Honest crash recovery): restore the genuine committed C+1 aux.db (wiped nonce)
-        // while platform is [1, 2] -> recovers forward cleanly to committed=2, pending=null!
+        // Side B (Honest post-SQLite-commit crash recovery): restore the genuine committed C+1 aux.db
+        // (wiped nonce) with the pre-flush [1, 2] anchor -> recovers forward cleanly to committed=2,
+        // pending=null with ZERO quarantine (lastAmbiguousRecoveryReport == null)!
+        File(dirA, "aux-db-state-epoch.anchor").writeBytes(preAttackAnchorBytes)
         restoreDbAndDek(dirA, committedPostSqliteSnapshot)
         openPersistent(dirA).let { recovered ->
             try {
                 val items = recovered.frostSigningSessionDao().getItems(sessionId)
                 assertEquals("", items.single().nonceRandom, "wiped FROST nonce must stay wiped")
+                assertNull(recovered.lastAmbiguousRecoveryReport(), "Committed C+1 recovery must not trigger quarantine")
                 assertEquals(2L, recovered.secretCipherHolder.currentCommittedStateEpoch())
                 assertEquals(
                     PlatformStateEpochSnapshot(committedEpoch = 2L, pendingEpoch = null),
@@ -1093,44 +1130,129 @@ class DatabaseStateRollbackJvmTest {
     }
 
     @Test
-    fun `H3 - Round 2 explicit bounded conservative recovery resolves honest pre-commit crash safely and rejects hard rollbacks`() = runBlocking<Unit> {
-        val appDir = newDir("giza-h3-bounded-recovery")
+    fun `H3 - Round 3 P1 #1 direct outside-tx platform commit failure latches against subsequent nested write`() = runBlocking<Unit> {
+        val appDir = newDir("giza-h3-direct-commit-latch")
+        val dirPath = appDir.absolutePath.toPath()
+        JvmKeyStore.unlock("h3-direct-latch-passphrase".toCharArray(), appDir)
+        val user = "b4".repeat(32)
+        val roomId = "b5".repeat(32)
+
+        val db = openPersistent(appDir)
+        try {
+            seedRoomAndUser(db, user, roomId)
+            val anchorId = assertNotNull(db.secretCipherHolder.currentAnchorIdForTest())
+            assertEquals(1L, db.secretCipherHolder.currentCommittedStateEpoch())
+
+            // 1. Direct outside-transaction save commits SQLite epoch 2, then platform commit throws!
+            db.secretCipherHolder.beforePlatformEpochCommitForTest = {
+                throw DatabaseSecretKeyException("simulated direct-commit platform finalization failure")
+            }
+            assertFailsWith<DatabaseSecretKeyException> {
+                RoomMlsGroupStateStore(db).save(roomId, ByteArray(32) { 0x11 })
+            }
+            assertEquals(1L, db.secretCipherHolder.currentCommittedStateEpoch())
+            assertEquals(
+                PlatformStateEpochSnapshot(committedEpoch = 1L, pendingEpoch = 2L),
+                loadPlatformStateEpoch(anchorId, dirPath, KeyStoreNames.KEY_NO_AUTH),
+            )
+
+            // 2. Subsequent nested @Transaction write MUST fail closed BEFORE its block executes
+            //    (preventing different MLS/FROST state from committing under the same epoch 2)!
+            var nestedBlockExecuted = false
+            assertFailsWith<DatabaseStateRollbackException> {
+                db.useWriterConnection { tx ->
+                    tx.immediateTransaction {
+                        db.withMonotonicStateAdvance {
+                            nestedBlockExecuted = true
+                            RoomMlsGroupStateStore(db).save(roomId, ByteArray(32) { 0x22 })
+                        }
+                    }
+                }
+            }
+            assertFalse(nestedBlockExecuted, "Nested withMonotonicStateAdvance block must NEVER execute while pendingFlushFailure is latched")
+
+            // 3. Clearing the transient fault and flushing finalizes epoch 2 and clears the latch;
+            //    subsequent nested write then commits cleanly at distinct epoch 3!
+            db.secretCipherHolder.beforePlatformEpochCommitForTest = null
+            assertTrue(db.flushPendingStateEpochCommit())
+            assertEquals(2L, db.secretCipherHolder.currentCommittedStateEpoch())
+
+            db.useWriterConnection { tx ->
+                tx.immediateTransaction {
+                    RoomMlsGroupStateStore(db).save(roomId, ByteArray(32) { 0x33 })
+                }
+            }
+            assertTrue(db.flushPendingStateEpochCommit())
+            assertEquals(3L, db.secretCipherHolder.currentCommittedStateEpoch())
+            assertEquals(
+                PlatformStateEpochSnapshot(committedEpoch = 3L, pendingEpoch = null),
+                loadPlatformStateEpoch(anchorId, dirPath, KeyStoreNames.KEY_NO_AUTH),
+            )
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun `H3 - Round 3 P1 #2 membership removal commit restored to pre-removal C quarantines MLS room on production open and rejects hard rollbacks`() = runBlocking<Unit> {
+        val appDir = newDir("giza-h3-removal-quarantine-recovery")
         val dirPath = appDir.absolutePath.toPath()
         val keySource = DatabaseSecretKeySource.PlatformKeyStore(dirPath)
-        JvmKeyStore.unlock("h3-recovery-passphrase".toCharArray(), appDir)
+        JvmKeyStore.unlock("h3-removal-quarantine-passphrase".toCharArray(), appDir)
 
-        val user = "d5".repeat(32)
+        val alice = KeyPair()
+        val bob = KeyPair()
+        val aliceHex = alice.pubKey.toHexKey()
+        val bobHex = bob.pubKey.toHexKey()
         val roomId = "d6".repeat(32)
         val sessionId = "d7".repeat(32)
         val secretNonce = "9e8d7c6b".repeat(8)
         var anchorId = ""
 
-        // 1. Seed DB with a real MlsGroup (advanced to applicationGeneration = 2), a live FROST
-        //    signing session with secret nonce, and a non-complete ConfederationCeremony with ephemeral seeds.
-        val mlsGroup = MlsGroup.create(
-            KeyPair().pubKey,
+        // 1. Build a REAL 2-member MLS group (Alice + Bob) at epoch 1.
+        val aliceGroup = MlsGroup.create(
+            alice.pubKey,
             Ed25519.generateKeyPair().privateKey,
             emptyList(),
             policy = MarmotGroupPolicy,
         )
-        mlsGroup.encrypt(byteArrayOf(1))
-        mlsGroup.encrypt(byteArrayOf(2))
-        val preRecoveryRatchet = assertNotNull(mlsGroup.exportOwnSenderRatchet())
-        assertEquals(2, preRecoveryRatchet.applicationGeneration)
+        val bobBundle = CurrentProfileGroupFactory.createKeyPackage(NostrSignerInternal(bob))
+        aliceGroup.addMember(bobBundle.keyPackage.toTlsBytes())
+        assertEquals(2, aliceGroup.members().size, "Pre-removal MLS group must contain both Alice and Bob")
+        aliceGroup.encrypt(byteArrayOf(1))
+        val preRemovalRatchet = assertNotNull(aliceGroup.exportOwnSenderRatchet())
 
+        fun encodeRetained(epoch: Long): ByteArray {
+            val w = TlsWriter()
+            RetainedEpochSecrets(
+                epoch = epoch,
+                senderDataSecret = ByteArray(32) { 0x41 },
+                encryptionSecret = ByteArray(32) { 0x42 },
+                leafCount = 2,
+                exporterSecret = ByteArray(32) { 0x43 },
+            ).encodeTls(w)
+            return w.toByteArray()
+        }
+
+        // Persist the pre-removal 2-member MLS group, sender ratchet, retained epoch secret,
+        // publish obligation, live FROST session, and non-complete ConfederationCeremony.
         openPersistent(appDir).let { db ->
             try {
-                seedRoomAndUser(db, user, roomId)
+                seedRoomAndUser(db, aliceHex, roomId)
                 val store = RoomMlsGroupStateStore(db)
-                store.save(roomId, mlsGroup.saveState().encodeTls())
-                assertTrue(store.saveSenderRatchet(roomId, preRecoveryRatchet.encodeTls()))
+                store.save(roomId, aliceGroup.saveState().encodeTls())
+                assertTrue(store.saveSenderRatchet(roomId, preRemovalRatchet.encodeTls()))
+                store.saveRetainedEpochs(roomId, listOf(encodeRetained(0L)))
+                db.marmotPublishObligationDao().upsert(
+                    MarmotPublishObligation(obligationId = "dc".repeat(32), bytes = byteArrayOf(1, 2, 3, 4)),
+                )
                 val now = Instant.fromEpochSeconds(1_700_000_100L)
                 db.frostSigningSessionDao().upsertSessionAndItems(
                     FrostSigningSession(
                         id = sessionId,
                         chatRoomId = roomId,
-                        coordinatorPublicKey = user,
-                        userPublicKey = user,
+                        coordinatorPublicKey = aliceHex,
+                        userPublicKey = aliceHex,
                         dkgSessionId = "dkg-recovery",
                         threshold = 2,
                         participantCount = 3,
@@ -1156,87 +1278,111 @@ class DatabaseStateRollbackJvmTest {
                     ConfederationCeremony(
                         id = "confed-recovery",
                         proposalId = "da".repeat(32),
-                        userPublicKey = user,
+                        userPublicKey = aliceHex,
                         basisJson = "{}",
                         dealerSeeds = """{"g":"secret-seed"}""",
                         recoveryNonces = """{"g":"secret-nonce"}""",
                     ),
                 )
                 anchorId = assertNotNull(db.secretCipherHolder.currentAnchorIdForTest())
-                assertEquals(3L, db.secretCipherHolder.currentCommittedStateEpoch())
+                assertEquals(4L, db.secretCipherHolder.currentCommittedStateEpoch())
                 db.scrubFreedPagesVerified()
             } finally {
                 db.close()
             }
         }
 
-        val epoch3Snapshot = snapshotDbAndDek(appDir)
+        // Capture pre-removal snapshot C (epoch 4) where Bob is still a member of the MLS group!
+        val preRemovalSnapshot = snapshotDbAndDek(appDir)
 
-        // 2. Simulate honest pre-commit crash: platform stages [3, 4] while aux.db remains at epoch 3.
-        beginPlatformStateEpochAdvance(anchorId, committedEpoch = 3L, nextEpoch = 4L, dir = dirPath, keyName = KeyStoreNames.KEY_NO_AUTH)
+        // 2. Execute a REAL membership-removal commit removing Bob at epoch 5 (C+1) inside an outer
+        //    tx WITHOUT flushing platform finalization (simulating crash right after SQLite commit
+        //    of Bob's removal, leaving platform at [4, 5]).
+        val bobLeaf = aliceGroup.members().first { (_, leaf) ->
+            (leaf.credential as Credential.Basic).identity.toHexKey() == bobHex
+        }.first
+        aliceGroup.proposeRemove(bobLeaf)
+        aliceGroup.commit()
+        assertEquals(1, aliceGroup.members().size, "Post-removal MLS group must exclude Bob")
 
-        // Normal open MUST still fail closed, flagging isAmbiguousPendingRecovery = true.
-        openPersistent(appDir).let { blocked ->
+        openPersistent(appDir).let { db ->
             try {
-                val err = assertFailsWith<DatabaseStateRollbackException> {
-                    blocked.frostSigningSessionDao().getSessionById(sessionId)
+                db.useWriterConnection { tx ->
+                    tx.immediateTransaction {
+                        RoomMlsGroupStateStore(db).save(roomId, aliceGroup.saveState().encodeTls())
+                    }
                 }
-                assertTrue(err.isAmbiguousPendingRecovery, "Ambiguous [3, 4] + dbEpoch=3 must set isAmbiguousPendingRecovery=true")
+                assertEquals(
+                    PlatformStateEpochSnapshot(committedEpoch = 4L, pendingEpoch = 5L),
+                    loadPlatformStateEpoch(anchorId, dirPath, KeyStoreNames.KEY_NO_AUTH),
+                )
             } finally {
-                blocked.close()
+                db.close()
             }
         }
 
-        // 3. Invoke explicit bounded conservative recovery on the raw SQLite connection.
-        val rawConn = BundledSQLiteDriver().open(File(appDir, "aux.db").absolutePath)
-        val report = try {
-            DatabaseStateRollbackRecovery.recoverAmbiguousPendingEpoch(rawConn, keySource)
-        } finally {
-            rawConn.close()
-        }
-        assertEquals(3L, report.previousEpoch)
-        assertEquals(4L, report.recoveredEpoch)
-        assertEquals(1, report.abortedFrostSessions)
-        assertEquals(1, report.wipedFrostNonces)
-        assertEquals(1, report.advancedMlsGroups)
-        assertEquals(0, report.clearedCorruptMlsGroups)
-        assertEquals(1, report.clearedConfederationCeremonies)
-
-        // 4. Reopen normally: succeeds cleanly at epoch 4, FROST session is FAILED with wiped nonce
-        //    and valid MAC, MLS own sender ratchet fast-forwarded strictly past gen 2 -> gen 3,
-        //    Confederation ceremony secrets cleared, and DKG/room data preserved!
+        // 3. Attacker restores the pre-removal snapshot C (epoch 4, where Bob is still a member and
+        //    FROST nonce is still live) while platform holds [4, 5].
+        //    Production openPersistent(appDir) MUST recover without bricking AND strictly quarantine
+        //    the MLS room so pre-removal keys (still held by Bob!) can NEVER be reopened or used!
+        restoreDbAndDek(appDir, preRemovalSnapshot)
         openPersistent(appDir).let { recovered ->
             try {
+                val room = assertNotNull(recovered.chatRoomDao().findChatRoomById(roomId))
+                assertNull(
+                    room.chatRoom.mlsGroupState,
+                    "Ambiguous recovery MUST quarantine live MLS group state so pre-removal keys cannot be reopened",
+                )
+                assertNull(recovered.marmotSenderRatchetDao().forChatRoomId(roomId))
+                assertTrue(recovered.marmotRetainedEpochSecretDao().getMarmotRetainedEpochSecretForChatRoomId(roomId).isEmpty())
+                assertTrue(recovered.marmotPublishObligationDao().getAll().isEmpty())
+
                 val frostSession = assertNotNull(recovered.frostSigningSessionDao().getSessionById(sessionId))
                 assertEquals(FrostSigningStage.FAILED, frostSession.stage)
                 assertEquals("", recovered.frostSigningSessionDao().getItems(sessionId).single().nonceRandom)
-                assertEquals(4L, recovered.secretCipherHolder.currentCommittedStateEpoch())
-                assertEquals(
-                    PlatformStateEpochSnapshot(committedEpoch = 4L, pendingEpoch = null),
-                    loadPlatformStateEpoch(anchorId, dirPath, KeyStoreNames.KEY_NO_AUTH),
-                )
 
                 val confed = assertNotNull(recovered.confederationCeremonyDao().getCeremony("confed-recovery"))
                 assertNull(confed.dealerSeeds)
                 assertNull(confed.recoveryNonces)
 
-                val savedStateHex = assertNotNull(recovered.chatRoomDao().getMlsGroupState(roomId))
-                val restoredGroup = MlsGroup.restore(MlsGroupState.decodeTls(savedStateHex.hexToByteArray()), MarmotGroupPolicy)
-                val postRecoveryRatchet = assertNotNull(restoredGroup.exportOwnSenderRatchet())
+                val report = assertNotNull(recovered.lastAmbiguousRecoveryReport())
+                assertEquals(4L, report.previousEpoch)
+                assertEquals(5L, report.recoveredEpoch)
+                assertEquals(1, report.abortedFrostSessions)
+                assertEquals(1, report.wipedFrostNonces)
+                assertEquals(1, report.quarantinedMlsRooms)
+                assertEquals(1, report.clearedSenderRatchets)
+                assertEquals(1, report.clearedRetainedEpochSecrets)
+                assertEquals(1, report.clearedPublishObligations)
+                assertEquals(1, report.clearedConfederationCeremonies)
+
+                assertEquals(5L, recovered.secretCipherHolder.currentCommittedStateEpoch())
                 assertEquals(
-                    3,
-                    postRecoveryRatchet.applicationGeneration,
-                    "MLS own sender ratchet must advance past potentially-used generation 2 -> 3",
+                    PlatformStateEpochSnapshot(committedEpoch = 5L, pendingEpoch = null),
+                    loadPlatformStateEpoch(anchorId, dirPath, KeyStoreNames.KEY_NO_AUTH),
                 )
-                assertNull(recovered.marmotSenderRatchetDao().forChatRoomId(roomId))
             } finally {
                 recovered.close()
             }
         }
+        assertFalse(
+            secretNonce in File(appDir, "aux.db").readBytes().toString(Charsets.ISO_8859_1),
+            "Wiped FROST nonce must be scrubbed from aux.db on disk",
+        )
 
-        // 5. Boundedness check: explicit recovery MUST FAIL CLOSED on steady-state rollback (epoch 3 vs platform 4)
-        //    and on multi-step rollback ([4, 5] vs dbEpoch 3)!
-        restoreDbAndDek(appDir, epoch3Snapshot)
+        // 4. Hard-rollback boundedness check: production openPersistent AND direct recoverAmbiguousPendingEpoch
+        //    MUST FAIL CLOSED on steady-state rollback (epoch 4 vs platform 5) and multi-step rollback ([5, 6] vs epoch 4)!
+        restoreDbAndDek(appDir, preRemovalSnapshot)
+        openPersistent(appDir).let { blocked ->
+            try {
+                val err = assertFailsWith<DatabaseStateRollbackException> {
+                    blocked.chatRoomDao().findChatRoomById(roomId)
+                }
+                assertFalse(err.isAmbiguousPendingRecovery)
+            } finally {
+                blocked.close()
+            }
+        }
         BundledSQLiteDriver().open(File(appDir, "aux.db").absolutePath).let { conn ->
             try {
                 assertFailsWith<DatabaseStateRollbackException> {
@@ -1246,7 +1392,17 @@ class DatabaseStateRollbackJvmTest {
                 conn.close()
             }
         }
-        beginPlatformStateEpochAdvance(anchorId, committedEpoch = 4L, nextEpoch = 5L, dir = dirPath, keyName = KeyStoreNames.KEY_NO_AUTH)
+        beginPlatformStateEpochAdvance(anchorId, committedEpoch = 5L, nextEpoch = 6L, dir = dirPath, keyName = KeyStoreNames.KEY_NO_AUTH)
+        openPersistent(appDir).let { blocked ->
+            try {
+                val err = assertFailsWith<DatabaseStateRollbackException> {
+                    blocked.chatRoomDao().findChatRoomById(roomId)
+                }
+                assertFalse(err.isAmbiguousPendingRecovery)
+            } finally {
+                blocked.close()
+            }
+        }
         BundledSQLiteDriver().open(File(appDir, "aux.db").absolutePath).let { conn ->
             try {
                 assertFailsWith<DatabaseStateRollbackException> {

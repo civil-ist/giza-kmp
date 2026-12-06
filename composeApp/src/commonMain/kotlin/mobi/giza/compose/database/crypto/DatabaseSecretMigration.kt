@@ -72,6 +72,10 @@ class DatabaseSecretCipherHolder(
     private var pendingFlushFailure: Boolean = false
 
     @Volatile
+    var lastAmbiguousRecoveryReport: AmbiguousEpochRecoveryReport? = null
+        private set
+
+    @Volatile
     internal var beforePlatformEpochCommitForTest: ((Long) -> Unit)? = null
 
     @Volatile
@@ -136,6 +140,7 @@ class DatabaseSecretCipherHolder(
         committedStateEpoch = 0L
         stagedStateEpoch = null
         pendingFlushFailure = false
+        lastAmbiguousRecoveryReport = null
         beforePlatformEpochCommitForTest = null
         cipher?.destroy()
         cipher = null
@@ -299,17 +304,42 @@ class DatabaseSecretCipherHolder(
                 }
                 // Only reached after SQLite COMMIT succeeded without throwing.
                 if (shouldFinalizeEpoch) {
-                    commitPlatformStateEpochAdvance(
-                        anchorId = currentAnchorId,
-                        committedEpoch = targetEpoch,
-                        dir = persistentSource.directory,
-                        keyName = persistentSource.keyName,
+                    finalizePlatformEpochLocked(
+                        persistentSource = persistentSource,
+                        currentAnchorId = currentAnchorId,
+                        targetEpoch = targetEpoch,
                     )
-                    committedStateEpoch = targetEpoch
-                    stagedStateEpoch = null
                 }
                 out
             }
+        }
+    }
+
+    /**
+     * Common fail-latched platform epoch finalizer shared by both direct outside-transaction
+     * commits and deferred outer-`@Transaction` flushes. Sets [pendingFlushFailure] on ANY
+     * platform-commit failure (preventing any subsequent nested write from reusing the same epoch)
+     * and clears it ONLY after [commitPlatformStateEpochAdvance] succeeds.
+     */
+    private fun finalizePlatformEpochLocked(
+        persistentSource: DatabaseSecretKeySource.PlatformKeyStore,
+        currentAnchorId: String,
+        targetEpoch: Long,
+    ) {
+        try {
+            beforePlatformEpochCommitForTest?.invoke(targetEpoch)
+            commitPlatformStateEpochAdvance(
+                anchorId = currentAnchorId,
+                committedEpoch = targetEpoch,
+                dir = persistentSource.directory,
+                keyName = persistentSource.keyName,
+            )
+            committedStateEpoch = targetEpoch
+            stagedStateEpoch = null
+            pendingFlushFailure = false
+        } catch (err: Throwable) {
+            pendingFlushFailure = true
+            throw err
         }
     }
 
@@ -359,22 +389,12 @@ class DatabaseSecretCipherHolder(
         }
         return when (dbRow.epoch) {
             staged -> {
-                try {
-                    beforePlatformEpochCommitForTest?.invoke(staged)
-                    commitPlatformStateEpochAdvance(
-                        anchorId = currentAnchorId,
-                        committedEpoch = staged,
-                        dir = persistentSource.directory,
-                        keyName = persistentSource.keyName,
-                    )
-                    committedStateEpoch = staged
-                    stagedStateEpoch = null
-                    pendingFlushFailure = false
-                    true
-                } catch (err: Throwable) {
-                    pendingFlushFailure = true
-                    throw err
-                }
+                finalizePlatformEpochLocked(
+                    persistentSource = persistentSource,
+                    currentAnchorId = currentAnchorId,
+                    targetEpoch = staged,
+                )
+                true
             }
             committedStateEpoch -> {
                 // Live-process outer-@Transaction rollback: SQLite cleanly rolled back to
@@ -402,22 +422,12 @@ class DatabaseSecretCipherHolder(
                         ),
                     )
                 }
-                try {
-                    beforePlatformEpochCommitForTest?.invoke(staged)
-                    commitPlatformStateEpochAdvance(
-                        anchorId = currentAnchorId,
-                        committedEpoch = staged,
-                        dir = persistentSource.directory,
-                        keyName = persistentSource.keyName,
-                    )
-                    committedStateEpoch = staged
-                    stagedStateEpoch = null
-                    pendingFlushFailure = false
-                    false
-                } catch (err: Throwable) {
-                    pendingFlushFailure = true
-                    throw err
-                }
+                finalizePlatformEpochLocked(
+                    persistentSource = persistentSource,
+                    currentAnchorId = currentAnchorId,
+                    targetEpoch = staged,
+                )
+                false
             }
             else -> {
                 throw DatabaseStateRollbackException(
@@ -510,13 +520,43 @@ class DatabaseSecretCipherHolder(
                 initializePersistentKeyAndMigrateLocked(connection, source)
                 val activeCipher = requireCipher()
                 val currentAnchorId = requireNotNull(anchorId) { "Loaded DEK missing migration anchor id" }
-                committedStateEpoch = DatabaseStateRollbackVerifier.verifyOrInitializeOnOpen(
-                    connection = connection,
-                    cipher = activeCipher,
-                    anchorId = currentAnchorId,
-                    keySource = source,
-                )
+                lastAmbiguousRecoveryReport = null
+                committedStateEpoch = try {
+                    DatabaseStateRollbackVerifier.verifyOrInitializeOnOpen(
+                        connection = connection,
+                        cipher = activeCipher,
+                        anchorId = currentAnchorId,
+                        keySource = source,
+                    )
+                } catch (err: DatabaseStateRollbackException) {
+                    if (!err.isAmbiguousPendingRecovery) throw err
+                    // Exact authenticated [C, C+1] + dbEpoch == C state: run bounded conservative
+                    // quarantine (wiping live FROST nonces / failing in-flight signing sessions,
+                    // quarantining live MLS room states so pre-removal epochs can never be reopened,
+                    // clearing non-COMPLETE Confederation secrets, scrubbing disk, and retiring C)
+                    // so honest pre-commit crashes recover without bricking while zero one-time
+                    // secrets or removed-member epoch keys can ever be reused.
+                    val report = DatabaseStateRollbackRecovery.recoverAmbiguousPendingEpoch(connection, source)
+                    lastAmbiguousRecoveryReport = report
+                    logger.w(
+                        "Recovered ambiguous pending state epoch ${report.previousEpoch} -> ${report.recoveredEpoch}: " +
+                            "abortedFrostSessions=${report.abortedFrostSessions}, " +
+                            "wipedFrostNonces=${report.wipedFrostNonces}, " +
+                            "quarantinedMlsRooms=${report.quarantinedMlsRooms}, " +
+                            "clearedSenderRatchets=${report.clearedSenderRatchets}, " +
+                            "clearedRetainedEpochSecrets=${report.clearedRetainedEpochSecrets}, " +
+                            "clearedPublishObligations=${report.clearedPublishObligations}, " +
+                            "clearedConfederationCeremonies=${report.clearedConfederationCeremonies}",
+                    )
+                    DatabaseStateRollbackVerifier.verifyOrInitializeOnOpen(
+                        connection = connection,
+                        cipher = activeCipher,
+                        anchorId = currentAnchorId,
+                        keySource = source,
+                    )
+                }
                 stagedStateEpoch = null
+                pendingFlushFailure = false
                 initialized = true
             }
         } catch (err: DatabaseSecretKeyException) {

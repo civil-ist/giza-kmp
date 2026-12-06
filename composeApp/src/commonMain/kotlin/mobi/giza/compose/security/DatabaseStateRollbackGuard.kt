@@ -16,9 +16,11 @@ class DatabaseStateRollbackException(
     /**
      * `true` ONLY when cold open encountered the exact ambiguous 1-step pending advance state
      * (`platform = [C, C+1]` and `dbEpoch == C`, valid MAC), which may arise from either an honest
-     * pre-commit crash or an adversarial post-commit/pre-flush snapshot restore. Normal open always
-     * fails closed; callers may offer explicit bounded conservative recovery
-     * (`DatabaseStateRollbackRecovery.recoverAmbiguousPendingEpoch`) ONLY when this flag is `true`.
+     * pre-commit crash or an adversarial post-commit/pre-flush snapshot restore.
+     * `DatabaseSecretCipherHolder.initializePersistentKeyAndMigrate` automatically runs bounded
+     * conservative quarantine recovery (`DatabaseStateRollbackRecovery.recoverAmbiguousPendingEpoch`)
+     * ONLY when this flag is `true`, while all steady-state, multi-step, missing-row, and tampered
+     * rollbacks fail closed.
      */
     val isAmbiguousPendingRecovery: Boolean = false,
 ) : DatabaseSecretKeyException(message, cause)
