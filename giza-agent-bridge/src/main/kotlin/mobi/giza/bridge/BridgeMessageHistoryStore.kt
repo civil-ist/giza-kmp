@@ -2,8 +2,15 @@ package mobi.giza.bridge
 
 import co.touchlab.kermit.Logger
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
+import com.vitorpamplona.quartz.utils.TimeUtils
+import java.nio.ByteBuffer
+import java.nio.channels.FileChannel
+import java.nio.charset.StandardCharsets
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.Path
+import java.nio.file.StandardOpenOption
+import java.nio.file.attribute.PosixFilePermissions
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -21,11 +28,12 @@ data class BridgeStoredMessage(
     @SerialName("reply_to_event_id") val replyToEventId: String? = null,
     @SerialName("notice_kind") val noticeKind: String? = null,
     @SerialName("is_mentioned") val isMentioned: Boolean = false,
+    @SerialName("expires_at") val expiresAt: Long? = null,
 ) {
     override fun toString(): String =
         "BridgeStoredMessage(roomId=${roomId.take(8)}…, eventId=${eventId.take(8)}…, " +
-            "sender=${senderPubkey.take(8)}…, createdAt=$createdAt, noticeKind=$noticeKind, " +
-            "text=<redacted len=${text.length}>)"
+            "sender=${senderPubkey.take(8)}…, createdAt=$createdAt, expiresAt=$expiresAt, " +
+            "noticeKind=$noticeKind, text=<redacted len=${text.length}>)"
 }
 
 @Serializable
@@ -54,18 +62,34 @@ data class BridgeMessageHistoryQueryResult(
 )
 
 @Serializable
-private data class PersistedMessageHistory(
+private data class HistoryStoreMeta(
+    val version: Int = 2,
+    @SerialName("owner_pubkey") val ownerPubkey: String? = null,
+)
+
+@Serializable
+private data class LegacyPersistedMessageHistory(
     val version: Int = 1,
     val rooms: Map<String, List<BridgeStoredMessage>> = emptyMap(),
 )
 
 /**
- * Crash-durable, mode-0600, bounded per-room ring buffer of decrypted chat messages for a single
- * bridge profile (`message-history.json`).
+ * Mode-0600, owner-bound, per-room sharded `.jsonl` ring buffer of decrypted chat messages for a
+ * single bridge profile (`message-history/<roomId>.jsonl` + `message-history/meta.json`).
+ *
+ * Security & performance properties:
+ * - **O(1) steady-state writes (M7):** Normal in-order appends write a single bounded JSONL line
+ *   to that room's shard without rewriting unrelated rooms or whole-store JSON snapshots; periodic
+ *   compaction atomically rewrites only the single room shard when its on-disk line count reaches
+ *   `2 × maxMessagesPerRoom` or when expired messages are purged.
+ * - **Owner binding & self-quarantine (M6):** `meta.json` binds `owner_pubkey`. When opened with
+ *   a non-null [ownerPubkey], any mismatched or ownerless non-empty history (including legacy
+ *   ownerless `message-history.json`) is quarantined crash-safely before loading.
+ * - **Disappearing message expiry (M5):** Messages with `expiresAt <= now` are rejected on write,
+ *   never returned by [query], and actively purged from disk on load, record, and query.
  *
  * Kept strictly separate from `bridge-state.json` (MLS keys/ratchets) and
- * `inbound-delivery-state.json` (subscriber delivery outbox / command approvals) so chat history
- * reads and ring-buffer eviction never disturb cryptographic or approval settlement state.
+ * `inbound-delivery-state.json` (subscriber delivery outbox / command approvals).
  *
  * Caller MUST hold [BridgeProfileEngine.mutex].
  */
@@ -74,105 +98,489 @@ class BridgeMessageHistoryStore(
     private val maxRooms: Int = MAX_ROOMS,
     private val maxMessagesPerRoom: Int = MAX_MESSAGES_PER_ROOM,
     private val maxStoredTextChars: Int = MAX_STORED_TEXT_CHARS,
+    ownerPubkey: HexKey? = null,
+    private val nowSeconds: () -> Long = { TimeUtils.now() },
 ) {
+    private val normalizedOwnerPubkey: String? = ownerPubkey?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
     private val logger = Logger.withTag("BridgeMessageHistoryStore")
     private val json = Json {
         ignoreUnknownKeys = true
         prettyPrint = false
         encodeDefaults = true
     }
-    private val historyFile: Path = stateDir.resolve("message-history.json")
-    private var state: PersistedMessageHistory = load()
+    internal val historyDir: Path = stateDir.resolve(HISTORY_DIR_NAME)
+    private val metaFile: Path = historyDir.resolve(META_FILE_NAME)
+    private val legacyHistoryFile: Path = stateDir.resolve(LEGACY_HISTORY_FILE_NAME)
+
+    private val rooms: LinkedHashMap<String, MutableList<BridgeStoredMessage>> = LinkedHashMap()
+    private val onDiskLineCounts: HashMap<String, Int> = HashMap()
+    private var meta: HistoryStoreMeta = HistoryStoreMeta(version = 2, ownerPubkey = normalizedOwnerPubkey)
+
+    internal var quarantinedIdentityDir: Path? = null
+        private set
     internal var onBeforePersist: (() -> Unit)? = null
+    internal var lastWriteBytesForTest: Int = 0
+        private set
+    internal var compactionCountForTest: Int = 0
+        private set
 
     init {
         require(maxRooms >= 1) { "maxRooms must be positive" }
         require(maxMessagesPerRoom >= 1) { "maxMessagesPerRoom must be positive" }
         require(maxStoredTextChars >= 16) { "maxStoredTextChars must be at least 16" }
+
+        val resumed = BridgeDurableFiles.resumeQuarantineIfPresent(stateDir)
+        if (resumed != null) {
+            quarantinedIdentityDir = resumed
+        }
+        initializeAndLoad()
     }
 
-    private fun load(): PersistedMessageHistory {
-        if (!Files.exists(historyFile)) return PersistedMessageHistory()
-        if (!Files.isRegularFile(historyFile)) {
-            throw IllegalStateException("Message history path is not a regular file: $historyFile")
+    fun ownerPubkey(): String? = meta.ownerPubkey
+
+    internal fun shardFileForRoom(roomId: HexKey): Path {
+        val roomKey = sanitizeRoomKey(roomId)
+            ?: throw IllegalArgumentException("Invalid room ID for history shard")
+        val resolved = historyDir.resolve("$roomKey.jsonl").normalize()
+        require(resolved.parent == historyDir.normalize()) { "History shard escapes directory" }
+        return resolved
+    }
+
+    private fun initializeAndLoad() {
+        val hasLegacyFile = Files.exists(legacyHistoryFile, LinkOption.NOFOLLOW_LINKS)
+        val hasHistoryDir = Files.exists(historyDir, LinkOption.NOFOLLOW_LINKS)
+
+        if (hasLegacyFile && Files.isSymbolicLink(legacyHistoryFile)) {
+            throw IllegalStateException("Legacy message history path is a symbolic link: $legacyHistoryFile")
         }
+        if (hasHistoryDir && Files.isSymbolicLink(historyDir)) {
+            throw IllegalStateException("Message history directory is a symbolic link: $historyDir")
+        }
+        if (hasHistoryDir && !Files.isDirectory(historyDir, LinkOption.NOFOLLOW_LINKS)) {
+            throw IllegalStateException("Message history path is not a directory: $historyDir")
+        }
+
+        if (normalizedOwnerPubkey != null) {
+            val quarantineTag = evaluateIdentityQuarantineTag(
+                expectedOwner = normalizedOwnerPubkey,
+                hasLegacyFile = hasLegacyFile,
+                hasHistoryDir = hasHistoryDir,
+            )
+            if (quarantineTag != null) {
+                logger.w(
+                    "Quarantining mismatched or unproven message history in $stateDir " +
+                        "(reason=$quarantineTag, current=${normalizedOwnerPubkey.take(8)}…)",
+                )
+                quarantinedIdentityDir = BridgeDurableFiles.quarantineFilesCrashSafe(
+                    stateDir = stateDir,
+                    targetOwnerPubkey = normalizedOwnerPubkey,
+                    previousOwnerTag = quarantineTag,
+                    files = listOf(legacyHistoryFile, historyDir),
+                ) ?: quarantinedIdentityDir
+                rooms.clear()
+                onDiskLineCounts.clear()
+                meta = HistoryStoreMeta(version = 2, ownerPubkey = normalizedOwnerPubkey)
+                persistMeta()
+                return
+            }
+        }
+
+        if (hasHistoryDir) {
+            loadShardedDirectory()
+            if (normalizedOwnerPubkey != null && meta.ownerPubkey == null) {
+                meta = meta.copy(ownerPubkey = normalizedOwnerPubkey)
+                persistMeta()
+            }
+        } else if (hasLegacyFile && normalizedOwnerPubkey == null) {
+            // Legacy unowned mode (unit tests without ownerPubkey): migrate legacy JSON into shards
+            // or recover cleanly to empty on corruption.
+            loadLegacyFileUnowned()
+        }
+    }
+
+    private fun evaluateIdentityQuarantineTag(
+        expectedOwner: String,
+        hasLegacyFile: Boolean,
+        hasHistoryDir: Boolean,
+    ): String? {
+        if (hasLegacyFile) {
+            if (!Files.isRegularFile(legacyHistoryFile, LinkOption.NOFOLLOW_LINKS)) {
+                return "invalid-legacy-history"
+            }
+            val legacyNonEmpty = runCatching {
+                val raw = Files.readString(legacyHistoryFile, StandardCharsets.UTF_8)
+                val parsed = json.decodeFromString<LegacyPersistedMessageHistory>(raw)
+                parsed.rooms.values.any { it.isNotEmpty() }
+            }.getOrElse { true } // Corrupt/unreadable legacy history fails closed under identity binding.
+            if (legacyNonEmpty) {
+                return "unproven-history"
+            }
+            // Empty legacy shell: safe to remove quietly.
+            runCatching { Files.deleteIfExists(legacyHistoryFile) }
+        }
+
+        if (!hasHistoryDir) return null
+
+        val persistedMeta = readMetaOrNull()
+        val persistedOwner = persistedMeta?.ownerPubkey?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+        if (persistedOwner != null) {
+            return if (persistedOwner != expectedOwner) persistedOwner.take(16) else null
+        }
+
+        // No authoritative owner_pubkey in meta.json: fail closed if any shard file or corrupt meta exists.
+        val hasAnyShard = listShardFiles().isNotEmpty()
+        val hasMetaFile = Files.exists(metaFile, LinkOption.NOFOLLOW_LINKS)
+        if (hasAnyShard || (hasMetaFile && persistedMeta == null)) {
+            return "unproven-history"
+        }
+        return null
+    }
+
+    private fun readMetaOrNull(): HistoryStoreMeta? {
+        if (!Files.exists(metaFile, LinkOption.NOFOLLOW_LINKS)) return null
+        if (!Files.isRegularFile(metaFile, LinkOption.NOFOLLOW_LINKS)) return null
         return runCatching {
-            json.decodeFromString<PersistedMessageHistory>(Files.readString(historyFile))
+            json.decodeFromString<HistoryStoreMeta>(Files.readString(metaFile, StandardCharsets.UTF_8))
+        }.getOrNull()
+    }
+
+    private fun listShardFiles(): List<Path> {
+        if (!Files.isDirectory(historyDir, LinkOption.NOFOLLOW_LINKS)) return emptyList()
+        return Files.list(historyDir).use { stream ->
+            stream
+                .filter { p ->
+                    val name = p.fileName?.toString() ?: ""
+                    name.endsWith(".jsonl") && !name.startsWith(".")
+                }
+                .toList()
+        }
+    }
+
+    private fun loadShardedDirectory() {
+        val loadedMeta = readMetaOrNull()
+        meta = loadedMeta ?: HistoryStoreMeta(version = 2, ownerPubkey = normalizedOwnerPubkey)
+        val now = nowSeconds()
+        for (shard in listShardFiles()) {
+            if (Files.isSymbolicLink(shard) || !Files.isRegularFile(shard, LinkOption.NOFOLLOW_LINKS)) {
+                continue
+            }
+            val fileName = shard.fileName.toString()
+            val roomKey = fileName.removeSuffix(".jsonl").lowercase()
+            if (sanitizeRoomKey(roomKey) == null) continue
+
+            val parsedByEventId = LinkedHashMap<String, BridgeStoredMessage>()
+            var rawLineCount = 0
+            var hadExpiredOrCorrupt = false
+            val lines = runCatching { Files.readAllLines(shard, StandardCharsets.UTF_8) }
+                .getOrElse { err ->
+                    logger.w("Recovering from unreadable history shard $fileName (${err::class.simpleName ?: "Exception"})")
+                    runCatching { Files.deleteIfExists(shard) }
+                    continue
+                }
+            for (line in lines) {
+                val trimmed = line.trim()
+                if (trimmed.isEmpty()) continue
+                rawLineCount += 1
+                val msg = runCatching { json.decodeFromString<BridgeStoredMessage>(trimmed) }.getOrNull()
+                if (msg == null) {
+                    hadExpiredOrCorrupt = true
+                    continue
+                }
+                if (isExpired(msg, now)) {
+                    hadExpiredOrCorrupt = true
+                    continue
+                }
+                val eventKey = msg.eventId.trim().lowercase()
+                if (eventKey.isEmpty()) {
+                    hadExpiredOrCorrupt = true
+                    continue
+                }
+                parsedByEventId[eventKey] = msg.copy(roomId = roomKey, eventId = eventKey)
+            }
+
+            val retained = parsedByEventId.values
+                .sortedBy { it.createdAt }
+                .takeLast(maxMessagesPerRoom)
+                .toMutableList()
+            if (retained.isEmpty()) {
+                if (rawLineCount > 0 || hadExpiredOrCorrupt) {
+                    runCatching { Files.deleteIfExists(shard) }
+                }
+                continue
+            }
+            rooms[roomKey] = retained
+            onDiskLineCounts[roomKey] = rawLineCount
+            if (hadExpiredOrCorrupt || rawLineCount > compactionThreshold()) {
+                rewriteRoomShard(roomKey, retained)
+            }
+        }
+        enforceRoomCapLocked(protectedRoomKey = null, activeRoomIds = emptySet())
+    }
+
+    private fun loadLegacyFileUnowned() {
+        if (!Files.isRegularFile(legacyHistoryFile, LinkOption.NOFOLLOW_LINKS)) {
+            throw IllegalStateException("Message history path is not a regular file: $legacyHistoryFile")
+        }
+        val legacy = runCatching {
+            json.decodeFromString<LegacyPersistedMessageHistory>(
+                Files.readString(legacyHistoryFile, StandardCharsets.UTF_8),
+            )
         }.getOrElse { err ->
             logger.w("Recovering from corrupt disposable message-history.json (${err::class.simpleName ?: "Exception"})")
-            PersistedMessageHistory()
+            return
+        }
+        val now = nowSeconds()
+        for ((rawRoomKey, msgs) in legacy.rooms) {
+            val roomKey = sanitizeRoomKey(rawRoomKey) ?: continue
+            val retained = msgs
+                .asSequence()
+                .filterNot { isExpired(it, now) }
+                .sortedBy { it.createdAt }
+                .toList()
+                .takeLast(maxMessagesPerRoom)
+                .toMutableList()
+            if (retained.isNotEmpty()) {
+                rooms[roomKey] = retained
+                rewriteRoomShard(roomKey, retained)
+            }
+        }
+        enforceRoomCapLocked(protectedRoomKey = null, activeRoomIds = emptySet())
+    }
+
+    private fun ensureHistoryDir() {
+        if (Files.exists(historyDir, LinkOption.NOFOLLOW_LINKS)) {
+            if (Files.isSymbolicLink(historyDir)) {
+                throw IllegalStateException("Message history directory is a symbolic link: $historyDir")
+            }
+            if (!Files.isDirectory(historyDir, LinkOption.NOFOLLOW_LINKS)) {
+                throw IllegalStateException("Message history path is not a directory: $historyDir")
+            }
+        } else {
+            runCatching {
+                Files.createDirectories(
+                    historyDir,
+                    PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")),
+                )
+            }.onFailure {
+                Files.createDirectories(historyDir)
+            }
+        }
+        runCatching {
+            Files.setPosixFilePermissions(historyDir, PosixFilePermissions.fromString("rwx------"))
         }
     }
 
-    private fun persist(nextState: PersistedMessageHistory) {
-        onBeforePersist?.invoke()
+    private fun persistMeta() {
+        ensureHistoryDir()
+        val encoded = json.encodeToString(meta)
         BridgeDurableFiles.atomicWriteDurable(
-            dir = stateDir,
-            target = historyFile,
-            tmpPrefix = ".message-history.",
-            content = json.encodeToString(nextState),
+            dir = historyDir,
+            target = metaFile,
+            tmpPrefix = ".meta.",
+            content = encoded,
         )
-        state = nextState
+    }
+
+    private fun ensureMetaWritten() {
+        if (!Files.exists(metaFile, LinkOption.NOFOLLOW_LINKS)) {
+            persistMeta()
+        }
+    }
+
+    private fun compactionThreshold(): Int =
+        (maxMessagesPerRoom * COMPACTION_MULTIPLIER).coerceAtLeast(maxMessagesPerRoom + 1)
+
+    private fun appendRoomLine(roomKey: String, line: String) {
+        onBeforePersist?.invoke()
+        ensureHistoryDir()
+        ensureMetaWritten()
+        val shard = shardFileForRoom(roomKey)
+        if (Files.isSymbolicLink(shard)) {
+            throw IllegalStateException("History shard is a symbolic link: $shard")
+        }
+        val bytes = (line + "\n").toByteArray(StandardCharsets.UTF_8)
+        val openOptions = setOf(
+            StandardOpenOption.CREATE,
+            StandardOpenOption.WRITE,
+            StandardOpenOption.APPEND,
+            LinkOption.NOFOLLOW_LINKS,
+        )
+        val channel = try {
+            FileChannel.open(
+                shard,
+                openOptions,
+                PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")),
+            )
+        } catch (_: UnsupportedOperationException) {
+            FileChannel.open(
+                shard,
+                StandardOpenOption.CREATE,
+                StandardOpenOption.WRITE,
+                StandardOpenOption.APPEND,
+            )
+        }
+        channel.use { ch ->
+            runCatching {
+                Files.setPosixFilePermissions(shard, PosixFilePermissions.fromString("rw-------"))
+            }
+            val buffer = ByteBuffer.wrap(bytes)
+            while (buffer.hasRemaining()) {
+                ch.write(buffer)
+            }
+        }
+        lastWriteBytesForTest = bytes.size
+        onDiskLineCounts[roomKey] = (onDiskLineCounts[roomKey] ?: 0) + 1
+    }
+
+    private fun rewriteRoomShard(roomKey: String, messages: List<BridgeStoredMessage>) {
+        onBeforePersist?.invoke()
+        val shard = shardFileForRoom(roomKey)
+        if (messages.isEmpty()) {
+            runCatching { Files.deleteIfExists(shard) }
+            onDiskLineCounts.remove(roomKey)
+            lastWriteBytesForTest = 0
+            return
+        }
+        ensureHistoryDir()
+        ensureMetaWritten()
+        val content = buildString {
+            for (msg in messages) {
+                append(json.encodeToString(msg))
+                append('\n')
+            }
+        }
+        BridgeDurableFiles.atomicWriteDurable(
+            dir = historyDir,
+            target = shard,
+            tmpPrefix = ".room-$roomKey.",
+            content = content,
+        )
+        lastWriteBytesForTest = content.toByteArray(StandardCharsets.UTF_8).size
+        onDiskLineCounts[roomKey] = messages.size
+        compactionCountForTest += 1
+    }
+
+    private fun purgeExpiredInRoom(roomKey: String, nowEpochSec: Long): Boolean {
+        val list = rooms[roomKey] ?: return false
+        val before = list.size
+        list.removeAll { isExpired(it, nowEpochSec) }
+        if (list.size == before) return false
+        if (list.isEmpty()) {
+            rooms.remove(roomKey)
+            rewriteRoomShard(roomKey, emptyList())
+        } else {
+            rewriteRoomShard(roomKey, list)
+        }
+        return true
+    }
+
+    private fun enforceRoomCapLocked(protectedRoomKey: String?, activeRoomIds: Set<String>) {
+        if (rooms.size <= maxRooms) return
+        val activeLower = activeRoomIds.mapTo(HashSet()) { it.lowercase() }
+        while (rooms.size > maxRooms) {
+            val evictKey = rooms.entries
+                .asSequence()
+                .filter { it.key != protectedRoomKey }
+                .sortedWith(
+                    compareBy<Map.Entry<String, MutableList<BridgeStoredMessage>>> { it.key in activeLower }
+                        .thenBy { it.value.lastOrNull()?.createdAt ?: Long.MIN_VALUE }
+                        .thenBy { it.key },
+                )
+                .firstOrNull()
+                ?.key
+                ?: break
+            rooms.remove(evictKey)
+            onDiskLineCounts.remove(evictKey)
+            runCatching { Files.deleteIfExists(shardFileForRoom(evictKey)) }
+        }
     }
 
     fun record(
         message: BridgeStoredMessage,
         activeRoomIds: Set<String> = emptySet(),
+        nowEpochSec: Long = nowSeconds(),
     ): Boolean {
-        val roomKey = message.roomId.trim().lowercase()
+        val roomKey = sanitizeRoomKey(message.roomId) ?: return false
         val eventKey = message.eventId.trim().lowercase()
-        if (roomKey.isEmpty() || eventKey.isEmpty()) return false
+        if (eventKey.isEmpty()) return false
 
-        val existing = state.rooms[roomKey].orEmpty()
-        if (existing.any { it.eventId.equals(eventKey, ignoreCase = true) }) {
+        // Reject already-expired messages before mutating memory or disk (M5).
+        if (isExpired(message, nowEpochSec)) {
+            purgeExpiredInRoom(roomKey, nowEpochSec)
             return false
         }
 
-        val boundedText = truncateTextToMaxBytes(message.text, maxStoredTextChars, MAX_STORED_TEXT_UTF8_BYTES)
-        val normalized = message.copy(
-            roomId = roomKey,
-            routingId = message.routingId.trim().lowercase(),
-            eventId = eventKey,
-            senderPubkey = message.senderPubkey.trim().lowercase(),
-            text = boundedText,
-            threadRootEventId = message.threadRootEventId?.trim()?.lowercase()?.ifEmpty { null },
-            replyToEventId = message.replyToEventId?.trim()?.lowercase()?.ifEmpty { null },
-            noticeKind = message.noticeKind?.trim()?.lowercase()?.ifEmpty { null },
-        )
-
-        val updatedRoom = (existing + normalized)
-            .sortedBy { it.createdAt }
-            .takeLast(maxMessagesPerRoom)
-
-        val nextRooms = LinkedHashMap(state.rooms)
-        nextRooms[roomKey] = updatedRoom
-
-        if (nextRooms.size > maxRooms) {
-            val activeLower = activeRoomIds.mapTo(HashSet()) { it.lowercase() }
-            while (nextRooms.size > maxRooms) {
-                val evictKey = nextRooms.entries
-                    .asSequence()
-                    .filter { it.key != roomKey }
-                    .sortedWith(
-                        compareBy<Map.Entry<String, List<BridgeStoredMessage>>> { it.key in activeLower }
-                            .thenBy { it.value.lastOrNull()?.createdAt ?: Long.MIN_VALUE }
-                            .thenBy { it.key },
-                    )
-                    .firstOrNull()
-                    ?.key
-                    ?: break
-                nextRooms.remove(evictKey)
+        val existing = rooms[roomKey]
+        var expiredPurged = false
+        if (existing != null) {
+            val before = existing.size
+            existing.removeAll { isExpired(it, nowEpochSec) }
+            expiredPurged = existing.size != before
+            if (existing.any { it.eventId.equals(eventKey, ignoreCase = true) }) {
+                if (expiredPurged) {
+                    if (existing.isEmpty()) {
+                        rooms.remove(roomKey)
+                        rewriteRoomShard(roomKey, emptyList())
+                    } else {
+                        rewriteRoomShard(roomKey, existing)
+                    }
+                }
+                return false
             }
         }
 
-        persist(state.copy(rooms = nextRooms))
+        val normalized = normalizeAndBoundMessage(message, roomKey, eventKey)
+        val serializedLine = json.encodeToString(normalized)
+
+        val currentList = existing ?: mutableListOf()
+        val lastTimestamp = currentList.lastOrNull()?.createdAt ?: Long.MIN_VALUE
+        val inOrder = normalized.createdAt >= lastTimestamp
+
+        val nextList = if (inOrder) {
+            (currentList + normalized).takeLast(maxMessagesPerRoom).toMutableList()
+        } else {
+            (currentList + normalized).sortedBy { it.createdAt }.takeLast(maxMessagesPerRoom).toMutableList()
+        }
+
+        // If an out-of-order message is older than the retained ring buffer window, drop it
+        // without touching disk (unless we also need to persist expired-message purges).
+        val retainedNew = nextList.any { it.eventId == eventKey }
+        if (!retainedNew) {
+            if (expiredPurged) {
+                if (currentList.isEmpty()) {
+                    rooms.remove(roomKey)
+                    rewriteRoomShard(roomKey, emptyList())
+                } else {
+                    rewriteRoomShard(roomKey, currentList)
+                }
+            }
+            return false
+        }
+
+        // Out-of-order messages still append in O(1) because loadShardedDirectory() sorts by
+        // createdAt on reload; only expired purges or hitting the 2x line threshold trigger a
+        // single-room compaction rewrite. This prevents backdated messages from causing O(N) churn.
+        val projectedDiskLines = (onDiskLineCounts[roomKey] ?: 0) + 1
+        val needsCompaction = expiredPurged || projectedDiskLines >= compactionThreshold()
+
+        if (needsCompaction) {
+            rewriteRoomShard(roomKey, nextList)
+        } else {
+            appendRoomLine(roomKey, serializedLine)
+        }
+        rooms[roomKey] = nextList
+        enforceRoomCapLocked(protectedRoomKey = roomKey, activeRoomIds = activeRoomIds)
         return true
     }
 
     fun deleteRoom(roomId: HexKey) {
-        val roomKey = roomId.trim().lowercase()
-        if (roomKey !in state.rooms) return
-        persist(state.copy(rooms = state.rooms - roomKey))
+        val roomKey = sanitizeRoomKey(roomId) ?: return
+        val hadInMemory = rooms.remove(roomKey) != null
+        val shard = shardFileForRoom(roomKey)
+        if (!hadInMemory && !Files.exists(shard, LinkOption.NOFOLLOW_LINKS)) return
+        onBeforePersist?.invoke()
+        onDiskLineCounts.remove(roomKey)
+        runCatching { Files.deleteIfExists(shard) }
     }
 
     fun query(
@@ -181,15 +589,19 @@ class BridgeMessageHistoryStore(
         since: Long? = null,
         limit: Int = DEFAULT_QUERY_LIMIT,
         includeNotices: Boolean = true,
+        nowEpochSec: Long = nowSeconds(),
     ): BridgeMessageHistoryQueryResult {
-        val roomKey = roomId.trim().lowercase()
+        val roomKey = sanitizeRoomKey(roomId)
+            ?: return BridgeMessageHistoryQueryResult(messages = emptyList(), truncated = false)
+        purgeExpiredInRoom(roomKey, nowEpochSec)
         val normThread = threadRootEventId?.trim()?.lowercase()?.ifEmpty { null }
         val boundedLimit = limit.coerceIn(1, MAX_QUERY_LIMIT)
-        val raw = state.rooms[roomKey].orEmpty()
+        val raw = rooms[roomKey].orEmpty()
         if (raw.isEmpty()) {
             return BridgeMessageHistoryQueryResult(messages = emptyList(), truncated = false)
         }
         val filtered = raw.filter { msg ->
+            if (isExpired(msg, nowEpochSec)) return@filter false
             if (normThread != null && msg.threadRootEventId != normThread && msg.eventId != normThread) {
                 return@filter false
             }
@@ -208,13 +620,58 @@ class BridgeMessageHistoryStore(
         )
     }
 
+    private fun normalizeAndBoundMessage(
+        message: BridgeStoredMessage,
+        roomKey: String,
+        eventKey: String,
+    ): BridgeStoredMessage {
+        var textBudgetChars = maxStoredTextChars
+        var textBudgetBytes = MAX_STORED_TEXT_UTF8_BYTES
+        var candidate = message.copy(
+            roomId = roomKey,
+            routingId = message.routingId.trim().lowercase(),
+            eventId = eventKey,
+            senderPubkey = message.senderPubkey.trim().lowercase(),
+            text = truncateTextToMaxBytes(message.text, textBudgetChars, textBudgetBytes),
+            threadRootEventId = message.threadRootEventId?.trim()?.lowercase()?.ifEmpty { null },
+            replyToEventId = message.replyToEventId?.trim()?.lowercase()?.ifEmpty { null },
+            noticeKind = message.noticeKind?.trim()?.lowercase()?.ifEmpty { null },
+        )
+        // Enforce a hard serialized JSON byte ceiling so JSON escaping (e.g. control chars `\u0001`)
+        // cannot amplify a single record beyond MAX_STORED_RECORD_JSON_BYTES (M7).
+        while (json.encodeToString(candidate).toByteArray(StandardCharsets.UTF_8).size > MAX_STORED_RECORD_JSON_BYTES &&
+            textBudgetChars > 16
+        ) {
+            textBudgetChars = (textBudgetChars / 2).coerceAtLeast(16)
+            textBudgetBytes = (textBudgetBytes / 2).coerceAtLeast(16)
+            candidate = candidate.copy(
+                text = truncateTextToMaxBytes(message.text, textBudgetChars, textBudgetBytes),
+            )
+        }
+        return candidate
+    }
+
     companion object {
+        internal const val HISTORY_DIR_NAME = "message-history"
+        internal const val META_FILE_NAME = "meta.json"
+        internal const val LEGACY_HISTORY_FILE_NAME = "message-history.json"
         internal const val MAX_ROOMS = 64
         internal const val MAX_MESSAGES_PER_ROOM = 500
+        internal const val COMPACTION_MULTIPLIER = 2
         internal const val MAX_STORED_TEXT_CHARS = 8_192
         internal const val MAX_STORED_TEXT_UTF8_BYTES = 16_384
+        internal const val MAX_STORED_RECORD_JSON_BYTES = 20_480
         internal const val DEFAULT_QUERY_LIMIT = 50
         internal const val MAX_QUERY_LIMIT = 200
+        private val SAFE_ROOM_KEY_REGEX = Regex("^[a-z0-9_-]{1,128}$")
+
+        private fun sanitizeRoomKey(raw: String): String? {
+            val normalized = raw.trim().lowercase()
+            return normalized.takeIf { SAFE_ROOM_KEY_REGEX.matches(it) }
+        }
+
+        private fun isExpired(msg: BridgeStoredMessage, nowEpochSec: Long): Boolean =
+            msg.expiresAt != null && msg.expiresAt <= nowEpochSec
 
         private fun truncateTextToMaxBytes(text: String, maxChars: Int, maxUtf8Bytes: Int): String {
             val charBounded = if (text.length > maxChars) text.take(maxChars - 1) + "…" else text

@@ -8,8 +8,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
+import mobi.giza.compose.extensions.QuartzLogRedaction
 
 fun main(args: Array<String>) {
+    QuartzLogRedaction.install()
     var profilesRoot = Path.of("/var/lib/hermes-profiles")
     var socketPath = Path.of("/run/giza-agent-bridge/bridge.sock")
 

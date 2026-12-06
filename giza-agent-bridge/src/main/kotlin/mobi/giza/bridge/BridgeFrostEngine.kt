@@ -24,6 +24,7 @@ import fr.acinq.secp256k1.ChilldkgFault
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import mobi.giza.compose.extensions.parseEventQuietlyOrNull
 
 @Serializable
 data class BridgeFrostNotification(
@@ -317,7 +318,7 @@ class BridgeFrostEngine(
         // senders or expired entries can never mutate or terminally fail the session.
         if (rumor.kind == BridgeFrostProtocol.DKG_PROPOSAL) {
             for (pending in store.takePendingDkg(sessionId)) {
-                val ev = Event.fromJsonOrNull(pending.eventJson) ?: continue
+                val ev = parseEventQuietlyOrNull(pending.eventJson) ?: continue
                 val pendingSender = ev.pubKey.lowercase()
                 if (!isAuthorizedPeer(pendingSender)) {
                     logger.w(
@@ -754,7 +755,7 @@ class BridgeFrostEngine(
 
     private suspend fun broadcastFrostProposal(session: StoredFrostSession, key: StoredDkgSession) {
         val unsignedEvents = session.items.map { item ->
-            Event.fromJsonOrNull(item.unsignedEventJson)
+            parseEventQuietlyOrNull(item.unsignedEventJson)
                 ?: error("Corrupt unsigned event JSON for ${item.eventId}")
         }
         broadcastFrost(
@@ -852,7 +853,7 @@ class BridgeFrostEngine(
 
         if (rumor.kind == BridgeFrostProtocol.FROST_PROPOSAL) {
             for (pending in store.takePendingFrost(sessionId)) {
-                val ev = Event.fromJsonOrNull(pending.eventJson) ?: continue
+                val ev = parseEventQuietlyOrNull(pending.eventJson) ?: continue
                 val pendingSender = ev.pubKey.lowercase()
                 if (!isAuthorizedPeer(pendingSender)) {
                     logger.w(
@@ -960,7 +961,7 @@ class BridgeFrostEngine(
             existing.dkgSessionId == key.id &&
                 existing.stage == BridgeFrostStage.COMPLETE &&
                 existing.items.any { item ->
-                    Event.fromJsonOrNull(item.unsignedEventJson)?.kind == BridgeFrostProtocol.GROUP_KEY_STATE_KIND
+                    parseEventQuietlyOrNull(item.unsignedEventJson)?.kind == BridgeFrostProtocol.GROUP_KEY_STATE_KIND
                 }
         }
         val autoVouched = !hasCompletedKeyState &&
@@ -1312,7 +1313,7 @@ class BridgeFrostEngine(
     private suspend fun completeFrost(session: StoredFrostSession) {
         val signedEvents = session.items.map { item ->
             val sigHex = item.signature ?: error("Missing signature on item ${item.eventId}")
-            val unsigned = Event.fromJsonOrNull(item.unsignedEventJson)
+            val unsigned = parseEventQuietlyOrNull(item.unsignedEventJson)
                 ?: error("Corrupt unsigned event JSON for ${item.eventId}")
             val verified = Nip01Crypto.verify(
                 signature = sigHex.hexToByteArray(),

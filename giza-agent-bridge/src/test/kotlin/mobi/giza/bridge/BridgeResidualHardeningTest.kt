@@ -401,7 +401,7 @@ class BridgeResidualHardeningTest {
             assertTrue(Files.isDirectory(quarantineDir))
             assertTrue(Files.isRegularFile(quarantineDir.resolve("bridge-state.json")))
             assertTrue(Files.isRegularFile(quarantineDir.resolve("frost-state.json")))
-            assertTrue(Files.isRegularFile(quarantineDir.resolve("message-history.json")))
+            assertTrue(Files.isDirectory(quarantineDir.resolve(BridgeMessageHistoryStore.HISTORY_DIR_NAME)))
             assertTrue(newEngine.frostStore.allDkg().isEmpty(), "Old-identity DKG sessions must not leak into new identity")
             assertTrue(
                 newEngine.historyStore.query("11".repeat(32), limit = 10).messages.isEmpty(),
@@ -1067,7 +1067,7 @@ class BridgeResidualHardeningTest {
                 val newPub = newKey.pubKey.toHexKey().lowercase()
                 val siblingFiles = listOf(
                     tempDir.resolve("frost-state.json"),
-                    tempDir.resolve("message-history.json"),
+                    tempDir.resolve(BridgeMessageHistoryStore.HISTORY_DIR_NAME),
                 )
 
                 // Simulate crash right at `crashStage` during quarantine.
@@ -1108,13 +1108,16 @@ class BridgeResidualHardeningTest {
                     "inbound-delivery-state.json",
                     "inbound-outbox.json",
                     "frost-state.json",
-                    "message-history.json",
                 )) {
                     assertTrue(
                         Files.isRegularFile(qDir.resolve(expected)),
                         "Expected $expected in quarantine dir after resuming crash at $crashStage",
                     )
                 }
+                assertTrue(
+                    Files.isDirectory(qDir.resolve(BridgeMessageHistoryStore.HISTORY_DIR_NAME)),
+                    "Expected ${BridgeMessageHistoryStore.HISTORY_DIR_NAME} in quarantine dir after resuming crash at $crashStage",
+                )
                 assertTrue(
                     restarted.stateStore.pendingInboundDeliveries().isEmpty(),
                     "Old inbound-outbox.json must NEVER be imported after crash at $crashStage",

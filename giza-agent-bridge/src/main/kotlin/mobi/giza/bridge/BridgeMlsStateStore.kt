@@ -20,6 +20,7 @@ import java.nio.file.Path
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import mobi.giza.compose.extensions.parseEventQuietlyOrNull
 
 @Serializable
 data class StoredKeyPackageBundle(
@@ -48,7 +49,7 @@ data class StoredKeyPackageBundle(
             return false
         }
         if (signedEventJson != null) {
-            val ev = Event.fromJsonOrNull(signedEventJson) ?: return false
+            val ev = parseEventQuietlyOrNull(signedEventJson) ?: return false
             if (ev.kind != KeyPackageEvent.KIND) return false
             if (!ev.pubKey.equals(expected, ignoreCase = true)) return false
             if (!ev.verify()) return false
@@ -72,7 +73,7 @@ data class StoredKeyPackageBundle(
     internal fun inferredOwnerPubkey(): String? {
         ownerPubkey?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }?.let { return it }
         signedEventJson?.let { raw ->
-            Event.fromJsonOrNull(raw)?.pubKey?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }?.let { return it }
+            parseEventQuietlyOrNull(raw)?.pubKey?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }?.let { return it }
         }
         return extractMlsCredentialPubkeyHex()
     }
@@ -289,9 +290,21 @@ class BridgeMlsStateStore(
                 for (p in deliveryState.approvalPrompts) put(p.promptEventId.lowercase(), p)
             }.values.toList()
 
+            val embeddedExpiryByPromptId = state.pendingPublishes
+                .mapNotNull { it.approvalPrompt }
+                .associate { it.promptEventId.lowercase() to it.expiresAt }
+            val promptExpiryById = mergedPrompts.associate { it.promptEventId.lowercase() to it.expiresAt }
             val mergedTombstones = LinkedHashMap(deliveryState.settledApprovalTombstones).apply {
                 for (p in mergedPrompts) {
                     if (p.settled) putIfAbsent(p.promptEventId.lowercase(), p.expiresAt)
+                }
+                for (delivery in mergedDeliveries) {
+                    val promptId = delivery.approvalReply?.promptEventId?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+                        ?: continue
+                    val expiresAt = promptExpiryById[promptId]
+                        ?: embeddedExpiryByPromptId[promptId]
+                        ?: Long.MAX_VALUE
+                    putIfAbsent(promptId, expiresAt)
                 }
             }
 
@@ -379,7 +392,7 @@ class BridgeMlsStateStore(
             pending.approvalPrompt?.agentPubkey?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }?.let {
                 observedOwners += it
             }
-            val ev = Event.fromJsonOrNull(pending.eventJson) ?: continue
+            val ev = parseEventQuietlyOrNull(pending.eventJson) ?: continue
             if (ev.kind == KeyPackageEvent.KIND || ev.kind == BridgePrReviewAttestation.KIND) {
                 ev.pubKey.trim().lowercase().takeIf { it.isNotEmpty() }?.let { observedOwners += it }
             }
@@ -403,14 +416,34 @@ class BridgeMlsStateStore(
     fun ownerPubkey(): String? = state.ownerPubkey
 
     private fun backfillSettledApprovalTombstones() {
-        val missing = deliveryState.approvalPrompts
-            .filter { it.settled && it.promptEventId.lowercase() !in deliveryState.settledApprovalTombstones }
-        if (missing.isEmpty()) return
         val nextTombstones = LinkedHashMap(deliveryState.settledApprovalTombstones)
-        for (prompt in missing) {
-            nextTombstones[prompt.promptEventId.lowercase()] = prompt.expiresAt
+        var changed = false
+        val promptExpiryById = deliveryState.approvalPrompts.associate { it.promptEventId.lowercase() to it.expiresAt }
+        val embeddedExpiryByPromptId = state.pendingPublishes
+            .mapNotNull { it.approvalPrompt }
+            .associate { it.promptEventId.lowercase() to it.expiresAt }
+        for (prompt in deliveryState.approvalPrompts) {
+            val id = prompt.promptEventId.lowercase()
+            if (prompt.settled && id !in nextTombstones) {
+                nextTombstones[id] = prompt.expiresAt
+                changed = true
+            }
         }
-        commitDeliveryState(deliveryState.copy(settledApprovalTombstones = nextTombstones))
+        // Also derive settlement tombstones from persisted settled approval deliveries so a
+        // pre-tombstone evicted prompt can never be resurrected when its delivery evidence exists.
+        for (delivery in deliveryState.pendingInboundDeliveries) {
+            val promptId = delivery.approvalReply?.promptEventId?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+                ?: continue
+            if (promptId !in nextTombstones) {
+                nextTombstones[promptId] = promptExpiryById[promptId]
+                    ?: embeddedExpiryByPromptId[promptId]
+                    ?: Long.MAX_VALUE
+                changed = true
+            }
+        }
+        if (changed) {
+            commitDeliveryState(deliveryState.copy(settledApprovalTombstones = nextTombstones))
+        }
     }
 
     /**
@@ -418,29 +451,50 @@ class BridgeMlsStateStore(
      * `StoredOutboundPublish.approvalPrompt`) and the subsequent `inbound-delivery-state.json`
      * write so a replayed approval prompt on restart always has a live [StoredApprovalPrompt]
      * available to settle replies — while NEVER resurrecting a prompt that has already been
-     * settled (tracked via durable `settledApprovalTombstones` independent of history trimming).
+     * settled (tracked via durable `settledApprovalTombstones` + settled delivery evidence) or
+     * a legacy unclassified (`outboundSchemaVersion < 2`) embedded prompt whose pre-upgrade
+     * settlement cannot be disproven.
      */
     private fun reconcilePendingOutboundApprovalPrompts() {
-        val embeddedPrompts = state.pendingPublishes.mapNotNull { it.approvalPrompt }
-        if (embeddedPrompts.isEmpty()) return
+        val rowsWithPrompts = state.pendingPublishes.filter { it.approvalPrompt != null }
+        if (rowsWithPrompts.isEmpty()) return
         val now = TimeUtils.now()
         val settledIds = HashSet<String>(deliveryState.settledApprovalTombstones.keys).apply {
             for (p in deliveryState.approvalPrompts) {
                 if (p.settled) add(p.promptEventId.lowercase())
             }
+            for (d in deliveryState.pendingInboundDeliveries) {
+                d.approvalReply?.promptEventId?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }?.let { add(it) }
+            }
         }
-        val staleEmbeddedIds = embeddedPrompts
-            .map { it.promptEventId.lowercase() }
-            .filter { it in settledIds }
+        val legacyUnclassifiedPromptIds = rowsWithPrompts
+            .filter { it.outboundSchemaVersion < StoredOutboundPublish.OUTBOUND_SCHEMA_VERSION_CLASSIFIED }
+            .mapNotNull { it.approvalPrompt?.promptEventId?.lowercase() }
             .toSet()
-        if (staleEmbeddedIds.isNotEmpty()) {
-            clearPendingOutboundApprovalPrompts(staleEmbeddedIds)
+        val clearEmbeddedIds = rowsWithPrompts
+            .mapNotNull { it.approvalPrompt?.promptEventId?.lowercase() }
+            .filter { it in settledIds || it in legacyUnclassifiedPromptIds }
+            .toSet()
+        if (clearEmbeddedIds.isNotEmpty()) {
+            clearPendingOutboundApprovalPrompts(clearEmbeddedIds)
+        }
+        if (legacyUnclassifiedPromptIds.isNotEmpty()) {
+            // Fail closed on legacy pre-tombstone embedded prompts whose prior settlement cannot
+            // be disproven: strip any matching unsettled prompt before inbound subscriptions open.
+            for (legacyPromptId in legacyUnclassifiedPromptIds) {
+                if (legacyPromptId !in settledIds) {
+                    removeUnsettledApprovalPrompt(legacyPromptId)
+                }
+            }
         }
         val existingIds = deliveryState.approvalPrompts.mapTo(HashSet()) { it.promptEventId.lowercase() }
-        val missing = embeddedPrompts.filter { prompt ->
-            val id = prompt.promptEventId.lowercase()
-            id !in settledIds && id !in existingIds && now < prompt.expiresAt
-        }
+        val missing = rowsWithPrompts
+            .filter { it.outboundSchemaVersion >= StoredOutboundPublish.OUTBOUND_SCHEMA_VERSION_CLASSIFIED }
+            .mapNotNull { it.approvalPrompt }
+            .filter { prompt ->
+                val id = prompt.promptEventId.lowercase()
+                id !in settledIds && id !in legacyUnclassifiedPromptIds && id !in existingIds && now < prompt.expiresAt
+            }
         if (missing.isEmpty()) return
         var merged = deliveryState.approvalPrompts
         for (prompt in missing) {
@@ -687,7 +741,7 @@ class BridgeMlsStateStore(
     internal fun isEffectiveProtocolEvent(item: StoredOutboundPublish): Boolean {
         if (item.isProtocolEvent) return true
         // Legacy pre-upgrade rows lacked `is_protocol_event`; classify unambiguous protocol kinds.
-        val kind = com.vitorpamplona.quartz.nip01Core.core.Event.fromJsonOrNull(item.eventJson)?.kind
+        val kind = parseEventQuietlyOrNull(item.eventJson)?.kind
             ?: return false
         return kind == com.vitorpamplona.quartz.nip59Giftwrap.wraps.GiftWrapEvent.KIND ||
             kind in BridgeFrostProtocol.PUBLIC_PUBLISH_KINDS ||
@@ -862,7 +916,10 @@ class BridgeMlsStateStore(
     fun isApprovalPromptSettled(promptEventId: HexKey): Boolean {
         val id = promptEventId.lowercase()
         return id in deliveryState.settledApprovalTombstones ||
-            deliveryState.approvalPrompts.any { it.settled && it.promptEventId.equals(id, ignoreCase = true) }
+            deliveryState.approvalPrompts.any { it.settled && it.promptEventId.equals(id, ignoreCase = true) } ||
+            deliveryState.pendingInboundDeliveries.any {
+                it.approvalReply?.promptEventId.equals(id, ignoreCase = true)
+            }
     }
 
     fun settledApprovalTombstones(): Map<String, Long> = deliveryState.settledApprovalTombstones
@@ -875,11 +932,14 @@ class BridgeMlsStateStore(
         val referencedByOutbox = state.pendingPublishes
             .mapNotNull { it.approvalPrompt?.promptEventId?.lowercase() }
             .toSet()
+        val referencedByDeliveries = deliveryState.pendingInboundDeliveries
+            .mapNotNull { it.approvalReply?.promptEventId?.trim()?.lowercase()?.takeIf { id -> id.isNotEmpty() } }
+            .toSet()
         val kept = LinkedHashMap<String, Long>(tombstones.size)
         for ((id, expiresAt) in tombstones) {
             // Never drop a settlement tombstone while the prompt is still unexpired or still
-            // referenced by any pending outbound publish row.
-            if (expiresAt > nowEpochSec || id in referencedByOutbox) {
+            // referenced by any pending outbound publish row or pending inbound delivery.
+            if (expiresAt > nowEpochSec || id in referencedByOutbox || id in referencedByDeliveries) {
                 kept[id] = expiresAt
             }
         }

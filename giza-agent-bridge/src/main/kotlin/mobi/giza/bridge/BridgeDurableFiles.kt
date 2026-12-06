@@ -4,6 +4,7 @@ import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
@@ -82,6 +83,15 @@ internal object BridgeDurableFiles {
      * Calling [resumeQuarantineIfPresent] at startup before loading or migrating any store files
      * completes any rotation interrupted by a crash at any prefix of the move list.
      */
+    private fun isQuarantinableEntry(path: Path): Boolean {
+        if (!Files.exists(path, LinkOption.NOFOLLOW_LINKS)) return false
+        if (Files.isSymbolicLink(path)) {
+            throw IllegalStateException("Refusing to quarantine symbolic link: $path")
+        }
+        return Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS) ||
+            Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)
+    }
+
     internal fun quarantineFilesCrashSafe(
         stateDir: Path,
         targetOwnerPubkey: String,
@@ -91,8 +101,8 @@ internal object BridgeDurableFiles {
     ): Path? {
         val fileNames = files.mapNotNull { it.fileName?.toString() }.distinct()
         val hasAnyExisting = fileNames.any { name ->
-            val p = stateDir.resolve(name)
-            Files.exists(p) && Files.isRegularFile(p)
+            val p = stateDir.resolve(name).normalize()
+            p.parent == stateDir.normalize() && isQuarantinableEntry(p)
         }
         if (!hasAnyExisting) return null
 
@@ -172,7 +182,7 @@ internal object BridgeDurableFiles {
         for (fileName in journal.files) {
             val source = stateDir.resolve(fileName).normalize()
             if (source.parent != stateDir.normalize()) continue
-            if (!Files.exists(source) || !Files.isRegularFile(source)) continue
+            if (!isQuarantinableEntry(source)) continue
             val destination = quarantineDir.resolve(fileName)
             try {
                 Files.move(source, destination, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)

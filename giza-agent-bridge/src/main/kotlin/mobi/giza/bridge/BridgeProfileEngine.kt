@@ -56,10 +56,13 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import mobi.giza.compose.extensions.QuartzLogRedaction
 import mobi.giza.compose.extensions.exporterSecret
+import mobi.giza.compose.extensions.parseEventQuietlyOrNull
 import mobi.giza.compose.managers.GovernanceGate
 import mobi.giza.compose.managers.RetainedEpochAppGuard
 import mobi.giza.compose.managers.WelcomeBundleMatch
+import mobi.giza.compose.managers.retentionSeconds
 import mobi.giza.compose.managers.roomDescription
 import mobi.giza.compose.managers.roomId
 import mobi.giza.compose.managers.roomName
@@ -151,20 +154,32 @@ class BridgeProfileEngine(
     private val hostPublicKeyHex: HexKey =
         BridgeFrostProtocol.deriveHostPublicKey(config.privateKeyHex.hexToByteArray()).value.toByteArray().toHexKey()
 
+    init {
+        QuartzLogRedaction.install()
+    }
+
     val stateStore = BridgeMlsStateStore(
         stateDir = config.stateDir,
         ownerPubkey = pubkeyHex,
         quarantineSiblingStateFiles = listOf(
             config.stateDir.resolve("frost-state.json"),
-            config.stateDir.resolve("message-history.json"),
+            config.stateDir.resolve(BridgeMessageHistoryStore.LEGACY_HISTORY_FILE_NAME),
+            config.stateDir.resolve(BridgeMessageHistoryStore.HISTORY_DIR_NAME),
         ),
     )
     val frostStore = BridgeFrostStore(
         stateDir = config.stateDir,
         ownerPubkey = pubkeyHex,
         ownerHostPubkey = hostPublicKeyHex,
+        quarantineSiblingStateFiles = listOf(
+            config.stateDir.resolve(BridgeMessageHistoryStore.LEGACY_HISTORY_FILE_NAME),
+            config.stateDir.resolve(BridgeMessageHistoryStore.HISTORY_DIR_NAME),
+        ),
     )
-    val historyStore = BridgeMessageHistoryStore(config.stateDir)
+    val historyStore = BridgeMessageHistoryStore(
+        stateDir = config.stateDir,
+        ownerPubkey = pubkeyHex,
+    )
     val groupManager = MlsGroupManager(stateStore)
     val inbound = MarmotInboundProcessor(groupManager, KeyPackageRotationManager())
     val outbound = MarmotOutboundProcessor(groupManager)
@@ -236,11 +251,43 @@ class BridgeProfileEngine(
     suspend fun prepareStart(): Pair<BridgeProfileStatus, List<Event>> = mutex.withLock {
         check(!stopped) { "Profile engine ${config.name} has been stopped" }
         ensureRestoredLocked()
+        // Drop legacy unbound ceremony-capable / unclassified outbound rows (and any unsettled
+        // approval prompts they carry) BEFORE installing relay subscriptions so inbound approval
+        // replies cannot race ahead of flushPendingPublishes() cleanup (H1).
+        purgeLegacyUnboundOutboundRowsLocked()
         val events = mutableListOf<Event>()
         events += buildProfileMetadataEventsLocked()
         ensureActiveKeyPackageEventLocked()?.let { events += it }
         refreshSubscriptionsLocked()
         statusLocked() to events
+    }
+
+    private fun purgeLegacyUnboundOutboundRowsLocked() {
+        val pending = stateStore.pendingPublishes()
+        if (pending.isEmpty()) return
+        for (item in pending) {
+            if (item.ceremonyDkgSessionId != null || item.ceremonyFrostSessionId != null) continue
+            val ev = parseEventQuietlyOrNull(item.eventJson)
+            if (ev == null) {
+                stateStore.removePendingPublish(item.eventId)
+                item.approvalPrompt?.let { stateStore.removeUnsettledApprovalPrompt(it.promptEventId) }
+                continue
+            }
+            val isLegacyUnclassifiedGroupEvent =
+                ev.kind == GroupEvent.KIND &&
+                    item.outboundSchemaVersion < StoredOutboundPublish.OUTBOUND_SCHEMA_VERSION_CLASSIFIED
+            val isCeremonyCapableRow = ev.kind == GiftWrapEvent.KIND ||
+                ev.kind in BridgeFrostProtocol.PUBLIC_PUBLISH_KINDS ||
+                (ev.kind == GroupEvent.KIND && (item.isProtocolEvent || isLegacyUnclassifiedGroupEvent))
+            if (isCeremonyCapableRow) {
+                logger.w(
+                    "Purging unbound legacy ceremony-capable event ${item.eventId.take(8)}… before startup " +
+                        "(kind=${ev.kind}, protocol=${item.isProtocolEvent}, schema=${item.outboundSchemaVersion})",
+                )
+                stateStore.removePendingPublish(item.eventId)
+                item.approvalPrompt?.let { stateStore.removeUnsettledApprovalPrompt(it.promptEventId) }
+            }
+        }
     }
 
     private suspend fun <T> withActiveSideEffectOrDefault(default: T, block: suspend () -> T): T {
@@ -400,7 +447,7 @@ class BridgeProfileEngine(
             var accepted = 0
             for (item in persisted) {
                 if (stopped) break
-                val ev = Event.fromJsonOrNull(item.eventJson)
+                val ev = parseEventQuietlyOrNull(item.eventJson)
                 if (ev == null) {
                     mutex.withLock { if (!stopped) stateStore.removePendingPublish(item.eventId) }
                     continue
@@ -527,7 +574,11 @@ class BridgeProfileEngine(
                         if (outcome.acceptedCount > 0 && item.historyMessage != null) {
                             val activeRoomIds = stateStore.allRooms().mapTo(HashSet()) { it.roomId }
                             try {
-                                historyStore.record(item.historyMessage, activeRoomIds = activeRoomIds)
+                                historyStore.record(
+                                    message = item.historyMessage,
+                                    activeRoomIds = activeRoomIds,
+                                    nowEpochSec = TimeUtils.now(),
+                                )
                             } catch (err: Throwable) {
                                 historyRecordFailed = true
                                 logger.w(
@@ -874,7 +925,7 @@ class BridgeProfileEngine(
         }
         val existing = if (!forceRotate) stateStore.activeBundle() else null
         if (existing != null && existing.signedEventJson != null && existing.matchesOwner(pubkeyHex)) {
-            val existingEvent = Event.fromJsonOrNull(existing.signedEventJson)
+            val existingEvent = parseEventQuietlyOrNull(existing.signedEventJson)
             if (existingEvent != null &&
                 existingEvent.kind == KeyPackageEvent.KIND &&
                 existingEvent.pubKey.equals(pubkeyHex, ignoreCase = true) &&
@@ -1020,7 +1071,7 @@ class BridgeProfileEngine(
 
         val sealJson = runCatching { signer.nip44Decrypt(wrapEvent.content, wrapEvent.pubKey) }.getOrNull()
             ?: return null
-        val seal = Event.fromJsonOrNull(sealJson) ?: return null
+        val seal = parseEventQuietlyOrNull(sealJson) ?: return null
         if (seal.kind != SealEvent.KIND || !seal.verify()) {
             logger.w("Dropping gift wrap with invalid seal ${wrapEvent.id.take(8)}…")
             return null
@@ -1033,7 +1084,7 @@ class BridgeProfileEngine(
         val senderPubkey = seal.pubKey.lowercase()
         val rumorJson = runCatching { signer.nip44Decrypt(seal.content, seal.pubKey) }.getOrNull()
             ?: return null
-        val rumor = Event.fromJsonOrNull(rumorJson) ?: return null
+        val rumor = parseEventQuietlyOrNull(rumorJson) ?: return null
         if (!rumor.pubKey.equals(senderPubkey, ignoreCase = true)) {
             logger.w("Refusing gift wrap whose rumor pubkey disagrees with seal")
             markGiftWrapProcessedLocked(wrapEvent, seal, rumor)
@@ -1219,7 +1270,7 @@ class BridgeProfileEngine(
             val senderIdentity = currentGroup.memberIdentityHex(result.senderLeafIndex)?.lowercase() ?: return result
             val innerEvent = MarmotAppEvent.decodeOrNull(result.innerEventJson)?.let { app ->
                 Event(app.id, app.pubKey, app.createdAt, app.kind, app.tags, app.content, "")
-            } ?: Event.fromJsonOrNull(result.innerEventJson) ?: return result
+            } ?: parseEventQuietlyOrNull(result.innerEventJson) ?: return result
 
             // MIP-03 author binding: inner pubkey must match the MLS-authenticated leaf.
             if (!innerEvent.pubKey.equals(senderIdentity, ignoreCase = true)) {
@@ -1266,6 +1317,22 @@ class BridgeProfileEngine(
                         return result
                     }
                     val now = TimeUtils.now()
+                    if (!isNip40NotExpired(groupEvent.tags, now) || !isNip40NotExpired(innerEvent.tags, now)) {
+                        logger.w("Dropping expired or malformed-expiry chat message ${innerEvent.id.take(8)}…")
+                        stateStore.markEventProcessed(innerEvent.id)
+                        return result
+                    }
+                    val effectiveExpiresAt = computeEffectiveChatExpiration(
+                        outerTags = groupEvent.tags,
+                        innerTags = innerEvent.tags,
+                        createdAt = innerEvent.createdAt,
+                        retentionSeconds = currentGroup.retentionSeconds(),
+                    )
+                    if (effectiveExpiresAt != null && effectiveExpiresAt <= now) {
+                        logger.d("Dropping retention-expired chat message ${innerEvent.id.take(8)}…")
+                        stateStore.markEventProcessed(innerEvent.id)
+                        return result
+                    }
                     val replyToParse = parseReplyToEventId(innerEvent.tags)
                     val replyToEventId = (replyToParse as? ReplyToParseResult.Single)?.eventId
                     val mentioned = mentionsSelf(innerEvent)
@@ -1429,8 +1496,10 @@ class BridgeProfileEngine(
                                     replyToEventId = replyToEventId,
                                     noticeKind = noticeKind,
                                     isMentioned = mentioned,
+                                    expiresAt = effectiveExpiresAt,
                                 ),
                                 activeRoomIds = activeRoomIds,
+                                nowEpochSec = now,
                             )
                             if (!mapping.isDm && config.requireMention && !mentioned) {
                                 stateStore.markEventProcessed(innerEvent.id)
@@ -1898,12 +1967,17 @@ class BridgeProfileEngine(
                         "drain pending publishes before sending new messages",
                 )
             }
-            val tagList = ArrayList<Array<String>>(8)
+            val roomRetentionSec = groupManager.getGroup(mapping.routingId)?.retentionSeconds()?.takeIf { it > 0L }
+            val retentionExpiry = roomRetentionSec?.let { safeAddEpochSeconds(now, it) }
+            val tagList = ArrayList<Array<String>>(9)
             if (normalizedThreadRoot != null) {
                 tagList += arrayOf("e", normalizedThreadRoot, "", "root")
             }
             if (normalizedNoticeKind != null) {
                 tagList += arrayOf(NOTICE_TAG_NAME, normalizedNoticeKind)
+            }
+            if (retentionExpiry != null) {
+                tagList += arrayOf(EXPIRATION_TAG_NAME, retentionExpiry.toString())
             }
             if (normalizedApproval != null && effectiveApprovalExpiry != null) {
                 tagList += arrayOf(APPROVAL_TAG_NAME, normalizedApproval.requestId)
@@ -1936,30 +2010,37 @@ class BridgeProfileEngine(
             } else {
                 null
             }
-            val historyRecord = if (pendingApprovalPrompt == null) {
-                BridgeStoredMessage(
-                    roomId = mapping.roomId,
-                    routingId = mapping.routingId,
-                    isDm = mapping.isDm,
-                    eventId = rumor.id,
-                    senderPubkey = pubkeyHex,
-                    createdAt = now,
-                    text = text,
-                    threadRootEventId = normalizedThreadRoot,
-                    replyToEventId = null,
-                    noticeKind = normalizedNoticeKind,
-                    isMentioned = false,
-                )
-            } else {
-                null
-            }
             // Stage sender-ratchet updates inside buildGroupEventFromBytes and commit the advanced
             // sender ratchet, MLS group state, exact signed outbound ciphertext, and embedded
             // approval-prompt/history recovery metadata in ONE atomic durable write to bridge-state.json.
             val plainTextBytes = MarmotAppEvent.fromEvent(rumor).encodeToPayload()
             stateStore.beginStagedOutboundRatchet()
-            val built = try {
+            val (built, historyRecord) = try {
                 val signed = outbound.buildGroupEventFromBytes(mapping.routingId, plainTextBytes).signedEvent
+                val effectiveOutboundExpiry = computeEffectiveChatExpiration(
+                    outerTags = signed.tags,
+                    innerTags = rumor.tags,
+                    createdAt = now,
+                    retentionSeconds = roomRetentionSec,
+                )
+                val record = if (pendingApprovalPrompt == null) {
+                    BridgeStoredMessage(
+                        roomId = mapping.roomId,
+                        routingId = mapping.routingId,
+                        isDm = mapping.isDm,
+                        eventId = rumor.id,
+                        senderPubkey = pubkeyHex,
+                        createdAt = now,
+                        text = text,
+                        threadRootEventId = normalizedThreadRoot,
+                        replyToEventId = null,
+                        noticeKind = normalizedNoticeKind,
+                        isMentioned = false,
+                        expiresAt = effectiveOutboundExpiry,
+                    )
+                } else {
+                    null
+                }
                 val encoded = groupManager.readGroup(mapping.routingId) { it.saveState().encodeTls() }
                 stateStore.saveGroupStateAndEnqueuePendingPublish(
                     nostrGroupId = mapping.routingId,
@@ -1970,11 +2051,11 @@ class BridgeProfileEngine(
                         relays = targetRelays,
                         approvalPrompt = pendingApprovalPrompt,
                         isProtocolEvent = false,
-                        historyMessage = historyRecord,
+                        historyMessage = record,
                         outboundSchemaVersion = StoredOutboundPublish.OUTBOUND_SCHEMA_VERSION_CLASSIFIED,
                     ),
                 )
-                signed
+                signed to record
             } finally {
                 stateStore.discardStagedOutboundRatchet()
             }
@@ -2016,7 +2097,11 @@ class BridgeProfileEngine(
                 // write failure retains the outbox recovery copy for idempotent replay.
                 if (outcome.acceptedCount > 0 && sentHistoryRecord != null) {
                     val activeRoomIds = stateStore.allRooms().mapTo(HashSet()) { it.roomId }
-                    historyStore.record(sentHistoryRecord, activeRoomIds = activeRoomIds)
+                    historyStore.record(
+                        message = sentHistoryRecord,
+                        activeRoomIds = activeRoomIds,
+                        nowEpochSec = TimeUtils.now(),
+                    )
                 }
                 stateStore.updatePendingPublishRelays(sent.groupEvent.id, remainingRelays)
             }
@@ -2120,6 +2205,34 @@ class BridgeProfileEngine(
                 }
             }
             return true
+        }
+
+        internal fun extractNip40ExpirationOrNull(tags: Array<Array<String>>): Long? {
+            var earliest: Long? = null
+            for (tag in tags) {
+                if (tag.size >= 2 && tag[0] == EXPIRATION_TAG_NAME) {
+                    val expiry = tag[1].trim().toLongOrNull()?.takeIf { it > 0L } ?: continue
+                    earliest = if (earliest == null) expiry else minOf(earliest, expiry)
+                }
+            }
+            return earliest
+        }
+
+        internal fun safeAddEpochSeconds(baseEpochSec: Long, deltaSeconds: Long): Long =
+            runCatching { Math.addExact(baseEpochSec, deltaSeconds) }.getOrDefault(Long.MAX_VALUE)
+
+        internal fun computeEffectiveChatExpiration(
+            outerTags: Array<Array<String>>,
+            innerTags: Array<Array<String>>,
+            createdAt: Long,
+            retentionSeconds: Long?,
+        ): Long? {
+            val outerExpiry = extractNip40ExpirationOrNull(outerTags)
+            val innerExpiry = extractNip40ExpirationOrNull(innerTags)
+            val retentionExpiry = retentionSeconds?.takeIf { it > 0L }?.let {
+                safeAddEpochSeconds(createdAt, it)
+            }
+            return listOfNotNull(outerExpiry, innerExpiry, retentionExpiry).minOrNull()
         }
 
         internal fun isProtocolRumorFresh(rumor: Event, floorSeconds: Long, nowEpochSec: Long): Boolean {
