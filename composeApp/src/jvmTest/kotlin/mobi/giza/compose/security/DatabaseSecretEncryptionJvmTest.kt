@@ -683,7 +683,7 @@ class DatabaseSecretEncryptionJvmTest {
         try {
             assertAllSecretsDecryptCleanly(upgraded, f)
             val loadedDek = requireNotNull(DatabaseSecretKeyStore.loadExisting(appDir.absolutePath.toPath()))
-            assertEquals(DatabaseSecretMigrationState.COMPLETE, loadedDek.migrationState)
+            assertEquals(DatabaseSecretMigrationState.COMPLETE_V2, loadedDek.migrationState)
             loadedDek.dek.fill(0)
         } finally {
             upgraded.close()
@@ -993,7 +993,7 @@ class DatabaseSecretEncryptionJvmTest {
             assertEquals(f.mlsState, resumedPreCommit.chatRoomDao().getMlsGroupState(f.roomId))
             assertTrue(DatabaseSecretCipher.isEncryptedText(requireNotNull(resumedPreCommit.rawChatRoomDao().getMlsGroupState(f.roomId))))
             val after = requireNotNull(DatabaseSecretKeyStore.loadExisting(preCommitDir.absolutePath.toPath()))
-            assertEquals(DatabaseSecretMigrationState.COMPLETE, after.migrationState)
+            assertEquals(DatabaseSecretMigrationState.COMPLETE_V2, after.migrationState)
             after.dek.fill(0)
         } finally {
             resumedPreCommit.close()
@@ -1031,7 +1031,7 @@ class DatabaseSecretEncryptionJvmTest {
         try {
             assertEquals(f.mlsState, resumedPostCommit.chatRoomDao().getMlsGroupState(f.roomId))
             val after = requireNotNull(DatabaseSecretKeyStore.loadExisting(postCommitDir.absolutePath.toPath()))
-            assertEquals(DatabaseSecretMigrationState.COMPLETE, after.migrationState)
+            assertEquals(DatabaseSecretMigrationState.COMPLETE_V2, after.migrationState)
             after.dek.fill(0)
         } finally {
             resumedPostCommit.close()
@@ -1206,7 +1206,7 @@ class DatabaseSecretEncryptionJvmTest {
         try {
             assertEquals(f.mlsState, recovered.chatRoomDao().getMlsGroupState(f.roomId))
             val dekAfterRecovery = requireNotNull(DatabaseSecretKeyStore.loadExisting(appDir.absolutePath.toPath()))
-            assertEquals(DatabaseSecretMigrationState.COMPLETE, dekAfterRecovery.migrationState)
+            assertEquals(DatabaseSecretMigrationState.COMPLETE_V2, dekAfterRecovery.migrationState)
             dekAfterRecovery.dek.fill(0)
         } finally {
             recovered.close()

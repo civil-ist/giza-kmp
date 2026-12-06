@@ -1595,6 +1595,8 @@ abstract class NostrDao(
         // change to it earns. A copy, taken before the engine moves the group.
         val priorAdmins = mlsGroup.currentAdminIdentities()
         val priorIncarnations = PromotionManager.allMemberIncarnations(mlsGroup)
+        val priorState = mlsGroup.saveState()
+        val priorOuterKeys = listOf(mlsGroup.exporterSecret()) + engine.groupManager.retainedExporterSecrets(routingId)
 
         // Through the engine, not the processor: an application message is the one
         // result that moves state the library writes nothing for, and the engine is
@@ -1602,6 +1604,12 @@ abstract class NostrDao(
         // row below is keyed by the room, so the result is re-addressed once.
         val groupEventResult = engine.processGroupEvent(groupEvent).inRoom(chatRoomId)
         logger.d("groupEventResult: ${summarizeGroupEventResult(groupEventResult)}")
+
+        val commitMembershipDelta = if (groupEventResult is GroupEventResult.CommitProcessed) {
+            GovernanceGate.commitMembershipDelta(priorState, groupEvent, priorOuterKeys)
+        } else {
+            emptySet()
+        }
 
         val pending = fileGroupEventResult(
             localChatRoom = localChatRoom,
@@ -1612,6 +1620,7 @@ abstract class NostrDao(
             mlsGroup = engine.groupManager.getGroup(routingId) ?: mlsGroup,
             priorAdmins = priorAdmins,
             priorIncarnations = priorIncarnations,
+            commitMembershipDelta = commitMembershipDelta,
             hostKeySeed = hostKeySeed,
             signer = signer,
         )
@@ -1733,6 +1742,7 @@ abstract class NostrDao(
         mlsGroup: MlsGroup,
         priorAdmins: Set<HexKey>? = null,
         priorIncarnations: Map<HexKey, String>? = null,
+        commitMembershipDelta: Set<HexKey> = emptySet(),
         hostKeySeed: ByteArray? = null,
         signer: NostrSigner? = null,
     ): PendingMarmotDirectMessage? {
@@ -1745,6 +1755,7 @@ abstract class NostrDao(
                     localChatRoom = localChatRoom,
                     priorAdmins = priorAdmins,
                     priorIncarnations = priorIncarnations,
+                    commitMembershipDelta = commitMembershipDelta,
                 )
             }
             // A member's standalone proposal -- their SelfRemove -- sits in the

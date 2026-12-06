@@ -46,6 +46,9 @@ class DatabaseSecretCipherHolder(
     private var anchorId: String? = null
 
     @Volatile
+    private var v2AnchorId: String? = null
+
+    @Volatile
     private var initialized: Boolean = false
 
     init {
@@ -72,6 +75,7 @@ class DatabaseSecretCipherHolder(
                         migrationState = loaded.migrationState
                         loadedFormatVersion = loaded.formatVersion
                         anchorId = DatabaseSecretKeyStore.computeMigrationAnchorId(loaded.dek)
+                        v2AnchorId = DatabaseSecretKeyStore.computeV2MigrationAnchorId(loaded.dek)
                     } finally {
                         loaded.dek.fill(0)
                     }
@@ -100,6 +104,7 @@ class DatabaseSecretCipherHolder(
     fun destroy() {
         initialized = false
         anchorId = null
+        v2AnchorId = null
         cipher?.destroy()
         cipher = null
     }
@@ -143,14 +148,16 @@ class DatabaseSecretCipherHolder(
                 // Re-read aux-db-dek.enc AFTER acquiring the cross-process OS directory lock so a
                 // holder pre-constructed while aux-db-dek.enc was absent (or PENDING) adopts the
                 // winning DEK/state created by a peer process instead of generating a conflicting key.
-                if (cipher == null || migrationState != DatabaseSecretMigrationState.COMPLETE) {
+                if (cipher == null || migrationState != DatabaseSecretMigrationState.COMPLETE_V2) {
                     val reloaded = DatabaseSecretKeyStore.loadExisting(source.directory, source.keyName)
                     if (reloaded != null) {
                         try {
                             val reloadedAnchorId = DatabaseSecretKeyStore.computeMigrationAnchorId(reloaded.dek)
+                            val reloadedV2AnchorId = DatabaseSecretKeyStore.computeV2MigrationAnchorId(reloaded.dek)
                             if (cipher == null) {
                                 cipher = DatabaseSecretCipher(reloaded.dek)
                                 anchorId = reloadedAnchorId
+                                v2AnchorId = reloadedV2AnchorId
                                 migrationState = reloaded.migrationState
                                 loadedFormatVersion = reloaded.formatVersion
                             } else {
@@ -159,6 +166,7 @@ class DatabaseSecretCipherHolder(
                                         "Database key file changed unexpectedly while waiting for initialization lock",
                                     )
                                 }
+                                v2AnchorId = reloadedV2AnchorId
                                 migrationState = reloaded.migrationState
                                 loadedFormatVersion = reloaded.formatVersion
                             }
@@ -191,12 +199,81 @@ class DatabaseSecretCipherHolder(
         val existingCipher = cipher
         if (existingCipher != null) {
             val currentAnchorId = requireNotNull(anchorId) { "Loaded DEK missing migration anchor id" }
-            if (migrationState == DatabaseSecretMigrationState.COMPLETE) {
-                // Always verify encrypted envelopes on COMPLETE reopen (H4).
+            val currentV2AnchorId = requireNotNull(v2AnchorId) { "Loaded DEK missing v2 migration anchor id" }
+            if (migrationState == DatabaseSecretMigrationState.COMPLETE_V2) {
+                // Always verify encrypted envelopes on COMPLETE_V2 reopen (H4).
                 DatabaseSecretMigration.validateNoMalformedEncryptedRows(connection)
                 val appId = DatabaseSecretMigration.readApplicationId(connection)
                 if (appId == DatabaseSecretMigration.COMPLETE_APPLICATION_ID_V1) {
-                    // One-time v56 (GZE1) -> v57 (GZE2) security upgrade on an already-encrypted DB:
+                    throw DatabaseSecretDecryptionException(
+                        "Downgraded SQLite application_id (GZE1) detected in v2 encryption-complete database",
+                    )
+                }
+                if (DatabaseSecretMigration.hasAnyPlaintextSecretRow(connection)) {
+                    throw DatabaseSecretDecryptionException(
+                        "Unexpected plaintext secret row detected in encryption-complete database",
+                    )
+                }
+                if (DatabaseSecretMigration.hasAnyUnauthenticatedFrostSigningSession(connection)) {
+                    throw DatabaseSecretDecryptionException(
+                        "Unauthenticated FROST signing session detected in encryption-complete database",
+                    )
+                }
+                if (appId != DatabaseSecretMigration.COMPLETE_APPLICATION_ID) {
+                    DatabaseSecretMigration.stampCompleteApplicationId(connection)
+                }
+                if (!isMigrationCompleteAnchored(currentAnchorId, source.directory, source.keyName)) {
+                    recordMigrationCompleteAnchor(currentAnchorId, source.directory, source.keyName)
+                }
+                if (!isMigrationCompleteAnchored(currentV2AnchorId, source.directory, source.keyName)) {
+                    recordMigrationCompleteAnchor(currentV2AnchorId, source.directory, source.keyName)
+                }
+                if (loadedFormatVersion == DatabaseSecretKeyStore.VERSION_V1.toInt()) {
+                    val loaded = DatabaseSecretKeyStore.loadExisting(source.directory, source.keyName)
+                        ?: throw DatabaseSecretKeyException("Database key file vanished during v2 upgrade")
+                    try {
+                        DatabaseSecretKeyStore.write(
+                            dir = source.directory,
+                            dek = loaded.dek,
+                            migrationState = DatabaseSecretMigrationState.COMPLETE_V2,
+                            keyName = source.keyName,
+                        )
+                        loadedFormatVersion = DatabaseSecretKeyStore.VERSION_V2.toInt()
+                    } finally {
+                        loaded.dek.fill(0)
+                    }
+                }
+                initialized = true
+                return
+            }
+
+            if (migrationState == DatabaseSecretMigrationState.COMPLETE) {
+                // Always verify encrypted envelopes on legacy COMPLETE reopen (H4).
+                DatabaseSecretMigration.validateNoMalformedEncryptedRows(connection)
+                // Authenticated persistent v2 completion check: once v2 upgrade has completed and
+                // been anchored in platform KeyStore / Keychain, replaying an older COMPLETE(v1)
+                // key file (even combined with flipping application_id back to GZE1) must fail closed.
+                if (isMigrationCompleteAnchored(currentV2AnchorId, source.directory, source.keyName)) {
+                    throw DatabaseSecretKeyException(
+                        "Refusing downgraded v1 COMPLETE key state: v2 security upgrade already anchored",
+                    )
+                }
+                val appId = DatabaseSecretMigration.readApplicationId(connection)
+                if (appId == DatabaseSecretMigration.COMPLETE_APPLICATION_ID) {
+                    // DB was already stamped GZE2 (e.g. crashed after stamping GZE2 and before
+                    // anchoring/sealing COMPLETE_V2): require zero plaintext and zero unauthenticated FROST rows.
+                    if (DatabaseSecretMigration.hasAnyPlaintextSecretRow(connection)) {
+                        throw DatabaseSecretDecryptionException(
+                            "Unexpected plaintext secret row detected in encryption-complete database",
+                        )
+                    }
+                    if (DatabaseSecretMigration.hasAnyUnauthenticatedFrostSigningSession(connection)) {
+                        throw DatabaseSecretDecryptionException(
+                            "Unauthenticated FROST signing session detected in encryption-complete database",
+                        )
+                    }
+                } else {
+                    // One-time v56 (COMPLETE / GZE1) -> v57 (COMPLETE_V2 / GZE2) security upgrade:
                     // 1. Fail closed if any v56-encrypted column contains unexpected plaintext (H4).
                     if (DatabaseSecretMigration.hasAnyPlaintextSecretRowExcludingCommitFramedBytes(connection)) {
                         throw DatabaseSecretDecryptionException(
@@ -221,73 +298,71 @@ class DatabaseSecretCipherHolder(
                         )
                     }
                     DatabaseSecretMigration.stampCompleteApplicationId(connection)
-                } else {
-                    // Fail closed if any plaintext secret row or unauthenticated FROST signing
-                    // session exists in a COMPLETE v57+ database (H4 / H2).
-                    if (DatabaseSecretMigration.hasAnyPlaintextSecretRow(connection)) {
-                        throw DatabaseSecretDecryptionException(
-                            "Unexpected plaintext secret row detected in encryption-complete database",
-                        )
-                    }
-                    if (DatabaseSecretMigration.hasAnyUnauthenticatedFrostSigningSession(connection)) {
-                        throw DatabaseSecretDecryptionException(
-                            "Unauthenticated FROST signing session detected in encryption-complete database",
-                        )
-                    }
-                    if (appId != DatabaseSecretMigration.COMPLETE_APPLICATION_ID) {
-                        DatabaseSecretMigration.stampCompleteApplicationId(connection)
-                    }
+                }
+                val loaded = DatabaseSecretKeyStore.loadExisting(source.directory, source.keyName)
+                    ?: throw DatabaseSecretKeyException("Database key file vanished during v2 upgrade")
+                try {
+                    DatabaseSecretKeyStore.write(
+                        dir = source.directory,
+                        dek = loaded.dek,
+                        migrationState = DatabaseSecretMigrationState.COMPLETE_V2,
+                        keyName = source.keyName,
+                    )
+                } finally {
+                    loaded.dek.fill(0)
                 }
                 if (!isMigrationCompleteAnchored(currentAnchorId, source.directory, source.keyName)) {
                     recordMigrationCompleteAnchor(currentAnchorId, source.directory, source.keyName)
                 }
-                // Seamlessly upgrade legacy v1 aux-db-dek.enc envelopes to AEAD-native v2 (Cond-1).
-                if (loadedFormatVersion == DatabaseSecretKeyStore.VERSION_V1.toInt()) {
-                    val loaded = DatabaseSecretKeyStore.loadExisting(source.directory, source.keyName)
-                        ?: throw DatabaseSecretKeyException("Database key file vanished during v2 upgrade")
-                    try {
-                        DatabaseSecretKeyStore.write(
-                            dir = source.directory,
-                            dek = loaded.dek,
-                            migrationState = DatabaseSecretMigrationState.COMPLETE,
-                            keyName = source.keyName,
-                        )
-                        loadedFormatVersion = DatabaseSecretKeyStore.VERSION_V2.toInt()
-                    } finally {
-                        loaded.dek.fill(0)
-                    }
-                }
+                recordMigrationCompleteAnchor(currentV2AnchorId, source.directory, source.keyName)
+                migrationState = DatabaseSecretMigrationState.COMPLETE_V2
+                loadedFormatVersion = DatabaseSecretKeyStore.VERSION_V2.toInt()
                 initialized = true
                 return
             }
 
             // Resume an interrupted legacy upgrade whose DEK was persisted with PENDING state.
             // Because legacy migration executes in a single atomic SQLite transaction, a legitimate
-            // interrupted migration can NEVER contain a mix of encrypted and plaintext rows, and
-            // can NEVER contain plaintext rows after COMPLETE was already anchored in SQLite or the
-            // platform KeyStore / Keychain. Reject any such state as a PENDING replay / injection.
-            val hasPlaintext = DatabaseSecretMigration.hasAnyPlaintextSecretRow(connection)
+            // interrupted migration can NEVER contain plaintext after COMPLETE was anchored in
+            // SQLite or platform KeyStore / Keychain, and can NEVER contain a mix of encrypted and
+            // plaintext rows across v56-encrypted columns. The sole legitimate mixed state is a crash
+            // on base v56 AFTER its single-transaction COMMIT (encrypting all v56 columns) and
+            // BEFORE sealing COMPLETE / GZE1 / anchor, leaving only newly-added v57
+            // `MarmotCommitResult.framedCommitBytes` in plaintext.
+            val hasPlaintextExcludingFramed =
+                DatabaseSecretMigration.hasAnyPlaintextSecretRowExcludingCommitFramedBytes(connection)
+            val hasPlaintextFramed = DatabaseSecretMigration.hasAnyPlaintextCommitFramedBytes(connection)
+            val hasPlaintext = hasPlaintextExcludingFramed || hasPlaintextFramed
             val hasEncrypted = DatabaseSecretMigration.hasAnyEncryptedSecretRow(connection)
             val appId = DatabaseSecretMigration.readApplicationId(connection)
             val appIdComplete = appId == DatabaseSecretMigration.COMPLETE_APPLICATION_ID ||
                 appId == DatabaseSecretMigration.COMPLETE_APPLICATION_ID_V1
-            val platformAnchored = isMigrationCompleteAnchored(currentAnchorId, source.directory, source.keyName)
+            val platformAnchored =
+                isMigrationCompleteAnchored(currentAnchorId, source.directory, source.keyName) ||
+                isMigrationCompleteAnchored(currentV2AnchorId, source.directory, source.keyName)
 
-            if (hasPlaintext && (hasEncrypted || appIdComplete || platformAnchored)) {
+            if (hasPlaintext && (appIdComplete || platformAnchored)) {
                 throw DatabaseSecretKeyException(
                     "Refusing to migrate plaintext rows under PENDING key state: database or platform " +
                         "anchor already indicates prior encryption completion",
                 )
             }
+            if (hasPlaintextExcludingFramed && hasEncrypted) {
+                throw DatabaseSecretKeyException(
+                    "Refusing to migrate mixed plaintext/encrypted rows under PENDING key state",
+                )
+            }
 
             DatabaseSecretMigration.validateNoMalformedEncryptedRows(connection)
-            val migrated = if (hasPlaintext) {
-                DatabaseSecretMigration.migrateLegacyPlaintextRows(connection, existingCipher)
-            } else {
-                0
+            val migrated = when {
+                hasPlaintextExcludingFramed ->
+                    DatabaseSecretMigration.migrateLegacyPlaintextRows(connection, existingCipher)
+                hasPlaintextFramed ->
+                    DatabaseSecretMigration.migrateLegacyFramedCommitBytesOnly(connection, existingCipher)
+                else -> 0
             }
             DatabaseSecretMigration.backfillFrostSigningSessionAuth(connection, existingCipher)
-            // Always run verified scrub before sealing COMPLETE even if migrated == 0 (covers a
+            // Always run verified scrub before sealing COMPLETE_V2 even if migrated == 0 (covers a
             // prior crash after COMMIT and before VACUUM / WAL truncation / COMPLETE sealing).
             scrubAfterMigration(connection)
             if (migrated > 0) {
@@ -296,21 +371,22 @@ class DatabaseSecretCipherHolder(
 
             DatabaseSecretMigration.stampCompleteApplicationId(connection)
             recordMigrationCompleteAnchor(currentAnchorId, source.directory, source.keyName)
+            recordMigrationCompleteAnchor(currentV2AnchorId, source.directory, source.keyName)
 
-            // Reload DEK bytes from the authenticated PENDING file to re-seal as COMPLETE.
+            // Reload DEK bytes from the authenticated PENDING file to re-seal as COMPLETE_V2.
             val loaded = DatabaseSecretKeyStore.loadExisting(source.directory, source.keyName)
                 ?: throw DatabaseSecretKeyException("Database key file vanished during migration")
             try {
                 DatabaseSecretKeyStore.write(
                     dir = source.directory,
                     dek = loaded.dek,
-                    migrationState = DatabaseSecretMigrationState.COMPLETE,
+                    migrationState = DatabaseSecretMigrationState.COMPLETE_V2,
                     keyName = source.keyName,
                 )
             } finally {
                 loaded.dek.fill(0)
             }
-            migrationState = DatabaseSecretMigrationState.COMPLETE
+            migrationState = DatabaseSecretMigrationState.COMPLETE_V2
             loadedFormatVersion = DatabaseSecretKeyStore.VERSION_V2.toInt()
             initialized = true
             return
@@ -336,6 +412,7 @@ class DatabaseSecretCipherHolder(
         val freshDek = RandomInstance.bytes(DatabaseSecretCipher.KEY_BYTES)
         try {
             val freshAnchorId = DatabaseSecretKeyStore.computeMigrationAnchorId(freshDek)
+            val freshV2AnchorId = DatabaseSecretKeyStore.computeV2MigrationAnchorId(freshDek)
             val freshCipher = DatabaseSecretCipher(freshDek)
             if (hasLegacyPlaintext) {
                 // Persist PENDING durably before touching any DB row so a mid-migration crash
@@ -348,6 +425,7 @@ class DatabaseSecretCipherHolder(
                 )
                 cipher = freshCipher
                 anchorId = freshAnchorId
+                v2AnchorId = freshV2AnchorId
                 migrationState = DatabaseSecretMigrationState.PENDING
                 loadedFormatVersion = DatabaseSecretKeyStore.VERSION_V2.toInt()
 
@@ -360,33 +438,36 @@ class DatabaseSecretCipherHolder(
 
                 DatabaseSecretMigration.stampCompleteApplicationId(connection)
                 recordMigrationCompleteAnchor(freshAnchorId, source.directory, source.keyName)
+                recordMigrationCompleteAnchor(freshV2AnchorId, source.directory, source.keyName)
 
                 DatabaseSecretKeyStore.write(
                     dir = source.directory,
                     dek = freshDek,
-                    migrationState = DatabaseSecretMigrationState.COMPLETE,
+                    migrationState = DatabaseSecretMigrationState.COMPLETE_V2,
                     keyName = source.keyName,
                 )
-                migrationState = DatabaseSecretMigrationState.COMPLETE
+                migrationState = DatabaseSecretMigrationState.COMPLETE_V2
                 loadedFormatVersion = DatabaseSecretKeyStore.VERSION_V2.toInt()
                 initialized = true
             } else {
                 // Either a fresh install OR an existing legacy DB whose last secret row was
                 // previously deleted (potentially leaving plaintext bytes in SQLite free pages or
-                // WAL). Scrub & verify WAL truncation BEFORE sealing COMPLETE so residual legacy
+                // WAL). Scrub & verify WAL truncation BEFORE sealing COMPLETE_V2 so residual legacy
                 // bytes can never survive upgrade.
                 scrubAfterMigration(connection)
                 DatabaseSecretKeyStore.write(
                     dir = source.directory,
                     dek = freshDek,
-                    migrationState = DatabaseSecretMigrationState.COMPLETE,
+                    migrationState = DatabaseSecretMigrationState.COMPLETE_V2,
                     keyName = source.keyName,
                 )
                 DatabaseSecretMigration.stampCompleteApplicationId(connection)
                 recordMigrationCompleteAnchor(freshAnchorId, source.directory, source.keyName)
+                recordMigrationCompleteAnchor(freshV2AnchorId, source.directory, source.keyName)
                 cipher = freshCipher
                 anchorId = freshAnchorId
-                migrationState = DatabaseSecretMigrationState.COMPLETE
+                v2AnchorId = freshV2AnchorId
+                migrationState = DatabaseSecretMigrationState.COMPLETE_V2
                 loadedFormatVersion = DatabaseSecretKeyStore.VERSION_V2.toInt()
                 initialized = true
             }
@@ -395,6 +476,7 @@ class DatabaseSecretCipherHolder(
                 cipher?.destroy()
                 cipher = null
                 anchorId = null
+                v2AnchorId = null
             }
             throw err
         } finally {
@@ -643,6 +725,14 @@ object DatabaseSecretMigration {
             }
         }
         return false
+    }
+
+    internal fun hasAnyPlaintextCommitFramedBytes(connection: SQLiteConnection): Boolean {
+        if (!tableExists(connection, "MarmotCommitResult")) return false
+        return existsQuery(
+            connection,
+            "SELECT 1 FROM `MarmotCommitResult` WHERE ${blobPlaintextExpr("framedCommitBytes")} LIMIT 1",
+        )
     }
 
     /**

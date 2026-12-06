@@ -259,9 +259,18 @@ class MarmotEngine(
         val chatRoomId = database.marmotRoutingDao().chatRoomIdFor(obligation.groupId)
         val localChatRoom = database.chatRoomDao().findChatRoomById(chatRoomId) ?: return
         val group = groupManager.getGroup(obligation.groupId) ?: return
+        val priorIncarnations = runCatching {
+            PromotionManager.allMemberIncarnations(MlsGroup.restore(obligation.priorState))
+        }.getOrNull()
+        val commitMembershipDelta = GovernanceGate.commitMembershipDelta(
+            priorState = obligation.priorState,
+            framedCommitBytes = obligation.outboundBytes,
+        )
         MarmotInboundManager.processGroupMembershipChanges(
             database, localChatRoom, group, announceAdditions = false,
             priorAdmins = MarmotGroupPolicy.adminIdentitiesIn(obligation.priorState.groupContext.extensions),
+            priorIncarnations = priorIncarnations,
+            commitMembershipDelta = commitMembershipDelta,
         )
         database.marmotOutboundDao().continueDisband(localChatRoom)
         takeFollowUp(obligation.groupId)?.let { step ->

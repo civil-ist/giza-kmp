@@ -431,24 +431,6 @@ object IosStorageHardening {
             }
         }
 
-    private fun keychainItemReadableNonEmpty(account: String): Boolean =
-        withKeychainContext(account) { accountRef ->
-            val query = buildDictionary(
-                kSecClass to kSecClassGenericPassword,
-                kSecAttrService to serviceRef,
-                kSecAttrAccount to accountRef,
-                kSecReturnData to kCFBooleanTrue,
-                kSecMatchLimit to kSecMatchLimitOne,
-            )
-            memScoped {
-                val result = alloc<CFTypeRefVar>()
-                val status = SecItemCopyMatching(query, result.ptr)
-                if (status.toUInt() != noErr) return@withKeychainContext false
-                val data = CFBridgingRelease(result.value) as? NSData
-                data != null && data.length.toLong() > 0L
-            }
-        }
-
     private fun keychainItemExists(account: String): Boolean = withKeychainContext(account) { accountRef ->
         val query = buildDictionary(
             kSecClass to kSecClassGenericPassword,
@@ -456,7 +438,14 @@ object IosStorageHardening {
             kSecAttrAccount to accountRef,
             kSecReturnData to kCFBooleanFalse,
         )
-        SecItemCopyMatching(query, null).toUInt() == noErr
+        val status = SecItemCopyMatching(query, null)
+        when {
+            status.toUInt() == noErr -> true
+            status == errSecItemNotFound -> false
+            else -> throw DatabaseSecretKeyException(
+                "Failed to inspect iOS Keychain key (OSStatus=$status)",
+            )
+        }
     }
 
     private fun migrateKeychainAccessibility(account: String): Boolean = withKeychainContext(account) { accountRef ->

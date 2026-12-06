@@ -3,7 +3,6 @@ package mobi.giza.compose.managers
 import co.touchlab.kermit.Logger
 import com.vitorpamplona.marmot.appComponents.AdminPolicyV1
 import com.vitorpamplona.marmot.groups.currentAdminIdentities
-import com.vitorpamplona.mls.codec.TlsWriter
 import com.vitorpamplona.mls.group.MlsGroup
 import com.vitorpamplona.mls.tree.Credential
 import com.vitorpamplona.quartz.nip01Core.core.Event
@@ -13,7 +12,6 @@ import com.vitorpamplona.quartz.nip01Core.core.toHexKey
 import com.vitorpamplona.quartz.nip01Core.crypto.EventHasher
 import fr.acinq.bitcoin.ByteVector
 import fr.acinq.bitcoin.PublicKey
-import fr.acinq.bitcoin.crypto.Digest
 import fr.acinq.bitcoin.crypto.frost.FrostEnrollment
 import kotlin.time.Clock
 import kotlin.time.Instant
@@ -170,19 +168,20 @@ object PromotionManager {
 
     /**
      * Stable identifier for [member]'s current MLS membership incarnation in [group]:
-     * leaf index plus SHA-256 of the full TLS-encoded MLS leaf node (covering signature key,
-     * encryption key, credential, capabilities, leafNodeSource, and lifetime/extensions).
-     * Combined with `offer_epoch` vs `Participant.joinedEpoch`, this rejects both fresh-KeyPackage
-     * and same-leaf / same-key remove-and-re-add consent replays (M2).
+     * leaf index, leaf signature public key, and basic credential identity.
+     *
+     * Deliberately excludes the leaf's HPKE encryption key (`LeafNodeSource.COMMIT` rotates the
+     * committer's own encryption key on every non-SelfRemove commit, so hashing the full TLS leaf
+     * would falsely invalidate a member's legitimate pending promotion when they author an
+     * unrelated commit). Same-leaf / same-key / identical-leaf-bytes remove-and-re-add replays are
+     * blocked by `offer_epoch >= Participant.joinedEpoch` plus explicit `Remove`/`Add` proposal
+     * detection in `GovernanceGate.commitMembershipDelta` (M2).
      */
     internal fun memberIncarnation(group: MlsGroup, member: HexKey): String? =
         group.members().firstNotNullOfOrNull { (leafIndex, leaf) ->
             val identity = (leaf.credential as? Credential.Basic)?.identity?.toHexKey()
             if (identity == member) {
-                val writer = TlsWriter()
-                leaf.encodeTls(writer)
-                val leafDigest = Digest.sha256().hash(writer.toByteArray()).toHex()
-                "v2:$leafIndex:$leafDigest"
+                "v2:$leafIndex:${leaf.signatureKey.toHexKey()}:$identity"
             } else {
                 null
             }
@@ -192,10 +191,7 @@ object PromotionManager {
         buildMap {
             for ((leafIndex, leaf) in group.members()) {
                 val identity = (leaf.credential as? Credential.Basic)?.identity?.toHexKey() ?: continue
-                val writer = TlsWriter()
-                leaf.encodeTls(writer)
-                val leafDigest = Digest.sha256().hash(writer.toByteArray()).toHex()
-                put(identity, "v2:$leafIndex:$leafDigest")
+                put(identity, "v2:$leafIndex:${leaf.signatureKey.toHexKey()}:$identity")
             }
         }
 
@@ -206,18 +202,22 @@ object PromotionManager {
      */
     suspend fun invalidateForMembers(database: GizaDatabase, chatRoomId: String, removedMembers: Set<HexKey>) {
         if (removedMembers.isEmpty()) return
+        val normalizedRemoved = removedMembers.map { it.lowercase() }.toSet()
         val events = database.marmotInnerEventDao().getByChatRoomAndKinds(
             chatRoomId,
             listOf(PromotionEvents.OFFER, PromotionEvents.ACCEPT),
         )
         val removedOfferIds = events
-            .filter { it.kind == PromotionEvents.OFFER && PromotionEvents.value(it.tags, PromotionEvents.TARGET_TAG) in removedMembers }
+            .filter {
+                it.kind == PromotionEvents.OFFER &&
+                    PromotionEvents.value(it.tags, PromotionEvents.TARGET_TAG)?.lowercase() in normalizedRemoved
+            }
             .map { it.id }
             .toSet()
         events.forEach { event ->
             val matchesRemovedOffer = event.id in removedOfferIds ||
                 (event.kind == PromotionEvents.ACCEPT && (
-                    event.publicKey in removedMembers ||
+                    event.publicKey.lowercase() in normalizedRemoved ||
                         PromotionEvents.value(event.tags, PromotionEvents.OFFER_TAG) in removedOfferIds
                     ))
             if (matchesRemovedOffer) {
@@ -459,8 +459,15 @@ object PromotionManager {
                 if (currentIncarnation != null && (acceptIncarnation == null || acceptIncarnation != currentIncarnation)) {
                     return@lastOrNull false
                 }
-                val acceptEpoch = PromotionEvents.value(accept.tags, PromotionEvents.OFFER_EPOCH_TAG)?.toLongOrNull()
-                if (acceptEpoch != null && acceptEpoch != offerEpoch) {
+                val rawAcceptEpoch = PromotionEvents.value(accept.tags, PromotionEvents.OFFER_EPOCH_TAG)
+                val acceptEpoch = rawAcceptEpoch?.toLongOrNull()
+                if (rawAcceptEpoch != null && acceptEpoch == null) {
+                    return@lastOrNull false
+                }
+                if (offerEpoch != null && acceptEpoch != offerEpoch) {
+                    return@lastOrNull false
+                }
+                if (offerEpoch == null && acceptEpoch != null) {
                     return@lastOrNull false
                 }
                 true
@@ -497,11 +504,23 @@ object PromotionManager {
         check(acceptIncarnation != null && acceptIncarnation == currentIncarnation) {
             "This promotion acceptance is missing or mismatched for the member's current MLS incarnation"
         }
-        val offerEpoch = PromotionEvents.value(offer.tags, PromotionEvents.OFFER_EPOCH_TAG)?.toLongOrNull()
-        val acceptEpoch = PromotionEvents.value(acceptance.tags, PromotionEvents.OFFER_EPOCH_TAG)?.toLongOrNull()
-        if (acceptEpoch != null) {
-            check(offerEpoch != null && acceptEpoch == offerEpoch) {
-                "This promotion acceptance epoch does not match the offer"
+        val rawOfferEpoch = PromotionEvents.value(offer.tags, PromotionEvents.OFFER_EPOCH_TAG)
+        val offerEpoch = rawOfferEpoch?.toLongOrNull()
+        check(rawOfferEpoch == null || offerEpoch != null) {
+            "This promotion offer carries a malformed epoch tag"
+        }
+        val rawAcceptEpoch = PromotionEvents.value(acceptance.tags, PromotionEvents.OFFER_EPOCH_TAG)
+        val acceptEpoch = rawAcceptEpoch?.toLongOrNull()
+        check(rawAcceptEpoch == null || acceptEpoch != null) {
+            "This promotion acceptance carries a malformed epoch tag"
+        }
+        if (offerEpoch != null) {
+            check(acceptEpoch == offerEpoch) {
+                "This promotion acceptance epoch is missing or does not match the offer"
+            }
+        } else {
+            check(acceptEpoch == null) {
+                "This promotion acceptance carries an unexpected epoch tag"
             }
         }
         check(target !in group.currentAdminIdentities()) { "They are already an admin" }

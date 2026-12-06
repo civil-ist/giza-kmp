@@ -49,7 +49,11 @@ sealed class DatabaseSecretKeySource {
 enum class DatabaseSecretMigrationState(val code: Byte) {
     PENDING(0),
     COMPLETE(1),
+    COMPLETE_V2(2),
     ;
+
+    val isComplete: Boolean
+        get() = this == COMPLETE || this == COMPLETE_V2
 
     companion object {
         fun fromCode(code: Byte): DatabaseSecretMigrationState =
@@ -85,6 +89,7 @@ object DatabaseSecretKeyStore {
     private const val HMAC_DOMAIN_V1: String = "giza-db-dek-v1"
     private const val AEAD_DOMAIN_V2: String = "giza-db-dek-v2"
     private const val ANCHOR_DOMAIN: String = "giza-db-complete-anchor-v1"
+    private const val ANCHOR_DOMAIN_V2: String = "giza-db-complete-anchor-v2"
     private const val HMAC_KEY_BYTES: Int = 32
     private const val TAG_BYTES: Int = 32
     private const val MAX_IV_BYTES: Int = 64
@@ -96,6 +101,15 @@ object DatabaseSecretKeyStore {
      */
     internal fun computeMigrationAnchorId(dek: ByteArray): String =
         Digest.sha256().hmac(dek, ANCHOR_DOMAIN.encodeToByteArray(), 64).toHex().take(32)
+
+    /**
+     * Derives a non-secret 128-bit hex identifier bound to [dek] used to anchor permanent
+     * v2 (`GZE2` / v57+) security-upgrade completion in the platform KeyStore / Keychain so
+     * resetting SQLite `application_id` or replaying a pre-v57 `COMPLETE` key file can never
+     * re-enable the one-time `GZE1 -> GZE2` compatibility migration.
+     */
+    internal fun computeV2MigrationAnchorId(dek: ByteArray): String =
+        Digest.sha256().hmac(dek, ANCHOR_DOMAIN_V2.encodeToByteArray(), 64).toHex().take(32)
 
     /**
      * Loads and authenticates an existing `aux-db-dek.enc`, returning `null` ONLY if the file

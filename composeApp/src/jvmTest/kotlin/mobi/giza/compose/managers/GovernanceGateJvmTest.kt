@@ -1231,13 +1231,13 @@ class GovernanceGateJvmTest {
         try {
             val initialEpoch = appGroup().epoch
             val initialIncarnation = assertNotNull(PromotionManager.memberIncarnation(appGroup(), erin.hex))
-            assertTrue(initialIncarnation.startsWith("v2:"), "Incarnation must use v2 full-leaf digest format")
+            assertTrue(initialIncarnation.startsWith("v2:"), "Incarnation must use v2 format")
 
             val offerId = PromotionManager.offer(db, room(), userHex, erin.hex, user.privKey!!)
             val offer = assertNotNull(db.marmotInnerEventDao().getById(offerId))
             assertEquals(initialEpoch.toString(), PromotionEvents.value(offer.tags, PromotionEvents.OFFER_EPOCH_TAG))
 
-            // 1. Legacy tagless ACCEPT (missing member_incarnation) must be rejected everywhere.
+            // 1. Legacy tagless ACCEPT (missing member_incarnation) and missing/malformed offer_epoch ACCEPT must be rejected.
             val erinHost = "02" + KeyPair().pubKey.toHexKey()
             val taglessAccept = mobi.giza.compose.database.model.MarmotInnerEvent(
                 id = "b1".repeat(32),
@@ -1258,8 +1258,47 @@ class GovernanceGateJvmTest {
             }
             db.marmotInnerEventDao().deleteById(taglessAccept.id)
 
-            // 2. Same-leaf / same-key remove + re-add collision: even if memberIncarnation string
-            //    were identical, advancing Participant.joinedEpoch beyond offer_epoch must reject replay.
+            val missingEpochAccept = mobi.giza.compose.database.model.MarmotInnerEvent(
+                id = "b3".repeat(32),
+                publicKey = erin.hex,
+                kind = PromotionEvents.ACCEPT,
+                createdAt = kotlin.time.Instant.fromEpochSeconds(1_700_000_010),
+                tags = PromotionEvents.acceptTags(roomId, offerId, erinHost, memberIncarnation = initialIncarnation, offerEpoch = null),
+                content = "",
+                chatRoomId = roomId,
+            )
+            db.marmotInnerEventDao().upsert(missingEpochAccept)
+            assertTrue(
+                PromotionManager.acceptedOffers(db, userHex).isEmpty(),
+                "acceptedOffers must reject ACCEPT missing offer_epoch when offer carries one",
+            )
+            assertFailsWith<IllegalStateException> {
+                PromotionManager.propose(db, room(), userHex, offer, missingEpochAccept)
+            }
+            db.marmotInnerEventDao().deleteById(missingEpochAccept.id)
+
+            val malformedEpochAccept = mobi.giza.compose.database.model.MarmotInnerEvent(
+                id = "b4".repeat(32),
+                publicKey = erin.hex,
+                kind = PromotionEvents.ACCEPT,
+                createdAt = kotlin.time.Instant.fromEpochSeconds(1_700_000_010),
+                tags = PromotionEvents.acceptTags(roomId, offerId, erinHost, memberIncarnation = initialIncarnation) +
+                    arrayOf(arrayOf(PromotionEvents.OFFER_EPOCH_TAG, "not-a-number")),
+                content = "",
+                chatRoomId = roomId,
+            )
+            db.marmotInnerEventDao().upsert(malformedEpochAccept)
+            assertTrue(
+                PromotionManager.acceptedOffers(db, userHex).isEmpty(),
+                "acceptedOffers must reject ACCEPT with malformed offer_epoch",
+            )
+            assertFailsWith<IllegalStateException> {
+                PromotionManager.propose(db, room(), userHex, offer, malformedEpochAccept)
+            }
+            db.marmotInnerEventDao().deleteById(malformedEpochAccept.id)
+
+            // 2. Valid ACCEPT survives an unrelated own-key-update commit authored by Erin
+            //    (LeafNodeSource.COMMIT rotates Erin's HPKE encryption key, NOT her membership).
             val matchingAccept = mobi.giza.compose.database.model.MarmotInnerEvent(
                 id = "b2".repeat(32),
                 publicKey = erin.hex,
@@ -1278,10 +1317,125 @@ class GovernanceGateJvmTest {
             db.marmotInnerEventDao().upsert(matchingAccept)
             assertEquals(1, PromotionManager.acceptedOffers(db, userHex).size)
 
-            // Simulate a re-add at a newer MLS epoch with colliding leafIndex + identical KeyPackage.
-            val erinParticipant = room().localParticipants.first { it.participant.participantPublicKey == erin.hex }.participant
-            db.participantDao().upsert(listOf(erinParticipant.copy(joinedEpoch = initialEpoch + 2L)))
+            val erinUpdateEpoch = appGroup().epoch
+            val erinSelfUpdate = erin.manager.stageCommit(routingId)
+            val erinSelfCommitEvent = erin.outbound.buildCommitEvent(
+                routingId,
+                erinSelfUpdate.result.framedCommitBytes,
+                erinSelfUpdate.result.preCommitExporterSecret,
+            ).signedEvent
+            val erinPayload = MarmotAppEvent.build(
+                pubKey = erin.hex,
+                kind = OwnCommitEvent.KIND,
+                content = erinSelfCommitEvent.toJson(),
+                createdAt = 1_700_000_012,
+                tags = OwnCommitEvent.assembleTags(roomId, erinUpdateEpoch),
+            ).encodeToPayload()
+            val erinWrappedEvent = erin.outbound.buildGroupEventFromBytes(routingId, erinPayload).signedEvent
+            dana.inbound.processGroupEvent(erinWrappedEvent)
+            MarmotStandIn.storeInApp(db, user, erinWrappedEvent)
+            erin.manager.installState(routingId, erinSelfUpdate.pendingState)
+            dana.inbound.processGroupEvent(erinSelfCommitEvent)
+            assertEquals(erinUpdateEpoch + 1, appGroup().epoch, "Erin's own key update must land")
+            assertEquals(
+                initialIncarnation,
+                PromotionManager.memberIncarnation(appGroup(), erin.hex),
+                "Committer own-leaf HPKE update must not break stable memberIncarnation",
+            )
+            assertEquals(
+                1,
+                PromotionManager.acceptedOffers(db, userHex).size,
+                "Legitimate pending promotion must survive target's unrelated own-key-update commit",
+            )
 
+            // 3. Same-commit Remove(Erin) + Add(Erin):
+            //    production commitMembershipDelta + processGroupMembershipChanges must detect the
+            //    Remove+Add pair on both local and inbound paths, bump joinedEpoch, and delete pending consent.
+            val erinLeaf = dana.manager.getGroup(routingId)!!.members().first { (_, leaf) ->
+                (leaf.credential as com.vitorpamplona.mls.tree.Credential.Basic).identity.toHexKey() == erin.hex
+            }.first
+            val sameCommitEpoch = appGroup().epoch
+            val danaPriorState = dana.manager.getGroup(routingId)!!.saveState()
+            val erinReaddBundle = erin.makeBundle()
+            val preparedSameCommit = GovernanceManager.prepare(dana.manager.getGroup(routingId)!!, routingId) { copy ->
+                copy.proposeRemove(erinLeaf)
+                copy.proposeAdd(erinReaddBundle.keyPackage.toTlsBytes())
+            }
+            // Verify local-commit delta extraction works on Dana's own locally authored commit too (confirmPublished path).
+            val localDelta = GovernanceGate.commitMembershipDelta(
+                priorState = danaPriorState,
+                framedCommitBytes = preparedSameCommit.staged.result.framedCommitBytes,
+            )
+            assertTrue(
+                erin.hex.lowercase() in localDelta,
+                "commitMembershipDelta must detect same-commit Remove+Add on locally authored commit",
+            )
+
+            // Deliver via the full production inbound path (NostrDao -> MarmotInboundManager.processGroupMembershipChanges).
+            danaCarries(statement(preparedSameCommit.commitEvent, preparedSameCommit.change, sameCommitEpoch))
+            dana.manager.installState(routingId, preparedSameCommit.staged.pendingState)
+            assertEquals(sameCommitEpoch + 1, appGroup().epoch)
+
+            val erinAfter = room().localParticipants.first { it.participant.participantPublicKey == erin.hex }.participant
+            assertEquals(
+                sameCommitEpoch + 1,
+                erinAfter.joinedEpoch,
+                "Production inbound same-commit Remove+Add must advance joinedEpoch",
+            )
+            assertEquals(null, db.marmotInnerEventDao().getById(offerId), "Same-commit Remove+Add must delete pending OFFER")
+            assertEquals(null, db.marmotInnerEventDao().getById(matchingAccept.id), "Same-commit Remove+Add must delete pending ACCEPT")
+
+            // 4. Same-leaf / identical-key collision: create a fresh offer/accept for Erin's current leaf,
+            //    then simulate a Remove+Add commit with byte-identical prior/current leaf incarnation via
+            //    processGroupMembershipChanges(commitMembershipDelta = setOf(erin.hex)). Even when
+            //    memberIncarnation collides identically, joinedEpoch advances and rejects consent replay.
+            val currentEpoch = appGroup().epoch
+            val currentIncarnation = assertNotNull(PromotionManager.memberIncarnation(appGroup(), erin.hex))
+            val offer2Id = PromotionManager.offer(db, room(), userHex, erin.hex, user.privKey!!)
+            val offer2 = assertNotNull(db.marmotInnerEventDao().getById(offer2Id))
+            val accept2 = mobi.giza.compose.database.model.MarmotInnerEvent(
+                id = "b5".repeat(32),
+                publicKey = erin.hex,
+                kind = PromotionEvents.ACCEPT,
+                createdAt = kotlin.time.Instant.fromEpochSeconds(1_700_000_020),
+                tags = PromotionEvents.acceptTags(
+                    roomId,
+                    offer2Id,
+                    erinHost,
+                    memberIncarnation = currentIncarnation,
+                    offerEpoch = currentEpoch,
+                ),
+                content = "",
+                chatRoomId = roomId,
+            )
+            db.marmotInnerEventDao().upsert(accept2)
+            assertEquals(1, PromotionManager.acceptedOffers(db, userHex).size)
+
+            // Advance MLS epoch by 1 (keeping Erin's exact same leaf/signature key -> identical incarnation),
+            // and deliver commitMembershipDelta = setOf(erin.hex) through processGroupMembershipChanges.
+            val advanceUpdate = dana.manager.stageCommit(routingId)
+            danaSays(OwnCommitEvent.KIND, commitEvent(advanceUpdate.result).toJson(), OwnCommitEvent.assembleTags(roomId, currentEpoch))
+            dana.manager.installState(routingId, advanceUpdate.pendingState)
+            assertEquals(currentEpoch + 1, appGroup().epoch)
+            assertEquals(currentIncarnation, PromotionManager.memberIncarnation(appGroup(), erin.hex))
+
+            MarmotInboundManager.processGroupMembershipChanges(
+                database = db,
+                localChatRoom = room(),
+                mlsGroup = appGroup(),
+                announceAdditions = false,
+                priorIncarnations = PromotionManager.allMemberIncarnations(appGroup()),
+                commitMembershipDelta = setOf(erin.hex),
+            )
+            val erinCollidingAfter = room().localParticipants.first { it.participant.participantPublicKey == erin.hex }.participant
+            assertEquals(currentEpoch + 1, erinCollidingAfter.joinedEpoch)
+            assertEquals(null, db.marmotInnerEventDao().getById(offer2Id))
+            assertEquals(null, db.marmotInnerEventDao().getById(accept2.id))
+
+            // Even if the old OFFER and ACCEPT are replayed afterward with the colliding leaf incarnation,
+            // joinedEpoch > offer_epoch must reject them everywhere.
+            db.marmotInnerEventDao().upsert(offer2)
+            db.marmotInnerEventDao().upsert(accept2)
             assertTrue(
                 PromotionManager.acceptedOffers(db, userHex).isEmpty(),
                 "acceptedOffers must reject pre-readd offer when Participant.joinedEpoch > offer_epoch",
@@ -1292,11 +1446,11 @@ class GovernanceGateJvmTest {
                 "pendingOffer must reject pre-readd offer even with colliding leaf incarnation",
             )
             assertFalse(
-                PromotionManager.readyToPropose(db, room(), userHex, offer),
+                PromotionManager.readyToPropose(db, room(), userHex, offer2),
                 "readyToPropose must reject pre-readd offer even with colliding leaf incarnation",
             )
             assertFailsWith<IllegalStateException> {
-                PromotionManager.propose(db, room(), userHex, offer, matchingAccept)
+                PromotionManager.propose(db, room(), userHex, offer2, accept2)
             }
         } finally {
             mobi.giza.compose.ExperimentalFeatures.shareRefreshOverride = null
