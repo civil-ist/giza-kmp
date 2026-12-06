@@ -164,28 +164,20 @@ internal object DatabaseStateRollbackVerifier {
             return dbEpoch
         }
 
-        // Crash recovery for an interrupted [C, C+1] advance: resolve strictly forward to C+1.
-        return when (dbEpoch) {
-            pending -> {
-                // SQLite committed C+1, then crashed before platform retired C.
-                commitPlatformStateEpochAdvance(anchorId, pending, keySource.directory, keySource.keyName)
-                pending
-            }
-            platform.committedEpoch -> {
-                // Crashed after staging C+1 in platform storage and before SQLite committed C+1.
-                // Advance SQLite strictly forward to C+1 and retire C so hardware state never decrements.
-                val nextMac = DatabaseStateEpochAuth.computeMac(cipher, anchorId, pending)
-                DatabaseStateEpochAuth.writeRow(connection, pending, nextMac)
-                commitPlatformStateEpochAdvance(anchorId, pending, keySource.directory, keySource.keyName)
-                pending
-            }
-            else -> {
-                throw DatabaseStateRollbackException(
-                    "Live MLS/FROST database state rollback detected during pending advance: " +
-                        "dbEpoch=$dbEpoch, platformRange=[${platform.committedEpoch}, $pending]",
-                )
-            }
+        // Crash recovery for an interrupted [C, C+1] advance:
+        // ONLY dbEpoch == pending (C+1) proves SQLite committed C+1 and crashed before platform
+        // retired C. If dbEpoch == committed (C), the state is indistinguishable from a genuine
+        // C+1 SQLite commit followed by a crash before platform finalization and restoration of
+        // the pre-commit snapshot (which would resurrect wiped FROST nonces / MLS ratchets).
+        // Therefore any dbEpoch != pending MUST fail closed (H3).
+        if (dbEpoch == pending) {
+            commitPlatformStateEpochAdvance(anchorId, pending, keySource.directory, keySource.keyName)
+            return pending
         }
+        throw DatabaseStateRollbackException(
+            "Ambiguous or rolled-back live MLS/FROST database state during pending epoch advance: " +
+                "dbEpoch=$dbEpoch, platformRange=[${platform.committedEpoch}, $pending]",
+        )
     }
 }
 

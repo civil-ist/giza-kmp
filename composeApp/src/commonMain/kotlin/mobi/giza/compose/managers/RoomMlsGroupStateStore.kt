@@ -95,21 +95,28 @@ class RoomMlsGroupStateStore(
     override suspend fun saveRetainedEpochs(nostrGroupId: String, retainedSecrets: List<ByteArray>) {
         val chatRoomId = chatRoomIdFor(nostrGroupId)
         val dao = database.marmotRetainedEpochSecretDao()
-        // Replaced whole rather than merged: the manager's window is the truth and it
-        // trims from the front, so a row it no longer lists has fallen out of it.
-        dao.deleteForChatRoomId(chatRoomId)
-        retainedSecrets.forEach { bytes ->
+        // Decode all retained epoch secrets up front so a malformed TLS payload fails before
+        // touching stored rows, then replace the whole window atomically inside a monotonic
+        // state-epoch advance so crash interruption cannot leave a partial set and same-epoch
+        // snapshot restores cannot silently drop or revert retained keys (H3).
+        val decoded = retainedSecrets.map { bytes ->
             val retained = RetainedEpochSecrets.decodeTls(TlsReader(bytes))
-            dao.insert(
-                MarmotRetainedEpochSecret(
-                    chatRoomId = chatRoomId,
-                    epoch = retained.epoch,
-                    senderDataSecret = retained.senderDataSecret,
-                    encryptionSecret = retained.encryptionSecret,
-                    leafCount = retained.leafCount,
-                    exporterSecret = retained.exporterSecret,
-                )
+            MarmotRetainedEpochSecret(
+                chatRoomId = chatRoomId,
+                epoch = retained.epoch,
+                senderDataSecret = retained.senderDataSecret,
+                encryptionSecret = retained.encryptionSecret,
+                leafCount = retained.leafCount,
+                exporterSecret = retained.exporterSecret,
             )
+        }
+        database.withMonotonicStateAdvance {
+            // Replaced whole rather than merged: the manager's window is the truth and it
+            // trims from the front, so a row it no longer lists has fallen out of it.
+            dao.deleteForChatRoomId(chatRoomId)
+            decoded.forEach { row ->
+                dao.insert(row)
+            }
         }
         database.scrubFreedPages()
     }

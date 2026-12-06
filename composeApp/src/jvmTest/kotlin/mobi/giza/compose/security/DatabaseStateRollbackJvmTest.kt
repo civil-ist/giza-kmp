@@ -7,6 +7,13 @@ import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import androidx.sqlite.execSQL
 import com.vitorpamplona.mls.group.OwnSenderRatchet
+import com.vitorpamplona.mls.group.RetainedEpochSecrets
+import com.vitorpamplona.mls.codec.TlsWriter
+import com.vitorpamplona.quartz.nip01Core.core.toHexKey
+import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
+import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerSync
+import com.vitorpamplona.quartz.nip59Giftwrap.seals.SealEvent
+import com.vitorpamplona.quartz.nip59Giftwrap.wraps.GiftWrapEvent
 import fr.acinq.phoenix.security.JvmKeyStore
 import fr.acinq.phoenix.security.KeyStoreNames
 import java.io.File
@@ -27,12 +34,17 @@ import kotlinx.coroutines.runBlocking
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.builder.getRoomDatabase
 import mobi.giza.compose.database.model.ChatRoom
+import mobi.giza.compose.database.model.DkgParticipantMessage
+import mobi.giza.compose.database.model.DkgSession
 import mobi.giza.compose.database.model.FrostSigningItem
 import mobi.giza.compose.database.model.FrostSigningSession
 import mobi.giza.compose.database.model.NostrEvent
 import mobi.giza.compose.database.model.Profile
+import mobi.giza.compose.database.model.types.DkgRitualStage
 import mobi.giza.compose.database.model.types.FrostSigningStage
 import mobi.giza.compose.managers.RoomMlsGroupStateStore
+import mobi.giza.compose.nostr.dkg.DkgRitualEvents
+import mobi.giza.compose.nostr.frost.FrostSigningEvents
 import okio.Path.Companion.toPath
 
 /**
@@ -111,7 +123,7 @@ class DatabaseStateRollbackJvmTest {
 
         // 1. Seed initial DB with a live FROST signing session (pre-partial) and MLS state at epoch 1.
         val db1 = openPersistent(appDir)
-        val anchorId: String
+        var anchorId = ""
         try {
             seedRoomAndUser(db1, user, roomId)
             val now = Instant.fromEpochSeconds(1_700_000_100L)
@@ -291,28 +303,102 @@ class DatabaseStateRollbackJvmTest {
     }
 
     @Test
-    fun `H3 - crash-safe N to N+1 recovery resolves strictly forward on both sides of SQLite commit`() = runBlocking<Unit> {
-        // Side A: Crash AFTER beginPlatformStateEpochAdvance(1 -> 2) and BEFORE SQLite commits epoch 2.
-        val dirA = newDir("giza-h3-crash-pre-sqlite")
+    fun `H3 - pending platform advance fails closed on pre-commit snapshot rollback and recovers forward only when SQLite committed C+1`() = runBlocking<Unit> {
+        // Side A (P1 #1 regression): Genuine C+1 SQLite commit followed by crash before platform
+        // finalization, where attacker restores the authenticated pre-commit snapshot (dbEpoch=1
+        // with live FROST nonce) while platform holds [1, 2] -> MUST FAIL CLOSED!
+        val dirA = newDir("giza-h3-post-commit-pre-flush-rollback")
         val pathA = dirA.absolutePath.toPath()
         JvmKeyStore.unlock("h3-crash-a-passphrase".toCharArray(), dirA)
         val user = "c1".repeat(32)
         val roomId = "c2".repeat(32)
+        val sessionId = "c3".repeat(32)
         var anchorA = ""
         openPersistent(dirA).let { db ->
             try {
                 seedRoomAndUser(db, user, roomId)
+                val now = Instant.fromEpochSeconds(1_700_000_100L)
+                db.frostSigningSessionDao().upsertSessionAndItems(
+                    FrostSigningSession(
+                        id = sessionId,
+                        chatRoomId = roomId,
+                        coordinatorPublicKey = user,
+                        userPublicKey = user,
+                        dkgSessionId = "dkg-h3-p1",
+                        threshold = 2,
+                        participantCount = 3,
+                        signerId = 0,
+                        stage = FrostSigningStage.COLLECTING_PARTIAL_SIGNATURES,
+                        signerIds = "0,1",
+                        signApprovedAt = now,
+                        createdAt = now,
+                        updatedAt = now,
+                    ),
+                    listOf(
+                        FrostSigningItem(
+                            sessionId = sessionId,
+                            itemIndex = 0,
+                            eventId = "c4".repeat(32),
+                            unsignedEventJson = """{"kind":1,"content":"live-nonce"}""",
+                            nonceRandom = "c5".repeat(32),
+                            aggregatedNonce = "c6".repeat(66),
+                        ),
+                    ),
+                )
                 anchorA = assertNotNull(db.secretCipherHolder.currentAnchorIdForTest())
                 assertEquals(1L, db.secretCipherHolder.currentCommittedStateEpoch())
+                db.scrubFreedPagesVerified()
             } finally {
                 db.close()
             }
         }
-        // Stage [1, 2] in platform store while aux.db stays at epoch 1.
-        beginPlatformStateEpochAdvance(anchorA, committedEpoch = 1L, nextEpoch = 2L, dir = pathA, keyName = KeyStoreNames.KEY_NO_AUTH)
+        val preCommitSnapshot = snapshotDbAndDek(dirA)
+
+        // Commit epoch 2 in SQLite (wiping FROST nonce) inside an outer tx without flushing platform.
+        openPersistent(dirA).let { db ->
+            try {
+                db.useWriterConnection { tx ->
+                    tx.immediateTransaction {
+                        db.withMonotonicStateAdvance {
+                            val s = assertNotNull(db.frostSigningSessionDao().getSessionById(sessionId))
+                            val items = db.frostSigningSessionDao().getItems(sessionId)
+                            db.frostSigningSessionDao().upsertSessionAndItems(
+                                s.copy(ownPartialSignedAt = Instant.fromEpochSeconds(1_700_000_200L)),
+                                items.map { it.copy(nonceRandom = "") },
+                            )
+                        }
+                    }
+                }
+                assertEquals(
+                    PlatformStateEpochSnapshot(committedEpoch = 1L, pendingEpoch = 2L),
+                    loadPlatformStateEpoch(anchorA, pathA, KeyStoreNames.KEY_NO_AUTH),
+                )
+                db.scrubFreedPagesVerified()
+            } finally {
+                db.close()
+            }
+        }
+        val committedPostSqliteSnapshot = snapshotDbAndDek(dirA)
+
+        // Attack: restore pre-commit aux.db (dbEpoch=1, live FROST nonce) while platform is [1, 2].
+        restoreDbAndDek(dirA, preCommitSnapshot)
+        openPersistent(dirA).let { attacked ->
+            try {
+                assertFailsWith<DatabaseStateRollbackException> {
+                    attacked.frostSigningSessionDao().getSessionById(sessionId)
+                }
+            } finally {
+                attacked.close()
+            }
+        }
+
+        // Side B (Honest crash recovery): restore the genuine committed C+1 aux.db (wiped nonce)
+        // while platform is [1, 2] -> recovers forward cleanly to committed=2, pending=null!
+        restoreDbAndDek(dirA, committedPostSqliteSnapshot)
         openPersistent(dirA).let { recovered ->
             try {
-                assertNotNull(recovered.chatRoomDao().findChatRoomById(roomId))
+                val items = recovered.frostSigningSessionDao().getItems(sessionId)
+                assertEquals("", items.single().nonceRandom, "wiped FROST nonce must stay wiped")
                 assertEquals(2L, recovered.secretCipherHolder.currentCommittedStateEpoch())
                 assertEquals(
                     PlatformStateEpochSnapshot(committedEpoch = 2L, pendingEpoch = null),
@@ -322,48 +408,10 @@ class DatabaseStateRollbackJvmTest {
                 recovered.close()
             }
         }
-
-        // Side B: Crash AFTER SQLite commits epoch 2 and BEFORE platform retires epoch 1.
-        val dirB = newDir("giza-h3-crash-post-sqlite")
-        val pathB = dirB.absolutePath.toPath()
-        JvmKeyStore.lock()
-        JvmKeyStore.unlock("h3-crash-b-passphrase".toCharArray(), dirB)
-        var anchorB = ""
-        openPersistent(dirB).let { db ->
-            try {
-                seedRoomAndUser(db, user, roomId)
-                anchorB = assertNotNull(db.secretCipherHolder.currentAnchorIdForTest())
-                // Execute inside an outer transaction that commits WITHOUT flushing platform state.
-                db.useWriterConnection { tx ->
-                    tx.immediateTransaction {
-                        RoomMlsGroupStateStore(db).save(roomId, ByteArray(32) { 0x55 })
-                    }
-                }
-                // Platform still holds [1, 2] while SQLite committed epoch 2.
-                assertEquals(
-                    PlatformStateEpochSnapshot(committedEpoch = 1L, pendingEpoch = 2L),
-                    loadPlatformStateEpoch(anchorB, pathB, KeyStoreNames.KEY_NO_AUTH),
-                )
-            } finally {
-                db.close()
-            }
-        }
-        openPersistent(dirB).let { recovered ->
-            try {
-                assertNotNull(recovered.chatRoomDao().findChatRoomById(roomId))
-                assertEquals(2L, recovered.secretCipherHolder.currentCommittedStateEpoch())
-                assertEquals(
-                    PlatformStateEpochSnapshot(committedEpoch = 2L, pendingEpoch = null),
-                    loadPlatformStateEpoch(anchorB, pathB, KeyStoreNames.KEY_NO_AUTH),
-                )
-            } finally {
-                recovered.close()
-            }
-        }
     }
 
     @Test
-    fun `H3 - nested transaction rollback does not brick epoch and concurrent advances serialize monotonically`() = runBlocking<Unit> {
+    fun `H3 - nested transaction rollback finalizes forward without bricking and concurrent advances serialize monotonically`() = runBlocking<Unit> {
         val appDir = newDir("giza-h3-nested-and-concurrent")
         val dirPath = appDir.absolutePath.toPath()
         JvmKeyStore.unlock("h3-nested-passphrase".toCharArray(), appDir)
@@ -376,8 +424,9 @@ class DatabaseStateRollbackJvmTest {
             val anchorId = assertNotNull(db.secretCipherHolder.currentAnchorIdForTest())
             assertEquals(1L, db.secretCipherHolder.currentCommittedStateEpoch())
 
-            // 1. Nested @Transaction that throws/rolls back: platform stays [1, 2], flush returns false,
-            //    and next commit reuses staged epoch 2 cleanly without false rollback failure!
+            // 1. Nested @Transaction that throws/rolls back: live-process flushPendingStateEpochCommit
+            //    returns false (rolled back), bumps SQLite metadata cleanly to epoch 2, and retires
+            //    epoch 1 so hardware never decrements and reopen never hits ambiguous [1, 2]!
             assertFailsWith<IllegalStateException> {
                 db.useWriterConnection { tx ->
                     tx.immediateTransaction {
@@ -386,22 +435,23 @@ class DatabaseStateRollbackJvmTest {
                     }
                 }
             }
-            assertFalse(db.flushPendingStateEpochCommit(), "Rolled-back outer tx must not retire epoch 1")
+            assertFalse(db.flushPendingStateEpochCommit(), "Rolled-back outer tx must report false")
+            assertEquals(2L, db.secretCipherHolder.currentCommittedStateEpoch())
             assertEquals(
-                PlatformStateEpochSnapshot(committedEpoch = 1L, pendingEpoch = 2L),
+                PlatformStateEpochSnapshot(committedEpoch = 2L, pendingEpoch = null),
                 loadPlatformStateEpoch(anchorId, dirPath, KeyStoreNames.KEY_NO_AUTH),
             )
 
-            // 2. Subsequent committed nested tx reuses staged epoch 2 and flushPendingStateEpochCommit retires 1.
+            // 2. Subsequent committed nested tx advances cleanly to epoch 3 and flush retires epoch 2.
             db.useWriterConnection { tx ->
                 tx.immediateTransaction {
                     RoomMlsGroupStateStore(db).save(roomId, ByteArray(32) { 0x22 })
                 }
             }
-            assertTrue(db.flushPendingStateEpochCommit(), "Committed outer tx must finalize epoch 2")
-            assertEquals(2L, db.secretCipherHolder.currentCommittedStateEpoch())
+            assertTrue(db.flushPendingStateEpochCommit(), "Committed outer tx must finalize epoch 3")
+            assertEquals(3L, db.secretCipherHolder.currentCommittedStateEpoch())
             assertEquals(
-                PlatformStateEpochSnapshot(committedEpoch = 2L, pendingEpoch = null),
+                PlatformStateEpochSnapshot(committedEpoch = 3L, pendingEpoch = null),
                 loadPlatformStateEpoch(anchorId, dirPath, KeyStoreNames.KEY_NO_AUTH),
             )
 
@@ -411,13 +461,13 @@ class DatabaseStateRollbackJvmTest {
                     RoomMlsGroupStateStore(db).save(roomId, ByteArray(32) { 0x33 })
                 }
             }
-            assertEquals(3L, db.secretCipherHolder.currentCommittedStateEpoch())
+            assertEquals(4L, db.secretCipherHolder.currentCommittedStateEpoch())
             assertEquals(
-                PlatformStateEpochSnapshot(committedEpoch = 3L, pendingEpoch = null),
+                PlatformStateEpochSnapshot(committedEpoch = 4L, pendingEpoch = null),
                 loadPlatformStateEpoch(anchorId, dirPath, KeyStoreNames.KEY_NO_AUTH),
             )
 
-            // 4. 16 concurrent advances on Dispatchers.Default serialize cleanly to epoch 19.
+            // 4. 16 concurrent advances on Dispatchers.Default serialize cleanly to epoch 20.
             (1..16).map { i ->
                 async(Dispatchers.Default) {
                     db.withMonotonicStateAdvance {
@@ -427,14 +477,332 @@ class DatabaseStateRollbackJvmTest {
                 }
             }.awaitAll()
 
-            assertEquals(19L, db.secretCipherHolder.currentCommittedStateEpoch())
+            assertEquals(20L, db.secretCipherHolder.currentCommittedStateEpoch())
             assertEquals(
-                PlatformStateEpochSnapshot(committedEpoch = 19L, pendingEpoch = null),
+                PlatformStateEpochSnapshot(committedEpoch = 20L, pendingEpoch = null),
                 loadPlatformStateEpoch(anchorId, dirPath, KeyStoreNames.KEY_NO_AUTH),
             )
             assertNull(loadPlatformStateEpoch(anchorId, dirPath, KeyStoreNames.KEY_NO_AUTH)?.pendingEpoch)
         } finally {
             db.close()
+        }
+    }
+
+    @Test
+    fun `H3 - P1 #2 reopenInbox advances distinct monotonic epochs per gift wrap and rejects rollback between wraps`() = runBlocking<Unit> {
+        val appDir = newDir("giza-h3-reopen-inbox-per-wrap")
+        val dirPath = appDir.absolutePath.toPath()
+        JvmKeyStore.unlock("h3-reopen-passphrase".toCharArray(), appDir)
+
+        val us = KeyPair()
+        val readOnlyUs = KeyPair(pubKey = us.pubKey)
+        val peer = KeyPair()
+        val usHex = us.pubKey.toHexKey()
+        val peerHex = peer.pubKey.toHexKey()
+        val relay = "wss://relay.example"
+        val roomId = ChatRoom.deriveChatRoomId(setOf(peerHex, usHex))
+        val dkgId = "dkg-reopen-inbox"
+        val session1 = "e2".repeat(32)
+        val session2 = "e3".repeat(32)
+
+        fun wrapFrostFailure(sessionId: String, createdAtSec: Long): NostrEvent {
+            val signer = NostrSignerSync(peer)
+            val rumorJson = """{"pubkey":"$peerHex","created_at":$createdAtSec,"kind":${FrostSigningEvents.FAILURE},"tags":[["p","$usHex"],["frost_session","$sessionId"]],"content":"abort-$sessionId"}"""
+            val seal = signer.signNormal<SealEvent>(
+                createdAt = createdAtSec,
+                kind = SealEvent.KIND,
+                tags = emptyArray(),
+                content = signer.nip44Encrypt(plaintext = rumorJson, toPublicKey = usHex),
+            )
+            val giftWrap = GiftWrapEvent.create(
+                event = seal,
+                recipientPubKey = usHex,
+                createdAt = createdAtSec + 10L,
+            )
+            return NostrEvent(
+                id = giftWrap.id,
+                pubKey = giftWrap.pubKey,
+                kind = giftWrap.kind,
+                tags = giftWrap.tags,
+                content = giftWrap.content,
+                sig = giftWrap.sig,
+                createdAt = Instant.fromEpochSeconds(giftWrap.createdAt),
+            )
+        }
+
+        val wrap1 = wrapFrostFailure(session1, 1_700_000_100L)
+        val wrap2 = wrapFrostFailure(session2, 1_700_000_200L)
+
+        // Part A: reopenInbox opens both wraps in one sweep, advancing a DISTINCT epoch per wrap (1 -> 2 -> 3).
+        val db1 = openPersistent(appDir)
+        var anchorId = ""
+        try {
+            seedRoomAndUser(db1, usHex, roomId)
+            val now = Instant.fromEpochSeconds(1_700_000_050L)
+            db1.dkgSessionDao().upsert(
+                DkgSession(
+                    id = dkgId,
+                    chatRoomId = roomId,
+                    coordinatorPublicKey = peerHex,
+                    userPublicKey = usHex,
+                    hostPublicKey = usHex,
+                    threshold = 2,
+                    participantCount = 2,
+                    participantPublicKeys = "$peerHex,$usHex",
+                    round1Random = "11".repeat(32),
+                    round2AuxRandom = "22".repeat(32),
+                    stage = DkgRitualStage.COMPLETE,
+                    createdAt = now,
+                    updatedAt = now,
+                ),
+            )
+            db1.dkgSessionDao().upsert(
+                DkgParticipantMessage(
+                    sessionId = dkgId,
+                    participantPublicKey = peerHex,
+                    kind = DkgRitualEvents.HOST_KEY,
+                    payload = peerHex,
+                ),
+            )
+            db1.dkgSessionDao().upsert(
+                DkgParticipantMessage(
+                    sessionId = dkgId,
+                    participantPublicKey = usHex,
+                    kind = DkgRitualEvents.HOST_KEY,
+                    payload = usHex,
+                ),
+            )
+            for (sid in listOf(session1, session2)) {
+                db1.frostSigningSessionDao().upsertSessionAndItems(
+                    FrostSigningSession(
+                        id = sid,
+                        chatRoomId = roomId,
+                        coordinatorPublicKey = peerHex,
+                        userPublicKey = usHex,
+                        dkgSessionId = dkgId,
+                        threshold = 2,
+                        participantCount = 2,
+                        signerId = 1,
+                        stage = FrostSigningStage.COLLECTING_PARTIAL_SIGNATURES,
+                        signerIds = "0,1",
+                        createdAt = now,
+                        updatedAt = now,
+                    ),
+                    listOf(
+                        FrostSigningItem(
+                            sessionId = sid,
+                            itemIndex = 0,
+                            eventId = sid,
+                            unsignedEventJson = """{"kind":1,"content":"$sid"}""",
+                            nonceRandom = "f1".repeat(32),
+                        ),
+                    ),
+                )
+            }
+            // Store both wraps unread under readOnlyUs.
+            db1.nostrDao().storeNostrEvent(wrap1, relay, listOf(relay), 0, readOnlyUs)
+            db1.flushPendingStateEpochCommit()
+            db1.nostrDao().storeNostrEvent(wrap2, relay, listOf(relay), 0, readOnlyUs)
+            db1.flushPendingStateEpochCommit()
+            assertEquals(1L, db1.secretCipherHolder.currentCommittedStateEpoch())
+            anchorId = assertNotNull(db1.secretCipherHolder.currentAnchorIdForTest())
+
+            // Reopen both wraps in a single reopenInbox sweep: each wrap MUST advance its own epoch!
+            assertEquals(2, db1.nostrDao().reopenInbox(us))
+            assertEquals(FrostSigningStage.FAILED, db1.frostSigningSessionDao().getSessionById(session1)?.stage)
+            assertEquals(FrostSigningStage.FAILED, db1.frostSigningSessionDao().getSessionById(session2)?.stage)
+            assertEquals("", db1.frostSigningSessionDao().getItems(session1).single().nonceRandom)
+            assertEquals("", db1.frostSigningSessionDao().getItems(session2).single().nonceRandom)
+            assertEquals(3L, db1.secretCipherHolder.currentCommittedStateEpoch())
+            assertEquals(
+                PlatformStateEpochSnapshot(committedEpoch = 3L, pendingEpoch = null),
+                loadPlatformStateEpoch(anchorId, dirPath, KeyStoreNames.KEY_NO_AUTH),
+            )
+        } finally {
+            db1.close()
+        }
+
+        // Part B: Restoring a snapshot captured BETWEEN wrap 1 (epoch 2) and wrap 2 (epoch 3) MUST fail closed.
+        val appDirB = newDir("giza-h3-between-wraps-rollback")
+        JvmKeyStore.lock()
+        JvmKeyStore.unlock("h3-between-wraps-passphrase".toCharArray(), appDirB)
+        val wrapB1 = wrapFrostFailure(session1, 1_700_000_300L)
+        val wrapB2 = wrapFrostFailure(session2, 1_700_000_400L)
+        openPersistent(appDirB).let { db ->
+            try {
+                seedRoomAndUser(db, usHex, roomId)
+                val now = Instant.fromEpochSeconds(1_700_000_050L)
+                db.dkgSessionDao().upsert(
+                    DkgSession(
+                        id = dkgId,
+                        chatRoomId = roomId,
+                        coordinatorPublicKey = peerHex,
+                        userPublicKey = usHex,
+                        hostPublicKey = usHex,
+                        threshold = 2,
+                        participantCount = 2,
+                        participantPublicKeys = "$peerHex,$usHex",
+                        round1Random = "11".repeat(32),
+                        round2AuxRandom = "22".repeat(32),
+                        stage = DkgRitualStage.COMPLETE,
+                        createdAt = now,
+                        updatedAt = now,
+                    ),
+                )
+                db.dkgSessionDao().upsert(
+                    DkgParticipantMessage(
+                        sessionId = dkgId,
+                        participantPublicKey = peerHex,
+                        kind = DkgRitualEvents.HOST_KEY,
+                        payload = peerHex,
+                    ),
+                )
+                db.dkgSessionDao().upsert(
+                    DkgParticipantMessage(
+                        sessionId = dkgId,
+                        participantPublicKey = usHex,
+                        kind = DkgRitualEvents.HOST_KEY,
+                        payload = usHex,
+                    ),
+                )
+                for (sid in listOf(session1, session2)) {
+                    db.frostSigningSessionDao().upsertSessionAndItems(
+                        FrostSigningSession(
+                            id = sid,
+                            chatRoomId = roomId,
+                            coordinatorPublicKey = peerHex,
+                            userPublicKey = usHex,
+                            dkgSessionId = dkgId,
+                            threshold = 2,
+                            participantCount = 2,
+                            signerId = 1,
+                            stage = FrostSigningStage.COLLECTING_PARTIAL_SIGNATURES,
+                            signerIds = "0,1",
+                            createdAt = now,
+                            updatedAt = now,
+                        ),
+                        listOf(
+                            FrostSigningItem(
+                                sessionId = sid,
+                                itemIndex = 0,
+                                eventId = sid,
+                                unsignedEventJson = """{"kind":1,"content":"$sid"}""",
+                                nonceRandom = "f2".repeat(32),
+                            ),
+                        ),
+                    )
+                }
+                // Store & reopen wrap 1 only -> epoch 2 (session2 still has live nonce).
+                db.nostrDao().storeNostrEvent(wrapB1, relay, listOf(relay), 0, readOnlyUs)
+                db.flushPendingStateEpochCommit()
+                assertEquals(1, db.nostrDao().reopenInbox(us))
+                assertEquals(2L, db.secretCipherHolder.currentCommittedStateEpoch())
+                assertEquals("f2".repeat(32), db.frostSigningSessionDao().getItems(session2).single().nonceRandom)
+                db.scrubFreedPagesVerified()
+            } finally {
+                db.close()
+            }
+        }
+        val betweenWrapsSnapshot = snapshotDbAndDek(appDirB)
+
+        // Now store & reopen wrap 2 -> epoch 3 (session2 nonce wiped).
+        openPersistent(appDirB).let { db ->
+            try {
+                db.nostrDao().storeNostrEvent(wrapB2, relay, listOf(relay), 0, readOnlyUs)
+                db.flushPendingStateEpochCommit()
+                assertEquals(1, db.nostrDao().reopenInbox(us))
+                assertEquals(3L, db.secretCipherHolder.currentCommittedStateEpoch())
+                assertEquals("", db.frostSigningSessionDao().getItems(session2).single().nonceRandom)
+            } finally {
+                db.close()
+            }
+        }
+
+        // Restoring the between-wraps snapshot (epoch 2, reviving session2's live nonce) MUST fail closed!
+        restoreDbAndDek(appDirB, betweenWrapsSnapshot)
+        openPersistent(appDirB).let { rolledBack ->
+            try {
+                assertFailsWith<DatabaseStateRollbackException> {
+                    rolledBack.frostSigningSessionDao().getItems(session2)
+                }
+            } finally {
+                rolledBack.close()
+            }
+        }
+    }
+
+    @Test
+    fun `H3 - P1 #3 saveRetainedEpochs replaces retained MLS secrets atomically inside monotonic epoch advance`() = runBlocking<Unit> {
+        val appDir = newDir("giza-h3-retained-epochs")
+        val dirPath = appDir.absolutePath.toPath()
+        JvmKeyStore.unlock("h3-retained-passphrase".toCharArray(), appDir)
+        val user = "f3".repeat(32)
+        val roomId = "f4".repeat(32)
+
+        fun encodeRetained(epoch: Long, fill: Byte): ByteArray {
+            val w = TlsWriter()
+            RetainedEpochSecrets(
+                epoch = epoch,
+                senderDataSecret = ByteArray(32) { fill },
+                encryptionSecret = ByteArray(32) { (fill + 1).toByte() },
+                leafCount = 2,
+                exporterSecret = ByteArray(32) { (fill + 2).toByte() },
+            ).encodeTls(w)
+            return w.toByteArray()
+        }
+
+        val retained1 = encodeRetained(1L, 0x11)
+        val retained2 = encodeRetained(2L, 0x22)
+        var anchorId = ""
+
+        // 1. Save full MLS state (epoch 2), capture snapshot BEFORE saveRetainedEpochs.
+        openPersistent(appDir).let { db ->
+            try {
+                seedRoomAndUser(db, user, roomId)
+                val store = RoomMlsGroupStateStore(db)
+                store.save(roomId, ByteArray(48) { 0x44 })
+                assertEquals(2L, db.secretCipherHolder.currentCommittedStateEpoch())
+                anchorId = assertNotNull(db.secretCipherHolder.currentAnchorIdForTest())
+                db.scrubFreedPagesVerified()
+            } finally {
+                db.close()
+            }
+        }
+        val preRetainedSnapshot = snapshotDbAndDek(appDir)
+
+        // 2. Call saveRetainedEpochs -> MUST advance epoch to 3 atomically and verify malformed payload doesn't clobber existing rows!
+        openPersistent(appDir).let { db ->
+            try {
+                val store = RoomMlsGroupStateStore(db)
+                store.saveRetainedEpochs(roomId, listOf(retained1, retained2))
+                assertEquals(3L, db.secretCipherHolder.currentCommittedStateEpoch())
+                assertEquals(2, store.loadRetainedEpochs(roomId).size)
+                assertEquals(
+                    PlatformStateEpochSnapshot(committedEpoch = 3L, pendingEpoch = null),
+                    loadPlatformStateEpoch(anchorId, dirPath, KeyStoreNames.KEY_NO_AUTH),
+                )
+
+                // Malformed TLS entry must fail BEFORE deleting existing retained secrets or advancing epoch!
+                assertFailsWith<Exception> {
+                    store.saveRetainedEpochs(roomId, listOf(retained1, byteArrayOf(0x01, 0x02)))
+                }
+                assertEquals(2, store.loadRetainedEpochs(roomId).size)
+                assertEquals(3L, db.secretCipherHolder.currentCommittedStateEpoch())
+            } finally {
+                db.close()
+            }
+        }
+
+        // 3. Restoring the pre-saveRetainedEpochs snapshot (epoch 2) MUST fail closed!
+        restoreDbAndDek(appDir, preRetainedSnapshot)
+        openPersistent(appDir).let { rolledBack ->
+            try {
+                assertFailsWith<DatabaseStateRollbackException> {
+                    rolledBack.marmotRetainedEpochSecretDao().getMarmotRetainedEpochSecretForChatRoomId(roomId)
+                }
+            } finally {
+                rolledBack.close()
+            }
         }
     }
 }

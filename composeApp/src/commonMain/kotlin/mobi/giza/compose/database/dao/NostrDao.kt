@@ -223,6 +223,7 @@ abstract class NostrDao(
             val nostrEvent = database.nostrEventDao().getNostrEventById(wrap.nostrEventId) ?: continue
             val relayURL = database.nostrEventRelayDao().getRelayUrls(nostrEvent.id).firstOrNull()
                 ?: Relays.DefaultDMRelayList.first().url
+            var wrapSucceeded = false
             try {
                 reopenGiftWrap(
                     nostrEvent = nostrEvent,
@@ -232,12 +233,18 @@ abstract class NostrDao(
                     hostKeySeed = hostKeySeed,
                     signer = signer,
                 )
-                if (database.giftWrapSealDao().countForMessage(wrap.id) > 0) opened++
+                wrapSucceeded = true
             } catch (e: CancellationException) {
+                throw e
+            } catch (e: mobi.giza.compose.security.DatabaseStateRollbackException) {
                 throw e
             } catch (e: Throwable) {
                 logger.w("Gift wrap ${wrap.id} could not be opened on the second try", e)
             }
+            // Finalize this wrap's monotonic state-epoch commit/rollback BEFORE the next wrap's
+            // independent transaction begins so consecutive wraps never reuse one epoch (H3).
+            database.flushPendingStateEpochCommit()
+            if (wrapSucceeded && database.giftWrapSealDao().countForMessage(wrap.id) > 0) opened++
         }
         logger.i("Reopened $opened of ${unopened.size} gift wrap(s) for $me")
         return opened
@@ -2111,6 +2118,7 @@ abstract class NostrDao(
         if (!isDeferredRemoteDirectMessage(pending)) return@withLock false
         val delivery = MarmotDirectMessage.classify(pending.wrap, signer, pending.senderIdentity)
         persistRemoteDirectMessage(pending, activeKeyPair, delivery)
+        database.flushPendingStateEpochCommit()
         true
     }
 

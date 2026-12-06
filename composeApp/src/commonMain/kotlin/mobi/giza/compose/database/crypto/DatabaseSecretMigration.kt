@@ -195,20 +195,15 @@ class DatabaseSecretCipherHolder(
 
                 val persistentSource = keySource
                 if (!insideOuterTx) {
-                    flushPendingStateEpochCommitUnderWriterLock(database, activeCipher, currentAnchorId)
+                    flushPendingStateEpochCommitUnderWriterLock(
+                        database = database,
+                        transactor = transactor,
+                        activeCipher = activeCipher,
+                        currentAnchorId = currentAnchorId,
+                    )
                 }
                 val baseEpoch = committedStateEpoch
                 val targetEpoch = baseEpoch + 1L
-                if (stagedStateEpoch != targetEpoch) {
-                    beginPlatformStateEpochAdvance(
-                        anchorId = currentAnchorId,
-                        committedEpoch = baseEpoch,
-                        nextEpoch = targetEpoch,
-                        dir = persistentSource.directory,
-                        keyName = persistentSource.keyName,
-                    )
-                    stagedStateEpoch = targetEpoch
-                }
 
                 if (insideOuterTx) {
                     val dbRow = database.databaseStateEpochDao().get()
@@ -223,19 +218,34 @@ class DatabaseSecretCipherHolder(
                     }
                     val out = withContext(advanceCtx) { block() }
                     if (shouldAdvance(out) || advanceCtx.advanceRequested) {
-                        val nextMac = DatabaseStateEpochAuth.computeMac(activeCipher, currentAnchorId, targetEpoch)
-                        database.databaseStateEpochDao().upsert(
-                            DatabaseStateEpoch(
-                                id = DatabaseStateEpoch.SINGLETON_ID,
-                                epoch = targetEpoch,
-                                stateMac = nextMac,
-                            ),
-                        )
+                        // Stage [baseEpoch, targetEpoch] in platform storage ONLY after block()
+                        // succeeds and requests an advance, immediately before writing targetEpoch
+                        // into SQLite so no-ops and pre-write failures never leave a pending epoch.
+                        if (stagedStateEpoch != targetEpoch) {
+                            beginPlatformStateEpochAdvance(
+                                anchorId = currentAnchorId,
+                                committedEpoch = baseEpoch,
+                                nextEpoch = targetEpoch,
+                                dir = persistentSource.directory,
+                                keyName = persistentSource.keyName,
+                            )
+                            stagedStateEpoch = targetEpoch
+                        }
+                        if (dbRow.epoch != targetEpoch) {
+                            val nextMac = DatabaseStateEpochAuth.computeMac(activeCipher, currentAnchorId, targetEpoch)
+                            database.databaseStateEpochDao().upsert(
+                                DatabaseStateEpoch(
+                                    id = DatabaseStateEpoch.SINGLETON_ID,
+                                    epoch = targetEpoch,
+                                    stateMac = nextMac,
+                                ),
+                            )
+                        }
                     }
                     return@withLock out
                 }
 
-                var committedInSqlite = false
+                var shouldFinalizeEpoch = false
                 val out = transactor.immediateTransaction {
                     val dbRow = database.databaseStateEpochDao().get()
                         ?: throw DatabaseStateRollbackException("DatabaseStateEpoch row missing during state advance")
@@ -249,6 +259,19 @@ class DatabaseSecretCipherHolder(
                     }
                     val result = withContext(advanceCtx) { block() }
                     if (shouldAdvance(result) || advanceCtx.advanceRequested) {
+                        // Stage [baseEpoch, targetEpoch] in platform storage ONLY after block()
+                        // succeeds and immediately before writing DatabaseStateEpoch + SQLite COMMIT,
+                        // minimizing the ambiguous crash window and preventing no-op/exception churn.
+                        if (stagedStateEpoch != targetEpoch) {
+                            beginPlatformStateEpochAdvance(
+                                anchorId = currentAnchorId,
+                                committedEpoch = baseEpoch,
+                                nextEpoch = targetEpoch,
+                                dir = persistentSource.directory,
+                                keyName = persistentSource.keyName,
+                            )
+                            stagedStateEpoch = targetEpoch
+                        }
                         val nextMac = DatabaseStateEpochAuth.computeMac(activeCipher, currentAnchorId, targetEpoch)
                         database.databaseStateEpochDao().upsert(
                             DatabaseStateEpoch(
@@ -257,11 +280,12 @@ class DatabaseSecretCipherHolder(
                                 stateMac = nextMac,
                             ),
                         )
-                        committedInSqlite = true
+                        shouldFinalizeEpoch = true
                     }
                     result
                 }
-                if (committedInSqlite) {
+                // Only reached after SQLite COMMIT succeeded without throwing.
+                if (shouldFinalizeEpoch) {
                     commitPlatformStateEpochAdvance(
                         anchorId = currentAnchorId,
                         committedEpoch = targetEpoch,
@@ -277,9 +301,17 @@ class DatabaseSecretCipherHolder(
     }
 
     /**
-     * Retires any superseded platform monotonic epoch that was deferred because the caller was
-     * executing inside an enclosing Room `@Transaction` (e.g., `NostrDao.storeNostrEvent`).
-     * Safe to call after both commit (retires `N`) and rollback (retains `[N, N+1]`).
+     * Finalizes any platform monotonic epoch that was deferred because the caller was executing
+     * inside an enclosing Room `@Transaction` (e.g., `NostrDao.storeNostrEvent`,
+     * `NostrDao.reopenGiftWrap`).
+     *
+     * - If the outer transaction committed (`dbEpoch == staged`), retires `N` in platform storage
+     *   and returns `true`.
+     * - If the outer transaction threw and rolled back in this live process (`dbEpoch == N`),
+     *   commits a pure metadata epoch bump `N -> N+1` in SQLite and retires `N` in platform
+     *   storage so hardware state never decrements, pre-rollback snapshots at `N` are permanently
+     *   invalidated, and the database is never left in an ambiguous `[N, N+1]` state on disk;
+     *   returns `false` to indicate the outer transaction rolled back.
      */
     suspend fun flushPendingStateEpochCommit(database: GizaDatabase): Boolean {
         if (keySource !is DatabaseSecretKeySource.PlatformKeyStore) return true
@@ -289,17 +321,24 @@ class DatabaseSecretCipherHolder(
         return database.useWriterConnection { transactor ->
             if (transactor.inTransaction()) return@useWriterConnection false
             stateEpochMutex.withLock {
-                flushPendingStateEpochCommitUnderWriterLock(database, activeCipher, currentAnchorId)
+                flushPendingStateEpochCommitUnderWriterLock(
+                    database = database,
+                    transactor = transactor,
+                    activeCipher = activeCipher,
+                    currentAnchorId = currentAnchorId,
+                )
             }
         }
     }
 
     private suspend fun flushPendingStateEpochCommitUnderWriterLock(
         database: GizaDatabase,
+        transactor: androidx.room3.Transactor,
         activeCipher: DatabaseSecretCipher,
         currentAnchorId: String,
     ): Boolean {
         val staged = stagedStateEpoch ?: return true
+        val persistentSource = keySource as? DatabaseSecretKeySource.PlatformKeyStore ?: return true
         val dbRow = database.databaseStateEpochDao().get()
             ?: throw DatabaseStateRollbackException("DatabaseStateEpoch row missing during deferred epoch flush")
         if (!DatabaseStateEpochAuth.verifyMac(activeCipher, currentAnchorId, dbRow.epoch, dbRow.stateMac)) {
@@ -307,19 +346,52 @@ class DatabaseSecretCipherHolder(
         }
         return when (dbRow.epoch) {
             staged -> {
-                if (keySource is DatabaseSecretKeySource.PlatformKeyStore) {
-                    commitPlatformStateEpochAdvance(
-                        anchorId = currentAnchorId,
-                        committedEpoch = staged,
-                        dir = keySource.directory,
-                        keyName = keySource.keyName,
-                    )
-                }
+                commitPlatformStateEpochAdvance(
+                    anchorId = currentAnchorId,
+                    committedEpoch = staged,
+                    dir = persistentSource.directory,
+                    keyName = persistentSource.keyName,
+                )
                 committedStateEpoch = staged
                 stagedStateEpoch = null
                 true
             }
-            committedStateEpoch -> false
+            committedStateEpoch -> {
+                // Live-process outer-@Transaction rollback: SQLite cleanly rolled back to
+                // committedStateEpoch while platform already staged [committedStateEpoch, staged].
+                // Bump SQLite's metadata epoch strictly forward to `staged` and retire the old
+                // platform epoch so cold reopen never sees an ambiguous [C, C+1] with dbEpoch=C.
+                transactor.immediateTransaction {
+                    val latest = database.databaseStateEpochDao().get()
+                        ?: throw DatabaseStateRollbackException("DatabaseStateEpoch row missing during rollback finalization")
+                    if (!DatabaseStateEpochAuth.verifyMac(activeCipher, currentAnchorId, latest.epoch, latest.stateMac)) {
+                        throw DatabaseStateRollbackException("DatabaseStateEpoch MAC verification failed during rollback finalization")
+                    }
+                    if (latest.epoch != committedStateEpoch) {
+                        throw DatabaseStateRollbackException(
+                            "Live database state epoch diverged during rollback finalization: " +
+                                "dbEpoch=${latest.epoch}, expected=$committedStateEpoch",
+                        )
+                    }
+                    val nextMac = DatabaseStateEpochAuth.computeMac(activeCipher, currentAnchorId, staged)
+                    database.databaseStateEpochDao().upsert(
+                        DatabaseStateEpoch(
+                            id = DatabaseStateEpoch.SINGLETON_ID,
+                            epoch = staged,
+                            stateMac = nextMac,
+                        ),
+                    )
+                }
+                commitPlatformStateEpochAdvance(
+                    anchorId = currentAnchorId,
+                    committedEpoch = staged,
+                    dir = persistentSource.directory,
+                    keyName = persistentSource.keyName,
+                )
+                committedStateEpoch = staged
+                stagedStateEpoch = null
+                false
+            }
             else -> {
                 throw DatabaseStateRollbackException(
                     "Live database state epoch diverged during deferred flush: " +

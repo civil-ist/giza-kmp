@@ -1048,6 +1048,10 @@ class DatabaseNostrRepository(
                         status = "processed"
                     )
                 )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: mobi.giza.compose.security.DatabaseStateRollbackException) {
+                throw e
             } catch (e: Throwable) {
                 logger.e("Failed to save nostrEvent ${nostrEvent.id}", e)
             }
@@ -1106,6 +1110,10 @@ class DatabaseNostrRepository(
                         status = "processed"
                     )
                 )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: mobi.giza.compose.security.DatabaseStateRollbackException) {
+                throw e
             } catch (e: Throwable) {
                 logger.e("Failed to save nostr event ${nostrEvent.id}", e)
             }
@@ -1155,6 +1163,10 @@ class DatabaseNostrRepository(
                     )
                     stored = true
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: mobi.giza.compose.security.DatabaseStateRollbackException) {
+                throw e
             } catch (e: Throwable) {
                 logger.e("Failed to save nostr event ${nostrEvent.id}", e)
             }
