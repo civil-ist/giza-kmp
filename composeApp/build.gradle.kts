@@ -165,6 +165,10 @@ kotlin {
             implementation(compose.desktop.currentOs)
             implementation(libs.kotlinx.coroutinesSwing)
 
+            // Native Win32 Kernel32.MoveFileExW(MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)
+            // for crash-durable atomic DEK and migration-anchor replacement on Windows desktop.
+            implementation(libs.jna.platform)
+
             // The jvm counterpart to sqldelight-android-driver / -native-driver above.
             implementation(libs.sqldelight.sqlite.driver)
         }

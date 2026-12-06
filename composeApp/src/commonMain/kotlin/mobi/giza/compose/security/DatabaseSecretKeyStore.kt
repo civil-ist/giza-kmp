@@ -321,6 +321,6 @@ internal expect fun writeDatabaseKeyFileDurably(
 
 internal expect fun hardenDatabaseKeyFile(file: Path)
 
-internal expect fun recordMigrationCompleteAnchor(anchorId: String, dir: Path)
+internal expect fun recordMigrationCompleteAnchor(anchorId: String, dir: Path, keyName: String)
 
-internal expect fun isMigrationCompleteAnchored(anchorId: String, dir: Path): Boolean
+internal expect fun isMigrationCompleteAnchored(anchorId: String, dir: Path, keyName: String): Boolean

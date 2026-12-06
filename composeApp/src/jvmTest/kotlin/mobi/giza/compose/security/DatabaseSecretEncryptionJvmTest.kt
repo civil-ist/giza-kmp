@@ -8,8 +8,10 @@ import com.vitorpamplona.quartz.nip01Core.core.toHexKey
 import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
 import fr.acinq.phoenix.security.JvmKeyStore
 import java.io.File
+import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.attribute.PosixFilePermissions
+import com.sun.jna.platform.win32.WinBase
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
@@ -1198,5 +1200,322 @@ class DatabaseSecretEncryptionJvmTest {
             recovered.close()
         }
         assertFalse(f.mlsState in dbFilesBytesAsLatin1(appDir), "Plaintext must be scrubbed from WAL and DB once resumed")
+    }
+
+    @Test
+    fun `R12 - JVM completion anchor survives a cold JVM process restart and fails closed on replay or tamper`(): Unit = runBlocking {
+        val appDir = newDir("giza-r12-cold-restart")
+        val f = SecretFixture()
+        val passphrase = "cold-restart-passphrase"
+
+        // 1. Seed legacy plaintext DB, upgrade to encrypted COMPLETE, and capture a genuine PENDING DEK copy.
+        val legacyDb = getRoomDatabase(PlatformDatabaseBuilder.getDatabaseBuilder(PlatformContext(appDir)))
+        try {
+            seedBaseEntities(legacyDb, f)
+            legacyDb.rawChatRoomDao().upsert(
+                ChatRoom(id = f.roomId, userPublicKey = f.user, subject = "legacy", description = null, mlsGroupState = f.mlsState),
+            )
+        } finally {
+            legacyDb.close()
+        }
+        JvmKeyStore.unlock(passphrase.toCharArray(), appDir)
+        val upgraded = openPersistent(appDir)
+        try {
+            assertEquals(f.mlsState, upgraded.chatRoomDao().getMlsGroupState(f.roomId))
+        } finally {
+            upgraded.close()
+        }
+
+        val anchorFile = File(appDir, JVM_MIGRATION_ANCHOR_FILE_NAME)
+        assertTrue(anchorFile.isFile, "Persistent authenticated JVM migration anchor file must exist on disk")
+        if (Files.getFileStore(anchorFile.toPath()).supportsFileAttributeView("posix")) {
+            assertEquals("rw-------", PosixFilePermissions.toString(Files.getPosixFilePermissions(anchorFile.toPath())))
+        }
+        val originalAnchorBytes = anchorFile.readBytes()
+
+        // 2. Capture genuine PENDING DEK for the exact DEK, wipe all encrypted rows, reset
+        //    PRAGMA application_id = 0, and inject attacker plaintext.
+        val loaded = requireNotNull(DatabaseSecretKeyStore.loadExisting(appDir.absolutePath.toPath()))
+        try {
+            DatabaseSecretKeyStore.write(
+                dir = appDir.absolutePath.toPath(),
+                dek = loaded.dek,
+                migrationState = DatabaseSecretMigrationState.PENDING,
+            )
+        } finally {
+            loaded.dek.fill(0)
+        }
+        val injectedRoomId = "55".repeat(32)
+        val injectedPlaintext = "deadbeef".repeat(16)
+        BundledSQLiteDriver().open(File(appDir, "aux.db").absolutePath).use { conn ->
+            conn.execSQL("DELETE FROM ChatRoom")
+            conn.execSQL("PRAGMA application_id = 0")
+        }
+        val seedInjected = getRoomDatabase(PlatformDatabaseBuilder.getDatabaseBuilder(PlatformContext(appDir)))
+        try {
+            seedInjected.rawChatRoomDao().upsert(
+                ChatRoom(id = injectedRoomId, userPublicKey = f.user, subject = "injected", description = null, mlsGroupState = injectedPlaintext),
+            )
+        } finally {
+            seedInjected.close()
+        }
+
+        // 3. Spawn a brand-new cold JVM process (zero shared memory with this process) to open
+        //    the DB and verify the persistent anchor rejects PENDING replay and leaves plaintext unencrypted.
+        val javaBin = File(System.getProperty("java.home"), "bin/java").absolutePath
+        val classpath = System.getProperty("java.class.path")
+        val process = ProcessBuilder(
+            javaBin,
+            "-cp",
+            classpath,
+            "mobi.giza.compose.security.JvmColdReplayProbe",
+            appDir.absolutePath,
+            passphrase,
+            injectedRoomId,
+        ).redirectErrorStream(true).start()
+        val output = process.inputStream.bufferedReader().readText()
+        val exitCode = process.waitFor()
+        assertEquals(0, exitCode, "Cold JVM replay probe must observe DatabaseSecretKeyException (output=$output)")
+
+        // Confirm the injected plaintext was NOT silently encrypted and aux-db-dek.enc remained PENDING.
+        BundledSQLiteDriver().open(File(appDir, "aux.db").absolutePath).use { conn ->
+            conn.prepare("SELECT mlsGroupState FROM ChatRoom WHERE id = ?").use { stmt ->
+                stmt.bindText(1, injectedRoomId)
+                assertTrue(stmt.step())
+                assertEquals(injectedPlaintext, stmt.getText(0))
+            }
+        }
+
+        // 4. Tampering with aux-db-migration.anchor fails closed.
+        val tamperedAnchor = originalAnchorBytes.copyOf().also {
+            it[it.lastIndex] = (it[it.lastIndex].toInt() xor 0xFF).toByte()
+        }
+        anchorFile.writeBytes(tamperedAnchor)
+        val tamperedDb = openPersistent(appDir)
+        try {
+            assertFailsWith<DatabaseSecretKeyException> {
+                tamperedDb.chatRoomDao().getMlsGroupState(injectedRoomId)
+            }
+        } finally {
+            tamperedDb.close()
+        }
+
+        // 5. Symlinking aux-db-migration.anchor fails closed.
+        anchorFile.delete()
+        val decoy = File(newDir("giza-r12-anchor-decoy"), "decoy.anchor").apply { writeBytes(originalAnchorBytes) }
+        Files.createSymbolicLink(anchorFile.toPath(), decoy.toPath())
+        val symlinkDb = openPersistent(appDir)
+        try {
+            assertFailsWith<DatabaseSecretKeyException> {
+                symlinkDb.chatRoomDao().getMlsGroupState(injectedRoomId)
+            }
+        } finally {
+            symlinkDb.close()
+        }
+    }
+
+    @Test
+    fun `R12 - SQLite CAST storage-class tampering fails closed and never bypasses encrypted envelope detection`(): Unit = runBlocking {
+        // 1. CAST(encrypted_text AS BLOB) on a TEXT secret column must still be detected as encrypted-like
+        //    when aux-db-dek.enc is missing (refusing to mint a replacement DEK).
+        val textCastDir = newDir("giza-r12-cast-text-as-blob")
+        val f = SecretFixture()
+        JvmKeyStore.unlock("cast-test-passphrase".toCharArray(), textCastDir)
+        val db1 = openPersistent(textCastDir)
+        try {
+            writeAllSecretsThroughPublicDaos(db1, f)
+        } finally {
+            db1.close()
+        }
+        File(textCastDir, DatabaseSecretKeyStore.FILE_NAME).delete()
+        BundledSQLiteDriver().open(File(textCastDir, "aux.db").absolutePath).use { conn ->
+            conn.execSQL("PRAGMA application_id = 0")
+            conn.execSQL("DELETE FROM MarmotKeyPackageBundle")
+            conn.execSQL("DELETE FROM MarmotRetainedEpochSecret")
+            conn.execSQL("DELETE FROM MarmotSenderRatchet")
+            conn.execSQL("DELETE FROM DkgSession")
+            conn.execSQL("DELETE FROM KeyShareGeneration")
+            conn.execSQL("DELETE FROM ShareRefreshSession")
+            conn.execSQL("DELETE FROM ShareRepairSession")
+            conn.execSQL("DELETE FROM InboxKeyCeremony")
+            conn.execSQL("DELETE FROM InboxKey")
+            conn.execSQL("DELETE FROM FrostSigningItem")
+            conn.execSQL("DELETE FROM GroupConversationKey")
+            conn.execSQL("DELETE FROM ConfederationCeremony")
+            conn.execSQL("DELETE FROM GovernanceProposal")
+            conn.execSQL("DELETE FROM MarmotPublishObligation")
+            conn.execSQL("DELETE FROM MarmotCommitResult")
+            conn.execSQL("UPDATE ChatRoom SET mlsGroupState = CAST(mlsGroupState AS BLOB) WHERE id = '${f.roomId}'")
+        }
+        val missingAfterTextCast = openPersistent(textCastDir)
+        try {
+            assertFailsWith<DatabaseSecretKeyException> {
+                missingAfterTextCast.chatRoomDao().getMlsGroupState(f.roomId)
+            }
+            assertFalse(
+                File(textCastDir, DatabaseSecretKeyStore.FILE_NAME).exists(),
+                "CAST(encrypted_text AS BLOB) must never allow minting a replacement DEK",
+            )
+        } finally {
+            missingAfterTextCast.close()
+        }
+
+        // 2. CAST(encrypted_blob AS TEXT) on a BLOB secret column must also fail closed on missing-key open.
+        val blobCastDir = newDir("giza-r12-cast-blob-as-text")
+        JvmKeyStore.lock()
+        JvmKeyStore.unlock("cast-test-passphrase".toCharArray(), blobCastDir)
+        val db2 = openPersistent(blobCastDir)
+        try {
+            seedBaseEntities(db2, f)
+            db2.marmotPublishObligationDao().upsert(
+                MarmotPublishObligation(obligationId = "88".repeat(32), bytes = f.obligationBytes),
+            )
+        } finally {
+            db2.close()
+        }
+        File(blobCastDir, DatabaseSecretKeyStore.FILE_NAME).delete()
+        BundledSQLiteDriver().open(File(blobCastDir, "aux.db").absolutePath).use { conn ->
+            conn.execSQL("PRAGMA application_id = 0")
+            conn.execSQL("UPDATE MarmotPublishObligation SET bytes = CAST(bytes AS TEXT) WHERE obligationId = '${"88".repeat(32)}'")
+        }
+        val missingAfterBlobCast = openPersistent(blobCastDir)
+        try {
+            assertFailsWith<DatabaseSecretKeyException> {
+                missingAfterBlobCast.marmotPublishObligationDao().getAll()
+            }
+            assertFalse(
+                File(blobCastDir, DatabaseSecretKeyStore.FILE_NAME).exists(),
+                "CAST(encrypted_blob AS TEXT) must never allow minting a replacement DEK",
+            )
+        } finally {
+            missingAfterBlobCast.close()
+        }
+
+        // 3. Under a fresh PENDING DEK, a non-TEXT storage class (BLOB) in a TEXT secret column aborts migration.
+        val pendingCastDir = newDir("giza-r12-pending-cast")
+        val seedPending = getRoomDatabase(PlatformDatabaseBuilder.getDatabaseBuilder(PlatformContext(pendingCastDir)))
+        try {
+            seedBaseEntities(seedPending, f)
+            seedPending.rawChatRoomDao().upsert(
+                ChatRoom(id = f.roomId, userPublicKey = f.user, subject = "blob-in-text", description = null, mlsGroupState = f.mlsState),
+            )
+        } finally {
+            seedPending.close()
+        }
+        BundledSQLiteDriver().open(File(pendingCastDir, "aux.db").absolutePath).use { conn ->
+            conn.execSQL("UPDATE ChatRoom SET mlsGroupState = CAST(mlsGroupState AS BLOB) WHERE id = '${f.roomId}'")
+        }
+        JvmKeyStore.lock()
+        JvmKeyStore.unlock("cast-test-passphrase".toCharArray(), pendingCastDir)
+        val pendingCastDb = openPersistent(pendingCastDir)
+        try {
+            assertFailsWith<DatabaseSecretDecryptionException> {
+                pendingCastDb.chatRoomDao().getMlsGroupState(f.roomId)
+            }
+        } finally {
+            pendingCastDb.close()
+        }
+    }
+
+    @Test
+    fun `R12 - Windows durable replacer uses MOVEFILE_REPLACE_EXISTING and MOVEFILE_WRITE_THROUGH and fails closed without non-atomic fallback`(): Unit = runBlocking {
+        assertEquals(
+            WinBase.MOVEFILE_REPLACE_EXISTING or WinBase.MOVEFILE_WRITE_THROUGH,
+            WINDOWS_DURABLE_REPLACE_FLAGS,
+        )
+        assertEquals(0, WINDOWS_DURABLE_REPLACE_FLAGS and WinBase.MOVEFILE_COPY_ALLOWED)
+
+        val dir = newDir("giza-r12-win-durable")
+        val dirPath = dir.absolutePath.toPath()
+        val captured = mutableListOf<Triple<String, String, Int>>()
+
+        // 1. Success path invokes MoveFileExW with exact MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH flags.
+        val successReplacer = WindowsDurableAtomicReplacer(
+            moveFileEx = { src, dst, flags ->
+                captured += Triple(src, dst, flags)
+                Files.move(
+                    File(src).toPath(),
+                    File(dst).toPath(),
+                    java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                )
+                true
+            },
+            getLastError = { 0 },
+        )
+        jvmDurableReplacerOverrideForTest = successReplacer
+        try {
+            writeDatabaseKeyFileDurably(
+                dir = dirPath,
+                fileName = DatabaseSecretKeyStore.FILE_NAME,
+                temporaryFileName = DatabaseSecretKeyStore.TEMP_FILE_NAME,
+                bytes = byteArrayOf(1, 2, 3, 4),
+            )
+        } finally {
+            jvmDurableReplacerOverrideForTest = null
+        }
+        assertEquals(1, captured.size)
+        assertEquals(WINDOWS_DURABLE_REPLACE_FLAGS, captured.single().third)
+        assertContentEquals(byteArrayOf(1, 2, 3, 4), File(dir, DatabaseSecretKeyStore.FILE_NAME).readBytes())
+
+        // 2. Failure path (MoveFileExW returns false) MUST fail closed with IOException, clean up .tmp,
+        //    and NEVER overwrite the existing target file.
+        val failingReplacer = WindowsDurableAtomicReplacer(
+            moveFileEx = { _, _, _ -> false },
+            getLastError = { 5 }, // ERROR_ACCESS_DENIED
+        )
+        jvmDurableReplacerOverrideForTest = failingReplacer
+        try {
+            assertFailsWith<IOException> {
+                writeDatabaseKeyFileDurably(
+                    dir = dirPath,
+                    fileName = DatabaseSecretKeyStore.FILE_NAME,
+                    temporaryFileName = DatabaseSecretKeyStore.TEMP_FILE_NAME,
+                    bytes = byteArrayOf(9, 9, 9, 9),
+                )
+            }
+        } finally {
+            jvmDurableReplacerOverrideForTest = null
+        }
+        assertFalse(File(dir, DatabaseSecretKeyStore.TEMP_FILE_NAME).exists(), "Failed durable replace must remove .tmp file")
+        assertContentEquals(
+            byteArrayOf(1, 2, 3, 4),
+            File(dir, DatabaseSecretKeyStore.FILE_NAME).readBytes(),
+            "Failed durable replace must preserve prior target file intact",
+        )
+    }
+}
+
+/**
+ * Standalone cold-process entry point spawned by `DatabaseSecretEncryptionJvmTest` to verify
+ * that `aux-db-migration.anchor` rejects replayed `PENDING` key files across a real JVM restart.
+ */
+object JvmColdReplayProbe {
+    @JvmStatic
+    fun main(args: Array<String>) {
+        val appDir = File(args[0])
+        val passphrase = args[1]
+        val roomId = args[2]
+        JvmKeyStore.unlock(passphrase.toCharArray(), appDir)
+        val config = PlatformDatabaseBuilder.getPersistentDatabaseConfig(PlatformContext(appDir))
+        val db = getRoomDatabase(
+            builder = config.builder,
+            secretKeySource = DatabaseSecretKeySource.PlatformKeyStore(config.keyDirectory),
+        )
+        try {
+            val threw = try {
+                runBlocking { db.chatRoomDao().getMlsGroupState(roomId) }
+                false
+            } catch (_: DatabaseSecretKeyException) {
+                true
+            }
+            if (!threw) {
+                System.err.println("Expected DatabaseSecretKeyException on cold-process PENDING replay")
+                kotlin.system.exitProcess(2)
+            }
+        } finally {
+            db.close()
+            JvmKeyStore.lock()
+        }
     }
 }

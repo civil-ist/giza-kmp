@@ -135,7 +135,7 @@ class DatabaseSecretCipherHolder(
                 // a prior fresh-install open crashed right after sealing COMPLETE).
                 if (DatabaseSecretMigration.readApplicationId(connection) != DatabaseSecretMigration.COMPLETE_APPLICATION_ID) {
                     DatabaseSecretMigration.stampCompleteApplicationId(connection)
-                    recordMigrationCompleteAnchor(currentAnchorId, source.directory)
+                    recordMigrationCompleteAnchor(currentAnchorId, source.directory, source.keyName)
                 }
                 initialized = true
                 return
@@ -150,7 +150,7 @@ class DatabaseSecretCipherHolder(
             val hasEncrypted = DatabaseSecretMigration.hasAnyEncryptedSecretRow(connection)
             val appIdComplete =
                 DatabaseSecretMigration.readApplicationId(connection) == DatabaseSecretMigration.COMPLETE_APPLICATION_ID
-            val platformAnchored = isMigrationCompleteAnchored(currentAnchorId, source.directory)
+            val platformAnchored = isMigrationCompleteAnchored(currentAnchorId, source.directory, source.keyName)
 
             if (hasPlaintext && (hasEncrypted || appIdComplete || platformAnchored)) {
                 throw DatabaseSecretKeyException(
@@ -173,7 +173,7 @@ class DatabaseSecretCipherHolder(
             }
 
             DatabaseSecretMigration.stampCompleteApplicationId(connection)
-            recordMigrationCompleteAnchor(currentAnchorId, source.directory)
+            recordMigrationCompleteAnchor(currentAnchorId, source.directory, source.keyName)
 
             // Reload DEK bytes from the authenticated PENDING file to re-seal as COMPLETE.
             val loaded = DatabaseSecretKeyStore.loadExisting(source.directory, source.keyName)
@@ -231,7 +231,7 @@ class DatabaseSecretCipherHolder(
                 }
 
                 DatabaseSecretMigration.stampCompleteApplicationId(connection)
-                recordMigrationCompleteAnchor(freshAnchorId, source.directory)
+                recordMigrationCompleteAnchor(freshAnchorId, source.directory, source.keyName)
 
                 DatabaseSecretKeyStore.write(
                     dir = source.directory,
@@ -254,7 +254,7 @@ class DatabaseSecretCipherHolder(
                     keyName = source.keyName,
                 )
                 DatabaseSecretMigration.stampCompleteApplicationId(connection)
-                recordMigrationCompleteAnchor(freshAnchorId, source.directory)
+                recordMigrationCompleteAnchor(freshAnchorId, source.directory, source.keyName)
                 cipher = freshCipher
                 anchorId = freshAnchorId
                 migrationState = DatabaseSecretMigrationState.COMPLETE
@@ -289,7 +289,20 @@ object DatabaseSecretMigration {
 
     private const val BLOB_MAGIC_LEN: Int = 8
     private const val BLOB_MAGIC_HEX: String = DatabaseSecretCipher.BLOB_MAGIC_HEX
-    private const val TEXT_MAGIC_PREFIX: String = DatabaseSecretCipher.TEXT_MAGIC_PREFIX
+    private const val TEXT_MAGIC_LEN: Int = 11
+    private const val TEXT_MAGIC_HEX: String = DatabaseSecretCipher.TEXT_MAGIC_PREFIX_HEX
+
+    private fun textEncryptedLikeExpr(col: String): String =
+        "(length(CAST(`$col` AS BLOB)) >= $TEXT_MAGIC_LEN AND upper(hex(substr(CAST(`$col` AS BLOB), 1, $TEXT_MAGIC_LEN))) = '$TEXT_MAGIC_HEX')"
+
+    private fun textPlaintextExpr(col: String): String =
+        "(`$col` IS NOT NULL AND NOT ${textEncryptedLikeExpr(col)})"
+
+    private fun blobEncryptedLikeExpr(col: String): String =
+        "(length(CAST(`$col` AS BLOB)) >= $BLOB_MAGIC_LEN AND upper(hex(substr(CAST(`$col` AS BLOB), 1, $BLOB_MAGIC_LEN))) = '$BLOB_MAGIC_HEX')"
+
+    private fun blobPlaintextExpr(col: String): String =
+        "(`$col` IS NOT NULL AND NOT ${blobEncryptedLikeExpr(col)})"
 
     internal data class PkColumn(
         val name: String,
@@ -430,25 +443,21 @@ object DatabaseSecretMigration {
 
     /**
      * Returns `true` if ANY secret column holds an encrypted-like envelope prefix (`giza-aead-v*`
-     * for TEXT or 8-byte `GIZAENC1` magic for BLOB), including truncated or future-version
-     * envelopes so corrupt ciphertext can never be mistaken for plaintext under a replacement DEK.
+     * for TEXT or 8-byte `GIZAENC1` magic for BLOB), using storage-class-agnostic hex predicates
+     * over `CAST(col AS BLOB)` so `CAST(encrypted_text AS BLOB)` / `CAST(encrypted_blob AS TEXT)`
+     * or truncated/future-version envelopes can never be mistaken for plaintext.
      */
     fun hasAnyEncryptedSecretRow(connection: SQLiteConnection): Boolean {
-        val textPrefixLen = TEXT_MAGIC_PREFIX.length
         for (spec in TEXT_TABLE_SPECS) {
             if (!tableExists(connection, spec.table)) continue
-            val where = spec.secretColumns.joinToString(" OR ") { col ->
-                "substr(`$col`, 1, $textPrefixLen) = '$TEXT_MAGIC_PREFIX'"
-            }
+            val where = spec.secretColumns.joinToString(" OR ") { col -> textEncryptedLikeExpr(col) }
             if (existsQuery(connection, "SELECT 1 FROM `${spec.table}` WHERE $where LIMIT 1")) {
                 return true
             }
         }
         for (spec in BLOB_TABLE_SPECS) {
             if (!tableExists(connection, spec.table)) continue
-            val where = spec.secretColumns.joinToString(" OR ") { col ->
-                "(length(`$col`) >= $BLOB_MAGIC_LEN AND upper(hex(substr(`$col`, 1, $BLOB_MAGIC_LEN))) = '$BLOB_MAGIC_HEX')"
-            }
+            val where = spec.secretColumns.joinToString(" OR ") { col -> blobEncryptedLikeExpr(col) }
             if (existsQuery(connection, "SELECT 1 FROM `${spec.table}` WHERE $where LIMIT 1")) {
                 return true
             }
@@ -457,21 +466,16 @@ object DatabaseSecretMigration {
     }
 
     fun hasAnyPlaintextSecretRow(connection: SQLiteConnection): Boolean {
-        val textPrefixLen = TEXT_MAGIC_PREFIX.length
         for (spec in TEXT_TABLE_SPECS) {
             if (!tableExists(connection, spec.table)) continue
-            val where = spec.secretColumns.joinToString(" OR ") { col ->
-                "(`$col` IS NOT NULL AND substr(`$col`, 1, $textPrefixLen) != '$TEXT_MAGIC_PREFIX')"
-            }
+            val where = spec.secretColumns.joinToString(" OR ") { col -> textPlaintextExpr(col) }
             if (existsQuery(connection, "SELECT 1 FROM `${spec.table}` WHERE $where LIMIT 1")) {
                 return true
             }
         }
         for (spec in BLOB_TABLE_SPECS) {
             if (!tableExists(connection, spec.table)) continue
-            val where = spec.secretColumns.joinToString(" OR ") { col ->
-                "(`$col` IS NOT NULL AND NOT (length(`$col`) >= $BLOB_MAGIC_LEN AND upper(hex(substr(`$col`, 1, $BLOB_MAGIC_LEN))) = '$BLOB_MAGIC_HEX'))"
-            }
+            val where = spec.secretColumns.joinToString(" OR ") { col -> blobPlaintextExpr(col) }
             if (existsQuery(connection, "SELECT 1 FROM `${spec.table}` WHERE $where LIMIT 1")) {
                 return true
             }
@@ -480,22 +484,28 @@ object DatabaseSecretMigration {
     }
 
     /**
-     * Fails closed if any row carries the `giza-aead-v` or `GIZAENC1` envelope magic but is
-     * truncated, corrupt, or has an unsupported version byte.
+     * Fails closed if any row carries the `giza-aead-v` or `GIZAENC1` envelope magic (regardless of
+     * SQLite storage class) with a mismatched storage class (`CAST(... AS BLOB/TEXT)`), truncation,
+     * corruption, or unsupported version byte.
      */
     internal fun validateNoMalformedEncryptedRows(connection: SQLiteConnection) {
-        val textPrefixLen = TEXT_MAGIC_PREFIX.length
         for (spec in TEXT_TABLE_SPECS) {
             if (!tableExists(connection, spec.table)) continue
-            val selectCols = spec.secretColumns.joinToString(", ") { "`$it`" }
-            val whereEncLike = spec.secretColumns.joinToString(" OR ") { col ->
-                "substr(`$col`, 1, $textPrefixLen) = '$TEXT_MAGIC_PREFIX'"
+            val selectCols = spec.secretColumns.joinToString(", ") { col -> "typeof(`$col`), `$col`" }
+            val whereSuspicious = spec.secretColumns.joinToString(" OR ") { col ->
+                "(${textEncryptedLikeExpr(col)} OR (`$col` IS NOT NULL AND typeof(`$col`) != 'text'))"
             }
-            connection.prepare("SELECT $selectCols FROM `${spec.table}` WHERE $whereEncLike").use { stmt ->
+            connection.prepare("SELECT $selectCols FROM `${spec.table}` WHERE $whereSuspicious").use { stmt ->
                 while (stmt.step()) {
                     for (i in spec.secretColumns.indices) {
-                        if (stmt.isNull(i)) continue
-                        val value = stmt.getText(i)
+                        val colType = stmt.getText(i * 2)
+                        if (colType == "null") continue
+                        if (colType != "text") {
+                            throw DatabaseSecretDecryptionException(
+                                "Unexpected SQLite storage class '$colType' in ${spec.table}.${spec.secretColumns[i]}",
+                            )
+                        }
+                        val value = stmt.getText(i * 2 + 1)
                         if (DatabaseSecretCipher.hasEncryptedTextPrefix(value) && !DatabaseSecretCipher.isEncryptedText(value)) {
                             throw DatabaseSecretDecryptionException(
                                 "Malformed or unsupported encrypted text envelope in ${spec.table}.${spec.secretColumns[i]}",
@@ -507,15 +517,21 @@ object DatabaseSecretMigration {
         }
         for (spec in BLOB_TABLE_SPECS) {
             if (!tableExists(connection, spec.table)) continue
-            val selectCols = spec.secretColumns.joinToString(", ") { "`$it`" }
-            val whereEncLike = spec.secretColumns.joinToString(" OR ") { col ->
-                "(length(`$col`) >= $BLOB_MAGIC_LEN AND upper(hex(substr(`$col`, 1, $BLOB_MAGIC_LEN))) = '$BLOB_MAGIC_HEX')"
+            val selectCols = spec.secretColumns.joinToString(", ") { col -> "typeof(`$col`), `$col`" }
+            val whereSuspicious = spec.secretColumns.joinToString(" OR ") { col ->
+                "(${blobEncryptedLikeExpr(col)} OR (`$col` IS NOT NULL AND typeof(`$col`) != 'blob'))"
             }
-            connection.prepare("SELECT $selectCols FROM `${spec.table}` WHERE $whereEncLike").use { stmt ->
+            connection.prepare("SELECT $selectCols FROM `${spec.table}` WHERE $whereSuspicious").use { stmt ->
                 while (stmt.step()) {
                     for (i in spec.secretColumns.indices) {
-                        if (stmt.isNull(i)) continue
-                        val value = stmt.getBlob(i)
+                        val colType = stmt.getText(i * 2)
+                        if (colType == "null") continue
+                        if (colType != "blob") {
+                            throw DatabaseSecretDecryptionException(
+                                "Unexpected SQLite storage class '$colType' in ${spec.table}.${spec.secretColumns[i]}",
+                            )
+                        }
+                        val value = stmt.getBlob(i * 2 + 1)
                         if (DatabaseSecretCipher.hasEncryptedBlobMagic(value) && !DatabaseSecretCipher.isEncryptedBytes(value)) {
                             throw DatabaseSecretDecryptionException(
                                 "Malformed or unsupported encrypted binary envelope in ${spec.table}.${spec.secretColumns[i]}",
@@ -569,10 +585,7 @@ object DatabaseSecretMigration {
         cipher: DatabaseSecretCipher,
     ): Int {
         val selectCols = (spec.pkColumns.map { it.name } + spec.secretColumns).joinToString(", ") { "`$it`" }
-        val textPrefixLen = TEXT_MAGIC_PREFIX.length
-        val wherePlain = spec.secretColumns.joinToString(" OR ") { col ->
-            "(`$col` IS NOT NULL AND substr(`$col`, 1, $textPrefixLen) != '$TEXT_MAGIC_PREFIX')"
-        }
+        val wherePlain = spec.secretColumns.joinToString(" OR ") { col -> textPlaintextExpr(col) }
         val rows = mutableListOf<Pair<List<PkValue>, List<String?>>>()
         connection.prepare("SELECT $selectCols FROM `${spec.table}` WHERE $wherePlain").use { stmt ->
             while (stmt.step()) {
@@ -638,9 +651,7 @@ object DatabaseSecretMigration {
         cipher: DatabaseSecretCipher,
     ): Int {
         val selectCols = (spec.pkColumns.map { it.name } + spec.secretColumns).joinToString(", ") { "`$it`" }
-        val wherePlain = spec.secretColumns.joinToString(" OR ") { col ->
-            "(`$col` IS NOT NULL AND NOT (length(`$col`) >= $BLOB_MAGIC_LEN AND upper(hex(substr(`$col`, 1, $BLOB_MAGIC_LEN))) = '$BLOB_MAGIC_HEX'))"
-        }
+        val wherePlain = spec.secretColumns.joinToString(" OR ") { col -> blobPlaintextExpr(col) }
         val rows = mutableListOf<Pair<List<PkValue>, List<ByteArray?>>>()
         connection.prepare("SELECT $selectCols FROM `${spec.table}` WHERE $wherePlain").use { stmt ->
             while (stmt.step()) {

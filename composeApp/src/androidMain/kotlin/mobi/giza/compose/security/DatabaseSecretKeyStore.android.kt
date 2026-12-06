@@ -5,7 +5,6 @@ import android.security.keystore.KeyProperties
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
-import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.NoSuchFileException
@@ -98,32 +97,36 @@ internal actual fun writeDatabaseKeyFileDurably(
     }
 
     hardenDatabaseKeyDirectory(dir)
-    FileChannel.open(
-        tmpPath,
-        StandardOpenOption.CREATE,
-        StandardOpenOption.TRUNCATE_EXISTING,
-        StandardOpenOption.WRITE,
-        LinkOption.NOFOLLOW_LINKS,
-    ).use { channel ->
-        applyPosixPermissionsIfSupported(tmpPath, "rw-------")
-        val buffer = ByteBuffer.wrap(bytes)
-        while (buffer.hasRemaining()) {
-            channel.write(buffer)
-        }
-        channel.force(true)
-    }
-
-    if (Files.isSymbolicLink(targetPath)) {
-        Files.deleteIfExists(tmpPath)
-        throw SecurityException("Refusing to overwrite symlinked database key file: $targetPath")
-    }
+    var replaced = false
     try {
+        FileChannel.open(
+            tmpPath,
+            StandardOpenOption.CREATE,
+            StandardOpenOption.TRUNCATE_EXISTING,
+            StandardOpenOption.WRITE,
+            LinkOption.NOFOLLOW_LINKS,
+        ).use { channel ->
+            applyPosixPermissionsIfSupported(tmpPath, "rw-------")
+            val buffer = ByteBuffer.wrap(bytes)
+            while (buffer.hasRemaining()) {
+                channel.write(buffer)
+            }
+            channel.force(true)
+        }
+
+        if (Files.isSymbolicLink(targetPath)) {
+            throw SecurityException("Refusing to overwrite symlinked database key file: $targetPath")
+        }
+        // Strictly atomic replacement only; never fall back to non-atomic move.
         Files.move(tmpPath, targetPath, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
-    } catch (_: AtomicMoveNotSupportedException) {
-        Files.move(tmpPath, targetPath, StandardCopyOption.REPLACE_EXISTING)
-    }
-    FileChannel.open(dirPath, StandardOpenOption.READ).use { dirChannel ->
-        dirChannel.force(true)
+        FileChannel.open(dirPath, StandardOpenOption.READ).use { dirChannel ->
+            dirChannel.force(true)
+        }
+        replaced = true
+    } finally {
+        if (!replaced) {
+            runCatching { Files.deleteIfExists(tmpPath) }
+        }
     }
 }
 
@@ -139,7 +142,7 @@ internal actual fun hardenDatabaseKeyFile(file: Path) {
     applyPosixPermissionsIfSupported(nioPath, "rw-------")
 }
 
-internal actual fun recordMigrationCompleteAnchor(anchorId: String, dir: Path) {
+internal actual fun recordMigrationCompleteAnchor(anchorId: String, dir: Path, keyName: String) {
     try {
         val alias = COMPLETE_ANCHOR_ALIAS_PREFIX + anchorId
         val keyStore = KeyStore.getInstance(ANDROID_KEY_STORE).apply { load(null) }
@@ -157,7 +160,7 @@ internal actual fun recordMigrationCompleteAnchor(anchorId: String, dir: Path) {
     }
 }
 
-internal actual fun isMigrationCompleteAnchored(anchorId: String, dir: Path): Boolean =
+internal actual fun isMigrationCompleteAnchored(anchorId: String, dir: Path, keyName: String): Boolean =
     try {
         val alias = COMPLETE_ANCHOR_ALIAS_PREFIX + anchorId
         val keyStore = KeyStore.getInstance(ANDROID_KEY_STORE).apply { load(null) }

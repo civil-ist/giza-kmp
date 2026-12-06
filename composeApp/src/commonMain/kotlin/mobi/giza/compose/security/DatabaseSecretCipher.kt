@@ -171,6 +171,7 @@ class DatabaseSecretCipher(dek: ByteArray) {
         const val TAG_BYTES: Int = 16
         const val ENVELOPE_VERSION: Byte = 1
         const val TEXT_MAGIC_PREFIX: String = "giza-aead-v"
+        const val TEXT_MAGIC_PREFIX_HEX: String = "67697A612D616561642D76"
         const val TEXT_PREFIX: String = "giza-aead-v1:"
         val BLOB_MAGIC: ByteArray = "GIZAENC1".encodeToByteArray()
         const val BLOB_MAGIC_HEX: String = "47495A41454E4331"

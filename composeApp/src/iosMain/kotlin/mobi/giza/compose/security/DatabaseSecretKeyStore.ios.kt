@@ -185,11 +185,11 @@ internal actual fun hardenDatabaseKeyFile(file: Path) {
     IosStorageHardening.excludeFromBackupAndProtect(filePath)
 }
 
-internal actual fun recordMigrationCompleteAnchor(anchorId: String, dir: Path) {
+internal actual fun recordMigrationCompleteAnchor(anchorId: String, dir: Path, keyName: String) {
     IosStorageHardening.recordDeviceOnlyAnchor(COMPLETE_ANCHOR_ACCOUNT_PREFIX + anchorId)
 }
 
-internal actual fun isMigrationCompleteAnchored(anchorId: String, dir: Path): Boolean =
+internal actual fun isMigrationCompleteAnchored(anchorId: String, dir: Path, keyName: String): Boolean =
     IosStorageHardening.isDeviceOnlyAnchorPresent(COMPLETE_ANCHOR_ACCOUNT_PREFIX + anchorId)
 
 @OptIn(ExperimentalForeignApi::class)
