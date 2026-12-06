@@ -34,6 +34,10 @@ on:
         description: 'Pull request number to verify against Nostr relays (or PR comments fallback)'
         required: true
         type: string
+      comment_id:
+        description: 'Optional GitHub PR comment ID containing a trusted fallback attestation'
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -55,15 +59,37 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      - name: Checkout trusted default-branch verifier scripts
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: refs/heads/${{ github.event.repository.default_branch }}
+          path: trusted-base
+          persist-credentials: false
+          sparse-checkout: |
+            .github/scripts/collect_pr_comments.js
+            .github/scripts/test_collect_pr_comments.js
+            .github/scripts/verify_pr_quorum.py
+            .github/scripts/test_verify_pr_quorum.py
+
       - name: Resolve PR metadata
         id: pr
         uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
         env:
           INPUT_PR_NUMBER: ${{ inputs.pr_number }}
+          INPUT_COMMENT_ID: ${{ inputs.comment_id }}
         with:
           script: |
             const path = require('path');
             const fs = require('fs');
+            const collectorPath = path.join(
+              process.env.GITHUB_WORKSPACE || process.cwd(),
+              'trusted-base',
+              '.github',
+              'scripts',
+              'collect_pr_comments.js'
+            );
+            const { collectTrustedPrComments } = require(collectorPath);
+
             let prNumber;
             if (context.eventName === 'pull_request_target') {
               prNumber = context.payload.pull_request.number;
@@ -94,76 +120,22 @@ jobs:
               return;
             }
 
-            const TRUSTED_ASSOCIATIONS = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
-            const MAX_COMMENT_PAGES = 2;
-            const MAX_COMMENTS = 200;
-            const MAX_COMMENT_BODY_CHARS = 32768;
-            // Fetch the NEWEST bounded PR comments via GraphQL backward pagination (`last: 100`)
-            // so high-volume PRs (>200 comments) still deliver recent attestations to the verifier.
-            const newestPages = [];
-            let beforeCursor = null;
-            let totalCollected = 0;
-            const query = `
-              query($owner: String!, $repo: String!, $prNumber: Int!, $before: String) {
-                repository(owner: $owner, name: $repo) {
-                  pullRequest(number: $prNumber) {
-                    comments(last: 100, before: $before) {
-                      pageInfo {
-                        hasPreviousPage
-                        startCursor
-                      }
-                      nodes {
-                        databaseId
-                        authorAssociation
-                        body
-                      }
-                    }
-                  }
-                }
-              }
-            `;
-            for (let page = 0; page < MAX_COMMENT_PAGES && totalCollected < MAX_COMMENTS; page++) {
-              const resp = await github.graphql(query, {
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                prNumber,
-                before: beforeCursor,
-              });
-              const conn = resp?.repository?.pullRequest?.comments;
-              const nodes = Array.isArray(conn?.nodes) ? conn.nodes : [];
-              if (nodes.length === 0) break;
-              const filtered = [];
-              for (const node of nodes) {
-                if (!node || !TRUSTED_ASSOCIATIONS.has(node.authorAssociation)) continue;
-                const body = typeof node.body === 'string'
-                  ? node.body.slice(0, MAX_COMMENT_BODY_CHARS)
-                  : '';
-                filtered.push({
-                  id: node.databaseId,
-                  author_association: node.authorAssociation,
-                  body,
-                });
-              }
-              newestPages.unshift(filtered);
-              totalCollected += filtered.length;
-              if (!conn?.pageInfo?.hasPreviousPage || !conn?.pageInfo?.startCursor) break;
-              beforeCursor = conn.pageInfo.startCursor;
-            }
-            const collected = newestPages.flat().slice(-MAX_COMMENTS);
+            const { comments, rawPagesScanned, explicitCommentUsed } = await collectTrustedPrComments({
+              github,
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              prNumber,
+              eventName: context.eventName,
+              explicitCommentId: process.env.INPUT_COMMENT_ID || '',
+              triggeringCommentId: context.eventName === 'issue_comment' ? context.payload?.comment?.id : null,
+            });
+            core.info(
+              `Collected ${comments.length} trusted PR comment(s) across ${rawPagesScanned} GraphQL page(s)` +
+              (explicitCommentUsed ? ' (explicit comment_id)' : '')
+            );
             const commentsPath = path.join(process.env.RUNNER_TEMP, 'pr-comments.json');
-            fs.writeFileSync(commentsPath, JSON.stringify(collected));
+            fs.writeFileSync(commentsPath, JSON.stringify(comments));
             core.setOutput('eligible', 'true');
-
-      - name: Checkout trusted default-branch verifier scripts
-        if: steps.pr.outputs.eligible == 'true'
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          ref: refs/heads/${{ github.event.repository.default_branch }}
-          path: trusted-base
-          persist-credentials: false
-          sparse-checkout: |
-            .github/scripts/verify_pr_quorum.py
-            .github/scripts/test_verify_pr_quorum.py
 
       - name: Self-test verifier and sync verified kind:31981 PR review trail
         id: reviews
@@ -182,12 +154,13 @@ jobs:
           fi
 
           VERIFIER_DIR="trusted-base/.github/scripts"
-          if [ ! -f "$VERIFIER_DIR/verify_pr_quorum.py" ] || [ ! -f "$VERIFIER_DIR/test_verify_pr_quorum.py" ]; then
+          if [ ! -f "$VERIFIER_DIR/verify_pr_quorum.py" ] || [ ! -f "$VERIFIER_DIR/test_verify_pr_quorum.py" ] || [ ! -f "$VERIFIER_DIR/collect_pr_comments.js" ] || [ ! -f "$VERIFIER_DIR/test_collect_pr_comments.js" ]; then
             echo "Trusted default-branch verifier scripts not found in $VERIFIER_DIR." >&2
             exit 1
           fi
 
           python3 "$VERIFIER_DIR/test_verify_pr_quorum.py" -v
+          node --test "$VERIFIER_DIR/test_collect_pr_comments.js"
 
           SUMMARY_PATH="$RUNNER_TEMP/pr-review-summary.md"
           rm -f "$SUMMARY_PATH"

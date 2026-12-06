@@ -14,7 +14,7 @@ The MLS engine the app ships against the one it shipped before, in two JVMs.
   messages at every epoch.
 
 They are two builds because they cannot be one: both depend on the `com.vitorpamplona.quartz`
-group, at 1.15.2 and 2.20.0. Magpie serves that group exclusively, and its relay has nothing
+group, at 1.15.2 and 2.20.1. Magpie serves that group exclusively, and its relay has nothing
 older than 2.19.0, so `old/` resolves from Maven Central with no Magpie at all.
 
 Not part of `./gradlew check`. It is a probe to run by hand when the engine moves.
