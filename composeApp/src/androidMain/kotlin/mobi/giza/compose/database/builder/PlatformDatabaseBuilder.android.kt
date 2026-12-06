@@ -4,6 +4,8 @@ import androidx.room3.Room
 import androidx.room3.RoomDatabase
 import mobi.giza.compose.PlatformContext
 import mobi.giza.compose.database.GizaDatabase
+import okio.Path
+import okio.Path.Companion.toPath
 
 actual object PlatformDatabaseBuilder {
     actual fun getDatabaseBuilder(platformContext: PlatformContext): RoomDatabase.Builder<GizaDatabase> {
@@ -20,6 +22,12 @@ actual object PlatformDatabaseBuilder {
         return Room.inMemoryDatabaseBuilder(
             context = platform.applicationContext
         )
+    }
+
+    actual fun getDatabaseKeyDirectory(platformContext: PlatformContext): Path {
+        val dbDir = platformContext.applicationContext.getDatabasePath("aux.db").parentFile
+            ?: platformContext.applicationContext.filesDir
+        return dbDir.absolutePath.toPath()
     }
 }
 

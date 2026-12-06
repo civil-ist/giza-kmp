@@ -168,7 +168,7 @@ object IosStorageHardening {
         }
     }
 
-    private fun excludeFromBackupAndProtect(path: String) {
+    internal fun excludeFromBackupAndProtect(path: String) {
         val url = NSURL.fileURLWithPath(path)
         val backupKey = NSURLIsExcludedFromBackupKey
         if (backupKey != null) {

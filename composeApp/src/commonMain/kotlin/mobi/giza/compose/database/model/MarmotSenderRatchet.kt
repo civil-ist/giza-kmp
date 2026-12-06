@@ -52,7 +52,7 @@ data class MarmotSenderRatchet(
     val epoch: Long,
     val leafIndex: Int,
     val applicationGeneration: Int,
-    val record: ByteArray, // TODO: Encrypt this...
+    val record: ByteArray,
 ) {
     override fun equals(other: Any?): Boolean =
         this === other ||

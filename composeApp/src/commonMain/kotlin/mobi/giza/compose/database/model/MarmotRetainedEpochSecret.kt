@@ -21,10 +21,10 @@ import kotlin.time.Instant
 data class MarmotRetainedEpochSecret(
     val chatRoomId: String,
     val epoch: Long,
-    val senderDataSecret: ByteArray, // TODO: Encrypt this...
-    val encryptionSecret: ByteArray, // TODO: Encrypt this...
+    val senderDataSecret: ByteArray,
+    val encryptionSecret: ByteArray,
     val leafCount: Int,
-    val exporterSecret: ByteArray = ByteArray(0), // TODO: Encrypt this...
+    val exporterSecret: ByteArray = ByteArray(0),
 
     override val createdAt: Instant = Clock.System.now(),
     override val updatedAt: Instant = createdAt,
