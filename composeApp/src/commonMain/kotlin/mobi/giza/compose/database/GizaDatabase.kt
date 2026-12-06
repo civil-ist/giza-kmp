@@ -38,6 +38,7 @@ import mobi.giza.compose.database.dao.ChatMessageDao
 import mobi.giza.compose.database.dao.ChatMessageNostrEventRelationDao
 import mobi.giza.compose.database.dao.ChatRoomDao
 import mobi.giza.compose.database.dao.ConnectionDao
+import mobi.giza.compose.database.dao.DatabaseStateEpochDao
 import mobi.giza.compose.database.dao.DkgSessionDao
 import mobi.giza.compose.database.dao.FrostSigningSessionDao
 import mobi.giza.compose.database.dao.GiftWrapMessageDao
@@ -113,6 +114,7 @@ import mobi.giza.compose.database.model.ConfederationEvent
 import mobi.giza.compose.database.model.ConfederationInvitee
 import mobi.giza.compose.database.model.ConfederationSigning
 import mobi.giza.compose.database.model.Connection
+import mobi.giza.compose.database.model.DatabaseStateEpoch
 import mobi.giza.compose.database.model.GiftWrapMessage
 import mobi.giza.compose.database.model.GiftWrapPayload
 import mobi.giza.compose.database.model.GiftWrapSeal
@@ -197,6 +199,7 @@ val GENESIS_AT = Instant.fromEpochMilliseconds(1231006505000L)
         ConfederationEvent::class,
         ConfederationInvitee::class,
         ConfederationSigning::class,
+        DatabaseStateEpoch::class,
         DkgParticipantMessage::class,
         DkgSession::class,
         FrostSignerMessage::class,
@@ -258,7 +261,7 @@ val GENESIS_AT = Instant.fromEpochMilliseconds(1231006505000L)
         UnsignedNostrEvent::class,
         Zap::class
     ],
-    version = 57,
+    version = 58,
     autoMigrations = [
         // v2 only adds the DkgSession/DkgParticipantMessage tables, so Room can
         // generate the migration itself — nothing existing changes shape.
@@ -595,6 +598,9 @@ val GENESIS_AT = Instant.fromEpochMilliseconds(1231006505000L)
         // integrity/latch columns (`ownPartialSignedAt`, `stateAuthMac`, H2), and adds
         // `Participant.joinedEpoch` for promotion incarnation replay defense (M2).
         AutoMigration(from = 56, to = 57),
+        // v58 adds the authenticated `DatabaseStateEpoch` singleton table for monotonic live
+        // MLS/FROST state rollback protection (H3) and acts as a v57 downgrade barrier.
+        AutoMigration(from = 57, to = 58),
     ]
 )
 @ConstructedBy(GizaDatabaseConstructor::class)
@@ -621,6 +627,28 @@ abstract class GizaDatabase: RoomDatabase() {
             secretCipherHolder.destroy()
         }
     }
+
+    /**
+     * Executes [block] atomically with a crash-safe `[N, N+1]` monotonic state-epoch advance in
+     * `DatabaseStateEpoch` + out-of-DB platform key storage (AndroidKeyStore key-alias ratcheting,
+     * iOS Keychain `ThisDeviceOnly` monotonic state, JVM authenticated epoch anchor) to detect
+     * live MLS/FROST snapshot rollbacks (H3).
+     */
+    internal suspend fun <T> withMonotonicStateAdvance(
+        shouldAdvance: (T) -> Boolean = { true },
+        block: suspend () -> T,
+    ): T = secretCipherHolder.withMonotonicStateAdvance(this, shouldAdvance, block)
+
+    /**
+     * Finalizes any platform monotonic state-epoch commit deferred while executing inside an
+     * enclosing Room `@Transaction` (e.g., `NostrDao.storeNostrEvent`).
+     */
+    internal suspend fun flushPendingStateEpochCommit(): Boolean =
+        if (::secretCipherHolder.isInitialized) {
+            secretCipherHolder.flushPendingStateEpochCommit(this)
+        } else {
+            true
+        }
 
     private val encryptedChatRoomDao: ChatRoomDao by lazy {
         EncryptedChatRoomDao(this, rawChatRoomDao(), secretCipherHolder)
@@ -737,6 +765,8 @@ abstract class GizaDatabase: RoomDatabase() {
 
 
 
+
+    internal abstract fun databaseStateEpochDao(): DatabaseStateEpochDao
 
     internal abstract fun rawMarmotCommitResultDao(): MarmotCommitResultDao
     fun marmotCommitResultDao(): MarmotCommitResultDao = encryptedMarmotCommitResultDao

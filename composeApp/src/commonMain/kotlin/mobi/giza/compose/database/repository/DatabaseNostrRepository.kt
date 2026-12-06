@@ -206,11 +206,13 @@ class DatabaseNostrRepository(
             val signer = signerOf(activeKeyPair)
             // Under the same lock as every other write through indexNostrEvent.
             val opened = storeNostrEventMutex.withLock {
-                database.nostrDao().reopenInbox(
+                val count = database.nostrDao().reopenInbox(
                     activeKeyPair = activeKeyPair,
                     hostKeySeed = hostKeySeed,
                     signer = signer,
                 )
+                database.flushPendingStateEpochCommit()
+                count
             }
             // A remote profile converted to local signing keeps the same deferred MLS work.
             signer?.let { activeSigner ->
@@ -245,6 +247,7 @@ class DatabaseNostrRepository(
                                 hostKeySeed = hostKeySeed,
                                 signer = signer,
                             )
+                            database.flushPendingStateEpochCommit()
                         }
                         if (database.giftWrapSealDao().countForMessage(wrap.id) > 0) opened++
                     } catch (e: CancellationException) {
@@ -898,6 +901,7 @@ class DatabaseNostrRepository(
             val delivery = MarmotDirectMessage.classify(work.wrap, signer, work.senderIdentity)
             storeNostrEventMutex.withLock {
                 database.nostrDao().persistRemoteDirectMessage(work, activeKeyPair, delivery)
+                database.flushPendingStateEpochCommit()
             }
         } catch (e: CancellationException) {
             throw e
@@ -1047,7 +1051,7 @@ class DatabaseNostrRepository(
             } catch (e: Throwable) {
                 logger.e("Failed to save nostrEvent ${nostrEvent.id}", e)
             }
-
+            database.flushPendingStateEpochCommit()
         }
         }
         if (stored) {
@@ -1105,6 +1109,7 @@ class DatabaseNostrRepository(
             } catch (e: Throwable) {
                 logger.e("Failed to save nostr event ${nostrEvent.id}", e)
             }
+            database.flushPendingStateEpochCommit()
         }
         }
         if (stored) {
@@ -1153,6 +1158,7 @@ class DatabaseNostrRepository(
             } catch (e: Throwable) {
                 logger.e("Failed to save nostr event ${nostrEvent.id}", e)
             }
+            database.flushPendingStateEpochCommit()
         }
         }
         if (stored) {

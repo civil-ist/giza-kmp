@@ -1,14 +1,21 @@
 package mobi.giza.compose.database.crypto
 
+import androidx.room3.immediateTransaction
 import androidx.room3.useReaderConnection
+import androidx.room3.useWriterConnection
 import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.execSQL
 import co.touchlab.kermit.Logger
 import com.vitorpamplona.crypto.random.RandomInstance
 import kotlin.concurrent.Volatile
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import mobi.giza.compose.database.GizaDatabase
+import mobi.giza.compose.database.model.DatabaseStateEpoch
 import mobi.giza.compose.nostr.frost.FrostSigningEvents
 import mobi.giza.compose.security.DatabaseSecretCipher
 import mobi.giza.compose.security.DatabaseSecretDecryptionException
@@ -16,6 +23,12 @@ import mobi.giza.compose.security.DatabaseSecretKeyException
 import mobi.giza.compose.security.DatabaseSecretKeySource
 import mobi.giza.compose.security.DatabaseSecretKeyStore
 import mobi.giza.compose.security.DatabaseSecretMigrationState
+import mobi.giza.compose.security.DatabaseStateEpochAuth
+import mobi.giza.compose.security.DatabaseStateRollbackException
+import mobi.giza.compose.security.DatabaseStateRollbackVerifier
+import mobi.giza.compose.security.PlatformStateEpochSnapshot
+import mobi.giza.compose.security.beginPlatformStateEpochAdvance
+import mobi.giza.compose.security.commitPlatformStateEpochAdvance
 import mobi.giza.compose.security.isMigrationCompleteAnchored
 import mobi.giza.compose.security.recordMigrationCompleteAnchor
 import mobi.giza.compose.security.withDatabaseKeyDirectoryLock
@@ -32,6 +45,7 @@ class DatabaseSecretCipherHolder(
 ) {
     private val logger = Logger.withTag("DatabaseSecretCipherHolder")
     private val initMutex = Mutex()
+    private val stateEpochMutex = Mutex()
 
     @Volatile
     private var cipher: DatabaseSecretCipher? = null
@@ -49,6 +63,12 @@ class DatabaseSecretCipherHolder(
     private var v2AnchorId: String? = null
 
     @Volatile
+    private var committedStateEpoch: Long = 0L
+
+    @Volatile
+    private var stagedStateEpoch: Long? = null
+
+    @Volatile
     private var initialized: Boolean = false
 
     init {
@@ -59,6 +79,8 @@ class DatabaseSecretCipherHolder(
                 val dek = RandomInstance.bytes(DatabaseSecretCipher.KEY_BYTES)
                 try {
                     cipher = DatabaseSecretCipher(dek)
+                    anchorId = DatabaseSecretKeyStore.computeMigrationAnchorId(dek)
+                    v2AnchorId = DatabaseSecretKeyStore.computeV2MigrationAnchorId(dek)
                     migrationState = DatabaseSecretMigrationState.PENDING
                 } finally {
                     dek.fill(0)
@@ -105,8 +127,206 @@ class DatabaseSecretCipherHolder(
         initialized = false
         anchorId = null
         v2AnchorId = null
+        committedStateEpoch = 0L
+        stagedStateEpoch = null
         cipher?.destroy()
         cipher = null
+    }
+
+    internal fun currentCommittedStateEpoch(): Long = committedStateEpoch
+
+    internal fun currentAnchorIdForTest(): String? = anchorId
+
+    private class ActiveMonotonicAdvanceContext(
+        val holder: DatabaseSecretCipherHolder,
+        var advanceRequested: Boolean = false,
+    ) : AbstractCoroutineContextElement(Key) {
+        companion object Key : CoroutineContext.Key<ActiveMonotonicAdvanceContext>
+    }
+
+    /**
+     * Executes [block] inside an atomic SQLite transaction paired with a crash-safe `[N, N+1]`
+     * monotonic state-epoch ratchet in platform key storage (AndroidKeyStore key-alias ratcheting,
+     * iOS Keychain `ThisDeviceOnly` state, JVM authenticated epoch sidecar) to detect live
+     * MLS / FROST state rollbacks (H3).
+     *
+     * Lock ordering invariant: ALWAYS acquires SQLite writer connection BEFORE [stateEpochMutex]
+     * so concurrent outside-tx and nested `@Transaction` callers can never AB-BA deadlock.
+     * Re-entrant calls on the same coroutine/holder piggyback on the active transaction/lock.
+     */
+    suspend fun <T> withMonotonicStateAdvance(
+        database: GizaDatabase,
+        shouldAdvance: (T) -> Boolean = { true },
+        block: suspend () -> T,
+    ): T {
+        val activeNested = coroutineContext[ActiveMonotonicAdvanceContext]
+        if (activeNested != null && activeNested.holder === this) {
+            val out = block()
+            if (shouldAdvance(out)) {
+                activeNested.advanceRequested = true
+            }
+            return out
+        }
+
+        val activeCipher = ensureReady(database)
+        val isPersistent = keySource is DatabaseSecretKeySource.PlatformKeyStore
+        val currentAnchorId = anchorId
+            ?: throw DatabaseSecretKeyException("Database state epoch anchor is not initialized")
+        return database.useWriterConnection { transactor ->
+            val insideOuterTx = transactor.inTransaction()
+            stateEpochMutex.withLock {
+                if (committedStateEpoch < PlatformStateEpochSnapshot.INITIAL_EPOCH) {
+                    throw DatabaseStateRollbackException("Database monotonic state epoch is not initialized")
+                }
+                val advanceCtx = ActiveMonotonicAdvanceContext(this)
+                if (!isPersistent) {
+                    val out = if (insideOuterTx) {
+                        withContext(advanceCtx) { block() }
+                    } else {
+                        transactor.immediateTransaction {
+                            withContext(advanceCtx) { block() }
+                        }
+                    }
+                    if (shouldAdvance(out) || advanceCtx.advanceRequested) {
+                        committedStateEpoch += 1L
+                    }
+                    return@withLock out
+                }
+
+                val persistentSource = keySource
+                if (!insideOuterTx) {
+                    flushPendingStateEpochCommitUnderWriterLock(database, activeCipher, currentAnchorId)
+                }
+                val baseEpoch = committedStateEpoch
+                val targetEpoch = baseEpoch + 1L
+                if (stagedStateEpoch != targetEpoch) {
+                    beginPlatformStateEpochAdvance(
+                        anchorId = currentAnchorId,
+                        committedEpoch = baseEpoch,
+                        nextEpoch = targetEpoch,
+                        dir = persistentSource.directory,
+                        keyName = persistentSource.keyName,
+                    )
+                    stagedStateEpoch = targetEpoch
+                }
+
+                if (insideOuterTx) {
+                    val dbRow = database.databaseStateEpochDao().get()
+                        ?: throw DatabaseStateRollbackException("DatabaseStateEpoch row missing inside transaction")
+                    if (!DatabaseStateEpochAuth.verifyMac(activeCipher, currentAnchorId, dbRow.epoch, dbRow.stateMac)) {
+                        throw DatabaseStateRollbackException("DatabaseStateEpoch MAC verification failed inside transaction")
+                    }
+                    if (dbRow.epoch != baseEpoch && dbRow.epoch != targetEpoch) {
+                        throw DatabaseStateRollbackException(
+                            "Live database state epoch mismatch inside transaction: dbEpoch=${dbRow.epoch}, expected=$baseEpoch..$targetEpoch",
+                        )
+                    }
+                    val out = withContext(advanceCtx) { block() }
+                    if (shouldAdvance(out) || advanceCtx.advanceRequested) {
+                        val nextMac = DatabaseStateEpochAuth.computeMac(activeCipher, currentAnchorId, targetEpoch)
+                        database.databaseStateEpochDao().upsert(
+                            DatabaseStateEpoch(
+                                id = DatabaseStateEpoch.SINGLETON_ID,
+                                epoch = targetEpoch,
+                                stateMac = nextMac,
+                            ),
+                        )
+                    }
+                    return@withLock out
+                }
+
+                var committedInSqlite = false
+                val out = transactor.immediateTransaction {
+                    val dbRow = database.databaseStateEpochDao().get()
+                        ?: throw DatabaseStateRollbackException("DatabaseStateEpoch row missing during state advance")
+                    if (!DatabaseStateEpochAuth.verifyMac(activeCipher, currentAnchorId, dbRow.epoch, dbRow.stateMac)) {
+                        throw DatabaseStateRollbackException("DatabaseStateEpoch MAC verification failed during state advance")
+                    }
+                    if (dbRow.epoch != baseEpoch) {
+                        throw DatabaseStateRollbackException(
+                            "Live database state epoch mismatch: dbEpoch=${dbRow.epoch}, expected=$baseEpoch",
+                        )
+                    }
+                    val result = withContext(advanceCtx) { block() }
+                    if (shouldAdvance(result) || advanceCtx.advanceRequested) {
+                        val nextMac = DatabaseStateEpochAuth.computeMac(activeCipher, currentAnchorId, targetEpoch)
+                        database.databaseStateEpochDao().upsert(
+                            DatabaseStateEpoch(
+                                id = DatabaseStateEpoch.SINGLETON_ID,
+                                epoch = targetEpoch,
+                                stateMac = nextMac,
+                            ),
+                        )
+                        committedInSqlite = true
+                    }
+                    result
+                }
+                if (committedInSqlite) {
+                    commitPlatformStateEpochAdvance(
+                        anchorId = currentAnchorId,
+                        committedEpoch = targetEpoch,
+                        dir = persistentSource.directory,
+                        keyName = persistentSource.keyName,
+                    )
+                    committedStateEpoch = targetEpoch
+                    stagedStateEpoch = null
+                }
+                out
+            }
+        }
+    }
+
+    /**
+     * Retires any superseded platform monotonic epoch that was deferred because the caller was
+     * executing inside an enclosing Room `@Transaction` (e.g., `NostrDao.storeNostrEvent`).
+     * Safe to call after both commit (retires `N`) and rollback (retains `[N, N+1]`).
+     */
+    suspend fun flushPendingStateEpochCommit(database: GizaDatabase): Boolean {
+        if (keySource !is DatabaseSecretKeySource.PlatformKeyStore) return true
+        if (stagedStateEpoch == null) return true
+        val activeCipher = ensureReady(database)
+        val currentAnchorId = anchorId ?: return false
+        return database.useWriterConnection { transactor ->
+            if (transactor.inTransaction()) return@useWriterConnection false
+            stateEpochMutex.withLock {
+                flushPendingStateEpochCommitUnderWriterLock(database, activeCipher, currentAnchorId)
+            }
+        }
+    }
+
+    private suspend fun flushPendingStateEpochCommitUnderWriterLock(
+        database: GizaDatabase,
+        activeCipher: DatabaseSecretCipher,
+        currentAnchorId: String,
+    ): Boolean {
+        val staged = stagedStateEpoch ?: return true
+        val dbRow = database.databaseStateEpochDao().get()
+            ?: throw DatabaseStateRollbackException("DatabaseStateEpoch row missing during deferred epoch flush")
+        if (!DatabaseStateEpochAuth.verifyMac(activeCipher, currentAnchorId, dbRow.epoch, dbRow.stateMac)) {
+            throw DatabaseStateRollbackException("DatabaseStateEpoch MAC verification failed during deferred epoch flush")
+        }
+        return when (dbRow.epoch) {
+            staged -> {
+                if (keySource is DatabaseSecretKeySource.PlatformKeyStore) {
+                    commitPlatformStateEpochAdvance(
+                        anchorId = currentAnchorId,
+                        committedEpoch = staged,
+                        dir = keySource.directory,
+                        keyName = keySource.keyName,
+                    )
+                }
+                committedStateEpoch = staged
+                stagedStateEpoch = null
+                true
+            }
+            committedStateEpoch -> false
+            else -> {
+                throw DatabaseStateRollbackException(
+                    "Live database state epoch diverged during deferred flush: " +
+                        "dbEpoch=${dbRow.epoch}, expected=$committedStateEpoch..$staged",
+                )
+            }
+        }
     }
 
     /**
@@ -121,6 +341,7 @@ class DatabaseSecretCipherHolder(
                 is DatabaseSecretKeySource.EphemeralForTest,
                 -> {
                     val activeCipher = requireCipher()
+                    val currentAnchorId = requireNotNull(anchorId) { "Ephemeral DEK missing anchor id" }
                     val migrated = DatabaseSecretMigration.migrateLegacyPlaintextRows(connection, activeCipher)
                     val backfilledFrost = DatabaseSecretMigration.backfillFrostSigningSessionAuth(connection, activeCipher)
                     if (migrated > 0 || backfilledFrost > 0) {
@@ -128,7 +349,14 @@ class DatabaseSecretCipherHolder(
                             "Encrypted $migrated legacy plaintext row(s) and sealed $backfilledFrost FROST session(s) in ephemeral database",
                         )
                     }
-                    migrationState = DatabaseSecretMigrationState.COMPLETE
+                    committedStateEpoch = DatabaseStateRollbackVerifier.verifyOrInitializeOnOpen(
+                        connection = connection,
+                        cipher = activeCipher,
+                        anchorId = currentAnchorId,
+                        keySource = keySource,
+                    )
+                    stagedStateEpoch = null
+                    migrationState = DatabaseSecretMigrationState.COMPLETE_V2
                     initialized = true
                 }
 
@@ -181,6 +409,16 @@ class DatabaseSecretCipherHolder(
                 }
 
                 initializePersistentKeyAndMigrateLocked(connection, source)
+                val activeCipher = requireCipher()
+                val currentAnchorId = requireNotNull(anchorId) { "Loaded DEK missing migration anchor id" }
+                committedStateEpoch = DatabaseStateRollbackVerifier.verifyOrInitializeOnOpen(
+                    connection = connection,
+                    cipher = activeCipher,
+                    anchorId = currentAnchorId,
+                    keySource = source,
+                )
+                stagedStateEpoch = null
+                initialized = true
             }
         } catch (err: DatabaseSecretKeyException) {
             throw err
@@ -243,7 +481,6 @@ class DatabaseSecretCipherHolder(
                         loaded.dek.fill(0)
                     }
                 }
-                initialized = true
                 return
             }
 
@@ -283,7 +520,6 @@ class DatabaseSecretCipherHolder(
                     }
                     migrationState = DatabaseSecretMigrationState.COMPLETE_V2
                     loadedFormatVersion = DatabaseSecretKeyStore.VERSION_V2.toInt()
-                    initialized = true
                     return
                 }
 
@@ -350,7 +586,6 @@ class DatabaseSecretCipherHolder(
                 }
                 migrationState = DatabaseSecretMigrationState.COMPLETE_V2
                 loadedFormatVersion = DatabaseSecretKeyStore.VERSION_V2.toInt()
-                initialized = true
                 return
             }
 
@@ -405,7 +640,6 @@ class DatabaseSecretCipherHolder(
                 }
                 migrationState = DatabaseSecretMigrationState.COMPLETE_V2
                 loadedFormatVersion = DatabaseSecretKeyStore.VERSION_V2.toInt()
-                initialized = true
                 return
             }
 
@@ -453,7 +687,6 @@ class DatabaseSecretCipherHolder(
                 }
                 migrationState = DatabaseSecretMigrationState.COMPLETE_V2
                 loadedFormatVersion = DatabaseSecretKeyStore.VERSION_V2.toInt()
-                initialized = true
                 return
             }
 
@@ -503,7 +736,6 @@ class DatabaseSecretCipherHolder(
             }
             migrationState = DatabaseSecretMigrationState.COMPLETE_V2
             loadedFormatVersion = DatabaseSecretKeyStore.VERSION_V2.toInt()
-            initialized = true
             return
         }
 
@@ -563,7 +795,6 @@ class DatabaseSecretCipherHolder(
                 )
                 migrationState = DatabaseSecretMigrationState.COMPLETE_V2
                 loadedFormatVersion = DatabaseSecretKeyStore.VERSION_V2.toInt()
-                initialized = true
             } else {
                 // Either a fresh install OR an existing legacy DB whose last secret row was
                 // previously deleted (potentially leaving plaintext bytes in SQLite free pages or
@@ -584,7 +815,6 @@ class DatabaseSecretCipherHolder(
                 v2AnchorId = freshV2AnchorId
                 migrationState = DatabaseSecretMigrationState.COMPLETE_V2
                 loadedFormatVersion = DatabaseSecretKeyStore.VERSION_V2.toInt()
-                initialized = true
             }
         } catch (err: Throwable) {
             if (!initialized) {

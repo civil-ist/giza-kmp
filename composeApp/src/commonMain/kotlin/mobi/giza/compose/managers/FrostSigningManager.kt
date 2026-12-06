@@ -1483,56 +1483,53 @@ object FrostSigningManager {
                 }
                 val partialPayload = joinPayload(partialSignatures)
                 // Commit outbound broadcast queueing, FrostSignerMessage(PARTIAL_SIGNATURE),
-                // monotonic ownPartialSignedAt + stateAuthMac, and wiped nonceRandom seeds inside
-                // ONE atomic SQLite transaction so a crash can never leave an outbound partial
-                // signature queued while nonceRandom stays live on disk (H2).
-                val recorded = database.useWriterConnection { transactor ->
-                    transactor.immediateTransaction {
-                        // Transactional compare-and-set BEFORE queueing outbound PARTIAL_SIGNATURE:
-                        // guarantees at most one partial signature per session even across concurrent
-                        // callers or racing signer-set updates (H2).
-                        val latestSession = database.frostSigningSessionDao().getSessionById(session.id)
-                            ?: return@immediateTransaction false
-                        val latestItems = database.frostSigningSessionDao().getItems(session.id)
-                        val existingPartial = ownMessage(database, latestSession, FrostSigningEvents.PARTIAL_SIGNATURE)
-                        val aggregateMatches = latestItems.size == aggregated.size &&
-                            latestItems.zip(aggregated).all { (cur, snap) ->
-                                cur.eventId == snap.eventId && cur.aggregatedNonce == snap.aggregatedNonce
-                            }
-                        if (
-                            latestSession.ownPartialSignedAt != null ||
-                            existingPartial != null ||
-                            latestSession.stage == FrostSigningStage.COMPLETE ||
-                            latestSession.stage == FrostSigningStage.FAILED ||
-                            latestSession.signDeclinedAt != null ||
-                            latestSession.signerIds != session.signerIds ||
-                            !aggregateMatches ||
-                            latestItems.any { it.nonceRandom.isEmpty() }
-                        ) {
-                            false
-                        } else if (!broadcast(database, localChatRoom, latestSession, FrostSigningEvents.PARTIAL_SIGNATURE, partialPayload)) {
-                            false
-                        } else {
-                            val now = Clock.System.now()
-                            val updatedSession = latestSession.copy(
-                                ownPartialSignedAt = now,
-                                updatedAt = now,
-                            )
-                            val wipedItems = latestItems.map { item ->
-                                item.copy(nonceRandom = FrostSigningStateAuth.WIPED_NONCE_SENTINEL)
-                            }
-                            database.frostSigningSessionDao().recordOwnPartialAndWipeSessionNonces(
-                                session = updatedSession,
-                                wipedItems = wipedItems,
-                                message = FrostSignerMessage(
-                                    sessionId = latestSession.id,
-                                    signerPublicKey = latestSession.userPublicKey,
-                                    kind = FrostSigningEvents.PARTIAL_SIGNATURE,
-                                    payload = partialPayload,
-                                ),
-                            )
-                            true
+                // monotonic ownPartialSignedAt + stateAuthMac, wiped nonceRandom seeds, AND the
+                // monotonic DatabaseStateEpoch ratchet inside ONE atomic SQLite transaction (H2 + H3).
+                val recorded = database.withMonotonicStateAdvance(shouldAdvance = { it }) {
+                    // Transactional compare-and-set BEFORE queueing outbound PARTIAL_SIGNATURE:
+                    // guarantees at most one partial signature per session even across concurrent
+                    // callers or racing signer-set updates (H2).
+                    val latestSession = database.frostSigningSessionDao().getSessionById(session.id)
+                        ?: return@withMonotonicStateAdvance false
+                    val latestItems = database.frostSigningSessionDao().getItems(session.id)
+                    val existingPartial = ownMessage(database, latestSession, FrostSigningEvents.PARTIAL_SIGNATURE)
+                    val aggregateMatches = latestItems.size == aggregated.size &&
+                        latestItems.zip(aggregated).all { (cur, snap) ->
+                            cur.eventId == snap.eventId && cur.aggregatedNonce == snap.aggregatedNonce
                         }
+                    if (
+                        latestSession.ownPartialSignedAt != null ||
+                        existingPartial != null ||
+                        latestSession.stage == FrostSigningStage.COMPLETE ||
+                        latestSession.stage == FrostSigningStage.FAILED ||
+                        latestSession.signDeclinedAt != null ||
+                        latestSession.signerIds != session.signerIds ||
+                        !aggregateMatches ||
+                        latestItems.any { it.nonceRandom.isEmpty() }
+                    ) {
+                        false
+                    } else if (!broadcast(database, localChatRoom, latestSession, FrostSigningEvents.PARTIAL_SIGNATURE, partialPayload)) {
+                        false
+                    } else {
+                        val now = Clock.System.now()
+                        val updatedSession = latestSession.copy(
+                            ownPartialSignedAt = now,
+                            updatedAt = now,
+                        )
+                        val wipedItems = latestItems.map { item ->
+                            item.copy(nonceRandom = FrostSigningStateAuth.WIPED_NONCE_SENTINEL)
+                        }
+                        database.frostSigningSessionDao().recordOwnPartialAndWipeSessionNonces(
+                            session = updatedSession,
+                            wipedItems = wipedItems,
+                            message = FrostSignerMessage(
+                                sessionId = latestSession.id,
+                                signerPublicKey = latestSession.userPublicKey,
+                                kind = FrostSigningEvents.PARTIAL_SIGNATURE,
+                                payload = partialPayload,
+                            ),
+                        )
+                        true
                     }
                 }
                 if (recorded) {
@@ -2344,7 +2341,9 @@ object FrostSigningManager {
             val hasLiveNonce = items.any { it.nonceRandom.isNotEmpty() }
             if (hasLiveNonce) {
                 val wipedItems = items.map { it.copy(nonceRandom = FrostSigningStateAuth.WIPED_NONCE_SENTINEL) }
-                database.frostSigningSessionDao().upsertSessionAndItems(stamped, wipedItems)
+                database.withMonotonicStateAdvance {
+                    database.frostSigningSessionDao().upsertSessionAndItems(stamped, wipedItems)
+                }
                 database.scrubFreedPages()
                 return stamped
             }

@@ -10,7 +10,7 @@ import mobi.giza.compose.extensions.toHex
 import okio.Buffer
 
 /** Raised when the platform-backed database key cannot be loaded, authenticated, or created. */
-class DatabaseSecretKeyException(
+open class DatabaseSecretKeyException(
     message: String,
     cause: Throwable? = null,
 ) : RuntimeException(message, cause)

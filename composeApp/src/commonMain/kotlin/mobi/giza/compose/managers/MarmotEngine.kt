@@ -229,7 +229,7 @@ class MarmotEngine(
         val result = RetainedEpochAppGuard.processGroupEventVerified(groupManager, inbound, groupEvent)
         if (result is GroupEventResult.ApplicationMessage) {
             val encoded = groupManager.readGroup(result.groupId) { it.saveState().encodeTls() }
-            if (encoded != null) store.save(result.groupId, encoded)
+            if (encoded != null) store.save(result.groupId, encoded, advanceRollbackEpoch = false)
         }
         return result
     }
