@@ -6,6 +6,7 @@ import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.signers.EventTemplate
 import com.vitorpamplona.quartz.nip01Core.signers.NostrSigner
 import com.vitorpamplona.quartz.utils.TimeUtils
+import mobi.giza.compose.extensions.parseEventQuietlyOrNull
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.cio.CIO
 import io.ktor.client.plugins.websocket.DefaultClientWebSocketSession
@@ -842,7 +843,7 @@ class KtorBridgeNostrTransport(
                 if (array.size < 3) return
                 val subId = array[1].jsonPrimitive.contentOrNull ?: return
                 val eventJson = array[2].toString()
-                val event = Event.fromJsonOrNull(eventJson) ?: return
+                val event = parseEventQuietlyOrNull(eventJson) ?: return
                 dispatchBoundEvent(key, subId, event, session = session)
             }
         }

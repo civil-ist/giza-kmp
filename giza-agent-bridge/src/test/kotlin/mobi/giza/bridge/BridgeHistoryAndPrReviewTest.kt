@@ -290,11 +290,13 @@ class BridgeHistoryAndPrReviewTest {
                 ),
             )
 
-            // File must be 0600 on POSIX filesystems.
-            val historyFile = dir.resolve("message-history.json")
-            assertTrue(Files.isRegularFile(historyFile))
-            val perms = Files.getPosixFilePermissions(historyFile)
-            assertEquals(PosixFilePermissions.fromString("rw-------"), perms)
+            // History dir must be 0700 and per-room shard + meta must be 0600 on POSIX filesystems.
+            val historyDir = dir.resolve(BridgeMessageHistoryStore.HISTORY_DIR_NAME)
+            val roomAShard = historyDir.resolve("$roomA.jsonl")
+            assertTrue(Files.isDirectory(historyDir))
+            assertTrue(Files.isRegularFile(roomAShard))
+            assertEquals(PosixFilePermissions.fromString("rwx------"), Files.getPosixFilePermissions(historyDir))
+            assertEquals(PosixFilePermissions.fromString("rw-------"), Files.getPosixFilePermissions(roomAShard))
 
             // Reload from disk and verify ring-buffer cap (3), truncation, and filters.
             val reloaded = BridgeMessageHistoryStore(
@@ -346,8 +348,8 @@ class BridgeHistoryAndPrReviewTest {
             assertEquals(0, reloaded.query(roomB).messages.size)
             assertEquals(1, reloaded.query(roomC).messages.size)
 
-            // Corrupt disposable message-history.json recovers cleanly to empty rather than bricking profile startup.
-            Files.writeString(historyFile, "{not-valid-json")
+            // Corrupt disposable room shard recovers cleanly to empty rather than bricking profile startup.
+            Files.writeString(roomAShard, "{not-valid-json\n")
             val recovered = BridgeMessageHistoryStore(stateDir = dir)
             assertEquals(0, recovered.query(roomA).messages.size)
         } finally {

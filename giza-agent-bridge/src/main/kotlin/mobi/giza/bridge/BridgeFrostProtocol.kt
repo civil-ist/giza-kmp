@@ -17,6 +17,7 @@ import fr.acinq.bitcoin.crypto.frost.TweakCache
 import fr.acinq.bitcoin.utils.Either
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
+import mobi.giza.compose.extensions.parseEventQuietlyOrNull
 
 /**
  * Wire-compatible ChillDKG + FROST constants, tag parsers, and key derivation matching
@@ -217,13 +218,13 @@ object BridgeFrostProtocol {
     fun decodeProposal(content: String): List<Event>? {
         val trimmed = content.trimStart()
         if (!trimmed.startsWith("[")) {
-            return Event.fromJsonOrNull(content)?.let { listOf(it) }
+            return parseEventQuietlyOrNull(content)?.let { listOf(it) }
         }
         val elements = runCatching { json.parseToJsonElement(content).jsonArray }
             .getOrNull()
             ?.takeIf { it.isNotEmpty() }
             ?: return null
-        return elements.map { el -> Event.fromJsonOrNull(el.toString()) ?: return null }
+        return elements.map { el -> parseEventQuietlyOrNull(el.toString()) ?: return null }
     }
 
     fun joinPayload(parts: List<String>): String = parts.joinToString(",")

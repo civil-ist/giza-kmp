@@ -121,6 +121,7 @@ data class StoredPendingRumor(
 
 @Serializable
 private data class BridgeFrostSnapshot(
+    @SerialName("schema_version") val schemaVersion: Int = 1,
     @SerialName("owner_pubkey") val ownerPubkey: String? = null,
     val dkgSessions: MutableMap<String, StoredDkgSession> = LinkedHashMap(),
     val frostSessions: MutableMap<String, StoredFrostSession> = LinkedHashMap(),
@@ -141,6 +142,7 @@ class BridgeFrostStore(
     private val nowSeconds: () -> Long = { System.currentTimeMillis() / 1000L },
     ownerPubkey: String? = null,
     ownerHostPubkey: String? = null,
+    private val quarantineSiblingStateFiles: List<Path> = emptyList(),
 ) {
     private val normalizedOwnerPubkey: String? = ownerPubkey?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
     private val normalizedOwnerHostPubkey: String? = ownerHostPubkey?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
@@ -161,18 +163,28 @@ class BridgeFrostStore(
         if (normalizedOwnerPubkey != null) {
             val mismatchedOwnerTag = detectMismatchedOwnerTag(normalizedOwnerPubkey, normalizedOwnerHostPubkey)
             if (mismatchedOwnerTag != null) {
+                val toQuarantine = LinkedHashSet<Path>().apply {
+                    add(file)
+                    addAll(quarantineSiblingStateFiles)
+                }.toList()
                 quarantinedIdentityDir = BridgeDurableFiles.quarantineFilesCrashSafe(
                     stateDir = stateDir,
                     targetOwnerPubkey = normalizedOwnerPubkey,
                     previousOwnerTag = mismatchedOwnerTag,
-                    files = listOf(file),
+                    files = toQuarantine,
                 ) ?: quarantinedIdentityDir
-                snapshot = BridgeFrostSnapshot(ownerPubkey = normalizedOwnerPubkey)
+                snapshot = BridgeFrostSnapshot(
+                    schemaVersion = CURRENT_SCHEMA_VERSION,
+                    ownerPubkey = normalizedOwnerPubkey,
+                )
                 dirty = true
             } else if (snapshot.ownerPubkey == null) {
                 snapshot = snapshot.copy(ownerPubkey = normalizedOwnerPubkey)
                 if (hadFile) dirty = true
             }
+        }
+        if (migrateLegacyCoordinatorBroadcastFlags(hadFile)) {
+            dirty = true
         }
         if (migrateLegacyPendingTimestamps(nowSeconds())) {
             dirty = true
@@ -180,6 +192,48 @@ class BridgeFrostStore(
         if (dirty) {
             persist()
         }
+    }
+
+    /**
+     * Upgrades pre-v2 `frost-state.json` snapshots where `proposal_sent` and `signer_set_sent`
+     * did not exist (and therefore defaulted to `true` during deserialization) so a legacy
+     * coordinator crash between persisting state and broadcasting `DKG_PROPOSAL`,
+     * `FROST_PROPOSAL`, or `FROST_SIGNER_SET` is cleanly re-emitted on resume.
+     *
+     * Peers handle duplicate `DKG_PROPOSAL`, `FROST_PROPOSAL`, and `FROST_SIGNER_SET` messages
+     * idempotently (and `FROST_SIGNER_SET` is write-once), so clearing the flag for in-flight
+     * coordinator sessions without peer progress is safe and breaks crash stranding.
+     */
+    private fun migrateLegacyCoordinatorBroadcastFlags(hadFile: Boolean): Boolean {
+        if (snapshot.schemaVersion >= CURRENT_SCHEMA_VERSION) return false
+        for ((id, dkg) in snapshot.dkgSessions.toMap()) {
+            if (dkg.stage == BridgeDkgStage.COMPLETE || dkg.stage == BridgeDkgStage.FAILED) continue
+            val isOwnedCoordinator = normalizedOwnerPubkey == null ||
+                dkg.coordinatorPubkey.equals(normalizedOwnerPubkey, ignoreCase = true)
+            val noPeerHostKeys = dkg.hostKeys.keys.none { !it.equals(dkg.coordinatorPubkey, ignoreCase = true) }
+            if (isOwnedCoordinator && dkg.stage == BridgeDkgStage.COLLECTING_HOST_KEYS && noPeerHostKeys && dkg.proposalSent) {
+                snapshot.dkgSessions[id] = dkg.copy(proposalSent = false)
+            }
+        }
+        for ((id, frost) in snapshot.frostSessions.toMap()) {
+            if (frost.stage == BridgeFrostStage.COMPLETE || frost.stage == BridgeFrostStage.FAILED) continue
+            val isOwnedCoordinator = normalizedOwnerPubkey == null ||
+                frost.coordinatorPubkey.equals(normalizedOwnerPubkey, ignoreCase = true)
+            if (!isOwnedCoordinator) continue
+            var updated = frost
+            val noPeerNonces = frost.nonces.keys.none { !it.equals(frost.coordinatorPubkey, ignoreCase = true) }
+            if (frost.stage == BridgeFrostStage.COLLECTING_NONCES && noPeerNonces && frost.proposalSent) {
+                updated = updated.copy(proposalSent = false)
+            }
+            if (frost.signerIds != null && frost.partials.size < frost.threshold && frost.signerSetSent) {
+                updated = updated.copy(signerSetSent = false)
+            }
+            if (updated !== frost) {
+                snapshot.frostSessions[id] = updated
+            }
+        }
+        snapshot = snapshot.copy(schemaVersion = CURRENT_SCHEMA_VERSION)
+        return hadFile
     }
 
     private fun detectMismatchedOwnerTag(expectedOwner: String, expectedHostPub: String?): String? {
@@ -228,7 +282,7 @@ class BridgeFrostStore(
     }
 
     private fun loadFromDisk(): BridgeFrostSnapshot {
-        if (!Files.exists(file)) return BridgeFrostSnapshot()
+        if (!Files.exists(file)) return BridgeFrostSnapshot(schemaVersion = CURRENT_SCHEMA_VERSION)
         if (!Files.isRegularFile(file)) {
             throw IllegalStateException("FROST state path is not a regular file: $file")
         }
@@ -442,6 +496,7 @@ class BridgeFrostStore(
     }
 
     companion object {
+        internal const val CURRENT_SCHEMA_VERSION = 2
         const val MAX_PENDING_SESSION_ID_LENGTH = 128
         const val MAX_PENDING_SESSIONS = 32
         const val MAX_PENDING_PER_SESSION = 32

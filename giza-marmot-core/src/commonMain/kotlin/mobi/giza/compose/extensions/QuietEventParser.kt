@@ -12,7 +12,7 @@ import com.vitorpamplona.quartz.utils.LogSink
  * Use this whenever parsing decrypted Marmot/MLS, NIP-17, or NIP-4E inner payloads so malformed
  * plaintext never leaks into Quartz logs.
  */
-internal fun parseEventQuietlyOrNull(json: String): Event? = try {
+fun parseEventQuietlyOrNull(json: String): Event? = try {
     Event.fromJson(json)
 } catch (_: Exception) {
     null
@@ -23,7 +23,7 @@ internal fun parseEventQuietlyOrNull(json: String): Event? = try {
  * (such as `marmot`'s `MarmotInboundProcessor` calling `Event.fromJsonOrNull` on decrypted inner
  * payloads) cannot leak raw JSON plaintexts through `Event` parse warnings.
  */
-internal object QuartzLogRedaction {
+object QuartzLogRedaction {
     private const val EVENT_PARSE_PREFIX = "Unable to parse event JSON:"
 
     private class RedactingSink(private val delegate: LogSink) : LogSink {
@@ -34,7 +34,7 @@ internal object QuartzLogRedaction {
         }
     }
 
-    internal fun redact(tag: String, message: String): String {
+    fun redact(tag: String, message: String): String {
         if (tag == "Event" && message.startsWith(EVENT_PARSE_PREFIX)) {
             return "$EVENT_PARSE_PREFIX <redacted>"
         }
