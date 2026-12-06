@@ -118,6 +118,13 @@ internal class NostrSocketClientImpl(
     /** Test hook invoked inside an abnormally exiting inbound dispatcher's `finally` cleanup. */
     internal var beforeDispatcherFinallyCleanupForTest: (suspend (Long) -> Unit)? = null
 
+    /** Test hook invoked after creating and registering a LAZY dispatcher and before calling `start()`. */
+    internal var beforeDispatcherStartForTest: (suspend (Long) -> Unit)? = null
+
+    /** Monotonic session epoch bumped on every open/drop/close to fence stale receivers from enqueuing pre-close frames. */
+    @Volatile
+    private var connectionEpoch: Long = 0L
+
     private val queueMutex = Mutex()
     private val pendingInbound = ArrayDeque<QueuedInboundMessage>()
     private var dispatcherRunning: Boolean = false
@@ -136,7 +143,10 @@ internal class NostrSocketClientImpl(
     )
     override val incomingMessages: SharedFlow<NostrIncomingMessage> = _incomingMessages.asSharedFlow()
 
+    internal fun currentConnectionEpochForTest(): Long = connectionEpoch
+
     internal fun reopenForTest() {
+        connectionEpoch += 1L
         closedByClient = false
     }
 
@@ -237,9 +247,11 @@ internal class NostrSocketClientImpl(
             throw mobi.giza.compose.exceptions.NetworkException(cause = error)
         }
         return try {
-            httpClient.webSocketSession(urlString = socketUrl).apply { launchWebSocketReceiver() }
+            val sessionEpoch = ++connectionEpoch
+            httpClient.webSocketSession(urlString = socketUrl).apply { launchWebSocketReceiver(sessionEpoch) }
         } catch (error: Exception) {
             logger.w("NostrSocketClient::openSession($socketUrl) failed.", error)
+            connectionEpoch += 1L
             wsReceiverJob?.cancel()
             wsReceiverJob = null
             wsSession = null
@@ -249,18 +261,18 @@ internal class NostrSocketClientImpl(
         }
     }
 
-    private fun WebSocketSession.launchWebSocketReceiver() {
+    private fun WebSocketSession.launchWebSocketReceiver(sessionEpoch: Long) {
         wsReceiverJob?.cancel()
         wsReceiverJob = scope.launch {
-            receiveSocketMessages()
+            receiveSocketMessages(sessionEpoch)
         }
     }
 
-    private suspend fun WebSocketSession.receiveSocketMessages() {
+    private suspend fun WebSocketSession.receiveSocketMessages(sessionEpoch: Long) {
         var failure: Throwable? = null
         try {
             for (frame in incoming) {
-                if (!handleIncomingFrame(frame)) break
+                if (!handleIncomingFrame(frame, frameEpoch = sessionEpoch)) break
             }
         } catch (error: CancellationException) {
             logger.w("NostrSocketClient::receiveSocketMessages() on $socketUrl cancelled.")
@@ -277,7 +289,10 @@ internal class NostrSocketClientImpl(
      * Processes one incoming WebSocket frame, enforcing frame-size and decompression bounds.
      * Returns false when the session received a Close frame and should terminate.
      */
-    internal suspend fun handleIncomingFrame(frame: Frame): Boolean {
+    internal suspend fun handleIncomingFrame(
+        frame: Frame,
+        frameEpoch: Long = connectionEpoch,
+    ): Boolean {
         when (frame) {
             is Frame.Text -> {
                 if (frame.data.size.toLong() > MAX_FRAME_BYTES) {
@@ -286,7 +301,7 @@ internal class NostrSocketClientImpl(
                 }
                 val text = frame.readText()
                 logLargeText(text = text, url = socketUrl, incoming = true)
-                emitIncomingMessage(text = text, wireBytes = frame.data.size.toLong())
+                emitIncomingMessage(text = text, wireBytes = frame.data.size.toLong(), frameEpoch = frameEpoch)
             }
 
             is Frame.Binary -> {
@@ -307,7 +322,7 @@ internal class NostrSocketClientImpl(
                         return true
                     }
                 logLargeText(text = decompressedMessage, url = socketUrl, incoming = true)
-                emitIncomingMessage(text = decompressedMessage, wireBytes = frame.data.size.toLong())
+                emitIncomingMessage(text = decompressedMessage, wireBytes = frame.data.size.toLong(), frameEpoch = frameEpoch)
             }
 
             is Frame.Close -> {
@@ -339,6 +354,7 @@ internal class NostrSocketClientImpl(
                     false
                 } else {
                     wsSession = null
+                    connectionEpoch += 1L
                     true
                 }
             }
@@ -391,14 +407,19 @@ internal class NostrSocketClientImpl(
     }
 
     override suspend fun close() {
-        val session = wsMutex.withLock {
+        val (session, receiverJob) = wsMutex.withLock {
             closedByClient = true
+            connectionEpoch += 1L
             val current = wsSession
             wsSession = null
-            wsReceiverJob?.cancel()
+            val receiver = wsReceiverJob
             wsReceiverJob = null
-            current
+            current to receiver
         }
+
+        // Cancel and join the old WebSocket receiver so a receiver already inside NonCancellable
+        // handoff cannot outlive close() or race a subsequent reopen.
+        receiverJob?.cancelAndJoin()
 
         val (dispatcherJob, drained) = withContext(NonCancellable) {
             queueMutex.withLock {
@@ -437,10 +458,13 @@ internal class NostrSocketClientImpl(
      *
      * Hand-off from the acquired [RelayInboundByteBudget.Lease] to [pendingInbound] (or release
      * on drop/cancellation) is guaranteed leak-free via [NonCancellable] + `finally`.
+     * Dispatchers are created [CoroutineStart.LAZY] and registered in [inboundDispatcherJob]
+     * under [queueMutex] before [Job.start] so [close] can always observe and `cancelAndJoin`
+     * every live dispatcher.
      */
-    private suspend fun emitIncomingMessage(text: String, wireBytes: Long) {
+    private suspend fun emitIncomingMessage(text: String, wireBytes: Long, frameEpoch: Long) {
         val parsed = text.parseIncomingMessage() ?: return
-        if (closedByClient || _incomingMessages.subscriptionCount.value == 0) return
+        if (closedByClient || frameEpoch != connectionEpoch || _incomingMessages.subscriptionCount.value == 0) return
 
         // Account for both wire bytes and in-memory UTF-16 string size without allocating a copy.
         val accountedBytes = maxOf(wireBytes, text.length.toLong() * 2L).coerceAtLeast(1L)
@@ -457,34 +481,25 @@ internal class NostrSocketClientImpl(
         try {
             afterBudgetAcquireForTest?.invoke()
             withContext(NonCancellable) {
-                var launchGeneration: Long? = null
+                var jobToStart: Pair<Long, Job>? = null
                 queueMutex.withLock {
-                    if (!closedByClient && _incomingMessages.subscriptionCount.value > 0) {
+                    if (!closedByClient && frameEpoch == connectionEpoch && _incomingMessages.subscriptionCount.value > 0) {
                         pendingInbound.addLast(QueuedInboundMessage(parsed, lease))
                         handedOff = true
                         if (!dispatcherRunning) {
                             dispatcherRunning = true
                             val nextGen = ++inboundDispatcherGeneration
-                            launchGeneration = nextGen
+                            val job = inboundDispatchScope.launch(start = CoroutineStart.LAZY) {
+                                drainInboundQueue(nextGen)
+                            }
+                            inboundDispatcherJob = job
+                            jobToStart = nextGen to job
                         }
                     }
                 }
-                val gen = launchGeneration
-                if (gen != null) {
-                    val job = inboundDispatchScope.launch(start = CoroutineStart.UNDISPATCHED) {
-                        drainInboundQueue(gen)
-                    }
-                    val cancelNow = queueMutex.withLock {
-                        if (closedByClient || gen != inboundDispatcherGeneration) {
-                            true
-                        } else {
-                            if (job.isActive) inboundDispatcherJob = job
-                            false
-                        }
-                    }
-                    if (cancelNow) {
-                        job.cancel()
-                    }
+                jobToStart?.let { (gen, job) ->
+                    beforeDispatcherStartForTest?.invoke(gen)
+                    job.start()
                 }
             }
         } finally {

@@ -339,6 +339,93 @@ class DesktopStoragePermissionsJvmTest {
         }
     }
 
+    @Test
+    fun `R13 - prepare-only and failing prepare harden recreated WAL and SHM sidecars immediately`() = runBlocking {
+        val root = newTempRoot()
+        val appDir = File(root, "giza-prepare-harden")
+        val dbFile = File(appDir, "aux.db")
+        val walFile = File(appDir, "aux.db-wal")
+        val shmFile = File(appDir, "aux.db-shm")
+
+        // Seed a WAL database and cleanly close so SQLite checkpoints and drops sidecars.
+        val seeded = getRoomDatabase(PlatformDatabaseBuilder.getDatabaseBuilder(PlatformContext(appDir)))
+        try {
+            seeded.nostrEventDao().upsert(
+                NostrEvent(
+                    id = "6".repeat(64),
+                    pubKey = "5".repeat(64),
+                    kind = 1,
+                    tags = emptyArray(),
+                    content = "seed-for-prepare",
+                    sig = "4".repeat(128),
+                )
+            )
+        } finally {
+            seeded.close()
+        }
+
+        val driver = mobi.giza.compose.database.builder.SecureDeleteDriver(
+            androidx.sqlite.driver.bundled.BundledSQLiteDriver()
+        )
+
+        // 1. Valid unstepped SELECT prepare(): sidecars recreated by sqlite3_prepare_v2 must be 0600 BEFORE step()/close().
+        walFile.delete()
+        shmFile.delete()
+        val conn1 = driver.open(dbFile.absolutePath)
+        try {
+            val stmt = conn1.prepare("SELECT id FROM NostrEvent LIMIT 1")
+            try {
+                assertTrue(walFile.exists(), "aux.db-wal should exist after prepare() on WAL DB")
+                assertTrue(shmFile.exists(), "aux.db-shm should exist after prepare() on WAL DB")
+                if (supportsPosix(appDir)) {
+                    assertEquals("rw-------", posixPerms(walFile), "aux.db-wal must be 0600 immediately after prepare()")
+                    assertEquals("rw-------", posixPerms(shmFile), "aux.db-shm must be 0600 immediately after prepare()")
+                }
+            } finally {
+                stmt.close()
+            }
+        } finally {
+            conn1.close()
+        }
+
+        // 2. Failing prepare(): SQLite exception propagates AND any sidecars materialized during prepare are 0600.
+        walFile.delete()
+        shmFile.delete()
+        val conn2 = driver.open(dbFile.absolutePath)
+        try {
+            assertFailsWith<Throwable> {
+                conn2.prepare("SELECT * FROM nonexistent_table_r13")
+            }
+            if (supportsPosix(appDir)) {
+                if (walFile.exists()) {
+                    assertEquals("rw-------", posixPerms(walFile), "aux.db-wal must be 0600 after failing prepare()")
+                }
+                if (shmFile.exists()) {
+                    assertEquals("rw-------", posixPerms(shmFile), "aux.db-shm must be 0600 after failing prepare()")
+                }
+            }
+
+            // 3. Failing prepare() + failing hardening preserves primary SQLite error with SecurityException suppressed.
+            DesktopStoragePermissions.permissionEnforcerOverrideForTest = { path, _ ->
+                throw SecurityException("Simulated prepare hardening failure on ${path.fileName}")
+            }
+            try {
+                val primary = assertFailsWith<Throwable> {
+                    conn2.prepare("SELECT * FROM nonexistent_table_r13")
+                }
+                assertTrue(
+                    primary.suppressed.any { it is SecurityException },
+                    "Hardening failure after failing prepare() must be attached as suppressed exception",
+                )
+            } finally {
+                DesktopStoragePermissions.permissionEnforcerOverrideForTest = null
+            }
+        } finally {
+            DesktopStoragePermissions.permissionEnforcerOverrideForTest = null
+            conn2.close()
+        }
+    }
+
     private fun supportsPosix(file: File): Boolean =
         Files.getFileAttributeView(file.toPath(), PosixFileAttributeView::class.java) != null
 

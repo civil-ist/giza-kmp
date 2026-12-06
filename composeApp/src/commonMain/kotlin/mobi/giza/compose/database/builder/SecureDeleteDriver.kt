@@ -57,11 +57,28 @@ private class HardeningSQLiteConnection(
     private val fileName: String,
 ) : SQLiteConnection by delegate {
     override fun prepare(sql: String): SQLiteStatement {
-        // Wrap all statements (including read-only SELECT/EXPLAIN) on file-backed connections:
-        // after a clean WAL close/reopen, even a read-only SELECT causes SQLite to recreate
-        // -wal and -shm sidecars under the process umask.
-        val statement = delegate.prepare(sql)
-        return HardeningSQLiteStatement(statement, fileName)
+        // Harden immediately after every sqlite3_prepare_v2 attempt (including unstepped or
+        // failing SELECTs): after a clean WAL close/reopen, sqlite3_prepare_v2 itself recreates
+        // -wal and -shm sidecars under the process umask before step() is ever invoked.
+        var primaryError: Throwable? = null
+        val statement = try {
+            delegate.prepare(sql)
+        } catch (t: Throwable) {
+            primaryError = t
+            null
+        }
+        try {
+            hardenDatabaseFilesAfterOpen(fileName)
+        } catch (hardenError: Throwable) {
+            if (primaryError != null) {
+                primaryError.addSuppressed(hardenError)
+            } else {
+                runCatching { statement?.close() }
+                throw hardenError
+            }
+        }
+        if (primaryError != null) throw primaryError
+        return HardeningSQLiteStatement(statement!!, fileName, isReadOnly = isReadOnlySql(sql))
     }
 
     override fun close() {
@@ -87,7 +104,10 @@ private class HardeningSQLiteConnection(
 private class HardeningSQLiteStatement(
     private val delegate: SQLiteStatement,
     private val fileName: String,
+    private val isReadOnly: Boolean,
 ) : SQLiteStatement by delegate {
+    private var hardenedFirstReadStep = false
+
     override fun step(): Boolean {
         var primaryError: Throwable? = null
         val hasRow = try {
@@ -96,13 +116,20 @@ private class HardeningSQLiteStatement(
             primaryError = t
             false
         }
-        try {
-            hardenDatabaseFilesAfterOpen(fileName)
-        } catch (hardenError: Throwable) {
-            if (primaryError != null) {
-                primaryError.addSuppressed(hardenError)
-            } else {
-                throw hardenError
+        // Write/PRAGMA statements harden on every step(); read-only SELECT/EXPLAIN statements
+        // already hardened in prepare() and harden once on their first step() (avoiding per-row
+        // stat storms on large result sets while still covering sidecar creation on first page read).
+        val shouldHarden = !isReadOnly || !hardenedFirstReadStep
+        if (shouldHarden) {
+            try {
+                hardenDatabaseFilesAfterOpen(fileName)
+                if (isReadOnly) hardenedFirstReadStep = true
+            } catch (hardenError: Throwable) {
+                if (primaryError != null) {
+                    primaryError.addSuppressed(hardenError)
+                } else {
+                    throw hardenError
+                }
             }
         }
         if (primaryError != null) throw primaryError
@@ -129,16 +156,16 @@ private class HardeningSQLiteStatement(
     }
 }
 
-internal fun shouldHardenAfterSql(sql: String): Boolean {
+internal fun isReadOnlySql(sql: String): Boolean {
     val normalized = stripLeadingSqlCommentsAndWhitespace(sql)
-    if (normalized.isEmpty()) return false
+    if (normalized.isEmpty()) return true
     val keyword = normalized.takeWhile { it.isLetter() || it == '_' }.uppercase()
-    if (keyword == "SELECT" || keyword == "EXPLAIN") return false
+    if (keyword == "SELECT" || keyword == "EXPLAIN") return true
     if (keyword == "PRAGMA") {
         val rest = normalized.substring(keyword.length).trimStart().lowercase()
-        return rest.startsWith("journal_mode") || rest.startsWith("wal_checkpoint")
+        return !(rest.startsWith("journal_mode") || rest.startsWith("wal_checkpoint"))
     }
-    return true
+    return false
 }
 
 private fun stripLeadingSqlCommentsAndWhitespace(sql: String): String {

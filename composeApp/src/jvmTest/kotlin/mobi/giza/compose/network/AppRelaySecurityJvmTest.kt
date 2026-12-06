@@ -91,13 +91,15 @@ class AppRelaySecurityJvmTest {
 
     @Test
     fun `M8 - binary frames are dropped when compression is not negotiated`() = runTest {
+        val testDispatcher = UnconfinedTestDispatcher(testScheduler)
         val socket = NostrSocketClientImpl(
             wssUrl = "wss://relay.example.com",
             httpClient = HttpClient(),
             incomingCompressionEnabled = false,
+            inboundDispatchContext = testDispatcher,
         )
         val received = mutableListOf<NostrIncomingMessage>()
-        val job = launch(UnconfinedTestDispatcher(testScheduler)) {
+        val job = launch(testDispatcher) {
             socket.incomingMessages.collect { received += it }
         }
         try {
@@ -111,13 +113,15 @@ class AppRelaySecurityJvmTest {
 
     @Test
     fun `M8 - valid compressed binary frame is accepted when negotiated, while zlib bomb and oversized text frame are rejected`() = runTest {
+        val testDispatcher = UnconfinedTestDispatcher(testScheduler)
         val socket = NostrSocketClientImpl(
             wssUrl = "wss://relay.example.com",
             httpClient = HttpClient(),
             incomingCompressionEnabled = true,
+            inboundDispatchContext = testDispatcher,
         )
         val received = mutableListOf<NostrIncomingMessage>()
-        val job = launch(UnconfinedTestDispatcher(testScheduler)) {
+        val job = launch(testDispatcher) {
             socket.incomingMessages.collect { received += it }
         }
         try {
@@ -576,6 +580,95 @@ class AppRelaySecurityJvmTest {
             pauseFirstMessage.complete(Unit)
             pauseReopenedMessage.complete(Unit)
             allowStaleFinally.complete(Unit)
+            collector.cancel()
+        }
+    }
+
+    @Test
+    fun `R10 - LAZY dispatcher registration closes unregistered window and connectionEpoch drops stale pre-close frames`() = runTest {
+        val testDispatcher = UnconfinedTestDispatcher(testScheduler)
+        val budget = RelayInboundByteBudget(
+            maxPerRelayBytes = 4096L,
+            maxGlobalBytes = 4096L,
+        )
+        val socket = NostrSocketClientImpl(
+            wssUrl = "wss://relay-epoch.example.com",
+            httpClient = HttpClient(),
+            inboundByteBudget = budget,
+            inboundDispatchContext = testDispatcher,
+        )
+
+        val received = mutableListOf<String>()
+        val collector = launch(testDispatcher) {
+            socket.incomingMessages.collect { msg ->
+                received.add((msg as NostrIncomingMessage.NoticeMessage).message.orEmpty())
+            }
+        }
+        try {
+            // 1. Registration-gated close/reopen: pause AFTER LAZY dispatcher is registered under queueMutex
+            //    and BEFORE job.start(); close() must still cancel it and release the queued lease.
+            val beforeStartReached = CompletableDeferred<Unit>()
+            val allowStart = CompletableDeferred<Unit>()
+            socket.beforeDispatcherStartForTest = { _ ->
+                if (!beforeStartReached.isCompleted) {
+                    beforeStartReached.complete(Unit)
+                    allowStart.await()
+                }
+            }
+
+            val gatedFrameJob = launch(testDispatcher) {
+                socket.handleIncomingFrame(Frame.Text("""["NOTICE","pre-close-lazy"]"""))
+            }
+            withTimeout(1_000) { beforeStartReached.await() }
+            assertTrue(budget.currentGlobalBytes() > 0L, "Lease should be held while queued before start()")
+
+            socket.close()
+            assertEquals(0L, budget.currentRelayBytes(socket.budgetRelayKey), "close() must drain and release queued pre-start lease")
+            assertEquals(0L, budget.currentGlobalBytes())
+
+            // Reopen and unblock the old pre-start hook: old cancelled LAZY job.start() must be a no-op.
+            socket.beforeDispatcherStartForTest = null
+            socket.reopenForTest()
+            allowStart.complete(Unit)
+            gatedFrameJob.join()
+            assertTrue(received.isEmpty(), "Cancelled LAZY dispatcher must not deliver pre-close frame")
+
+            assertTrue(socket.handleIncomingFrame(Frame.Text("""["NOTICE","post-reopen-ok"]""")))
+            assertEquals(listOf("post-reopen-ok"), received)
+            assertEquals(0L, budget.currentGlobalBytes())
+
+            // 2. Stale-receiver epoch fence: an old receiver past acquire() when close() + reopen run
+            //    must drop its pre-close frame and release its lease rather than enqueueing onto the new epoch.
+            val staleEpoch = socket.currentConnectionEpochForTest()
+            val staleAcquired = CompletableDeferred<Unit>()
+            val releaseStale = CompletableDeferred<Unit>()
+            socket.afterBudgetAcquireForTest = {
+                if (!staleAcquired.isCompleted) {
+                    staleAcquired.complete(Unit)
+                    releaseStale.await()
+                }
+            }
+
+            val staleReceiverJob = launch(testDispatcher) {
+                socket.handleIncomingFrame(Frame.Text("""["NOTICE","stale-epoch-frame"]"""), frameEpoch = staleEpoch)
+            }
+            withTimeout(1_000) { staleAcquired.await() }
+
+            // Close and immediately reopen while the stale receiver is still holding its acquired lease.
+            socket.close()
+            socket.afterBudgetAcquireForTest = null
+            socket.reopenForTest()
+
+            releaseStale.complete(Unit)
+            staleReceiverJob.join()
+            assertEquals(listOf("post-reopen-ok"), received, "Stale-epoch frame must never enqueue onto reopened socket")
+            assertEquals(0L, budget.currentRelayBytes(socket.budgetRelayKey), "Dropped stale-epoch lease must be released")
+            assertEquals(0L, budget.currentGlobalBytes())
+
+            assertTrue(socket.handleIncomingFrame(Frame.Text("""["NOTICE","new-epoch-frame"]""")))
+            assertEquals(listOf("post-reopen-ok", "new-epoch-frame"), received)
+            assertEquals(0L, budget.currentGlobalBytes())
+        } finally {
             collector.cancel()
         }
     }
