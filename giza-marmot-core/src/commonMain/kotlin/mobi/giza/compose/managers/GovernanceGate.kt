@@ -8,15 +8,24 @@ import com.vitorpamplona.mls.codec.TlsReader
 import com.vitorpamplona.mls.framing.ContentType
 import com.vitorpamplona.mls.framing.MlsMessage
 import com.vitorpamplona.mls.framing.PrivateMessage
+import com.vitorpamplona.mls.framing.PrivateMessageCodec
 import com.vitorpamplona.mls.framing.PublicMessage
+import com.vitorpamplona.mls.framing.SenderType
 import com.vitorpamplona.mls.framing.WireFormat
 import com.vitorpamplona.mls.group.GroupView
 import com.vitorpamplona.mls.group.MlsGroup
 import com.vitorpamplona.mls.group.MlsGroupPolicy
+import com.vitorpamplona.mls.group.MlsGroupState
 import com.vitorpamplona.mls.group.PendingProposal
+import com.vitorpamplona.mls.messages.Commit
+import com.vitorpamplona.mls.messages.Proposal
+import com.vitorpamplona.mls.messages.ProposalOrRef
+import com.vitorpamplona.mls.schedule.SecretTree
+import com.vitorpamplona.mls.tree.Credential
 import com.vitorpamplona.quartz.marmot.mip03GroupMessages.GroupEvent
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
+import com.vitorpamplona.quartz.nip01Core.core.toHexKey
 import mobi.giza.compose.extensions.exporterSecret
 import mobi.giza.compose.nostr.frost.GovernanceChange
 import mobi.giza.compose.nostr.frost.GovernanceEvents
@@ -92,6 +101,82 @@ object GovernanceGate {
         val before = group.view()
         Inspection(before, seen.second, before.memberIdentityHex(seen.third), copy)
     }.getOrNull()
+
+    /**
+     * Decodes [framedCommitBytes] against [priorState] (supporting both remote inbound commits and
+     * locally authored commits where `MlsGroup.processFramedCommit` refuses `ownLeafIndex`) and
+     * returns the lowercase hex identities of every member touched by a [Proposal.Remove],
+     * [Proposal.SelfRemove], or [Proposal.Add] proposal in that commit.
+     *
+     * Used to detect atomic same-commit remove+re-add even when the member is re-added at the same
+     * leaf index with identical key/leaf bytes (M2).
+     */
+    fun commitMembershipDelta(priorState: MlsGroupState, framedCommitBytes: ByteArray): Set<HexKey> = runCatching {
+        val beforeGroup = MlsGroup.restore(priorState)
+        val beforeView = beforeGroup.view()
+        val message = MlsMessage.decodeTls(TlsReader(framedCommitBytes))
+        val (commit, senderLeafIndex) = when (message.wireFormat) {
+            WireFormat.PUBLIC_MESSAGE -> {
+                val pub = PublicMessage.decodeTls(TlsReader(message.payload))
+                if (pub.contentType != ContentType.COMMIT) return@runCatching emptySet()
+                val sender = pub.sender.leafIndex.takeIf { pub.sender.senderType == SenderType.MEMBER }
+                Commit.decodeTls(TlsReader(pub.content)) to sender
+            }
+            WireFormat.PRIVATE_MESSAGE -> {
+                val priv = PrivateMessage.decodeTls(TlsReader(message.payload))
+                if (priv.contentType != ContentType.COMMIT) return@runCatching emptySet()
+                val senderData = PrivateMessageCodec.openSenderData(priv, priorState.epochSecrets.senderDataSecret)
+                val secretTree = SecretTree(priorState.encryptionSecret, beforeView.leafCount)
+                val keyNonce = secretTree.handshakeKeyNonceForGeneration(senderData.leafIndex, senderData.generation)
+                val opened = PrivateMessageCodec.openContent(priv, senderData, keyNonce)
+                val sender = opened.content.sender.leafIndex.takeIf { opened.content.sender.senderType == SenderType.MEMBER }
+                opened.content.commit() to sender
+            }
+            else -> return@runCatching emptySet()
+        }
+
+        val pendingByRef = priorState.pendingProposals.mapNotNull { pending ->
+            pending.proposalRef?.toHexKey()?.let { it to pending }
+        }.toMap()
+        val affected = mutableSetOf<HexKey>()
+        for (item in commit.proposals) {
+            val (proposal, proposalSenderLeaf) = when (item) {
+                is ProposalOrRef.Inline -> item.proposal to senderLeafIndex
+                is ProposalOrRef.Reference -> pendingByRef[item.proposalRef.toHexKey()]
+                    ?.let { it.proposal to it.senderLeafIndex }
+                    ?: continue
+            }
+            when (proposal) {
+                is Proposal.Remove -> {
+                    beforeView.memberIdentityHex(proposal.removedLeafIndex)?.let { affected += it.lowercase() }
+                }
+                is Proposal.SelfRemove -> {
+                    proposalSenderLeaf?.let { beforeView.memberIdentityHex(it) }?.let { affected += it.lowercase() }
+                }
+                is Proposal.Add -> {
+                    (proposal.keyPackage.leafNode.credential as? Credential.Basic)
+                        ?.identity?.toHexKey()?.let { affected += it.lowercase() }
+                }
+                else -> Unit
+            }
+        }
+        affected
+    }.getOrDefault(emptySet())
+
+    /**
+     * Convenience overload decrypting [groupEvent] with any outer exporter key in [outerKeys]
+     * before extracting [commitMembershipDelta].
+     */
+    fun commitMembershipDelta(
+        priorState: MlsGroupState,
+        groupEvent: GroupEvent,
+        outerKeys: List<ByteArray>,
+    ): Set<HexKey> {
+        val mlsBytes = outerKeys.firstNotNullOfOrNull { key ->
+            runCatching { GroupEventEncryption.decrypt(groupEvent.encryptedContent(), key) }.getOrNull()
+        } ?: return emptySet()
+        return commitMembershipDelta(priorState, mlsBytes)
+    }
 
     /** Why an envelope was refused, in words for the room. */
     class Refused(val reason: String)

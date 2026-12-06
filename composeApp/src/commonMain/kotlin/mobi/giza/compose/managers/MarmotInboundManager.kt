@@ -134,6 +134,8 @@ object MarmotInboundManager {
         mlsGroup: MlsGroup,
         announceAdditions: Boolean = true,
         priorAdmins: Set<HexKey>? = null,
+        priorIncarnations: Map<HexKey, String>? = null,
+        commitMembershipDelta: Set<HexKey> = emptySet(),
     ) {
         logger.d("processGroupMembershipChanges")
 
@@ -225,11 +227,44 @@ object MarmotInboundManager {
         // Handle membership changes...
         database.participantDao().delete(excludedParticipants)
         database.participantDao().upsert(newParticipants)
-        if (excludedParticipants.isNotEmpty()) {
+        val replacedIncarnationMembers = if (priorIncarnations != null) {
+            val currentIncarnations = PromotionManager.allMemberIncarnations(mlsGroup)
+            currentIncarnations.entries
+                .filter { (member, current) ->
+                    val prior = priorIncarnations[member]
+                    prior != null && prior != current
+                }
+                .map { it.key.lowercase() }
+                .toSet()
+        } else {
+            emptySet()
+        }
+        val normalizedDelta = commitMembershipDelta.map { it.lowercase() }.toSet()
+        val newParticipantKeys = newParticipants.map { it.participantPublicKey.lowercase() }.toSet()
+        val committedLower = committedGroupMembersPublicKeys.map { it.lowercase() }.toSet()
+        // Any member whose incarnation changed OR who was explicitly targeted by Remove/SelfRemove/Add
+        // proposals in this commit (even if re-added at the same leaf with identical leaf bytes) must
+        // get a fresh joinedEpoch and have all prior promotion OFFER/ACCEPT consent invalidated (M2).
+        val rejoinedExistingMembers =
+            (replacedIncarnationMembers + (normalizedDelta intersect committedLower)) - newParticipantKeys
+        if (rejoinedExistingMembers.isNotEmpty()) {
+            val updatedReplaced = localChatRoom.localParticipants
+                .map { it.participant }
+                .filter { it.participantPublicKey.lowercase() in rejoinedExistingMembers && it.deletedAt == null }
+                .map { it.copy(joinedEpoch = mlsGroup.epoch) }
+            if (updatedReplaced.isNotEmpty()) {
+                database.participantDao().upsert(updatedReplaced)
+            }
+        }
+        val invalidatedPromotionMembers =
+            excludedParticipants.map { it.participantPublicKey.lowercase() }.toSet() +
+                rejoinedExistingMembers +
+                normalizedDelta
+        if (invalidatedPromotionMembers.isNotEmpty()) {
             PromotionManager.invalidateForMembers(
                 database = database,
                 chatRoomId = localChatRoom.chatRoom.id,
-                removedMembers = excludedParticipants.map { it.participantPublicKey }.toSet(),
+                removedMembers = invalidatedPromotionMembers,
             )
         }
         AdminFlags.reconcile(database, localChatRoom.chatRoom.id, mlsGroup)

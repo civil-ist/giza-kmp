@@ -18,6 +18,9 @@ interface FrostSigningSessionDao {
     @Query("SELECT * FROM FrostSigningSession WHERE id = :sessionId")
     suspend fun getSessionById(sessionId: String): FrostSigningSession?
 
+    @Query("SELECT id FROM FrostSigningSession WHERE chatRoomId = :chatRoomId ORDER BY createdAt ASC")
+    suspend fun getSessionIdsForChatRoom(chatRoomId: String): List<String>
+
     @Query("SELECT * FROM FrostSigningSession WHERE id = :sessionId")
     fun observeSessionById(sessionId: String): Flow<FrostSigningSession?>
 
@@ -130,6 +133,36 @@ interface FrostSigningSessionDao {
     @Transaction
     @Upsert
     suspend fun upsertItems(items: List<FrostSigningItem>)
+
+    /** Atomically persists a [FrostSigningSession] together with its [FrostSigningItem] batch. */
+    @Transaction
+    suspend fun upsertSessionAndItems(
+        session: FrostSigningSession,
+        items: List<FrostSigningItem>,
+    ) {
+        upsert(session)
+        if (items.isNotEmpty()) {
+            upsertItems(items)
+        }
+    }
+
+    /**
+     * Atomically records this device's own `PARTIAL_SIGNATURE` message together with the
+     * session's monotonic `ownPartialSignedAt` / `stateAuthMac` and wiped item `nonceRandom`
+     * seeds inside a single SQLite transaction (H2).
+     */
+    @Transaction
+    suspend fun recordOwnPartialAndWipeSessionNonces(
+        session: FrostSigningSession,
+        wipedItems: List<FrostSigningItem>,
+        message: FrostSignerMessage,
+    ) {
+        upsert(message)
+        upsert(session)
+        if (wipedItems.isNotEmpty()) {
+            upsertItems(wipedItems)
+        }
+    }
 
     /** How many events this session signs. Derived rather than stored — see [FrostSigningItem]. */
     @Query("SELECT COUNT(*) FROM FrostSigningItem WHERE sessionId = :sessionId")

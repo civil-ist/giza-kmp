@@ -12,13 +12,172 @@ import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
 import java.nio.file.attribute.PosixFilePermissions
 import java.security.KeyStore
+import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 import okio.Path
 
 private const val ANDROID_KEY_STORE = "AndroidKeyStore"
 private const val COMPLETE_ANCHOR_ALIAS_PREFIX = "giza_db_complete_"
+private const val ANDROID_GCM_DEK_ALIAS_PREFIX = "giza_db_dek_gcm_"
+private const val ANDROID_KEY_LOCK_FILE_NAME = "aux-db-key.lock"
+private const val ANDROID_GCM_TAG_BITS = 128
+private const val ANDROID_MAX_GCM_IV_BYTES = 64
 
-internal actual fun <T> withDatabaseKeyDirectoryLock(dir: Path, block: () -> T): T = block()
+private val androidKeyDirLockGuard = Any()
+private val heldAndroidKeyDirLocks = mutableMapOf<java.nio.file.Path, Int>()
+
+/**
+ * Serializes `aux-db-dek.enc` reads/writes/migrations across both threads in this process
+ * (`synchronized(androidKeyDirLockGuard)`) and concurrent processes sharing [dir] via an exclusive
+ * OS `FileChannel.lock()` on `aux-db-key.lock` (Cond-2). Reentrant on the owning thread and
+ * fail-closed on symlinked directories or lock files.
+ */
+internal actual fun <T> withDatabaseKeyDirectoryLock(dir: Path, block: () -> T): T {
+    val dirPath = File(dir.toString()).toPath()
+    val lockPath = dirPath.resolve(ANDROID_KEY_LOCK_FILE_NAME)
+    return synchronized(androidKeyDirLockGuard) {
+        if (Files.isSymbolicLink(dirPath)) {
+            throw SecurityException("Refusing to use symlinked database key directory: $dirPath")
+        }
+        if (Files.isSymbolicLink(lockPath)) {
+            throw SecurityException("Refusing to use symlinked database key lock file: $lockPath")
+        }
+        if (Files.exists(lockPath, LinkOption.NOFOLLOW_LINKS) &&
+            !Files.isRegularFile(lockPath, LinkOption.NOFOLLOW_LINKS)
+        ) {
+            throw SecurityException("Database key lock path is not a regular file: $lockPath")
+        }
+        hardenDatabaseKeyDirectory(dir)
+        val canonicalLockKey = dirPath.toRealPath().resolve(ANDROID_KEY_LOCK_FILE_NAME)
+        val depth = heldAndroidKeyDirLocks[canonicalLockKey] ?: 0
+        if (depth > 0) {
+            heldAndroidKeyDirLocks[canonicalLockKey] = depth + 1
+            try {
+                return@synchronized block()
+            } finally {
+                heldAndroidKeyDirLocks[canonicalLockKey] = depth
+            }
+        }
+        FileChannel.open(
+            lockPath,
+            StandardOpenOption.CREATE,
+            StandardOpenOption.WRITE,
+            LinkOption.NOFOLLOW_LINKS,
+        ).use { channel ->
+            if (Files.isSymbolicLink(lockPath) || !Files.isRegularFile(lockPath, LinkOption.NOFOLLOW_LINKS)) {
+                throw SecurityException("Database key lock path is not a regular file: $lockPath")
+            }
+            applyPosixPermissionsIfSupported(lockPath, "rw-------")
+            channel.lock().use {
+                heldAndroidKeyDirLocks[canonicalLockKey] = 1
+                try {
+                    block()
+                } finally {
+                    heldAndroidKeyDirLocks.remove(canonicalLockKey)
+                }
+            }
+        }
+    }
+}
+
+internal actual fun sealDatabaseDekAead(
+    keyName: String,
+    dir: Path,
+    aad: ByteArray,
+    plaintext: ByteArray,
+): ByteArray {
+    try {
+        val secretKey = getOrCreateAndroidGcmKey(ANDROID_GCM_DEK_ALIAS_PREFIX + keyName, createIfMissing = true)
+        return encryptWithAndroidGcmKey(secretKey, aad, plaintext)
+    } catch (err: DatabaseSecretKeyException) {
+        throw err
+    } catch (err: Exception) {
+        throw DatabaseSecretKeyException("Failed to seal database DEK with AndroidKeyStore AES-GCM", err)
+    }
+}
+
+internal actual fun openDatabaseDekAead(
+    keyName: String,
+    dir: Path,
+    aad: ByteArray,
+    sealed: ByteArray,
+): ByteArray {
+    try {
+        val secretKey = getOrCreateAndroidGcmKey(ANDROID_GCM_DEK_ALIAS_PREFIX + keyName, createIfMissing = false)
+        return decryptWithAndroidGcmKey(secretKey, aad, sealed)
+    } catch (err: DatabaseSecretKeyException) {
+        throw err
+    } catch (_: Exception) {
+        throw DatabaseSecretKeyException("Database key file authentication failed")
+    }
+}
+
+internal fun encryptWithAndroidGcmKey(
+    secretKey: SecretKey,
+    aad: ByteArray,
+    plaintext: ByteArray,
+): ByteArray {
+    val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+    cipher.init(Cipher.ENCRYPT_MODE, secretKey)
+    cipher.updateAAD(aad)
+    val ciphertext = cipher.doFinal(plaintext)
+    val iv = cipher.iv
+    if (iv == null || iv.size !in 1..ANDROID_MAX_GCM_IV_BYTES) {
+        throw DatabaseSecretKeyException("Unexpected AES-GCM IV length")
+    }
+    val out = ByteArray(1 + iv.size + ciphertext.size)
+    out[0] = iv.size.toByte()
+    iv.copyInto(out, destinationOffset = 1)
+    ciphertext.copyInto(out, destinationOffset = 1 + iv.size)
+    return out
+}
+
+internal fun decryptWithAndroidGcmKey(
+    secretKey: SecretKey,
+    aad: ByteArray,
+    sealed: ByteArray,
+): ByteArray {
+    if (sealed.size < 2) {
+        throw DatabaseSecretKeyException("Database key file authentication failed")
+    }
+    val ivLen = sealed[0].toInt() and 0xff
+    if (ivLen !in 1..ANDROID_MAX_GCM_IV_BYTES || sealed.size <= 1 + ivLen) {
+        throw DatabaseSecretKeyException("Database key file authentication failed")
+    }
+    val iv = sealed.copyOfRange(1, 1 + ivLen)
+    val ciphertext = sealed.copyOfRange(1 + ivLen, sealed.size)
+    return try {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, secretKey, GCMParameterSpec(ANDROID_GCM_TAG_BITS, iv))
+        cipher.updateAAD(aad)
+        cipher.doFinal(ciphertext)
+    } catch (_: Exception) {
+        throw DatabaseSecretKeyException("Database key file authentication failed")
+    }
+}
+
+private fun getOrCreateAndroidGcmKey(alias: String, createIfMissing: Boolean): SecretKey {
+    val keyStore = KeyStore.getInstance(ANDROID_KEY_STORE).apply { load(null) }
+    val existing = keyStore.getKey(alias, null) as? SecretKey
+    if (existing != null) return existing
+    if (!createIfMissing) {
+        throw DatabaseSecretKeyException("AndroidKeyStore AES-GCM database wrapping key is missing")
+    }
+    val keyGenerator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEY_STORE)
+    val spec = KeyGenParameterSpec.Builder(
+        alias,
+        KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+    )
+        .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+        .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+        .setKeySize(256)
+        .setRandomizedEncryptionRequired(true)
+        .build()
+    keyGenerator.init(spec)
+    return keyGenerator.generateKey()
+}
 
 internal actual fun ensurePlatformKeyStorePersisted(keyName: String, dir: Path) = Unit
 

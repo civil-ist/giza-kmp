@@ -1,6 +1,8 @@
 package mobi.giza.compose.managers
 
 import mobi.giza.compose.database.repository.DisappearingSettingsStore
+import androidx.room3.immediateTransaction
+import androidx.room3.useWriterConnection
 import co.touchlab.kermit.Logger
 import com.vitorpamplona.crypto.random.RandomInstance
 import com.vitorpamplona.quartz.nip01Core.core.Event
@@ -28,7 +30,12 @@ import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import mobi.giza.compose.database.GizaDatabase
+import mobi.giza.compose.database.crypto.FrostSigningStateAuth
+import mobi.giza.compose.security.DatabaseSecretDecryptionException
+import mobi.giza.compose.security.DatabaseSecretKeyException
 import mobi.giza.compose.database.model.ChatMessage
 import mobi.giza.compose.database.model.DkgSession
 import mobi.giza.compose.database.model.FrostSignerMessage
@@ -145,6 +152,35 @@ object FrostSigningManager {
     private const val TAG = "FrostSigningManager"
 
     private val logger = Logger.withTag(TAG)
+
+    /**
+     * Reference-counted per-session lock serializing [advance] so two concurrent callers can never
+     * race across signer-set settlement, nonce regeneration, partial-signature generation, and
+     * nonce wipe, with zero eviction race and bounded memory (only active sessions live in the map).
+     */
+    private class SessionLockEntry(
+        val mutex: Mutex = Mutex(),
+        var waiters: Int = 0,
+    )
+
+    private val sessionLocksGuard = Mutex()
+    private val sessionLocks = mutableMapOf<String, SessionLockEntry>()
+
+    private suspend fun <T> withSessionLock(sessionId: String, block: suspend () -> T): T {
+        val entry = sessionLocksGuard.withLock {
+            sessionLocks.getOrPut(sessionId) { SessionLockEntry() }.also { it.waiters += 1 }
+        }
+        try {
+            return entry.mutex.withLock { block() }
+        } finally {
+            sessionLocksGuard.withLock {
+                entry.waiters -= 1
+                if (entry.waiters == 0 && sessionLocks[sessionId] === entry) {
+                    sessionLocks.remove(sessionId)
+                }
+            }
+        }
+    }
 
     /**
      * The most events one session will sign.
@@ -1234,6 +1270,14 @@ object FrostSigningManager {
         database: GizaDatabase,
         localChatRoom: LocalChatRoom,
         sessionId: String
+    ) = withSessionLock(sessionId) {
+        advanceLocked(database, localChatRoom, sessionId)
+    }
+
+    private suspend fun advanceLocked(
+        database: GizaDatabase,
+        localChatRoom: LocalChatRoom,
+        sessionId: String
     ) {
         var session = database.frostSigningSessionDao().getSessionById(sessionId) ?: return
         if (session.stage == FrostSigningStage.COMPLETE || session.stage == FrostSigningStage.FAILED) return
@@ -1325,6 +1369,11 @@ object FrostSigningManager {
             // coordinator settles the signer set further down this same pass.
             val nonces by lazy {
                 items.mapIndexed { index, item ->
+                    if (item.nonceRandom.isEmpty()) {
+                        throw DatabaseSecretDecryptionException(
+                            "FROST nonce seed already consumed for session ${session.id}",
+                        )
+                    }
                     SecretNonce.generate(
                         sessionRandom = ByteVector32(item.nonceRandom),
                         secretShare = secretShare,
@@ -1386,12 +1435,20 @@ object FrostSigningManager {
             val aggregated = database.frostSigningSessionDao().getItems(sessionId)
             session = moveTo(database, session, FrostSigningStage.COLLECTING_PARTIAL_SIGNATURES)
 
+            // Fail closed if this device's authenticated monotonic latch says we already produced
+            // a partial signature for this session, even if the FrostSignerMessage row was deleted (H2).
+            if (session.ownPartialSignedAt != null && ownPartials == null) {
+                throw DatabaseSecretDecryptionException(
+                    "Partial-signature ledger missing for already-signed FROST session ${session.id}",
+                )
+            }
+
             // A member outside the chosen set has nothing to contribute and is not
             // holding anybody up. They stay in the session to receive the finished
             // signatures like everybody else -- and leaving here rather than
             // building k FROST sessions to do nothing with is the same saving the
             // nonce short-circuit above makes.
-            val signing = session.isSigner() && ownPartials == null
+            val signing = session.isSigner() && ownPartials == null && session.ownPartialSignedAt == null
             val aggregating = session.isCoordinator() && !isSigned(database, session)
             if (!signing && !aggregating) {
                 complete(database, session)
@@ -1424,14 +1481,65 @@ object FrostSigningManager {
                         .orThrow("signing")
                         .toHex()
                 }
-
-                publishOwn(
-                    database,
-                    localChatRoom,
-                    session,
-                    FrostSigningEvents.PARTIAL_SIGNATURE,
-                    joinPayload(partialSignatures)
-                )
+                val partialPayload = joinPayload(partialSignatures)
+                // Commit outbound broadcast queueing, FrostSignerMessage(PARTIAL_SIGNATURE),
+                // monotonic ownPartialSignedAt + stateAuthMac, and wiped nonceRandom seeds inside
+                // ONE atomic SQLite transaction so a crash can never leave an outbound partial
+                // signature queued while nonceRandom stays live on disk (H2).
+                val recorded = database.useWriterConnection { transactor ->
+                    transactor.immediateTransaction {
+                        // Transactional compare-and-set BEFORE queueing outbound PARTIAL_SIGNATURE:
+                        // guarantees at most one partial signature per session even across concurrent
+                        // callers or racing signer-set updates (H2).
+                        val latestSession = database.frostSigningSessionDao().getSessionById(session.id)
+                            ?: return@immediateTransaction false
+                        val latestItems = database.frostSigningSessionDao().getItems(session.id)
+                        val existingPartial = ownMessage(database, latestSession, FrostSigningEvents.PARTIAL_SIGNATURE)
+                        val aggregateMatches = latestItems.size == aggregated.size &&
+                            latestItems.zip(aggregated).all { (cur, snap) ->
+                                cur.eventId == snap.eventId && cur.aggregatedNonce == snap.aggregatedNonce
+                            }
+                        if (
+                            latestSession.ownPartialSignedAt != null ||
+                            existingPartial != null ||
+                            latestSession.stage == FrostSigningStage.COMPLETE ||
+                            latestSession.stage == FrostSigningStage.FAILED ||
+                            latestSession.signDeclinedAt != null ||
+                            latestSession.signerIds != session.signerIds ||
+                            !aggregateMatches ||
+                            latestItems.any { it.nonceRandom.isEmpty() }
+                        ) {
+                            false
+                        } else if (!broadcast(database, localChatRoom, latestSession, FrostSigningEvents.PARTIAL_SIGNATURE, partialPayload)) {
+                            false
+                        } else {
+                            val now = Clock.System.now()
+                            val updatedSession = latestSession.copy(
+                                ownPartialSignedAt = now,
+                                updatedAt = now,
+                            )
+                            val wipedItems = latestItems.map { item ->
+                                item.copy(nonceRandom = FrostSigningStateAuth.WIPED_NONCE_SENTINEL)
+                            }
+                            database.frostSigningSessionDao().recordOwnPartialAndWipeSessionNonces(
+                                session = updatedSession,
+                                wipedItems = wipedItems,
+                                message = FrostSignerMessage(
+                                    sessionId = latestSession.id,
+                                    signerPublicKey = latestSession.userPublicKey,
+                                    kind = FrostSigningEvents.PARTIAL_SIGNATURE,
+                                    payload = partialPayload,
+                                ),
+                            )
+                            true
+                        }
+                    }
+                }
+                if (recorded) {
+                    database.scrubFreedPages()
+                    session = current(database, session)
+                    announceStep(database, session, FrostSigningEvents.PARTIAL_SIGNATURE, session.userPublicKey)
+                }
             }
 
             if (aggregating) {
@@ -1461,6 +1569,11 @@ object FrostSigningManager {
             complete(database, session)
         } catch (e: CancellationException) {
             // The sync was torn down mid-step, which says nothing about the session.
+            throw e
+        } catch (e: DatabaseSecretDecryptionException) {
+            // Tamper / integrity failure must fail closed without mutating or re-sealing the row.
+            throw e
+        } catch (e: DatabaseSecretKeyException) {
             throw e
         } catch (e: Throwable) {
             logger.e("Signing session $sessionId failed", e)
@@ -1721,22 +1834,31 @@ object FrostSigningManager {
         session: FrostSigningSession,
         signerIds: List<Int>,
         aggregatedNonces: List<HexKey>
-    ): Boolean {
-        val items = database.frostSigningSessionDao().getItems(session.id)
-        if (items.isEmpty() || items.size != aggregatedNonces.size) {
-            logger.w(
-                "Session ${session.id}: signer set carries ${aggregatedNonces.size} " +
-                    "aggregated nonce(s) for ${items.size} item(s); ignoring"
+    ): Boolean = database.useWriterConnection { transactor ->
+        transactor.immediateTransaction {
+            val currentSession = database.frostSigningSessionDao().getSessionById(session.id)
+                ?: return@immediateTransaction false
+            val items = database.frostSigningSessionDao().getItems(session.id)
+            if (currentSession.signerIds != null || items.any { it.aggregatedNonce != null }) {
+                logger.w("Session ${session.id}: refusing to overwrite already-settled signer set / aggregated nonce")
+                return@immediateTransaction false
+            }
+            if (items.isEmpty() || items.size != aggregatedNonces.size) {
+                logger.w(
+                    "Session ${session.id}: signer set carries ${aggregatedNonces.size} " +
+                        "aggregated nonce(s) for ${items.size} item(s); ignoring"
+                )
+                return@immediateTransaction false
+            }
+
+            val updatedItems = items.mapIndexed { index, item -> item.copy(aggregatedNonce = aggregatedNonces[index]) }
+            val updatedSession = currentSession.copy(
+                signerIds = signerIds.joinToString(","),
+                updatedAt = Clock.System.now(),
             )
-            return false
+            database.frostSigningSessionDao().upsertSessionAndItems(updatedSession, updatedItems)
+            true
         }
-
-        database.frostSigningSessionDao().upsertItems(
-            items.mapIndexed { index, item -> item.copy(aggregatedNonce = aggregatedNonces[index]) }
-        )
-        update(database, session) { it.copy(signerIds = signerIds.joinToString(",")) }
-
-        return true
     }
 
     /**
@@ -2214,6 +2336,19 @@ object FrostSigningManager {
         if (updated == current) return current
 
         val stamped = updated.copy(updatedAt = Clock.System.now())
+        val shouldWipeNonces = stamped.stage == FrostSigningStage.COMPLETE ||
+            stamped.stage == FrostSigningStage.FAILED ||
+            stamped.signDeclinedAt != null
+        if (shouldWipeNonces) {
+            val items = database.frostSigningSessionDao().getItems(stamped.id)
+            val hasLiveNonce = items.any { it.nonceRandom.isNotEmpty() }
+            if (hasLiveNonce) {
+                val wipedItems = items.map { it.copy(nonceRandom = FrostSigningStateAuth.WIPED_NONCE_SENTINEL) }
+                database.frostSigningSessionDao().upsertSessionAndItems(stamped, wipedItems)
+                database.scrubFreedPages()
+                return stamped
+            }
+        }
         database.frostSigningSessionDao().upsert(stamped)
 
         return stamped
@@ -2858,26 +2993,29 @@ object FrostSigningManager {
      * mind.
      */
     suspend fun resumeAnswered(database: GizaDatabase, localChatRoom: LocalChatRoom) {
-        val resumable = database.frostSigningSessionDao()
-            .getSessionsForChatRoom(localChatRoom.chatRoom.id)
-            .filter { session ->
-                session.stage != FrostSigningStage.COMPLETE &&
+        val sessionIds = database.frostSigningSessionDao()
+            .getSessionIdsForChatRoom(localChatRoom.chatRoom.id)
+        if (sessionIds.isEmpty()) return
+
+        // Enumerate raw session IDs first and authenticate/filter/advance each session inside its
+        // own catch so one tampered/corrupt session fails closed without halting healthy sessions.
+        sessionIds.forEach { sessionId ->
+            try {
+                val session = database.frostSigningSessionDao().getSessionById(sessionId) ?: return@forEach
+                val resumable = session.stage != FrostSigningStage.COMPLETE &&
                     session.stage != FrostSigningStage.FAILED &&
                     (session.signApprovedAt != null ||
                         session.signDeclinedAt != null ||
                         isSigned(database, session))
+                if (resumable) {
+                    advance(database, localChatRoom, session.id)
+                }
+            } catch (e: DatabaseSecretDecryptionException) {
+                logger.e("Session $sessionId failed integrity verification during resume; skipping", e)
+            } catch (e: DatabaseSecretKeyException) {
+                logger.e("Session $sessionId failed secret key verification during resume; skipping", e)
             }
-
-        if (resumable.isEmpty()) return
-
-        logger.i(
-            "Resuming ${resumable.size} answered or signed signing session(s) in " +
-                localChatRoom.chatRoom.id
-        )
-
-        // One at a time, and one failing does not stop the rest: [advance]
-        // settles its own session's failure and returns.
-        resumable.forEach { session -> advance(database, localChatRoom, session.id) }
+        }
     }
 
     /**

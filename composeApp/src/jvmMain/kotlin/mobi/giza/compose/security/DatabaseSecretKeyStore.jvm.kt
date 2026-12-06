@@ -147,6 +147,66 @@ private fun uniqueKeystoreDurableTempFileName(): String =
 internal actual fun <T> withDatabaseKeyDirectoryLock(dir: Path, block: () -> T): T =
     withJvmKeyStoreLock(dir, block)
 
+internal actual fun sealDatabaseDekAead(
+    keyName: String,
+    dir: Path,
+    aad: ByteArray,
+    plaintext: ByteArray,
+): ByteArray {
+    val aadDigest = Digest.sha256().hash(aad)
+    val payload = ByteArray(aadDigest.size + plaintext.size)
+    try {
+        aadDigest.copyInto(payload, destinationOffset = 0)
+        plaintext.copyInto(payload, destinationOffset = aadDigest.size)
+        val (iv, ciphertext) = keyStoreEncryption(keyName, payload)
+        if (iv.size !in 1..ANCHOR_MAX_IV_BYTES) {
+            throw DatabaseSecretKeyException("Unexpected JVM KeyStore IV length")
+        }
+        val out = ByteArray(1 + iv.size + ciphertext.size)
+        out[0] = iv.size.toByte()
+        iv.copyInto(out, destinationOffset = 1)
+        ciphertext.copyInto(out, destinationOffset = 1 + iv.size)
+        return out
+    } finally {
+        payload.fill(0)
+    }
+}
+
+internal actual fun openDatabaseDekAead(
+    keyName: String,
+    dir: Path,
+    aad: ByteArray,
+    sealed: ByteArray,
+): ByteArray {
+    if (sealed.size < 2) {
+        throw DatabaseSecretKeyException("Database key file authentication failed")
+    }
+    val ivLen = sealed[0].toInt() and 0xff
+    if (ivLen !in 1..ANCHOR_MAX_IV_BYTES || sealed.size <= 1 + ivLen) {
+        throw DatabaseSecretKeyException("Database key file authentication failed")
+    }
+    val iv = sealed.copyOfRange(1, 1 + ivLen)
+    val ciphertext = sealed.copyOfRange(1 + ivLen, sealed.size)
+    val plain = try {
+        keyStoreDecryption(keyName, iv, ciphertext)
+    } catch (_: Exception) {
+        throw DatabaseSecretKeyException("Database key file authentication failed")
+    }
+    try {
+        val expectedDigest = Digest.sha256().hash(aad)
+        if (plain.size <= expectedDigest.size) {
+            throw DatabaseSecretKeyException("Database key file authentication failed")
+        }
+        val storedDigest = plain.copyOfRange(0, expectedDigest.size)
+        if (!constantTimeEqualsBytes(storedDigest, expectedDigest)) {
+            throw DatabaseSecretKeyException("Database key file authentication failed")
+        }
+        return plain.copyOfRange(expectedDigest.size, plain.size)
+    } finally {
+        plain.fill(0)
+    }
+}
+
 /**
  * Serializes desktop `keystore.properties` reads, bootstrap initialization, durable rewrites, and
  * `JvmKeyStore.unlock` across both threads in this JVM (`synchronized(JvmKeyStore)`) and distinct

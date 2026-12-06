@@ -1398,6 +1398,7 @@ class DatabaseChatRepository(
         onCompletion: () -> Unit
     ) {
         database.chatRoomDao().delete(chatRoom)
+        database.scrubFreedPages()
 
         onCompletion.invoke()
     }

@@ -20,6 +20,9 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.builder.getRoomDatabase
@@ -1330,5 +1333,95 @@ class FrostSigningResendJvmTest {
 
         assertEquals(0, resendAll())
         assertEquals(1, queued(FrostSigningEvents.PROPOSAL).size)
+    }
+
+    @Test
+    fun `H2 P1 - concurrent advance calls serialize signer-set settlement and emit at most one partial signature`() = runBlocking<Unit> {
+        openDevice()
+        val s = propose()
+        // Insert both peers' nonces directly into the ledger without advancing yet so
+        // concurrent resumeAnswered calls race directly into signer-set selection + partial signing.
+        db.frostSigningSessionDao().upsert(
+            FrostSignerMessage(
+                sessionId = s.id,
+                signerPublicKey = bob,
+                kind = FrostSigningEvents.NONCE,
+                payload = publicNonceOf(bob),
+            ),
+        )
+        db.frostSigningSessionDao().upsert(
+            FrostSignerMessage(
+                sessionId = s.id,
+                signerPublicKey = carol,
+                kind = FrostSigningEvents.NONCE,
+                payload = publicNonceOf(carol),
+            ),
+        )
+
+        // Race 8 concurrent callers on Dispatchers.Default.
+        (1..8).map {
+            async(Dispatchers.Default) {
+                FrostSigningManager.resumeAnswered(db, room)
+            }
+        }.awaitAll()
+
+        assertEquals(1, queued(FrostSigningEvents.SIGNER_SET).size, "Concurrent advance must settle at most one SIGNER_SET")
+        assertEquals(1, queued(FrostSigningEvents.PARTIAL_SIGNATURE).size, "Concurrent advance must emit at most one PARTIAL_SIGNATURE")
+        val after = session(s.id)
+        assertNotNull(after.ownPartialSignedAt, "ownPartialSignedAt latch must be recorded")
+        assertTrue(
+            db.frostSigningSessionDao().getItems(s.id).all { it.nonceRandom.isEmpty() },
+            "nonceRandom must be wiped after partial signing",
+        )
+    }
+
+    @Test
+    fun `H2 Round 2 P1 - resumeAnswered isolates one tampered session and still resumes healthy sessions in the same room`() = runBlocking<Unit> {
+        openDevice()
+        val poisoned = propose()
+        val healthy = propose()
+
+        // Seed peer nonces for BOTH sessions so both would advance on resumeAnswered.
+        for (sid in listOf(poisoned.id, healthy.id)) {
+            db.frostSigningSessionDao().upsert(
+                FrostSignerMessage(
+                    sessionId = sid,
+                    signerPublicKey = bob,
+                    kind = FrostSigningEvents.NONCE,
+                    payload = publicNonceOf(bob),
+                ),
+            )
+            db.frostSigningSessionDao().upsert(
+                FrostSignerMessage(
+                    sessionId = sid,
+                    signerPublicKey = carol,
+                    kind = FrostSigningEvents.NONCE,
+                    payload = publicNonceOf(carol),
+                ),
+            )
+        }
+
+        // Tamper poisoned session's stateAuthMac directly via raw DAO so its authentication fails.
+        val rawPoisoned = assertNotNull(db.rawFrostSigningSessionDao().getSessionById(poisoned.id))
+        db.rawFrostSigningSessionDao().upsert(rawPoisoned.copy(stateAuthMac = "00".repeat(32)))
+
+        // resumeAnswered MUST NOT throw: poisoned fails closed, while healthy still settles & signs.
+        FrostSigningManager.resumeAnswered(db, room)
+
+        val healthyAfter = session(healthy.id)
+        assertNotNull(healthyAfter.ownPartialSignedAt, "Healthy session must resume and sign despite a poisoned sibling")
+        assertTrue(
+            db.frostSigningSessionDao().getItems(healthy.id).all { it.nonceRandom.isEmpty() },
+            "Healthy session must wipe its nonce seed after partial signing",
+        )
+        assertEquals(
+            1,
+            queued(FrostSigningEvents.PARTIAL_SIGNATURE).size,
+            "Only the healthy session may emit a PARTIAL_SIGNATURE",
+        )
+        assertNull(
+            db.frostSigningSessionDao().getMessage(poisoned.id, FrostSigningEvents.PARTIAL_SIGNATURE, alice),
+            "Poisoned session must fail closed and never emit a PARTIAL_SIGNATURE",
+        )
     }
 }

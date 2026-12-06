@@ -88,6 +88,7 @@ import mobi.giza.compose.managers.MarmotEngine.Companion.inRoom
 import mobi.giza.compose.managers.MarmotInboundManager
 import mobi.giza.compose.managers.MarmotReindexSweep
 import mobi.giza.compose.managers.MlsGroupCache
+import mobi.giza.compose.managers.PromotionManager
 import mobi.giza.compose.managers.WelcomeBundleMatch
 import mobi.giza.compose.managers.roomDescription
 import mobi.giza.compose.managers.roomId
@@ -1593,6 +1594,9 @@ abstract class NostrDao(
         // Who administered the room before this event, for the captions a commit's
         // change to it earns. A copy, taken before the engine moves the group.
         val priorAdmins = mlsGroup.currentAdminIdentities()
+        val priorIncarnations = PromotionManager.allMemberIncarnations(mlsGroup)
+        val priorState = mlsGroup.saveState()
+        val priorOuterKeys = listOf(mlsGroup.exporterSecret()) + engine.groupManager.retainedExporterSecrets(routingId)
 
         // Through the engine, not the processor: an application message is the one
         // result that moves state the library writes nothing for, and the engine is
@@ -1600,6 +1604,12 @@ abstract class NostrDao(
         // row below is keyed by the room, so the result is re-addressed once.
         val groupEventResult = engine.processGroupEvent(groupEvent).inRoom(chatRoomId)
         logger.d("groupEventResult: ${summarizeGroupEventResult(groupEventResult)}")
+
+        val commitMembershipDelta = if (groupEventResult is GroupEventResult.CommitProcessed) {
+            GovernanceGate.commitMembershipDelta(priorState, groupEvent, priorOuterKeys)
+        } else {
+            emptySet()
+        }
 
         val pending = fileGroupEventResult(
             localChatRoom = localChatRoom,
@@ -1609,6 +1619,8 @@ abstract class NostrDao(
             // The live group the manager holds, which the commit just moved.
             mlsGroup = engine.groupManager.getGroup(routingId) ?: mlsGroup,
             priorAdmins = priorAdmins,
+            priorIncarnations = priorIncarnations,
+            commitMembershipDelta = commitMembershipDelta,
             hostKeySeed = hostKeySeed,
             signer = signer,
         )
@@ -1729,6 +1741,8 @@ abstract class NostrDao(
         activeKeyPair: KeyPair,
         mlsGroup: MlsGroup,
         priorAdmins: Set<HexKey>? = null,
+        priorIncarnations: Map<HexKey, String>? = null,
+        commitMembershipDelta: Set<HexKey> = emptySet(),
         hostKeySeed: ByteArray? = null,
         signer: NostrSigner? = null,
     ): PendingMarmotDirectMessage? {
@@ -1740,6 +1754,8 @@ abstract class NostrDao(
                     mlsGroup = mlsGroup,
                     localChatRoom = localChatRoom,
                     priorAdmins = priorAdmins,
+                    priorIncarnations = priorIncarnations,
+                    commitMembershipDelta = commitMembershipDelta,
                 )
             }
             // A member's standalone proposal -- their SelfRemove -- sits in the

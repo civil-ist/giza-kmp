@@ -63,6 +63,7 @@ class RoomMlsGroupStateStore(
         // that tree is what just went. The record would be refused on its binder
         // anyway; going now means no restore has to reason about it.
         database.marmotSenderRatchetDao().deleteForChatRoomId(chatRoomId)
+        database.scrubFreedPages()
     }
 
     override suspend fun listGroups(): List<String> =
@@ -89,6 +90,7 @@ class RoomMlsGroupStateStore(
                 )
             )
         }
+        database.scrubFreedPages()
     }
 
     override suspend fun loadRetainedEpochs(nostrGroupId: String): List<ByteArray> =

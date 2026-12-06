@@ -2,8 +2,11 @@ package mobi.giza.compose.security
 
 import com.vitorpamplona.crypto.chacha.XChaCha20Poly1305
 import com.vitorpamplona.crypto.random.RandomInstance
+import fr.acinq.bitcoin.crypto.Digest
+import fr.acinq.bitcoin.crypto.hmac
 import kotlin.concurrent.Volatile
 import kotlin.io.encoding.Base64
+import mobi.giza.compose.extensions.toHex
 import okio.Buffer
 
 /** Raised when the platform-backed database key cannot be loaded, authenticated, or created. */
@@ -118,6 +121,33 @@ class DatabaseSecretCipher(dek: ByteArray) {
     fun destroy() {
         destroyed = true
         keyBytes.fill(0)
+    }
+
+    /**
+     * Computes a domain-separated HMAC-SHA256 under the database DEK for authenticating clear-field
+     * protocol state rows (e.g. `FrostSigningSession` + `FrostSigningItem` commitments, H2).
+     */
+    fun computeMacHex(domain: String, payload: ByteArray): String {
+        check(!destroyed) { "DatabaseSecretCipher has been destroyed" }
+        val domainBytes = domain.encodeToByteArray()
+        val message = Buffer()
+            .writeInt(domainBytes.size)
+            .write(domainBytes)
+            .writeInt(payload.size)
+            .write(payload)
+            .readByteArray()
+        return Digest.sha256().hmac(keyBytes, message, 64).toHex()
+    }
+
+    fun verifyMacHex(domain: String, payload: ByteArray, providedHex: String?): Boolean {
+        if (providedHex.isNullOrEmpty()) return false
+        val expected = computeMacHex(domain, payload)
+        if (expected.length != providedHex.length) return false
+        var diff = 0
+        for (i in expected.indices) {
+            diff = diff or (expected[i].code xor providedHex[i].code)
+        }
+        return diff == 0
     }
 
     override fun toString(): String = "DatabaseSecretCipher(<redacted>)"

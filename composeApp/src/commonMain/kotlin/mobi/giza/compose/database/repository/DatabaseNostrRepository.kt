@@ -1051,6 +1051,7 @@ class DatabaseNostrRepository(
         }
         }
         if (stored) {
+            database.flushPendingWalScrubIfNeeded()
             reconcileBroadcastRequestsFromRelay(nostrEvent, preExistingEvent, synchronizeNostrEventRequest.relayURL)
         }
         completeDirectMessageIfRemote(pendingDirectMessage, activeKeyPair, signer, nostrEvent.id)
@@ -1107,6 +1108,7 @@ class DatabaseNostrRepository(
         }
         }
         if (stored) {
+            database.flushPendingWalScrubIfNeeded()
             reconcileBroadcastRequestsFromRelay(nostrEvent, preExistingEvent, negentropySynchronizeRequest.relayURL)
         }
         completeDirectMessageIfRemote(pendingDirectMessage, activeKeyPair, signer, nostrEvent.id)
@@ -1154,6 +1156,7 @@ class DatabaseNostrRepository(
         }
         }
         if (stored) {
+            database.flushPendingWalScrubIfNeeded()
             reconcileBroadcastRequestsFromRelay(nostrEvent, preExistingEvent, relayURL)
         }
         completeDirectMessageIfRemote(pendingDirectMessage, activeKeyPair, signer, nostrEvent.id)

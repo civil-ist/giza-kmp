@@ -51,6 +51,13 @@ data class Participant(
     val relayHint: String?,
     val adminAt: Instant? = null,
 
+    /**
+     * MLS epoch at which this participant row was added to the group, or null for NIP-17 rooms
+     * and pre-v57 rows. Used by `PromotionManager` to reject replayed promotion consent across
+     * same-leaf / same-key remove-and-re-add cycles even within the same wall-clock second (M2).
+     */
+    val joinedEpoch: Long? = null,
+
     override val createdAt: Instant = Clock.System.now(),
     override val updatedAt: Instant = Clock.System.now(),
     override val savedAt: Instant = Clock.System.now(),
@@ -73,7 +80,8 @@ data class Participant(
                     Participant(
                         participantPublicKey = pubkey,
                         chatRoomId = nostrGroupId,
-                        relayHint = mlsGroup.roomRelays().firstOrNull() ?: relayHint
+                        relayHint = mlsGroup.roomRelays().firstOrNull() ?: relayHint,
+                        joinedEpoch = mlsGroup.epoch,
                     )
                 } else {
                     null

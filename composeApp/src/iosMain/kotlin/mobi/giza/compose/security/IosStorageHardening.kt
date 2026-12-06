@@ -6,11 +6,13 @@ import fr.acinq.phoenix.compose.AppVersion
 import fr.acinq.phoenix.security.KeyStoreNames
 import mobi.giza.compose.database.builder.DatabaseDirectoryMigration
 import kotlinx.cinterop.ExperimentalForeignApi
+import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.alloc
 import kotlinx.cinterop.allocArrayOf
 import kotlinx.cinterop.convert
 import kotlinx.cinterop.memScoped
 import kotlinx.cinterop.ptr
+import kotlinx.cinterop.usePinned
 import kotlinx.cinterop.value
 import platform.CoreFoundation.CFAutorelease
 import platform.CoreFoundation.CFDictionaryAddValue
@@ -46,9 +48,11 @@ import platform.Security.kSecClass
 import platform.Security.kSecClassGenericPassword
 import platform.Security.kSecMatchLimit
 import platform.Security.kSecMatchLimitOne
+import platform.Security.kSecReturnAttributes
 import platform.Security.kSecReturnData
 import platform.Security.kSecValueData
 import platform.darwin.noErr
+import platform.posix.memcpy
 
 /**
  * Hardens local iOS storage against backup disclosure and cross-device keychain migration:
@@ -85,10 +89,9 @@ object IosStorageHardening {
      */
     fun hardenLocalStorage() {
         val docsPath = documentsDirectoryPath()
-        if (docsPath != null) {
-            prepareDatabaseFilePath(docsPath)
-            hardenNodeDataDirectory("$docsPath/node-data")
-        }
+            ?: throw DatabaseSecretKeyException("Unable to resolve iOS Documents directory for storage hardening")
+        prepareDatabaseFilePath(docsPath)
+        hardenNodeDataDirectory("$docsPath/node-data")
         hardenKeychainItems()
     }
 
@@ -96,7 +99,8 @@ object IosStorageHardening {
      * Ensures `Documents/database/` exists with backup exclusion and file protection so SQLite
      * sidecars (`-wal`, `-shm`, `-journal`) created or recreated after open inherit protection
      * automatically. Migrates legacy `Documents/aux.db*` files into `Documents/database/` before
-     * SQLite opens them, rolling back to the legacy path if any move fails.
+     * SQLite opens them. Fails closed if the dedicated backup-excluded directory cannot be
+     * created, protected, or migrated into (never falls back to unhardened `Documents/aux.db`).
      */
     fun prepareDatabaseFilePath(docsPath: String): String {
         val fm = NSFileManager.defaultManager
@@ -105,7 +109,7 @@ object IosStorageHardening {
         val legacyDbPath = "$docsPath/$DATABASE_FILE_NAME"
 
         if (!fm.fileExistsAtPath(dbDir)) {
-            fm.createDirectoryAtPath(
+            val created = fm.createDirectoryAtPath(
                 path = dbDir,
                 withIntermediateDirectories = true,
                 attributes = mapOf<Any?, Any?>(
@@ -113,11 +117,11 @@ object IosStorageHardening {
                 ),
                 error = null,
             )
-        }
-        if (!fm.fileExistsAtPath(dbDir)) {
-            logger.w("Failed to create dedicated iOS database directory; falling back to legacy path")
-            hardenDatabaseFiles(legacyDbPath)
-            return legacyDbPath
+            if (!created || !fm.fileExistsAtPath(dbDir)) {
+                throw DatabaseSecretKeyException(
+                    "Failed to create dedicated backup-excluded iOS database directory",
+                )
+            }
         }
         excludeFromBackupAndProtect(dbDir)
 
@@ -131,9 +135,14 @@ object IosStorageHardening {
             },
             onWarning = { msg -> logger.w(msg) },
         )
+        if (resolvedPath != newDbPath) {
+            throw DatabaseSecretKeyException(
+                "Refusing to fall back to unhardened legacy iOS database path after migration failure",
+            )
+        }
 
         hardenDatabaseFiles(resolvedPath)
-        if (resolvedPath != legacyDbPath && fm.fileExistsAtPath(legacyDbPath)) {
+        if (fm.fileExistsAtPath(legacyDbPath)) {
             hardenDatabaseFiles(legacyDbPath)
         }
         return resolvedPath
@@ -161,7 +170,7 @@ object IosStorageHardening {
     private fun hardenNodeDataDirectory(nodeDataPath: String) {
         val fm = NSFileManager.defaultManager
         if (!fm.fileExistsAtPath(nodeDataPath)) {
-            fm.createDirectoryAtPath(
+            val created = fm.createDirectoryAtPath(
                 path = nodeDataPath,
                 withIntermediateDirectories = true,
                 attributes = mapOf<Any?, Any?>(
@@ -169,6 +178,9 @@ object IosStorageHardening {
                 ),
                 error = null,
             )
+            if (!created || !fm.fileExistsAtPath(nodeDataPath)) {
+                throw DatabaseSecretKeyException("Failed to create backup-excluded iOS node-data directory")
+            }
         }
         excludeFromBackupAndProtect(nodeDataPath)
         val entries = fm.contentsOfDirectoryAtPath(nodeDataPath, error = null) as? List<*> ?: return
@@ -181,25 +193,31 @@ object IosStorageHardening {
     internal fun excludeFromBackupAndProtect(path: String) {
         val url = NSURL.fileURLWithPath(path)
         val backupKey = NSURLIsExcludedFromBackupKey
-        if (backupKey != null) {
-            val excluded = url.setResourceValue(
-                value = NSNumber(bool = true),
-                forKey = backupKey,
-                error = null,
+            ?: throw DatabaseSecretKeyException("NSURLIsExcludedFromBackupKey is unavailable")
+        val excluded = url.setResourceValue(
+            value = NSNumber(bool = true),
+            forKey = backupKey,
+            error = null,
+        )
+        if (!excluded) {
+            throw DatabaseSecretKeyException(
+                "Failed to exclude iOS storage path from backup: ${url.lastPathComponent}",
             )
-            if (!excluded) {
-                logger.w("Failed to exclude iOS storage path from backup: ${url.lastPathComponent}")
-            }
         }
         val protectionKey = NSFileProtectionKey
+            ?: throw DatabaseSecretKeyException("NSFileProtectionKey is unavailable")
         val protectionValue = NSFileProtectionCompleteUntilFirstUserAuthentication
-        if (protectionKey != null && protectionValue != null) {
-            NSFileManager.defaultManager.setAttributes(
-                attributes = mapOf<Any?, Any?>(
-                    protectionKey to protectionValue,
-                ),
-                ofItemAtPath = path,
-                error = null,
+            ?: throw DatabaseSecretKeyException("NSFileProtectionCompleteUntilFirstUserAuthentication is unavailable")
+        val protected = NSFileManager.defaultManager.setAttributes(
+            attributes = mapOf<Any?, Any?>(
+                protectionKey to protectionValue,
+            ),
+            ofItemAtPath = path,
+            error = null,
+        )
+        if (!protected) {
+            throw DatabaseSecretKeyException(
+                "Failed to apply iOS file protection to storage path: ${url.lastPathComponent}",
             )
         }
     }
@@ -214,30 +232,11 @@ object IosStorageHardening {
         )?.path
 
     private fun hardenKeychainItems() {
-        var primaryExists = false
         for (account in KEYCHAIN_ACCOUNTS) {
-            val exists = keychainItemExists(account)
             if (account == KeyStoreNames.KEY_NO_AUTH) {
-                primaryExists = exists
-            }
-            if (exists) {
-                val updated = migrateKeychainAccessibility(account)
-                if (!updated) {
-                    logger.w("Failed to migrate Keychain item accessibility to ThisDeviceOnly")
-                }
-            }
-        }
-        // On a fresh install, pre-create KEY_NO_AUTH with AfterFirstUnlockThisDeviceOnly before
-        // Phoenix's KeyChainHelper creates it under migratable AfterFirstUnlock.
-        if (!primaryExists) {
-            val freshKey = RandomInstance.bytes(32)
-            try {
-                val added = addKeychainItemDeviceOnly(KeyStoreNames.KEY_NO_AUTH, freshKey)
-                if (!added) {
-                    logger.w("Failed to pre-create device-only Keychain key")
-                }
-            } finally {
-                freshKey.fill(0)
+                ensureDeviceOnlyKeychainAccount(account, expectedBytes = null)
+            } else if (keychainItemExists(account)) {
+                ensureDeviceOnlyKeychainAccount(account, expectedBytes = null)
             }
         }
     }
@@ -256,10 +255,85 @@ object IosStorageHardening {
             -> KeyStoreNames.KEY_NO_AUTH
             else -> keyName
         }
-        if (keychainItemReadableNonEmpty(account)) {
-            return
+        ensureDeviceOnlyKeychainAccount(account, expectedBytes = null)
+    }
+
+    /**
+     * Returns an existing 32-byte device-only Keychain KEK (verifying
+     * `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly` via `kSecReturnAttributes`), or creates
+     * and verifies a fresh one. Fails closed if Keychain persistence or accessibility verification fails.
+     */
+    internal fun getOrCreateDeviceOnlyKek(account: String): ByteArray {
+        ensureDeviceOnlyKeychainAccount(account, expectedBytes = DatabaseSecretCipher.KEY_BYTES)
+        return loadDeviceOnlyKekOrNull(account)
+            ?: throw DatabaseSecretKeyException("iOS Keychain AEAD KEK read-back verification failed")
+    }
+
+    /**
+     * Loads an existing 32-byte device-only Keychain KEK without creating one if missing.
+     * Verifies `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly` via `kSecReturnAttributes` and
+     * fails closed if accessibility is weaker or read fails.
+     */
+    internal fun loadDeviceOnlyKekOrNull(account: String): ByteArray? {
+        val item = readKeychainItemWithAccessibility(account) ?: return null
+        if (!item.isAfterFirstUnlockThisDeviceOnly) {
+            if (!migrateKeychainAccessibility(account)) {
+                item.data.fill(0)
+                throw DatabaseSecretKeyException(
+                    "iOS Keychain KEK is not AfterFirstUnlockThisDeviceOnly and migration failed",
+                )
+            }
+            item.data.fill(0)
+            val rechecked = readKeychainItemWithAccessibility(account)
+                ?: throw DatabaseSecretKeyException("iOS Keychain KEK missing after accessibility migration")
+            if (!rechecked.isAfterFirstUnlockThisDeviceOnly || rechecked.data.size != DatabaseSecretCipher.KEY_BYTES) {
+                rechecked.data.fill(0)
+                throw DatabaseSecretKeyException(
+                    "iOS Keychain KEK failed AfterFirstUnlockThisDeviceOnly verification",
+                )
+            }
+            return rechecked.data
         }
-        val freshKey = RandomInstance.bytes(32)
+        if (item.data.size != DatabaseSecretCipher.KEY_BYTES) {
+            item.data.fill(0)
+            throw DatabaseSecretKeyException("iOS Keychain KEK has unexpected length")
+        }
+        return item.data
+    }
+
+    private fun ensureDeviceOnlyKeychainAccount(account: String, expectedBytes: Int?) {
+        val existing = readKeychainItemWithAccessibility(account)
+        if (existing != null) {
+            try {
+                if (expectedBytes != null && existing.data.size != expectedBytes) {
+                    throw DatabaseSecretKeyException("iOS Keychain key has unexpected length")
+                }
+                if (existing.isAfterFirstUnlockThisDeviceOnly) return
+            } finally {
+                existing.data.fill(0)
+            }
+            if (!migrateKeychainAccessibility(account)) {
+                throw DatabaseSecretKeyException(
+                    "Failed to enforce AfterFirstUnlockThisDeviceOnly on existing iOS Keychain key",
+                )
+            }
+            val verified = readKeychainItemWithAccessibility(account)
+                ?: throw DatabaseSecretKeyException("iOS Keychain key read-back verification failed")
+            try {
+                if (!verified.isAfterFirstUnlockThisDeviceOnly ||
+                    (expectedBytes != null && verified.data.size != expectedBytes)
+                ) {
+                    throw DatabaseSecretKeyException(
+                        "iOS Keychain key failed AfterFirstUnlockThisDeviceOnly verification",
+                    )
+                }
+                return
+            } finally {
+                verified.data.fill(0)
+            }
+        }
+
+        val freshKey = RandomInstance.bytes(expectedBytes ?: DatabaseSecretCipher.KEY_BYTES)
         try {
             val status = addKeychainItemDeviceOnlyStatus(account, freshKey)
             if (status.toUInt() != noErr && status != errSecDuplicateItem) {
@@ -270,10 +344,65 @@ object IosStorageHardening {
         } finally {
             freshKey.fill(0)
         }
-        if (!keychainItemReadableNonEmpty(account)) {
-            throw DatabaseSecretKeyException("iOS Keychain key read-back verification failed")
+        val created = readKeychainItemWithAccessibility(account)
+            ?: throw DatabaseSecretKeyException("iOS Keychain key read-back verification failed")
+        try {
+            if (!created.isAfterFirstUnlockThisDeviceOnly ||
+                (expectedBytes != null && created.data.size != expectedBytes)
+            ) {
+                throw DatabaseSecretKeyException(
+                    "iOS Keychain key failed AfterFirstUnlockThisDeviceOnly verification",
+                )
+            }
+        } finally {
+            created.data.fill(0)
         }
     }
+
+    private data class KeychainItemWithAttr(
+        val data: ByteArray,
+        val isAfterFirstUnlockThisDeviceOnly: Boolean,
+    )
+
+    private fun readKeychainItemWithAccessibility(account: String): KeychainItemWithAttr? =
+        withKeychainContext(account) { accountRef ->
+            val query = buildDictionary(
+                kSecClass to kSecClassGenericPassword,
+                kSecAttrService to serviceRef,
+                kSecAttrAccount to accountRef,
+                kSecReturnAttributes to kCFBooleanTrue,
+                kSecReturnData to kCFBooleanTrue,
+                kSecMatchLimit to kSecMatchLimitOne,
+            )
+            memScoped {
+                val result = alloc<CFTypeRefVar>()
+                val status = SecItemCopyMatching(query, result.ptr)
+                if (status == errSecItemNotFound) return@withKeychainContext null
+                if (status.toUInt() != noErr) {
+                    throw DatabaseSecretKeyException("Failed to read iOS Keychain key (OSStatus=$status)")
+                }
+                val dictRef = result.value
+                    ?: throw DatabaseSecretKeyException("iOS Keychain returned empty result")
+                val dict = CFBridgingRelease(dictRef) as? Map<*, *>
+                    ?: throw DatabaseSecretKeyException("iOS Keychain returned unexpected result type")
+                val dataKey = kSecValueData?.let { CFBridgingRelease(CFBridgingRetain(it)) }
+                val attrKey = kSecAttrAccessible?.let { CFBridgingRelease(CFBridgingRetain(it)) }
+                val expectedAttr = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly?.let {
+                    CFBridgingRelease(CFBridgingRetain(it)) as? String
+                }
+                val nsData = if (dataKey != null) dict[dataKey] as? NSData else null
+                if (nsData == null || nsData.length.toLong() <= 0L) {
+                    throw DatabaseSecretKeyException("iOS Keychain key data is empty")
+                }
+                val bytes = ByteArray(nsData.length.toInt())
+                bytes.usePinned { pinned ->
+                    memcpy(pinned.addressOf(0), nsData.bytes, nsData.length.convert())
+                }
+                val actualAttr = if (attrKey != null) dict[attrKey] as? String else null
+                val isDeviceOnly = expectedAttr != null && actualAttr == expectedAttr
+                KeychainItemWithAttr(data = bytes, isAfterFirstUnlockThisDeviceOnly = isDeviceOnly)
+            }
+        }
 
     /**
      * Persists a device-only Keychain anchor marking database at-rest migration as permanently
@@ -302,24 +431,6 @@ object IosStorageHardening {
             }
         }
 
-    private fun keychainItemReadableNonEmpty(account: String): Boolean =
-        withKeychainContext(account) { accountRef ->
-            val query = buildDictionary(
-                kSecClass to kSecClassGenericPassword,
-                kSecAttrService to serviceRef,
-                kSecAttrAccount to accountRef,
-                kSecReturnData to kCFBooleanTrue,
-                kSecMatchLimit to kSecMatchLimitOne,
-            )
-            memScoped {
-                val result = alloc<CFTypeRefVar>()
-                val status = SecItemCopyMatching(query, result.ptr)
-                if (status.toUInt() != noErr) return@withKeychainContext false
-                val data = CFBridgingRelease(result.value) as? NSData
-                data != null && data.length.toLong() > 0L
-            }
-        }
-
     private fun keychainItemExists(account: String): Boolean = withKeychainContext(account) { accountRef ->
         val query = buildDictionary(
             kSecClass to kSecClassGenericPassword,
@@ -327,7 +438,14 @@ object IosStorageHardening {
             kSecAttrAccount to accountRef,
             kSecReturnData to kCFBooleanFalse,
         )
-        SecItemCopyMatching(query, null).toUInt() == noErr
+        val status = SecItemCopyMatching(query, null)
+        when {
+            status.toUInt() == noErr -> true
+            status == errSecItemNotFound -> false
+            else -> throw DatabaseSecretKeyException(
+                "Failed to inspect iOS Keychain key (OSStatus=$status)",
+            )
+        }
     }
 
     private fun migrateKeychainAccessibility(account: String): Boolean = withKeychainContext(account) { accountRef ->
