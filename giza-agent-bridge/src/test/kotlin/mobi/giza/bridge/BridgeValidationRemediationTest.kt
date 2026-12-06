@@ -658,7 +658,8 @@ class BridgeValidationRemediationTest {
             // Install capturing sink BEFORE engine init, then let engine wrap it with QuartzLogRedaction.
             QuartzLog.sink = object : LogSink {
                 override fun log(level: LogLevel, tag: String, message: String, throwable: Throwable?) {
-                    captured += "$tag:$message:${throwable?.message ?: ""}"
+                    val stack = throwable?.stackTraceToString() ?: ""
+                    captured += "$tag:$message:$stack"
                 }
             }
             val engine = BridgeProfileEngine(
@@ -676,8 +677,10 @@ class BridgeValidationRemediationTest {
 
             val secretSentinel = "SUPER_SECRET_DECRYPTED_PLAINTEXT_SENTINEL_987654321"
             val senderSigner = NostrSignerInternal(senderKey)
-            val encryptedMalformedSeal = senderSigner.nip44Encrypt("{malformed-seal $secretSentinel", agentHex)
-            val wrap = senderSigner.sign(
+            val agentSigner = NostrSignerInternal(agentKey)
+            val malformedSealPayload = "{malformed-seal $secretSentinel"
+            val encryptedMalformedSeal = senderSigner.nip44Encrypt(malformedSealPayload, agentHex)
+            val wrap1 = senderSigner.sign(
                 EventTemplate<Event>(
                     createdAt = TimeUtils.now(),
                     kind = GiftWrapEvent.KIND,
@@ -685,22 +688,381 @@ class BridgeValidationRemediationTest {
                     content = encryptedMalformedSeal,
                 ),
             )
-            engine.handleRelayEvent(wrap)
+            // Positively verify wrap1 is validly signed and decrypts to the malformed seal payload.
+            assertEquals(malformedSealPayload, agentSigner.nip44Decrypt(wrap1.content, wrap1.pubKey))
+            assertNull(engine.handleGiftWrap(wrap1))
 
-            // Also verify direct upstream Event.fromJsonOrNull warning is redacted by QuartzLogRedaction.
+            // Also exercise malformed inner rumor inside a validly signed kind:13 SealEvent.
+            val malformedRumorPayload = "{malformed-rumor $secretSentinel"
+            val encryptedMalformedRumor = senderSigner.nip44Encrypt(malformedRumorPayload, agentHex)
+            val validSeal = senderSigner.sign(
+                EventTemplate<Event>(
+                    createdAt = TimeUtils.now(),
+                    kind = com.vitorpamplona.quartz.nip59Giftwrap.seals.SealEvent.KIND,
+                    tags = emptyArray(),
+                    content = encryptedMalformedRumor,
+                ),
+            )
+            val wrap2 = senderSigner.sign(
+                EventTemplate<Event>(
+                    createdAt = TimeUtils.now(),
+                    kind = GiftWrapEvent.KIND,
+                    tags = arrayOf(arrayOf("p", agentHex)),
+                    content = senderSigner.nip44Encrypt(validSeal.toJson(), agentHex),
+                ),
+            )
+            assertEquals(malformedRumorPayload, agentSigner.nip44Decrypt(validSeal.content, validSeal.pubKey))
+            assertNull(engine.handleGiftWrap(wrap2))
+
+            // Also verify direct upstream Event.fromJsonOrNull warning + throwable cause are redacted.
             Event.fromJsonOrNull("{upstream-malformed $secretSentinel")
+            QuartzLog.w(
+                "Event",
+                "Unable to parse event JSON: {\"content\":\"$secretSentinel\"}",
+                IllegalArgumentException("cause with $secretSentinel"),
+            )
 
             assertTrue(
                 captured.none { it.contains(secretSentinel) },
-                "Malformed decrypted plaintext leaked into Quartz logs: $captured",
+                "Malformed decrypted plaintext leaked into Quartz logs/throwables: $captured",
             )
             assertTrue(
-                captured.any { it.contains("Unable to parse event JSON: <redacted>") },
-                "QuartzLogRedaction must intercept upstream Event.fromJsonOrNull warnings",
+                captured.count { it.contains("Unable to parse event JSON: <redacted>") } >= 2,
+                "QuartzLogRedaction must intercept upstream Event.fromJsonOrNull warnings and throwables",
             )
             engine.stop()
         } finally {
             QuartzLog.sink = originalSink
+            dir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun h1LegacyApprovalInvalidationRemainsFailClosedAcrossCrashBetweenPromptAndOutboxCleanup() = runBlocking {
+        val dir = Files.createTempDirectory("giza-h1-crash-order-test")
+        try {
+            val agentKey = KeyPair()
+            val agentHex = agentKey.pubKey.toHexKey()
+            val roomId = "22".repeat(32)
+            val promptId = "de".repeat(32)
+            val now = TimeUtils.now()
+            val futureExpiry = now + 3_600L
+
+            val fakeGroupEvent = NostrSignerInternal(KeyPair()).sign(
+                EventTemplate<Event>(
+                    createdAt = now,
+                    kind = GroupEvent.KIND,
+                    tags = arrayOf(arrayOf("h", roomId)),
+                    content = "ciphertext-legacy-crash",
+                ),
+            )
+
+            fun writeLegacyFiles() {
+                val bridgeStateJson = buildJsonObject {
+                    put("version", 1)
+                    put("owner_pubkey", agentHex)
+                    put(
+                        "pendingPublishes",
+                        buildJsonArray {
+                            add(
+                                buildJsonObject {
+                                    put("eventId", fakeGroupEvent.id)
+                                    put("eventJson", fakeGroupEvent.toJson())
+                                    put("relays", buildJsonArray { add(kotlinx.serialization.json.JsonPrimitive("wss://relay.example.com")) })
+                                    put("outbound_schema_version", 1)
+                                    put(
+                                        "approval_prompt",
+                                        buildJsonObject {
+                                            put("room_id", roomId)
+                                            put("agent_pubkey", agentHex)
+                                            put("request_id", "req-crash")
+                                            put("prompt_event_id", promptId)
+                                            put("command_hash", "ab".repeat(32))
+                                            put("choices", buildJsonArray { add(kotlinx.serialization.json.JsonPrimitive("once")) })
+                                            put("created_at", now - 30)
+                                            put("expires_at", futureExpiry)
+                                            put("settled", false)
+                                        },
+                                    )
+                                },
+                            )
+                        },
+                    )
+                }
+                val deliveryStateJson = buildJsonObject {
+                    put("version", 1)
+                    put("owner_pubkey", agentHex)
+                    put(
+                        "approvalPrompts",
+                        buildJsonArray {
+                            add(
+                                buildJsonObject {
+                                    put("room_id", roomId)
+                                    put("agent_pubkey", agentHex)
+                                    put("request_id", "req-crash")
+                                    put("prompt_event_id", promptId)
+                                    put("command_hash", "ab".repeat(32))
+                                    put("choices", buildJsonArray { add(kotlinx.serialization.json.JsonPrimitive("once")) })
+                                    put("created_at", now - 30)
+                                    put("expires_at", futureExpiry)
+                                    put("settled", false)
+                                },
+                            )
+                        },
+                    )
+                    put("settled_approval_tombstones", buildJsonObject {})
+                    put("pendingInboundDeliveries", buildJsonArray {})
+                }
+                Files.writeString(dir.resolve("bridge-state.json"), bridgeStateJson.toString())
+                Files.writeString(dir.resolve("inbound-delivery-state.json"), deliveryStateJson.toString())
+            }
+
+            // Case 1: crash BEFORE removing live prompt -> embedded legacy marker MUST still exist
+            // on disk so the subsequent restart retries removal and strips the live prompt.
+            writeLegacyFiles()
+            var crashedBeforeRemoval = false
+            try {
+                BridgeMlsStateStore(
+                    stateDir = dir,
+                    ownerPubkey = agentHex,
+                    onBeforeLegacyPromptRemovalForTest = { throw IllegalStateException("simulated crash before prompt removal") },
+                )
+            } catch (_: IllegalStateException) {
+                crashedBeforeRemoval = true
+            }
+            assertTrue(crashedBeforeRemoval)
+            val diskAfterCrash1 = Files.readString(dir.resolve("bridge-state.json"))
+            assertTrue(
+                diskAfterCrash1.contains(promptId),
+                "Embedded legacy marker must survive crash before prompt removal so restart retries cleanup",
+            )
+            val recovered1 = BridgeMlsStateStore(stateDir = dir, ownerPubkey = agentHex)
+            assertNull(
+                recovered1.findActiveApprovalPrompt(roomId, agentHex, promptId, "req-crash", now),
+                "Restart after pre-removal crash must strip the legacy live prompt",
+            )
+            assertNull(recovered1.pendingPublishes().single().approvalPrompt)
+
+            // Case 2: crash AFTER removing live prompt and BEFORE clearing embedded marker ->
+            // live prompt MUST ALREADY be gone on disk (fail closed), and restart clears the marker.
+            writeLegacyFiles()
+            var crashedBetweenSteps = false
+            try {
+                BridgeMlsStateStore(
+                    stateDir = dir,
+                    ownerPubkey = agentHex,
+                    onBeforeClearLegacyEmbeddedPromptsForTest = { throw IllegalStateException("simulated crash between steps") },
+                )
+            } catch (_: IllegalStateException) {
+                crashedBetweenSteps = true
+            }
+            assertTrue(crashedBetweenSteps)
+            val deliveryAfterCrash2 = Files.readString(dir.resolve("inbound-delivery-state.json"))
+            assertFalse(
+                deliveryAfterCrash2.contains(promptId),
+                "Live unsettled legacy prompt must already be removed from inbound-delivery-state.json before embedded marker is cleared",
+            )
+            val recovered2 = BridgeMlsStateStore(stateDir = dir, ownerPubkey = agentHex)
+            assertNull(
+                recovered2.findActiveApprovalPrompt(roomId, agentHex, promptId, "req-crash", now),
+                "Restart after mid-cleanup crash must remain fail-closed",
+            )
+            assertNull(recovered2.pendingPublishes().single().approvalPrompt)
+        } finally {
+            dir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun m7JsonlHistoryAppendFsyncsShardAndDirectoryBeforeOutboxDeletion() = runBlocking {
+        val dir = Files.createTempDirectory("giza-m7-fsync-order-test")
+        val previousDirHook = BridgeDurableFiles.onDirectoryFsyncedForTest
+        try {
+            val agentKey = KeyPair()
+            val agentHex = agentKey.pubKey.toHexKey()
+            val senderHex = KeyPair().pubKey.toHexKey()
+            val roomId = "33".repeat(32)
+            val now = TimeUtils.now()
+            val groupEv = NostrSignerInternal(KeyPair()).sign(
+                EventTemplate<Event>(
+                    createdAt = now,
+                    kind = GroupEvent.KIND,
+                    tags = arrayOf(arrayOf("h", roomId)),
+                    content = "ciphertext-history-order",
+                ),
+            )
+
+            val engine = BridgeProfileEngine(
+                config = BridgeProfileConfig(
+                    name = "agent-fsync-order",
+                    privateKeyHex = agentKey.privKey!!.toHexKey(),
+                    relays = listOf("wss://relay.example.com"),
+                    allowedUsersHex = setOf(senderHex),
+                    allowedGroupsHex = emptySet(),
+                    stateDir = dir,
+                ),
+                transport = NoopTransport(),
+                onInboundMessage = { true },
+            )
+            engine.stateStore.enqueuePendingPublish(
+                StoredOutboundPublish(
+                    eventId = groupEv.id,
+                    eventJson = groupEv.toJson(),
+                    relays = listOf("wss://relay.example.com"),
+                    isProtocolEvent = false,
+                    outboundSchemaVersion = StoredOutboundPublish.OUTBOUND_SCHEMA_VERSION_CLASSIFIED,
+                    historyMessage = BridgeStoredMessage(
+                        roomId = roomId,
+                        routingId = roomId,
+                        isDm = false,
+                        eventId = "ef".repeat(32),
+                        senderPubkey = agentHex,
+                        createdAt = now,
+                        text = "durable-order-message",
+                    ),
+                ),
+            )
+
+            val order = CopyOnWriteArrayList<String>()
+            val historyDir = dir.resolve(BridgeMessageHistoryStore.HISTORY_DIR_NAME).normalize()
+            BridgeDurableFiles.onDirectoryFsyncedForTest = { syncedDir ->
+                if (syncedDir.normalize() == historyDir) {
+                    order += "history-dir-fsync"
+                }
+            }
+            engine.historyStore.onAppendSyncedForTest = { _, dirFsynced ->
+                order += "shard-synced:$dirFsynced"
+            }
+            engine.stateStore.onBridgeStateDirSynced = {
+                order += "outbox-updated"
+            }
+
+            val accepted = engine.flushPendingPublishes()
+            assertEquals(1, accepted)
+            val dirFsyncIdx = order.indexOf("history-dir-fsync")
+            val shardSyncIdx = order.indexOf("shard-synced:true")
+            val outboxUpdateIdx = order.indexOf("outbox-updated")
+            assertTrue(dirFsyncIdx >= 0, "New shard creation must fsync message-history directory: $order")
+            assertTrue(shardSyncIdx >= 0, "JSONL append must force shard to disk: $order")
+            assertTrue(outboxUpdateIdx >= 0, "Outbox must update after history persistence: $order")
+            assertTrue(
+                dirFsyncIdx < outboxUpdateIdx && shardSyncIdx < outboxUpdateIdx,
+                "Shard + history directory fsync must complete strictly before outbox removal: $order",
+            )
+            engine.stop()
+        } finally {
+            BridgeDurableFiles.onDirectoryFsyncedForTest = previousDirHook
+            dir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun m5ExpiredOutboundDisappearingPlaintextIsPurgedFromOutboxDuringRelayOutage() = runBlocking {
+        val dir = Files.createTempDirectory("giza-m5-outbox-expiry-test")
+        try {
+            val agentKey = KeyPair()
+            val agentHex = agentKey.pubKey.toHexKey()
+            val senderHex = KeyPair().pubKey.toHexKey()
+            val roomId = "44".repeat(32)
+            val now = TimeUtils.now()
+            val expiredSecretText = "EPHEMERAL_OUTBOX_SECRET_SHOULD_VANISH_12345"
+            val groupEv = NostrSignerInternal(KeyPair()).sign(
+                EventTemplate<Event>(
+                    createdAt = now - 120,
+                    kind = GroupEvent.KIND,
+                    tags = arrayOf(arrayOf("h", roomId), arrayOf("expiration", (now - 10).toString())),
+                    content = "ciphertext-expired-outbound",
+                ),
+            )
+
+            // Seed bridge-state.json directly with a pending disappearing outbound chat row that
+            // has already expired while relays are offline.
+            val seedStore = BridgeMlsStateStore(stateDir = dir, ownerPubkey = agentHex)
+            seedStore.enqueuePendingPublish(
+                StoredOutboundPublish(
+                    eventId = groupEv.id,
+                    eventJson = groupEv.toJson(),
+                    relays = listOf("wss://relay.example.com"),
+                    isProtocolEvent = false,
+                    outboundSchemaVersion = StoredOutboundPublish.OUTBOUND_SCHEMA_VERSION_CLASSIFIED,
+                    historyMessage = BridgeStoredMessage(
+                        roomId = roomId,
+                        routingId = roomId,
+                        isDm = false,
+                        eventId = "99".repeat(32),
+                        senderPubkey = agentHex,
+                        createdAt = now - 120,
+                        text = expiredSecretText,
+                        expiresAt = now - 10,
+                    ),
+                ),
+            )
+            assertTrue(
+                Files.readString(dir.resolve("bridge-state.json")).contains(expiredSecretText),
+                "Precondition: expired plaintext is present in bridge-state.json before restart/flush",
+            )
+
+            // Offline transport that fails all publishes (ongoing relay outage).
+            val offlineTransport = object : BridgeNostrTransport {
+                override fun connectedRelayCount(): Int = 0
+                override suspend fun ensureRelays(relays: Collection<String>) = Unit
+                override suspend fun publish(
+                    event: Event,
+                    relays: Collection<String>,
+                    signer: com.vitorpamplona.quartz.nip01Core.signers.NostrSigner?,
+                ): Int = 0
+
+                override suspend fun publishWithOutcome(
+                    event: Event,
+                    relays: Collection<String>,
+                    signer: com.vitorpamplona.quartz.nip01Core.signers.NostrSigner?,
+                ): BridgePublishOutcome = BridgePublishOutcome(
+                    acceptedCount = 0,
+                    relayResults = relays.map {
+                        BridgeRelayPublishResult(it, BridgeRelayPublishStatus.RETRYABLE_FAILURE, "offline")
+                    },
+                )
+
+                override suspend fun updateSubscription(
+                    subscriptionId: String,
+                    relays: Collection<String>,
+                    filters: List<BridgeSubscriptionFilter>,
+                    signer: com.vitorpamplona.quartz.nip01Core.signers.NostrSigner?,
+                    onReconnect: (suspend () -> Unit)?,
+                    onEvent: suspend (Event) -> Unit,
+                ) = Unit
+
+                override suspend fun close() = Unit
+            }
+
+            val engine = BridgeProfileEngine(
+                config = BridgeProfileConfig(
+                    name = "agent-outage-expiry",
+                    privateKeyHex = agentKey.privKey!!.toHexKey(),
+                    relays = listOf("wss://relay.example.com"),
+                    allowedUsersHex = setOf(senderHex),
+                    allowedGroupsHex = emptySet(),
+                    stateDir = dir,
+                ),
+                transport = offlineTransport,
+                onInboundMessage = { true },
+            )
+            engine.prepareStart()
+            engine.flushPendingPublishes()
+
+            assertTrue(
+                engine.stateStore.pendingPublishes().isEmpty(),
+                "Expired disappearing chat row must be dropped from durable outbox even during relay outage",
+            )
+            assertFalse(
+                Files.readString(dir.resolve("bridge-state.json")).contains(expiredSecretText),
+                "Expired outbound plaintext must not remain in bridge-state.json on disk",
+            )
+            assertTrue(
+                engine.historyStore.query(roomId = roomId, nowEpochSec = now).messages.isEmpty(),
+            )
+            engine.stop()
+        } finally {
             dir.toFile().deleteRecursively()
         }
     }

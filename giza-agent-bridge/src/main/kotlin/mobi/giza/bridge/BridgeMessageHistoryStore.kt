@@ -119,6 +119,7 @@ class BridgeMessageHistoryStore(
     internal var quarantinedIdentityDir: Path? = null
         private set
     internal var onBeforePersist: (() -> Unit)? = null
+    internal var onAppendSyncedForTest: ((shard: Path, dirFsynced: Boolean) -> Unit)? = null
     internal var lastWriteBytesForTest: Int = 0
         private set
     internal var compactionCountForTest: Int = 0
@@ -398,6 +399,7 @@ class BridgeMessageHistoryStore(
         if (Files.isSymbolicLink(shard)) {
             throw IllegalStateException("History shard is a symbolic link: $shard")
         }
+        val isNewShard = !Files.exists(shard, LinkOption.NOFOLLOW_LINKS)
         val bytes = (line + "\n").toByteArray(StandardCharsets.UTF_8)
         val openOptions = setOf(
             StandardOpenOption.CREATE,
@@ -427,7 +429,14 @@ class BridgeMessageHistoryStore(
             while (buffer.hasRemaining()) {
                 ch.write(buffer)
             }
+            // Force both file contents and file-size metadata to stable storage BEFORE any caller
+            // deletes the durable outbox recovery copy in bridge-state.json.
+            ch.force(true)
         }
+        if (isNewShard) {
+            BridgeDurableFiles.fsyncDirectoryBestEffort(historyDir)
+        }
+        onAppendSyncedForTest?.invoke(shard, isNewShard)
         lastWriteBytesForTest = bytes.size
         onDiskLineCounts[roomKey] = (onDiskLineCounts[roomKey] ?: 0) + 1
     }

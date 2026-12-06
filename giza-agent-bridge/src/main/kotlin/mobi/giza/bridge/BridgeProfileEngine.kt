@@ -252,9 +252,11 @@ class BridgeProfileEngine(
         check(!stopped) { "Profile engine ${config.name} has been stopped" }
         ensureRestoredLocked()
         // Drop legacy unbound ceremony-capable / unclassified outbound rows (and any unsettled
-        // approval prompts they carry) BEFORE installing relay subscriptions so inbound approval
-        // replies cannot race ahead of flushPendingPublishes() cleanup (H1).
+        // approval prompts they carry) AND purge expired disappearing-message outbound plaintext
+        // BEFORE installing relay subscriptions so inbound approval replies cannot race ahead of
+        // flushPendingPublishes() cleanup (H1/M5).
         purgeLegacyUnboundOutboundRowsLocked()
+        stateStore.purgeExpiredOutboundHistory(TimeUtils.now())
         val events = mutableListOf<Event>()
         events += buildProfileMetadataEventsLocked()
         ensureActiveKeyPackageEventLocked()?.let { events += it }
@@ -269,8 +271,10 @@ class BridgeProfileEngine(
             if (item.ceremonyDkgSessionId != null || item.ceremonyFrostSessionId != null) continue
             val ev = parseEventQuietlyOrNull(item.eventJson)
             if (ev == null) {
-                stateStore.removePendingPublish(item.eventId)
+                // Fail closed on crash: remove the unsettled live prompt FIRST, then delete the
+                // outbound recovery marker so an interruption can never leave a live prompt behind.
                 item.approvalPrompt?.let { stateStore.removeUnsettledApprovalPrompt(it.promptEventId) }
+                stateStore.removePendingPublish(item.eventId)
                 continue
             }
             val isLegacyUnclassifiedGroupEvent =
@@ -284,8 +288,8 @@ class BridgeProfileEngine(
                     "Purging unbound legacy ceremony-capable event ${item.eventId.take(8)}… before startup " +
                         "(kind=${ev.kind}, protocol=${item.isProtocolEvent}, schema=${item.outboundSchemaVersion})",
                 )
-                stateStore.removePendingPublish(item.eventId)
                 item.approvalPrompt?.let { stateStore.removeUnsettledApprovalPrompt(it.promptEventId) }
+                stateStore.removePendingPublish(item.eventId)
             }
         }
     }
@@ -441,6 +445,8 @@ class BridgeProfileEngine(
         val (acceptedEvents, resumedPublishes, resumedNotes) = outboundFlushMutex.withLock {
             val persisted = mutex.withLock {
                 if (stopped) return@withLock emptyList()
+                // Purge expired disappearing-message outbound recovery rows before replaying.
+                stateStore.purgeExpiredOutboundHistory(TimeUtils.now())
                 // Flush protocol/governance events ahead of ordinary chat during outage recovery.
                 stateStore.pendingPublishes().sortedByDescending { stateStore.isEffectiveProtocolEvent(it) }
             }
@@ -449,7 +455,12 @@ class BridgeProfileEngine(
                 if (stopped) break
                 val ev = parseEventQuietlyOrNull(item.eventJson)
                 if (ev == null) {
-                    mutex.withLock { if (!stopped) stateStore.removePendingPublish(item.eventId) }
+                    mutex.withLock {
+                        if (!stopped) {
+                            item.approvalPrompt?.let { stateStore.removeUnsettledApprovalPrompt(it.promptEventId) }
+                            stateStore.removePendingPublish(item.eventId)
+                        }
+                    }
                     continue
                 }
                 if ((ev.kind == KeyPackageEvent.KIND || ev.kind == BridgePrReviewAttestation.KIND) &&
@@ -511,10 +522,10 @@ class BridgeProfileEngine(
                     )
                     mutex.withLock {
                         if (!stopped) {
-                            stateStore.removePendingPublish(item.eventId)
                             if (item.approvalPrompt != null) {
                                 stateStore.removeUnsettledApprovalPrompt(item.approvalPrompt.promptEventId)
                             }
+                            stateStore.removePendingPublish(item.eventId)
                         }
                     }
                     continue
@@ -588,10 +599,11 @@ class BridgeProfileEngine(
                             }
                         }
                         if (!historyRecordFailed) {
-                            stateStore.updatePendingPublishRelays(item.eventId, remaining)
                             if (outcome.acceptedCount <= 0 && remaining.isEmpty() && item.approvalPrompt != null) {
                                 stateStore.removeUnsettledApprovalPrompt(item.approvalPrompt.promptEventId)
                             }
+                            stateStore.updatePendingPublishRelays(item.eventId, remaining)
+                            stateStore.purgeExpiredOutboundHistory(TimeUtils.now())
                         }
                     }
                 }
@@ -2082,8 +2094,8 @@ class BridgeProfileEngine(
                 withContext(NonCancellable) {
                     mutex.withLock {
                         if (!stopped) {
-                            stateStore.removePendingPublish(sent.groupEvent.id)
                             stateStore.removeUnsettledApprovalPrompt(createdPromptId)
+                            stateStore.removePendingPublish(sent.groupEvent.id)
                         }
                     }
                 }
@@ -2095,15 +2107,20 @@ class BridgeProfileEngine(
             if (!stopped) {
                 // Record history BEFORE deleting/updating the outbox row so a crash or history
                 // write failure retains the outbox recovery copy for idempotent replay.
+                val postPublishNow = TimeUtils.now()
                 if (outcome.acceptedCount > 0 && sentHistoryRecord != null) {
                     val activeRoomIds = stateStore.allRooms().mapTo(HashSet()) { it.roomId }
                     historyStore.record(
                         message = sentHistoryRecord,
                         activeRoomIds = activeRoomIds,
-                        nowEpochSec = TimeUtils.now(),
+                        nowEpochSec = postPublishNow,
                     )
                 }
+                if (outcome.acceptedCount <= 0 && remainingRelays.isEmpty() && createdPromptId != null) {
+                    stateStore.removeUnsettledApprovalPrompt(createdPromptId)
+                }
                 stateStore.updatePendingPublishRelays(sent.groupEvent.id, remainingRelays)
+                stateStore.purgeExpiredOutboundHistory(postPublishNow)
             }
         }
         if (outcome.acceptedCount <= 0) {

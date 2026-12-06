@@ -200,7 +200,7 @@ internal object BridgeDurableFiles {
         return quarantineDir
     }
 
-    private fun fsyncDirectoryBestEffort(dir: Path) {
+    internal fun fsyncDirectoryBestEffort(dir: Path) {
         // Directory FileChannel.open(READ) + force(true) is supported on Linux/Unix POSIX
         // filesystems and makes the atomic rename crash-durable; Windows/non-POSIX targets
         // throw UnsupportedOperationException / AccessDeniedException.

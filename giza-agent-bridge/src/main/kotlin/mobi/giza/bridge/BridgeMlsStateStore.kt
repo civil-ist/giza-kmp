@@ -174,6 +174,8 @@ class BridgeMlsStateStore(
     ownerPubkey: HexKey? = null,
     private val quarantineSiblingStateFiles: List<Path> = emptyList(),
     onQuarantineProgressForTest: ((stage: String, movedCount: Int) -> Unit)? = null,
+    private val onBeforeClearLegacyEmbeddedPromptsForTest: (() -> Unit)? = null,
+    private val onBeforeLegacyPromptRemovalForTest: (() -> Unit)? = null,
 ) : MlsGroupStateStore {
 
     private val normalizedOwnerPubkey: String? = ownerPubkey?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
@@ -332,6 +334,7 @@ class BridgeMlsStateStore(
         }
         backfillSettledApprovalTombstones()
         reconcilePendingOutboundApprovalPrompts()
+        purgeExpiredOutboundHistory(TimeUtils.now())
     }
 
     private fun extractGroupOwnerPubkeyHex(encodedGroupStateHex: String): String? {
@@ -475,17 +478,24 @@ class BridgeMlsStateStore(
             .mapNotNull { it.approvalPrompt?.promptEventId?.lowercase() }
             .filter { it in settledIds || it in legacyUnclassifiedPromptIds }
             .toSet()
-        if (clearEmbeddedIds.isNotEmpty()) {
-            clearPendingOutboundApprovalPrompts(clearEmbeddedIds)
-        }
-        if (legacyUnclassifiedPromptIds.isNotEmpty()) {
-            // Fail closed on legacy pre-tombstone embedded prompts whose prior settlement cannot
-            // be disproven: strip any matching unsettled prompt before inbound subscriptions open.
-            for (legacyPromptId in legacyUnclassifiedPromptIds) {
-                if (legacyPromptId !in settledIds) {
-                    removeUnsettledApprovalPrompt(legacyPromptId)
-                }
+        // Fail closed across interruption: remove matching unsettled legacy prompts from
+        // inbound-delivery-state.json FIRST, and only THEN clear the embedded outbound markers in
+        // bridge-state.json. A crash before the first write leaves the embedded marker intact so
+        // restart retries removal; a crash between the two writes leaves the live prompt already
+        // gone and restart finishes clearing the embedded marker without resurrecting anything.
+        val unsettledLegacyIdsToRemove = legacyUnclassifiedPromptIds.filterTo(HashSet()) { it !in settledIds }
+        if (unsettledLegacyIdsToRemove.isNotEmpty()) {
+            onBeforeLegacyPromptRemovalForTest?.invoke()
+            val filteredPrompts = deliveryState.approvalPrompts.filterNot { prompt ->
+                !prompt.settled && prompt.promptEventId.lowercase() in unsettledLegacyIdsToRemove
             }
+            if (filteredPrompts.size != deliveryState.approvalPrompts.size) {
+                commitDeliveryState(deliveryState.copy(approvalPrompts = filteredPrompts))
+            }
+        }
+        if (clearEmbeddedIds.isNotEmpty()) {
+            onBeforeClearLegacyEmbeddedPromptsForTest?.invoke()
+            clearPendingOutboundApprovalPrompts(clearEmbeddedIds)
         }
         val existingIds = deliveryState.approvalPrompts.mapTo(HashSet()) { it.promptEventId.lowercase() }
         val missing = rowsWithPrompts
@@ -518,6 +528,42 @@ class BridgeMlsStateStore(
         if (!changed) return
         state = state.copy(pendingPublishes = updated)
         persist()
+    }
+
+    /**
+     * Atomically purges expired disappearing-message plaintext from durable outbound recovery
+     * rows in `bridge-state.json` (M5).
+     *
+     * - Plain disappearing chat rows (`!isProtocolEvent`, no approval prompt, no ceremony binding)
+     *   whose `historyMessage.expiresAt <= nowEpochSec` are dropped completely so neither plaintext
+     *   nor expired ciphertext lingers during relay outages.
+     * - Any other row carrying an expired `historyMessage` has `historyMessage` stripped to `null`.
+     */
+    fun purgeExpiredOutboundHistory(nowEpochSec: Long = TimeUtils.now()): Int {
+        if (state.pendingPublishes.isEmpty()) return 0
+        var purgedCount = 0
+        val next = ArrayList<StoredOutboundPublish>(state.pendingPublishes.size)
+        for (item in state.pendingPublishes) {
+            val hist = item.historyMessage
+            val expired = hist != null && hist.expiresAt != null && hist.expiresAt <= nowEpochSec
+            if (!expired) {
+                next += item
+                continue
+            }
+            purgedCount += 1
+            val isPlainDisappearingChat = !item.isProtocolEvent &&
+                item.approvalPrompt == null &&
+                item.ceremonyDkgSessionId == null &&
+                item.ceremonyFrostSessionId == null
+            if (!isPlainDisappearingChat) {
+                next += item.copy(historyMessage = null)
+            }
+        }
+        if (purgedCount > 0) {
+            state = state.copy(pendingPublishes = next)
+            persist()
+        }
+        return purgedCount
     }
 
     private fun loadIndex(): PersistedBridgeIndex {
