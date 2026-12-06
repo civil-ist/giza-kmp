@@ -18,6 +18,9 @@ interface FrostSigningSessionDao {
     @Query("SELECT * FROM FrostSigningSession WHERE id = :sessionId")
     suspend fun getSessionById(sessionId: String): FrostSigningSession?
 
+    @Query("SELECT id FROM FrostSigningSession WHERE chatRoomId = :chatRoomId ORDER BY createdAt ASC")
+    suspend fun getSessionIdsForChatRoom(chatRoomId: String): List<String>
+
     @Query("SELECT * FROM FrostSigningSession WHERE id = :sessionId")
     fun observeSessionById(sessionId: String): Flow<FrostSigningSession?>
 

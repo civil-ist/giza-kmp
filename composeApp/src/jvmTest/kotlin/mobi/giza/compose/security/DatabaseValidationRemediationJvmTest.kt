@@ -683,4 +683,267 @@ class DatabaseValidationRemediationJvmTest {
             blockedMixed.close()
         }
     }
+
+    @Test
+    fun `H4 Round 2 P1 - anchored PENDING replay with cleared FROST stateAuthMac and zero plaintext fails closed`() = runBlocking<Unit> {
+        val appDir = newDir("giza-h4-pending-frost-mac-clear")
+        val dirPath = appDir.absolutePath.toPath()
+        JvmKeyStore.unlock("h4-pending-frost-passphrase".toCharArray(), appDir)
+        val user = "d1".repeat(32)
+        val roomId = "d2".repeat(32)
+        val sessionId = "d3".repeat(32)
+
+        val db = openPersistent(appDir)
+        try {
+            seedRoomAndUser(db, user, roomId)
+            val now = Instant.fromEpochSeconds(1_700_000_400L)
+            db.frostSigningSessionDao().upsertSessionAndItems(
+                FrostSigningSession(
+                    id = sessionId,
+                    chatRoomId = roomId,
+                    coordinatorPublicKey = user,
+                    userPublicKey = user,
+                    dkgSessionId = "dkg-r2",
+                    threshold = 2,
+                    participantCount = 3,
+                    signerId = 0,
+                    stage = FrostSigningStage.COLLECTING_PARTIAL_SIGNATURES,
+                    signerIds = "0,1",
+                    signApprovedAt = now,
+                    createdAt = now,
+                    updatedAt = now,
+                ),
+                listOf(
+                    FrostSigningItem(
+                        sessionId = sessionId,
+                        itemIndex = 0,
+                        eventId = "d4".repeat(32),
+                        unsignedEventJson = """{"kind":1,"content":"authentic"}""",
+                        nonceRandom = "d5".repeat(32),
+                        aggregatedNonce = "aa".repeat(66),
+                    ),
+                ),
+            )
+        } finally {
+            db.close()
+        }
+
+        val loadedDek = assertNotNull(DatabaseSecretKeyStore.loadExisting(dirPath, KeyStoreNames.KEY_NO_AUTH))
+        val dekBytes = loadedDek.dek.copyOf()
+        loadedDek.dek.fill(0)
+
+        // Attack: Replay PENDING key file, tamper aggregatedNonce, clear stateAuthMac = NULL,
+        // and inject ZERO plaintext rows. Must fail closed without re-sealing stateAuthMac!
+        val rawConn: SQLiteConnection = BundledSQLiteDriver().open(File(appDir, "aux.db").absolutePath)
+        try {
+            rawConn.execSQL("UPDATE FrostSigningItem SET aggregatedNonce = '${"cc".repeat(66)}' WHERE sessionId = '$sessionId'")
+            rawConn.execSQL("UPDATE FrostSigningSession SET stateAuthMac = NULL WHERE id = '$sessionId'")
+        } finally {
+            rawConn.close()
+        }
+        DatabaseSecretKeyStore.write(
+            dir = dirPath,
+            dek = dekBytes,
+            migrationState = DatabaseSecretMigrationState.PENDING,
+            keyName = KeyStoreNames.KEY_NO_AUTH,
+        )
+        dekBytes.fill(0)
+
+        val reopened = openPersistent(appDir)
+        try {
+            assertFailsWith<DatabaseSecretKeyException> {
+                reopened.frostSigningSessionDao().getSessionById(sessionId)
+            }
+        } finally {
+            reopened.close()
+        }
+    }
+
+    @Test
+    fun `H4 Round 2 P1 - COMPLETE v1 coherent interrupted-seal recovery succeeds while tampered v2-anchored COMPLETE v1 fails closed`() = runBlocking<Unit> {
+        val appDir = newDir("giza-h4-coherent-seal-recovery")
+        val dirPath = appDir.absolutePath.toPath()
+        JvmKeyStore.unlock("h4-seal-recovery-passphrase".toCharArray(), appDir)
+        val user = "e1".repeat(32)
+        val roomId = "e2".repeat(32)
+        val sessionId = "e3".repeat(32)
+
+        val db = openPersistent(appDir)
+        try {
+            seedRoomAndUser(db, user, roomId)
+            val now = Instant.fromEpochSeconds(1_700_000_500L)
+            db.frostSigningSessionDao().upsertSessionAndItems(
+                FrostSigningSession(
+                    id = sessionId,
+                    chatRoomId = roomId,
+                    coordinatorPublicKey = user,
+                    userPublicKey = user,
+                    dkgSessionId = "dkg-seal",
+                    threshold = 2,
+                    participantCount = 3,
+                    signerId = 0,
+                    stage = FrostSigningStage.COLLECTING_NONCES,
+                    signApprovedAt = now,
+                    createdAt = now,
+                    updatedAt = now,
+                ),
+                listOf(
+                    FrostSigningItem(
+                        sessionId = sessionId,
+                        itemIndex = 0,
+                        eventId = "e4".repeat(32),
+                        unsignedEventJson = """{"kind":1,"content":"sealed"}""",
+                        nonceRandom = "e5".repeat(32),
+                    ),
+                ),
+            )
+        } finally {
+            db.close()
+        }
+
+        val loadedDek = assertNotNull(DatabaseSecretKeyStore.loadExisting(dirPath, KeyStoreNames.KEY_NO_AUTH))
+        val dekBytes = loadedDek.dek.copyOf()
+        loadedDek.dek.fill(0)
+
+        // 1. Coherent interrupted-seal state: GZE2 stamped, v2 anchor recorded, zero plaintext,
+        //    all FROST sessions authenticated, but aux-db-dek.enc still COMPLETE(v1). Must recover to COMPLETE_V2!
+        DatabaseSecretKeyStore.write(
+            dir = dirPath,
+            dek = dekBytes,
+            migrationState = DatabaseSecretMigrationState.COMPLETE,
+            keyName = KeyStoreNames.KEY_NO_AUTH,
+        )
+        val recovered = openPersistent(appDir)
+        try {
+            assertNotNull(recovered.frostSigningSessionDao().getSessionById(sessionId))
+            val after = assertNotNull(DatabaseSecretKeyStore.loadExisting(dirPath, KeyStoreNames.KEY_NO_AUTH))
+            assertEquals(DatabaseSecretMigrationState.COMPLETE_V2, after.migrationState)
+            after.dek.fill(0)
+        } finally {
+            recovered.close()
+        }
+
+        // 2. Non-coherent tampered state: COMPLETE(v1) + v2 anchor + cleared stateAuthMac (still GZE2) MUST fail closed!
+        val rawConn: SQLiteConnection = BundledSQLiteDriver().open(File(appDir, "aux.db").absolutePath)
+        try {
+            rawConn.execSQL("UPDATE FrostSigningSession SET stateAuthMac = NULL WHERE id = '$sessionId'")
+        } finally {
+            rawConn.close()
+        }
+        DatabaseSecretKeyStore.write(
+            dir = dirPath,
+            dek = dekBytes,
+            migrationState = DatabaseSecretMigrationState.COMPLETE,
+            keyName = KeyStoreNames.KEY_NO_AUTH,
+        )
+        dekBytes.fill(0)
+        val blocked = openPersistent(appDir)
+        try {
+            assertFailsWith<DatabaseSecretKeyException> {
+                blocked.frostSigningSessionDao().getSessionById(sessionId)
+            }
+        } finally {
+            blocked.close()
+        }
+    }
+
+    @Test
+    fun `H5 Round 2 P1 - base-v56 crash after GZE1 and v1 anchor before COMPLETE seal recovers cleanly`() = runBlocking<Unit> {
+        val appDir = newDir("giza-h5-v56-post-gze1-anchor-crash")
+        val dirPath = appDir.absolutePath.toPath()
+        JvmKeyStore.unlock("h5-post-gze1-passphrase".toCharArray(), appDir)
+        val user = "f1".repeat(32)
+        val roomId = "f2".repeat(32)
+        val commitId = "f3".repeat(32)
+        val leakedFramed = "V56-POST-GZE1-ANCHOR-FRAMED-COMMIT".encodeToByteArray()
+        val realExporter = "V56-REAL-EXPORTER-32-BYTES------".encodeToByteArray()
+        val dek = ByteArray(DatabaseSecretCipher.KEY_BYTES) { (it + 53).toByte() }
+        val cipher = DatabaseSecretCipher(dek)
+
+        // Seed exact base-v56 post-GZE1 / post-v1-anchor crash state:
+        // - all v56 columns encrypted with dek
+        // - MarmotCommitResult.framedCommitBytes still plaintext
+        // - PRAGMA application_id = GZE1
+        // - v1 platform anchor recorded (NO v2 anchor yet)
+        // - aux-db-dek.enc still PENDING
+        val seedDb = openEphemeralForTest(appDir)
+        try {
+            seedRoomAndUser(seedDb, user, roomId)
+            seedDb.rawMarmotCommitResultDao().upsert(
+                MarmotCommitResult(
+                    id = commitId,
+                    userPublicKey = user,
+                    peerKeyPackageEventId = "",
+                    chatRoomId = roomId,
+                    isOneMemberInitialGroupCreation = false,
+                    commitBytes = byteArrayOf(1, 2, 3),
+                    welcomeBytes = null,
+                    groupInfoBytes = null,
+                    framedCommitBytes = leakedFramed,
+                    preCommitExporterSecret = cipher.encryptBytes(
+                        realExporter,
+                        "MarmotCommitResult",
+                        "preCommitExporterSecret",
+                        commitId,
+                    ),
+                ),
+            )
+            seedDb.useWriterConnection { tx ->
+                tx.usePrepared("PRAGMA application_id = ${DatabaseSecretMigration.COMPLETE_APPLICATION_ID_V1}") { it.step() }
+            }
+        } finally {
+            seedDb.close()
+            cipher.destroy()
+        }
+        val v1AnchorId = DatabaseSecretKeyStore.computeMigrationAnchorId(dek)
+        recordMigrationCompleteAnchor(v1AnchorId, dirPath, KeyStoreNames.KEY_NO_AUTH)
+
+        // First verify negative control: wrong PENDING DEK must fail closed before touching any row.
+        val wrongDek = ByteArray(DatabaseSecretCipher.KEY_BYTES) { (it + 99).toByte() }
+        DatabaseSecretKeyStore.write(
+            dir = dirPath,
+            dek = wrongDek,
+            migrationState = DatabaseSecretMigrationState.PENDING,
+            keyName = KeyStoreNames.KEY_NO_AUTH,
+        )
+        val wrongOpen = openPersistent(appDir)
+        try {
+            assertFailsWith<DatabaseSecretDecryptionException> {
+                wrongOpen.marmotCommitResultDao().getMarmotCommitRequestById(commitId)
+            }
+        } finally {
+            wrongOpen.close()
+        }
+
+        // Now install the real PENDING DEK -> must recover cleanly to COMPLETE_V2, encrypt framedCommitBytes, scrub disk.
+        DatabaseSecretKeyStore.write(
+            dir = dirPath,
+            dek = dek,
+            migrationState = DatabaseSecretMigrationState.PENDING,
+            keyName = KeyStoreNames.KEY_NO_AUTH,
+        )
+        val recovered = openPersistent(appDir)
+        try {
+            val row = assertNotNull(recovered.marmotCommitResultDao().getMarmotCommitRequestById(commitId))
+            assertContentEquals(leakedFramed, row.framedCommitBytes)
+            assertContentEquals(realExporter, row.preCommitExporterSecret)
+            val raw = assertNotNull(recovered.rawMarmotCommitResultDao().getMarmotCommitRequestById(commitId))
+            assertTrue(DatabaseSecretCipher.isEncryptedBytes(raw.framedCommitBytes))
+            val loadedAfter = assertNotNull(DatabaseSecretKeyStore.loadExisting(dirPath, KeyStoreNames.KEY_NO_AUTH))
+            assertEquals(DatabaseSecretMigrationState.COMPLETE_V2, loadedAfter.migrationState)
+            loadedAfter.dek.fill(0)
+            assertTrue(
+                isMigrationCompleteAnchored(
+                    DatabaseSecretKeyStore.computeV2MigrationAnchorId(dek),
+                    dirPath,
+                    KeyStoreNames.KEY_NO_AUTH,
+                ),
+            )
+        } finally {
+            recovered.close()
+        }
+        val diskBytes = File(appDir, "aux.db").readBytes() +
+            (File(appDir, "aux.db-wal").takeIf { it.exists() }?.readBytes() ?: ByteArray(0))
+        assertFalse(diskBytes.containsSubarray(leakedFramed), "Recovered framedCommitBytes must be scrubbed from disk")
+    }
 }

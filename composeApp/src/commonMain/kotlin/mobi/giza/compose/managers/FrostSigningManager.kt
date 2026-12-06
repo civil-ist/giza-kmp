@@ -154,23 +154,32 @@ object FrostSigningManager {
     private val logger = Logger.withTag(TAG)
 
     /**
-     * Per-session lock serializing [advance] so two concurrent callers can never race across
-     * signer-set settlement, nonce regeneration, partial-signature generation, and nonce wipe.
+     * Reference-counted per-session lock serializing [advance] so two concurrent callers can never
+     * race across signer-set settlement, nonce regeneration, partial-signature generation, and
+     * nonce wipe, with zero eviction race and bounded memory (only active sessions live in the map).
      */
+    private class SessionLockEntry(
+        val mutex: Mutex = Mutex(),
+        var waiters: Int = 0,
+    )
+
     private val sessionLocksGuard = Mutex()
-    private val sessionLocks = mutableMapOf<String, Mutex>()
+    private val sessionLocks = mutableMapOf<String, SessionLockEntry>()
 
     private suspend fun <T> withSessionLock(sessionId: String, block: suspend () -> T): T {
-        val lock = sessionLocksGuard.withLock {
-            if (sessionLocks.size > 256) {
-                val idleKeys = sessionLocks.entries
-                    .filter { (key, mutex) -> key != sessionId && !mutex.isLocked }
-                    .map { it.key }
-                idleKeys.forEach { sessionLocks.remove(it) }
-            }
-            sessionLocks.getOrPut(sessionId) { Mutex() }
+        val entry = sessionLocksGuard.withLock {
+            sessionLocks.getOrPut(sessionId) { SessionLockEntry() }.also { it.waiters += 1 }
         }
-        return lock.withLock { block() }
+        try {
+            return entry.mutex.withLock { block() }
+        } finally {
+            sessionLocksGuard.withLock {
+                entry.waiters -= 1
+                if (entry.waiters == 0 && sessionLocks[sessionId] === entry) {
+                    sessionLocks.remove(sessionId)
+                }
+            }
+        }
     }
 
     /**
@@ -2984,33 +2993,27 @@ object FrostSigningManager {
      * mind.
      */
     suspend fun resumeAnswered(database: GizaDatabase, localChatRoom: LocalChatRoom) {
-        val resumable = database.frostSigningSessionDao()
-            .getSessionsForChatRoom(localChatRoom.chatRoom.id)
-            .filter { session ->
-                session.stage != FrostSigningStage.COMPLETE &&
+        val sessionIds = database.frostSigningSessionDao()
+            .getSessionIdsForChatRoom(localChatRoom.chatRoom.id)
+        if (sessionIds.isEmpty()) return
+
+        // Enumerate raw session IDs first and authenticate/filter/advance each session inside its
+        // own catch so one tampered/corrupt session fails closed without halting healthy sessions.
+        sessionIds.forEach { sessionId ->
+            try {
+                val session = database.frostSigningSessionDao().getSessionById(sessionId) ?: return@forEach
+                val resumable = session.stage != FrostSigningStage.COMPLETE &&
                     session.stage != FrostSigningStage.FAILED &&
                     (session.signApprovedAt != null ||
                         session.signDeclinedAt != null ||
                         isSigned(database, session))
-            }
-
-        if (resumable.isEmpty()) return
-
-        logger.i(
-            "Resuming ${resumable.size} answered or signed signing session(s) in " +
-                localChatRoom.chatRoom.id
-        )
-
-        // One at a time, and one failing does not stop the rest: [advance]
-        // settles its own session's failure and returns, while integrity errors
-        // fail that session closed without halting other healthy sessions.
-        resumable.forEach { session ->
-            try {
-                advance(database, localChatRoom, session.id)
+                if (resumable) {
+                    advance(database, localChatRoom, session.id)
+                }
             } catch (e: DatabaseSecretDecryptionException) {
-                logger.e("Session ${session.id} failed integrity verification during resume; skipping", e)
+                logger.e("Session $sessionId failed integrity verification during resume; skipping", e)
             } catch (e: DatabaseSecretKeyException) {
-                logger.e("Session ${session.id} failed secret key verification during resume; skipping", e)
+                logger.e("Session $sessionId failed secret key verification during resume; skipping", e)
             }
         }
     }

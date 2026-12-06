@@ -52,9 +52,6 @@ enum class DatabaseSecretMigrationState(val code: Byte) {
     COMPLETE_V2(2),
     ;
 
-    val isComplete: Boolean
-        get() = this == COMPLETE || this == COMPLETE_V2
-
     companion object {
         fun fromCode(code: Byte): DatabaseSecretMigrationState =
             entries.firstOrNull { it.code == code }
