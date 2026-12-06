@@ -116,6 +116,7 @@ object DatabaseSecretKeyStore {
         }
 
         return try {
+            verifyPlatformKeyStoreBeforeRead(dir)
             deserializeAndDecrypt(serialized, keyName)
         } catch (err: DatabaseSecretKeyException) {
             throw err
@@ -316,6 +317,8 @@ object DatabaseSecretKeyStore {
 }
 
 internal expect fun ensurePlatformKeyStorePersisted(keyName: String, dir: Path)
+
+internal expect fun verifyPlatformKeyStoreBeforeRead(dir: Path)
 
 internal expect fun hardenDatabaseKeyDirectory(dir: Path)
 

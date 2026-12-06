@@ -7,11 +7,16 @@ import androidx.sqlite.execSQL
 import com.vitorpamplona.quartz.nip01Core.core.toHexKey
 import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
 import fr.acinq.phoenix.security.JvmKeyStore
+import fr.acinq.phoenix.security.KeyStoreNames
+import fr.acinq.phoenix.security.keyStoreDecryption
+import fr.acinq.phoenix.security.keyStoreEncryption
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.attribute.PosixFilePermissions
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import com.sun.jna.platform.win32.WinBase
 import kotlin.test.AfterTest
 import kotlin.test.Test
@@ -1486,6 +1491,163 @@ class DatabaseSecretEncryptionJvmTest {
         } finally {
             loaded.dek.fill(0)
         }
+    }
+
+    @Test
+    fun `R12 - DesktopKeyStoreBootstrap unlockDurably rejects pre-unlock planted symlinks and initializes salt and keys durably`(): Unit = runBlocking {
+        // 1. Pre-unlock planted symlinks at keystore.properties, keystore.properties.tmp, and
+        //    keystore.properties.durable.tmp MUST fail closed without clobbering decoy targets.
+        for (linkName in listOf(
+            JVM_KEYSTORE_FILE_NAME,
+            JVM_KEYSTORE_UPSTREAM_TEMP_FILE_NAME,
+            JVM_KEYSTORE_DURABLE_TEMP_FILE_NAME,
+        )) {
+            val dir = newDir("giza-r12-preunlock-$linkName")
+            val decoy = File(newDir("giza-r12-preunlock-decoy"), "decoy.txt").apply { writeText("untouched-$linkName") }
+            val link = File(dir, linkName).toPath()
+            Files.createSymbolicLink(link, decoy.toPath())
+
+            assertFailsWith<SecurityException>("Pre-unlock planted symlink at $linkName must be rejected") {
+                DesktopKeyStoreBootstrap.unlockDurably("preunlock-passphrase".toCharArray(), dir)
+            }
+            assertEquals("untouched-$linkName", decoy.readText(), "Planted symlink at $linkName must never clobber decoy")
+        }
+
+        // 2. Clean first-use unlockDurably writes salt + KEY_NO_AUTH + KEY_FOR_PINCODE_V1 via
+        //    writeDatabaseKeyFileDurably (never creating upstream keystore.properties.tmp), and
+        //    both keys work immediately through JvmKeyStore without any further upstream writes.
+        val freshDir = newDir("giza-r12-bootstrap-fresh")
+        val replaced = mutableListOf<String>()
+        jvmDurableReplacerOverrideForTest = object : DurableAtomicReplacer {
+            override fun replaceDurably(
+                dirPath: java.nio.file.Path,
+                tmpPath: java.nio.file.Path,
+                targetPath: java.nio.file.Path,
+            ) {
+                replaced += targetPath.fileName.toString()
+                PosixDurableAtomicReplacer.replaceDurably(dirPath, tmpPath, targetPath)
+            }
+        }
+        try {
+            DesktopKeyStoreBootstrap.unlockDurably("bootstrap-passphrase".toCharArray(), freshDir)
+        } finally {
+            jvmDurableReplacerOverrideForTest = null
+        }
+
+        assertEquals(listOf(JVM_KEYSTORE_FILE_NAME), replaced)
+        assertFalse(File(freshDir, JVM_KEYSTORE_UPSTREAM_TEMP_FILE_NAME).exists())
+        val storeFile = File(freshDir, JVM_KEYSTORE_FILE_NAME)
+        assertTrue(storeFile.isFile)
+        if (Files.getFileStore(storeFile.toPath()).supportsFileAttributeView("posix")) {
+            assertEquals("rw-------", PosixFilePermissions.toString(Files.getPosixFilePermissions(storeFile.toPath())))
+        }
+        val beforeEncryptBytes = storeFile.readBytes()
+        for (keyName in listOf(KeyStoreNames.KEY_NO_AUTH, KeyStoreNames.KEY_FOR_PINCODE_V1)) {
+            val msg = "secret-for-$keyName".encodeToByteArray()
+            val (iv, ct) = keyStoreEncryption(keyName, msg)
+            assertContentEquals(msg, keyStoreDecryption(keyName, iv, ct))
+        }
+        // Because both keys were pre-created durably, upstream JvmKeyStore never rewrote keystore.properties.
+        assertContentEquals(beforeEncryptBytes, storeFile.readBytes())
+    }
+
+    @Test
+    fun `R12 - cold COMPLETE open fails closed when JVM keystore properties or its temp path is a symlink`(): Unit = runBlocking {
+        val appDir = newDir("giza-r12-cold-keystore-symlink")
+        val f = SecretFixture()
+        DesktopKeyStoreBootstrap.unlockDurably("cold-ks-passphrase".toCharArray(), appDir)
+        val db1 = openPersistent(appDir)
+        try {
+            writeAllSecretsThroughPublicDaos(db1, f)
+        } finally {
+            db1.close()
+        }
+
+        // Move real keystore.properties elsewhere and replace it with a symlink pointing to it.
+        val realStore = File(appDir, JVM_KEYSTORE_FILE_NAME)
+        val movedStore = File(newDir("giza-r12-moved-ks"), JVM_KEYSTORE_FILE_NAME)
+        Files.move(realStore.toPath(), movedStore.toPath())
+        Files.createSymbolicLink(realStore.toPath(), movedStore.toPath())
+
+        // Even though the symlink points to a valid keystore.properties and aux-db-dek.enc is
+        // COMPLETE, loadExisting() MUST fail closed on startup before calling keyStoreDecryption.
+        assertFailsWith<DatabaseSecretKeyException> {
+            openPersistent(appDir)
+        }
+
+        // Restore real keystore.properties, then plant a symlink at keystore.properties.tmp.
+        Files.delete(realStore.toPath())
+        Files.move(movedStore.toPath(), realStore.toPath())
+        val tmpLink = File(appDir, JVM_KEYSTORE_UPSTREAM_TEMP_FILE_NAME).toPath()
+        Files.createSymbolicLink(tmpLink, movedStore.toPath())
+        assertFailsWith<DatabaseSecretKeyException> {
+            openPersistent(appDir)
+        }
+        Files.delete(tmpLink)
+
+        // With symlinks removed, cold open succeeds cleanly.
+        val db2 = openPersistent(appDir)
+        try {
+            assertAllSecretsDecryptCleanly(db2, f)
+        } finally {
+            db2.close()
+        }
+    }
+
+    @Test
+    fun `R12 - concurrent KEY_FOR_PINCODE_V1 creation during ensurePlatformKeyStorePersisted is serialized without losing updates`(): Unit = runBlocking {
+        val appDir = newDir("giza-r12-concurrent-ks")
+        val dirPath = appDir.absolutePath.toPath()
+        // Unlock via raw JvmKeyStore so KEY_FOR_PINCODE_V1 does not exist yet on disk.
+        JvmKeyStore.unlock("concurrent-ks-passphrase".toCharArray(), appDir)
+
+        val insideSnapshot = CountDownLatch(1)
+        val concurrentDone = CountDownLatch(1)
+        val concurrentCiphertext = AtomicReference<Pair<ByteArray, ByteArray>>()
+        val concurrentError = AtomicReference<Throwable?>()
+        val concurrentPayload = "pincode-secret-must-not-be-lost".encodeToByteArray()
+
+        val writerThread = Thread {
+            try {
+                // Wait until ensurePlatformKeyStorePersisted has already snapshotted keystore.properties
+                // and is about to run writeDatabaseKeyFileDurably.
+                assertTrue(insideSnapshot.await(10, TimeUnit.SECONDS))
+                // Because ensurePlatformKeyStorePersisted holds synchronized(JvmKeyStore), this call
+                // must block until the durable replace finishes, then write KEY_FOR_PINCODE_V1 safely.
+                concurrentCiphertext.set(keyStoreEncryption(KeyStoreNames.KEY_FOR_PINCODE_V1, concurrentPayload))
+            } catch (t: Throwable) {
+                concurrentError.set(t)
+            } finally {
+                concurrentDone.countDown()
+            }
+        }
+        writerThread.start()
+
+        onBeforeKeystoreDurableReplaceForTest = {
+            insideSnapshot.countDown()
+            // Briefly yield while still holding JvmKeyStore's monitor so writerThread actually
+            // contends on synchronized(JvmKeyStore) before writeDatabaseKeyFileDurably completes.
+            Thread.sleep(150)
+        }
+        try {
+            ensurePlatformKeyStorePersisted(KeyStoreNames.KEY_NO_AUTH, dirPath)
+        } finally {
+            onBeforeKeystoreDurableReplaceForTest = null
+        }
+
+        assertTrue(concurrentDone.await(10, TimeUnit.SECONDS), "Concurrent KEY_FOR_PINCODE_V1 thread did not finish")
+        val err = concurrentError.get()
+        if (err != null) throw AssertionError("Concurrent KEY_FOR_PINCODE_V1 thread failed", err)
+
+        val (pinIv, pinCt) = requireNotNull(concurrentCiphertext.get())
+        // Re-lock and re-unlock from disk to prove KEY_FOR_PINCODE_V1 survived in keystore.properties!
+        JvmKeyStore.lock()
+        JvmKeyStore.unlock("concurrent-ks-passphrase".toCharArray(), appDir)
+        assertContentEquals(
+            concurrentPayload,
+            keyStoreDecryption(KeyStoreNames.KEY_FOR_PINCODE_V1, pinIv, pinCt),
+            "KEY_FOR_PINCODE_V1 update must survive concurrent ensurePlatformKeyStorePersisted",
+        )
     }
 
     @Test

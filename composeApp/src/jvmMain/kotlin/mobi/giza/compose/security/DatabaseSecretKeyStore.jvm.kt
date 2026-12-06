@@ -6,21 +6,36 @@ import com.sun.jna.platform.win32.WinDef
 import com.vitorpamplona.crypto.random.RandomInstance
 import fr.acinq.bitcoin.crypto.Digest
 import fr.acinq.bitcoin.crypto.hmac
+import fr.acinq.phoenix.security.JvmKeyStore
+import fr.acinq.phoenix.security.KeyStoreNames
 import fr.acinq.phoenix.security.keyStoreDecryption
 import fr.acinq.phoenix.security.keyStoreEncryption
 import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import java.nio.ByteBuffer
+import java.nio.CharBuffer
 import java.nio.channels.FileChannel
+import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.NoSuchFileException
 import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
+import java.security.KeyStoreException
+import java.security.SecureRandom
+import java.util.Base64
 import java.util.Properties
+import javax.crypto.AEADBadTagException
+import javax.crypto.Cipher
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.SecretKeySpec
 import okio.Buffer
 import okio.Path
+import okio.Path.Companion.toPath
+import org.bouncycastle.crypto.generators.Argon2BytesGenerator
+import org.bouncycastle.crypto.params.Argon2Parameters
 
 internal const val JVM_KEYSTORE_FILE_NAME: String = "keystore.properties"
 internal const val JVM_KEYSTORE_UPSTREAM_TEMP_FILE_NAME: String = "keystore.properties.tmp"
@@ -38,6 +53,19 @@ private const val ANCHOR_TAG_BYTES: Int = 32
 private const val ANCHOR_MAX_IV_BYTES: Int = 64
 private const val ANCHOR_MAX_CIPHERTEXT_BYTES: Int = 65536
 private val ANCHOR_ID_REGEX = Regex("^[0-9a-f]{32}$")
+
+private const val KEYSTORE_STORE_VERSION: String = "1"
+private const val KEYSTORE_KEY_BYTES: Int = 32
+private const val KEYSTORE_IV_BYTES: Int = 16
+private const val KEYSTORE_SALT_BYTES: Int = 16
+private const val KEYSTORE_GCM_TAG_BITS: Int = 128
+private const val KEYSTORE_ARGON2_MEMORY_KIB: Int = 65536
+private const val KEYSTORE_ARGON2_ITERATIONS: Int = 3
+private const val KEYSTORE_ARGON2_PARALLELISM: Int = 1
+private val KEYSTORE_SUPPORTED_KEYS: List<String> = listOf(
+    KeyStoreNames.KEY_NO_AUTH,
+    KeyStoreNames.KEY_FOR_PINCODE_V1,
+)
 
 /**
  * Abstraction for crash-durable atomic same-directory file replacement so POSIX (`ATOMIC_MOVE` +
@@ -100,71 +128,228 @@ private fun defaultJvmDurableReplacer(): DurableAtomicReplacer {
 
 internal var jvmDurableReplacerOverrideForTest: DurableAtomicReplacer? = null
 
+internal var onBeforeKeystoreDurableReplaceForTest: (() -> Unit)? = null
+
+/**
+ * Crash-durable, symlink-safe desktop entry point for unlocking `JvmKeyStore`.
+ *
+ * Pinned `JvmKeyStore.writeStore` creates `keystore.properties.tmp` via `outputStream()` and moves
+ * it with plain `Files.move(REPLACE_EXISTING)` (no `NOFOLLOW_LINKS`, `0600`, `fsync`, `ATOMIC_MOVE`,
+ * parent-dir `fsync`, or Win32 `MOVEFILE_WRITE_THROUGH`). By pre-initializing `keystore.properties`
+ * (salt + wrapped `KEY_NO_AUTH` and `KEY_FOR_PINCODE_V1` entries) via [writeDatabaseKeyFileDurably]
+ * under `synchronized(JvmKeyStore)` BEFORE calling `JvmKeyStore.unlock(passphrase, appDir)`:
+ * - `keystore.properties` and its temp paths are verified non-symlinks before any file open.
+ * - First-use salt AND data-key writes both go exclusively through our no-follow, mode-`0600`,
+ *   crash-durable atomic replacement path, so upstream `JvmKeyStore.writeStore` / `keystore.properties.tmp`
+ *   is never touched on desktop startup or key creation.
+ */
+object DesktopKeyStoreBootstrap {
+    private val secureRandom = SecureRandom()
+
+    fun unlockDurably(passphrase: CharArray, appDir: File) {
+        require(passphrase.isNotEmpty()) { "passphrase must not be empty" }
+        val dir = appDir.absolutePath.toPath()
+        synchronized(JvmKeyStore) {
+            verifyJvmKeyStorePathsLocked(dir)
+
+            val storePath = dir.resolve(JVM_KEYSTORE_FILE_NAME)
+            val existingBytes = readDatabaseKeyFileNoFollow(storePath)
+            val props = Properties()
+            if (existingBytes != null) {
+                if (existingBytes.isEmpty()) {
+                    throw DatabaseSecretKeyException("$JVM_KEYSTORE_FILE_NAME is empty")
+                }
+                ByteArrayInputStream(existingBytes).use { props.load(it) }
+            }
+
+            check(props.getProperty("salt") != null || props.keys.none { "$it".startsWith("key.") }) {
+                "key store at $storePath has key material but no salt; refusing to overwrite it"
+            }
+
+            var modified = false
+            val saltBytes = props.getProperty("salt")
+                ?.let { Base64.getDecoder().decode(it) }
+                ?: ByteArray(KEYSTORE_SALT_BYTES).also { freshSalt ->
+                    secureRandom.nextBytes(freshSalt)
+                    props.setProperty("version", KEYSTORE_STORE_VERSION)
+                    props.setProperty("kdf", "argon2id")
+                    props.setProperty("argon2.memoryKiB", KEYSTORE_ARGON2_MEMORY_KIB.toString())
+                    props.setProperty("argon2.iterations", KEYSTORE_ARGON2_ITERATIONS.toString())
+                    props.setProperty("argon2.parallelism", KEYSTORE_ARGON2_PARALLELISM.toString())
+                    props.setProperty("salt", Base64.getEncoder().encodeToString(freshSalt))
+                    modified = true
+                }
+
+            val missingKeys = KEYSTORE_SUPPORTED_KEYS.filter { name ->
+                props.getProperty("key.$name.iv").isNullOrBlank() ||
+                    props.getProperty("key.$name.wrapped").isNullOrBlank()
+            }
+
+            if (missingKeys.isNotEmpty()) {
+                val kek = deriveJvmKek(passphrase, saltBytes, props)
+                try {
+                    // If the store already has any wrapped key, verify the passphrase unwraps it
+                    // before adding missing keys so a wrong passphrase never writes mismatched key
+                    // material into keystore.properties.
+                    val existingKey = KEYSTORE_SUPPORTED_KEYS.firstOrNull { name ->
+                        !props.getProperty("key.$name.iv").isNullOrBlank() &&
+                            !props.getProperty("key.$name.wrapped").isNullOrBlank()
+                    }
+                    if (existingKey != null) {
+                        val existingIv = Base64.getDecoder().decode(props.getProperty("key.$existingKey.iv"))
+                        val existingWrapped = Base64.getDecoder().decode(props.getProperty("key.$existingKey.wrapped"))
+                        val unwrapped = try {
+                            aesGcmCipher(Cipher.DECRYPT_MODE, kek, existingIv).doFinal(existingWrapped)
+                        } catch (err: AEADBadTagException) {
+                            throw KeyStoreException("wrong passphrase, or the key store is corrupt").initCause(err) as KeyStoreException
+                        }
+                        unwrapped.fill(0)
+                    }
+
+                    for (keyName in missingKeys) {
+                        val dek = ByteArray(KEYSTORE_KEY_BYTES).also(secureRandom::nextBytes)
+                        val iv = ByteArray(KEYSTORE_IV_BYTES).also(secureRandom::nextBytes)
+                        try {
+                            val wrapped = aesGcmCipher(Cipher.ENCRYPT_MODE, kek, iv).doFinal(dek)
+                            props.setProperty("key.$keyName.iv", Base64.getEncoder().encodeToString(iv))
+                            props.setProperty("key.$keyName.wrapped", Base64.getEncoder().encodeToString(wrapped))
+                            modified = true
+                        } finally {
+                            dek.fill(0)
+                        }
+                    }
+                } finally {
+                    kek.fill(0)
+                }
+            }
+
+            if (modified) {
+                val out = ByteArrayOutputStream()
+                props.store(out, "phoenix jvm key store -- see JvmKeyStore.kt")
+                val serialized = out.toByteArray()
+                writeDatabaseKeyFileDurably(
+                    dir = dir,
+                    fileName = JVM_KEYSTORE_FILE_NAME,
+                    temporaryFileName = JVM_KEYSTORE_DURABLE_TEMP_FILE_NAME,
+                    bytes = serialized,
+                )
+                hardenDatabaseKeyFile(storePath)
+                val readBack = readDatabaseKeyFileNoFollow(storePath)
+                    ?: throw DatabaseSecretKeyException("$JVM_KEYSTORE_FILE_NAME missing after durable bootstrap")
+                if (!readBack.contentEquals(serialized)) {
+                    throw DatabaseSecretKeyException("$JVM_KEYSTORE_FILE_NAME durable bootstrap verification failed")
+                }
+            }
+
+            // Salt (and both supported keys) are now durably on disk, so JvmKeyStore.unlock only
+            // reads keystore.properties and never touches keystore.properties.tmp.
+            JvmKeyStore.unlock(passphrase, appDir)
+        }
+    }
+
+    private fun deriveJvmKek(passphrase: CharArray, salt: ByteArray, props: Properties): ByteArray {
+        val params = Argon2Parameters.Builder(Argon2Parameters.ARGON2_id)
+            .withVersion(Argon2Parameters.ARGON2_VERSION_13)
+            .withSalt(salt)
+            .withMemoryAsKB(props.getProperty("argon2.memoryKiB")?.toInt() ?: KEYSTORE_ARGON2_MEMORY_KIB)
+            .withIterations(props.getProperty("argon2.iterations")?.toInt() ?: KEYSTORE_ARGON2_ITERATIONS)
+            .withParallelism(props.getProperty("argon2.parallelism")?.toInt() ?: KEYSTORE_ARGON2_PARALLELISM)
+            .build()
+        val encoded = StandardCharsets.UTF_8.encode(CharBuffer.wrap(passphrase))
+        val passBytes = ByteArray(encoded.remaining()).also { encoded.get(it) }
+        try {
+            return ByteArray(KEYSTORE_KEY_BYTES).also { out ->
+                Argon2BytesGenerator().apply { init(params) }.generateBytes(passBytes, out)
+            }
+        } finally {
+            passBytes.fill(0)
+        }
+    }
+
+    private fun aesGcmCipher(mode: Int, key: ByteArray, iv: ByteArray): Cipher =
+        Cipher.getInstance("AES/GCM/NoPadding").apply {
+            init(mode, SecretKeySpec(key, "AES"), GCMParameterSpec(KEYSTORE_GCM_TAG_BITS, iv))
+        }
+}
+
+private fun verifyJvmKeyStorePathsLocked(dir: Path) {
+    hardenDatabaseKeyDirectory(dir)
+    verifyDatabaseKeyFileBeforeRead(dir.resolve(JVM_KEYSTORE_FILE_NAME))
+    verifyDatabaseKeyFileBeforeRead(dir.resolve(JVM_KEYSTORE_UPSTREAM_TEMP_FILE_NAME))
+    verifyDatabaseKeyFileBeforeRead(dir.resolve(JVM_KEYSTORE_DURABLE_TEMP_FILE_NAME))
+}
+
+internal actual fun verifyPlatformKeyStoreBeforeRead(dir: Path) {
+    try {
+        synchronized(JvmKeyStore) {
+            verifyJvmKeyStorePathsLocked(dir)
+        }
+    } catch (err: DatabaseSecretKeyException) {
+        throw err
+    } catch (err: Exception) {
+        throw DatabaseSecretKeyException("JVM wrapping-key store validation failed", err)
+    }
+}
+
 /**
  * Hardens and crash-durably persists `JvmKeyStore`'s `keystore.properties` wrapping-key file
- * BEFORE any dependent `aux-db-dek.enc`, `aux-db-migration.anchor`, or encrypted SQLite commit.
+ * under `synchronized(JvmKeyStore)` BEFORE any dependent `aux-db-dek.enc`,
+ * `aux-db-migration.anchor`, or encrypted SQLite commit.
  *
- * Pinned `JvmKeyStore.writeStore` uses a plain `Files.move(REPLACE_EXISTING)` without `fsync`,
- * `ATOMIC_MOVE`, parent-directory `fsync`, or Win32 `MOVEFILE_WRITE_THROUGH`. This hook:
- * 1. Rejects symlinks on [dir], `keystore.properties`, `keystore.properties.tmp`, and the
- *    durable temp path before `JvmKeyStore` can touch them.
- * 2. Ensures the wrapping key for [keyName] is created and round-trip verified via a probe.
- * 3. Reads `keystore.properties` without following symlinks, verifies `salt`, `key.<keyName>.iv`,
- *    and `key.<keyName>.wrapped` are present, and re-persists it through
- *    [writeDatabaseKeyFileDurably] (`NOFOLLOW_LINKS`, `0600`, `fsync`, strictly atomic
- *    `ATOMIC_MOVE` + parent-dir `fsync` on POSIX or `MoveFileExW(MOVEFILE_REPLACE_EXISTING |
- *    MOVEFILE_WRITE_THROUGH)` on Windows) with read-back + decrypt verification.
+ * Holding `JvmKeyStore`'s monitor across probe -> snapshot -> durable replace serializes against
+ * concurrent `JvmKeyStore` key creations (e.g. `KEY_FOR_PINCODE_V1`) so no update can be lost.
  */
 internal actual fun ensurePlatformKeyStorePersisted(keyName: String, dir: Path) {
     try {
-        hardenDatabaseKeyDirectory(dir)
-        val storePath = dir.resolve(JVM_KEYSTORE_FILE_NAME)
-        verifyDatabaseKeyFileBeforeRead(storePath)
-        verifyDatabaseKeyFileBeforeRead(dir.resolve(JVM_KEYSTORE_UPSTREAM_TEMP_FILE_NAME))
-        verifyDatabaseKeyFileBeforeRead(dir.resolve(JVM_KEYSTORE_DURABLE_TEMP_FILE_NAME))
+        synchronized(JvmKeyStore) {
+            verifyJvmKeyStorePathsLocked(dir)
+            val storePath = dir.resolve(JVM_KEYSTORE_FILE_NAME)
 
-        val probe = byteArrayOf(0x5A, 0x3C, 0x1E, 0x7F)
-        val (probeIv, probeCiphertext) = keyStoreEncryption(keyName, probe)
-        val preDecrypted = keyStoreDecryption(keyName, probeIv, probeCiphertext)
-        if (!constantTimeEqualsBytes(preDecrypted, probe)) {
-            throw DatabaseSecretKeyException("JVM wrapping key probe round-trip verification failed")
-        }
+            val probe = byteArrayOf(0x5A, 0x3C, 0x1E, 0x7F)
+            val (probeIv, probeCiphertext) = keyStoreEncryption(keyName, probe)
+            val preDecrypted = keyStoreDecryption(keyName, probeIv, probeCiphertext)
+            if (!constantTimeEqualsBytes(preDecrypted, probe)) {
+                throw DatabaseSecretKeyException("JVM wrapping key probe round-trip verification failed")
+            }
 
-        val storeBytes = readDatabaseKeyFileNoFollow(storePath)
-            ?: throw DatabaseSecretKeyException(
-                "Expected $JVM_KEYSTORE_FILE_NAME in database key directory before persisting DEK",
+            val storeBytes = readDatabaseKeyFileNoFollow(storePath)
+                ?: throw DatabaseSecretKeyException(
+                    "Expected $JVM_KEYSTORE_FILE_NAME in database key directory before persisting DEK",
+                )
+            if (storeBytes.isEmpty()) {
+                throw DatabaseSecretKeyException("$JVM_KEYSTORE_FILE_NAME is empty")
+            }
+            val props = Properties().apply {
+                ByteArrayInputStream(storeBytes).use { load(it) }
+            }
+            if (
+                props.getProperty("salt").isNullOrBlank() ||
+                props.getProperty("key.$keyName.iv").isNullOrBlank() ||
+                props.getProperty("key.$keyName.wrapped").isNullOrBlank()
+            ) {
+                throw DatabaseSecretKeyException(
+                    "$JVM_KEYSTORE_FILE_NAME is missing required salt or wrapped key entry for $keyName",
+                )
+            }
+
+            onBeforeKeystoreDurableReplaceForTest?.invoke()
+
+            writeDatabaseKeyFileDurably(
+                dir = dir,
+                fileName = JVM_KEYSTORE_FILE_NAME,
+                temporaryFileName = JVM_KEYSTORE_DURABLE_TEMP_FILE_NAME,
+                bytes = storeBytes,
             )
-        if (storeBytes.isEmpty()) {
-            throw DatabaseSecretKeyException("$JVM_KEYSTORE_FILE_NAME is empty")
-        }
-        val props = Properties().apply {
-            ByteArrayInputStream(storeBytes).use { load(it) }
-        }
-        if (
-            props.getProperty("salt").isNullOrBlank() ||
-            props.getProperty("key.$keyName.iv").isNullOrBlank() ||
-            props.getProperty("key.$keyName.wrapped").isNullOrBlank()
-        ) {
-            throw DatabaseSecretKeyException(
-                "$JVM_KEYSTORE_FILE_NAME is missing required salt or wrapped key entry for $keyName",
-            )
-        }
-
-        writeDatabaseKeyFileDurably(
-            dir = dir,
-            fileName = JVM_KEYSTORE_FILE_NAME,
-            temporaryFileName = JVM_KEYSTORE_DURABLE_TEMP_FILE_NAME,
-            bytes = storeBytes,
-        )
-        hardenDatabaseKeyFile(storePath)
-        val readBack = readDatabaseKeyFileNoFollow(storePath)
-            ?: throw DatabaseSecretKeyException("$JVM_KEYSTORE_FILE_NAME missing after durable write")
-        if (!readBack.contentEquals(storeBytes)) {
-            throw DatabaseSecretKeyException("$JVM_KEYSTORE_FILE_NAME durable write verification failed")
-        }
-        val postDecrypted = keyStoreDecryption(keyName, probeIv, probeCiphertext)
-        if (!constantTimeEqualsBytes(postDecrypted, probe)) {
-            throw DatabaseSecretKeyException("JVM wrapping key post-durable-write verification failed")
+            hardenDatabaseKeyFile(storePath)
+            val readBack = readDatabaseKeyFileNoFollow(storePath)
+                ?: throw DatabaseSecretKeyException("$JVM_KEYSTORE_FILE_NAME missing after durable write")
+            if (!readBack.contentEquals(storeBytes)) {
+                throw DatabaseSecretKeyException("$JVM_KEYSTORE_FILE_NAME durable write verification failed")
+            }
+            val postDecrypted = keyStoreDecryption(keyName, probeIv, probeCiphertext)
+            if (!constantTimeEqualsBytes(postDecrypted, probe)) {
+                throw DatabaseSecretKeyException("JVM wrapping key post-durable-write verification failed")
+            }
         }
     } catch (err: DatabaseSecretKeyException) {
         throw err
@@ -355,6 +540,7 @@ internal actual fun isMigrationCompleteAnchored(anchorId: String, dir: Path, key
 }
 
 private fun readAnchoredSetOrEmpty(dir: Path, keyName: String): Set<String> {
+    verifyPlatformKeyStoreBeforeRead(dir)
     val file = dir.resolve(JVM_MIGRATION_ANCHOR_FILE_NAME)
     val serialized = readDatabaseKeyFileNoFollow(file) ?: return emptySet()
     if (serialized.isEmpty()) {

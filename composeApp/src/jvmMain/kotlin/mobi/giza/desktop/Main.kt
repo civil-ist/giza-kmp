@@ -53,6 +53,7 @@ import java.awt.SystemTray
 import mobi.giza.compose.GizaRuntime
 import mobi.giza.compose.PlatformContext
 import mobi.giza.compose.defaultGizaDir
+import mobi.giza.compose.security.DesktopKeyStoreBootstrap
 import mobi.giza.compose.security.DesktopStoragePermissions
 import mobi.giza.compose.resources.Res
 import mobi.giza.compose.resources.app_name
@@ -228,7 +229,7 @@ private fun PassphraseGate(appDir: File, onUnlocked: () -> Unit) {
                 runCatching {
                     val chars = passphrase.toCharArray()
                     try {
-                        JvmKeyStore.unlock(chars, appDir)
+                        DesktopKeyStoreBootstrap.unlockDurably(chars, appDir)
                     } finally {
                         chars.fill(' ')
                     }

@@ -42,6 +42,8 @@ internal actual fun ensurePlatformKeyStorePersisted(keyName: String, dir: Path) 
     IosStorageHardening.ensureKeychainKeyPersisted(keyName)
 }
 
+internal actual fun verifyPlatformKeyStoreBeforeRead(dir: Path) = Unit
+
 @OptIn(ExperimentalForeignApi::class)
 internal actual fun hardenDatabaseKeyDirectory(dir: Path) {
     val dirPath = dir.toString()

@@ -168,6 +168,10 @@ kotlin {
             // Native Win32 Kernel32.MoveFileExW(MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)
             // for crash-durable atomic DEK and migration-anchor replacement on Windows desktop.
             implementation(libs.jna.platform)
+            // Argon2id KDF matching pinned JvmKeyStore so DesktopKeyStoreBootstrap can durably
+            // initialize keystore.properties (salt + wrapped keys) via no-follow atomic writes
+            // before JvmKeyStore.unlock runs.
+            implementation(libs.bouncycastle.prov)
 
             // The jvm counterpart to sqldelight-android-driver / -native-driver above.
             implementation(libs.sqldelight.sqlite.driver)
