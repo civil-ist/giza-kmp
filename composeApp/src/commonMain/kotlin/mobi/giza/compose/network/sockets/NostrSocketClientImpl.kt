@@ -16,7 +16,6 @@ import kotlinx.coroutines.IO
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -37,6 +36,7 @@ import okio.use
 import kotlin.concurrent.Volatile
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.cancellation.CancellationException
+import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 import kotlin.uuid.ExperimentalUuidApi
 import kotlin.uuid.Uuid
@@ -72,19 +72,35 @@ internal class NostrSocketClientImpl(
     }
 
     /** Outcome of a connect attempt, so the caller can tell a first connect from a repair. */
-    private enum class ConnectOutcome { ALREADY_CONNECTED, OPENED, REOPENED }
+    private enum class ConnectOutcome { ALREADY_CONNECTED, OPENED, REOPENED, ABORTED_CLOSED }
 
     private data class QueuedInboundMessage(
         val message: NostrIncomingMessage,
         val lease: RelayInboundByteBudget.Lease,
     )
 
+    private data class CloseSnapshot(
+        val session: WebSocketSession?,
+        val receiverJob: Job?,
+        val reconnectJob: Job?,
+        val dispatcherJob: Job?,
+        val drained: List<QueuedInboundMessage>,
+    )
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val inboundDispatchScope = CoroutineScope(SupervisorJob() + inboundDispatchContext)
 
+    /**
+     * Strict lock hierarchy: [lifecycleMutex] -> [wsMutex] -> [queueMutex].
+     * [lifecycleMutex] serializes full [close] teardown (including joining old receiver/dispatcher
+     * jobs) against [ensureSocketConnectionOrThrow] and automatic reconnects.
+     */
+    private val lifecycleMutex = Mutex()
     private val wsMutex = Mutex()
+    @Volatile
     private var wsSession: WebSocketSession? = null
     private var wsReceiverJob: Job? = null
+    @Volatile
     private var reconnectJob: Job? = null
 
     /** Consecutive failed reconnect attempts; reset the moment a session is established. */
@@ -121,6 +137,18 @@ internal class NostrSocketClientImpl(
     /** Test hook invoked after creating and registering a LAZY dispatcher and before calling `start()`. */
     internal var beforeDispatcherStartForTest: (suspend (Long) -> Unit)? = null
 
+    /** Optional test opener replacing `httpClient.webSocketSession(urlString)` for deterministic lifecycle tests. */
+    internal var sessionOpenerForTest: (suspend (String) -> WebSocketSession)? = null
+
+    /** Optional test override for automatic reconnect delay. */
+    internal var reconnectDelayOverrideForTest: Duration? = null
+
+    /** Optional test hook invoked in automatic reconnect after checking `!closedByClient` and before connecting. */
+    internal var beforeReconnectAttemptForTest: (suspend () -> Unit)? = null
+
+    /** Optional test hook invoked inside [close] right before joining the cancelled receiver job. */
+    internal var beforeReceiverJoinForTest: (suspend () -> Unit)? = null
+
     /** Monotonic session epoch bumped on every open/drop/close to fence stale receivers from enqueuing pre-close frames. */
     @Volatile
     private var connectionEpoch: Long = 0L
@@ -144,6 +172,13 @@ internal class NostrSocketClientImpl(
     override val incomingMessages: SharedFlow<NostrIncomingMessage> = _incomingMessages.asSharedFlow()
 
     internal fun currentConnectionEpochForTest(): Long = connectionEpoch
+
+    internal fun isSessionActiveForTest(): Boolean = isSessionActive()
+
+    internal fun isClosedByClientForTest(): Boolean = closedByClient
+
+    internal suspend fun attemptReconnectForTest(): Boolean =
+        connectInternal(isReconnect = true) != ConnectOutcome.ABORTED_CLOSED
 
     internal fun reopenForTest() {
         connectionEpoch += 1L
@@ -199,46 +234,70 @@ internal class NostrSocketClientImpl(
 
     override suspend fun ensureSocketConnectionOrThrow() {
         if (isSessionActive()) return
+        connectInternal(isReconnect = false)
+    }
 
-        val outcome = wsMutex.withLock {
-            // Asking for the socket is asking for it to stay up: clear the flag close()
-            // set so a drop after this point reconnects again.
-            closedByClient = false
-
-            if (isSessionActive()) {
-                ConnectOutcome.ALREADY_CONNECTED
-            } else {
-                wsSession = openSession()
-                // Assigned BEFORE the post-connect handshake below, because sendMESSAGE
-                // writes to `wsSession` rather than to the session it was handed — the
-                // compression REQ used to go to the previous (usually null) session and
-                // was silently dropped.
-                if (incomingCompressionEnabled) {
-                    val id = Uuid.generateV4().toHexDashString()
-                    sendMESSAGE(
-                        text = """["REQ","$id",{"cache":["set_primal_protocol",{"compression":"zlib"}]}]""",
-                        ensureSessionBeforeSend = false,
-                    )
+    private suspend fun connectInternal(isReconnect: Boolean): ConnectOutcome {
+        val outcome = lifecycleMutex.withLock {
+            wsMutex.withLock {
+                if (isReconnect) {
+                    if (!autoReconnect || closedByClient) {
+                        return@withLock ConnectOutcome.ABORTED_CLOSED
+                    }
+                } else {
+                    // Asking for the socket is asking for it to stay up: clear the flag close()
+                    // set so a drop after this point reconnects again.
+                    closedByClient = false
                 }
 
-                val reopened = hasConnected
-                hasConnected = true
-                reconnectAttempts = 0
-                if (reopened) ConnectOutcome.REOPENED else ConnectOutcome.OPENED
+                if (isSessionActive()) {
+                    if (isReconnect) {
+                        reconnectJob = null
+                    }
+                    ConnectOutcome.ALREADY_CONNECTED
+                } else {
+                    wsSession = openSession()
+                    // Assigned BEFORE the post-connect handshake below, because sendMESSAGE
+                    // writes to `wsSession` rather than to the session it was handed — the
+                    // compression REQ used to go to the previous (usually null) session and
+                    // was silently dropped.
+                    if (incomingCompressionEnabled) {
+                        val id = Uuid.generateV4().toHexDashString()
+                        sendMESSAGE(
+                            text = """["REQ","$id",{"cache":["set_primal_protocol",{"compression":"zlib"}]}]""",
+                            ensureSessionBeforeSend = false,
+                        )
+                    }
+
+                    if (isReconnect) {
+                        reconnectJob = null
+                    } else {
+                        reconnectJob?.cancel()
+                        reconnectJob = null
+                    }
+
+                    val reopened = hasConnected
+                    hasConnected = true
+                    reconnectAttempts = 0
+                    if (reopened) ConnectOutcome.REOPENED else ConnectOutcome.OPENED
+                }
             }
         }
 
-        if (outcome == ConnectOutcome.ALREADY_CONNECTED) return
+        if (outcome == ConnectOutcome.ALREADY_CONNECTED || outcome == ConnectOutcome.ABORTED_CLOSED) {
+            return outcome
+        }
 
-        // Fired outside the lock. A callback that turns around and sends on this socket
-        // would otherwise queue behind a mutex the caller still holds.
+        // Fired outside the locks. A callback that turns around and sends or closes on this
+        // socket would otherwise queue behind a mutex the caller still holds.
         onSocketConnectionOpened?.invoke(socketUrl)
         if (outcome == ConnectOutcome.REOPENED) onSocketConnectionReopened?.invoke(socketUrl)
+        return outcome
     }
 
     private fun isSessionActive() = wsSession?.isActive == true
 
-    /** Opens a session and starts its receiver. Call with [wsMutex] held. */
+    /** Opens a session and starts its receiver. Call with [lifecycleMutex] and [wsMutex] held. */
     private suspend fun openSession(): WebSocketSession {
         if (!RelayUrlSecurity.isAllowedRelayUrl(socketUrl)) {
             val error = IllegalArgumentException("Insecure or invalid relay URL rejected: $socketUrl")
@@ -248,7 +307,14 @@ internal class NostrSocketClientImpl(
         }
         return try {
             val sessionEpoch = ++connectionEpoch
-            httpClient.webSocketSession(urlString = socketUrl).apply { launchWebSocketReceiver(sessionEpoch) }
+            val opener = sessionOpenerForTest ?: { url -> httpClient.webSocketSession(urlString = url) }
+            opener(socketUrl).apply { launchWebSocketReceiver(sessionEpoch) }
+        } catch (error: CancellationException) {
+            connectionEpoch += 1L
+            wsReceiverJob?.cancel()
+            wsReceiverJob = null
+            wsSession = null
+            throw error
         } catch (error: Exception) {
             logger.w("NostrSocketClient::openSession($socketUrl) failed.", error)
             connectionEpoch += 1L
@@ -256,7 +322,7 @@ internal class NostrSocketClientImpl(
             wsReceiverJob = null
             wsSession = null
             onSocketConnectionClosed?.invoke(socketUrl, error)
-            scheduleReconnect()
+            scheduleReconnectLocked()
             throw mobi.giza.compose.exceptions.NetworkException(cause = error)
         }
     }
@@ -379,14 +445,21 @@ internal class NostrSocketClientImpl(
      * stayed failed, and the only reason that was survivable is that every subscription was
      * short and the next queued request opened a fresh socket on its way out.
      */
-    private fun scheduleReconnect() {
-        if (!autoReconnect || closedByClient) return
+    private suspend fun scheduleReconnect() {
+        wsMutex.withLock {
+            scheduleReconnectLocked()
+        }
+    }
+
+    /** Call with [wsMutex] held. */
+    private fun scheduleReconnectLocked() {
+        if (!autoReconnect || closedByClient || isSessionActive()) return
         if (reconnectJob?.isActive == true) return
 
         reconnectJob = scope.launch {
             while (isActive && autoReconnect && !closedByClient) {
                 val attempt = ++reconnectAttempts
-                val wait = reconnectDelay(
+                val wait = reconnectDelayOverrideForTest ?: reconnectDelay(
                     attempt = attempt,
                     initialDelay = INITIAL_RECONNECT_DELAY,
                     maxDelay = MAX_RECONNECT_DELAY,
@@ -396,9 +469,18 @@ internal class NostrSocketClientImpl(
                 delay(wait)
 
                 if (!autoReconnect || closedByClient) return@launch
+                beforeReconnectAttemptForTest?.invoke()
 
-                val reconnected = runCatching { ensureSocketConnectionOrThrow() }
-                if (reconnected.isSuccess) {
+                val reconnected = runCatching { connectInternal(isReconnect = true) }
+                val failure = reconnected.exceptionOrNull()
+                if (failure is CancellationException) {
+                    throw failure
+                }
+                val outcome = reconnected.getOrNull()
+                if (outcome != null) {
+                    if (outcome == ConnectOutcome.ABORTED_CLOSED) {
+                        return@launch
+                    }
                     logger.i { "Reconnected to $socketUrl after $attempt attempt(s)" }
                     return@launch
                 }
@@ -407,48 +489,68 @@ internal class NostrSocketClientImpl(
     }
 
     override suspend fun close() {
-        val (session, receiverJob) = wsMutex.withLock {
-            closedByClient = true
-            connectionEpoch += 1L
-            val current = wsSession
-            wsSession = null
-            val receiver = wsReceiverJob
-            wsReceiverJob = null
-            current to receiver
-        }
-
-        // Cancel and join the old WebSocket receiver so a receiver already inside NonCancellable
-        // handoff cannot outlive close() or race a subsequent reopen.
-        receiverJob?.cancelAndJoin()
-
-        val (dispatcherJob, drained) = withContext(NonCancellable) {
-            queueMutex.withLock {
-                inboundDispatcherGeneration += 1L
-                dispatcherRunning = false
-                val job = inboundDispatcherJob.also { inboundDispatcherJob = null }
-                val pending = buildList(pendingInbound.size) {
-                    while (pendingInbound.isNotEmpty()) add(pendingInbound.removeFirst())
-                }
-                job to pending
-            }
-        }
-        withContext(NonCancellable) {
-            for (item in drained) {
-                item.lease.release()
-            }
-        }
-        dispatcherJob?.cancelAndJoin()
-
+        // Cancel any in-flight automatic reconnect immediately so a slow connect attempt
+        // holding lifecycleMutex unwinds promptly instead of delaying close().
         reconnectJob?.cancel()
-        reconnectJob = null
 
-        runCatching {
-            session?.close(
-                reason = CloseReason(
-                    code = CloseReason.Codes.NORMAL,
-                    message = "Closed by client.",
-                ),
-            )
+        lifecycleMutex.withLock {
+            val captured = withContext(NonCancellable) {
+                wsMutex.withLock {
+                    closedByClient = true
+                    connectionEpoch += 1L
+                    val currentSession = wsSession
+                    wsSession = null
+                    val receiver = wsReceiverJob
+                    wsReceiverJob = null
+                    val reconnect = reconnectJob
+                    reconnectJob = null
+                    val (dispatcherJob, drained) = queueMutex.withLock {
+                        inboundDispatcherGeneration += 1L
+                        dispatcherRunning = false
+                        val job = inboundDispatcherJob.also { inboundDispatcherJob = null }
+                        val pending = buildList(pendingInbound.size) {
+                            while (pendingInbound.isNotEmpty()) add(pendingInbound.removeFirst())
+                        }
+                        job to pending
+                    }
+                    CloseSnapshot(
+                        session = currentSession,
+                        receiverJob = receiver,
+                        reconnectJob = reconnect,
+                        dispatcherJob = dispatcherJob,
+                        drained = drained,
+                    )
+                }
+            }
+
+            captured.reconnectJob?.cancel()
+            captured.receiverJob?.cancel()
+            captured.dispatcherJob?.cancel()
+
+            withContext(NonCancellable) {
+                for (item in captured.drained) {
+                    item.lease.release()
+                }
+            }
+
+            try {
+                // Join old receiver and dispatcher while holding lifecycleMutex (with wsMutex and
+                // queueMutex released) so no concurrent open/reconnect can interleave with teardown.
+                beforeReceiverJoinForTest?.invoke()
+                captured.receiverJob?.join()
+                captured.dispatcherJob?.join()
+            } finally {
+                withContext(NonCancellable) {
+                    runCatching {
+                        captured.session?.close(
+                            reason = CloseReason(
+                                code = CloseReason.Codes.NORMAL,
+                                message = "Closed by client.",
+                            ),
+                        )
+                    }
+                }
+            }
         }
     }
 
