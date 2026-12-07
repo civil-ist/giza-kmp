@@ -133,6 +133,7 @@ class BridgeMessageHistoryStore(
     private val pendingSyncedAppendedEventsByRoom: HashMap<String, HashSet<String>> = HashMap()
     private val pendingDirFsyncDeletes: HashSet<Path> = HashSet()
     private val pendingOrphanTempDeletes: HashSet<Path> = HashSet()
+    private var orphanTempScanPending: Boolean = false
     private var meta: HistoryStoreMeta = HistoryStoreMeta(version = 2, ownerPubkey = normalizedOwnerPubkey)
     private var closed: Boolean = false
     private var scheduledCompactionFuture: ScheduledFuture<*>? = null
@@ -308,6 +309,7 @@ class BridgeMessageHistoryStore(
 
     private fun listOrphanTempFiles(): List<Path> {
         if (!Files.isDirectory(historyDir, LinkOption.NOFOLLOW_LINKS)) return emptyList()
+        listOrphanTempFilesImplForTest?.let { return it(historyDir) }
         return Files.list(historyDir).use { stream ->
             stream
                 .filter { p ->
@@ -323,6 +325,7 @@ class BridgeMessageHistoryStore(
     private fun cleanupOrphanTempFilesLocked(throwOnFailure: Boolean): Boolean {
         if (!Files.exists(historyDir, LinkOption.NOFOLLOW_LINKS)) {
             pendingOrphanTempDeletes.clear()
+            orphanTempScanPending = false
             return false
         }
         val targets = LinkedHashSet<Path>()
@@ -330,22 +333,27 @@ class BridgeMessageHistoryStore(
         val discovered = try {
             listOrphanTempFiles()
         } catch (err: Throwable) {
+            orphanTempScanPending = true
             if (throwOnFailure) throw err
             logger.w("Failed listing orphaned history temp files (${err::class.simpleName ?: "Exception"})")
             return true
         }
         targets.addAll(discovered)
-        if (targets.isEmpty()) return false
+        if (targets.isEmpty()) {
+            orphanTempScanPending = false
+            return false
+        }
 
         var anyFailure = false
         var unlinkedAny = false
         var firstError: Throwable? = null
         fun recordError(err: Throwable) {
             anyFailure = true
-            if (firstError == null) {
+            val current = firstError
+            if (current == null) {
                 firstError = err
             } else {
-                firstError?.addSuppressed(err)
+                current.addSuppressed(err)
             }
         }
 
@@ -381,8 +389,9 @@ class BridgeMessageHistoryStore(
                 logger.w("Failed syncing history directory after deleting orphaned temp files (${err::class.simpleName ?: "Exception"})")
             }
         }
-        if (throwOnFailure && firstError != null) {
-            throw firstError!!
+        orphanTempScanPending = anyFailure
+        if (throwOnFailure) {
+            firstError?.let { throw it }
         }
         return anyFailure
     }
@@ -564,7 +573,8 @@ class BridgeMessageHistoryStore(
             metaDirFsyncPending ||
             pendingDirFsyncShards.isNotEmpty() ||
             pendingDirFsyncDeletes.isNotEmpty() ||
-            pendingOrphanTempDeletes.isNotEmpty()
+            pendingOrphanTempDeletes.isNotEmpty() ||
+            orphanTempScanPending
 
     private fun flushPendingDirBarriersLocked() {
         if (historyDirParentFsyncPending && Files.exists(stateDir, LinkOption.NOFOLLOW_LINKS)) {
@@ -997,7 +1007,7 @@ class BridgeMessageHistoryStore(
                         }
                     }
                 }
-                if (pendingOrphanTempDeletes.isNotEmpty()) {
+                if (orphanTempScanPending || pendingOrphanTempDeletes.isNotEmpty()) {
                     if (cleanupOrphanTempFilesLocked(throwOnFailure = false)) {
                         anyFailure = true
                     }
@@ -1036,6 +1046,7 @@ class BridgeMessageHistoryStore(
             if (closeError == null &&
                 uncompactedExpiredRooms.isEmpty() &&
                 pendingOrphanTempDeletes.isEmpty() &&
+                !orphanTempScanPending &&
                 !hasPendingDirBarriersLocked()
             ) {
                 closed = true
@@ -1329,6 +1340,9 @@ class BridgeMessageHistoryStore(
 
         @Volatile
         internal var deleteOrphanTempFileImplForTest: ((Path) -> Boolean)? = null
+
+        @Volatile
+        internal var listOrphanTempFilesImplForTest: ((Path) -> List<Path>)? = null
 
         private fun sanitizeRoomKey(raw: String): String? {
             val normalized = raw.trim().lowercase()

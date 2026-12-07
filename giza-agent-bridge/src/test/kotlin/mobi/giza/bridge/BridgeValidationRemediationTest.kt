@@ -2690,4 +2690,107 @@ class BridgeValidationRemediationTest {
             dir.toFile().deleteRecursively()
         }
     }
+
+    @Test
+    fun `Kimi-P1 - fail-once orphan listing schedules idle timer retry that deletes orphan and fsyncs historyDir`() {
+        val dir = Files.createTempDirectory("giza-bridge-idle-orphan-list-retry")
+        val previousListImpl = BridgeMessageHistoryStore.listOrphanTempFilesImplForTest
+        val previousDirHook = BridgeDurableFiles.onDirectoryFsyncedForTest
+        try {
+            val owner = KeyPair().pubKey.toHexKey()
+            val sender = KeyPair().pubKey.toHexKey()
+            val roomId = "95".padEnd(64, 'f')
+            val t0 = 1_980_000_000L
+            val historyDir = dir.resolve(BridgeMessageHistoryStore.HISTORY_DIR_NAME).normalize()
+
+            // Seed a durable control message with no expiry and close cleanly so no live-room work remains.
+            val seedStore = BridgeMessageHistoryStore(
+                stateDir = dir,
+                ownerPubkey = owner,
+                nowSeconds = { t0 },
+            )
+            try {
+                assertTrue(
+                    seedStore.record(
+                        BridgeStoredMessage(
+                            roomId = roomId,
+                            routingId = roomId,
+                            isDm = false,
+                            eventId = "96".padEnd(64, '0'),
+                            senderPubkey = sender,
+                            createdAt = t0,
+                            text = "unexpired-control-idle-retry",
+                        ),
+                        nowEpochSec = t0,
+                    ),
+                )
+            } finally {
+                seedStore.close()
+            }
+
+            // Plant an orphaned expired-canary temp shard and inject a fail-once listing failure on call 1.
+            val orphanTmp = historyDir.resolve(".room-$roomId.77777.tmp")
+            Files.writeString(
+                orphanTmp,
+                """{"room_id":"$roomId","routing_id":"$roomId","is_dm":false,"event_id":"${"97".padEnd(64, '1')}","sender_pubkey":"$sender","created_at":$t0,"text":"EXPIRED-CANARY-IDLE-LIST-RETRY","expires_at":${t0 + 1}}""" + "\n",
+            )
+
+            val listAttempts = AtomicInteger(0)
+            BridgeMessageHistoryStore.listOrphanTempFilesImplForTest = { hDir ->
+                if (listAttempts.incrementAndGet() == 1) {
+                    throw java.io.IOException("simulated-list-failure-once")
+                }
+                Files.list(hDir).use { stream ->
+                    stream
+                        .filter { p ->
+                            val name = p.fileName?.toString() ?: ""
+                            name.endsWith(".tmp") &&
+                                (name.startsWith(".room-") || name.startsWith(".meta.")) &&
+                                !Files.isDirectory(p, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                        }
+                        .toList()
+                }
+            }
+            val syncedAfterUnlink = java.util.concurrent.atomic.AtomicBoolean(false)
+            BridgeDurableFiles.onDirectoryFsyncedForTest = { d ->
+                if (d.normalize() == historyDir && !Files.exists(orphanTmp)) {
+                    syncedAfterUnlink.set(true)
+                }
+            }
+
+            // Open store completely idle (do NOT call record/flushPendingCompactions/close before timer fires).
+            val store = BridgeMessageHistoryStore(
+                stateDir = dir,
+                ownerPubkey = owner,
+                nowSeconds = { t0 + 10L },
+            )
+            try {
+                val deadlineMs = System.currentTimeMillis() + 5_000L
+                while (System.currentTimeMillis() < deadlineMs &&
+                    (Files.exists(orphanTmp) || listAttempts.get() < 2 || !syncedAfterUnlink.get())
+                ) {
+                    Thread.sleep(25L)
+                }
+                assertFalse(Files.exists(orphanTmp), "Idle background retry must unlink orphaned temp shard")
+                assertTrue(listAttempts.get() >= 2, "Expected startup fail + background retry listing: ${listAttempts.get()}")
+                assertTrue(syncedAfterUnlink.get(), "Background retry must strictly fsync historyDir after unlinking orphan")
+
+                val filesAfter = Files.list(historyDir).use { it.toList() }
+                assertTrue(filesAfter.none { it.fileName.toString().endsWith(".tmp") })
+                val allText = filesAfter.filter { Files.isRegularFile(it) }.joinToString("\n") { Files.readString(it) }
+                assertFalse("EXPIRED-CANARY-IDLE-LIST-RETRY" in allText)
+                assertEquals(
+                    listOf("unexpired-control-idle-retry"),
+                    store.query(roomId = roomId, nowEpochSec = t0 + 10L).messages.map { it.text },
+                )
+                store.close()
+            } finally {
+                runCatching { store.close() }
+            }
+        } finally {
+            BridgeMessageHistoryStore.listOrphanTempFilesImplForTest = previousListImpl
+            BridgeDurableFiles.onDirectoryFsyncedForTest = previousDirHook
+            dir.toFile().deleteRecursively()
+        }
+    }
 }
