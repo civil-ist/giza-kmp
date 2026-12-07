@@ -81,7 +81,7 @@ class ShippedProfileUpgradeJvmTest {
      * (docs/group-name-braces.md, Phase 3), so the upgrade crosses nineteen generated migrations
      * and the file has to come out at the last.
      */
-    private val current = 59
+    private val current = 60
 
     private val directory: File = Files.createTempDirectory("giza-shipped-profile").toFile()
     private val file: File = File(directory, "aux.db")

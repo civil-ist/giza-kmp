@@ -3,6 +3,7 @@ package mobi.giza.bridge
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
 import java.nio.charset.StandardCharsets
+import java.nio.file.AccessDeniedException
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
@@ -60,7 +61,7 @@ internal object BridgeDurableFiles {
             }
             onFileSynced?.invoke(tmp)
             Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
-            fsyncDirectoryBestEffort(dir)
+            fsyncDirectoryStrict(dir)
             onDirSynced?.invoke(dir)
         } catch (err: Exception) {
             runCatching { Files.deleteIfExists(tmp) }
@@ -71,6 +72,7 @@ internal object BridgeDurableFiles {
     private const val QUARANTINE_JOURNAL_NAME = ".identity-quarantine-journal.json"
     private val journalJson = Json { ignoreUnknownKeys = true; encodeDefaults = true; prettyPrint = false }
     internal var onDirectoryFsyncedForTest: ((Path) -> Unit)? = null
+    internal var directoryFsyncImplForTest: ((Path) -> Unit)? = null
 
     /**
      * Crash-resumable multi-file identity quarantine:
@@ -175,9 +177,9 @@ internal object BridgeDurableFiles {
         // Persist directory entries for `quarantined-identities/` and `quarantineDir` BEFORE
         // the first rename so a power failure after moving a file can never remove the source
         // from `stateDir` while losing `quarantineDir` from `quarantineRoot`.
-        fsyncDirectoryBestEffort(stateDir)
-        fsyncDirectoryBestEffort(quarantineRoot)
-        fsyncDirectoryBestEffort(quarantineDir)
+        fsyncDirectoryStrict(stateDir)
+        fsyncDirectoryStrict(quarantineRoot)
+        fsyncDirectoryStrict(quarantineDir)
         var moved = 0
         for (fileName in journal.files) {
             val source = stateDir.resolve(fileName).normalize()
@@ -190,25 +192,46 @@ internal object BridgeDurableFiles {
                 Files.move(source, destination, StandardCopyOption.REPLACE_EXISTING)
             }
             moved += 1
-            fsyncDirectoryBestEffort(quarantineDir)
-            fsyncDirectoryBestEffort(stateDir)
+            fsyncDirectoryStrict(quarantineDir)
+            fsyncDirectoryStrict(stateDir)
             onProgressForTest?.invoke(fileName, moved)
         }
-        fsyncDirectoryBestEffort(quarantineRoot)
+        fsyncDirectoryStrict(quarantineRoot)
         Files.deleteIfExists(stateDir.resolve(QUARANTINE_JOURNAL_NAME))
-        fsyncDirectoryBestEffort(stateDir)
+        fsyncDirectoryStrict(stateDir)
         return quarantineDir
     }
 
-    internal fun fsyncDirectoryBestEffort(dir: Path) {
-        // Directory FileChannel.open(READ) + force(true) is supported on Linux/Unix POSIX
-        // filesystems and makes the atomic rename crash-durable; Windows/non-POSIX targets
-        // throw UnsupportedOperationException / AccessDeniedException.
-        runCatching {
+    /**
+     * Strictly fsyncs [dir] on POSIX filesystems so callers never clear recovery/compaction
+     * bookkeeping after a failed directory open or `force(true)`. Non-POSIX filesystems (such as
+     * Windows) skip without invoking [onDirectoryFsyncedForTest].
+     */
+    internal fun fsyncDirectoryStrict(dir: Path) {
+        val testImpl = directoryFsyncImplForTest
+        if (testImpl != null) {
+            testImpl.invoke(dir)
+            onDirectoryFsyncedForTest?.invoke(dir)
+            return
+        }
+        val supportsPosix = runCatching {
+            dir.fileSystem.supportedFileAttributeViews().contains("posix")
+        }.getOrDefault(false)
+        try {
             FileChannel.open(dir, StandardOpenOption.READ).use { dirChannel ->
                 dirChannel.force(true)
             }
+            onDirectoryFsyncedForTest?.invoke(dir)
+        } catch (err: UnsupportedOperationException) {
+            if (supportsPosix) throw err
+        } catch (err: AccessDeniedException) {
+            if (supportsPosix) throw err
         }
-        onDirectoryFsyncedForTest?.invoke(dir)
+    }
+
+    internal fun fsyncDirectoryBestEffort(dir: Path) {
+        runCatching {
+            fsyncDirectoryStrict(dir)
+        }
     }
 }

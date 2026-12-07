@@ -828,7 +828,8 @@ class DatabaseNostrRepository(
         if (marmotCommitResult.confirmedAt != null) {
             if (marmotCommitResult.rejectedObligationBytes != null) {
                 database.marmotEngine.replayConfirmedSideEffects(
-                    marmotCommitResult.rejectedObligationBytes
+                    obligationBytes = marmotCommitResult.rejectedObligationBytes,
+                    commitEventId = marmotCommitResult.id,
                 )
             }
             return CommitInstallState.INSTALLED to marmotCommitResult
@@ -846,7 +847,10 @@ class DatabaseNostrRepository(
         //    retained-snapshot recovery or legacy receipt evidence.
         val obligationId = marmotCommitResult.obligationId
         if (obligationId != null) {
-            val pendingBytes = database.marmotEngine.pendingObligationBytes(obligationId)
+            val pendingBytes = database.marmotEngine.pendingObligationBytes(
+                obligationId = obligationId,
+                commitEventId = marmotCommitResult.id,
+            )
             if (pendingBytes != null) {
                 if (marmotCommitResult.rejectedObligationBytes == null) {
                     database.withMonotonicStateAdvance {
@@ -858,7 +862,10 @@ class DatabaseNostrRepository(
                         )
                     }
                 }
-                val outcome = database.marmotEngine.confirmPublished(obligationId)
+                val outcome = database.marmotEngine.confirmPublished(
+                    obligationId = obligationId,
+                    commitEventId = marmotCommitResult.id,
+                )
                 if (outcome == mobi.giza.compose.managers.MarmotEngine.CommitApplyOutcome.NOT_APPLICABLE) {
                     val refreshed = database.marmotCommitResultDao().getMarmotCommitRequestById(nostrEventId)
                         ?: marmotCommitResult
@@ -876,7 +883,8 @@ class DatabaseNostrRepository(
             //    GroupContext instead of bypassing installation.
             if (marmotCommitResult.rejectedObligationBytes != null) {
                 val outcome = database.marmotEngine.recoverRejectedCommit(
-                    marmotCommitResult.rejectedObligationBytes
+                    obligationBytes = marmotCommitResult.rejectedObligationBytes,
+                    commitEventId = marmotCommitResult.id,
                 )
                 if (outcome == mobi.giza.compose.managers.MarmotEngine.CommitApplyOutcome.NOT_APPLICABLE) {
                     val refreshed = database.marmotCommitResultDao().getMarmotCommitRequestById(nostrEventId)
@@ -1095,7 +1103,10 @@ class DatabaseNostrRepository(
         val requests = database.broadcastNostrEventRequestDao().getBroadcastNostrEventRequestsByNostrEventId(nostrEventId)
         if (requests.any { it.id != excludingRequestId && it.status != BroadcastStatus.REJECTED }) return
 
-        val snapshotBytes = database.marmotEngine.pendingObligationBytes(obligationId) ?: return
+        val snapshotBytes = database.marmotEngine.pendingObligationBytes(
+            obligationId = obligationId,
+            commitEventId = marmotCommitResult.id,
+        ) ?: return
         database.withMonotonicStateAdvance {
             database.marmotCommitResultDao().upsert(
                 marmotCommitResult.copy(
@@ -1104,7 +1115,7 @@ class DatabaseNostrRepository(
                 )
             )
         }
-        if (!database.marmotEngine.discardRejected(obligationId)) return
+        if (!database.marmotEngine.discardRejected(obligationId, commitEventId = marmotCommitResult.id)) return
         logger.w("Commit $nostrEventId rejected by every relay in scope; its obligation is discarded (retained for exact-echo recovery): $reason")
 
         if (marmotCommitResult.peerKeyPackageEventId != MarmotCommitResult.NO_INVITEE) {
@@ -1296,7 +1307,10 @@ class DatabaseNostrRepository(
                 commitResult.deletedAt == null && (
                     commitResult.rejectedObligationBytes != null ||
                         (commitResult.obligationId != null &&
-                            database.marmotEngine.pendingObligationBytes(commitResult.obligationId) != null) ||
+                            database.marmotEngine.pendingObligationBytes(
+                                obligationId = commitResult.obligationId,
+                                commitEventId = commitResult.id,
+                            ) != null) ||
                         (commitResult.peerKeyPackageEventId != MarmotCommitResult.NO_INVITEE &&
                             commitResult.viewedAt == null &&
                             !commitResult.isOneMemberInitialGroupCreation)

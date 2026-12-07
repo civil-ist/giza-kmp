@@ -106,11 +106,10 @@ private fun resolveIpv4OnlyArpaIpv6Sync(): List<String>? = memScoped {
 }
 
 internal actual suspend fun refreshPlatformNat64PrefixesIfStale(force: Boolean) {
+    // iOS monitor currently lacks an NWPathMonitor roam callback, so re-prove ipv4only.arpa
+    // before every remote media fetch instead of trusting a stale 60s TTL across network roams.
     val generation = nat64StateMutex.withLock {
-        val now = Clock.System.now().toEpochMilliseconds()
-        if (!force && lastNat64RefreshMs > 0L && now - lastNat64RefreshMs < NAT64_REFRESH_TTL_MS) {
-            return
-        }
+        RemoteMediaPolicy.invalidateDetectedNat64Verification()
         ++nat64Generation
     }
 
@@ -119,12 +118,14 @@ internal actual suspend fun refreshPlatformNat64PrefixesIfStale(force: Boolean) 
             runCatching { resolveIpv4OnlyArpaIpv6Sync() }.getOrNull()
         }
     }
-    if (resolvedIpv6 != null) {
+    if (!resolvedIpv6.isNullOrEmpty()) {
         nat64StateMutex.withLock {
             if (generation != nat64Generation) return@withLock
             val detected = RemoteMediaPolicy.detectNat64PrefixesFromIpv4OnlyArpa(resolvedIpv6)
-            RemoteMediaPolicy.setDetectedNat64Prefixes(detected)
-            lastNat64RefreshMs = Clock.System.now().toEpochMilliseconds()
+            if (detected.isNotEmpty()) {
+                RemoteMediaPolicy.setDetectedNat64Prefixes(detected, verifiedForCurrentNetwork = true)
+                lastNat64RefreshMs = Clock.System.now().toEpochMilliseconds()
+            }
         }
     }
 }

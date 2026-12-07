@@ -1737,4 +1737,88 @@ class AppRelaySecurityJvmTest {
         assertFalse(dekkerOpenerCalled, "Dekker fence must abort before entering stalled openSession()")
         assertFalse(dekkerClient.isSessionActiveForTest())
     }
+
+    @Test
+    fun `Low-relay-memory - tightened 32-relay frame and queue bounds cap worst-case memory and gate parsing behind byte budget`(): Unit = runBlocking {
+        // 1. Verify tightened constants keep 32-relay worst-case queue + budget bounds within Tens of MiB.
+        assertEquals(1, mobi.giza.compose.network.sockets.MAX_WEBSOCKET_INCOMING_QUEUE)
+        assertEquals(16, mobi.giza.compose.network.sockets.MAX_WEBSOCKET_OUTGOING_QUEUE)
+        assertEquals(512L * 1024L, mobi.giza.compose.network.sockets.NostrSocketClientImpl.MAX_FRAME_BYTES)
+        assertEquals(1024L * 1024L, mobi.giza.compose.network.sockets.NostrSocketClientImpl.MAX_DECOMPRESSED_BYTES)
+        assertEquals(2L * 1024L * 1024L, RelayInboundByteBudget.DEFAULT_MAX_PER_RELAY_BYTES)
+        assertEquals(16L * 1024L * 1024L, RelayInboundByteBudget.DEFAULT_MAX_GLOBAL_BYTES)
+        assertEquals(32, RelayInboundByteBudget.DEFAULT_MAX_PER_RELAY_MESSAGES)
+
+        // 2. Outbound sendMESSAGE rejects oversized frames (> MAX_FRAME_BYTES) before enqueueing onto Ktor's outgoing queue.
+        val fakeSession = FakeWebSocketSession()
+        val socket = mobi.giza.compose.network.sockets.NostrSocketClientImpl(
+            wssUrl = "wss://relay-memory-bounds.example.com",
+            httpClient = HttpClient { install(WebSockets) },
+            incomingCompressionEnabled = false,
+        ).apply {
+            sessionOpenerForTest = { fakeSession }
+        }
+        try {
+            socket.ensureSocketConnectionOrThrow()
+            val oversizedMessage = "x".repeat(
+                mobi.giza.compose.network.sockets.NostrSocketClientImpl.MAX_FRAME_BYTES.toInt() + 1,
+            )
+            assertFailsWith<mobi.giza.compose.exceptions.NetworkException> {
+                socket.sendMESSAGE(oversizedMessage)
+            }
+            assertNull(fakeSession.outgoingChannel.tryReceive().getOrNull(), "Oversized outbound frame must not be queued")
+
+            // 3. Pre-parse inbound byte budget gate: a frame larger than maxPerRelayBytes is dropped
+            //    by raw UTF-8 byte length BEFORE decoding/parsing into incomingMessageQueue, without
+            //    tearing down the receiver loop for subsequent within-budget frames.
+            val tinyBudget = RelayInboundByteBudget(
+                maxPerRelayBytes = 128L,
+                maxGlobalBytes = 256L,
+            )
+            val budgetedSocket = NostrSocketClientImpl(
+                wssUrl = "wss://relay-preparse-budget.example.com",
+                httpClient = HttpClient { install(WebSockets) },
+                inboundByteBudget = tinyBudget,
+                incomingCompressionEnabled = false,
+            )
+            val received = mutableListOf<String>()
+            val subscribed = CompletableDeferred<Unit>()
+            val collector = launch(Dispatchers.Default) {
+                budgetedSocket.incomingMessages
+                    .onSubscription { subscribed.complete(Unit) }
+                    .collect { msg ->
+                        synchronized(received) {
+                            received += (msg as mobi.giza.compose.network.sockets.NostrIncomingMessage.NoticeMessage).message.orEmpty()
+                        }
+                    }
+            }
+            try {
+                withTimeout(1_000) { subscribed.await() }
+                val overBudgetJson = """["NOTICE","${"a".repeat(200)}"]"""
+                assertTrue(
+                    budgetedSocket.handleIncomingFrame(Frame.Text(overBudgetJson)),
+                    "Oversized single frame must be dropped via sentinel lease without crashing receiver loop",
+                )
+                assertTrue(
+                    budgetedSocket.handleIncomingFrame(Frame.Text("""["NOTICE","within-budget"]""")),
+                )
+                withTimeout(1_000) {
+                    while (synchronized(received) { received.isEmpty() }) {
+                        delay(10)
+                    }
+                }
+                assertEquals(
+                    listOf("within-budget"),
+                    synchronized(received) { received.toList() },
+                    "Frame exceeding per-relay byte budget must be dropped before UTF-16/JSON AST allocation",
+                )
+                assertEquals(0L, tinyBudget.currentGlobalBytes())
+            } finally {
+                collector.cancel()
+                budgetedSocket.close()
+            }
+        } finally {
+            socket.close()
+        }
+    }
 }

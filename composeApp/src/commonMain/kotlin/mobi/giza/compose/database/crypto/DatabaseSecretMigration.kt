@@ -1,5 +1,6 @@
 package mobi.giza.compose.database.crypto
 
+import androidx.room3.deferredTransaction
 import androidx.room3.immediateTransaction
 import androidx.room3.useReaderConnection
 import androidx.room3.useWriterConnection
@@ -63,6 +64,15 @@ class DatabaseSecretCipherHolder(
     private var v2AnchorId: String? = null
 
     @Volatile
+    private var stateEpochV2AnchorId: String? = null
+
+    @Volatile
+    private var ephemeralCommittedFrostDigestHex: String? = null
+
+    @Volatile
+    private var ephemeralStagedFrostDigestHex: String? = null
+
+    @Volatile
     private var committedStateEpoch: Long = 0L
 
     @Volatile
@@ -70,6 +80,9 @@ class DatabaseSecretCipherHolder(
 
     @Volatile
     private var pendingFlushFailure: Boolean = false
+
+    @Volatile
+    private var pendingVerifiedScrubAndVacuumBeforeFinalize: Boolean = false
 
     @Volatile
     var lastAmbiguousRecoveryReport: AmbiguousEpochRecoveryReport? = null
@@ -91,6 +104,7 @@ class DatabaseSecretCipherHolder(
                     cipher = DatabaseSecretCipher(dek)
                     anchorId = DatabaseSecretKeyStore.computeMigrationAnchorId(dek)
                     v2AnchorId = DatabaseSecretKeyStore.computeV2MigrationAnchorId(dek)
+                    stateEpochV2AnchorId = DatabaseSecretKeyStore.computeStateEpochV2AnchorId(dek)
                     migrationState = DatabaseSecretMigrationState.PENDING
                 } finally {
                     dek.fill(0)
@@ -108,6 +122,7 @@ class DatabaseSecretCipherHolder(
                         loadedFormatVersion = loaded.formatVersion
                         anchorId = DatabaseSecretKeyStore.computeMigrationAnchorId(loaded.dek)
                         v2AnchorId = DatabaseSecretKeyStore.computeV2MigrationAnchorId(loaded.dek)
+                        stateEpochV2AnchorId = DatabaseSecretKeyStore.computeStateEpochV2AnchorId(loaded.dek)
                     } finally {
                         loaded.dek.fill(0)
                     }
@@ -137,13 +152,123 @@ class DatabaseSecretCipherHolder(
         initialized = false
         anchorId = null
         v2AnchorId = null
+        stateEpochV2AnchorId = null
+        ephemeralCommittedFrostDigestHex = null
+        ephemeralStagedFrostDigestHex = null
         committedStateEpoch = 0L
         stagedStateEpoch = null
         pendingFlushFailure = false
+        pendingVerifiedScrubAndVacuumBeforeFinalize = false
         lastAmbiguousRecoveryReport = null
         beforePlatformEpochCommitForTest = null
         cipher?.destroy()
         cipher = null
+    }
+
+    /**
+     * Executes [block] AND verifies that the `FrostSigningSessionLedger` digest in that SAME SQLite
+     * MVCC snapshot matches the authenticated `DatabaseStateEpoch` row anchored to
+     * `committedStateEpoch..stagedStateEpoch`.
+     *
+     * Pinning one `deferredTransaction` on one reader connection (reading `DatabaseStateEpoch` and
+     * `FrostSigningSessionLedger` first so SQLite's `BEGIN DEFERRED` immediately acquires its WAL
+     * read-mark before [block] runs any DAO queries on the same connection) prevents a concurrent
+     * writer committing mid-read from splitting one DAO call or `Flow` emission across two
+     * snapshots (`T1` vs `T2`), while remaining completely lock-free with respect to writers.
+     */
+    suspend fun <T> withAuthenticatedFrostReadSnapshot(
+        database: GizaDatabase,
+        block: suspend (DatabaseSecretCipher) -> T,
+    ): T {
+        val activeNested = coroutineContext[ActiveMonotonicAdvanceContext]
+        if (activeNested != null && activeNested.holder === this) {
+            // Already authenticated on entry to the enclosing exclusive writer transaction.
+            return block(ensureReady(database))
+        }
+        val activeCipher = ensureReady(database)
+        if (keySource !is DatabaseSecretKeySource.PlatformKeyStore) {
+            val committedBefore = ephemeralCommittedFrostDigestHex
+            val stagedBefore = ephemeralStagedFrostDigestHex
+            val (result, actualHex) = database.useReaderConnection { conn ->
+                if (conn.inTransaction()) {
+                    val snapHex = DatabaseStateEpochAuth.computeFrostStateDigestHex(conn)
+                    val out = block(activeCipher)
+                    out to snapHex
+                } else {
+                    conn.deferredTransaction {
+                        val snapHex = DatabaseStateEpochAuth.computeFrostStateDigestHex(conn)
+                        val out = block(activeCipher)
+                        out to snapHex
+                    }
+                }
+            }
+            // Read staged BEFORE committed (reverse of writer's committed-then-null-staged order)
+            // so finalizing a concurrent advance can never hide the in-flight digest between reads.
+            val stagedAfter = ephemeralStagedFrostDigestHex
+            val committedAfter = ephemeralCommittedFrostDigestHex
+            val matches = actualHex == committedBefore ||
+                (stagedBefore != null && actualHex == stagedBefore) ||
+                actualHex == committedAfter ||
+                (stagedAfter != null && actualHex == stagedAfter)
+            if (!matches) {
+                throw DatabaseStateRollbackException(
+                    "FROST signing session state replay or unauthenticated row mutation detected",
+                )
+            }
+            return result
+        }
+
+        val currentAnchorId = anchorId
+            ?: throw DatabaseSecretKeyException("Database state epoch anchor is not initialized")
+        val minEpoch = committedStateEpoch
+        if (minEpoch < PlatformStateEpochSnapshot.INITIAL_EPOCH) {
+            throw DatabaseStateRollbackException("Database monotonic state epoch is not initialized")
+        }
+        val (result, dbRow, frostDigest) = database.useReaderConnection { conn ->
+            if (conn.inTransaction()) {
+                val row = DatabaseStateEpochAuth.readRow(conn)
+                val digest = DatabaseStateEpochAuth.computeFrostStateDigest(conn)
+                val out = block(activeCipher)
+                Triple(out, row, digest)
+            } else {
+                conn.deferredTransaction {
+                    val row = DatabaseStateEpochAuth.readRow(conn)
+                    val digest = DatabaseStateEpochAuth.computeFrostStateDigest(conn)
+                    val out = block(activeCipher)
+                    Triple(out, row, digest)
+                }
+            }
+        }
+        // Read stagedStateEpoch BEFORE committedStateEpoch (reverse of finalizePlatformEpochLocked's
+        // `committedStateEpoch = targetEpoch; stagedStateEpoch = null` write order) so a concurrent
+        // writer finalizing C+1 cannot produce a torn `(committed=C, staged=null)` upper bound.
+        val stagedAfter = stagedStateEpoch
+        val committedAfter = committedStateEpoch
+        val maxEpoch = maxOf(committedAfter, stagedAfter ?: committedAfter)
+        if (dbRow == null) {
+            throw DatabaseStateRollbackException("DatabaseStateEpoch row missing during FROST state verification")
+        }
+        if (dbRow.epoch !in minEpoch..maxEpoch) {
+            throw DatabaseStateRollbackException(
+                "Live database state epoch mismatch during FROST read: dbEpoch=${dbRow.epoch}, expected=$minEpoch..$maxEpoch",
+            )
+        }
+        if (!DatabaseStateEpochAuth.verifyMac(activeCipher, currentAnchorId, dbRow.epoch, frostDigest, dbRow.stateMac)) {
+            throw DatabaseStateRollbackException(
+                "FROST signing session state does not match authenticated DatabaseStateEpoch (possible state replay)",
+            )
+        }
+        return result
+    }
+
+    /**
+     * Verifies that the live `FrostSigningSessionLedger` digest in SQLite matches the authenticated
+     * monotonic `DatabaseStateEpoch` row (anchored to `committedStateEpoch..stagedStateEpoch`),
+     * catching selective FROST row restoration, splicing, or deletion even when `DatabaseStateEpoch`
+     * was left untouched at the current epoch (H2 residual).
+     */
+    suspend fun verifyFrostStateBoundToCurrentEpoch(database: GizaDatabase) {
+        withAuthenticatedFrostReadSnapshot(database) { }
     }
 
     internal fun currentCommittedStateEpoch(): Long = committedStateEpoch
@@ -170,10 +295,16 @@ class DatabaseSecretCipherHolder(
     suspend fun <T> withMonotonicStateAdvance(
         database: GizaDatabase,
         shouldAdvance: (T) -> Boolean = { true },
+        requireVerifiedScrubBeforeFinalize: Boolean = false,
         block: suspend () -> T,
     ): T {
         val activeNested = coroutineContext[ActiveMonotonicAdvanceContext]
         if (activeNested != null && activeNested.holder === this) {
+            if (requireVerifiedScrubBeforeFinalize) {
+                throw DatabaseSecretKeyException(
+                    "Verified WAL+VACUUM scrub cannot execute inside a nested monotonic state advance",
+                )
+            }
             val out = block()
             if (shouldAdvance(out)) {
                 activeNested.advanceRequested = true
@@ -187,21 +318,74 @@ class DatabaseSecretCipherHolder(
             ?: throw DatabaseSecretKeyException("Database state epoch anchor is not initialized")
         return database.useWriterConnection { transactor ->
             val insideOuterTx = transactor.inTransaction()
+            if (insideOuterTx && requireVerifiedScrubBeforeFinalize) {
+                throw DatabaseSecretKeyException(
+                    "Verified WAL+VACUUM scrub cannot execute inside an enclosing database transaction",
+                )
+            }
             stateEpochMutex.withLock {
                 if (committedStateEpoch < PlatformStateEpochSnapshot.INITIAL_EPOCH) {
                     throw DatabaseStateRollbackException("Database monotonic state epoch is not initialized")
                 }
                 val advanceCtx = ActiveMonotonicAdvanceContext(this)
                 if (!isPersistent) {
-                    val out = if (insideOuterTx) {
-                        withContext(advanceCtx) { block() }
-                    } else {
-                        transactor.immediateTransaction {
-                            withContext(advanceCtx) { block() }
+                    if (!insideOuterTx && ephemeralStagedFrostDigestHex != null) {
+                        val reconciledHex = DatabaseStateEpochAuth.computeFrostStateDigestHex(transactor)
+                        if (reconciledHex == ephemeralStagedFrostDigestHex) {
+                            ephemeralCommittedFrostDigestHex = reconciledHex
+                        } else if (reconciledHex != ephemeralCommittedFrostDigestHex) {
+                            throw DatabaseStateRollbackException(
+                                "Ephemeral FROST state digest diverged during deferred flush",
+                            )
                         }
+                        ephemeralStagedFrostDigestHex = null
                     }
-                    if (shouldAdvance(out) || advanceCtx.advanceRequested) {
-                        committedStateEpoch += 1L
+                    val out = if (insideOuterTx) {
+                        val preHex = DatabaseStateEpochAuth.computeFrostStateDigestHex(transactor)
+                        val expectedCommitted = ephemeralCommittedFrostDigestHex
+                        val expectedStaged = ephemeralStagedFrostDigestHex
+                        if (preHex != expectedCommitted && (expectedStaged == null || preHex != expectedStaged)) {
+                            throw DatabaseStateRollbackException(
+                                "FROST signing session state replay or unauthenticated mutation detected inside transaction",
+                            )
+                        }
+                        val res = withContext(advanceCtx) { block() }
+                        val postHex = DatabaseStateEpochAuth.computeFrostStateDigestHex(transactor)
+                        ephemeralStagedFrostDigestHex = postHex
+                        if (shouldAdvance(res) || advanceCtx.advanceRequested) {
+                            committedStateEpoch += 1L
+                        }
+                        res
+                    } else {
+                        var committedPostHex: String? = null
+                        try {
+                            val res = transactor.immediateTransaction {
+                                val preHex = DatabaseStateEpochAuth.computeFrostStateDigestHex(transactor)
+                                if (preHex != ephemeralCommittedFrostDigestHex) {
+                                    throw DatabaseStateRollbackException(
+                                        "FROST signing session state replay or unauthenticated mutation detected",
+                                    )
+                                }
+                                val innerRes = withContext(advanceCtx) { block() }
+                                val postHex = DatabaseStateEpochAuth.computeFrostStateDigestHex(transactor)
+                                ephemeralStagedFrostDigestHex = postHex
+                                committedPostHex = postHex
+                                innerRes
+                            }
+                            val finalPostHex = committedPostHex ?: ephemeralCommittedFrostDigestHex
+                            ephemeralCommittedFrostDigestHex = finalPostHex
+                            ephemeralStagedFrostDigestHex = null
+                            if (shouldAdvance(res) || advanceCtx.advanceRequested) {
+                                committedStateEpoch += 1L
+                            }
+                            if (requireVerifiedScrubBeforeFinalize) {
+                                verifyWalTruncateAndVacuumUnderWriterLock(transactor)
+                            }
+                            res
+                        } catch (err: Throwable) {
+                            ephemeralStagedFrostDigestHex = null
+                            throw err
+                        }
                     }
                     return@withLock out
                 }
@@ -226,7 +410,8 @@ class DatabaseSecretCipherHolder(
                     }
                     val dbRow = database.databaseStateEpochDao().get()
                         ?: throw DatabaseStateRollbackException("DatabaseStateEpoch row missing inside transaction")
-                    if (!DatabaseStateEpochAuth.verifyMac(activeCipher, currentAnchorId, dbRow.epoch, dbRow.stateMac)) {
+                    val preDigest = DatabaseStateEpochAuth.computeFrostStateDigest(transactor)
+                    if (!DatabaseStateEpochAuth.verifyMac(activeCipher, currentAnchorId, dbRow.epoch, preDigest, dbRow.stateMac)) {
                         throw DatabaseStateRollbackException("DatabaseStateEpoch MAC verification failed inside transaction")
                     }
                     val allowExistingTarget = stagedStateEpoch == targetEpoch
@@ -237,7 +422,10 @@ class DatabaseSecretCipherHolder(
                         )
                     }
                     val out = withContext(advanceCtx) { block() }
-                    if (shouldAdvance(out) || advanceCtx.advanceRequested) {
+                    val postDigest = DatabaseStateEpochAuth.computeFrostStateDigest(transactor)
+                    val frostChanged = !postDigest.contentEquals(preDigest)
+                    val advanceEpoch = shouldAdvance(out) || advanceCtx.advanceRequested
+                    if (advanceEpoch) {
                         // Stage [baseEpoch, targetEpoch] in platform storage ONLY after block()
                         // succeeds and requests an advance, immediately before writing targetEpoch
                         // into SQLite so no-ops and pre-write failures never leave a pending epoch.
@@ -251,8 +439,13 @@ class DatabaseSecretCipherHolder(
                             )
                             stagedStateEpoch = targetEpoch
                         }
-                        if (dbRow.epoch != targetEpoch) {
-                            val nextMac = DatabaseStateEpochAuth.computeMac(activeCipher, currentAnchorId, targetEpoch)
+                        if (dbRow.epoch != targetEpoch || frostChanged) {
+                            val nextMac = DatabaseStateEpochAuth.computeMac(
+                                activeCipher,
+                                currentAnchorId,
+                                targetEpoch,
+                                postDigest,
+                            )
                             database.databaseStateEpochDao().upsert(
                                 DatabaseStateEpoch(
                                     id = DatabaseStateEpoch.SINGLETON_ID,
@@ -261,6 +454,20 @@ class DatabaseSecretCipherHolder(
                                 ),
                             )
                         }
+                    } else if (frostChanged) {
+                        val resealedMac = DatabaseStateEpochAuth.computeMac(
+                            activeCipher,
+                            currentAnchorId,
+                            dbRow.epoch,
+                            postDigest,
+                        )
+                        database.databaseStateEpochDao().upsert(
+                            DatabaseStateEpoch(
+                                id = DatabaseStateEpoch.SINGLETON_ID,
+                                epoch = dbRow.epoch,
+                                stateMac = resealedMac,
+                            ),
+                        )
                     }
                     return@withLock out
                 }
@@ -269,7 +476,8 @@ class DatabaseSecretCipherHolder(
                 val out = transactor.immediateTransaction {
                     val dbRow = database.databaseStateEpochDao().get()
                         ?: throw DatabaseStateRollbackException("DatabaseStateEpoch row missing during state advance")
-                    if (!DatabaseStateEpochAuth.verifyMac(activeCipher, currentAnchorId, dbRow.epoch, dbRow.stateMac)) {
+                    val preDigest = DatabaseStateEpochAuth.computeFrostStateDigest(transactor)
+                    if (!DatabaseStateEpochAuth.verifyMac(activeCipher, currentAnchorId, dbRow.epoch, preDigest, dbRow.stateMac)) {
                         throw DatabaseStateRollbackException("DatabaseStateEpoch MAC verification failed during state advance")
                     }
                     if (dbRow.epoch != baseEpoch) {
@@ -278,7 +486,10 @@ class DatabaseSecretCipherHolder(
                         )
                     }
                     val result = withContext(advanceCtx) { block() }
-                    if (shouldAdvance(result) || advanceCtx.advanceRequested) {
+                    val postDigest = DatabaseStateEpochAuth.computeFrostStateDigest(transactor)
+                    val frostChanged = !postDigest.contentEquals(preDigest)
+                    val advanceEpoch = shouldAdvance(result) || advanceCtx.advanceRequested
+                    if (advanceEpoch) {
                         // Stage [baseEpoch, targetEpoch] in platform storage ONLY after block()
                         // succeeds and immediately before writing DatabaseStateEpoch + SQLite COMMIT,
                         // minimizing the ambiguous crash window and preventing no-op/exception churn.
@@ -292,7 +503,12 @@ class DatabaseSecretCipherHolder(
                             )
                             stagedStateEpoch = targetEpoch
                         }
-                        val nextMac = DatabaseStateEpochAuth.computeMac(activeCipher, currentAnchorId, targetEpoch)
+                        val nextMac = DatabaseStateEpochAuth.computeMac(
+                            activeCipher,
+                            currentAnchorId,
+                            targetEpoch,
+                            postDigest,
+                        )
                         database.databaseStateEpochDao().upsert(
                             DatabaseStateEpoch(
                                 id = DatabaseStateEpoch.SINGLETON_ID,
@@ -301,10 +517,39 @@ class DatabaseSecretCipherHolder(
                             ),
                         )
                         shouldFinalizeEpoch = true
+                    } else if (frostChanged) {
+                        val resealedMac = DatabaseStateEpochAuth.computeMac(
+                            activeCipher,
+                            currentAnchorId,
+                            baseEpoch,
+                            postDigest,
+                        )
+                        database.databaseStateEpochDao().upsert(
+                            DatabaseStateEpoch(
+                                id = DatabaseStateEpoch.SINGLETON_ID,
+                                epoch = baseEpoch,
+                                stateMac = resealedMac,
+                            ),
+                        )
                     }
                     result
                 }
                 // Only reached after SQLite COMMIT succeeded without throwing.
+                if (requireVerifiedScrubBeforeFinalize) {
+                    // Keep platform in pending [C, C+1] (do NOT retire C) until verified WAL
+                    // truncation + VACUUM + WAL truncation complete. If an active reader blocks
+                    // truncation or the process crashes here, platform stays [C, C+1] with
+                    // dbEpoch == C+1 so both in-process retries and cold reopen (`verifyOrInitializeOnOpen`)
+                    // enforce verified WAL+VACUUM scrubbing before retiring C (M13 / Kimi-P1 #1).
+                    pendingVerifiedScrubAndVacuumBeforeFinalize = true
+                    try {
+                        verifyWalTruncateAndVacuumUnderWriterLock(transactor)
+                        pendingVerifiedScrubAndVacuumBeforeFinalize = false
+                    } catch (err: Throwable) {
+                        pendingFlushFailure = true
+                        throw err
+                    }
+                }
                 if (shouldFinalizeEpoch) {
                     finalizePlatformEpochLocked(
                         persistentSource = persistentSource,
@@ -315,6 +560,50 @@ class DatabaseSecretCipherHolder(
                 out
             }
         }
+    }
+
+    /**
+     * Runs `PRAGMA wal_checkpoint(TRUNCATE)` -> `VACUUM` -> `PRAGMA wal_checkpoint(TRUNCATE)` on
+     * [transactor] with bounded retries for transient concurrent-reader contention, throwing
+     * [DatabaseSecretKeyException] if un-truncated WAL frames remain or `VACUUM` is blocked.
+     */
+    private suspend fun verifyWalTruncateAndVacuumUnderWriterLock(
+        transactor: androidx.room3.Transactor,
+        maxAttempts: Int = 5,
+    ) {
+        suspend fun checkpointTruncateVerified(phase: String) {
+            val attempts = maxAttempts.coerceAtLeast(1)
+            for (attempt in 1..attempts) {
+                val truncated = transactor.usePrepared("PRAGMA wal_checkpoint(TRUNCATE)") { statement ->
+                    if (!statement.step()) {
+                        false
+                    } else {
+                        val busy = statement.getLong(0)
+                        val logFrames = statement.getLong(1)
+                        val checkpointedFrames = statement.getLong(2)
+                        busy == 0L && logFrames <= 0L && checkpointedFrames <= 0L
+                    }
+                }
+                if (truncated) return
+                if (attempt < attempts) {
+                    kotlinx.coroutines.delay(25L * attempt)
+                }
+            }
+            throw DatabaseSecretKeyException(
+                "Unable to guarantee WAL scrub during wipeData: wal_checkpoint(TRUNCATE) remained busy $phase",
+            )
+        }
+
+        checkpointTruncateVerified("before VACUUM")
+        try {
+            transactor.usePrepared("VACUUM") { it.step() }
+        } catch (err: Throwable) {
+            throw DatabaseSecretKeyException(
+                "Unable to guarantee database page compaction during wipeData: VACUUM failed (${err.message})",
+                err,
+            )
+        }
+        checkpointTruncateVerified("after VACUUM")
     }
 
     /**
@@ -359,7 +648,33 @@ class DatabaseSecretCipherHolder(
      *   returns `false` to indicate the outer transaction rolled back.
      */
     suspend fun flushPendingStateEpochCommit(database: GizaDatabase): Boolean {
-        if (keySource !is DatabaseSecretKeySource.PlatformKeyStore) return true
+        if (keySource !is DatabaseSecretKeySource.PlatformKeyStore) {
+            if (ephemeralStagedFrostDigestHex == null) return true
+            ensureReady(database)
+            return database.useWriterConnection { transactor ->
+                if (transactor.inTransaction()) return@useWriterConnection false
+                stateEpochMutex.withLock {
+                    val stagedHex = ephemeralStagedFrostDigestHex ?: return@withLock true
+                    val actualHex = DatabaseStateEpochAuth.computeFrostStateDigestHex(transactor)
+                    return@withLock when (actualHex) {
+                        stagedHex -> {
+                            ephemeralCommittedFrostDigestHex = stagedHex
+                            ephemeralStagedFrostDigestHex = null
+                            true
+                        }
+                        ephemeralCommittedFrostDigestHex -> {
+                            ephemeralStagedFrostDigestHex = null
+                            false
+                        }
+                        else -> {
+                            throw DatabaseStateRollbackException(
+                                "Ephemeral FROST state digest diverged during deferred flush",
+                            )
+                        }
+                    }
+                }
+            }
+        }
         if (stagedStateEpoch == null) return true
         val activeCipher = ensureReady(database)
         val currentAnchorId = anchorId ?: return false
@@ -386,11 +701,21 @@ class DatabaseSecretCipherHolder(
         val persistentSource = keySource as? DatabaseSecretKeySource.PlatformKeyStore ?: return true
         val dbRow = database.databaseStateEpochDao().get()
             ?: throw DatabaseStateRollbackException("DatabaseStateEpoch row missing during deferred epoch flush")
-        if (!DatabaseStateEpochAuth.verifyMac(activeCipher, currentAnchorId, dbRow.epoch, dbRow.stateMac)) {
+        val currentDigest = DatabaseStateEpochAuth.computeFrostStateDigest(transactor)
+        if (!DatabaseStateEpochAuth.verifyMac(activeCipher, currentAnchorId, dbRow.epoch, currentDigest, dbRow.stateMac)) {
             throw DatabaseStateRollbackException("DatabaseStateEpoch MAC verification failed during deferred epoch flush")
         }
         return when (dbRow.epoch) {
             staged -> {
+                if (pendingVerifiedScrubAndVacuumBeforeFinalize) {
+                    try {
+                        verifyWalTruncateAndVacuumUnderWriterLock(transactor)
+                        pendingVerifiedScrubAndVacuumBeforeFinalize = false
+                    } catch (err: Throwable) {
+                        pendingFlushFailure = true
+                        throw err
+                    }
+                }
                 finalizePlatformEpochLocked(
                     persistentSource = persistentSource,
                     currentAnchorId = currentAnchorId,
@@ -406,7 +731,8 @@ class DatabaseSecretCipherHolder(
                 transactor.immediateTransaction {
                     val latest = database.databaseStateEpochDao().get()
                         ?: throw DatabaseStateRollbackException("DatabaseStateEpoch row missing during rollback finalization")
-                    if (!DatabaseStateEpochAuth.verifyMac(activeCipher, currentAnchorId, latest.epoch, latest.stateMac)) {
+                    val latestDigest = DatabaseStateEpochAuth.computeFrostStateDigest(transactor)
+                    if (!DatabaseStateEpochAuth.verifyMac(activeCipher, currentAnchorId, latest.epoch, latestDigest, latest.stateMac)) {
                         throw DatabaseStateRollbackException("DatabaseStateEpoch MAC verification failed during rollback finalization")
                     }
                     if (latest.epoch != committedStateEpoch) {
@@ -415,7 +741,7 @@ class DatabaseSecretCipherHolder(
                                 "dbEpoch=${latest.epoch}, expected=$committedStateEpoch",
                         )
                     }
-                    val nextMac = DatabaseStateEpochAuth.computeMac(activeCipher, currentAnchorId, staged)
+                    val nextMac = DatabaseStateEpochAuth.computeMac(activeCipher, currentAnchorId, staged, latestDigest)
                     database.databaseStateEpochDao().upsert(
                         DatabaseStateEpoch(
                             id = DatabaseStateEpoch.SINGLETON_ID,
@@ -453,6 +779,9 @@ class DatabaseSecretCipherHolder(
                 -> {
                     val activeCipher = requireCipher()
                     val currentAnchorId = requireNotNull(anchorId) { "Ephemeral DEK missing anchor id" }
+                    val currentStateEpochV2AnchorId = requireNotNull(stateEpochV2AnchorId) {
+                        "Ephemeral DEK missing state-epoch v2 anchor id"
+                    }
                     val migrated = DatabaseSecretMigration.migrateLegacyPlaintextRows(connection, activeCipher)
                     val backfilledFrost = DatabaseSecretMigration.backfillFrostSigningSessionAuth(connection, activeCipher)
                     if (migrated > 0 || backfilledFrost > 0) {
@@ -460,10 +789,15 @@ class DatabaseSecretCipherHolder(
                             "Encrypted $migrated legacy plaintext row(s) and sealed $backfilledFrost FROST session(s) in ephemeral database",
                         )
                     }
+                    DatabaseStateEpochAuth.verifyAllFrostSessionsRawOrThrow(connection, activeCipher)
+                    DatabaseStateEpochAuth.syncFrostLedgerFromVerifiedSessions(connection)
+                    ephemeralCommittedFrostDigestHex = DatabaseStateEpochAuth.computeFrostStateDigestHex(connection)
+                    ephemeralStagedFrostDigestHex = null
                     committedStateEpoch = DatabaseStateRollbackVerifier.verifyOrInitializeOnOpen(
                         connection = connection,
                         cipher = activeCipher,
                         anchorId = currentAnchorId,
+                        stateEpochV2AnchorId = currentStateEpochV2AnchorId,
                         keySource = keySource,
                     )
                     stagedStateEpoch = null
@@ -493,10 +827,13 @@ class DatabaseSecretCipherHolder(
                         try {
                             val reloadedAnchorId = DatabaseSecretKeyStore.computeMigrationAnchorId(reloaded.dek)
                             val reloadedV2AnchorId = DatabaseSecretKeyStore.computeV2MigrationAnchorId(reloaded.dek)
+                            val reloadedStateEpochV2AnchorId =
+                                DatabaseSecretKeyStore.computeStateEpochV2AnchorId(reloaded.dek)
                             if (cipher == null) {
                                 cipher = DatabaseSecretCipher(reloaded.dek)
                                 anchorId = reloadedAnchorId
                                 v2AnchorId = reloadedV2AnchorId
+                                stateEpochV2AnchorId = reloadedStateEpochV2AnchorId
                                 migrationState = reloaded.migrationState
                                 loadedFormatVersion = reloaded.formatVersion
                             } else {
@@ -506,6 +843,7 @@ class DatabaseSecretCipherHolder(
                                     )
                                 }
                                 v2AnchorId = reloadedV2AnchorId
+                                stateEpochV2AnchorId = reloadedStateEpochV2AnchorId
                                 migrationState = reloaded.migrationState
                                 loadedFormatVersion = reloaded.formatVersion
                             }
@@ -522,12 +860,16 @@ class DatabaseSecretCipherHolder(
                 initializePersistentKeyAndMigrateLocked(connection, source)
                 val activeCipher = requireCipher()
                 val currentAnchorId = requireNotNull(anchorId) { "Loaded DEK missing migration anchor id" }
+                val currentStateEpochV2AnchorId = requireNotNull(stateEpochV2AnchorId) {
+                    "Loaded DEK missing state-epoch v2 anchor id"
+                }
                 lastAmbiguousRecoveryReport = null
                 committedStateEpoch = try {
                     DatabaseStateRollbackVerifier.verifyOrInitializeOnOpen(
                         connection = connection,
                         cipher = activeCipher,
                         anchorId = currentAnchorId,
+                        stateEpochV2AnchorId = currentStateEpochV2AnchorId,
                         keySource = source,
                     )
                 } catch (err: DatabaseStateRollbackException) {
@@ -554,11 +896,13 @@ class DatabaseSecretCipherHolder(
                         connection = connection,
                         cipher = activeCipher,
                         anchorId = currentAnchorId,
+                        stateEpochV2AnchorId = currentStateEpochV2AnchorId,
                         keySource = source,
                     )
                 }
                 stagedStateEpoch = null
                 pendingFlushFailure = false
+                pendingVerifiedScrubAndVacuumBeforeFinalize = false
                 initialized = true
             }
         } catch (err: DatabaseSecretKeyException) {
@@ -579,6 +923,9 @@ class DatabaseSecretCipherHolder(
         if (existingCipher != null) {
             val currentAnchorId = requireNotNull(anchorId) { "Loaded DEK missing migration anchor id" }
             val currentV2AnchorId = requireNotNull(v2AnchorId) { "Loaded DEK missing v2 migration anchor id" }
+            val currentStateEpochV2AnchorId = requireNotNull(stateEpochV2AnchorId) {
+                "Loaded DEK missing state-epoch v2 anchor id"
+            }
             if (migrationState == DatabaseSecretMigrationState.COMPLETE_V2) {
                 // Always verify encrypted envelopes on COMPLETE_V2 reopen (H4).
                 DatabaseSecretMigration.validateNoMalformedEncryptedRows(connection)
@@ -698,6 +1045,14 @@ class DatabaseSecretCipherHolder(
                         connection,
                         existingCipher,
                     )
+                    reconcileStateEpochAfterOneTimeFrostBackfill(
+                        connection = connection,
+                        cipher = existingCipher,
+                        anchorId = currentAnchorId,
+                        stateEpochV2AnchorId = currentStateEpochV2AnchorId,
+                        source = source,
+                        backfilledFrost = backfilledFrost,
+                    )
                     scrubAfterMigration(connection)
                     if (migratedFramed > 0 || backfilledFrost > 0) {
                         logger.i(
@@ -804,7 +1159,15 @@ class DatabaseSecretCipherHolder(
                 } else {
                     0
                 }
-                DatabaseSecretMigration.backfillFrostSigningSessionAuth(connection, existingCipher)
+                val backfilledFrost = DatabaseSecretMigration.backfillFrostSigningSessionAuth(connection, existingCipher)
+                reconcileStateEpochAfterOneTimeFrostBackfill(
+                    connection = connection,
+                    cipher = existingCipher,
+                    anchorId = currentAnchorId,
+                    stateEpochV2AnchorId = currentStateEpochV2AnchorId,
+                    source = source,
+                    backfilledFrost = backfilledFrost,
+                )
                 scrubAfterMigration(connection)
                 if (migratedFramed > 0) {
                     logger.i("Completed resumed v56->v57 migration for $migratedFramed legacy framedCommitBytes row(s)")
@@ -850,7 +1213,15 @@ class DatabaseSecretCipherHolder(
                     DatabaseSecretMigration.migrateLegacyFramedCommitBytesOnly(connection, existingCipher)
                 else -> 0
             }
-            DatabaseSecretMigration.backfillFrostSigningSessionAuth(connection, existingCipher)
+            val backfilledFrost = DatabaseSecretMigration.backfillFrostSigningSessionAuth(connection, existingCipher)
+            reconcileStateEpochAfterOneTimeFrostBackfill(
+                connection = connection,
+                cipher = existingCipher,
+                anchorId = currentAnchorId,
+                stateEpochV2AnchorId = currentStateEpochV2AnchorId,
+                source = source,
+                backfilledFrost = backfilledFrost,
+            )
             // Always run verified scrub before sealing COMPLETE_V2 even if migrated == 0 (covers a
             // prior crash after COMMIT and before VACUUM / WAL truncation / COMPLETE sealing).
             scrubAfterMigration(connection)
@@ -901,6 +1272,7 @@ class DatabaseSecretCipherHolder(
         try {
             val freshAnchorId = DatabaseSecretKeyStore.computeMigrationAnchorId(freshDek)
             val freshV2AnchorId = DatabaseSecretKeyStore.computeV2MigrationAnchorId(freshDek)
+            val freshStateEpochV2AnchorId = DatabaseSecretKeyStore.computeStateEpochV2AnchorId(freshDek)
             val freshCipher = DatabaseSecretCipher(freshDek)
             if (hasLegacyPlaintext) {
                 // Persist PENDING durably before touching any DB row so a mid-migration crash
@@ -914,11 +1286,20 @@ class DatabaseSecretCipherHolder(
                 cipher = freshCipher
                 anchorId = freshAnchorId
                 v2AnchorId = freshV2AnchorId
+                stateEpochV2AnchorId = freshStateEpochV2AnchorId
                 migrationState = DatabaseSecretMigrationState.PENDING
                 loadedFormatVersion = DatabaseSecretKeyStore.VERSION_V2.toInt()
 
                 val migrated = DatabaseSecretMigration.migrateLegacyPlaintextRows(connection, freshCipher)
-                DatabaseSecretMigration.backfillFrostSigningSessionAuth(connection, freshCipher)
+                val backfilledFrost = DatabaseSecretMigration.backfillFrostSigningSessionAuth(connection, freshCipher)
+                reconcileStateEpochAfterOneTimeFrostBackfill(
+                    connection = connection,
+                    cipher = freshCipher,
+                    anchorId = freshAnchorId,
+                    stateEpochV2AnchorId = freshStateEpochV2AnchorId,
+                    source = source,
+                    backfilledFrost = backfilledFrost,
+                )
                 scrubAfterMigration(connection)
                 if (migrated > 0) {
                     logger.i("Migrated $migrated legacy plaintext secret row(s) to at-rest encryption")
@@ -954,6 +1335,7 @@ class DatabaseSecretCipherHolder(
                 cipher = freshCipher
                 anchorId = freshAnchorId
                 v2AnchorId = freshV2AnchorId
+                stateEpochV2AnchorId = freshStateEpochV2AnchorId
                 migrationState = DatabaseSecretMigrationState.COMPLETE_V2
                 loadedFormatVersion = DatabaseSecretKeyStore.VERSION_V2.toInt()
             }
@@ -963,11 +1345,38 @@ class DatabaseSecretCipherHolder(
                 cipher = null
                 anchorId = null
                 v2AnchorId = null
+                stateEpochV2AnchorId = null
             }
             throw err
         } finally {
             freshDek.fill(0)
         }
+    }
+
+    /**
+     * Synchronizes `FrostSigningSessionLedger` (and any pre-existing `DatabaseStateEpoch.stateMac`
+     * at its unchanged epoch) immediately after an anchor-guarded one-time legacy FROST MAC
+     * backfill (`!v2Anchored` / `PENDING`). Strictly no-ops once `stateEpochV2AnchorId` is
+     * anchored in platform storage so post-upgrade tampering can never re-seal the ledger.
+     */
+    private fun reconcileStateEpochAfterOneTimeFrostBackfill(
+        connection: SQLiteConnection,
+        cipher: DatabaseSecretCipher,
+        anchorId: String,
+        stateEpochV2AnchorId: String,
+        source: DatabaseSecretKeySource.PlatformKeyStore,
+        backfilledFrost: Int,
+    ) {
+        if (backfilledFrost <= 0) return
+        if (isMigrationCompleteAnchored(stateEpochV2AnchorId, source.directory, source.keyName)) {
+            return
+        }
+        DatabaseStateEpochAuth.verifyAllFrostSessionsRawOrThrow(connection, cipher)
+        DatabaseStateEpochAuth.syncFrostLedgerFromVerifiedSessions(connection)
+        val existingEpochRow = DatabaseStateEpochAuth.readRow(connection) ?: return
+        val digest = DatabaseStateEpochAuth.computeFrostStateDigest(connection)
+        val updatedMac = DatabaseStateEpochAuth.computeMac(cipher, anchorId, existingEpochRow.epoch, digest)
+        DatabaseStateEpochAuth.writeRow(connection, existingEpochRow.epoch, updatedMac)
     }
 
     private fun scrubAfterMigration(connection: SQLiteConnection) {

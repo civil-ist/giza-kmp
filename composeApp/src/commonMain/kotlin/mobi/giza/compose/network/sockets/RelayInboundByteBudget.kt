@@ -27,14 +27,14 @@ internal class RelayInboundByteBudget(
     val maxPerRelayMessages: Int = DEFAULT_MAX_PER_RELAY_MESSAGES,
 ) {
     companion object {
-        /** Per-relay cap on in-flight buffered incoming messages (8 MiB). */
-        const val DEFAULT_MAX_PER_RELAY_BYTES: Long = 8L * 1024 * 1024
+        /** Per-relay cap on in-flight buffered incoming messages (2 MiB). */
+        const val DEFAULT_MAX_PER_RELAY_BYTES: Long = 2L * 1024 * 1024
 
-        /** Aggregate cap on in-flight buffered incoming messages across all relays (24 MiB). */
-        const val DEFAULT_MAX_GLOBAL_BYTES: Long = 24L * 1024 * 1024
+        /** Aggregate cap on in-flight buffered incoming messages across all relays (16 MiB). */
+        const val DEFAULT_MAX_GLOBAL_BYTES: Long = 16L * 1024 * 1024
 
         /** Per-relay count cap on buffered incoming messages. */
-        const val DEFAULT_MAX_PER_RELAY_MESSAGES: Int = 64
+        const val DEFAULT_MAX_PER_RELAY_MESSAGES: Int = 32
 
         /** Process-wide shared budget used by production sockets. */
         val shared: RelayInboundByteBudget = RelayInboundByteBudget()

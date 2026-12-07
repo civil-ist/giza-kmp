@@ -643,7 +643,8 @@ fun ChatRoomDetailScreen(
                                         .map { it.participant.participantPublicKey }
                                         .distinct()
                                         .joinToString("\n")
-                                    val prefillRelays = room.toMlsGroup()
+                                    val prefillRelays = runCatching { room.toMlsGroup() }
+                                        .getOrNull()
                                         ?.roomRelays()
                                         .orEmpty()
                                         .joinToString("\n")

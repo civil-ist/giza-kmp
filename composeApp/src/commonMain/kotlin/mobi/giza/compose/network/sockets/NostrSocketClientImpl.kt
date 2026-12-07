@@ -72,11 +72,11 @@ internal class NostrSocketClientImpl(
         /** Fraction of the delay added at random. See [reconnectDelay]. */
         private const val RECONNECT_JITTER = 0.25
 
-        /** Maximum accepted single WebSocket frame size from a relay (2 MiB). */
-        internal const val MAX_FRAME_BYTES: Long = 2L * 1024 * 1024
+        /** Maximum accepted single WebSocket frame size from or to a relay (512 KiB). */
+        internal const val MAX_FRAME_BYTES: Long = 512L * 1024
 
-        /** Maximum accepted decompressed payload size for negotiated zlib binary frames (4 MiB). */
-        internal const val MAX_DECOMPRESSED_BYTES: Long = 4L * 1024 * 1024
+        /** Maximum accepted decompressed payload size for negotiated zlib binary frames (1 MiB). */
+        internal const val MAX_DECOMPRESSED_BYTES: Long = 1024L * 1024
 
         /**
          * Maximum time a socket reader waits for [RelayInboundByteBudget] capacity before dropping
@@ -531,9 +531,22 @@ internal class NostrSocketClientImpl(
                     logger.w { "Dropping oversized text frame (${frame.data.size} bytes) from $socketUrl" }
                     return true
                 }
-                val text = frame.readText()
-                logLargeText(text = text, url = socketUrl, incoming = true)
-                return emitIncomingMessage(text = text, wireBytes = frame.data.size.toLong(), frameEpoch = frameEpoch)
+                // Reserve inbound budget BEFORE decoding UTF-16 String / JSON AST so 32 concurrent
+                // socket readers cannot park holding unbudgeted multi-MiB Strings & JSON trees (M3).
+                val accountedBytes = (frame.data.size.toLong() * 2L).coerceAtLeast(1L)
+                val lease = acquireInboundLeaseOrNull(accountedBytes) ?: return false
+                if (lease === OVERSIZED_SENTINEL_LEASE) return true
+                var handedOff = false
+                try {
+                    val text = frame.readText()
+                    logLargeText(text = text, url = socketUrl, incoming = true)
+                    handedOff = enqueueParsedIncomingMessage(text = text, lease = lease, frameEpoch = frameEpoch)
+                } finally {
+                    if (!handedOff) {
+                        lease.release()
+                    }
+                }
+                return true
             }
 
             is Frame.Binary -> {
@@ -551,13 +564,35 @@ internal class NostrSocketClientImpl(
                     logger.w { "Dropping oversized binary frame (${frame.data.size} bytes) from $socketUrl" }
                     return true
                 }
-                val decompressedMessage = runCatching { decompressMessage(frame.data) }
-                    .getOrElse { err ->
-                        logger.w("Dropping invalid or oversized compressed frame from $socketUrl: ${err.message}")
-                        return true
+                val wireAccounted = (frame.data.size.toLong() * 2L).coerceAtLeast(1L)
+                var activeLease = acquireInboundLeaseOrNull(wireAccounted) ?: return false
+                if (activeLease === OVERSIZED_SENTINEL_LEASE) return true
+                var handedOff = false
+                try {
+                    val decompressedMessage = runCatching { decompressMessage(frame.data) }
+                        .getOrElse { err ->
+                            logger.w("Dropping invalid or oversized compressed frame from $socketUrl: ${err.message}")
+                            return true
+                        }
+                    val expandedAccounted = maxOf(wireAccounted, decompressedMessage.length.toLong() * 2L)
+                    if (expandedAccounted > wireAccounted) {
+                        activeLease.release()
+                        val upgraded = acquireInboundLeaseOrNull(expandedAccounted) ?: return false
+                        if (upgraded === OVERSIZED_SENTINEL_LEASE) return true
+                        activeLease = upgraded
                     }
-                logLargeText(text = decompressedMessage, url = socketUrl, incoming = true)
-                return emitIncomingMessage(text = decompressedMessage, wireBytes = frame.data.size.toLong(), frameEpoch = frameEpoch)
+                    logLargeText(text = decompressedMessage, url = socketUrl, incoming = true)
+                    handedOff = enqueueParsedIncomingMessage(
+                        text = decompressedMessage,
+                        lease = activeLease,
+                        frameEpoch = frameEpoch,
+                    )
+                } finally {
+                    if (!handedOff) {
+                        activeLease.release()
+                    }
+                }
+                return true
             }
 
             is Frame.Close -> {
@@ -785,70 +820,81 @@ internal class NostrSocketClientImpl(
      * under [queueMutex] before [Job.start] so [close] can always observe and `cancelAndJoin`
      * every live dispatcher.
      */
-    /**
-     * Returns `true` to continue reading frames, or `false` when inbound budget acquisition timed
-     * out so [receiveSocketMessages] tears down the session via [onSessionLost] and lets
-     * [mobi.giza.compose.network.relays.RelayPool] reconnect and replay retained subscriptions
-     * instead of silently creating permanent ordered-event gaps (M3).
-     */
-    private suspend fun emitIncomingMessage(text: String, wireBytes: Long, frameEpoch: Long): Boolean {
-        val parsed = text.parseIncomingMessage() ?: return true
-        if (closedByClient || frameEpoch != connectionEpoch || _incomingMessages.subscriptionCount.value == 0) return true
+    private val OVERSIZED_SENTINEL_LEASE = RelayInboundByteBudget.Lease(RelayInboundByteBudget(), "__oversized__", 0L)
 
-        // Account for both wire bytes and in-memory UTF-16 string size without allocating a copy.
-        val accountedBytes = maxOf(wireBytes, text.length.toLong() * 2L).coerceAtLeast(1L)
-        val lease = when (val acquired = inboundByteBudget.acquireWithTimeout(budgetRelayKey, accountedBytes, inboundBudgetAcquireTimeout)) {
+    /**
+     * Acquires an inbound [RelayInboundByteBudget.Lease] for [accountedBytes].
+     * Returns `null` on budget timeout (signalling [receiveSocketMessages] to recycle the session
+     * for subscription replay), or [OVERSIZED_SENTINEL_LEASE] when the message exceeds per-relay
+     * or global byte limits and should be dropped without recycling the session.
+     */
+    private suspend fun acquireInboundLeaseOrNull(accountedBytes: Long): RelayInboundByteBudget.Lease? =
+        when (val acquired = inboundByteBudget.acquireWithTimeout(budgetRelayKey, accountedBytes, inboundBudgetAcquireTimeout)) {
             is RelayInboundByteBudget.AcquireResult.Acquired -> acquired.lease
             RelayInboundByteBudget.AcquireResult.Oversized -> {
                 logger.w {
                     "Dropping incoming message ($accountedBytes bytes) from $socketUrl: " +
                         "exceeds inbound byte budget (${inboundByteBudget.maxPerRelayBytes} B)"
                 }
-                return true
+                OVERSIZED_SENTINEL_LEASE
             }
             RelayInboundByteBudget.AcquireResult.TimedOut -> {
                 logger.w {
                     "Inbound byte budget timed out after $inboundBudgetAcquireTimeout for $socketUrl " +
                         "($accountedBytes bytes); recycling session so retained subscriptions replay"
                 }
-                return false
+                null
             }
         }
 
+    /**
+     * Parses [text] after [lease] has already been reserved and hands `(parsed, lease)` to
+     * [pendingInbound]. Returns `true` ONLY when ownership of [lease] was transferred into
+     * [pendingInbound]; returns `false` whenever the caller's `finally` must release [lease].
+     */
+    private suspend fun enqueueParsedIncomingMessage(
+        text: String,
+        lease: RelayInboundByteBudget.Lease,
+        frameEpoch: Long,
+    ): Boolean {
+        val parsed = text.parseIncomingMessage() ?: return false
+        if (closedByClient || frameEpoch != connectionEpoch || _incomingMessages.subscriptionCount.value == 0) {
+            return false
+        }
         var handedOff = false
-        try {
-            afterBudgetAcquireForTest?.invoke()
-            withContext(NonCancellable) {
-                var jobToStart: Pair<Long, Job>? = null
-                queueMutex.withLock {
-                    if (!closedByClient && frameEpoch == connectionEpoch && _incomingMessages.subscriptionCount.value > 0) {
-                        pendingInbound.addLast(QueuedInboundMessage(parsed, lease))
-                        handedOff = true
-                        if (!dispatcherRunning) {
-                            dispatcherRunning = true
-                            val nextGen = ++inboundDispatcherGeneration
-                            val job = inboundDispatchScope.launch(start = CoroutineStart.LAZY) {
-                                drainInboundQueue(nextGen)
-                            }
-                            inboundDispatcherJob = job
-                            jobToStart = nextGen to job
+        afterBudgetAcquireForTest?.invoke()
+        withContext(NonCancellable) {
+            var jobToStart: Pair<Long, Job>? = null
+            queueMutex.withLock {
+                if (!closedByClient && frameEpoch == connectionEpoch && _incomingMessages.subscriptionCount.value > 0) {
+                    pendingInbound.addLast(QueuedInboundMessage(parsed, lease))
+                    handedOff = true
+                    if (!dispatcherRunning) {
+                        dispatcherRunning = true
+                        val nextGen = ++inboundDispatcherGeneration
+                        val job = inboundDispatchScope.launch(start = CoroutineStart.LAZY) {
+                            drainInboundQueue(nextGen)
                         }
+                        inboundDispatcherJob = job
+                        jobToStart = nextGen to job
                     }
                 }
-                jobToStart?.let { (gen, job) ->
-                    beforeDispatcherStartForTest?.invoke(gen)
-                    job.start()
-                }
             }
-        } finally {
-            if (!handedOff) {
-                lease.release()
+            jobToStart?.let { (gen, job) ->
+                beforeDispatcherStartForTest?.invoke(gen)
+                job.start()
             }
         }
-        return true
+        return handedOff
     }
 
     override suspend fun sendMESSAGE(text: String, ensureSessionBeforeSend: Boolean) {
+        val utf8Bytes = text.encodeToByteArray().size.toLong()
+        if (utf8Bytes > MAX_FRAME_BYTES) {
+            throw mobi.giza.compose.exceptions.NetworkException(
+                "Refusing to send oversized WebSocket frame ($utf8Bytes bytes > $MAX_FRAME_BYTES B) to $socketUrl",
+            )
+        }
         if (retiredByPool) {
             if (ensureSessionBeforeSend) {
                 throw mobi.giza.compose.exceptions.NetworkException("Relay $socketUrl was removed from pool")

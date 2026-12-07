@@ -331,22 +331,88 @@ object GovernanceManager {
         val commitRow = checkNotNull(database.marmotCommitResultDao().getMarmotCommitRequestById(currentProposal.commitEventId)) {
             "The proposed commit's parts are missing"
         }
+        val pendingState = MlsGroupState.decodeTls(currentProposal.pendingStateHex.hexToByteArray())
+        val commitEvent = Event.fromJson(currentProposal.commitEventJson).let {
+            GroupEvent(it.id, it.pubKey, it.createdAt, it.tags, it.content, it.sig)
+        }
+        val validatedFramedBytes = if (
+            GovernanceGate.isValidFramedCommit(
+                priorState = priorState,
+                framedCommitBytes = commitRow.framedCommitBytes,
+                preCommitExporterSecret = commitRow.preCommitExporterSecret,
+                pendingState = pendingState,
+            )
+        ) {
+            commitRow.framedCommitBytes
+        } else {
+            // Legacy H5 contamination guard: pre-fix rows could store `preCommitExporterSecret`
+            // inside `framedCommitBytes`. Attempt authenticated recovery from `commitEvent.content`
+            // (which ChaCha20-Poly1305 encrypted the true `framedCommitBytes` at proposal creation),
+            // scrubbing and healing the row if valid, or failing closed to STALE if unrecoverable.
+            val recovered = runCatching {
+                if (commitRow.preCommitExporterSecret.isEmpty()) {
+                    null
+                } else {
+                    GroupEventEncryption.decrypt(commitEvent.content, commitRow.preCommitExporterSecret)
+                }
+            }.getOrNull()?.takeIf { candidate ->
+                GovernanceGate.isValidFramedCommit(
+                    priorState = priorState,
+                    framedCommitBytes = candidate,
+                    preCommitExporterSecret = commitRow.preCommitExporterSecret,
+                    pendingState = pendingState,
+                )
+            }
+            if (recovered == null) {
+                val now = Clock.System.now()
+                database.marmotCommitResultDao().upsert(
+                    commitRow.copy(
+                        framedCommitBytes = ByteArray(0),
+                        deletedAt = now,
+                        updatedAt = now,
+                    ),
+                )
+                database.scrubFreedPages()
+                val markedStale = database.governanceProposalDao().markStaleIfSigning(
+                    id = currentProposal.id,
+                    updatedAt = now,
+                ) > 0
+                if (markedStale) {
+                    announce(
+                        database,
+                        currentProposal.chatRoomId,
+                        me,
+                        "A legacy proposed change had corrupted commit bytes and was discarded. Propose it again",
+                    )
+                }
+                return
+            }
+            database.marmotCommitResultDao().upsert(
+                commitRow.copy(
+                    framedCommitBytes = recovered,
+                    updatedAt = Clock.System.now(),
+                ),
+            )
+            database.scrubFreedPages()
+            recovered
+        }
+        val sanitizedCommitRow = if (validatedFramedBytes === commitRow.framedCommitBytes) {
+            commitRow
+        } else {
+            commitRow.copy(framedCommitBytes = validatedFramedBytes)
+        }
         val result = CommitResult(
-            commitBytes = commitRow.commitBytes,
-            welcomeBytes = commitRow.welcomeBytes,
-            groupInfoBytes = commitRow.groupInfoBytes,
-            framedCommitBytes = commitRow.framedCommitBytes,
-            preCommitExporterSecret = commitRow.preCommitExporterSecret,
+            commitBytes = sanitizedCommitRow.commitBytes,
+            welcomeBytes = sanitizedCommitRow.welcomeBytes,
+            groupInfoBytes = sanitizedCommitRow.groupInfoBytes,
+            framedCommitBytes = validatedFramedBytes,
+            preCommitExporterSecret = sanitizedCommitRow.preCommitExporterSecret,
         )
         val staged = MlsGroupManager.StagedCommit(
             result,
             priorState,
             MlsGroupState.decodeTls(currentProposal.pendingStateHex.hexToByteArray()),
         )
-
-        val commitEvent = Event.fromJson(currentProposal.commitEventJson).let {
-            GroupEvent(it.id, it.pubKey, it.createdAt, it.tags, it.content, it.sig)
-        }
         // When a relay accepts it, the change is the group's: what has to follow it
         // -- a rotation without a member it demoted -- reads that off the row
         // (GovernanceFollowThrough). Bound strictly to the prepared obligationId inside
@@ -366,7 +432,7 @@ object GovernanceManager {
             me = me,
             staged = staged,
             commitEvent = commitEvent,
-            commitRow = commitRow,
+            commitRow = sanitizedCommitRow,
             carrierKind = GovernanceCarrierEvent.KIND,
             carrierContent = signed.toJson(),
             carrierTags = GovernanceCarrierEvent.assembleTags(currentProposal.chatRoomId),

@@ -15,6 +15,7 @@ import java.nio.file.attribute.PosixFilePermissions
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -58,10 +59,14 @@ class BridgeIpcServer(
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val engines = ConcurrentHashMap<String, BridgeProfileEngine>()
     private val enginesByCanonicalDir = ConcurrentHashMap<Path, BridgeProfileEngine>()
+    private val pendingCleanupEngines = LinkedHashSet<BridgeProfileEngine>()
     private val profileLifecycleMutex = Mutex()
     private val subscribers = CopyOnWriteArrayList<SubscriberSink>()
     private var serverChannel: ServerSocketChannel? = null
     private var acceptJob: Job? = null
+    @Volatile
+    private var pendingCleanupCountForTest: Int = 0
+    internal var unlinkSocketImplForTest: ((Path) -> Unit)? = null
 
     private class QueuedSubscriberLine(
         val line: String,
@@ -178,18 +183,89 @@ class BridgeIpcServer(
         return canonicalName to engines[canonicalName]
     }
 
+    internal fun loadedEngineForTest(rawName: String): BridgeProfileEngine? =
+        lookupEngine(rawName).second
+
+    internal fun isSocketListeningForTest(): Boolean =
+        serverChannel?.isOpen == true
+
+    internal fun pendingCleanupEngineCountForTest(): Int = pendingCleanupCountForTest
+
+    private suspend fun drainPendingCleanupLocked(
+        canonicalName: String,
+        canonicalDir: Path? = null,
+        targetStateDir: Path? = null,
+    ) {
+        val normCanonicalDir = canonicalDir?.toAbsolutePath()?.normalize()
+        val normTargetStateDir = targetStateDir?.toAbsolutePath()?.normalize()
+        val matching = pendingCleanupEngines.filter { stranded ->
+            val strandedStateDir = stranded.config.stateDir.toAbsolutePath().normalize()
+            stranded.config.name == canonicalName ||
+                (normTargetStateDir != null && strandedStateDir == normTargetStateDir) ||
+                (normCanonicalDir != null && strandedStateDir.startsWith(normCanonicalDir))
+        }
+        if (matching.isEmpty()) return
+        val failures = mutableListOf<Throwable>()
+        for (stranded in matching) {
+            try {
+                stranded.stop()
+                pendingCleanupEngines.remove(stranded)
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                logger.e("Pending cleanup failed for profile ${stranded.config.name}: ${t.message}", t)
+                failures += t
+            }
+        }
+        pendingCleanupCountForTest = pendingCleanupEngines.size
+        if (failures.isNotEmpty()) {
+            val primary = failures.first()
+            for (extra in failures.drop(1)) {
+                primary.addSuppressed(extra)
+            }
+            throw primary
+        }
+    }
+
     private suspend fun stopAndRemoveEngineLocked(canonicalName: String, canonicalDir: Path?) {
         val byName = engines.remove(canonicalName)
         val byDir = canonicalDir?.let { enginesByCanonicalDir.remove(it) }
+        val normCanonicalDir = canonicalDir?.toAbsolutePath()?.normalize()
+        val toStop = LinkedHashSet<BridgeProfileEngine>()
         if (byName != null) {
             enginesByCanonicalDir.entries.removeIf { it.value === byName }
-            runCatching { byName.stop() }
-                .onFailure { logger.w("Error stopping replaced profile $canonicalName: ${it.message}") }
+            toStop += byName
         }
         if (byDir != null && byDir !== byName) {
             engines.entries.removeIf { it.value === byDir }
-            runCatching { byDir.stop() }
-                .onFailure { logger.w("Error stopping replaced profile dir $canonicalDir: ${it.message}") }
+            toStop += byDir
+        }
+        for (stranded in pendingCleanupEngines) {
+            val strandedStateDir = stranded.config.stateDir.toAbsolutePath().normalize()
+            if (stranded.config.name == canonicalName ||
+                (normCanonicalDir != null && strandedStateDir.startsWith(normCanonicalDir))
+            ) {
+                toStop += stranded
+            }
+        }
+        val stopFailures = mutableListOf<Throwable>()
+        for (engine in toStop) {
+            try {
+                engine.stop()
+                pendingCleanupEngines.remove(engine)
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                logger.e("Error stopping replaced profile ${engine.config.name}: ${t.message}", t)
+                pendingCleanupEngines.add(engine)
+                stopFailures += t
+            }
+        }
+        pendingCleanupCountForTest = pendingCleanupEngines.size
+        if (stopFailures.isNotEmpty()) {
+            val primary = stopFailures.first()
+            for (extra in stopFailures.drop(1)) {
+                primary.addSuppressed(extra)
+            }
+            throw primary
         }
     }
 
@@ -198,6 +274,9 @@ class BridgeIpcServer(
         canonicalDir: Path,
         cfg: BridgeProfileConfig,
     ): BridgeProfileEngine {
+        // Never reuse or construct an engine over a profile/state directory whose previous
+        // engine still has unfinished history cleanup in pendingCleanupEngines (Kimi-P1 #5).
+        drainPendingCleanupLocked(canonicalName, canonicalDir, cfg.stateDir)
         val existing = engines[canonicalName] ?: enginesByCanonicalDir[canonicalDir]
         if (existing != null && existing.config == cfg) {
             engines[canonicalName] = existing
@@ -260,16 +339,58 @@ class BridgeIpcServer(
 
     suspend fun stop() {
         acceptJob?.cancel()
-        subscribers.toList().forEach { it.closeSlowOrDead("server stopping") }
-        subscribers.clear()
-        profileLifecycleMutex.withLock {
-            val all = (engines.values + enginesByCanonicalDir.values).distinct()
-            engines.clear()
-            enginesByCanonicalDir.clear()
-            all.forEach { engine -> runCatching { engine.stop() } }
+        val stopFailures = mutableListOf<Throwable>()
+        try {
+            subscribers.toList().forEach {
+                runCatching { it.closeSlowOrDead("server stopping") }
+            }
+            subscribers.clear()
+            profileLifecycleMutex.withLock {
+                val all = (engines.values + enginesByCanonicalDir.values + pendingCleanupEngines).distinct()
+                engines.clear()
+                enginesByCanonicalDir.clear()
+                pendingCleanupEngines.clear()
+                for (engine in all) {
+                    try {
+                        engine.stop()
+                    } catch (t: Throwable) {
+                        if (t is CancellationException) throw t
+                        logger.e("Error stopping profile ${engine.config.name} during IPC shutdown", t)
+                        pendingCleanupEngines.add(engine)
+                        stopFailures += t
+                    }
+                }
+                pendingCleanupCountForTest = pendingCleanupEngines.size
+            }
+        } finally {
+            try {
+                serverChannel?.close()
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                logger.e("Error closing IPC server channel during shutdown: ${t.message}", t)
+                stopFailures += t
+            }
+            serverChannel = null
+            try {
+                val testUnlink = unlinkSocketImplForTest
+                if (testUnlink != null) {
+                    testUnlink.invoke(socketPath)
+                } else {
+                    Files.deleteIfExists(socketPath)
+                }
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                logger.e("Error removing IPC socket $socketPath during shutdown: ${t.message}", t)
+                stopFailures += t
+            }
         }
-        runCatching { serverChannel?.close() }
-        Files.deleteIfExists(socketPath)
+        if (stopFailures.isNotEmpty()) {
+            val primary = stopFailures.first()
+            for (extra in stopFailures.drop(1)) {
+                primary.addSuppressed(extra)
+            }
+            throw primary
+        }
     }
 
     private suspend fun broadcastInbound(message: BridgeInboundMessage): Boolean {
@@ -446,7 +567,12 @@ class BridgeIpcServer(
                 } catch (err: Throwable) {
                     // Fail closed: stop and remove any previously active engine even if symlink/path
                     // validation or config loading fails, so revoked credentials never stay running.
-                    stopAndRemoveEngineLocked(validatedName, resolvedDir)
+                    try {
+                        stopAndRemoveEngineLocked(validatedName, resolvedDir)
+                    } catch (stopErr: Throwable) {
+                        if (stopErr is CancellationException) throw stopErr
+                        err.addSuppressed(stopErr)
+                    }
                     throw err
                 }
                 val profileDir = resolvedDir!!
@@ -454,7 +580,12 @@ class BridgeIpcServer(
                 val (status, toPublish) = try {
                     engine.prepareStart()
                 } catch (err: Throwable) {
-                    stopAndRemoveEngineLocked(validatedName, profileDir)
+                    try {
+                        stopAndRemoveEngineLocked(validatedName, profileDir)
+                    } catch (stopErr: Throwable) {
+                        if (stopErr is CancellationException) throw stopErr
+                        err.addSuppressed(stopErr)
+                    }
                     throw err
                 }
                 scope.launch(Dispatchers.IO) {
@@ -470,7 +601,20 @@ class BridgeIpcServer(
                     put("rooms", status.joinedRooms.size)
                 }
             }
-        }.getOrElse { err -> errorJson(id, err.message ?: "reload failed") }
+        }.getOrElse { err ->
+            val detail = buildString {
+                append(err.message ?: "reload failed")
+                if (err.suppressedExceptions.isNotEmpty()) {
+                    append("; cleanup failure: ")
+                    append(
+                        err.suppressedExceptions.joinToString("; ") {
+                            it.message ?: it::class.simpleName ?: "Exception"
+                        },
+                    )
+                }
+            }
+            errorJson(id, detail)
+        }
     }
 
     private suspend fun handleProfileStatus(id: String?, req: JsonObject): JsonObject {

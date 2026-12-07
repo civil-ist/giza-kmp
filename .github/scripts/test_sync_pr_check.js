@@ -46,21 +46,72 @@ test('selectPrCheckRunToRerun selects latest failed pull_request_target run for 
   assert.deepEqual(decision, { action: 'rerun', reason: 'failure', runId: 1005 });
 });
 
-test('selectPrCheckRunToRerun allows fork runs where pull_requests array is empty and prefers explicit PR matches', () => {
-  const forkRuns = [
-    makeRun({ id: 2001, pull_requests: [], conclusion: 'cancelled' }),
+test('selectPrCheckRunToRerun requires exact headBranch + headRepoFullName when pull_requests is empty and prefers explicit PR matches', () => {
+  // Unbound empty-pull_requests run or same-SHA run from another fork/branch MUST be rejected.
+  const unboundForkRuns = [
+    makeRun({ id: 2000, pull_requests: [], conclusion: 'cancelled' }),
   ];
   assert.deepEqual(
-    selectPrCheckRunToRerun(forkRuns, { prNumber: 38, headSha: SHA }),
-    { action: 'rerun', reason: 'cancelled', runId: 2001 }
+    selectPrCheckRunToRerun(unboundForkRuns, { prNumber: 38, headSha: SHA }),
+    { action: 'skip', reason: 'no_matching_run' }
+  );
+
+  const wrongForkRuns = [
+    makeRun({
+      id: 2001,
+      pull_requests: [],
+      head_branch: 'other-pr-branch',
+      head_repository: { full_name: 'other-fork/giza-kmp' },
+      conclusion: 'cancelled',
+    }),
+  ];
+  assert.deepEqual(
+    selectPrCheckRunToRerun(wrongForkRuns, {
+      prNumber: 38,
+      headSha: SHA,
+      headBranch: 'fix/target-pr',
+      headRepoFullName: 'alice-fork/giza-kmp',
+    }),
+    { action: 'skip', reason: 'no_matching_run' }
+  );
+
+  const boundForkRuns = [
+    makeRun({
+      id: 2004,
+      pull_requests: [],
+      head_branch: 'fix/target-pr',
+      head_repository: { full_name: 'Alice-Fork/giza-kmp' },
+      conclusion: 'cancelled',
+    }),
+  ];
+  assert.deepEqual(
+    selectPrCheckRunToRerun(boundForkRuns, {
+      prNumber: 38,
+      headSha: SHA,
+      headBranch: 'fix/target-pr',
+      headRepoFullName: 'alice-fork/giza-kmp',
+    }),
+    { action: 'rerun', reason: 'cancelled', runId: 2004 }
   );
 
   const mixedRuns = [
-    makeRun({ id: 2002, created_at: '2026-12-06T09:50:00Z', pull_requests: [], conclusion: 'failure' }),
+    makeRun({
+      id: 2002,
+      created_at: '2026-12-06T09:50:00Z',
+      pull_requests: [],
+      head_branch: 'fix/target-pr',
+      head_repository: { full_name: 'alice-fork/giza-kmp' },
+      conclusion: 'failure',
+    }),
     makeRun({ id: 2003, created_at: '2026-12-06T09:40:00Z', pull_requests: [{ number: 38 }], conclusion: 'failure' }),
   ];
   assert.deepEqual(
-    selectPrCheckRunToRerun(mixedRuns, { prNumber: 38, headSha: SHA }),
+    selectPrCheckRunToRerun(mixedRuns, {
+      prNumber: 38,
+      headSha: SHA,
+      headBranch: 'fix/target-pr',
+      headRepoFullName: 'alice-fork/giza-kmp',
+    }),
     { action: 'rerun', reason: 'failure', runId: 2003 }
   );
 });
@@ -211,6 +262,36 @@ test('syncPrCheckRun reruns failed pull_request_target run and degrades graceful
     status: 409,
   });
   assert.equal(core.logs.warning.length, 1);
+
+  // Non-409 errors (e.g. 403 permission regression or 500 server error) MUST propagate instead of being swallowed.
+  for (const fatalStatus of [403, 500]) {
+    const githubFatal = {
+      rest: {
+        pulls: githubOk.rest.pulls,
+        actions: {
+          listWorkflowRuns: githubOk.rest.actions.listWorkflowRuns,
+          async reRunWorkflowFailedJobs() {
+            const err = new Error(`HTTP ${fatalStatus}`);
+            err.status = fatalStatus;
+            throw err;
+          },
+        },
+      },
+    };
+    await assert.rejects(
+      () =>
+        syncPrCheckRun({
+          github: githubFatal,
+          core,
+          owner: 'civil-ist',
+          repo: 'giza-kmp',
+          defaultBranch: 'giza',
+          prNumber: 38,
+          headSha: SHA,
+        }),
+      new RegExp(`HTTP ${fatalStatus}`)
+    );
+  }
 });
 
 test('syncPrCheckRun uses reRunWorkflow for cancelled runs', async () => {
@@ -252,4 +333,61 @@ test('syncPrCheckRun uses reRunWorkflow for cancelled runs', async () => {
   assert.deepEqual(result, { action: 'rerun', reason: 'cancelled', runId: 55555 });
   assert.deepEqual(fullRerunIds, [55555]);
   assert.equal(failedOnlyCalls, 0);
+});
+
+test('syncPrCheckRun paginates listWorkflowRuns across 100-run pages to find matching PR run', async () => {
+  const core = makeCore();
+  const requestedPages = [];
+  const rerunIds = [];
+
+  const page1 = Array.from({ length: 100 }, (_, idx) =>
+    makeRun({
+      id: 10_000 + idx,
+      pull_requests: [{ number: 999 }],
+    })
+  );
+  const page2 = [
+    makeRun({
+      id: 77777,
+      pull_requests: [{ number: 46 }],
+      conclusion: 'failure',
+    }),
+  ];
+
+  const github = {
+    rest: {
+      pulls: {
+        async get() {
+          return { data: { state: 'open', base: { ref: 'giza' }, head: { sha: SHA } } };
+        },
+      },
+      actions: {
+        async listWorkflowRuns(params) {
+          requestedPages.push(params.page);
+          return {
+            data: {
+              workflow_runs: params.page === 1 ? page1 : page2,
+            },
+          };
+        },
+        async reRunWorkflowFailedJobs(params) {
+          rerunIds.push(params.run_id);
+        },
+      },
+    },
+  };
+
+  const result = await syncPrCheckRun({
+    github,
+    core,
+    owner: 'civil-ist',
+    repo: 'giza-kmp',
+    defaultBranch: 'giza',
+    prNumber: 46,
+    headSha: SHA,
+  });
+
+  assert.deepEqual(requestedPages, [1, 2]);
+  assert.deepEqual(result, { action: 'rerun', reason: 'failure', runId: 77777 });
+  assert.deepEqual(rerunIds, [77777]);
 });

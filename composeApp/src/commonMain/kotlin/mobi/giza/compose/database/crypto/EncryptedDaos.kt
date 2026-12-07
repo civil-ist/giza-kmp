@@ -25,6 +25,7 @@ import mobi.giza.compose.database.model.ChatRoom
 import mobi.giza.compose.database.model.ConfederationCeremony
 import mobi.giza.compose.database.model.DkgSession
 import mobi.giza.compose.database.model.FrostSigningItem
+import mobi.giza.compose.database.model.FrostSigningSessionLedger
 import mobi.giza.compose.database.model.GovernanceProposal
 import mobi.giza.compose.database.model.GroupConversationKey
 import mobi.giza.compose.database.model.GroupDmMessage
@@ -48,6 +49,7 @@ import mobi.giza.compose.database.model.ShareRepairSession
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
 import mobi.giza.compose.database.model.intermdiate.LocalFrostSigningSession
 import mobi.giza.compose.security.DatabaseSecretCipher
+import mobi.giza.compose.security.DatabaseStateRollbackException
 
 internal object RowSecretCodec {
     fun encryptChatRoom(cipher: DatabaseSecretCipher, room: ChatRoom): ChatRoom {
@@ -403,6 +405,9 @@ internal class EncryptedChatRoomDao(
             holder.ensureReady(database).encryptText(it, "ChatRoom", "mlsGroupState", id)
         }
         delegate.updateMlsGroupState(id, encrypted)
+        if (mlsGroupState == null) {
+            database.scrubFreedPages()
+        }
     }
 
     override suspend fun upsert(chatRoom: ChatRoom) {
@@ -412,6 +417,23 @@ internal class EncryptedChatRoomDao(
             chatRoom
         }
         delegate.upsert(encoded)
+    }
+
+    override suspend fun delete(chatRoom: ChatRoom) {
+        holder.ensureReady(database)
+        var shouldAdvanceAndScrub = false
+        holder.withMonotonicStateAdvance(
+            database = database,
+            shouldAdvance = { shouldAdvanceAndScrub },
+        ) {
+            val roomExisted = delegate.exists(chatRoom.id)
+            val deletedLedgerRows = database.frostSigningSessionLedgerDao().deleteForChatRoomId(chatRoom.id)
+            delegate.delete(chatRoom)
+            shouldAdvanceAndScrub = roomExisted || deletedLedgerRows > 0 || chatRoom.mlsGroupState != null
+        }
+        if (shouldAdvanceAndScrub) {
+            database.scrubFreedPages()
+        }
     }
 }
 
@@ -470,6 +492,17 @@ internal class EncryptedMarmotRetainedEpochSecretDao(
         val cipher = holder.ensureReady(database)
         delegate.insert(RowSecretCodec.encryptRetainedEpochSecret(cipher, marmotRetainedEpochSecret))
     }
+
+    override suspend fun defenestrate(marmotRetainedEpochSecrets: List<MarmotRetainedEpochSecret>) {
+        if (marmotRetainedEpochSecrets.isEmpty()) return
+        delegate.defenestrate(marmotRetainedEpochSecrets)
+        database.scrubFreedPages()
+    }
+
+    override suspend fun deleteForChatRoomId(chatRoomId: HexKey) {
+        delegate.deleteForChatRoomId(chatRoomId)
+        database.scrubFreedPages()
+    }
 }
 
 internal class EncryptedMarmotSenderRatchetDao(
@@ -485,6 +518,11 @@ internal class EncryptedMarmotSenderRatchetDao(
     override suspend fun upsert(marmotSenderRatchet: MarmotSenderRatchet) {
         val cipher = holder.ensureReady(database)
         delegate.upsert(RowSecretCodec.encryptSenderRatchet(cipher, marmotSenderRatchet))
+    }
+
+    override suspend fun deleteForChatRoomId(chatRoomId: HexKey) {
+        delegate.deleteForChatRoomId(chatRoomId)
+        database.scrubFreedPages()
     }
 }
 
@@ -791,6 +829,11 @@ internal class EncryptedInboxKeyDao(
         }
         delegate.upsertKey(encoded)
     }
+
+    override suspend fun wipeKeys(chatRoomId: String, userPublicKey: HexKey, at: Instant) {
+        delegate.wipeKeys(chatRoomId, userPublicKey, at)
+        database.scrubFreedPages()
+    }
 }
 
 internal class EncryptedFrostSigningSessionDao(
@@ -798,7 +841,7 @@ internal class EncryptedFrostSigningSessionDao(
     private val delegate: FrostSigningSessionDao,
     private val holder: DatabaseSecretCipherHolder,
 ) : FrostSigningSessionDao by delegate {
-    private suspend fun verifySession(
+    private suspend fun verifySessionAndLedger(
         cipher: DatabaseSecretCipher,
         session: mobi.giza.compose.database.model.FrostSigningSession,
     ): mobi.giza.compose.database.model.FrostSigningSession {
@@ -806,94 +849,262 @@ internal class EncryptedFrostSigningSessionDao(
             RowSecretCodec.decryptFrostSigningItem(cipher, it)
         }
         FrostSigningStateAuth.verifyOrThrow(cipher, session, decryptedItems)
+        val ledgerMac = database.frostSigningSessionLedgerDao().getMac(session.id)
+        if (ledgerMac == null || ledgerMac != session.stateAuthMac) {
+            throw DatabaseStateRollbackException(
+                "FROST signing session ${session.id} state replay or unauthenticated state mutation detected",
+            )
+        }
         return session
     }
 
-    override suspend fun getSessionById(sessionId: String): mobi.giza.compose.database.model.FrostSigningSession? {
-        val session = delegate.getSessionById(sessionId) ?: return null
-        return verifySession(holder.requireCipher(), session)
+    private suspend fun ensureNoDeletedOrUnledgeredSessions() {
+        if (database.frostSigningSessionLedgerDao().hasSessionSetDivergence()) {
+            throw DatabaseStateRollbackException(
+                "FROST signing session set diverged from monotonic state ledger (possible session deletion or unauthenticated insert)",
+            )
+        }
     }
 
-    override fun observeSessionById(sessionId: String): Flow<mobi.giza.compose.database.model.FrostSigningSession?> =
-        delegate.observeSessionById(sessionId).map { session ->
-            session?.let { verifySession(holder.requireCipher(), it) }
-        }
-
-    override fun observeSessionsForChatRoom(chatRoomId: String): Flow<List<LocalFrostSigningSession>> =
-        delegate.observeSessionsForChatRoom(chatRoomId).map { list ->
-            val cipher = holder.requireCipher()
-            list.map { local ->
-                val decrypted = RowSecretCodec.decryptLocalFrostSigningSession(cipher, local)
-                FrostSigningStateAuth.verifyOrThrow(cipher, decrypted.session, decrypted.unorderedItems)
-                decrypted
+    override suspend fun getSessionById(sessionId: String): mobi.giza.compose.database.model.FrostSigningSession? =
+        holder.withAuthenticatedFrostReadSnapshot(database) { cipher ->
+            val session = delegate.getSessionById(sessionId)
+            if (session == null) {
+                if (database.frostSigningSessionLedgerDao().getMac(sessionId) != null) {
+                    throw DatabaseStateRollbackException(
+                        "FROST signing session $sessionId missing while present in monotonic state ledger",
+                    )
+                }
+                null
+            } else {
+                verifySessionAndLedger(cipher, session)
             }
         }
 
-    override suspend fun getLatestSessionForChatRoom(chatRoomId: String): mobi.giza.compose.database.model.FrostSigningSession? {
-        val session = delegate.getLatestSessionForChatRoom(chatRoomId) ?: return null
-        return verifySession(holder.requireCipher(), session)
-    }
-
-    override suspend fun getSessionsForChatRoom(chatRoomId: String): List<mobi.giza.compose.database.model.FrostSigningSession> {
-        val cipher = holder.requireCipher()
-        return delegate.getSessionsForChatRoom(chatRoomId).map { verifySession(cipher, it) }
-    }
-
-    override suspend fun getOpenUnansweredSessionsFor(userPublicKey: HexKey): List<mobi.giza.compose.database.model.FrostSigningSession> {
-        val cipher = holder.requireCipher()
-        return delegate.getOpenUnansweredSessionsFor(userPublicKey).map { verifySession(cipher, it) }
-    }
-
-    override suspend fun getOpenSessionsForKey(dkgSessionId: String): List<mobi.giza.compose.database.model.FrostSigningSession> {
-        val cipher = holder.requireCipher()
-        return delegate.getOpenSessionsForKey(dkgSessionId).map { verifySession(cipher, it) }
-    }
-
-    override suspend fun getItems(sessionId: String): List<FrostSigningItem> {
-        val cipher = holder.requireCipher()
-        val decrypted = delegate.getItems(sessionId).map { RowSecretCodec.decryptFrostSigningItem(cipher, it) }
-        val session = delegate.getSessionById(sessionId)
-        if (session != null) {
-            FrostSigningStateAuth.verifyOrThrow(cipher, session, decrypted)
+    override suspend fun getSessionIdsForChatRoom(chatRoomId: String): List<String> =
+        holder.withAuthenticatedFrostReadSnapshot(database) {
+            ensureNoDeletedOrUnledgeredSessions()
+            delegate.getSessionIdsForChatRoom(chatRoomId)
         }
-        return decrypted
-    }
 
-    override fun observeItems(sessionId: String): Flow<List<FrostSigningItem>> =
-        delegate.observeItems(sessionId).map { list ->
-            val cipher = holder.requireCipher()
-            val decrypted = list.map { RowSecretCodec.decryptFrostSigningItem(cipher, it) }
+    override fun observeSessionById(sessionId: String): Flow<mobi.giza.compose.database.model.FrostSigningSession?> =
+        delegate.observeSessionById(sessionId).map {
+            // Re-read session, items, ledger, and DatabaseStateEpoch inside ONE pinned MVCC
+            // snapshot so concurrent legitimate writes between Room's Flow invalidation query and
+            // verification can never trigger a false split-snapshot rollback error.
+            holder.withAuthenticatedFrostReadSnapshot(database) { cipher ->
+                val freshSession = delegate.getSessionById(sessionId)
+                if (freshSession == null) {
+                    if (database.frostSigningSessionLedgerDao().getMac(sessionId) != null) {
+                        throw DatabaseStateRollbackException(
+                            "FROST signing session $sessionId missing while present in monotonic state ledger",
+                        )
+                    }
+                    null
+                } else {
+                    verifySessionAndLedger(cipher, freshSession)
+                }
+            }
+        }
+
+    override fun observeSessionsForChatRoom(chatRoomId: String): Flow<List<LocalFrostSigningSession>> =
+        delegate.observeSessionsForChatRoom(chatRoomId).map {
+            // Re-query sessions, items, proposer profiles, ledger, and DatabaseStateEpoch inside
+            // ONE pinned MVCC snapshot so Flow collectors never straddle concurrent write commits.
+            holder.withAuthenticatedFrostReadSnapshot(database) { cipher ->
+                val sessions = delegate.getSessionsForChatRoom(chatRoomId)
+                val coordinatorKeys = sessions.map { it.coordinatorPublicKey }.distinct()
+                val proposersByKey = if (coordinatorKeys.isEmpty()) {
+                    emptyMap()
+                } else {
+                    coordinatorKeys
+                        .chunked(500)
+                        .flatMap { chunk -> database.profileDao().getProfileByPublicKeys(chunk) }
+                        .associateBy { it.publicKey }
+                }
+                val verified = sessions.map { session ->
+                    val decryptedItems = delegate.getItems(session.id).map { item ->
+                        RowSecretCodec.decryptFrostSigningItem(cipher, item)
+                    }
+                    FrostSigningStateAuth.verifyOrThrow(cipher, session, decryptedItems)
+                    val ledgerMac = database.frostSigningSessionLedgerDao().getMac(session.id)
+                    if (ledgerMac == null || ledgerMac != session.stateAuthMac) {
+                        throw DatabaseStateRollbackException(
+                            "FROST signing session ${session.id} state replay detected",
+                        )
+                    }
+                    LocalFrostSigningSession(
+                        session = session,
+                        unorderedItems = decryptedItems,
+                        proposer = proposersByKey[session.coordinatorPublicKey],
+                    )
+                }
+                ensureNoDeletedOrUnledgeredSessions()
+                verified
+            }
+        }
+
+    override suspend fun getLatestSessionForChatRoom(chatRoomId: String): mobi.giza.compose.database.model.FrostSigningSession? =
+        holder.withAuthenticatedFrostReadSnapshot(database) { cipher ->
+            val session = delegate.getLatestSessionForChatRoom(chatRoomId)
+            val verified = session?.let { verifySessionAndLedger(cipher, it) }
+            ensureNoDeletedOrUnledgeredSessions()
+            verified
+        }
+
+    override suspend fun getSessionsForChatRoom(chatRoomId: String): List<mobi.giza.compose.database.model.FrostSigningSession> =
+        holder.withAuthenticatedFrostReadSnapshot(database) { cipher ->
+            val verified = delegate.getSessionsForChatRoom(chatRoomId).map { verifySessionAndLedger(cipher, it) }
+            ensureNoDeletedOrUnledgeredSessions()
+            verified
+        }
+
+    override suspend fun getOpenUnansweredSessionsFor(userPublicKey: HexKey): List<mobi.giza.compose.database.model.FrostSigningSession> =
+        holder.withAuthenticatedFrostReadSnapshot(database) { cipher ->
+            val verified = delegate.getOpenUnansweredSessionsFor(userPublicKey).map { verifySessionAndLedger(cipher, it) }
+            ensureNoDeletedOrUnledgeredSessions()
+            verified
+        }
+
+    override suspend fun getOpenSessionsForKey(dkgSessionId: String): List<mobi.giza.compose.database.model.FrostSigningSession> =
+        holder.withAuthenticatedFrostReadSnapshot(database) { cipher ->
+            val verified = delegate.getOpenSessionsForKey(dkgSessionId).map { verifySessionAndLedger(cipher, it) }
+            ensureNoDeletedOrUnledgeredSessions()
+            verified
+        }
+
+    override suspend fun getItems(sessionId: String): List<FrostSigningItem> =
+        holder.withAuthenticatedFrostReadSnapshot(database) { cipher ->
+            val decrypted = delegate.getItems(sessionId).map { RowSecretCodec.decryptFrostSigningItem(cipher, it) }
             val session = delegate.getSessionById(sessionId)
+            val ledgerMac = database.frostSigningSessionLedgerDao().getMac(sessionId)
             if (session != null) {
                 FrostSigningStateAuth.verifyOrThrow(cipher, session, decrypted)
+                if (ledgerMac == null || ledgerMac != session.stateAuthMac) {
+                    throw DatabaseStateRollbackException(
+                        "FROST signing session $sessionId state replay detected",
+                    )
+                }
+            } else if (ledgerMac != null) {
+                throw DatabaseStateRollbackException(
+                    "FROST signing session $sessionId missing while present in monotonic state ledger",
+                )
             }
             decrypted
         }
 
-    override suspend fun getItem(sessionId: String, itemIndex: Int): FrostSigningItem? {
-        val cipher = holder.requireCipher()
-        val item = delegate.getItem(sessionId, itemIndex)?.let {
-            RowSecretCodec.decryptFrostSigningItem(cipher, it)
-        } ?: return null
-        val session = delegate.getSessionById(sessionId)
-        if (session != null) {
-            val allItems = delegate.getItems(sessionId).map { RowSecretCodec.decryptFrostSigningItem(cipher, it) }
-            FrostSigningStateAuth.verifyOrThrow(cipher, session, allItems)
+    override fun observeItems(sessionId: String): Flow<List<FrostSigningItem>> =
+        delegate.observeItems(sessionId).map {
+            holder.withAuthenticatedFrostReadSnapshot(database) { cipher ->
+                val decrypted = delegate.getItems(sessionId).map { RowSecretCodec.decryptFrostSigningItem(cipher, it) }
+                val session = delegate.getSessionById(sessionId)
+                val ledgerMac = database.frostSigningSessionLedgerDao().getMac(sessionId)
+                if (session != null) {
+                    FrostSigningStateAuth.verifyOrThrow(cipher, session, decrypted)
+                    if (ledgerMac == null || ledgerMac != session.stateAuthMac) {
+                        throw DatabaseStateRollbackException(
+                            "FROST signing session $sessionId state replay detected",
+                        )
+                    }
+                } else if (ledgerMac != null) {
+                    throw DatabaseStateRollbackException(
+                        "FROST signing session $sessionId missing while present in monotonic state ledger",
+                    )
+                }
+                decrypted
+            }
         }
-        return item
+
+    override suspend fun getItem(sessionId: String, itemIndex: Int): FrostSigningItem? =
+        holder.withAuthenticatedFrostReadSnapshot(database) { cipher ->
+            val item = delegate.getItem(sessionId, itemIndex)?.let {
+                RowSecretCodec.decryptFrostSigningItem(cipher, it)
+            }
+            val session = delegate.getSessionById(sessionId)
+            val ledgerMac = database.frostSigningSessionLedgerDao().getMac(sessionId)
+            if (session != null) {
+                val allItems = delegate.getItems(sessionId).map { RowSecretCodec.decryptFrostSigningItem(cipher, it) }
+                FrostSigningStateAuth.verifyOrThrow(cipher, session, allItems)
+                if (ledgerMac == null || ledgerMac != session.stateAuthMac) {
+                    throw DatabaseStateRollbackException(
+                        "FROST signing session $sessionId state replay detected",
+                    )
+                }
+            } else if (ledgerMac != null) {
+                throw DatabaseStateRollbackException(
+                    "FROST signing session $sessionId missing while present in monotonic state ledger",
+                )
+            }
+            item
+        }
+
+    private suspend fun verifyExistingSessionAndLedgerBeforeWrite(
+        cipher: DatabaseSecretCipher,
+        sessionId: String,
+        existingSession: mobi.giza.compose.database.model.FrostSigningSession?,
+        existingItems: List<FrostSigningItem>,
+    ) {
+        val ledgerMac = database.frostSigningSessionLedgerDao().getMac(sessionId)
+        if (existingSession == null) {
+            if (ledgerMac != null) {
+                throw DatabaseStateRollbackException(
+                    "FROST signing session $sessionId missing while present in monotonic state ledger",
+                )
+            }
+            return
+        }
+        FrostSigningStateAuth.verifyOrThrow(cipher, existingSession, existingItems)
+        if (ledgerMac == null || ledgerMac != existingSession.stateAuthMac) {
+            throw DatabaseStateRollbackException(
+                "FROST signing session $sessionId state replay or unauthenticated state mutation detected",
+            )
+        }
+    }
+
+    private fun requiresEpochRatchetForSessionTransition(
+        existing: mobi.giza.compose.database.model.FrostSigningSession?,
+        updated: mobi.giza.compose.database.model.FrostSigningSession,
+    ): Boolean {
+        if (existing == null) {
+            return updated.ownPartialSignedAt != null
+        }
+        if (updated.ownPartialSignedAt != existing.ownPartialSignedAt) return true
+        if (updated.signDeclinedAt != existing.signDeclinedAt) return true
+        if (updated.stage != existing.stage &&
+            (updated.stage == mobi.giza.compose.database.model.types.FrostSigningStage.FAILED ||
+                updated.stage == mobi.giza.compose.database.model.types.FrostSigningStage.COMPLETE)
+        ) {
+            return true
+        }
+        return false
+    }
+
+    private fun requiresEpochRatchetForItemTransitions(
+        existingItems: List<FrostSigningItem>,
+        updatedItems: List<FrostSigningItem>,
+    ): Boolean {
+        if (existingItems.isEmpty() || updatedItems.isEmpty()) return false
+        val existingByIndex = existingItems.associateBy { it.itemIndex }
+        return updatedItems.any { updated ->
+            val prev = existingByIndex[updated.itemIndex]
+            prev != null && prev.nonceRandom.isNotEmpty() && updated.nonceRandom != prev.nonceRandom
+        }
     }
 
     override suspend fun upsert(frostSigningSession: mobi.giza.compose.database.model.FrostSigningSession) {
         val cipher = holder.ensureReady(database)
-        val existingItems = delegate.getItems(frostSigningSession.id).map {
-            RowSecretCodec.decryptFrostSigningItem(cipher, it)
+        var ratchetEpoch = false
+        holder.withMonotonicStateAdvance(database, shouldAdvance = { ratchetEpoch }) {
+            val existingItems = delegate.getItems(frostSigningSession.id).map {
+                RowSecretCodec.decryptFrostSigningItem(cipher, it)
+            }
+            val existingSession = delegate.getSessionById(frostSigningSession.id)
+            verifyExistingSessionAndLedgerBeforeWrite(cipher, frostSigningSession.id, existingSession, existingItems)
+            ratchetEpoch = requiresEpochRatchetForSessionTransition(existingSession, frostSigningSession)
+            val mac = FrostSigningStateAuth.computeMac(cipher, frostSigningSession, existingItems)
+            delegate.upsert(frostSigningSession.copy(stateAuthMac = mac))
+            database.frostSigningSessionLedgerDao().upsert(FrostSigningSessionLedger(frostSigningSession.id, mac))
         }
-        val existingSession = delegate.getSessionById(frostSigningSession.id)
-        if (existingSession != null) {
-            FrostSigningStateAuth.verifyOrThrow(cipher, existingSession, existingItems)
-        }
-        val mac = FrostSigningStateAuth.computeMac(cipher, frostSigningSession, existingItems)
-        delegate.upsert(frostSigningSession.copy(stateAuthMac = mac))
     }
 
     override suspend fun upsert(frostSigningItem: FrostSigningItem) {
@@ -906,26 +1117,38 @@ internal class EncryptedFrostSigningSessionDao(
             return
         }
         val cipher = holder.ensureReady(database)
-        val bySession = items.groupBy { it.sessionId }
-        for ((sessionId, batch) in bySession) {
-            val encryptedBatch = batch.map { RowSecretCodec.encryptFrostSigningItem(cipher, it) }
-            val parent = delegate.getSessionById(sessionId)
-            if (parent == null) {
-                delegate.upsertItems(encryptedBatch)
-            } else {
-                val existingDecrypted = delegate.getItems(sessionId).map {
-                    RowSecretCodec.decryptFrostSigningItem(cipher, it)
+        var ratchetEpoch = false
+        holder.withMonotonicStateAdvance(database, shouldAdvance = { ratchetEpoch }) {
+            val bySession = items.groupBy { it.sessionId }
+            for ((sessionId, batch) in bySession) {
+                val encryptedBatch = batch.map { RowSecretCodec.encryptFrostSigningItem(cipher, it) }
+                val parent = delegate.getSessionById(sessionId)
+                if (parent == null) {
+                    if (database.frostSigningSessionLedgerDao().getMac(sessionId) != null) {
+                        throw DatabaseStateRollbackException(
+                            "FROST signing session $sessionId missing while present in monotonic state ledger",
+                        )
+                    }
+                    delegate.upsertItems(encryptedBatch)
+                } else {
+                    val existingDecrypted = delegate.getItems(sessionId).map {
+                        RowSecretCodec.decryptFrostSigningItem(cipher, it)
+                    }
+                    verifyExistingSessionAndLedgerBeforeWrite(cipher, sessionId, parent, existingDecrypted)
+                    if (requiresEpochRatchetForItemTransitions(existingDecrypted, batch)) {
+                        ratchetEpoch = true
+                    }
+                    val mergedByIndex = LinkedHashMap<Int, FrostSigningItem>()
+                    for (dec in existingDecrypted) {
+                        mergedByIndex[dec.itemIndex] = dec
+                    }
+                    for (updated in batch) {
+                        mergedByIndex[updated.itemIndex] = updated
+                    }
+                    val mac = FrostSigningStateAuth.computeMac(cipher, parent, mergedByIndex.values.toList())
+                    delegate.upsertSessionAndItems(parent.copy(stateAuthMac = mac), encryptedBatch)
+                    database.frostSigningSessionLedgerDao().upsert(FrostSigningSessionLedger(sessionId, mac))
                 }
-                FrostSigningStateAuth.verifyOrThrow(cipher, parent, existingDecrypted)
-                val mergedByIndex = LinkedHashMap<Int, FrostSigningItem>()
-                for (dec in existingDecrypted) {
-                    mergedByIndex[dec.itemIndex] = dec
-                }
-                for (updated in batch) {
-                    mergedByIndex[updated.itemIndex] = updated
-                }
-                val mac = FrostSigningStateAuth.computeMac(cipher, parent, mergedByIndex.values.toList())
-                delegate.upsertSessionAndItems(parent.copy(stateAuthMac = mac), encryptedBatch)
             }
         }
     }
@@ -935,23 +1158,27 @@ internal class EncryptedFrostSigningSessionDao(
         items: List<FrostSigningItem>,
     ) {
         val cipher = holder.ensureReady(database)
-        val existingDecrypted = delegate.getItems(session.id).map {
-            RowSecretCodec.decryptFrostSigningItem(cipher, it)
+        var ratchetEpoch = false
+        holder.withMonotonicStateAdvance(database, shouldAdvance = { ratchetEpoch }) {
+            val existingDecrypted = delegate.getItems(session.id).map {
+                RowSecretCodec.decryptFrostSigningItem(cipher, it)
+            }
+            val existingSession = delegate.getSessionById(session.id)
+            verifyExistingSessionAndLedgerBeforeWrite(cipher, session.id, existingSession, existingDecrypted)
+            ratchetEpoch = requiresEpochRatchetForSessionTransition(existingSession, session) ||
+                requiresEpochRatchetForItemTransitions(existingDecrypted, items)
+            val mergedByIndex = LinkedHashMap<Int, FrostSigningItem>()
+            for (dec in existingDecrypted) {
+                mergedByIndex[dec.itemIndex] = dec
+            }
+            for (updated in items) {
+                mergedByIndex[updated.itemIndex] = updated
+            }
+            val mac = FrostSigningStateAuth.computeMac(cipher, session, mergedByIndex.values.toList())
+            val encryptedItems = items.map { RowSecretCodec.encryptFrostSigningItem(cipher, it) }
+            delegate.upsertSessionAndItems(session.copy(stateAuthMac = mac), encryptedItems)
+            database.frostSigningSessionLedgerDao().upsert(FrostSigningSessionLedger(session.id, mac))
         }
-        val existingSession = delegate.getSessionById(session.id)
-        if (existingSession != null) {
-            FrostSigningStateAuth.verifyOrThrow(cipher, existingSession, existingDecrypted)
-        }
-        val mergedByIndex = LinkedHashMap<Int, FrostSigningItem>()
-        for (dec in existingDecrypted) {
-            mergedByIndex[dec.itemIndex] = dec
-        }
-        for (updated in items) {
-            mergedByIndex[updated.itemIndex] = updated
-        }
-        val mac = FrostSigningStateAuth.computeMac(cipher, session, mergedByIndex.values.toList())
-        val encryptedItems = items.map { RowSecretCodec.encryptFrostSigningItem(cipher, it) }
-        delegate.upsertSessionAndItems(session.copy(stateAuthMac = mac), encryptedItems)
     }
 
     override suspend fun recordOwnPartialAndWipeSessionNonces(
@@ -960,20 +1187,21 @@ internal class EncryptedFrostSigningSessionDao(
         message: mobi.giza.compose.database.model.FrostSignerMessage,
     ) {
         val cipher = holder.ensureReady(database)
-        val existingDecrypted = delegate.getItems(session.id).map {
-            RowSecretCodec.decryptFrostSigningItem(cipher, it)
+        holder.withMonotonicStateAdvance(database) {
+            val existingDecrypted = delegate.getItems(session.id).map {
+                RowSecretCodec.decryptFrostSigningItem(cipher, it)
+            }
+            val existingSession = delegate.getSessionById(session.id)
+            verifyExistingSessionAndLedgerBeforeWrite(cipher, session.id, existingSession, existingDecrypted)
+            val mac = FrostSigningStateAuth.computeMac(cipher, session, wipedItems)
+            val encryptedItems = wipedItems.map { RowSecretCodec.encryptFrostSigningItem(cipher, it) }
+            delegate.recordOwnPartialAndWipeSessionNonces(
+                session = session.copy(stateAuthMac = mac),
+                wipedItems = encryptedItems,
+                message = message,
+            )
+            database.frostSigningSessionLedgerDao().upsert(FrostSigningSessionLedger(session.id, mac))
         }
-        val existingSession = delegate.getSessionById(session.id)
-        if (existingSession != null) {
-            FrostSigningStateAuth.verifyOrThrow(cipher, existingSession, existingDecrypted)
-        }
-        val mac = FrostSigningStateAuth.computeMac(cipher, session, wipedItems)
-        val encryptedItems = wipedItems.map { RowSecretCodec.encryptFrostSigningItem(cipher, it) }
-        delegate.recordOwnPartialAndWipeSessionNonces(
-            session = session.copy(stateAuthMac = mac),
-            wipedItems = encryptedItems,
-            message = message,
-        )
     }
 }
 
@@ -1044,12 +1272,18 @@ internal class EncryptedGroupDmDao(
         delegate.observeOutbound(chatRoomId)
     override suspend fun insertOutbound(outbound: GroupDmOutbound): Long = delegate.insertOutbound(outbound)
     override suspend fun upsertOutbound(outbound: GroupDmOutbound) = delegate.upsertOutbound(outbound)
-    override suspend fun deleteConversationKeys(chatRoomId: HexKey) = delegate.deleteConversationKeys(chatRoomId)
+    override suspend fun deleteConversationKeys(chatRoomId: HexKey) {
+        delegate.deleteConversationKeys(chatRoomId)
+        database.scrubFreedPages()
+    }
     override suspend fun deleteMessages(chatRoomId: HexKey) = delegate.deleteMessages(chatRoomId)
     override suspend fun deleteWraps(chatRoomId: HexKey) = delegate.deleteWraps(chatRoomId)
     override suspend fun deleteRounds(chatRoomId: HexKey) = delegate.deleteRounds(chatRoomId)
     override suspend fun deleteOutbound(chatRoomId: HexKey) = delegate.deleteOutbound(chatRoomId)
-    override suspend fun wipeRoom(chatRoomId: HexKey) = delegate.wipeRoom(chatRoomId)
+    override suspend fun wipeRoom(chatRoomId: HexKey) {
+        delegate.wipeRoom(chatRoomId)
+        database.scrubFreedPages()
+    }
 }
 
 internal class EncryptedConfederationCeremonyDao(
@@ -1135,6 +1369,14 @@ internal class EncryptedMarmotPublishObligationDao(
 
     override suspend fun getAll(): List<MarmotPublishObligation> =
         delegate.getAll().map { RowSecretCodec.decryptPublishObligation(holder.requireCipher(), it) }
+
+    override suspend fun delete(obligationId: String): Int {
+        val deleted = delegate.delete(obligationId)
+        if (deleted > 0) {
+            database.scrubFreedPages()
+        }
+        return deleted
+    }
 }
 
 internal class EncryptedMarmotCommitResultDao(
@@ -1151,6 +1393,29 @@ internal class EncryptedMarmotCommitResultDao(
         delegate.getByObligationId(obligationId)?.let {
             RowSecretCodec.decryptCommitResult(holder.requireCipher(), it)
         }
+
+    override suspend fun getAllByObligationId(obligationId: HexKey): List<MarmotCommitResult> {
+        val rows = delegate.getAllByObligationId(obligationId)
+        if (rows.isEmpty()) return emptyList()
+        val cipher = holder.requireCipher()
+        return rows.map { RowSecretCodec.decryptCommitResult(cipher, it) }
+    }
+
+    override suspend fun clearRejectedObligationBytes(nostrEventId: HexKey, updatedAt: Instant): Int {
+        val cleared = delegate.clearRejectedObligationBytes(nostrEventId, updatedAt)
+        if (cleared > 0) {
+            database.scrubFreedPages()
+        }
+        return cleared
+    }
+
+    override suspend fun markSuperseded(nostrEventId: HexKey, supersededAt: Instant): Int {
+        val updated = delegate.markSuperseded(nostrEventId, supersededAt)
+        if (updated > 0) {
+            database.scrubFreedPages()
+        }
+        return updated
+    }
 
     override suspend fun upsert(marmotCommitResult: MarmotCommitResult) {
         val cipher = holder.ensureReady(database)

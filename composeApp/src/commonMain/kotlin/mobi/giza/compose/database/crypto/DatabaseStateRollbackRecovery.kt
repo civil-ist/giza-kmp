@@ -9,7 +9,9 @@ import mobi.giza.compose.security.DatabaseSecretKeyStore
 import mobi.giza.compose.security.DatabaseStateEpochAuth
 import mobi.giza.compose.security.DatabaseStateRollbackException
 import mobi.giza.compose.security.commitPlatformStateEpochAdvance
+import mobi.giza.compose.security.isMigrationCompleteAnchored
 import mobi.giza.compose.security.loadPlatformStateEpoch
+import mobi.giza.compose.security.recordMigrationCompleteAnchor
 import mobi.giza.compose.security.withDatabaseKeyDirectoryLock
 
 /**
@@ -69,20 +71,42 @@ object DatabaseStateRollbackRecovery {
             ?: throw DatabaseSecretKeyException("Cannot recover ambiguous state epoch: database DEK is missing")
         val cipher: DatabaseSecretCipher
         val anchorId: String
+        val stateEpochV2AnchorId: String
         try {
             cipher = DatabaseSecretCipher(loaded.dek)
             anchorId = DatabaseSecretKeyStore.computeMigrationAnchorId(loaded.dek)
+            stateEpochV2AnchorId = DatabaseSecretKeyStore.computeStateEpochV2AnchorId(loaded.dek)
         } finally {
             loaded.dek.fill(0)
         }
 
         try {
+            val isEpochV2Anchored = isMigrationCompleteAnchored(
+                stateEpochV2AnchorId,
+                keySource.directory,
+                keySource.keyName,
+            )
+            fun verifyEpochRowOrFalse(epoch: Long, stateMac: String): Boolean {
+                val digest = DatabaseStateEpochAuth.computeFrostStateDigest(connection)
+                if (DatabaseStateEpochAuth.verifyMac(cipher, anchorId, epoch, digest, stateMac)) {
+                    DatabaseStateEpochAuth.verifySessionsMatchLedgerAndMacsOrThrow(connection, cipher)
+                    return true
+                }
+                if (!isEpochV2Anchored &&
+                    DatabaseStateEpochAuth.verifyLegacyV1Mac(cipher, anchorId, epoch, stateMac)
+                ) {
+                    DatabaseStateEpochAuth.verifyAllFrostSessionsRawOrThrow(connection, cipher)
+                    return true
+                }
+                return false
+            }
+
             val dbRow = DatabaseStateEpochAuth.readRow(connection)
                 ?: throw DatabaseStateRollbackException(
                     "Cannot run bounded recovery: DatabaseStateEpoch row is missing",
                     isAmbiguousPendingRecovery = false,
                 )
-            if (!DatabaseStateEpochAuth.verifyMac(cipher, anchorId, dbRow.epoch, dbRow.stateMac)) {
+            if (!verifyEpochRowOrFalse(dbRow.epoch, dbRow.stateMac)) {
                 throw DatabaseStateRollbackException(
                     "Cannot run bounded recovery: DatabaseStateEpoch MAC authentication failed",
                     isAmbiguousPendingRecovery = false,
@@ -121,15 +145,17 @@ object DatabaseStateRollbackRecovery {
                 val lockedRow = DatabaseStateEpochAuth.readRow(connection)
                     ?: throw DatabaseStateRollbackException("DatabaseStateEpoch row vanished during recovery")
                 if (lockedRow.epoch != platform.committedEpoch ||
-                    !DatabaseStateEpochAuth.verifyMac(cipher, anchorId, lockedRow.epoch, lockedRow.stateMac)
+                    !verifyEpochRowOrFalse(lockedRow.epoch, lockedRow.stateMac)
                 ) {
                     throw DatabaseStateRollbackException("DatabaseStateEpoch changed unexpectedly during recovery")
                 }
 
-                // 1. Conservative FROST quarantine: wipe every live nonce and fail every non-terminal session.
+                // 1. Conservative FROST quarantine: wipe every live nonce and fail every non-terminal session,
+                //    then synchronize FrostSigningSessionLedger to the quarantined session MACs.
                 val frostResult = quarantineFrostSigningSessions(connection, cipher)
                 abortedFrostSessions = frostResult.first
                 wipedFrostNonces = frostResult.second
+                DatabaseStateEpochAuth.syncFrostLedgerFromVerifiedSessions(connection)
 
                 // 2. Conservative Confederation ceremony quarantine: wipe ephemeral seeds/nonces on non-COMPLETE ceremonies.
                 clearedConfederationCeremonies = quarantineConfederationCeremonies(connection)
@@ -143,8 +169,9 @@ object DatabaseStateRollbackRecovery {
                 clearedRetainedEpochSecrets = mlsResult.clearedRetainedSecrets
                 clearedPublishObligations = mlsResult.clearedPublishObligations
 
-                // 4. Advance DatabaseStateEpoch strictly forward to pending (C+1).
-                val nextMac = DatabaseStateEpochAuth.computeMac(cipher, anchorId, pending)
+                // 4. Advance DatabaseStateEpoch strictly forward to pending (C+1) bound to post-quarantine FROST digest.
+                val postFrostDigest = DatabaseStateEpochAuth.computeFrostStateDigest(connection)
+                val nextMac = DatabaseStateEpochAuth.computeMac(cipher, anchorId, pending, postFrostDigest)
                 DatabaseStateEpochAuth.writeRow(connection, pending, nextMac)
 
                 connection.execSQL("COMMIT")
@@ -158,8 +185,11 @@ object DatabaseStateRollbackRecovery {
             connection.execSQL("VACUUM")
             DatabaseSecretMigration.checkpointTruncateOrThrow(connection)
 
-            // Retire C in platform storage strictly forward to C+1.
+            // Retire C in platform storage strictly forward to C+1 and anchor v2 state-epoch MAC completion.
             commitPlatformStateEpochAdvance(anchorId, pending, keySource.directory, keySource.keyName)
+            if (!isEpochV2Anchored) {
+                recordMigrationCompleteAnchor(stateEpochV2AnchorId, keySource.directory, keySource.keyName)
+            }
 
             AmbiguousEpochRecoveryReport(
                 previousEpoch = platform.committedEpoch,

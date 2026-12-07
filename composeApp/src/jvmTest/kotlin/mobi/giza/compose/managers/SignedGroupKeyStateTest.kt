@@ -977,25 +977,30 @@ class SignedGroupKeyStateTest {
             userPublicKey = creator.publicKey,
             events = posts()
         )
+        val creatorSeedsBeforeSign = creator.items(session.id).map { it.nonceRandom }
+        assertEquals(3, creatorSeedsBeforeSign.filter { it.isNotEmpty() }.toSet().size)
+
         pump(creator, other)
         FrostSigningManager.approve(other.db, other.room, session.id)
+        val otherSeedsBeforeSign = other.items(session.id).map { it.nonceRandom }
+        assertEquals(3, otherSeedsBeforeSign.filter { it.isNotEmpty() }.toSet().size)
+
+        // A seed is this device's own, so the two devices must not have arrived
+        // at the same ones either.
+        assertEquals(
+            emptySet(),
+            creatorSeedsBeforeSign.toSet().intersect(otherSeedsBeforeSign.toSet()),
+        )
+
         pump(creator, other)
 
         listOf(creator, other).forEach { device ->
             val items = device.items(session.id)
 
             assertEquals(3, items.mapNotNull { it.aggregatedNonce }.toSet().size)
-            assertEquals(3, items.map { it.nonceRandom }.toSet().size)
+            assertTrue(items.all { it.nonceRandom.isEmpty() }, "Consumed batch nonce seeds must be wiped upon signing")
             assertEquals(3, items.map { it.eventId }.toSet().size)
         }
-
-        // A seed is this device's own, so the two devices must not have arrived
-        // at the same ones either.
-        assertEquals(
-            emptySet(),
-            creator.items(session.id).map { it.nonceRandom }.toSet()
-                .intersect(other.items(session.id).map { it.nonceRandom }.toSet())
-        )
     }
 
     /** Four messages for three events, which is the whole point of batching. */

@@ -296,16 +296,21 @@ class BridgeMlsStateStore(
                 .mapNotNull { it.approvalPrompt }
                 .associate { it.promptEventId.lowercase() to it.expiresAt }
             val promptExpiryById = mergedPrompts.associate { it.promptEventId.lowercase() to it.expiresAt }
+            val initNow = TimeUtils.now()
             val mergedTombstones = LinkedHashMap(deliveryState.settledApprovalTombstones).apply {
                 for (p in mergedPrompts) {
-                    if (p.settled) putIfAbsent(p.promptEventId.lowercase(), p.expiresAt)
+                    if (p.settled) {
+                        putIfAbsent(
+                            p.promptEventId.lowercase(),
+                            boundedTombstoneExpiry(p.expiresAt, p.createdAt, initNow),
+                        )
+                    }
                 }
                 for (delivery in mergedDeliveries) {
                     val promptId = delivery.approvalReply?.promptEventId?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
                         ?: continue
-                    val expiresAt = promptExpiryById[promptId]
-                        ?: embeddedExpiryByPromptId[promptId]
-                        ?: Long.MAX_VALUE
+                    val rawExpiry = promptExpiryById[promptId] ?: embeddedExpiryByPromptId[promptId]
+                    val expiresAt = boundedTombstoneExpiry(rawExpiry, delivery.createdAt, initNow)
                     putIfAbsent(promptId, expiresAt)
                 }
             }
@@ -334,7 +339,10 @@ class BridgeMlsStateStore(
         }
         backfillSettledApprovalTombstones()
         reconcilePendingOutboundApprovalPrompts()
-        purgeExpiredOutboundHistory(TimeUtils.now())
+        val startupNow = TimeUtils.now()
+        purgeExpiredOutboundHistory(startupNow)
+        purgeExpiredInboundDeliveries(startupNow)
+        prunePersistedApprovalTombstones(startupNow)
     }
 
     private fun extractGroupOwnerPubkeyHex(encodedGroupStateHex: String): String? {
@@ -419,6 +427,7 @@ class BridgeMlsStateStore(
     fun ownerPubkey(): String? = state.ownerPubkey
 
     private fun backfillSettledApprovalTombstones() {
+        val now = TimeUtils.now()
         val nextTombstones = LinkedHashMap(deliveryState.settledApprovalTombstones)
         var changed = false
         val promptExpiryById = deliveryState.approvalPrompts.associate { it.promptEventId.lowercase() to it.expiresAt }
@@ -428,7 +437,7 @@ class BridgeMlsStateStore(
         for (prompt in deliveryState.approvalPrompts) {
             val id = prompt.promptEventId.lowercase()
             if (prompt.settled && id !in nextTombstones) {
-                nextTombstones[id] = prompt.expiresAt
+                nextTombstones[id] = boundedTombstoneExpiry(prompt.expiresAt, prompt.createdAt, now)
                 changed = true
             }
         }
@@ -438,14 +447,38 @@ class BridgeMlsStateStore(
             val promptId = delivery.approvalReply?.promptEventId?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
                 ?: continue
             if (promptId !in nextTombstones) {
-                nextTombstones[promptId] = promptExpiryById[promptId]
-                    ?: embeddedExpiryByPromptId[promptId]
-                    ?: Long.MAX_VALUE
+                val rawExpiry = promptExpiryById[promptId] ?: embeddedExpiryByPromptId[promptId]
+                nextTombstones[promptId] = boundedTombstoneExpiry(rawExpiry, delivery.createdAt, now)
                 changed = true
             }
         }
         if (changed) {
             commitDeliveryState(deliveryState.copy(settledApprovalTombstones = nextTombstones))
+        }
+    }
+
+    private fun prunePersistedApprovalTombstones(nowEpochSec: Long) {
+        val pruned = pruneSettledApprovalTombstones(deliveryState.settledApprovalTombstones, nowEpochSec)
+        if (pruned != deliveryState.settledApprovalTombstones) {
+            commitDeliveryState(deliveryState.copy(settledApprovalTombstones = pruned))
+        }
+    }
+
+    private fun boundedTombstoneExpiry(
+        candidateExpiry: Long?,
+        fallbackBaseSec: Long,
+        nowEpochSec: Long,
+    ): Long {
+        val base = maxOf(fallbackBaseSec, nowEpochSec)
+        val maxAllowed = if (Long.MAX_VALUE - base <= MAX_SETTLED_TOMBSTONE_RETENTION_SECONDS) {
+            Long.MAX_VALUE - 1L
+        } else {
+            base + MAX_SETTLED_TOMBSTONE_RETENTION_SECONDS
+        }
+        return if (candidateExpiry == null || candidateExpiry > maxAllowed) {
+            maxAllowed
+        } else {
+            candidateExpiry
         }
     }
 
@@ -879,7 +912,15 @@ class BridgeMlsStateStore(
         val ageCutoff = nowEpochSec - MAX_PENDING_INBOUND_AGE_SECONDS
         val fresh = ArrayList<BridgeInboundMessage>(deliveries.size)
         var agedOutChat = 0
+        var expiredDisappearingChat = 0
         for (item in deliveries) {
+            // Disappearing-message expiry (M5): purge expired chat plaintext from the durable
+            // inbound outbox WITHOUT stripping its eventId from `processedEventIds`, so neither
+            // late IPC subscribers nor relay replays can resurrect an expired message.
+            if (item.approvalReply == null && item.expiresAt != null && item.expiresAt <= nowEpochSec) {
+                expiredDisappearingChat += 1
+                continue
+            }
             // Undelivered settled approvals are bounded at ingress and never evicted by age or cap.
             if (item.approvalReply == null && ageCutoff > 0L && item.createdAt < ageCutoff) {
                 evicted += item.eventId
@@ -887,6 +928,9 @@ class BridgeMlsStateStore(
             } else {
                 fresh += item
             }
+        }
+        if (expiredDisappearingChat > 0) {
+            logger.d("Purged $expiredDisappearingChat disappearing-expired chat item(s) from inbound outbox")
         }
         if (agedOutChat > 0) {
             logger.w("Expired $agedOutChat undelivered chat outbox item(s) older than ${MAX_PENDING_INBOUND_AGE_SECONDS}s")
@@ -916,6 +960,21 @@ class BridgeMlsStateStore(
             )
         }
         return retained to evicted
+    }
+
+    /**
+     * Purges any undelivered disappearing chat messages whose `expiresAt <= nowEpochSec` from
+     * `inbound-delivery-state.json` while retaining `processedEventIds` deduplication marks (M5).
+     */
+    fun purgeExpiredInboundDeliveries(nowEpochSec: Long = TimeUtils.now()): Int {
+        if (deliveryState.pendingInboundDeliveries.isEmpty()) return 0
+        val retained = deliveryState.pendingInboundDeliveries.filterNot { item ->
+            item.approvalReply == null && item.expiresAt != null && item.expiresAt <= nowEpochSec
+        }
+        val purged = deliveryState.pendingInboundDeliveries.size - retained.size
+        if (purged <= 0) return 0
+        commitDeliveryState(deliveryState.copy(pendingInboundDeliveries = retained))
+        return purged
     }
 
     fun pendingInboundDeliveries(): List<BridgeInboundMessage> = deliveryState.pendingInboundDeliveries
@@ -981,13 +1040,27 @@ class BridgeMlsStateStore(
         val referencedByDeliveries = deliveryState.pendingInboundDeliveries
             .mapNotNull { it.approvalReply?.promptEventId?.trim()?.lowercase()?.takeIf { id -> id.isNotEmpty() } }
             .toSet()
-        val kept = LinkedHashMap<String, Long>(tombstones.size)
-        for ((id, expiresAt) in tombstones) {
-            // Never drop a settlement tombstone while the prompt is still unexpired or still
-            // referenced by any pending outbound publish row or pending inbound delivery.
-            if (expiresAt > nowEpochSec || id in referencedByOutbox || id in referencedByDeliveries) {
-                kept[id] = expiresAt
+        val pinned = LinkedHashMap<String, Long>()
+        val unreferencedLive = ArrayList<Pair<String, Long>>()
+        for ((id, rawExpiresAt) in tombstones) {
+            val clampedExpiry = boundedTombstoneExpiry(rawExpiresAt, nowEpochSec, nowEpochSec)
+            val isPinned = id in referencedByOutbox || id in referencedByDeliveries
+            if (isPinned) {
+                pinned[id] = clampedExpiry
+            } else if (clampedExpiry > nowEpochSec) {
+                unreferencedLive += id to clampedExpiry
             }
+        }
+        val unreferencedBudget = (MAX_SETTLED_APPROVAL_TOMBSTONES - pinned.size).coerceAtLeast(0)
+        val retainedUnreferenced = if (unreferencedLive.size <= unreferencedBudget) {
+            unreferencedLive
+        } else {
+            unreferencedLive.sortedBy { it.second }.takeLast(unreferencedBudget)
+        }
+        val kept = LinkedHashMap<String, Long>(pinned.size + retainedUnreferenced.size)
+        kept.putAll(pinned)
+        for ((id, exp) in retainedUnreferenced) {
+            kept[id] = exp
         }
         return kept
     }
@@ -1002,8 +1075,9 @@ class BridgeMlsStateStore(
         } + prompt
         val trimmed = trimApprovalPrompts(withoutDup, nowEpochSec)
         val nextTombstones = if (prompt.settled) {
+            val boundedExp = boundedTombstoneExpiry(prompt.expiresAt, prompt.createdAt, nowEpochSec)
             pruneSettledApprovalTombstones(
-                deliveryState.settledApprovalTombstones + (prompt.promptEventId.lowercase() to prompt.expiresAt),
+                deliveryState.settledApprovalTombstones + (prompt.promptEventId.lowercase() to boundedExp),
                 nowEpochSec,
             )
         } else {
@@ -1125,8 +1199,9 @@ class BridgeMlsStateStore(
         val updatedPrompts = deliveryState.approvalPrompts.toMutableList()
         updatedPrompts[idx] = settled
 
+        val boundedSettledExp = boundedTombstoneExpiry(settled.expiresAt, settled.createdAt, nowEpochSec)
         val nextTombstones = pruneSettledApprovalTombstones(
-            deliveryState.settledApprovalTombstones + (settled.promptEventId.lowercase() to settled.expiresAt),
+            deliveryState.settledApprovalTombstones + (settled.promptEventId.lowercase() to boundedSettledExp),
             nowEpochSec,
         )
 
@@ -1161,6 +1236,8 @@ class BridgeMlsStateStore(
         internal const val MAX_PENDING_APPROVAL_DELIVERIES = 512
         internal const val MAX_PENDING_CHAT_DELIVERIES = 512
         internal const val MAX_PENDING_INBOUND_AGE_SECONDS = 7L * 24L * 3600L
+        internal const val MAX_SETTLED_TOMBSTONE_RETENTION_SECONDS = 30L * 24L * 3600L
+        internal const val MAX_SETTLED_APPROVAL_TOMBSTONES = 4096
         private const val MAX_APPROVAL_PROMPTS = 512
         private const val APPROVAL_CLOCK_SKEW_SECONDS = 300L
     }

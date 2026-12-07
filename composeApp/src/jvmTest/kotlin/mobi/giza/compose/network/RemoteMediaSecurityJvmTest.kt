@@ -593,10 +593,25 @@ class RemoteMediaSecurityJvmTest {
                     "Transient DNS error must not clear active NAT64 protection",
                 )
 
-                // 4. Definitive non-NAT64 answer (empty IPv6 list) clears stale auto-detected prefixes
-                //    while leaving any manually configured prefixes untouched.
+                // 4. Empty AAAA answer for ipv4only.arpa MUST preserve active auto-detected NAT64
+                //    prefixes (failing safe rather than clearing DNS64 protection on NODATA).
                 RemoteMediaPolicy.setNat64Prefixes(listOf("2001:67c:2b0:db33::/64"))
                 arpaAnswer = emptyList()
+                refreshPlatformNat64PrefixesIfStale(force = true)
+                assertEquals(
+                    setOf(64, 96),
+                    RemoteMediaPolicy.currentNat64Prefixes().map { it.prefixLengthBits }.toSet(),
+                    "Empty AAAA answer must NOT clear previously detected DNS64 prefixes",
+                )
+                assertNull(
+                    RemoteMediaPolicy.validateRemoteMediaUrlOrNull("https://[2001:67c:2b0:db32::127.0.0.1]/img.png"),
+                    "Detected /96 NAT64 prefix must remain enforced across empty AAAA answers",
+                )
+
+                // 5. Authoritative IPv4-only RFC 7050 WKA answer (192.0.0.170 / 192.0.0.171 with zero
+                //    synthesized AAAA records) proves non-DNS64 resolution and clears stale auto-detected
+                //    prefixes while preserving manually configured prefixes.
+                arpaAnswer = listOf("192.0.0.170", "192.0.0.171")
                 refreshPlatformNat64PrefixesIfStale(force = true)
                 assertEquals(1, RemoteMediaPolicy.currentNat64Prefixes().size)
                 assertEquals(64, RemoteMediaPolicy.currentNat64Prefixes().single().prefixLengthBits)
@@ -610,42 +625,193 @@ class RemoteMediaSecurityJvmTest {
     }
 
     @Test
-    fun `M4 - RFC 7050 duplicate-WKA retains all matching candidates including dual-prefix coexistence`() {
+    fun `M4 - RFC 6052 zero-suffix validation avoids bogus shorter-prefix over-blocking while preserving dual-prefix coexistence`() {
         try {
             RemoteMediaPolicy.clearNat64Prefixes()
 
-            // 1. Dual-prefix coexistence (P1 #4): a /96 prefix confirmed by BOTH WKAs (170 & 171)
-            //    paired with a /32 prefix sharing WKA octets in a single address MUST retain BOTH
-            //    the /96 and /32 prefixes so /32-embedded loopback cannot bypass SSRF validation.
-            val dualPrefix = RemoteMediaPolicy.detectNat64PrefixesFromIpv4OnlyArpa(
+            // 1. A /96 NAT64 prefix whose upper 32..64 bits happen to contain c000:00aa MUST detect
+            //    ONLY /96 (NOT bogus /32), because bytes 8..15 are non-zero in the /96 answers
+            //    (RFC 6052 §2.2 requires trailing suffix bits after embedded IPv4 to be zero).
+            val slash96Only = RemoteMediaPolicy.detectNat64PrefixesFromIpv4OnlyArpa(
                 listOf(
                     "2001:67d:c000:aa:0:0:c000:aa",
                     "2001:67d:c000:aa:0:0:c000:ab",
                 )
             )
             assertEquals(
-                setOf(32, 96),
-                dualPrefix.map { it.prefixLengthBits }.toSet(),
-                "Dual-prefix network must retain both /96 and /32 candidate prefixes",
+                setOf(96),
+                slash96Only.map { it.prefixLengthBits }.toSet(),
+                "RFC 6052 zero-suffix validation must reject bogus shorter /32 match on /96 synthesized AAAA",
             )
-            RemoteMediaPolicy.setDetectedNat64Prefixes(dualPrefix)
+            RemoteMediaPolicy.setDetectedNat64Prefixes(slash96Only)
             assertNull(
-                RemoteMediaPolicy.validateRemoteMediaUrlOrNull("https://[2001:67d:7f00:0001::]/img.png"),
-                "Loopback IPv4 embedded under /32 NAT64 prefix must be blocked even when /96 has both WKAs",
+                RemoteMediaPolicy.validateRemoteMediaUrlOrNull("https://[2001:67d:c000:aa::127.0.0.1]/img.png"),
+                "Loopback under actual /96 prefix must be blocked",
+            )
+            assertNotNull(
+                RemoteMediaPolicy.validateRemoteMediaUrlOrNull("https://[2001:67d:7f00:0001::1]/img.png"),
+                "Unrelated /32 IPv6 host with non-zero suffix must not be over-blocked by /96 prefix",
             )
 
-            // 2. Single ambiguous address with NO companion WKA: must fail safe by blocking all
-            //    matching candidate prefix lengths (/32 AND /96).
-            val failSafe = RemoteMediaPolicy.detectNat64PrefixesFromIpv4OnlyArpa(
-                listOf("2001:67d:c000:aa:0:0:c000:aa")
+            // 2. True dual-prefix network returning valid RFC 6052 /96 AND zero-suffixed /32 AAAA
+            //    records retains BOTH /96 and /32 prefixes and blocks loopback under both.
+            val trueDualPrefix = RemoteMediaPolicy.detectNat64PrefixesFromIpv4OnlyArpa(
+                listOf(
+                    "2001:67d:c000:aa:0:0:c000:aa",
+                    "2001:67d:c000:aa:0:0:c000:ab",
+                    "2001:67d:c000:aa::",
+                    "2001:67d:c000:ab::",
+                )
             )
-            assertEquals(setOf(32, 96), failSafe.map { it.prefixLengthBits }.toSet())
-            RemoteMediaPolicy.setDetectedNat64Prefixes(failSafe)
+            assertEquals(
+                setOf(32, 96),
+                trueDualPrefix.map { it.prefixLengthBits }.toSet(),
+                "True dual-prefix network with RFC 6052 zero-suffixed /32 AAAA must retain both /32 and /96",
+            )
+            RemoteMediaPolicy.setDetectedNat64Prefixes(trueDualPrefix)
             assertNull(
                 RemoteMediaPolicy.validateRemoteMediaUrlOrNull("https://[2001:67d:7f00:0001::]/img.png"),
-                "Fail-safe duplicate-WKA detection must still block loopback under /32",
+                "Loopback IPv4 embedded under valid /32 NAT64 prefix must be blocked",
             )
         } finally {
+            RemoteMediaPolicy.clearNat64Prefixes()
+        }
+    }
+
+    @Test
+    fun `M4 residual - unverified NAT64 state fails closed on non-WKP IPv6 literals and AAAA answers when ipv4only arpa fails`(): Unit = runBlocking {
+        try {
+            RemoteMediaPolicy.clearNat64Prefixes()
+            resetNat64RefreshStateForTest()
+            var arpaAnswer: List<String>? = null
+            resolveIpv4OnlyArpaForTest = { arpaAnswer }
+
+            val client = SafeRemoteMediaHttpClient.create(
+                resolvePublicIps = { host ->
+                    when (host) {
+                        "unverified-v6.example.com" -> listOf("2001:67c:2b0:db32::a9fe:a9fe")
+                        "wkp-loopback.example.com" -> listOf("64:ff9b::127.0.0.1")
+                        else -> listOf("93.184.216.34")
+                    }
+                },
+            )
+            try {
+                // 1. ipv4only.arpa lookup fails (null) and OS/manual prefix is absent -> unverified state!
+                refreshPlatformNat64PrefixesIfStale(force = true)
+                assertTrue(!RemoteMediaPolicy.isNat64ProtectionVerified())
+
+                // Unconfigured NSP IPv6 literal and DNS AAAA fail closed instead of bypassing SSRF filtering!
+                assertNull(
+                    RemoteMediaPolicy.validateRemoteMediaUrlOrNull("https://[2001:67c:2b0:db32::127.0.0.1]/img.png"),
+                    "NSP IPv6 literal must fail closed when NAT64 prefix state is unverified",
+                )
+                assertNull(
+                    RemoteMediaPolicy.validateRemoteMediaUrlOrNull("https://[2606:4700:4700::1111]/img.png"),
+                    "Non-WKP IPv6 literal must fail closed when NAT64 prefix state is unverified",
+                )
+                assertFailsWith<IllegalArgumentException> {
+                    client.get("https://unverified-v6.example.com/img.png")
+                }
+
+                // Public IPv4 literal and well-known 64:ff9b::/96 with public IPv4 remain valid, while 64:ff9b::loopback is blocked.
+                assertNotNull(RemoteMediaPolicy.validateRemoteMediaUrlOrNull("https://93.184.216.34/img.png"))
+                assertNotNull(RemoteMediaPolicy.validateRemoteMediaUrlOrNull("https://[64:ff9b::8.8.8.8]/img.png"))
+                assertNull(RemoteMediaPolicy.validateRemoteMediaUrlOrNull("https://[64:ff9b::127.0.0.1]/img.png"))
+                assertFailsWith<IllegalArgumentException> {
+                    client.get("https://wkp-loopback.example.com/img.png")
+                }
+
+                // 2. Empty AAAA answer without authoritative IPv4 WKA ALSO remains unverified and fails closed.
+                arpaAnswer = emptyList()
+                refreshPlatformNat64PrefixesIfStale(force = true)
+                assertTrue(!RemoteMediaPolicy.isNat64ProtectionVerified())
+                assertFailsWith<IllegalArgumentException> {
+                    client.get("https://unverified-v6.example.com/img.png")
+                }
+
+                // 3. Authoritative IPv4-only WKA (192.0.0.170 / 192.0.0.171 with zero AAAA) proves ONLY
+                //    absence of DNS64 synthesis — NOT absence of a routed stateful NAT64 NSP (Kimi-P1 #4).
+                //    With no manual/OS/DNS64 prefix configured, isNat64ProtectionVerified() MUST remain
+                //    false so literal NSP IPv6 URLs and attacker-supplied AAAA records still fail closed,
+                //    while public IPv4 and validated 64:ff9b::/96 continue working.
+                arpaAnswer = listOf("192.0.0.170", "192.0.0.171")
+                refreshPlatformNat64PrefixesIfStale(force = true)
+                assertTrue(!RemoteMediaPolicy.isNat64ProtectionVerified())
+                assertNull(
+                    RemoteMediaPolicy.validateRemoteMediaUrlOrNull("https://[2001:67c:2b0:db32::127.0.0.1]/img.png"),
+                    "Stateful NAT64 NSP literal must stay blocked after A-only WKA answer when no prefix is known",
+                )
+                assertNull(
+                    RemoteMediaPolicy.validateRemoteMediaUrlOrNull("https://[2606:4700:4700::1111]/img.png"),
+                    "Non-WKP IPv6 literal must stay blocked when no NAT64 prefix is known",
+                )
+                assertFailsWith<IllegalArgumentException> {
+                    client.get("https://unverified-v6.example.com/img.png")
+                }
+                assertNotNull(RemoteMediaPolicy.validateRemoteMediaUrlOrNull("https://93.184.216.34/img.png"))
+                assertNotNull(RemoteMediaPolicy.validateRemoteMediaUrlOrNull("https://[64:ff9b::8.8.8.8]/img.png"))
+
+                // 4. Once an explicit NAT64 prefix IS detected (via DNS64 AAAA or manual/OS prefix),
+                //    isNat64ProtectionVerified() becomes true: non-NAT64 public IPv6 is allowed while
+                //    private IPv4 embedded under the detected NAT64 prefix is blocked!
+                arpaAnswer = listOf(
+                    "2001:67c:2b0:db32::192.0.0.170",
+                    "2001:67c:2b0:db32::192.0.0.171",
+                )
+                refreshPlatformNat64PrefixesIfStale(force = true)
+                assertTrue(RemoteMediaPolicy.isNat64ProtectionVerified())
+                assertNotNull(RemoteMediaPolicy.validateRemoteMediaUrlOrNull("https://[2606:4700:4700::1111]/img.png"))
+                assertNull(RemoteMediaPolicy.validateRemoteMediaUrlOrNull("https://[2001:67c:2b0:db32::127.0.0.1]/img.png"))
+                assertFailsWith<IllegalArgumentException> {
+                    client.get("https://unverified-v6.example.com/img.png")
+                }
+
+                // 5. Kimi-P1 #5: Roaming from DNS64-verified network A (2001:67c:2b0:db32::/96) to an
+                //    unknown network where ipv4only.arpa returns empty AAAA OR fails/times out (null):
+                //    previously detected prefix A MUST stay in the blocklist (currentNat64Prefixes()),
+                //    AND isNat64ProtectionVerified() MUST become false so an attacker-controlled AAAA
+                //    under a new unknown NSP (2001:67c:2b0:9999::127.0.0.1) FAILS CLOSED!
+                arpaAnswer = emptyList()
+                refreshPlatformNat64PrefixesIfStale(force = true)
+                assertEquals(1, RemoteMediaPolicy.currentNat64Prefixes().size)
+                assertTrue(!RemoteMediaPolicy.isNat64ProtectionVerified())
+                assertNull(
+                    RemoteMediaPolicy.validateRemoteMediaUrlOrNull("https://[2001:67c:2b0:db32::127.0.0.1]/img.png"),
+                    "Stale DNS64 prefix must stay in blocklist on empty AAAA",
+                )
+                assertNull(
+                    RemoteMediaPolicy.validateRemoteMediaUrlOrNull("https://[2001:67c:2b0:9999::127.0.0.1]/img.png"),
+                    "New unknown NSP IPv6 literal must fail closed when discovery did not verify current network",
+                )
+                assertFailsWith<IllegalArgumentException> {
+                    client.get("https://unverified-v6.example.com/img.png")
+                }
+
+                // Re-verify DNS64 prefix A, then simulate DNS timeout (`null`): again prefix A stays in
+                // blocklist while isNat64ProtectionVerified() resets to false.
+                arpaAnswer = listOf("2001:67c:2b0:db32::192.0.0.170")
+                refreshPlatformNat64PrefixesIfStale(force = true)
+                assertTrue(RemoteMediaPolicy.isNat64ProtectionVerified())
+                arpaAnswer = null
+                refreshPlatformNat64PrefixesIfStale(force = true)
+                assertEquals(1, RemoteMediaPolicy.currentNat64Prefixes().size)
+                assertTrue(!RemoteMediaPolicy.isNat64ProtectionVerified())
+                assertNull(
+                    RemoteMediaPolicy.validateRemoteMediaUrlOrNull("https://[2001:67c:2b0:9999::127.0.0.1]/img.png"),
+                    "New unknown NSP IPv6 literal must fail closed after DNS timeout",
+                )
+
+                // 6. Moving back to an IPv4-only network (A-only 192.0.0.170 / 192.0.0.171) clears the
+                //    stale DNS64 prefix AND keeps isNat64ProtectionVerified() false.
+                arpaAnswer = listOf("192.0.0.170", "192.0.0.171")
+                refreshPlatformNat64PrefixesIfStale(force = true)
+                assertTrue(RemoteMediaPolicy.currentNat64Prefixes().isEmpty())
+                assertTrue(!RemoteMediaPolicy.isNat64ProtectionVerified())
+            } finally {
+                client.close()
+            }
+        } finally {
+            resetNat64RefreshStateForTest()
             RemoteMediaPolicy.clearNat64Prefixes()
         }
     }
@@ -696,6 +862,52 @@ class RemoteMediaSecurityJvmTest {
                 RemoteMediaPolicy.validateRemoteMediaUrlOrNull("https://[2001:67c:2b0:aaaa::127.0.0.1]/img.png"),
                 "Discarded older network A prefix must NOT replace newer network B prefix",
             )
+        } finally {
+            resetNat64RefreshStateForTest()
+            RemoteMediaPolicy.clearNat64Prefixes()
+        }
+    }
+
+    @Test
+    fun `Kimi-P1 5 - JVM client reproves ipv4only arpa per fetch on sub-TTL network roam and fails closed`(): Unit = runBlocking {
+        try {
+            RemoteMediaPolicy.clearNat64Prefixes()
+            resetNat64RefreshStateForTest()
+
+            var arpaAnswer: List<String>? = listOf("2001:67c:2b0:db32::192.0.0.170")
+            resolveIpv4OnlyArpaForTest = { arpaAnswer }
+
+            val client = SafeRemoteMediaHttpClient.create(
+                resolvePublicIps = { host ->
+                    when (host) {
+                        "roam-unknown-nsp.example.com" -> listOf("2001:67c:2b0:9999::127.0.0.1")
+                        else -> listOf("2001:67c:2b0:9999::127.0.0.1")
+                    }
+                },
+            )
+            try {
+                // 1. Initial fetch on verified DNS64 network A proves network A (but blocks embedded loopback under prefix A).
+                assertFailsWith<IllegalArgumentException> {
+                    client.get("https://[2001:67c:2b0:db32::127.0.0.1]/img.png")
+                }
+                assertTrue(RemoteMediaPolicy.isNat64ProtectionVerified())
+
+                // 2. Immediately (< 1s, well inside 60s TTL, WITHOUT calling force=true) roam to a
+                //    different network where ipv4only.arpa fails/returns empty AAAA.
+                //    Because JVM has no OS roam monitor, SafeRemoteMediaHttpClient must NOT trust a
+                //    60s cached affirmative state: the next fetch reproves ipv4only.arpa, invalidates
+                //    current-network verification, and fails closed on unknown NSP AAAA!
+                arpaAnswer = emptyList()
+                assertFailsWith<IllegalArgumentException> {
+                    client.get("https://roam-unknown-nsp.example.com/img.png")
+                }
+                assertTrue(
+                    !RemoteMediaPolicy.isNat64ProtectionVerified(),
+                    "Sub-TTL roam on JVM must clear NAT64 verification when ipv4only.arpa stops proving the network",
+                )
+            } finally {
+                client.close()
+            }
         } finally {
             resetNat64RefreshStateForTest()
             RemoteMediaPolicy.clearNat64Prefixes()

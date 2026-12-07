@@ -15,6 +15,24 @@ interface MarmotCommitResultDao {
     @Query("SELECT * FROM MarmotCommitResult WHERE obligationId = :obligationId LIMIT 1")
     suspend fun getByObligationId(obligationId: HexKey): MarmotCommitResult?
 
+    @Query("SELECT * FROM MarmotCommitResult WHERE obligationId = :obligationId ORDER BY updatedAt DESC, id ASC")
+    suspend fun getAllByObligationId(obligationId: HexKey): List<MarmotCommitResult>
+
+    /**
+     * Durably marks the exact commit row [nostrEventId] as confirmed/installed inside
+     * the same transaction as MLS state installation without touching any colliding legacy
+     * same-prior rows that happen to share `obligationId`.
+     */
+    @Query(
+        "UPDATE MarmotCommitResult " +
+            "SET confirmedAt = :confirmedAt, updatedAt = :confirmedAt " +
+            "WHERE id = :nostrEventId AND confirmedAt IS NULL"
+    )
+    suspend fun markConfirmedById(
+        nostrEventId: HexKey,
+        confirmedAt: Instant,
+    ): Int
+
     /**
      * Durably records that post-publish Welcome/invite follow-through for [nostrEventId] has
      * completed so neither a retry after a crash before `PUBLISHED` status persistence nor a
