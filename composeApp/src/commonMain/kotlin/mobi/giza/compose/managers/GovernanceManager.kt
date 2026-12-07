@@ -315,17 +315,17 @@ object GovernanceManager {
         }
         // When a relay accepts it, the change is the group's: what has to follow it
         // -- a rotation without a member it demoted -- reads that off the row
-        // (GovernanceFollowThrough). Registered before the gate is raised, so the
-        // acceptance cannot overtake it; a restart in between is caught there too.
-        engine.afterConfirmed(routingId) {
+        // (GovernanceFollowThrough). Bound strictly to the prepared obligationId inside
+        // prepareEnvelopeObligation so acceptance cannot overtake it and no other operation
+        // on the room can overwrite or cancel it; a restart in between is caught there too.
+        val markAppliedOnConfirmed: suspend () -> Unit = {
             database.governanceProposalDao().getById(proposal.id)?.let { current ->
                 if (current.stage == GovernanceProposalStage.PUBLISHED) {
                     database.governanceProposalDao().upsert(current.copy(stage = GovernanceProposalStage.APPLIED, updatedAt = Clock.System.now()))
                 }
             }
         }
-        try {
-            sendEnvelope(
+        sendEnvelope(
             database = database,
             chatRoomId = proposal.chatRoomId,
             routingId = routingId,
@@ -335,13 +335,10 @@ object GovernanceManager {
             commitRow = commitRow,
             carrierKind = GovernanceCarrierEvent.KIND,
             carrierContent = signed.toJson(),
-                carrierTags = GovernanceCarrierEvent.assembleTags(proposal.chatRoomId),
-                relays = relays,
-            )
-        } catch (e: Throwable) {
-            engine.cancelFollowUp(routingId)
-            throw e
-        }
+            carrierTags = GovernanceCarrierEvent.assembleTags(proposal.chatRoomId),
+            relays = relays,
+            onConfirmed = markAppliedOnConfirmed,
+        )
         database.governanceProposalDao().upsert(proposal.copy(stage = GovernanceProposalStage.PUBLISHED, updatedAt = Clock.System.now()))
     }
 
@@ -420,6 +417,7 @@ object GovernanceManager {
         carrierContent: String,
         carrierTags: Array<Array<String>>,
         relays: List<String>,
+        onConfirmed: (suspend () -> Unit)? = null,
     ) {
         val engine = database.marmotEngine
         val payload = MarmotAppEvent.build(
@@ -434,26 +432,32 @@ object GovernanceManager {
             staged = staged,
             payload = payload,
             relays = relays,
+            onConfirmed = onConfirmed,
         )
 
-        listOf(commitEvent, carrier).forEach { event ->
-            database.nostrEventDao().upsert(
-                NostrEvent(
-                    id = event.id, createdAt = Instant.fromEpochSeconds(event.createdAt), content = event.content,
-                    sig = event.sig, tags = event.tags, kind = event.kind, pubKey = event.pubKey,
+        try {
+            listOf(commitEvent, carrier).forEach { event ->
+                database.nostrEventDao().upsert(
+                    NostrEvent(
+                        id = event.id, createdAt = Instant.fromEpochSeconds(event.createdAt), content = event.content,
+                        sig = event.sig, tags = event.tags, kind = event.kind, pubKey = event.pubKey,
+                    )
                 )
-            )
-            database.marmotGroupEventDao().upsert(
-                MarmotGroupEvent(
-                    id = event.id, createdAt = Instant.fromEpochSeconds(event.createdAt), encryptedContent = event.encryptedContent(),
-                    publicKey = event.pubKey, userPublicKey = me, expiresAt = null, chatRoomId = chatRoomId, signature = event.sig,
+                database.marmotGroupEventDao().upsert(
+                    MarmotGroupEvent(
+                        id = event.id, createdAt = Instant.fromEpochSeconds(event.createdAt), encryptedContent = event.encryptedContent(),
+                        publicKey = event.pubKey, userPublicKey = me, expiresAt = null, chatRoomId = chatRoomId, signature = event.sig,
+                    )
                 )
+            }
+            database.marmotCommitResultDao().upsert(
+                commitRow.copy(id = carrier.id, obligationId = obligation.obligationId, createdAt = Instant.fromEpochSeconds(carrier.createdAt))
             )
+            database.broadcastNostrEventRequestDao().insert(relays.map { BroadcastNostrEventRequest(nostrEventId = carrier.id, relayURL = it) })
+        } catch (t: Throwable) {
+            engine.cancelFollowUp(obligation.obligationId)
+            throw t
         }
-        database.marmotCommitResultDao().upsert(
-            commitRow.copy(id = carrier.id, obligationId = obligation.obligationId, createdAt = Instant.fromEpochSeconds(carrier.createdAt))
-        )
-        database.broadcastNostrEventRequestDao().insert(relays.map { BroadcastNostrEventRequest(nostrEventId = carrier.id, relayURL = it) })
     }
 
     // --- The changes, as the proposals a copy of the group is given ----------------

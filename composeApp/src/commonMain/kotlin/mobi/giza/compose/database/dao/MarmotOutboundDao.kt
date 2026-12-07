@@ -846,6 +846,7 @@ abstract class MarmotOutboundDao(
     private suspend fun publishGatedCommit(
         localChatRoom: LocalChatRoom,
         relays: List<String> = Relays.DefaultDMRelayList.map { it.url },
+        onConfirmed: (suspend () -> Unit)? = null,
         stage: suspend (MlsGroupManager, HexKey) -> MlsGroupManager.StagedCommit,
     ): GroupEvent {
         val engine = database.marmotEngine
@@ -861,17 +862,23 @@ abstract class MarmotOutboundDao(
         val (commitResult, preparedObligationId) = engine.prepareGatedCommit(
             routingId = routingId,
             relays = relays,
+            onConfirmed = onConfirmed,
             stage = stage,
         )
-        return publishCommit(
-            chatRoomId = localChatRoom.chatRoom.id,
-            routingId = routingId,
-            userPublicKey = localChatRoom.chatRoom.userPublicKey,
-            commitResult = commitResult,
-            peerKeyPackageEventId = MarmotCommitResult.NO_INVITEE,
-            obligationId = preparedObligationId,
-            relays = relays,
-        )
+        return try {
+            publishCommit(
+                chatRoomId = localChatRoom.chatRoom.id,
+                routingId = routingId,
+                userPublicKey = localChatRoom.chatRoom.userPublicKey,
+                commitResult = commitResult,
+                peerKeyPackageEventId = MarmotCommitResult.NO_INVITEE,
+                obligationId = preparedObligationId,
+                relays = relays,
+            )
+        } catch (t: Throwable) {
+            preparedObligationId?.let { engine.cancelFollowUp(it) }
+            throw t
+        }
     }
 
     /**
@@ -949,10 +956,13 @@ abstract class MarmotOutboundDao(
         }
 
         if (memberPublicKey in group.currentAdminIdentities()) {
-            thenAfterConfirmed(localChatRoom, publish = { publishAdmins(localChatRoom) { admins -> admins - memberPublicKey } }) {
-                database.chatRoomDao().findChatRoomById(localChatRoom.chatRoom.id)
-                    ?.let { removeMember(it, memberPublicKey) }
-            }
+            publishAdmins(
+                localChatRoom = localChatRoom,
+                onConfirmed = {
+                    database.chatRoomDao().findChatRoomById(localChatRoom.chatRoom.id)
+                        ?.let { removeMember(it, memberPublicKey) }
+                },
+            ) { admins -> admins - memberPublicKey }
             return
         }
 
@@ -971,6 +981,15 @@ abstract class MarmotOutboundDao(
      */
     @Transaction
     open suspend fun promote(localChatRoom: LocalChatRoom, memberPublicKey: HexKey, nostrPrivateKey: ByteArray? = null) {
+        promoteWithFollowUp(localChatRoom, memberPublicKey, nostrPrivateKey, onConfirmed = null)
+    }
+
+    private suspend fun promoteWithFollowUp(
+        localChatRoom: LocalChatRoom,
+        memberPublicKey: HexKey,
+        nostrPrivateKey: ByteArray? = null,
+        onConfirmed: (suspend () -> Unit)?,
+    ) {
         val group = governedGroup(localChatRoom)
         if (memberPublicKey in group.currentAdminIdentities()) return
         // A keyed room: an offer the member accepts, then the group signs the change
@@ -985,7 +1004,7 @@ abstract class MarmotOutboundDao(
             throw IllegalArgumentException("${memberName(memberPublicKey)} is not in the group any more")
         }
 
-        publishAdmins(localChatRoom) { admins -> admins + memberPublicKey }
+        publishAdmins(localChatRoom, onConfirmed = onConfirmed) { admins -> admins + memberPublicKey }
     }
 
     /**
@@ -999,6 +1018,14 @@ abstract class MarmotOutboundDao(
      */
     @Transaction
     open suspend fun demote(localChatRoom: LocalChatRoom, adminPublicKey: HexKey) {
+        demoteWithFollowUp(localChatRoom, adminPublicKey, onConfirmed = null)
+    }
+
+    private suspend fun demoteWithFollowUp(
+        localChatRoom: LocalChatRoom,
+        adminPublicKey: HexKey,
+        onConfirmed: (suspend () -> Unit)?,
+    ) {
         val group = governedGroup(localChatRoom)
         if (adminPublicKey !in group.currentAdminIdentities()) return
 
@@ -1032,7 +1059,7 @@ abstract class MarmotOutboundDao(
             )
         }
 
-        publishAdmins(localChatRoom) { admins -> admins - adminPublicKey }
+        publishAdmins(localChatRoom, onConfirmed = onConfirmed) { admins -> admins - adminPublicKey }
     }
 
     /**
@@ -1041,8 +1068,8 @@ abstract class MarmotOutboundDao(
      * leaves once that commit is accepted -- and, for the only admin, makes [heir]
      * an admin before that, so the room is never left with nobody to govern it.
      *
-     * The chain is held in memory ([MarmotEngine.afterConfirmed]). A restart part
-     * way through leaves this device a member that has not left, possibly no
+     * The chain is held in memory per obligation ([MarmotEngine.registerFollowUp]). A restart
+     * part way through leaves this device a member that has not left, possibly no
      * longer an admin, and **Leave group** finishes it. See
      * docs/member-admin-promotion.md, Phase 10.
      */
@@ -1061,27 +1088,11 @@ abstract class MarmotOutboundDao(
             me !in admins -> leave(localChatRoom)
 
             heir == null || heir in admins ->
-                thenAfterConfirmed(localChatRoom, publish = { demote(localChatRoom, me) }, step = leaveOnceAccepted)
+                demoteWithFollowUp(localChatRoom, me, onConfirmed = leaveOnceAccepted)
 
-            else -> thenAfterConfirmed(localChatRoom, publish = { promote(localChatRoom, heir) }) {
-                fresh()?.let { room -> thenAfterConfirmed(room, publish = { demote(room, me) }, step = leaveOnceAccepted) }
-            }
-        }
-    }
-
-    /**
-     * Publishes a commit with [publish] and runs [step] once a relay accepts it. The
-     * step is registered first, so the acceptance cannot overtake it, and taken back
-     * if [publish] throws, so a refused change leaves nothing waiting.
-     */
-    private suspend fun thenAfterConfirmed(localChatRoom: LocalChatRoom, publish: suspend () -> Unit, step: suspend () -> Unit) {
-        val engine = database.marmotEngine
-        engine.afterConfirmed(localChatRoom.routingId, step)
-        try {
-            publish()
-        } catch (e: Throwable) {
-            engine.cancelFollowUp(localChatRoom.routingId)
-            throw e
+            else -> promoteWithFollowUp(localChatRoom, heir, onConfirmed = {
+                fresh()?.let { room -> demoteWithFollowUp(room, me, onConfirmed = leaveOnceAccepted) }
+            })
         }
     }
 
@@ -1104,8 +1115,12 @@ abstract class MarmotOutboundDao(
      * holds at the moment the commit is staged -- after any convergence pass has
      * settled -- rather than from one read before the wait.
      */
-    private suspend fun publishAdmins(localChatRoom: LocalChatRoom, change: (Set<HexKey>) -> Set<HexKey>) {
-        publishGatedCommit(localChatRoom) { manager, id ->
+    private suspend fun publishAdmins(
+        localChatRoom: LocalChatRoom,
+        onConfirmed: (suspend () -> Unit)? = null,
+        change: (Set<HexKey>) -> Set<HexKey>,
+    ) {
+        publishGatedCommit(localChatRoom, onConfirmed = onConfirmed) { manager, id ->
             val live = manager.getGroup(id) ?: throw MarmotMissingChatGroupException("No live group for $id")
             manager.stageAppDataUpdate(id, AdminPolicyV1.COMPONENT_ID, AdminPolicyV1.ofHex(change(live.currentAdminIdentities())).encode())
         }

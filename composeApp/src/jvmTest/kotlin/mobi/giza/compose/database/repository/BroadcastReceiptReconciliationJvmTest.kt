@@ -1414,11 +1414,11 @@ class BroadcastReceiptReconciliationJvmTest {
             "Superseded commit A must NOT queue Charlie's Welcome on later echo",
         )
 
-        // 2. Verify stale confirmed side-effect replay does NOT consume a newer commit's follow-up
-        //    (even if liveState still matches the older commit's pendingState, because follow-ups
-        //    are bound to their specific obligationId and captured under withStateTransitionLock).
-        var newerFollowUpRan = false
-        database.marmotEngine.afterConfirmed(routingId) { newerFollowUpRan = true }
+        // 2. Verify obligation-scoped follow-ups:
+        //    (a) Stale replay never consumes another obligation's follow-up, even when liveState
+        //        still matches pendingState.
+        //    (b) Transient failure in applyConfirmedCommitSideEffects retains the obligation-bound
+        //        follow-up so retry succeeds and executes it without losing the second step.
         val staleObligation = database.marmotEngine.gate.prepare(
             groupId = routingId,
             staged = stagedB,
@@ -1426,16 +1426,50 @@ class BroadcastReceiptReconciliationJvmTest {
             recipientScope = listOf(reqA.relayURL),
         )
         val staleObligationBytes = staleObligation.encodeTls()
-        // Replay while liveState STILL equals stagedB.pendingState (before advancing to epoch 3):
-        // newerFollowUp is unbound / not bound to staleObligation's ID, so replay MUST NOT consume it.
+        var otherFollowUpRan = false
+        database.marmotEngine.registerFollowUp("other-obligation-id") { otherFollowUpRan = true }
+        var ownFollowUpCount = 0
+        database.marmotEngine.registerFollowUp(staleObligation.obligationId) { ownFollowUpCount += 1 }
+
+        // Inject a failure during Participant upsert inside applyConfirmedCommitSideEffects so
+        // replayConfirmedSideEffects fails BEFORE consuming staleObligation's follow-up.
+        database.useWriterConnection { conn ->
+            conn.usePrepared(
+                "DELETE FROM Participant WHERE chatRoomId = ? AND participantPublicKey = ?"
+            ) { stmt ->
+                stmt.bindText(1, mlsRoomId)
+                stmt.bindText(2, davePub)
+                stmt.step()
+            }
+            conn.usePrepared(
+                "CREATE TEMP TRIGGER fail_participant_once " +
+                    "BEFORE INSERT ON Participant " +
+                    "BEGIN SELECT RAISE(ABORT, 'simulated-side-effect-failure'); END"
+            ) { it.step() }
+        }
+        assertFailsWith<Throwable> {
+            database.marmotEngine.replayConfirmedSideEffects(staleObligationBytes)
+        }
+        assertEquals(0, ownFollowUpCount, "Failed side effects must NOT consume or run the follow-up yet")
+        assertFalse(otherFollowUpRan, "Must never touch another obligation's follow-up")
+
+        // Drop the trigger and retry replay while liveState == stagedB.pendingState:
+        // side effects succeed AND the retained follow-up now runs exactly once!
+        database.useWriterConnection { conn ->
+            conn.usePrepared("DROP TRIGGER temp.fail_participant_once") { it.step() }
+        }
         database.marmotEngine.replayConfirmedSideEffects(staleObligationBytes)
-        assertFalse(newerFollowUpRan, "Confirmed replay must NOT consume an unbound or differently-bound follow-up")
-        // Advance group one more epoch and replay again: still must NOT consume it.
+        assertEquals(1, ownFollowUpCount, "Retained obligation follow-up must execute once side effects succeed on retry")
+        assertFalse(otherFollowUpRan, "Other obligation's follow-up must remain untouched")
+
+        // Advance group one more epoch and replay again: must remain idempotent and never touch otherFollowUp.
         val erin = KeyPair()
         val stagedC = database.marmotEngine.groupManager.stageAddMember(routingId, makePeerPackage(erin).tlsEncodedMarmotKeyPackage)
         database.marmotEngine.groupManager.installState(routingId, stagedC.pendingState)
         database.marmotEngine.replayConfirmedSideEffects(staleObligationBytes)
-        assertFalse(newerFollowUpRan, "Stale confirmed replay at an older epoch must NOT consume a newer commit's follow-up")
+        assertEquals(1, ownFollowUpCount)
+        assertFalse(otherFollowUpRan)
+        database.marmotEngine.cancelFollowUp("other-obligation-id")
         database.marmotEngine.discardRejected(staleObligation.obligationId)
 
         // 3. Round 5 P1 #5: Obligation-bearing row with ONLY a bare legacy schema-58 accepted

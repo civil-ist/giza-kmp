@@ -1688,5 +1688,46 @@ class AppRelaySecurityJvmTest {
         val openOutcome = withTimeout(1_000) { openDeferred.await() }
         assertTrue(openOutcome.exceptionOrNull() is mobi.giza.compose.exceptions.NetworkException)
         assertFalse(stalledOpenClient.isSessionActiveForTest())
+
+        // 4. Round 6 Dekker fence: close() arrives while connectInternal(isReconnect = false) holds
+        //    lifecycleMutex BEFORE clearing closedByClient / publishing activeConnectJob.
+        //    close() sees activeConnectJob == null and blocks on lifecycleMutex; connectInternal
+        //    then clears closedByClient = false, publishes activeConnectJob, and MUST observe
+        //    pendingCloseCount > 0 so it aborts before entering a stalled openSession().
+        val enteredConnectLock = CompletableDeferred<Unit>()
+        val releaseConnectLock = CompletableDeferred<Unit>()
+        var dekkerOpenerCalled = false
+        val dekkerClient = NostrSocketClientImpl(
+            wssUrl = "wss://dekker-close-race.example.com",
+            httpClient = HttpClient { install(WebSockets) },
+            incomingCompressionEnabled = false,
+        ).apply {
+            beforeConnectLockedWorkForTest = {
+                enteredConnectLock.complete(Unit)
+                releaseConnectLock.await()
+            }
+            sessionOpenerForTest = {
+                dekkerOpenerCalled = true
+                awaitCancellation()
+            }
+        }
+        val dekkerConnect = async(Dispatchers.Default) {
+            runCatching { dekkerClient.ensureSocketConnectionOrThrow() }
+        }
+        withTimeout(1_000) { enteredConnectLock.await() }
+        val dekkerClose = async(Dispatchers.Default) {
+            dekkerClient.close()
+        }
+        // Let close() increment pendingCloseCount, set closedByClient = true, observe
+        // activeConnectJob == null, and park on lifecycleMutex.
+        delay(50)
+        assertFalse(dekkerClose.isCompleted, "close() should be waiting on lifecycleMutex held by connectInternal")
+        releaseConnectLock.complete(Unit)
+
+        withTimeout(3_000) { dekkerClose.await() }
+        val dekkerConnectOutcome = withTimeout(1_000) { dekkerConnect.await() }
+        assertTrue(dekkerConnectOutcome.exceptionOrNull() is mobi.giza.compose.exceptions.NetworkException)
+        assertFalse(dekkerOpenerCalled, "Dekker fence must abort before entering stalled openSession()")
+        assertFalse(dekkerClient.isSessionActiveForTest())
     }
 }

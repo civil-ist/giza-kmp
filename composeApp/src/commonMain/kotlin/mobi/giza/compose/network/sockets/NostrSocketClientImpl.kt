@@ -37,6 +37,10 @@ import okio.InflaterSource
 import okio.buffer
 import okio.use
 import kotlin.concurrent.Volatile
+import kotlin.concurrent.atomics.AtomicInt
+import kotlin.concurrent.atomics.ExperimentalAtomicApi
+import kotlin.concurrent.atomics.decrementAndFetch
+import kotlin.concurrent.atomics.incrementAndFetch
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.time.Duration
@@ -44,7 +48,7 @@ import kotlin.time.Duration.Companion.seconds
 import kotlin.uuid.ExperimentalUuidApi
 import kotlin.uuid.Uuid
 
-@OptIn(ExperimentalUuidApi::class)
+@OptIn(ExperimentalUuidApi::class, ExperimentalAtomicApi::class)
 internal class NostrSocketClientImpl(
     wssUrl: String,
     private val httpClient: HttpClient,
@@ -124,6 +128,7 @@ internal class NostrSocketClientImpl(
     private var activeConnectJob: Job? = null
     @Volatile
     private var activeSendJob: Job? = null
+    private val pendingCloseCount = AtomicInt(0)
     @Volatile
     private var wsSession: WebSocketSession? = null
     private var wsReceiverJob: Job? = null
@@ -199,6 +204,9 @@ internal class NostrSocketClientImpl(
 
     /** Optional test hook invoked inside [close] right before joining the cancelled receiver job. */
     internal var beforeReceiverJoinForTest: (suspend () -> Unit)? = null
+
+    /** Optional test hook invoked inside [connectInternal] under [wsMutex] before clearing [closedByClient] and publishing [activeConnectJob]. */
+    internal var beforeConnectLockedWorkForTest: (suspend () -> Unit)? = null
 
     /** Monotonic session epoch bumped on every open/drop/close to fence stale receivers from enqueuing pre-close frames. */
     @Volatile
@@ -294,6 +302,7 @@ internal class NostrSocketClientImpl(
     private suspend fun connectInternal(isReconnect: Boolean): ConnectOutcome {
         val outcome = lifecycleMutex.withLock {
             wsMutex.withLock {
+                beforeConnectLockedWorkForTest?.invoke()
                 if (retiredByPool) {
                     if (isReconnect) {
                         return@withLock ConnectOutcome.ABORTED_CLOSED
@@ -319,6 +328,19 @@ internal class NostrSocketClientImpl(
                     val childConnectJob = SupervisorJob(currentCoroutineContext()[Job])
                     activeConnectJob = childConnectJob
                     try {
+                        // Dekker fence: close() increments pendingCloseCount (and markRetired()
+                        // sets retiredByPool/closedByClient) BEFORE reading activeConnectJob; we
+                        // publish activeConnectJob BEFORE rechecking pendingCloseCount,
+                        // retiredByPool, and closedByClient. Because pendingCloseCount is never
+                        // cleared by connectInternal() and stays > 0 until close() exits
+                        // lifecycleMutex, a concurrent close() can never miss activeConnectJob
+                        // and wedge behind a stalled openSession().
+                        if (pendingCloseCount.load() > 0 || retiredByPool || closedByClient) {
+                            if (isReconnect) {
+                                return@withLock ConnectOutcome.ABORTED_CLOSED
+                            }
+                            throw mobi.giza.compose.exceptions.NetworkException("Relay $socketUrl closed while connecting")
+                        }
                         withContext(childConnectJob) {
                             val openedSession = openSession(isReconnect = isReconnect)
                                 ?: return@withContext ConnectOutcome.ABORTED_CLOSED
@@ -655,88 +677,96 @@ internal class NostrSocketClientImpl(
     }
 
     override suspend fun close() {
-        // Cancel any in-flight automatic reconnect or caller-driven connect immediately so a
-        // stalled open holding lifecycleMutex unwinds promptly instead of wedging close().
-        closedByClient = true
-        reconnectJob?.cancel()
-        activeConnectJob?.cancel(CancellationException("Closed by client."))
+        // Track active close() calls atomically BEFORE cancelling activeConnectJob so
+        // connectInternal() (holding lifecycleMutex) can never clear closedByClient, publish
+        // activeConnectJob, and miss a concurrent close() racing into lifecycleMutex.
+        pendingCloseCount.incrementAndFetch()
+        try {
+            // Cancel any in-flight automatic reconnect or caller-driven connect immediately so a
+            // stalled open holding lifecycleMutex unwinds promptly instead of wedging close().
+            closedByClient = true
+            reconnectJob?.cancel()
+            activeConnectJob?.cancel(CancellationException("Closed by client."))
 
-        lifecycleMutex.withLock {
-            val captured = withContext(NonCancellable) {
-                wsMutex.withLock {
-                    closedByClient = true
-                    connectionEpoch += 1L
-                    val currentSession = wsSession
-                    wsSession = null
-                    val receiver = wsReceiverJob
-                    wsReceiverJob = null
-                    val reconnect = reconnectJob
-                    reconnectJob = null
-                    val (dispatcherJob, drained) = queueMutex.withLock {
-                        inboundDispatcherGeneration += 1L
-                        dispatcherRunning = false
-                        val job = inboundDispatcherJob.also { inboundDispatcherJob = null }
-                        val pending = buildList(pendingInbound.size) {
-                            while (pendingInbound.isNotEmpty()) add(pendingInbound.removeFirst())
+            lifecycleMutex.withLock {
+                val captured = withContext(NonCancellable) {
+                    wsMutex.withLock {
+                        closedByClient = true
+                        connectionEpoch += 1L
+                        val currentSession = wsSession
+                        wsSession = null
+                        val receiver = wsReceiverJob
+                        wsReceiverJob = null
+                        val reconnect = reconnectJob
+                        reconnectJob = null
+                        val (dispatcherJob, drained) = queueMutex.withLock {
+                            inboundDispatcherGeneration += 1L
+                            dispatcherRunning = false
+                            val job = inboundDispatcherJob.also { inboundDispatcherJob = null }
+                            val pending = buildList(pendingInbound.size) {
+                                while (pendingInbound.isNotEmpty()) add(pendingInbound.removeFirst())
+                            }
+                            job to pending
                         }
-                        job to pending
+                        CloseSnapshot(
+                            session = currentSession,
+                            receiverJob = receiver,
+                            reconnectJob = reconnect,
+                            dispatcherJob = dispatcherJob,
+                            drained = drained,
+                        )
                     }
-                    CloseSnapshot(
-                        session = currentSession,
-                        receiverJob = receiver,
-                        reconnectJob = reconnect,
-                        dispatcherJob = dispatcherJob,
-                        drained = drained,
-                    )
                 }
-            }
 
-            captured.reconnectJob?.cancel()
-            captured.receiverJob?.cancel()
-            captured.dispatcherJob?.cancel()
-            // Bounded barrier against any in-flight sendMESSAGE holding sendMutex.
-            // If an active send is parked on a full SUSPEND-bounded outgoing channel, close
-            // outgoing and cancel the captured session on timeout so close() and
-            // RelayPool.reconnectAll() can never deadlock, then finish acquiring the barrier.
-            var sessionForceCancelled = false
-            withContext(NonCancellable) {
-                val acquiredQuickly = withTimeoutOrNull(CLOSE_SEND_BARRIER_TIMEOUT_MS) {
-                    sendMutex.withLock {}
-                    true
-                } != null
-                if (!acquiredQuickly) {
-                    sessionForceCancelled = true
-                    val cause = CancellationException("Closed by client while send queue was saturated.")
-                    activeSendJob?.cancel(cause)
-                    captured.session?.let { session ->
-                        runCatching { session.outgoing.close(cause) }
-                        session.cancel(cause)
-                    }
-                    sendMutex.withLock {}
-                }
-            }
-
-            withContext(NonCancellable) {
-                for (item in captured.drained) {
-                    item.lease.release()
-                }
-            }
-
-            try {
-                // Join old receiver and dispatcher while holding lifecycleMutex (with wsMutex and
-                // queueMutex released) so no concurrent open/reconnect can interleave with teardown.
-                beforeReceiverJoinForTest?.invoke()
-                captured.receiverJob?.join()
-                captured.dispatcherJob?.join()
-            } finally {
+                captured.reconnectJob?.cancel()
+                captured.receiverJob?.cancel()
+                captured.dispatcherJob?.cancel()
+                // Bounded barrier against any in-flight sendMESSAGE holding sendMutex.
+                // If an active send is parked on a full SUSPEND-bounded outgoing channel, close
+                // outgoing and cancel the captured session on timeout so close() and
+                // RelayPool.reconnectAll() can never deadlock, then finish acquiring the barrier.
+                var sessionForceCancelled = false
                 withContext(NonCancellable) {
-                    if (!sessionForceCancelled) {
+                    val acquiredQuickly = withTimeoutOrNull(CLOSE_SEND_BARRIER_TIMEOUT_MS) {
+                        sendMutex.withLock {}
+                        true
+                    } != null
+                    if (!acquiredQuickly) {
+                        sessionForceCancelled = true
+                        val cause = CancellationException("Closed by client while send queue was saturated.")
+                        activeSendJob?.cancel(cause)
                         captured.session?.let { session ->
-                            closeSessionBounded(session, "Closed by client.")
+                            runCatching { session.outgoing.close(cause) }
+                            session.cancel(cause)
+                        }
+                        sendMutex.withLock {}
+                    }
+                }
+
+                withContext(NonCancellable) {
+                    for (item in captured.drained) {
+                        item.lease.release()
+                    }
+                }
+
+                try {
+                    // Join old receiver and dispatcher while holding lifecycleMutex (with wsMutex and
+                    // queueMutex released) so no concurrent open/reconnect can interleave with teardown.
+                    beforeReceiverJoinForTest?.invoke()
+                    captured.receiverJob?.join()
+                    captured.dispatcherJob?.join()
+                } finally {
+                    withContext(NonCancellable) {
+                        if (!sessionForceCancelled) {
+                            captured.session?.let { session ->
+                                closeSessionBounded(session, "Closed by client.")
+                            }
                         }
                     }
                 }
             }
+        } finally {
+            pendingCloseCount.decrementAndFetch()
         }
     }
 
@@ -848,6 +878,10 @@ internal class NostrSocketClientImpl(
             val childSendJob = SupervisorJob(currentCoroutineContext()[Job])
             activeSendJob = childSendJob
             try {
+                // Dekker fence matching markRetired()/close() against activeSendJob publication.
+                if (pendingCloseCount.load() > 0 || retiredByPool || closedByClient) {
+                    throw mobi.giza.compose.exceptions.NetworkException("Relay $socketUrl was closed while sending")
+                }
                 withContext(childSendJob) {
                     session.send(Frame.Text(text = text))
                 }
