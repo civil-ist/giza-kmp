@@ -1330,4 +1330,130 @@ class AppRelaySecurityJvmTest {
             pool.closePool()
         }
     }
+
+    @Test
+    fun `M3 - closeQuery and closeNegentropySync send with ensureSessionBeforeSend=false and retired clients cannot reopen`(): Unit = runBlocking {
+        val sendEnsureFlags = mutableListOf<Boolean>()
+        val retiredFlags = mutableListOf<Boolean>()
+        val createdSockets = mutableListOf<NostrSocketClient>()
+
+        val factory = object : NostrSocketClientFactory {
+            override fun create(
+                wssUrl: String,
+                incomingCompressionEnabled: Boolean,
+                onSocketConnectionOpened: SocketConnectionOpenedCallback?,
+                onSocketConnectionClosed: SocketConnectionClosedCallback?,
+                onSocketConnectionReopened: SocketConnectionReopenedCallback?,
+            ): NostrSocketClient {
+                val real = NostrSocketClientImpl(
+                    wssUrl = wssUrl,
+                    httpClient = HttpClient { install(WebSockets) },
+                    incomingCompressionEnabled = false,
+                )
+                val wrapper = object : NostrSocketClient by real {
+                    override fun markRetired() {
+                        retiredFlags += true
+                        real.markRetired()
+                    }
+                    override suspend fun sendMESSAGE(text: String, ensureSessionBeforeSend: Boolean) {
+                        sendEnsureFlags += ensureSessionBeforeSend
+                        real.sendMESSAGE(text, ensureSessionBeforeSend)
+                    }
+                }
+                createdSockets += wrapper
+                return wrapper
+            }
+        }
+        val pool = RelayPool(
+            nostrSocketClientFactory = factory,
+            cachingImportRepository = CachingImportRepository.NO_OP_CACHING_IMPORT_REPOSITORY,
+            scope = CoroutineScope(Dispatchers.Default),
+        )
+        try {
+            val relayUrl = "wss://close-fence.example.com"
+            pool.addRelaysIfMissing(setOf(RelayDTO(url = relayUrl, read = true, write = true)))
+            val client = createdSockets.single()
+
+            // P1 #2: closeQuery and closeNegentropySync must pass ensureSessionBeforeSend=false.
+            pool.closeQuery(CloseCmd(subId = "sub-1"), relayUrl)
+            pool.closeNegentropySync(NegCloseCmd(subId = "neg-1"), relayUrl)
+            assertEquals(listOf(false, false), sendEnsureFlags)
+
+            // P1 #3: removing the relay marks the client permanently retired so subsequent
+            // ensureSocketConnectionOrThrow() or sendEVENT() calls fail closed and never reopen it.
+            pool.removeRelays(setOf(RelayDTO(url = relayUrl, read = true, write = true)))
+            assertEquals(1, retiredFlags.size)
+            assertFailsWith<mobi.giza.compose.exceptions.NetworkException> {
+                client.ensureSocketConnectionOrThrow()
+            }
+            assertFailsWith<mobi.giza.compose.exceptions.NetworkException> {
+                client.sendMESSAGE("""["EVENT",{}]""", ensureSessionBeforeSend = true)
+            }
+        } finally {
+            pool.closePool()
+        }
+    }
+
+    @Test
+    fun `M3 - concurrent openLiveSubscription and closeQuery keep autoReconnect enabled while any subscription remains`(): Unit = runBlocking {
+        val relayUrl = "wss://atomic-reconnect.example.com"
+        val socket = object : NostrSocketClient {
+            override val socketUrl: String = relayUrl
+            override var autoReconnect: Boolean = false
+            private val _incoming = MutableSharedFlow<NostrIncomingMessage>(extraBufferCapacity = 4)
+            override val incomingMessages: SharedFlow<NostrIncomingMessage> = _incoming.asSharedFlow()
+            override suspend fun ensureSocketConnectionOrThrow() = Unit
+            override suspend fun close() = Unit
+            override suspend fun sendMESSAGE(text: String, ensureSessionBeforeSend: Boolean) = Unit
+            override suspend fun sendREQ(subscriptionId: String, data: JsonObject) = Unit
+            override suspend fun sendCOUNT(data: JsonObject): String = "c"
+            override suspend fun sendCLOSE(subscriptionId: String) = Unit
+            override suspend fun sendEVENT(signedEvent: JsonObject) = Unit
+            override suspend fun sendAUTH(signedEvent: JsonObject) = Unit
+        }
+        val factory = object : NostrSocketClientFactory {
+            override fun create(
+                wssUrl: String,
+                incomingCompressionEnabled: Boolean,
+                onSocketConnectionOpened: SocketConnectionOpenedCallback?,
+                onSocketConnectionClosed: SocketConnectionClosedCallback?,
+                onSocketConnectionReopened: SocketConnectionReopenedCallback?,
+            ): NostrSocketClient = socket
+        }
+        val pool = RelayPool(
+            nostrSocketClientFactory = factory,
+            cachingImportRepository = CachingImportRepository.NO_OP_CACHING_IMPORT_REPOSITORY,
+            scope = CoroutineScope(Dispatchers.Default),
+        )
+        try {
+            repeat(50) { idx ->
+                val subA = "sub-a-$idx"
+                val subB = "sub-b-$idx"
+                pool.openLiveSubscription(
+                    ReqCmd(subId = subA, filters = emptyList()),
+                    relayUrl,
+                )
+                // Race releasing subA against retaining subB concurrently.
+                val j1 = launch(Dispatchers.Default) {
+                    pool.closeQuery(CloseCmd(subId = subA), relayUrl)
+                }
+                val j2 = launch(Dispatchers.Default) {
+                    pool.openLiveSubscription(
+                        ReqCmd(subId = subB, filters = emptyList()),
+                        relayUrl,
+                    )
+                }
+                j1.join()
+                j2.join()
+                assertTrue(
+                    socket.autoReconnect,
+                    "subB is still retained at iteration $idx; racing release of subA must never leave autoReconnect=false",
+                )
+                pool.closeQuery(CloseCmd(subId = subB), relayUrl)
+                assertFalse(socket.autoReconnect, "After all subscriptions close, autoReconnect must become false")
+            }
+        } finally {
+            pool.closePool()
+        }
+    }
 }

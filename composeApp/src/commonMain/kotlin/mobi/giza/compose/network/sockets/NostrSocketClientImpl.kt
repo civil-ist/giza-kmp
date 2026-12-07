@@ -131,8 +131,22 @@ internal class NostrSocketClientImpl(
     @Volatile
     private var closedByClient = false
 
+    /**
+     * Set permanently when this client is evicted or removed from a [RelayPool]. Unlike
+     * [closedByClient], this flag is never cleared by [ensureSocketConnectionOrThrow], preventing
+     * a racing in-flight publish from reopening a removed socket (M3).
+     */
+    @Volatile
+    private var retiredByPool = false
+
     @Volatile
     override var autoReconnect: Boolean = false
+
+    override fun markRetired() {
+        retiredByPool = true
+        closedByClient = true
+        autoReconnect = false
+    }
 
     override val socketUrl = wssUrl.cleanWebSocketUrl()
 
@@ -244,6 +258,9 @@ internal class NostrSocketClientImpl(
     }
 
     override suspend fun ensureSocketConnectionOrThrow() {
+        if (retiredByPool) {
+            throw mobi.giza.compose.exceptions.NetworkException("Relay $socketUrl was removed from pool")
+        }
         if (isSessionActive()) return
         connectInternal(isReconnect = false)
     }
@@ -251,6 +268,12 @@ internal class NostrSocketClientImpl(
     private suspend fun connectInternal(isReconnect: Boolean): ConnectOutcome {
         val outcome = lifecycleMutex.withLock {
             wsMutex.withLock {
+                if (retiredByPool) {
+                    if (isReconnect) {
+                        return@withLock ConnectOutcome.ABORTED_CLOSED
+                    }
+                    throw mobi.giza.compose.exceptions.NetworkException("Relay $socketUrl was removed from pool")
+                }
                 if (isReconnect) {
                     if (!autoReconnect || closedByClient) {
                         return@withLock ConnectOutcome.ABORTED_CLOSED
@@ -652,11 +675,23 @@ internal class NostrSocketClientImpl(
     }
 
     override suspend fun sendMESSAGE(text: String, ensureSessionBeforeSend: Boolean) {
+        if (retiredByPool) {
+            if (ensureSessionBeforeSend) {
+                throw mobi.giza.compose.exceptions.NetworkException("Relay $socketUrl was removed from pool")
+            }
+            return
+        }
         if (ensureSessionBeforeSend) {
             ensureSocketConnectionOrThrow()
         }
         logLargeText(text = text, url = socketUrl, incoming = false)
         val session = wsSession
+        if (retiredByPool) {
+            if (ensureSessionBeforeSend) {
+                throw mobi.giza.compose.exceptions.NetworkException("Relay $socketUrl was removed from pool")
+            }
+            return
+        }
         if (session == null) {
             // Used to be a silent `?.` no-op, which is how a dropped socket could swallow
             // a send and leave the caller waiting on an answer to a message never sent.
@@ -678,7 +713,8 @@ internal class NostrSocketClientImpl(
         return subscriptionId
     }
 
-    override suspend fun sendCLOSE(subscriptionId: String) = sendMESSAGE(text = subscriptionId.buildNostrCLOSEMessage())
+    override suspend fun sendCLOSE(subscriptionId: String) =
+        sendMESSAGE(text = subscriptionId.buildNostrCLOSEMessage(), ensureSessionBeforeSend = false)
 
     override suspend fun sendEVENT(signedEvent: JsonObject) = sendMESSAGE(text = signedEvent.buildNostrEVENTMessage())
 

@@ -942,4 +942,234 @@ class BroadcastReceiptReconciliationJvmTest {
             database.broadcastNostrEventRequestDao().getBroadcastNostrEventRequestById(requests[2].id)?.status,
         )
     }
+
+    @Test
+    fun `M9 - crash after ordinary confirmPublished before receipt resumes without false supersession and Welcome retries survive a later epoch advance`(): Unit = runBlocking {
+        val chatRepository = DatabaseChatRepository(database, CoroutineScope(Dispatchers.Default))
+        val alice = KeyPair()
+        val alicePub = alice.pubKey.toHexKey()
+        val mlsRoomId = SharedKeyDerivation.marmotGroupId("02" + KeyPair().pubKey.toHexKey())
+
+        suspend fun seedMemberProfile(pub: String) {
+            val evId = pub.take(32).padEnd(64, 'e')
+            database.nostrEventDao().upsert(
+                NostrEvent(id = evId, pubKey = pub, kind = 0, tags = emptyArray(), content = "{}", sig = "0".repeat(128))
+            )
+            database.profileDao().upsert(Profile(publicKey = pub, userName = pub.take(8), nostrEventId = evId))
+        }
+        suspend fun makePeerPackage(peer: KeyPair): MarmotKeyPackage {
+            val pub = peer.pubKey.toHexKey()
+            seedMemberProfile(pub)
+            val kp = CurrentProfileGroupFactory.createKeyPackage(NostrSignerInternal(peer)).keyPackage
+            return MarmotKeyPackage(
+                id = pub,
+                publicKey = pub,
+                tlsEncodedMarmotKeyPackage = kp.toTlsBytes(),
+                profile = MarmotProfile.CURRENT.wireName,
+            )
+        }
+
+        seedMemberProfile(alicePub)
+        assertIs<MarmotGroupCreation.Outcome.Created>(
+            MarmotGroupCreation.create(
+                database = database,
+                chatRepository = chatRepository,
+                groupId = mlsRoomId,
+                name = "m9-crash-resume-room",
+                purpose = "Test P1 #8 and P1 #9",
+                adminPublicKeys = setOf(alicePub),
+                minimumAdmins = null,
+                userPublicKey = alicePub,
+                keyPair = alice,
+                profile = MarmotProfile.CURRENT,
+            )
+        )
+        val bob = KeyPair()
+        chatRepository.inviteMember(database.chatRoomDao().findChatRoomById(mlsRoomId)!!, bob.pubKey.toHexKey(), makePeerPackage(bob))
+        val routingId = database.marmotRoutingDao().activeRoutingIdFor(mlsRoomId)
+        assertEquals(1L, database.chatRoomDao().findChatRoomById(mlsRoomId)!!.chatRoom.toMlsGroup()!!.epoch)
+
+        // Invite Charlie (commit A, epoch 1 -> 2).
+        val charlie = KeyPair()
+        chatRepository.inviteMember(database.chatRoomDao().findChatRoomById(mlsRoomId)!!, charlie.pubKey.toHexKey(), makePeerPackage(charlie))
+        val commitA = database.nostrEventDao()
+            .getMLSGroupEvents(since = Instant.fromEpochSeconds(0), limit = 20)
+            .filter { it.kind == GroupEvent.KIND }
+            .single { ev ->
+                database.marmotCommitResultDao().getMarmotCommitRequestById(ev.id)?.peerKeyPackageEventId == charlie.pubKey.toHexKey()
+            }
+        val reqsA = database.broadcastNostrEventRequestDao().getBroadcastNostrEventRequestsByNostrEventId(commitA.id)
+
+        // P1 #8: Inject a failure on BroadcastNostrEventReceipt insert so ordinary confirmPublished
+        // installs state + deletes the gate obligation + stamps confirmedAt, then fails BEFORE
+        // any receipt or Welcome is written.
+        database.useWriterConnection { conn ->
+            conn.usePrepared(
+                "CREATE TEMP TRIGGER fail_receipt_once " +
+                    "BEFORE INSERT ON BroadcastNostrEventReceipt " +
+                    "BEGIN SELECT RAISE(ABORT, 'simulated-crash-after-confirm-before-receipt'); END"
+            ) { it.step() }
+        }
+        assertFailsWith<Throwable> {
+            repository.broadcastProcessed(reqsA.first(), BroadcastStatus.PUBLISHED)
+        }
+        // State is at epoch 2, gate obligation is gone, no receipt exists, yet confirmedAt IS durably set!
+        assertEquals(2L, database.marmotEngine.groupManager.getGroup(routingId)!!.epoch)
+        assertFalse(database.broadcastNostrEventReceiptDao().hasAcceptedReceiptForEvent(commitA.id))
+        assertNotNull(database.marmotCommitResultDao().getMarmotCommitRequestById(commitA.id)?.confirmedAt)
+        assertNull(database.marmotCommitResultDao().getMarmotCommitRequestById(commitA.id)?.deletedAt)
+
+        // Drop the receipt failure, but now inject a transient Welcome failure so receipt writes
+        // while Welcome still fails (setting up P1 #9!).
+        database.useWriterConnection { conn ->
+            conn.usePrepared("DROP TRIGGER temp.fail_receipt_once") { it.step() }
+            conn.usePrepared(
+                "CREATE TEMP TRIGGER fail_welcome_p9 " +
+                    "BEFORE INSERT ON GiftWrapPayload " +
+                    "BEGIN SELECT RAISE(ABORT, 'simulated-welcome-failure-p9'); END"
+            ) { it.step() }
+        }
+        assertFailsWith<Throwable> {
+            repository.broadcastProcessed(reqsA.first(), BroadcastStatus.PUBLISHED)
+        }
+        assertTrue(database.broadcastNostrEventReceiptDao().hasAcceptedReceiptForEvent(commitA.id))
+        assertNull(database.marmotCommitResultDao().getMarmotCommitRequestById(commitA.id)?.deletedAt)
+        assertNull(database.marmotCommitResultDao().getMarmotCommitRequestById(commitA.id)?.viewedAt)
+
+        // P1 #9: Now commit B validly invites Dave (advancing epoch 2 -> 3) BEFORE commit A's
+        // Welcome retry runs!
+        database.useWriterConnection { conn ->
+            conn.usePrepared("DROP TRIGGER temp.fail_welcome_p9") { it.step() }
+        }
+        val dave = KeyPair()
+        chatRepository.inviteMember(database.chatRoomDao().findChatRoomById(mlsRoomId)!!, dave.pubKey.toHexKey(), makePeerPackage(dave))
+        val commitB = database.nostrEventDao()
+            .getMLSGroupEvents(since = Instant.fromEpochSeconds(0), limit = 20)
+            .filter { it.kind == GroupEvent.KIND }
+            .single { ev ->
+                database.marmotCommitResultDao().getMarmotCommitRequestById(ev.id)?.peerKeyPackageEventId == dave.pubKey.toHexKey()
+            }
+        val reqB = database.broadcastNostrEventRequestDao().getBroadcastNostrEventRequestsByNostrEventId(commitB.id).first()
+        repository.broadcastProcessed(reqB, BroadcastStatus.PUBLISHED)
+        assertEquals(3L, database.marmotEngine.groupManager.getGroup(routingId)!!.epoch)
+
+        // Now retry commit A's OK while live group is already at epoch 3 (commit A is B's accepted ancestor):
+        // MUST NOT falsely mark A superseded; MUST deliver Charlie's Welcome and mark A PUBLISHED!
+        repository.broadcastProcessed(reqsA.first(), BroadcastStatus.PUBLISHED)
+        assertEquals(
+            BroadcastStatus.PUBLISHED,
+            database.broadcastNostrEventRequestDao().getBroadcastNostrEventRequestById(reqsA.first().id)?.status,
+            "Accepted commit A must complete Welcome delivery and become PUBLISHED even after commit B advanced epoch to 3",
+        )
+        assertNull(database.marmotCommitResultDao().getMarmotCommitRequestById(commitA.id)?.deletedAt)
+        assertNotNull(database.marmotCommitResultDao().getMarmotCommitRequestById(commitA.id)?.viewedAt)
+        assertNull(database.marmotCommitResultDao().getMarmotCommitRequestById(commitA.id)?.rejectedObligationBytes)
+        val totalWelcomes = database.giftWrapPayloadDao().getAllGiftWrapUnsigned().count { it.chatRoomId == mlsRoomId && it.kind == 444 }
+        assertEquals(3, totalWelcomes, "All 3 Welcomes (Bob, Dave, and resumed Charlie) must be queued")
+    }
+
+    @Test
+    fun `M9 - late OK after live group advanced refuses stale confirmPublished and concurrent storeNostrEvent plus confirmPublished does not deadlock`(): Unit = runBlocking {
+        val chatRepository = DatabaseChatRepository(database, CoroutineScope(Dispatchers.Default))
+        val alice = KeyPair()
+        val alicePub = alice.pubKey.toHexKey()
+        val mlsRoomId = SharedKeyDerivation.marmotGroupId("02" + KeyPair().pubKey.toHexKey())
+
+        suspend fun seedMemberProfile(pub: String) {
+            val evId = pub.take(32).padEnd(64, 'f')
+            database.nostrEventDao().upsert(
+                NostrEvent(id = evId, pubKey = pub, kind = 0, tags = emptyArray(), content = "{}", sig = "0".repeat(128))
+            )
+            database.profileDao().upsert(Profile(publicKey = pub, userName = pub.take(8), nostrEventId = evId))
+        }
+        suspend fun makePeerPackage(peer: KeyPair): MarmotKeyPackage {
+            val pub = peer.pubKey.toHexKey()
+            seedMemberProfile(pub)
+            val kp = CurrentProfileGroupFactory.createKeyPackage(NostrSignerInternal(peer)).keyPackage
+            return MarmotKeyPackage(
+                id = pub,
+                publicKey = pub,
+                tlsEncodedMarmotKeyPackage = kp.toTlsBytes(),
+                profile = MarmotProfile.CURRENT.wireName,
+            )
+        }
+
+        seedMemberProfile(alicePub)
+        assertIs<MarmotGroupCreation.Outcome.Created>(
+            MarmotGroupCreation.create(
+                database = database,
+                chatRepository = chatRepository,
+                groupId = mlsRoomId,
+                name = "m9-stale-confirm-deadlock-room",
+                purpose = "Test P1 #6 and P1 #7",
+                adminPublicKeys = setOf(alicePub),
+                minimumAdmins = null,
+                userPublicKey = alicePub,
+                keyPair = alice,
+                profile = MarmotProfile.CURRENT,
+            )
+        )
+        val bob = KeyPair()
+        chatRepository.inviteMember(database.chatRoomDao().findChatRoomById(mlsRoomId)!!, bob.pubKey.toHexKey(), makePeerPackage(bob))
+        val routingId = database.marmotRoutingDao().activeRoutingIdFor(mlsRoomId)
+
+        // Stage commit A (invites Charlie, epoch 1 -> 2), leaving A pending in gate.
+        val charlie = KeyPair()
+        chatRepository.inviteMember(database.chatRoomDao().findChatRoomById(mlsRoomId)!!, charlie.pubKey.toHexKey(), makePeerPackage(charlie))
+        val commitA = database.nostrEventDao()
+            .getMLSGroupEvents(since = Instant.fromEpochSeconds(0), limit = 20)
+            .filter { it.kind == GroupEvent.KIND }
+            .single { ev ->
+                database.marmotCommitResultDao().getMarmotCommitRequestById(ev.id)?.peerKeyPackageEventId == charlie.pubKey.toHexKey()
+            }
+        val reqA = database.broadcastNostrEventRequestDao().getBroadcastNostrEventRequestsByNostrEventId(commitA.id).first()
+
+        // Simulate another branch B advancing the live group (epoch 1 -> 2, inviting Dave) BEFORE A's OK arrives.
+        val dave = KeyPair()
+        val stagedB = database.marmotEngine.groupManager.stageAddMember(routingId, makePeerPackage(dave).tlsEncodedMarmotKeyPackage)
+        database.marmotEngine.groupManager.installState(routingId, stagedB.pendingState)
+        assertEquals(2L, database.marmotEngine.groupManager.getGroup(routingId)!!.epoch)
+        assertTrue(dave.pubKey.toHexKey() in database.marmotEngine.groupManager.getGroup(routingId)!!.currentMemberIdentities())
+
+        // P1 #6 + P1 #7: Run a Room @Transaction storeNostrEvent concurrently with late OK for stale commit A.
+        // Must complete without ABBA deadlock AND refuse to overwrite live Dave state with stale Charlie state!
+        val syntheticEvent = NostrEvent(
+            id = "9999dead".padEnd(64, '1'),
+            pubKey = alicePub,
+            kind = 1,
+            tags = emptyArray(),
+            content = "concurrent-tx-check",
+            sig = "0".repeat(128),
+        )
+        kotlinx.coroutines.withTimeout(10.seconds) {
+            val j1 = launch(Dispatchers.IO) {
+                repeat(10) { i ->
+                    repository.saveNostrEvent(
+                        nostrEvent = syntheticEvent.copy(id = "9999de%02x".format(i).padEnd(64, '1')),
+                        relayURL = reqA.relayURL,
+                        synchronizationRelayURLs = listOf(reqA.relayURL),
+                        level = 0,
+                        activeKeyPair = alice,
+                    )
+                }
+            }
+            val j2 = launch(Dispatchers.IO) {
+                repository.broadcastProcessed(reqA, BroadcastStatus.PUBLISHED)
+            }
+            j1.join()
+            j2.join()
+        }
+
+        // Live group MUST still have Dave (not overwritten by stale commit A / Charlie)!
+        assertTrue(dave.pubKey.toHexKey() in database.marmotEngine.groupManager.getGroup(routingId)!!.currentMemberIdentities())
+        assertFalse(charlie.pubKey.toHexKey() in database.marmotEngine.groupManager.getGroup(routingId)!!.currentMemberIdentities())
+        assertEquals(
+            BroadcastStatus.REJECTED,
+            database.broadcastNostrEventRequestDao().getBroadcastNostrEventRequestById(reqA.id)?.status,
+            "Stale commit A whose live GroupContext diverged must become REJECTED, never PUBLISHED",
+        )
+        assertFalse(database.broadcastNostrEventReceiptDao().hasAcceptedReceiptForEvent(commitA.id))
+        assertNotNull(database.marmotCommitResultDao().getMarmotCommitRequestById(commitA.id)?.deletedAt)
+        assertTrue(database.marmotEngine.gate.canPrepareLocalCommit(routingId), "Stale obligation must be released from gate")
+    }
 }

@@ -429,12 +429,11 @@ object GovernanceManager {
             createdAt = Clock.System.now().epochSeconds,
             tags = carrierTags,
         ).encodeToPayload()
-        val carrier = engine.outbound.buildGroupEventFromBytes(routingId, payload).signedEvent
-        val obligation = engine.gate.prepare(
-            groupId = routingId,
+        val (carrier, obligation) = engine.prepareEnvelopeObligation(
+            routingId = routingId,
             staged = staged,
-            outboundBytes = staged.result.framedCommitBytes,
-            recipientScope = relays,
+            payload = payload,
+            relays = relays,
         )
 
         listOf(commitEvent, carrier).forEach { event ->

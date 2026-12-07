@@ -174,6 +174,7 @@ class RelayPool(
 
         socketClients = newSocketClients
         toRemoveSocketClients.forEach { client ->
+            client.markRetired()
             lastAccessSeqByRelay.remove(normalizedRelayComparisonKey(client.socketUrl))
             updateRelayStatus(url = client.socketUrl, connected = false)
             detachAuthHandler(client.socketUrl)
@@ -200,6 +201,7 @@ class RelayPool(
 
         socketClients = newSocketClients
         toRemoveSocketClients.forEach { client ->
+            client.markRetired()
             lastAccessSeqByRelay.remove(normalizedRelayComparisonKey(client.socketUrl))
             updateRelayStatus(url = client.socketUrl, connected = false)
             detachAuthHandler(client.socketUrl)
@@ -295,6 +297,7 @@ class RelayPool(
             this.relays.addAll(admittedRelays)
 
             evictedClients.forEach { client ->
+                client.markRetired()
                 updateRelayStatus(url = client.socketUrl, connected = false)
                 detachAuthHandler(client.socketUrl)
                 scope.launch { client.close() }
@@ -306,13 +309,15 @@ class RelayPool(
     }
 
     fun closePool() {
-        socketClients.forEach { client ->
+        val clientsToClose = socketClients
+        socketClients = emptySet()
+        clientsToClose.forEach { client ->
+            client.markRetired()
             updateRelayStatus(url = client.socketUrl, connected = false)
             detachAuthHandler(client.socketUrl)
             scope.launch { client.close() }
         }
-        forgetRetainedRequests(socketClients.map { it.socketUrl })
-        socketClients = emptySet()
+        forgetRetainedRequests(clientsToClose.map { it.socketUrl })
         relays.clear()
         lastAccessSeqByRelay.clear()
     }
@@ -354,15 +359,17 @@ class RelayPool(
 
     /**
      * Remembers a subscription so it can be re-sent if this relay's socket comes back,
-     * and tells the socket it is now worth reconnecting.
+     * and tells the socket it is now worth reconnecting. Updates both the retained map
+     * and `autoReconnect` atomically under [retainedRequestsMutex] so a concurrent
+     * [releaseRequest] cannot disable reconnects for a newly retained subscription.
      */
     private suspend fun retainRequest(relayUrl: String, subId: String, message: String) {
         val key = normalizedRelayComparisonKey(relayUrl)
 
         retainedRequestsMutex.withLock {
             retainedRequests.getOrPut(key) { mutableMapOf() }[subId] = message
+            socketClientFor(relayUrl)?.autoReconnect = true
         }
-        socketClientFor(relayUrl)?.autoReconnect = true
     }
 
     /**
@@ -373,18 +380,14 @@ class RelayPool(
     private suspend fun releaseRequest(relayUrl: String, subId: String) {
         val key = normalizedRelayComparisonKey(relayUrl)
 
-        val stillWanted = retainedRequestsMutex.withLock {
+        retainedRequestsMutex.withLock {
             val forRelay = retainedRequests[key]
             forRelay?.remove(subId)
             if (forRelay.isNullOrEmpty()) {
                 retainedRequests.remove(key)
-                false
-            } else {
-                true
+                socketClientFor(relayUrl)?.autoReconnect = false
             }
         }
-
-        if (!stillWanted) socketClientFor(relayUrl)?.autoReconnect = false
     }
 
     private fun forgetRetainedRequests(relayUrls: List<String>) {
@@ -725,14 +728,14 @@ class RelayPool(
     suspend fun closeQuery(closeCmd: CloseCmd, relayUrl: String) {
         releaseRequest(relayUrl = relayUrl, subId = closeCmd.subId)
 
-        // Never allocate a brand-new socket client just to send CLOSE to a relay that is no
-        // longer in the pool (M3).
+        // Never allocate or reopen a socket client just to send CLOSE to a relay that is no
+        // longer in the pool or already closed (M3).
         val nostrSocketClient = socketClientFor(relayUrl) ?: return
 
         val closeSubscription = OptimizedJsonMapper.toJson(closeCmd)
         coroutineScope {
             with(nostrSocketClient) {
-                sendMESSAGE(closeSubscription)
+                sendMESSAGE(closeSubscription, ensureSessionBeforeSend = false)
             }
         }
     }
@@ -744,7 +747,7 @@ class RelayPool(
         val closeNegentropySubscription = OptimizedJsonMapper.toJson(negCloseCmd)
         coroutineScope {
             with(nostrSocketClient) {
-                sendMESSAGE(closeNegentropySubscription)
+                sendMESSAGE(closeNegentropySubscription, ensureSessionBeforeSend = false)
             }
         }
     }

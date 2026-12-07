@@ -21,6 +21,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import mobi.giza.compose.PlatformContext
@@ -33,20 +35,15 @@ import platform.posix.getaddrinfo
 import platform.posix.inet_ntop
 import platform.posix.memset
 import platform.posix.sockaddr_in6
-import kotlin.concurrent.Volatile
 import kotlin.time.Clock
 
 private const val IPV4_ONLY_ARPA_HOST = "ipv4only.arpa"
 private const val NAT64_REFRESH_TTL_MS = 60_000L
 private const val NAT64_DNS_TIMEOUT_MS = 1_500L
 
-@Volatile
+private val nat64StateMutex = Mutex()
 private var lastNat64RefreshMs: Long = 0L
-
-@Volatile
 private var nat64Generation: Long = 0L
-
-@Volatile
 private var nat64MonitoringStarted: Boolean = false
 
 private val nat64MonitorScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -109,27 +106,41 @@ private fun resolveIpv4OnlyArpaIpv6Sync(): List<String>? = memScoped {
 }
 
 internal actual suspend fun refreshPlatformNat64PrefixesIfStale(force: Boolean) {
-    val now = Clock.System.now().toEpochMilliseconds()
-    val previous = lastNat64RefreshMs
-    if (!force && previous > 0L && now - previous < NAT64_REFRESH_TTL_MS) return
-    val generation = ++nat64Generation
+    val generation = nat64StateMutex.withLock {
+        val now = Clock.System.now().toEpochMilliseconds()
+        if (!force && lastNat64RefreshMs > 0L && now - lastNat64RefreshMs < NAT64_REFRESH_TTL_MS) {
+            return
+        }
+        ++nat64Generation
+    }
 
     val resolvedIpv6 = withTimeoutOrNull(NAT64_DNS_TIMEOUT_MS) {
         withContext(Dispatchers.IO) {
             runCatching { resolveIpv4OnlyArpaIpv6Sync() }.getOrNull()
         }
     }
-    if (resolvedIpv6 != null && generation == nat64Generation) {
-        val detected = RemoteMediaPolicy.detectNat64PrefixesFromIpv4OnlyArpa(resolvedIpv6)
-        RemoteMediaPolicy.setDetectedNat64Prefixes(detected)
-        lastNat64RefreshMs = Clock.System.now().toEpochMilliseconds()
+    if (resolvedIpv6 != null) {
+        nat64StateMutex.withLock {
+            if (generation != nat64Generation) return@withLock
+            val detected = RemoteMediaPolicy.detectNat64PrefixesFromIpv4OnlyArpa(resolvedIpv6)
+            RemoteMediaPolicy.setDetectedNat64Prefixes(detected)
+            lastNat64RefreshMs = Clock.System.now().toEpochMilliseconds()
+        }
     }
 }
 
 actual fun startPlatformNat64PrefixMonitoring(platformContext: PlatformContext) {
-    if (nat64MonitoringStarted) return
-    nat64MonitoringStarted = true
     nat64MonitorScope.launch {
-        refreshPlatformNat64PrefixesIfStale(force = true)
+        val shouldStart = nat64StateMutex.withLock {
+            if (nat64MonitoringStarted) {
+                false
+            } else {
+                nat64MonitoringStarted = true
+                true
+            }
+        }
+        if (shouldStart) {
+            refreshPlatformNat64PrefixesIfStale(force = true)
+        }
     }
 }

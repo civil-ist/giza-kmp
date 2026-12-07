@@ -1054,9 +1054,13 @@ class SynchronizationViewModel(
                     inFlightRequestIds = inFlightIds,
                 )
                 if (idsToRequeue.isNotEmpty()) {
-                    val requeuedIds = nostrRepository.requeueFailedBroadcastNostrEventRequestsReturningIds(idsToRequeue)
-                    if (requeuedIds.isNotEmpty()) {
-                        failedBroadcastRetryTracker.recordRequeued(requeuedIds, now)
+                    // Run DB requeue and in-memory retry accounting together under NonCancellable
+                    // so cancellation right after DB commit cannot skip attempt accounting.
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                        val requeuedIds = nostrRepository.requeueFailedBroadcastNostrEventRequestsReturningIds(idsToRequeue)
+                        if (requeuedIds.isNotEmpty()) {
+                            failedBroadcastRetryTracker.recordRequeued(requeuedIds, now)
+                        }
                     }
                 }
             }

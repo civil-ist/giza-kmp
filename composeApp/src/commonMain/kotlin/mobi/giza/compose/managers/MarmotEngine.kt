@@ -1,5 +1,6 @@
 package mobi.giza.compose.managers
 
+import androidx.room3.useWriterConnection
 import co.touchlab.kermit.Logger
 import com.vitorpamplona.marmot.GroupEventResult
 import com.vitorpamplona.marmot.MarmotInboundProcessor
@@ -7,12 +8,14 @@ import com.vitorpamplona.marmot.MarmotOutboundProcessor
 import com.vitorpamplona.marmot.groups.MarmotGroupPolicy
 import com.vitorpamplona.marmot.groups.MlsGroupManager
 import com.vitorpamplona.marmot.mip00KeyPackages.KeyPackageRotationManager
+import com.vitorpamplona.marmot.protocolCore.LocalOutboundGate
 import com.vitorpamplona.marmot.protocolCore.MarmotPublishGate
 import com.vitorpamplona.marmot.protocolCore.MarmotPublishObligation
 import com.vitorpamplona.marmot.protocolCore.PublishOutcome
 import com.vitorpamplona.mls.group.MlsGroup
 import com.vitorpamplona.mls.group.MlsGroupState
 import com.vitorpamplona.mls.group.OwnSenderRatchet
+import com.vitorpamplona.mls.messages.CommitResult
 import com.vitorpamplona.quartz.marmot.mip03GroupMessages.GroupEvent
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import kotlin.time.Clock
@@ -25,7 +28,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import mobi.giza.compose.database.GizaDatabase
+import mobi.giza.compose.exceptions.MarmotCommitPendingException
 import mobi.giza.compose.exceptions.MarmotConvergencePendingException
+import mobi.giza.compose.exceptions.MarmotMissingChatGroupException
 
 /**
  * quartz's Marmot engine, over this database, for the rooms on the current profile.
@@ -96,12 +101,24 @@ class MarmotEngine(
     private val restoreMutex = Mutex()
 
     /**
-     * Serializes live MLS state transitions ([processGroupEvent], [confirmPublished],
-     * [discardRejected], [recoverRejectedCommit], and convergence settlement) so exact
-     * `groupContext.toTlsBytes()` checks and `installState` calls execute atomically without
-     * racing concurrent inbound commits or convergence rewinds (M9).
+     * Serializes live MLS state transitions ([processGroupEvent], [prepareGatedCommit],
+     * [prepareEnvelopeObligation], [confirmPublished], [discardRejected], [recoverRejectedCommit],
+     * and convergence settlement) under a strict global lock order:
+     * `Room writer connection -> stateTransitionMutex -> stateEpochMutex`.
+     *
+     * Always acquire via [withStateTransitionLock] so callers already inside a Room `@Transaction`
+     * (such as `NostrDao.storeNostrEvent` and `MarmotOutboundDao` commit staging) never ABBA-deadlock
+     * against out-of-transaction confirmations (`confirmPublished` / `recoverRejectedCommit`) that
+     * persist state through `RoomMlsGroupStateStore` / `RoomPublishObligationStore`.
      */
     private val stateTransitionMutex = Mutex()
+
+    private suspend fun <T> withStateTransitionLock(block: suspend () -> T): T =
+        database.useWriterConnection {
+            stateTransitionMutex.withLock {
+                block()
+            }
+        }
 
     enum class CommitApplyOutcome {
         /** Installed `pendingState` as the live group state and ran post-commit follow-through. */
@@ -245,7 +262,7 @@ class MarmotEngine(
     suspend fun processGroupEvent(groupEvent: GroupEvent): GroupEventResult {
         mobi.giza.compose.extensions.QuartzLogRedaction.install()
         ensureRestored()
-        return stateTransitionMutex.withLock {
+        return withStateTransitionLock {
             val result = RetainedEpochAppGuard.processGroupEventVerified(groupManager, inbound, groupEvent)
             if (result is GroupEventResult.ApplicationMessage) {
                 val encoded = groupManager.readGroup(result.groupId) { it.saveState().encodeTls() }
@@ -256,20 +273,144 @@ class MarmotEngine(
     }
 
     /**
-     * A relay accepted the commit behind [obligationId]: the pending state becomes
-     * canonical, and convergence learns of the commit we authored -- without which a
-     * peer's competing commit would look like an orphan rather than a fork we are
-     * half of.
-     *
-     * Returns [CommitApplyOutcome.APPLIED] when [obligationId] was pending and installed, or
-     * [CommitApplyOutcome.NOT_APPLICABLE] when the gate no longer holds [obligationId].
+     * Atomically verifies convergence + outbound gate state, stages a local commit on a clone,
+     * and either installs it immediately ([installImmediately], founding Add only) or records a
+     * durable [MarmotPublishObligation] under [withStateTransitionLock] so commit preparation can
+     * never interleave with inbound commits or confirmations.
+     */
+    suspend fun prepareGatedCommit(
+        routingId: HexKey,
+        relays: List<String>,
+        ignoringGate: LocalOutboundGate? = null,
+        installImmediately: Boolean = false,
+        stage: suspend (MlsGroupManager, HexKey) -> MlsGroupManager.StagedCommit,
+    ): Pair<CommitResult, HexKey?> {
+        ensureRestored()
+        return withStateTransitionLock {
+            groupFor(routingId)
+                ?: throw MarmotMissingChatGroupException("No live group for $routingId")
+            if (!inbound.convergenceStatus(routingId).allowsOutboundWork) {
+                throw MarmotConvergencePendingException(
+                    "The room is still settling two members' conflicting changes; try again in a moment"
+                )
+            }
+            if (!installImmediately && !gate.canPrepareLocalCommit(routingId, ignoringGate = ignoringGate)) {
+                throw MarmotCommitPendingException(
+                    "An earlier change to this room is still waiting for a relay to accept it; try again in a moment"
+                )
+            }
+            val staged = stage(groupManager, routingId)
+            if (installImmediately) {
+                groupManager.installState(routingId, staged.pendingState)
+                staged.result to null
+            } else {
+                val obligation = gate.prepare(
+                    groupId = routingId,
+                    staged = staged,
+                    outboundBytes = staged.result.framedCommitBytes,
+                    recipientScope = relays,
+                )
+                staged.result to obligation.obligationId
+            }
+        }
+    }
+
+    /**
+     * Atomically verifies live group context matches [staged.priorState], builds the carrier
+     * application event, and raises the publish gate under [withStateTransitionLock].
+     */
+    suspend fun prepareEnvelopeObligation(
+        routingId: HexKey,
+        staged: MlsGroupManager.StagedCommit,
+        payload: ByteArray,
+        relays: List<String>,
+    ): Pair<GroupEvent, MarmotPublishObligation> {
+        ensureRestored()
+        return withStateTransitionLock {
+            val group = groupFor(routingId)
+                ?: throw MarmotMissingChatGroupException("No live group for $routingId")
+            if (!inbound.convergenceStatus(routingId).allowsOutboundWork) {
+                throw MarmotConvergencePendingException(
+                    "The room is still settling two members' conflicting changes; try again in a moment"
+                )
+            }
+            if (!gate.canPrepareLocalCommit(routingId)) {
+                throw MarmotCommitPendingException(
+                    "An earlier change to this room is still waiting for a relay to accept it; try again in a moment"
+                )
+            }
+            val liveContextBytes = group.saveState().groupContext.toTlsBytes()
+            val priorContextBytes = staged.priorState.groupContext.toTlsBytes()
+            if (!liveContextBytes.contentEquals(priorContextBytes)) {
+                throw IllegalStateException(
+                    "Live group state changed before governed envelope commit could be staged"
+                )
+            }
+            val carrier = outbound.buildGroupEventFromBytes(routingId, payload).signedEvent
+            val obligation = gate.prepare(
+                groupId = routingId,
+                staged = staged,
+                outboundBytes = staged.result.framedCommitBytes,
+                recipientScope = relays,
+            )
+            carrier to obligation
+        }
+    }
+
+    /**
+     * A relay accepted the commit behind [obligationId]: validates the full live `GroupContext`
+     * against the obligation's `priorState` / `pendingState` under [withStateTransitionLock] so a
+     * late OK can never overwrite an already-applied inbound commit, installs `pendingState` and
+     * stamps `MarmotCommitResult.confirmedAt` in the same atomic transaction, and informs
+     * convergence of the commit we authored.
      */
     suspend fun confirmPublished(obligationId: HexKey): CommitApplyOutcome {
         ensureRestored()
-        val confirmed = stateTransitionMutex.withLock {
+        val (outcome, confirmedObligation) = withStateTransitionLock {
             val obligation = gate.allPending().firstOrNull { it.obligationId == obligationId }
-                ?: return@withLock null
-            gate.resolve(obligationId, PublishOutcome.CONFIRMED)
+                ?: return@withStateTransitionLock (CommitApplyOutcome.NOT_APPLICABLE to null)
+            val group = groupFor(obligation.groupId)
+            val liveContextBytes = group?.saveState()?.groupContext?.toTlsBytes()
+            val pendingContextBytes = obligation.pendingState.groupContext.toTlsBytes()
+            val priorContextBytes = obligation.priorState.groupContext.toTlsBytes()
+
+            if (liveContextBytes != null && liveContextBytes.contentEquals(pendingContextBytes)) {
+                database.withMonotonicStateAdvance {
+                    gate.resolve(obligationId, PublishOutcome.FAILED)
+                    database.marmotCommitResultDao().markConfirmedByObligationId(
+                        obligationId = obligationId,
+                        confirmedAt = Clock.System.now(),
+                    )
+                }
+                inbound.recordLocalCommit(
+                    groupId = obligation.groupId,
+                    framedCommitBytes = obligation.outboundBytes,
+                    sourceEpoch = obligation.priorState.groupContext.epoch,
+                    preState = obligation.priorState,
+                )
+                return@withStateTransitionLock (CommitApplyOutcome.ALREADY_APPLIED to obligation)
+            }
+
+            if (liveContextBytes == null || !liveContextBytes.contentEquals(priorContextBytes)) {
+                // Live group already advanced onto another branch/epoch (e.g. an inbound commit B
+                // landed while this local commit A was in flight): refuse to overwrite live state
+                // and drop the stale obligation from the gate.
+                gate.resolve(obligationId, PublishOutcome.FAILED)
+                takeFollowUp(obligation.groupId)
+                logger.w(
+                    "Refusing stale confirmPublished for ${obligationId.take(8)}… on ${obligation.groupId.take(8)}…: " +
+                        "live GroupContext (epoch=${group?.epoch}) does not match priorState (epoch=${obligation.priorState.groupContext.epoch})"
+                )
+                return@withStateTransitionLock (CommitApplyOutcome.NOT_APPLICABLE to null)
+            }
+
+            database.withMonotonicStateAdvance {
+                gate.resolve(obligationId, PublishOutcome.CONFIRMED)
+                database.marmotCommitResultDao().markConfirmedByObligationId(
+                    obligationId = obligationId,
+                    confirmedAt = Clock.System.now(),
+                )
+            }
             inbound.recordLocalCommit(
                 groupId = obligation.groupId,
                 framedCommitBytes = obligation.outboundBytes,
@@ -277,11 +418,14 @@ class MarmotEngine(
                 preState = obligation.priorState,
             )
             logger.i("Commit ${obligationId.take(8)}… confirmed; ${obligation.groupId.take(8)}… is at epoch ${obligation.pendingState.groupContext.epoch}")
-            obligation
-        } ?: return CommitApplyOutcome.NOT_APPLICABLE
+            CommitApplyOutcome.APPLIED to obligation
+        }
+        database.flushPendingWalScrubIfNeeded()
 
-        applyConfirmedCommitSideEffects(confirmed)
-        return CommitApplyOutcome.APPLIED
+        if (confirmedObligation != null && (outcome == CommitApplyOutcome.APPLIED || outcome == CommitApplyOutcome.ALREADY_APPLIED)) {
+            applyConfirmedCommitSideEffects(confirmedObligation)
+        }
+        return outcome
     }
 
     /** Returns the TLS-encoded pending [MarmotPublishObligation] bytes for [obligationId], if still pending. */
@@ -291,19 +435,53 @@ class MarmotEngine(
     }
 
     /**
+     * Best-effort idempotent replay of convergence tracking and post-commit membership/disband
+     * side effects for a commit that is ALREADY durably confirmed (`confirmedAt` / `viewedAt` /
+     * accepted receipt), used when resuming after a crash between state install and follow-through
+     * without ever misclassifying a confirmed commit as superseded if a later commit has already
+     * moved the group to a newer epoch (M9/M10).
+     */
+    suspend fun replayConfirmedSideEffectsIfStillAtPendingState(obligationBytes: ByteArray) {
+        ensureRestored()
+        val obligation = runCatching { MarmotPublishObligation.decodeTls(obligationBytes) }
+            .onFailure { logger.w("Failed to decode retained obligation for confirmed replay: ${it.message}") }
+            .getOrNull()
+            ?: return
+
+        val matchesLivePending = withStateTransitionLock {
+            val group = groupFor(obligation.groupId) ?: return@withStateTransitionLock false
+            val liveContextBytes = group.saveState().groupContext.toTlsBytes()
+            val pendingContextBytes = obligation.pendingState.groupContext.toTlsBytes()
+            if (liveContextBytes.contentEquals(pendingContextBytes)) {
+                inbound.recordLocalCommit(
+                    groupId = obligation.groupId,
+                    framedCommitBytes = obligation.outboundBytes,
+                    sourceEpoch = obligation.priorState.groupContext.epoch,
+                    preState = obligation.priorState,
+                )
+                true
+            } else {
+                false
+            }
+        }
+
+        if (matchesLivePending) {
+            applyConfirmedCommitSideEffects(obligation)
+        }
+    }
+
+    /**
      * Recovers a commit that was previously discarded via [discardRejected] when a relay later
      * echoes the exact signed commit event (M9).
      *
-     * Runs the complete `groupContext.toTlsBytes()` comparison and `installState` atomically under
-     * [stateTransitionMutex]:
-     * - If live `groupContext` already equals `pendingState.groupContext`, idempotently replays
-     *   convergence recording and post-commit membership/disband side effects so a crash between
-     *   `installState` and follow-through is fully resumable ([CommitApplyOutcome.ALREADY_APPLIED]).
-     * - If live `groupContext` equals `priorState.groupContext`, snapshots any conflicting
-     *   unconfirmed replacement obligation onto its `MarmotCommitResult.rejectedObligationBytes`
-     *   before releasing it from `gate` (so a later `OK` for that superseded replacement cannot be
-     *   falsely marked `PUBLISHED` or send its Welcome), installs `pendingState`, records the
-     *   commit for convergence, and runs post-commit side effects ([CommitApplyOutcome.APPLIED]).
+     * Runs the complete `groupContext.toTlsBytes()` comparison, `installState`, and durable
+     * `MarmotCommitResult.confirmedAt` marking atomically under [withStateTransitionLock]:
+     * - If live `groupContext` already equals `pendingState.groupContext`, idempotently stamps
+     *   `confirmedAt`, replays convergence recording and post-commit side effects
+     *   ([CommitApplyOutcome.ALREADY_APPLIED]).
+     * - If live `groupContext` equals `priorState.groupContext`, atomically snapshots any
+     *   conflicting unconfirmed replacement obligation onto its `MarmotCommitResult`, resolves it
+     *   out of `gate`, installs `pendingState`, and stamps `confirmedAt` ([CommitApplyOutcome.APPLIED]).
      * - Otherwise refuses to overwrite live state and returns [CommitApplyOutcome.NOT_APPLICABLE].
      */
     suspend fun recoverRejectedCommit(obligationBytes: ByteArray): CommitApplyOutcome {
@@ -313,21 +491,25 @@ class MarmotEngine(
             .getOrNull()
             ?: return CommitApplyOutcome.NOT_APPLICABLE
 
-        val outcome: CommitApplyOutcome = stateTransitionMutex.withLock {
-            val group = groupFor(obligation.groupId) ?: return@withLock CommitApplyOutcome.NOT_APPLICABLE
+        val outcome: CommitApplyOutcome = withStateTransitionLock {
+            val group = groupFor(obligation.groupId) ?: return@withStateTransitionLock CommitApplyOutcome.NOT_APPLICABLE
             val liveContextBytes = group.saveState().groupContext.toTlsBytes()
             val pendingContextBytes = obligation.pendingState.groupContext.toTlsBytes()
 
-            // Idempotent crash/re-echo recovery: pendingState is already installed, so still
-            // recordLocalCommit (idempotent) and let caller resume post-commit side effects.
+            // Idempotent crash/re-echo recovery: pendingState is already installed, so ensure
+            // confirmedAt is stamped, recordLocalCommit (idempotent), and replay side effects.
             if (liveContextBytes.contentEquals(pendingContextBytes)) {
+                database.marmotCommitResultDao().markConfirmedByObligationId(
+                    obligationId = obligation.obligationId,
+                    confirmedAt = Clock.System.now(),
+                )
                 inbound.recordLocalCommit(
                     groupId = obligation.groupId,
                     framedCommitBytes = obligation.outboundBytes,
                     sourceEpoch = obligation.priorState.groupContext.epoch,
                     preState = obligation.priorState,
                 )
-                return@withLock CommitApplyOutcome.ALREADY_APPLIED
+                return@withStateTransitionLock CommitApplyOutcome.ALREADY_APPLIED
             }
 
             // Require exact full GroupContext match (version, cipherSuite, groupId, epoch,
@@ -338,21 +520,21 @@ class MarmotEngine(
                     "Cannot recover rejected commit ${obligation.obligationId.take(8)}… for ${obligation.groupId.take(8)}…: " +
                         "live GroupContext (epoch=${group.epoch}) does not match priorState (epoch=${obligation.priorState.groupContext.epoch})"
                 )
-                return@withLock CommitApplyOutcome.NOT_APPLICABLE
+                return@withStateTransitionLock CommitApplyOutcome.NOT_APPLICABLE
             }
 
-            // If an unconfirmed local replacement commit B is currently staged against the same
-            // priorState, retain B's serialized obligation on B's MarmotCommitResult BEFORE
-            // resolving B out of the gate. That way, if a relay later sends OK for B, B's
-            // confirmation path runs recoverRejectedCommit(B), sees liveState == A != B, and
-            // marks B superseded instead of falsely delivering B's Welcome or marking B PUBLISHED.
             val conflictingPending = gate.pendingFor(obligation.groupId)
                 .filter { it.priorState.groupContext.toTlsBytes().contentEquals(priorContextBytes) }
-            for (pending in conflictingPending) {
-                val pendingCommitRow = database.marmotCommitResultDao().getByObligationId(pending.obligationId)
-                if (pendingCommitRow != null && pendingCommitRow.rejectedObligationBytes == null) {
-                    val pendingBytes = pending.encodeTls()
-                    database.withMonotonicStateAdvance {
+            database.withMonotonicStateAdvance {
+                // If an unconfirmed local replacement commit B is currently staged against the same
+                // priorState, retain B's serialized obligation on B's MarmotCommitResult BEFORE
+                // resolving B out of the gate. That way, if a relay later sends OK for B, B's
+                // confirmation path runs recoverRejectedCommit(B), sees liveState == A != B, and
+                // marks B superseded instead of falsely delivering B's Welcome or marking B PUBLISHED.
+                for (pending in conflictingPending) {
+                    val pendingCommitRow = database.marmotCommitResultDao().getByObligationId(pending.obligationId)
+                    if (pendingCommitRow != null && pendingCommitRow.rejectedObligationBytes == null) {
+                        val pendingBytes = pending.encodeTls()
                         database.marmotCommitResultDao().upsert(
                             pendingCommitRow.copy(
                                 rejectedObligationBytes = pendingBytes,
@@ -360,11 +542,15 @@ class MarmotEngine(
                             )
                         )
                     }
+                    gate.resolve(pending.obligationId, PublishOutcome.FAILED)
                 }
-                gate.resolve(pending.obligationId, PublishOutcome.FAILED)
-            }
 
-            groupManager.installState(obligation.groupId, obligation.pendingState)
+                groupManager.installState(obligation.groupId, obligation.pendingState)
+                database.marmotCommitResultDao().markConfirmedByObligationId(
+                    obligationId = obligation.obligationId,
+                    confirmedAt = Clock.System.now(),
+                )
+            }
             inbound.recordLocalCommit(
                 groupId = obligation.groupId,
                 framedCommitBytes = obligation.outboundBytes,
@@ -377,6 +563,7 @@ class MarmotEngine(
             )
             CommitApplyOutcome.APPLIED
         }
+        database.flushPendingWalScrubIfNeeded()
 
         if (outcome == CommitApplyOutcome.APPLIED || outcome == CommitApplyOutcome.ALREADY_APPLIED) {
             applyConfirmedCommitSideEffects(obligation)
@@ -424,8 +611,8 @@ class MarmotEngine(
      */
     suspend fun discardRejected(obligationId: HexKey): Boolean {
         ensureRestored()
-        return stateTransitionMutex.withLock {
-            val obligation = gate.allPending().firstOrNull { it.obligationId == obligationId } ?: return@withLock false
+        return withStateTransitionLock {
+            val obligation = gate.allPending().firstOrNull { it.obligationId == obligationId } ?: return@withStateTransitionLock false
             gate.resolve(obligationId, PublishOutcome.FAILED)
             takeFollowUp(obligation.groupId)
             logger.w("Commit ${obligationId.take(8)}… discarded; ${obligation.groupId.take(8)}… stays at epoch ${obligation.priorState.groupContext.epoch}")
@@ -451,7 +638,7 @@ class MarmotEngine(
         repeat(MAX_SETTLE_WAIT_TICKS) {
             if (inbound.convergenceStatus(routingId).allowsOutboundWork) return
             delay(SETTLE_TICK_MS)
-            runCatching { stateTransitionMutex.withLock { inbound.settleDueConvergence() } }
+            runCatching { withStateTransitionLock { inbound.settleDueConvergence() } }
                 .onFailure { logger.e("Convergence tick failed", it) }
         }
         if (!inbound.convergenceStatus(routingId).allowsOutboundWork) {
@@ -473,7 +660,7 @@ class MarmotEngine(
     fun settleLater(): Job = scope.launch {
         while (true) {
             delay(SETTLE_TICK_MS)
-            val resolutions = runCatching { stateTransitionMutex.withLock { inbound.settleDueConvergence() } }
+            val resolutions = runCatching { withStateTransitionLock { inbound.settleDueConvergence() } }
                 .onFailure { logger.e("Convergence tick failed", it) }
                 .getOrDefault(emptyList())
             resolutions.forEach { resolution ->

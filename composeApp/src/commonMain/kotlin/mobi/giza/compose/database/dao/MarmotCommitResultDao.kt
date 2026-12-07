@@ -30,6 +30,21 @@ interface MarmotCommitResultDao {
         completedAt: Instant,
     ): Int
 
+    /**
+     * Durably marks the commit row associated with [obligationId] as confirmed/installed inside
+     * the same transaction as MLS state installation so crashes before receipt/Welcome or retries
+     * after a subsequent commit advances the group never misclassify it as superseded (M9/M10).
+     */
+    @Query(
+        "UPDATE MarmotCommitResult " +
+            "SET confirmedAt = :confirmedAt, updatedAt = :confirmedAt " +
+            "WHERE obligationId = :obligationId AND confirmedAt IS NULL"
+    )
+    suspend fun markConfirmedByObligationId(
+        obligationId: HexKey,
+        confirmedAt: Instant,
+    ): Int
+
     @Query(
         "UPDATE MarmotCommitResult " +
             "SET rejectedObligationBytes = NULL, updatedAt = :updatedAt " +
@@ -37,22 +52,6 @@ interface MarmotCommitResultDao {
     )
     suspend fun clearRejectedObligationBytes(
         nostrEventId: HexKey,
-        updatedAt: Instant,
-    ): Int
-
-    @Query(
-        "SELECT COUNT(*) FROM MarmotCommitResult " +
-            "WHERE chatRoomId = :chatRoomId AND rejectedObligationBytes IS NOT NULL"
-    )
-    suspend fun countRejectedObligationsForRoom(chatRoomId: HexKey): Int
-
-    @Query(
-        "UPDATE MarmotCommitResult " +
-            "SET rejectedObligationBytes = NULL, updatedAt = :updatedAt " +
-            "WHERE chatRoomId = :chatRoomId AND rejectedObligationBytes IS NOT NULL"
-    )
-    suspend fun clearRejectedObligationBytesForRoom(
-        chatRoomId: HexKey,
         updatedAt: Instant,
     ): Int
 

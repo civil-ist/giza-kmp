@@ -686,18 +686,15 @@ abstract class MarmotOutboundDao(
                 return
             }
             engine.awaitSettled(routingId)
-            val staged = engine.groupManager.stageAddMember(routingId, peerKeyPackage.tlsEncodedMarmotKeyPackage)
-            if (isOneMemberInitialGroupCreation) {
-                engine.groupManager.installState(routingId, staged.pendingState)
-            } else {
-                obligationId = engine.gate.prepare(
-                    groupId = routingId,
-                    staged = staged,
-                    outboundBytes = staged.result.framedCommitBytes,
-                    recipientScope = relays,
-                ).obligationId
+            val (result, preparedObligationId) = engine.prepareGatedCommit(
+                routingId = routingId,
+                relays = relays,
+                installImmediately = isOneMemberInitialGroupCreation,
+            ) { manager, id ->
+                manager.stageAddMember(id, peerKeyPackage.tlsEncodedMarmotKeyPackage)
             }
-            staged.result
+            obligationId = preparedObligationId
+            result
         } else {
             val retainedBefore = mlsGroup.retainedSecrets()
             val commitResult = mlsGroup.addMember(
@@ -861,20 +858,18 @@ abstract class MarmotOutboundDao(
             )
         }
         engine.awaitSettled(routingId)
-        val staged = stage(engine.groupManager, routingId)
-        val obligation = engine.gate.prepare(
-            groupId = routingId,
-            staged = staged,
-            outboundBytes = staged.result.framedCommitBytes,
-            recipientScope = relays,
+        val (commitResult, preparedObligationId) = engine.prepareGatedCommit(
+            routingId = routingId,
+            relays = relays,
+            stage = stage,
         )
         return publishCommit(
             chatRoomId = localChatRoom.chatRoom.id,
             routingId = routingId,
             userPublicKey = localChatRoom.chatRoom.userPublicKey,
-            commitResult = staged.result,
+            commitResult = commitResult,
             peerKeyPackageEventId = MarmotCommitResult.NO_INVITEE,
-            obligationId = obligation.obligationId,
+            obligationId = preparedObligationId,
             relays = relays,
         )
     }
@@ -1184,20 +1179,19 @@ abstract class MarmotOutboundDao(
     ): GroupEvent {
         val engine = database.marmotEngine
         val routingId = localChatRoom.routingId
-        val staged = stage(engine.groupManager, routingId)
-        val obligation = engine.gate.prepare(
-            groupId = routingId,
-            staged = staged,
-            outboundBytes = staged.result.framedCommitBytes,
-            recipientScope = relays,
+        val (commitResult, preparedObligationId) = engine.prepareGatedCommit(
+            routingId = routingId,
+            relays = relays,
+            ignoringGate = LocalOutboundGate.DISBANDING,
+            stage = stage,
         )
         return publishCommit(
             chatRoomId = localChatRoom.chatRoom.id,
             routingId = routingId,
             userPublicKey = localChatRoom.chatRoom.userPublicKey,
-            commitResult = staged.result,
+            commitResult = commitResult,
             peerKeyPackageEventId = MarmotCommitResult.NO_INVITEE,
-            obligationId = obligation.obligationId,
+            obligationId = preparedObligationId,
             relays = relays,
         )
     }
@@ -1370,6 +1364,8 @@ abstract class MarmotOutboundDao(
             }
 
             return WelcomeDeliveryOutcome.QUEUED
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Throwable) {
             logger.e("Failed to deliver welcome:", e)
 

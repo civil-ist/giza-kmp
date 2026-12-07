@@ -73,6 +73,15 @@ data class MarmotCommitResult( // TODO: Rename this to GiftWrapPayload...
     val rejectedObligationBytes: ByteArray? = null,
 
     /**
+     * Durably stamped inside the same SQLite transaction that installs this commit's `pendingState`
+     * into live MLS state (`MarmotEngine.confirmPublished` / `recoverRejectedCommit`), so crashes
+     * between state installation and receipt/Welcome follow-through — or Welcome retries after a
+     * subsequent commit validly advances the group — never misclassify an installed commit as
+     * superseded (M9/M10).
+     */
+    val confirmedAt: Instant? = null,
+
+    /**
      * Current time
      */
     override val createdAt: Instant = Clock.System.now(),
@@ -161,6 +170,7 @@ data class MarmotCommitResult( // TODO: Rename this to GiftWrapPayload...
         if (createdAt != other.createdAt) return false
         if (updatedAt != other.updatedAt) return false
         if (savedAt != other.savedAt) return false
+        if (confirmedAt != other.confirmedAt) return false
         if (viewedAt != other.viewedAt) return false
         if (deletedAt != other.deletedAt) return false
         if (logger != other.logger) return false
@@ -183,6 +193,7 @@ data class MarmotCommitResult( // TODO: Rename this to GiftWrapPayload...
         result = 31 * result + createdAt.hashCode()
         result = 31 * result + updatedAt.hashCode()
         result = 31 * result + savedAt.hashCode()
+        result = 31 * result + (confirmedAt?.hashCode() ?: 0)
         result = 31 * result + (viewedAt?.hashCode() ?: 0)
         result = 31 * result + (deletedAt?.hashCode() ?: 0)
         result = 31 * result + logger.hashCode()
