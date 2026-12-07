@@ -65,6 +65,9 @@ object RemoteMediaPolicy {
     @Volatile
     private var detectedNat64Prefixes: List<Nat64Prefix> = emptyList()
 
+    @Volatile
+    private var detectedNat64PrefixVerifiedForCurrentNetwork: Boolean = false
+
     /**
      * Returns the merged set of manually configured and automatically detected RFC 6052
      * network-specific NAT64 prefixes currently enforced by [isDisallowedLocalOrPrivateHost].
@@ -78,18 +81,21 @@ object RemoteMediaPolicy {
     }
 
     /**
-     * `true` ONLY when at least one manual, OS (`LinkProperties.nat64Prefix`), or DNS64
-     * (`ipv4only.arpa` AAAA) RFC 6052 NAT64 prefix is active.
+     * `true` ONLY when either:
+     * - at least one manual NAT64 prefix is configured (`manualNat64Prefixes`), OR
+     * - the **current** network discovery generation positively verified an active OS
+     *   (`LinkProperties.nat64Prefix`) or DNS64 (`ipv4only.arpa` AAAA) prefix
+     *   (`detectedNat64PrefixVerifiedForCurrentNetwork && detectedNat64Prefixes.isNotEmpty()`).
      *
-     * Note: an authoritative RFC 7050 `A`-only response (`192.0.0.170` / `192.0.0.171` with zero
-     * `AAAA`) proves only that the DNS resolver is not synthesizing DNS64 records — it does NOT
-     * rule out a routed stateful NAT64 gateway using an unconfigured network-specific prefix (NSP)
-     * reachable via literal IPv6 URLs or attacker-controlled `AAAA` answers. Therefore, whenever
-     * no NAT64 prefix is active, non-`64:ff9b::/96` IPv6 destinations fail closed during remote
-     * media fetches while IPv4 and validated `64:ff9b::/96` destinations continue working (M4).
+     * Stale cached `detectedNat64Prefixes` are STILL retained in [currentNat64Prefixes] across
+     * network changes or transient DNS errors/empty-AAAA answers so known past NAT64 prefixes stay
+     * blocked, while [isNat64ProtectionVerified] becomes `false` on any network transition or
+     * unverified probe so an unknown new NAT64 NSP cannot bypass filtering via literal IPv6 URLs
+     * or attacker-controlled AAAA records (Kimi-P1 #5 / M4).
      */
     fun isNat64ProtectionVerified(): Boolean =
-        currentNat64Prefixes().isNotEmpty()
+        manualNat64Prefixes.isNotEmpty() ||
+            (detectedNat64PrefixVerifiedForCurrentNetwork && detectedNat64Prefixes.isNotEmpty())
 
     /**
      * Returns `true` when [rawHost] is an IPv6 literal outside the already-validated well-known
@@ -135,15 +141,33 @@ object RemoteMediaPolicy {
     /**
      * Updates the auto-detected RFC 6052 network-specific NAT64 prefixes (from OS link properties
      * or RFC 7050 `ipv4only.arpa` discovery) without clobbering manually configured prefixes.
+     *
+     * [verifiedForCurrentNetwork] records whether the current network discovery generation
+     * positively verified those prefixes for the active network.
      */
-    fun setDetectedNat64Prefixes(prefixes: List<Nat64Prefix>) {
-        detectedNat64Prefixes = prefixes.distinct()
+    fun setDetectedNat64Prefixes(
+        prefixes: List<Nat64Prefix>,
+        verifiedForCurrentNetwork: Boolean = prefixes.isNotEmpty(),
+    ) {
+        val distinct = prefixes.distinct()
+        detectedNat64Prefixes = distinct
+        detectedNat64PrefixVerifiedForCurrentNetwork = verifiedForCurrentNetwork && distinct.isNotEmpty()
+    }
+
+    /**
+     * Invalidates positive NAT64 verification for the current network (e.g., on network change or
+     * when starting a fresh discovery generation) while keeping previously detected prefixes in
+     * [detectedNat64Prefixes] so they remain enforced as a conservative blocklist.
+     */
+    fun invalidateDetectedNat64Verification() {
+        detectedNat64PrefixVerifiedForCurrentNetwork = false
     }
 
     /** Clears all configured and auto-detected network-specific NAT64 prefixes. */
     fun clearNat64Prefixes() {
         manualNat64Prefixes = emptyList()
         detectedNat64Prefixes = emptyList()
+        detectedNat64PrefixVerifiedForCurrentNetwork = false
     }
 
     /** Parses an RFC 6052 NAT64 prefix in CIDR notation (e.g. `2001:67c:2b0:db32::/96`), or `null` if invalid. */

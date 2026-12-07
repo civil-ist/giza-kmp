@@ -587,15 +587,24 @@ class SecurityValidationWave3JvmTest {
                 val targetSid = "mvcc-session-0".padEnd(64, '0')
                 val stopObservers = java.util.concurrent.atomic.AtomicBoolean(false)
                 val observedErrors = java.util.concurrent.ConcurrentLinkedQueue<Throwable>()
+                val obs1Ready = kotlinx.coroutines.CompletableDeferred<Unit>()
+                val obs2Ready = kotlinx.coroutines.CompletableDeferred<Unit>()
+                val obs3Ready = kotlinx.coroutines.CompletableDeferred<Unit>()
+                val obs1Emissions = java.util.concurrent.atomic.AtomicInteger(0)
+                val obs2Emissions = java.util.concurrent.atomic.AtomicInteger(0)
+                val obs3Emissions = java.util.concurrent.atomic.AtomicInteger(0)
 
                 coroutineScope {
                     val obs1 = launch(Dispatchers.Default) {
                         try {
                             db.frostSigningSessionDao().observeSessionById(targetSid).collect {
+                                obs1Emissions.incrementAndGet()
+                                obs1Ready.complete(Unit)
                                 if (stopObservers.get()) throw CancellationException()
                             }
                         } catch (_: CancellationException) {
                         } catch (t: Throwable) {
+                            obs1Ready.completeExceptionally(t)
                             observedErrors.add(t)
                         }
                     }
@@ -603,10 +612,13 @@ class SecurityValidationWave3JvmTest {
                         try {
                             db.frostSigningSessionDao().observeSessionsForChatRoom(roomId).collect { list ->
                                 assertTrue(list.isNotEmpty())
+                                obs2Emissions.incrementAndGet()
+                                obs2Ready.complete(Unit)
                                 if (stopObservers.get()) throw CancellationException()
                             }
                         } catch (_: CancellationException) {
                         } catch (t: Throwable) {
+                            obs2Ready.completeExceptionally(t)
                             observedErrors.add(t)
                         }
                     }
@@ -614,13 +626,21 @@ class SecurityValidationWave3JvmTest {
                         try {
                             db.frostSigningSessionDao().observeItems(targetSid).collect { items ->
                                 assertEquals(1, items.size)
+                                obs3Emissions.incrementAndGet()
+                                obs3Ready.complete(Unit)
                                 if (stopObservers.get()) throw CancellationException()
                             }
                         } catch (_: CancellationException) {
                         } catch (t: Throwable) {
+                            obs3Ready.completeExceptionally(t)
                             observedErrors.add(t)
                         }
                     }
+
+                    // Ensure all 3 Flow observers have emitted initial snapshots BEFORE starting concurrent writes.
+                    obs1Ready.await()
+                    obs2Ready.await()
+                    obs3Ready.await()
 
                     // Hammer concurrent writers (both benign reseals and epoch-ratcheting partial-sign/complete transitions)
                     // alongside 4 concurrent reader coroutines across all DAO read methods.
@@ -700,6 +720,9 @@ class SecurityValidationWave3JvmTest {
                     observedErrors.isEmpty(),
                     "Concurrent FROST Flow observers must never fail with false split-snapshot rollback errors, got: $observedErrors",
                 )
+                assertTrue(obs1Emissions.get() > 1, "observeSessionById must emit updates during concurrent writes")
+                assertTrue(obs2Emissions.get() > 1, "observeSessionsForChatRoom must emit updates during concurrent writes")
+                assertTrue(obs3Emissions.get() > 1, "observeItems must emit updates during concurrent writes")
             } finally {
                 db.close()
             }

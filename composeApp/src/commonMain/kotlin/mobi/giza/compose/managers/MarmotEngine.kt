@@ -590,6 +590,7 @@ class MarmotEngine(
     private suspend fun sanitizeOrFailObligationLocked(
         obligation: MarmotPublishObligation,
         resolveFromGateOnUnrecoverable: Boolean,
+        preserveStateOnUnrecoverable: Boolean = false,
     ): MarmotPublishObligation? {
         val commitRow = database.marmotCommitResultDao().getByObligationId(obligation.obligationId)
         val exporterSecret = commitRow?.preCommitExporterSecret?.takeIf { it.isNotEmpty() }
@@ -620,30 +621,21 @@ class MarmotEngine(
                 )
             }
 
+        // 1. Authoritative commit row keyed specifically to this obligationId.
         var recovered: ByteArray? = isValidCandidate(commitRow?.framedCommitBytes)
 
+        // 2. Matching governed proposal requiring BOTH exact priorState AND pendingState GroupContexts.
         if (recovered == null && chatRoomId != null && exporterSecret != null && exporterSecret.isNotEmpty()) {
             val proposals = database.governanceProposalDao().getForRoom(chatRoomId)
-            val orderedProposals = proposals.sortedByDescending { proposal ->
+            for (proposal in proposals) {
+                if (proposal.epoch != obligation.priorState.groupContext.epoch) continue
                 val exactStateMatch = runCatching {
                     val pPrior = MlsGroupState.decodeTls(proposal.priorStateHex.hexToByteArray())
                     val pPending = MlsGroupState.decodeTls(proposal.pendingStateHex.hexToByteArray())
                     pPrior.groupContext.toTlsBytes().contentEquals(expectedPriorCtx) &&
                         pPending.groupContext.toTlsBytes().contentEquals(expectedPendingCtx)
                 }.getOrDefault(false)
-                when {
-                    exactStateMatch -> 2
-                    proposal.epoch == obligation.priorState.groupContext.epoch -> 1
-                    else -> 0
-                }
-            }
-            for (proposal in orderedProposals) {
-                if (proposal.epoch != obligation.priorState.groupContext.epoch) continue
-                val stateCompatible = runCatching {
-                    val pPending = MlsGroupState.decodeTls(proposal.pendingStateHex.hexToByteArray())
-                    pPending.groupContext.toTlsBytes().contentEquals(expectedPendingCtx)
-                }.getOrDefault(false)
-                if (!stateCompatible) continue
+                if (!exactStateMatch) continue
                 val decrypted = runCatching {
                     val ev = Event.fromJson(proposal.commitEventJson)
                     GroupEventEncryption.decrypt(ev.content, exporterSecret)
@@ -653,29 +645,26 @@ class MarmotEngine(
             }
         }
 
-        if (recovered == null && exporterSecret != null && exporterSecret.isNotEmpty()) {
-            val candidateEvents = buildList {
-                commitRow?.id?.let { id ->
-                    database.nostrEventDao().getNostrEventById(id)?.let { add(it) }
-                }
-                addAll(database.nostrEventDao().getMarmotGroupNostrEventsByChatRoomId(obligation.groupId))
-                if (chatRoomId != null && chatRoomId != obligation.groupId) {
-                    addAll(database.nostrEventDao().getMarmotGroupNostrEventsByChatRoomId(chatRoomId))
-                }
-            }.distinctBy { it.id }
-
-            for (ev in candidateEvents) {
-                if (ev.kind != GroupEvent.KIND) continue
+        // 3. Exact commit NostrEvent referenced by commitRow.id ONLY (never scan arbitrary room events,
+        //    which could contain a competing same-epoch commit B targeting a different pendingState).
+        if (recovered == null && commitRow != null && exporterSecret != null && exporterSecret.isNotEmpty()) {
+            val exactEvent = database.nostrEventDao().getNostrEventById(commitRow.id)
+            if (exactEvent != null && exactEvent.kind == GroupEvent.KIND) {
                 val decrypted = runCatching {
-                    val ge = GroupEvent(ev.id, ev.pubKey, ev.createdAt.epochSeconds, ev.tags, ev.content, ev.sig)
+                    val ge = GroupEvent(
+                        exactEvent.id,
+                        exactEvent.pubKey,
+                        exactEvent.createdAt.epochSeconds,
+                        exactEvent.tags,
+                        exactEvent.content,
+                        exactEvent.sig,
+                    )
                     GroupEventEncryption.decrypt(ge.encryptedContent(), exporterSecret)
                 }.getOrNull()
                 recovered = isValidCandidate(decrypted)
-                if (recovered != null) break
             }
         }
 
-        val wasInGate = gate.allPending().any { it.obligationId == obligation.obligationId }
         if (recovered != null) {
             // Preserve `obligation.obligationId` in memory: `MarmotPublishObligation.decodeTls`
             // derives `obligationId = idFor(outboundBytes)`, so re-encoding `recovered` into
@@ -711,6 +700,19 @@ class MarmotEngine(
             return healed
         }
 
+        // If the commit was ALREADY confirmed (`confirmedAt != null`) or the caller explicitly asks
+        // to preserve recovery state (`replayConfirmedSideEffects`), NEVER destroy
+        // `rejectedObligationBytes` / `framedCommitBytes`, NEVER mark `deletedAt` / `STALE`, and
+        // NEVER cancel follow-ups: the caller must fail explicitly so recovery state remains intact.
+        if (preserveStateOnUnrecoverable || commitRow?.confirmedAt != null) {
+            logger.w(
+                "Confirmed commit ${obligation.obligationId.take(8)}… on ${obligation.groupId.take(8)}… " +
+                    "has unrecoverable contaminated bytes; preserving recovery snapshot for explicit retry",
+            )
+            return null
+        }
+
+        val wasInGate = gate.allPending().any { it.obligationId == obligation.obligationId }
         val now = Clock.System.now()
         database.withMonotonicStateAdvance(
             shouldAdvance = { (resolveFromGateOnUnrecoverable && wasInGate) || commitRow != null },
@@ -734,8 +736,10 @@ class MarmotEngine(
                         proposal.stage == GovernanceProposalStage.PUBLISHED) &&
                         proposal.epoch == obligation.priorState.groupContext.epoch &&
                         runCatching {
-                            MlsGroupState.decodeTls(proposal.pendingStateHex.hexToByteArray())
-                                .groupContext.toTlsBytes().contentEquals(expectedPendingCtx)
+                            val pPrior = MlsGroupState.decodeTls(proposal.priorStateHex.hexToByteArray())
+                            val pPending = MlsGroupState.decodeTls(proposal.pendingStateHex.hexToByteArray())
+                            pPrior.groupContext.toTlsBytes().contentEquals(expectedPriorCtx) &&
+                                pPending.groupContext.toTlsBytes().contentEquals(expectedPendingCtx)
                         }.getOrDefault(false)
                 }
                 for (proposal in matchingProposals) {
@@ -864,15 +868,18 @@ class MarmotEngine(
      */
     suspend fun replayConfirmedSideEffects(obligationBytes: ByteArray) {
         ensureRestored()
-        val rawObligation = runCatching { MarmotPublishObligation.decodeTls(obligationBytes) }
-            .onFailure { logger.w("Failed to decode retained obligation for confirmed replay: ${it.message}") }
-            .getOrNull()
-            ?: return
+        val rawObligation = try {
+            MarmotPublishObligation.decodeTls(obligationBytes)
+        } catch (err: Throwable) {
+            logger.w("Failed to decode retained obligation for confirmed replay: ${err.message}")
+            throw IllegalStateException("Failed to decode retained obligation for confirmed replay", err)
+        }
 
         val (matchesLivePending, sanitized) = withStateTransitionLock {
             val healedOrValid = sanitizeOrFailObligationLocked(
                 obligation = rawObligation,
                 resolveFromGateOnUnrecoverable = false,
+                preserveStateOnUnrecoverable = true,
             ) ?: return@withStateTransitionLock (false to null)
             val group = groupFor(healedOrValid.groupId) ?: return@withStateTransitionLock (false to healedOrValid)
             val liveContextBytes = group.saveState().groupContext.toTlsBytes()
@@ -891,9 +898,11 @@ class MarmotEngine(
             }
         }
         database.flushPendingWalScrubIfNeeded()
-        if (sanitized == null) return
+        val validObligation = sanitized ?: throw IllegalStateException(
+            "Confirmed commit ${rawObligation.obligationId.take(8)}… has unrecoverable contaminated obligation bytes; preserving recovery snapshot for retry",
+        )
 
-        applyConfirmedCommitSideEffects(sanitized, allowFollowUp = matchesLivePending)
+        applyConfirmedCommitSideEffects(validObligation, allowFollowUp = matchesLivePending)
     }
 
     /**

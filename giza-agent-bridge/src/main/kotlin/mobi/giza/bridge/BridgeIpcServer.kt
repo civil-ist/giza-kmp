@@ -15,6 +15,7 @@ import java.nio.file.attribute.PosixFilePermissions
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -178,6 +179,12 @@ class BridgeIpcServer(
         return canonicalName to engines[canonicalName]
     }
 
+    internal fun loadedEngineForTest(rawName: String): BridgeProfileEngine? =
+        lookupEngine(rawName).second
+
+    internal fun isSocketListeningForTest(): Boolean =
+        serverChannel?.isOpen == true
+
     private suspend fun stopAndRemoveEngineLocked(canonicalName: String, canonicalDir: Path?) {
         val byName = engines.remove(canonicalName)
         val byDir = canonicalDir?.let { enginesByCanonicalDir.remove(it) }
@@ -260,16 +267,40 @@ class BridgeIpcServer(
 
     suspend fun stop() {
         acceptJob?.cancel()
-        subscribers.toList().forEach { it.closeSlowOrDead("server stopping") }
-        subscribers.clear()
-        profileLifecycleMutex.withLock {
-            val all = (engines.values + enginesByCanonicalDir.values).distinct()
-            engines.clear()
-            enginesByCanonicalDir.clear()
-            all.forEach { engine -> runCatching { engine.stop() } }
+        val stopFailures = mutableListOf<Throwable>()
+        try {
+            subscribers.toList().forEach {
+                runCatching { it.closeSlowOrDead("server stopping") }
+            }
+            subscribers.clear()
+            profileLifecycleMutex.withLock {
+                val all = (engines.values + enginesByCanonicalDir.values).distinct()
+                engines.clear()
+                enginesByCanonicalDir.clear()
+                for (engine in all) {
+                    try {
+                        engine.stop()
+                    } catch (t: Throwable) {
+                        if (t is CancellationException) throw t
+                        logger.e("Error stopping profile ${engine.config.name} during IPC shutdown", t)
+                        stopFailures += t
+                    }
+                }
+            }
+        } finally {
+            runCatching { serverChannel?.close() }
+                .onFailure { logger.w("Error closing IPC server channel during shutdown: ${it.message}") }
+            serverChannel = null
+            runCatching { Files.deleteIfExists(socketPath) }
+                .onFailure { logger.w("Error removing IPC socket $socketPath during shutdown: ${it.message}") }
         }
-        runCatching { serverChannel?.close() }
-        Files.deleteIfExists(socketPath)
+        if (stopFailures.isNotEmpty()) {
+            val primary = stopFailures.first()
+            for (extra in stopFailures.drop(1)) {
+                primary.addSuppressed(extra)
+            }
+            throw primary
+        }
     }
 
     private suspend fun broadcastInbound(message: BridgeInboundMessage): Boolean {

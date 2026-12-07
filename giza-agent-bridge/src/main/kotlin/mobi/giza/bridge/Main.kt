@@ -43,12 +43,21 @@ fun main(args: Array<String>) {
     val shutdownLatch = CountDownLatch(1)
     Runtime.getRuntime().addShutdownHook(
         Thread {
-            runBlocking {
-                ipcServer.stop()
-                transport.close()
+            try {
+                runBlocking {
+                    try {
+                        ipcServer.stop()
+                    } catch (t: Throwable) {
+                        logger.e("Error stopping IPC server during shutdown", t)
+                    } finally {
+                        runCatching { transport.close() }
+                            .onFailure { logger.w("Error closing Nostr transport during shutdown: ${it.message}") }
+                    }
+                }
+            } finally {
+                scope.cancel()
+                shutdownLatch.countDown()
             }
-            scope.cancel()
-            shutdownLatch.countDown()
         }
     )
 

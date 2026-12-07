@@ -766,8 +766,43 @@ class RemoteMediaSecurityJvmTest {
                     client.get("https://unverified-v6.example.com/img.png")
                 }
 
-                // 5. Moving back to an IPv4-only network (A-only 192.0.0.170 / 192.0.0.171) clears the
-                //    stale DNS64 prefix AND returns isNat64ProtectionVerified() to false.
+                // 5. Kimi-P1 #5: Roaming from DNS64-verified network A (2001:67c:2b0:db32::/96) to an
+                //    unknown network where ipv4only.arpa returns empty AAAA OR fails/times out (null):
+                //    previously detected prefix A MUST stay in the blocklist (currentNat64Prefixes()),
+                //    AND isNat64ProtectionVerified() MUST become false so an attacker-controlled AAAA
+                //    under a new unknown NSP (2001:67c:2b0:9999::127.0.0.1) FAILS CLOSED!
+                arpaAnswer = emptyList()
+                refreshPlatformNat64PrefixesIfStale(force = true)
+                assertEquals(1, RemoteMediaPolicy.currentNat64Prefixes().size)
+                assertTrue(!RemoteMediaPolicy.isNat64ProtectionVerified())
+                assertNull(
+                    RemoteMediaPolicy.validateRemoteMediaUrlOrNull("https://[2001:67c:2b0:db32::127.0.0.1]/img.png"),
+                    "Stale DNS64 prefix must stay in blocklist on empty AAAA",
+                )
+                assertNull(
+                    RemoteMediaPolicy.validateRemoteMediaUrlOrNull("https://[2001:67c:2b0:9999::127.0.0.1]/img.png"),
+                    "New unknown NSP IPv6 literal must fail closed when discovery did not verify current network",
+                )
+                assertFailsWith<IllegalArgumentException> {
+                    client.get("https://unverified-v6.example.com/img.png")
+                }
+
+                // Re-verify DNS64 prefix A, then simulate DNS timeout (`null`): again prefix A stays in
+                // blocklist while isNat64ProtectionVerified() resets to false.
+                arpaAnswer = listOf("2001:67c:2b0:db32::192.0.0.170")
+                refreshPlatformNat64PrefixesIfStale(force = true)
+                assertTrue(RemoteMediaPolicy.isNat64ProtectionVerified())
+                arpaAnswer = null
+                refreshPlatformNat64PrefixesIfStale(force = true)
+                assertEquals(1, RemoteMediaPolicy.currentNat64Prefixes().size)
+                assertTrue(!RemoteMediaPolicy.isNat64ProtectionVerified())
+                assertNull(
+                    RemoteMediaPolicy.validateRemoteMediaUrlOrNull("https://[2001:67c:2b0:9999::127.0.0.1]/img.png"),
+                    "New unknown NSP IPv6 literal must fail closed after DNS timeout",
+                )
+
+                // 6. Moving back to an IPv4-only network (A-only 192.0.0.170 / 192.0.0.171) clears the
+                //    stale DNS64 prefix AND keeps isNat64ProtectionVerified() false.
                 arpaAnswer = listOf("192.0.0.170", "192.0.0.171")
                 refreshPlatformNat64PrefixesIfStale(force = true)
                 assertTrue(RemoteMediaPolicy.currentNat64Prefixes().isEmpty())

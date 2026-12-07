@@ -132,6 +132,7 @@ internal actual suspend fun refreshPlatformNat64PrefixesIfStale(force: Boolean) 
         if (!force && lastNat64RefreshMs > 0L && now - lastNat64RefreshMs < NAT64_REFRESH_TTL_MS) {
             return
         }
+        RemoteMediaPolicy.invalidateDetectedNat64Verification()
         ++nat64Generation
     }
 
@@ -162,19 +163,20 @@ internal actual suspend fun refreshPlatformNat64PrefixesIfStale(force: Boolean) 
             if (ipv6Answers.isNotEmpty()) {
                 val detected = RemoteMediaPolicy.detectNat64PrefixesFromIpv4OnlyArpa(ipv6Answers)
                 if (detected.isNotEmpty()) {
-                    RemoteMediaPolicy.setDetectedNat64Prefixes(detected)
+                    RemoteMediaPolicy.setDetectedNat64Prefixes(detected, verifiedForCurrentNetwork = true)
                     lastNat64RefreshMs = System.currentTimeMillis()
                 }
-                // Non-WKA bogus AAAA answers neither overwrite active prefixes nor cache TTL.
+                // Non-WKA bogus AAAA answers neither overwrite active prefixes nor verify protection.
             } else if (hasAuthoritativeIpv4Wka) {
                 // Definitive RFC 7050 IPv4-only answer (192.0.0.170 / 192.0.0.171 with zero AAAA):
                 // clears stale DNS64 prefixes while keeping isNat64ProtectionVerified() dependent
                 // on an explicit manual/OS/DNS64 prefix so unknown stateful NAT64 NSPs stay blocked.
-                RemoteMediaPolicy.setDetectedNat64Prefixes(emptyList())
+                RemoteMediaPolicy.setDetectedNat64Prefixes(emptyList(), verifiedForCurrentNetwork = false)
                 lastNat64RefreshMs = System.currentTimeMillis()
             }
-            // An empty AAAA answer without authoritative 192.0.0.170/171 IPv4 proof is inconclusive:
-            // NEVER clear previously detected NAT64 prefixes and do not mark NAT64 discovery verified.
+            // An empty AAAA answer or DNS failure retains prior detected prefixes in the blocklist
+            // while leaving detectedNat64PrefixVerifiedForCurrentNetwork = false so unknown NSPs
+            // fail closed on the current network (Kimi-P1 #5).
         }
     }
 }

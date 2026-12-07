@@ -111,6 +111,7 @@ internal actual suspend fun refreshPlatformNat64PrefixesIfStale(force: Boolean) 
         if (!force && lastNat64RefreshMs > 0L && now - lastNat64RefreshMs < NAT64_REFRESH_TTL_MS) {
             return
         }
+        RemoteMediaPolicy.invalidateDetectedNat64Verification()
         ++nat64Generation
     }
 
@@ -124,7 +125,7 @@ internal actual suspend fun refreshPlatformNat64PrefixesIfStale(force: Boolean) 
             if (generation != nat64Generation) return@withLock
             val detected = RemoteMediaPolicy.detectNat64PrefixesFromIpv4OnlyArpa(resolvedIpv6)
             if (detected.isNotEmpty()) {
-                RemoteMediaPolicy.setDetectedNat64Prefixes(detected)
+                RemoteMediaPolicy.setDetectedNat64Prefixes(detected, verifiedForCurrentNetwork = true)
                 lastNat64RefreshMs = Clock.System.now().toEpochMilliseconds()
             }
         }

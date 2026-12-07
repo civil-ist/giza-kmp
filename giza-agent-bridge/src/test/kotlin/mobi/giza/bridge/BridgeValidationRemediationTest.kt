@@ -12,15 +12,24 @@ import com.vitorpamplona.quartz.utils.Log as QuartzLog
 import com.vitorpamplona.quartz.utils.LogLevel
 import com.vitorpamplona.quartz.utils.LogSink
 import com.vitorpamplona.quartz.utils.TimeUtils
+import java.net.StandardProtocolFamily
+import java.net.UnixDomainSocketAddress
+import java.nio.channels.SocketChannel
 import java.nio.file.Files
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonArray
@@ -1479,23 +1488,25 @@ class BridgeValidationRemediationTest {
     }
 
     @Test
-    fun historyStoreBackgroundTimerScrubsDeferredExpiredPlaintextWhileIdleAndClosePropagatesFlushErrors() {
+    fun historyStoreBackgroundTimerScrubsDeferredExpiredPlaintextWhileIdleWithFailOnceRetryAndPropagatesIpcStopFailures() {
         val dir = Files.createTempDirectory("giza-history-idle-expiry-timer-test")
         try {
             val owner = "aa".repeat(32)
             val sender = "bb".repeat(32)
             val roomId = "dd".repeat(32)
+            val emptyRoomId = "ee".repeat(32)
             val idleCanary = "IDLE_DEFERRED_DISAPPEARING_SECRET_887766"
             val store = BridgeMessageHistoryStore(
                 stateDir = dir,
                 maxRooms = 16,
                 maxMessagesPerRoom = 500,
                 ownerPubkey = owner,
-                expiryCompactionCooldownSeconds = 1L,
+                expiryCompactionCooldownSeconds = 2L,
             )
             try {
                 val baseNow = TimeUtils.now()
-                // 1. Seed a permanent message so the shard remains non-empty on disk.
+                // 1. Seed a permanent message so `roomId`'s shard remains non-empty on disk,
+                //    plus an extreme `Long.MAX_VALUE` expiry entry (never overflows timer delay calculation).
                 assertTrue(
                     store.record(
                         BridgeStoredMessage(
@@ -1510,7 +1521,23 @@ class BridgeValidationRemediationTest {
                         nowEpochSec = baseNow,
                     ),
                 )
-                // 2. Trigger an immediate expiry compaction at `baseNow` to start the 1s cooldown window.
+                assertTrue(
+                    store.record(
+                        BridgeStoredMessage(
+                            roomId = roomId,
+                            routingId = roomId,
+                            isDm = false,
+                            eventId = "30b".padEnd(64, '1'),
+                            senderPubkey = sender,
+                            createdAt = baseNow - 9L,
+                            text = "far-future-entry",
+                            expiresAt = Long.MAX_VALUE,
+                        ),
+                        nowEpochSec = baseNow,
+                    ),
+                )
+
+                // 2. Seed and immediately expire `first-short-ttl` at `baseNow` to start a real 2s cooldown window.
                 assertTrue(
                     store.record(
                         BridgeStoredMessage(
@@ -1526,8 +1553,9 @@ class BridgeValidationRemediationTest {
                         nowEpochSec = baseNow,
                     ),
                 )
-                // Advance 1s to compact `first-short-ttl` and simultaneously append `idleCanary` (which expires 1s later,
-                // inside or right after the cooldown window), then leave the store COMPLETELY IDLE (zero record/query/flush calls!).
+                // Query at baseNow + 1 to compact `first-short-ttl` and set lastExpiryCompactionEpochSec = baseNow + 1 (cooldown until +3).
+                store.query(roomId = roomId, nowEpochSec = baseNow + 1L)
+                // Append `idleCanary` expiring STRICTLY INSIDE the 2s cooldown window (baseNow + 2), then leave the store idle.
                 assertTrue(
                     store.record(
                         BridgeStoredMessage(
@@ -1550,13 +1578,25 @@ class BridgeValidationRemediationTest {
                     "Precondition: live disappearing message is appended to shard before expiry",
                 )
 
-                // Wait up to 4s with ZERO store calls: the background due-time timer must rewrite the shard
-                // and scrub `idleCanary` from disk automatically!
-                val deadlineMs = System.currentTimeMillis() + 4_500L
+                // Inject a fail-once error on the first timer compaction attempt (GPT-P2 / Kimi-P1 #3):
+                // the timer must keep the dirty marker and retry cleanly to scrub `idleCanary` while idle!
+                val injectedFailures = AtomicInteger(0)
+                store.onBeforePersist = {
+                    if (injectedFailures.incrementAndGet() == 1) {
+                        throw java.io.IOException("simulated-fail-once-timer-write-error")
+                    }
+                }
+
+                // Wait up to 6s with ZERO store calls: background timer fails once, keeps dirty marker,
+                // retries, and scrubs `idleCanary` from disk automatically!
+                val deadlineMs = System.currentTimeMillis() + 6_500L
                 var scrubbedOnDisk = false
                 while (System.currentTimeMillis() < deadlineMs) {
                     val diskText = runCatching { Files.readString(shard) }.getOrDefault("")
-                    if (diskText.contains("permanent-anchor") && !diskText.contains(idleCanary)) {
+                    if (diskText.contains("permanent-anchor") &&
+                        !diskText.contains(idleCanary) &&
+                        injectedFailures.get() >= 1
+                    ) {
                         scrubbedOnDisk = true
                         break
                     }
@@ -1564,72 +1604,141 @@ class BridgeValidationRemediationTest {
                 }
                 assertTrue(
                     scrubbedOnDisk,
-                    "Background compaction timer must scrub expired disappearing plaintext from .jsonl shard while daemon is idle",
+                    "Background compaction timer must retry after a fail-once write error and scrub expired plaintext while daemon is idle",
                 )
             } finally {
+                store.onBeforePersist = null
                 store.close()
             }
 
-            // 3. Verify close() propagates compaction persistence errors instead of swallowing them.
-            val dirFail = dir.resolve("close-fail")
-            Files.createDirectories(dirFail)
-            val failingStore = BridgeMessageHistoryStore(
-                stateDir = dirFail,
+            // 3. Empty-shard deletion failure retains dirty marker and propagates on retry / close() (Kimi-P1 #3).
+            val dirEmptyFail = dir.resolve("empty-delete-fail")
+            Files.createDirectories(dirEmptyFail)
+            val emptyStore = BridgeMessageHistoryStore(
+                stateDir = dirEmptyFail,
                 ownerPubkey = owner,
                 expiryCompactionCooldownSeconds = 60L,
             )
-            val t0 = 1_800_000_000L
+            val tNow = 1_800_000_000L
             assertTrue(
-                failingStore.record(
+                emptyStore.record(
                     BridgeStoredMessage(
-                        roomId = roomId,
-                        routingId = roomId,
+                        roomId = emptyRoomId,
+                        routingId = emptyRoomId,
                         isDm = false,
                         eventId = "40".padEnd(64, '2'),
                         senderPubkey = sender,
-                        createdAt = t0,
-                        text = "keep",
+                        createdAt = tNow,
+                        text = "only-ephemeral",
+                        expiresAt = tNow + 5L,
                     ),
-                    nowEpochSec = t0,
+                    nowEpochSec = tNow,
                 ),
             )
-            assertTrue(
-                failingStore.record(
-                    BridgeStoredMessage(
-                        roomId = roomId,
-                        routingId = roomId,
-                        isDm = false,
-                        eventId = "41".padEnd(64, '2'),
-                        senderPubkey = sender,
-                        createdAt = t0 + 1L,
-                        text = "expiring-1",
-                        expiresAt = t0 + 2L,
-                    ),
-                    nowEpochSec = t0 + 1L,
-                ),
-            )
-            // First expiry compacts at t0 + 2 and starts the 60s cooldown; second expires inside cooldown (deferred!).
-            assertTrue(
-                failingStore.record(
-                    BridgeStoredMessage(
-                        roomId = roomId,
-                        routingId = roomId,
-                        isDm = false,
-                        eventId = "42".padEnd(64, '2'),
-                        senderPubkey = sender,
-                        createdAt = t0 + 2L,
-                        text = "expiring-2",
-                        expiresAt = t0 + 3L,
-                    ),
-                    nowEpochSec = t0 + 2L,
-                ),
-            )
-            failingStore.query(roomId = roomId, nowEpochSec = t0 + 4L)
-            failingStore.onBeforePersist = {
-                throw java.io.IOException("simulated-compaction-disk-error")
+            emptyStore.onBeforePersist = {
+                throw java.io.IOException("simulated-empty-shard-delete-error")
             }
-            kotlin.test.assertFailsWith<java.io.IOException> {
-                failingStore.close()
+            assertFailsWith<java.io.IOException> {
+                emptyStore.query(roomId = emptyRoomId, nowEpochSec = tNow + 10L)
+            }
+            // Dirty state must still be retained so close() also attempts cleanup and propagates failure!
+            assertFailsWith<java.io.IOException> {
+                emptyStore.close()
+            }
+            assertTrue(Files.exists(emptyStore.shardFileForRoom(emptyRoomId)))
+
+            // 4. BridgeIpcServer.stop() propagates engine history-close failures while still closing
+            //    the Unix socket listener and unlinking the socket file (Kimi-P1 #4).
+            val ipcRoot = dir.resolve("ipc-stop-fail")
+            val profileDir = ipcRoot.resolve("profiles").resolve("stop-fail-prof")
+            Files.createDirectories(profileDir)
+            val agentKey = KeyPair()
+            val allowedPub = KeyPair().pubKey.toHexKey()
+            Files.writeString(profileDir.resolve(".env"), "GIZA_PRIVATE_KEY=${agentKey.privKey!!.toHexKey()}\n")
+            Files.writeString(
+                profileDir.resolve("profile.json"),
+                """{"name":"stop-fail-prof","pubkey":"${agentKey.pubKey.toHexKey()}","platform":"giza","relays":["wss://relay.twentyone.ist"],"allowed_users":["$allowedPub"],"allowed_groups":[]}""",
+            )
+            val socketPath = ipcRoot.resolve("bridge.sock")
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            val server = BridgeIpcServer(
+                socketPath = socketPath,
+                profilesRoot = ipcRoot,
+                transport = NoopTransport(),
+                scope = scope,
+            )
+            runBlocking {
+                try {
+                    server.startServer()
+                    assertTrue(server.isSocketListeningForTest())
+                    assertTrue(Files.exists(socketPath))
+                    server.loadExistingProfiles()
+                    val loadedEngine = assertNotNull(server.loadedEngineForTest("stop-fail-prof"))
+                    val tIpc = 1_850_000_000L
+                    assertTrue(
+                        loadedEngine.historyStore.record(
+                            BridgeStoredMessage(
+                                roomId = roomId,
+                                routingId = roomId,
+                                isDm = false,
+                                eventId = "50".padEnd(64, '3'),
+                                senderPubkey = sender,
+                                createdAt = tIpc,
+                                text = "keep-ipc",
+                            ),
+                            nowEpochSec = tIpc,
+                        ),
+                    )
+                    assertTrue(
+                        loadedEngine.historyStore.record(
+                            BridgeStoredMessage(
+                                roomId = roomId,
+                                routingId = roomId,
+                                isDm = false,
+                                eventId = "51".padEnd(64, '3'),
+                                senderPubkey = sender,
+                                createdAt = tIpc + 1L,
+                                text = "exp-ipc-1",
+                                expiresAt = tIpc + 2L,
+                            ),
+                            nowEpochSec = tIpc + 1L,
+                        ),
+                    )
+                    assertTrue(
+                        loadedEngine.historyStore.record(
+                            BridgeStoredMessage(
+                                roomId = roomId,
+                                routingId = roomId,
+                                isDm = false,
+                                eventId = "52".padEnd(64, '3'),
+                                senderPubkey = sender,
+                                createdAt = tIpc + 2L,
+                                text = "exp-ipc-2",
+                                expiresAt = tIpc + 3L,
+                            ),
+                            nowEpochSec = tIpc + 2L,
+                        ),
+                    )
+                    loadedEngine.historyStore.query(roomId = roomId, nowEpochSec = tIpc + 4L)
+                    loadedEngine.historyStore.onBeforePersist = {
+                        throw java.io.IOException("simulated-ipc-stop-history-close-error")
+                    }
+
+                    val stopErr = assertFailsWith<java.io.IOException> {
+                        server.stop()
+                    }
+                    assertTrue(stopErr.message?.contains("simulated-ipc-stop-history-close-error") == true)
+                    assertFalse(
+                        server.isSocketListeningForTest(),
+                        "BridgeIpcServer.stop() must close server socket even when engine.stop() throws",
+                    )
+                    assertFalse(
+                        Files.exists(socketPath),
+                        "BridgeIpcServer.stop() must remove socket file even when engine.stop() throws",
+                    )
+                } finally {
+                    scope.cancel()
+                }
             }
         } finally {
             dir.toFile().deleteRecursively()
