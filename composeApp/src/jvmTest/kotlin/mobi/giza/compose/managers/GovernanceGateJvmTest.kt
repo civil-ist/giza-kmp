@@ -1,6 +1,7 @@
 package mobi.giza.compose.managers
 
 import androidx.room3.Room
+import androidx.room3.useWriterConnection
 import com.vitorpamplona.marmot.appComponents.AdminPolicyV1
 import com.vitorpamplona.marmot.foundation.appEvents.MarmotAppEvent
 import com.vitorpamplona.marmot.groups.currentAdminIdentities
@@ -1455,5 +1456,125 @@ class GovernanceGateJvmTest {
         } finally {
             mobi.giza.compose.ExperimentalFeatures.shareRefreshOverride = null
         }
+    }
+
+    @Test
+    fun `governed envelope publication is atomic on broadcast or proposal-stage failure and resumable via retryPendingSigned`() = runBlocking {
+        governedRoom()
+        appIsAdmin()
+        val epoch = appGroup().epoch
+        val (proposal, signed) = appProposes(::demoteDana)
+        // Record the signed statement in GroupSignedEventDao just as FrostSigningManager.recordSignedEvents
+        // does before invoking GovernanceManager.onSigned(...).
+        db.groupSignedEventDao().record(
+            mobi.giza.compose.database.model.GroupSignedEvent.fromEvent(
+                event = signed,
+                chatRoomId = roomId,
+                derivationPath = "m/0",
+                frostSigningSessionId = proposal.frostSigningSessionId,
+            )
+        )
+
+        // 1. Failure on BroadcastNostrEventRequest insert MUST roll back both the durable
+        //    MarmotPublishObligation row and the in-memory publish gate, leaving proposal SIGNING.
+        val requestsBefore = db.broadcastNostrEventRequestDao().getAllBroadcastNostrEventRequests().size
+        db.useWriterConnection { conn ->
+            conn.usePrepared(
+                "CREATE TEMP TRIGGER fail_broadcast_insert_once " +
+                    "BEFORE INSERT ON BroadcastNostrEventRequest " +
+                    "BEGIN SELECT RAISE(ABORT, 'simulated-broadcast-insert-failure'); END"
+            ) { it.step() }
+        }
+        assertFailsWith<Throwable> {
+            GovernanceManager.publish(db, proposal, signed)
+        }
+        db.useWriterConnection { conn ->
+            conn.usePrepared("DROP TRIGGER temp.fail_broadcast_insert_once") { it.step() }
+        }
+        assertTrue(
+            db.marmotPublishObligationDao().getAll().isEmpty(),
+            "Failed envelope publish must roll back durable MarmotPublishObligation row",
+        )
+        assertTrue(
+            db.marmotEngine.gate.canPrepareLocalCommit(routingId),
+            "Failed envelope publish must roll back in-memory gate so room is not wedged",
+        )
+        assertEquals(
+            requestsBefore,
+            db.broadcastNostrEventRequestDao().getAllBroadcastNostrEventRequests().size,
+            "Failed envelope publish must leave no broadcast requests",
+        )
+        assertEquals(
+            mobi.giza.compose.database.model.GovernanceProposalStage.SIGNING,
+            db.governanceProposalDao().getById(proposal.id)?.stage,
+            "Failed envelope publish must leave proposal in SIGNING stage",
+        )
+
+        // 2. Failure on GovernanceProposal PUBLISHED upsert MUST also roll back the obligation and
+        //    broadcast requests so a carrier is never broadcast while the proposal stays SIGNING.
+        db.useWriterConnection { conn ->
+            conn.usePrepared(
+                "CREATE TEMP TRIGGER fail_proposal_published_once " +
+                    "BEFORE INSERT ON GovernanceProposal " +
+                    "WHEN NEW.stage = 'PUBLISHED' " +
+                    "BEGIN SELECT RAISE(ABORT, 'simulated-proposal-upsert-failure'); END"
+            ) { it.step() }
+            conn.usePrepared(
+                "CREATE TEMP TRIGGER fail_proposal_published_update_once " +
+                    "BEFORE UPDATE ON GovernanceProposal " +
+                    "WHEN NEW.stage = 'PUBLISHED' " +
+                    "BEGIN SELECT RAISE(ABORT, 'simulated-proposal-update-failure'); END"
+            ) { it.step() }
+        }
+        assertFailsWith<Throwable> {
+            GovernanceManager.publish(db, proposal, signed)
+        }
+        db.useWriterConnection { conn ->
+            conn.usePrepared("DROP TRIGGER temp.fail_proposal_published_once") { it.step() }
+            conn.usePrepared("DROP TRIGGER temp.fail_proposal_published_update_once") { it.step() }
+        }
+        assertTrue(
+            db.marmotPublishObligationDao().getAll().isEmpty(),
+            "Failed proposal stage transition must roll back durable MarmotPublishObligation row",
+        )
+        assertTrue(
+            db.marmotEngine.gate.canPrepareLocalCommit(routingId),
+            "Failed proposal stage transition must roll back in-memory gate",
+        )
+        assertEquals(
+            requestsBefore,
+            db.broadcastNostrEventRequestDao().getAllBroadcastNostrEventRequests().size,
+            "Failed proposal stage transition must roll back broadcast requests",
+        )
+        assertEquals(
+            mobi.giza.compose.database.model.GovernanceProposalStage.SIGNING,
+            db.governanceProposalDao().getById(proposal.id)?.stage,
+        )
+
+        // 3. Resumable retry: GovernanceManager.retryPendingSigned (invoked by GovernanceFollowThrough.pass)
+        //    picks up the SIGNING proposal from GroupSignedEventDao, publishes atomically as PUBLISHED,
+        //    and confirming the carrier transitions the proposal cleanly to APPLIED.
+        GovernanceManager.retryPendingSigned(db)
+        assertEquals(
+            mobi.giza.compose.database.model.GovernanceProposalStage.PUBLISHED,
+            db.governanceProposalDao().getById(proposal.id)?.stage,
+            "retryPendingSigned must atomically publish the signed proposal",
+        )
+        assertFalse(db.marmotEngine.gate.canPrepareLocalCommit(routingId))
+        val requestsAfterRetry = db.broadcastNostrEventRequestDao().getAllBroadcastNostrEventRequests().size
+        assertTrue(requestsAfterRetry > requestsBefore)
+
+        // Calling retryPendingSigned again is a clean no-op once PUBLISHED.
+        GovernanceManager.retryPendingSigned(db)
+        assertEquals(requestsAfterRetry, db.broadcastNostrEventRequestDao().getAllBroadcastNostrEventRequests().size)
+
+        // Relay OK confirms the carrier, installs the commit, and runs markAppliedOnConfirmed -> APPLIED.
+        lastCarrier()
+        assertEquals(epoch + 1, appGroup().epoch)
+        assertEquals(
+            mobi.giza.compose.database.model.GovernanceProposalStage.APPLIED,
+            db.governanceProposalDao().getById(proposal.id)?.stage,
+            "Confirming retried governed carrier must transition proposal to APPLIED",
+        )
     }
 }

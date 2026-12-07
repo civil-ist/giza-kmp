@@ -859,26 +859,25 @@ abstract class MarmotOutboundDao(
             )
         }
         engine.awaitSettled(routingId)
-        val (commitResult, preparedObligationId) = engine.prepareGatedCommit(
+        var published: GroupEvent? = null
+        engine.prepareGatedCommit(
             routingId = routingId,
             relays = relays,
             onConfirmed = onConfirmed,
+            persistInTransaction = { commitResult, preparedObligationId ->
+                published = publishCommit(
+                    chatRoomId = localChatRoom.chatRoom.id,
+                    routingId = routingId,
+                    userPublicKey = localChatRoom.chatRoom.userPublicKey,
+                    commitResult = commitResult,
+                    peerKeyPackageEventId = MarmotCommitResult.NO_INVITEE,
+                    obligationId = preparedObligationId,
+                    relays = relays,
+                )
+            },
             stage = stage,
         )
-        return try {
-            publishCommit(
-                chatRoomId = localChatRoom.chatRoom.id,
-                routingId = routingId,
-                userPublicKey = localChatRoom.chatRoom.userPublicKey,
-                commitResult = commitResult,
-                peerKeyPackageEventId = MarmotCommitResult.NO_INVITEE,
-                obligationId = preparedObligationId,
-                relays = relays,
-            )
-        } catch (t: Throwable) {
-            preparedObligationId?.let { engine.cancelFollowUp(it) }
-            throw t
-        }
+        return checkNotNull(published) { "Gated commit transaction completed without publishing event" }
     }
 
     /**
@@ -1194,21 +1193,25 @@ abstract class MarmotOutboundDao(
     ): GroupEvent {
         val engine = database.marmotEngine
         val routingId = localChatRoom.routingId
-        val (commitResult, preparedObligationId) = engine.prepareGatedCommit(
+        var published: GroupEvent? = null
+        engine.prepareGatedCommit(
             routingId = routingId,
             relays = relays,
             ignoringGate = LocalOutboundGate.DISBANDING,
+            persistInTransaction = { commitResult, preparedObligationId ->
+                published = publishCommit(
+                    chatRoomId = localChatRoom.chatRoom.id,
+                    routingId = routingId,
+                    userPublicKey = localChatRoom.chatRoom.userPublicKey,
+                    commitResult = commitResult,
+                    peerKeyPackageEventId = MarmotCommitResult.NO_INVITEE,
+                    obligationId = preparedObligationId,
+                    relays = relays,
+                )
+            },
             stage = stage,
         )
-        return publishCommit(
-            chatRoomId = localChatRoom.chatRoom.id,
-            routingId = routingId,
-            userPublicKey = localChatRoom.chatRoom.userPublicKey,
-            commitResult = commitResult,
-            peerKeyPackageEventId = MarmotCommitResult.NO_INVITEE,
-            obligationId = preparedObligationId,
-            relays = relays,
-        )
+        return checkNotNull(published) { "Disband commit transaction completed without publishing event" }
     }
 
     /**

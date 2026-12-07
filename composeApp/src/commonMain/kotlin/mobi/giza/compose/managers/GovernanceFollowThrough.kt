@@ -10,6 +10,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
 import mobi.giza.compose.ExperimentalFeatures
+import mobi.giza.compose.nostr.frost.GovernanceStatementEvent
 import mobi.giza.compose.nostr.frost.GroupKeyStateEvent
 import mobi.giza.compose.nostr.frost.PromotionEvents
 import kotlinx.coroutines.sync.Mutex
@@ -40,9 +41,10 @@ object GovernanceFollowThrough {
             database.governanceProposalDao().observeAll(),
             database.marmotInnerEventDao().observeCountByKinds(listOf(PromotionEvents.OFFER, PromotionEvents.ACCEPT, PromotionEvents.HANDOVER, PromotionEvents.STEP_DOWN)),
             database.groupSignedEventDao().observeByKind(GroupKeyStateEvent.KIND),
+            database.groupSignedEventDao().observeByKind(GovernanceStatementEvent.KIND),
             // A rotation abandoned or failed releases what waited on it, with no key state filed.
             database.shareRefreshDao().observeRunningCount(),
-        ) { _, _, _, _ -> Unit }
+        ) { _, _, _, _, _ -> Unit }
             .conflate()
             .collect {
                 try {
@@ -57,6 +59,8 @@ object GovernanceFollowThrough {
 
     /** One pass over everything owed. */
     suspend fun pass(database: GizaDatabase, keyPair: KeyPair, hostKeySeed: ByteArray? = keyPair.privKey) = mutex.withLock {
+        // Retry any signed governance proposal whose initial publish failed after FROST completion.
+        GovernanceManager.retryPendingSigned(database)
         rotationsOwed(database).forEach { proposal -> rotateAway(database, keyPair, proposal, hostKeySeed) }
         // The group's inbox key, made over admins the room no longer has (docs/group-inbox.md,
         // D14). After the share rotation above, which its refusal waits on.

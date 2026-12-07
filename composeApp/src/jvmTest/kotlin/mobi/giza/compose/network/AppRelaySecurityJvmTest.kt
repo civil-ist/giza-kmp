@@ -1689,13 +1689,14 @@ class AppRelaySecurityJvmTest {
         assertTrue(openOutcome.exceptionOrNull() is mobi.giza.compose.exceptions.NetworkException)
         assertFalse(stalledOpenClient.isSessionActiveForTest())
 
-        // 4. Round 6 Dekker fence: close() arrives while connectInternal(isReconnect = false) holds
+        // 4. Round 6/7 Dekker fence: close() arrives while connectInternal(isReconnect = false) holds
         //    lifecycleMutex BEFORE clearing closedByClient / publishing activeConnectJob.
-        //    close() sees activeConnectJob == null and blocks on lifecycleMutex; connectInternal
-        //    then clears closedByClient = false, publishes activeConnectJob, and MUST observe
-        //    pendingCloseCount > 0 so it aborts before entering a stalled openSession().
+        //    close() deterministically observes activeConnectJob == null and parks on lifecycleMutex;
+        //    connectInternal then clears closedByClient = false, publishes activeConnectJob, and MUST
+        //    observe pendingCloseCount > 0 so it aborts before entering a stalled openSession().
         val enteredConnectLock = CompletableDeferred<Unit>()
         val releaseConnectLock = CompletableDeferred<Unit>()
+        val closeObservedNullConnectJob = CompletableDeferred<Boolean>()
         var dekkerOpenerCalled = false
         val dekkerClient = NostrSocketClientImpl(
             wssUrl = "wss://dekker-close-race.example.com",
@@ -1705,6 +1706,9 @@ class AppRelaySecurityJvmTest {
             beforeConnectLockedWorkForTest = {
                 enteredConnectLock.complete(Unit)
                 releaseConnectLock.await()
+            }
+            afterCancelConnectInCloseForTest = { observedNull ->
+                closeObservedNullConnectJob.complete(observedNull)
             }
             sessionOpenerForTest = {
                 dekkerOpenerCalled = true
@@ -1718,9 +1722,12 @@ class AppRelaySecurityJvmTest {
         val dekkerClose = async(Dispatchers.Default) {
             dekkerClient.close()
         }
-        // Let close() increment pendingCloseCount, set closedByClient = true, observe
-        // activeConnectJob == null, and park on lifecycleMutex.
-        delay(50)
+        // Deterministically wait until close() has incremented pendingCloseCount, set
+        // closedByClient = true, and read activeConnectJob == null right before lifecycleMutex.
+        assertTrue(
+            withTimeout(1_000) { closeObservedNullConnectJob.await() },
+            "Test must deterministically observe activeConnectJob == null on close() side",
+        )
         assertFalse(dekkerClose.isCompleted, "close() should be waiting on lifecycleMutex held by connectInternal")
         releaseConnectLock.complete(Unit)
 

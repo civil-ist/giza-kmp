@@ -18,6 +18,7 @@ import com.vitorpamplona.quartz.nip01Core.signers.EventTemplate
 import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerInternal
 import kotlin.time.Clock
 import kotlin.time.Instant
+import kotlinx.coroutines.CancellationException
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.model.BroadcastNostrEventRequest
 import mobi.giza.compose.database.model.ChatMessage
@@ -267,8 +268,29 @@ object GovernanceManager {
             val proposal = database.governanceProposalDao().getById(signed.id) ?: return@forEach
             if (proposal.stage != GovernanceProposalStage.SIGNING) return@forEach
             runCatching { publish(database, proposal, signed) }
-                .onFailure { logger.e("Signed ${signed.id.take(8)}… but could not publish it", it) }
+                .onFailure {
+                    if (it is CancellationException) throw it
+                    logger.e("Signed ${signed.id.take(8)}… but could not publish it", it)
+                }
         }
+    }
+
+    /**
+     * Retries publishing any local `SIGNING` governance proposal whose FROST signing session
+     * already completed and durably recorded its signed statement in [GroupSignedEventDao],
+     * so a transient publish failure or crash after signing does not strand the signed change.
+     */
+    suspend fun retryPendingSigned(database: GizaDatabase) {
+        database.governanceProposalDao().getAll()
+            .filter { it.stage == GovernanceProposalStage.SIGNING }
+            .forEach { proposal ->
+                val signed = database.groupSignedEventDao().getById(proposal.id)?.toEvent() ?: return@forEach
+                runCatching { publish(database, proposal, signed) }
+                    .onFailure {
+                        if (it is CancellationException) throw it
+                        logger.w("Retrying publish for signed proposal ${proposal.id.take(8)}… failed: ${it.message}")
+                    }
+            }
     }
 
     /**
@@ -338,8 +360,16 @@ object GovernanceManager {
             carrierTags = GovernanceCarrierEvent.assembleTags(proposal.chatRoomId),
             relays = relays,
             onConfirmed = markAppliedOnConfirmed,
+            shouldPrepare = {
+                database.governanceProposalDao().getById(proposal.id)?.stage == GovernanceProposalStage.SIGNING
+            },
+            beforeCommit = {
+                val current = database.governanceProposalDao().getById(proposal.id) ?: proposal
+                database.governanceProposalDao().upsert(
+                    current.copy(stage = GovernanceProposalStage.PUBLISHED, updatedAt = Clock.System.now())
+                )
+            },
         )
-        database.governanceProposalDao().upsert(proposal.copy(stage = GovernanceProposalStage.PUBLISHED, updatedAt = Clock.System.now()))
     }
 
     /**
@@ -418,6 +448,8 @@ object GovernanceManager {
         carrierTags: Array<Array<String>>,
         relays: List<String>,
         onConfirmed: (suspend () -> Unit)? = null,
+        shouldPrepare: (suspend () -> Boolean)? = null,
+        beforeCommit: (suspend () -> Unit)? = null,
     ) {
         val engine = database.marmotEngine
         val payload = MarmotAppEvent.build(
@@ -427,37 +459,35 @@ object GovernanceManager {
             createdAt = Clock.System.now().epochSeconds,
             tags = carrierTags,
         ).encodeToPayload()
-        val (carrier, obligation) = engine.prepareEnvelopeObligation(
+        engine.prepareEnvelopeObligation(
             routingId = routingId,
             staged = staged,
             payload = payload,
             relays = relays,
             onConfirmed = onConfirmed,
+            shouldPrepare = shouldPrepare,
+            persistInTransaction = { carrier, obligation ->
+                listOf(commitEvent, carrier).forEach { event ->
+                    database.nostrEventDao().upsert(
+                        NostrEvent(
+                            id = event.id, createdAt = Instant.fromEpochSeconds(event.createdAt), content = event.content,
+                            sig = event.sig, tags = event.tags, kind = event.kind, pubKey = event.pubKey,
+                        )
+                    )
+                    database.marmotGroupEventDao().upsert(
+                        MarmotGroupEvent(
+                            id = event.id, createdAt = Instant.fromEpochSeconds(event.createdAt), encryptedContent = event.encryptedContent(),
+                            publicKey = event.pubKey, userPublicKey = me, expiresAt = null, chatRoomId = chatRoomId, signature = event.sig,
+                        )
+                    )
+                }
+                database.marmotCommitResultDao().upsert(
+                    commitRow.copy(id = carrier.id, obligationId = obligation.obligationId, createdAt = Instant.fromEpochSeconds(carrier.createdAt))
+                )
+                database.broadcastNostrEventRequestDao().insert(relays.map { BroadcastNostrEventRequest(nostrEventId = carrier.id, relayURL = it) })
+                beforeCommit?.invoke()
+            },
         )
-
-        try {
-            listOf(commitEvent, carrier).forEach { event ->
-                database.nostrEventDao().upsert(
-                    NostrEvent(
-                        id = event.id, createdAt = Instant.fromEpochSeconds(event.createdAt), content = event.content,
-                        sig = event.sig, tags = event.tags, kind = event.kind, pubKey = event.pubKey,
-                    )
-                )
-                database.marmotGroupEventDao().upsert(
-                    MarmotGroupEvent(
-                        id = event.id, createdAt = Instant.fromEpochSeconds(event.createdAt), encryptedContent = event.encryptedContent(),
-                        publicKey = event.pubKey, userPublicKey = me, expiresAt = null, chatRoomId = chatRoomId, signature = event.sig,
-                    )
-                )
-            }
-            database.marmotCommitResultDao().upsert(
-                commitRow.copy(id = carrier.id, obligationId = obligation.obligationId, createdAt = Instant.fromEpochSeconds(carrier.createdAt))
-            )
-            database.broadcastNostrEventRequestDao().insert(relays.map { BroadcastNostrEventRequest(nostrEventId = carrier.id, relayURL = it) })
-        } catch (t: Throwable) {
-            engine.cancelFollowUp(obligation.obligationId)
-            throw t
-        }
     }
 
     // --- The changes, as the proposals a copy of the group is given ----------------

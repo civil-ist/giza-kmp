@@ -208,6 +208,9 @@ internal class NostrSocketClientImpl(
     /** Optional test hook invoked inside [connectInternal] under [wsMutex] before clearing [closedByClient] and publishing [activeConnectJob]. */
     internal var beforeConnectLockedWorkForTest: (suspend () -> Unit)? = null
 
+    /** Optional test hook invoked inside [close] right after reading/cancelling [activeConnectJob], passing whether it was null. */
+    internal var afterCancelConnectInCloseForTest: ((observedNullConnectJob: Boolean) -> Unit)? = null
+
     /** Monotonic session epoch bumped on every open/drop/close to fence stale receivers from enqueuing pre-close frames. */
     @Volatile
     private var connectionEpoch: Long = 0L
@@ -686,7 +689,9 @@ internal class NostrSocketClientImpl(
             // stalled open holding lifecycleMutex unwinds promptly instead of wedging close().
             closedByClient = true
             reconnectJob?.cancel()
-            activeConnectJob?.cancel(CancellationException("Closed by client."))
+            val observedConnectJob = activeConnectJob
+            observedConnectJob?.cancel(CancellationException("Closed by client."))
+            afterCancelConnectInCloseForTest?.invoke(observedConnectJob == null)
 
             lifecycleMutex.withLock {
                 val captured = withContext(NonCancellable) {

@@ -1417,8 +1417,9 @@ class BroadcastReceiptReconciliationJvmTest {
         // 2. Verify obligation-scoped follow-ups:
         //    (a) Stale replay never consumes another obligation's follow-up, even when liveState
         //        still matches pendingState.
-        //    (b) Transient failure in applyConfirmedCommitSideEffects retains the obligation-bound
-        //        follow-up so retry succeeds and executes it without losing the second step.
+        //    (b) Transient failure in applyConfirmedCommitSideEffects OR inside the follow-up step()
+        //        itself propagates (never swallowed) and retains the obligation-bound follow-up so
+        //        retry succeeds and consumes it only after successful execution.
         val staleObligation = database.marmotEngine.gate.prepare(
             groupId = routingId,
             staged = stagedB,
@@ -1428,11 +1429,20 @@ class BroadcastReceiptReconciliationJvmTest {
         val staleObligationBytes = staleObligation.encodeTls()
         var otherFollowUpRan = false
         database.marmotEngine.registerFollowUp("other-obligation-id") { otherFollowUpRan = true }
-        var ownFollowUpCount = 0
-        database.marmotEngine.registerFollowUp(staleObligation.obligationId) { ownFollowUpCount += 1 }
+        var ownFollowUpAttempts = 0
+        var ownFollowUpSucceeded = 0
+        var failFollowUpOnce = true
+        database.marmotEngine.registerFollowUp(staleObligation.obligationId) {
+            ownFollowUpAttempts += 1
+            if (failFollowUpOnce) {
+                failFollowUpOnce = false
+                throw IllegalStateException("simulated-follow-up-step-failure")
+            }
+            ownFollowUpSucceeded += 1
+        }
 
         // Inject a failure during Participant upsert inside applyConfirmedCommitSideEffects so
-        // replayConfirmedSideEffects fails BEFORE consuming staleObligation's follow-up.
+        // replayConfirmedSideEffects fails BEFORE invoking or consuming staleObligation's follow-up.
         database.useWriterConnection { conn ->
             conn.usePrepared(
                 "DELETE FROM Participant WHERE chatRoomId = ? AND participantPublicKey = ?"
@@ -1450,24 +1460,39 @@ class BroadcastReceiptReconciliationJvmTest {
         assertFailsWith<Throwable> {
             database.marmotEngine.replayConfirmedSideEffects(staleObligationBytes)
         }
-        assertEquals(0, ownFollowUpCount, "Failed side effects must NOT consume or run the follow-up yet")
+        assertEquals(0, ownFollowUpAttempts, "Failed side effects must NOT invoke or consume the follow-up yet")
         assertFalse(otherFollowUpRan, "Must never touch another obligation's follow-up")
 
-        // Drop the trigger and retry replay while liveState == stagedB.pendingState:
-        // side effects succeed AND the retained follow-up now runs exactly once!
+        // Drop the trigger and retry replay: side effects succeed, then the follow-up step() itself
+        // throws on its first attempt. Failure MUST propagate and MUST retain the callback for retry.
         database.useWriterConnection { conn ->
             conn.usePrepared("DROP TRIGGER temp.fail_participant_once") { it.step() }
         }
-        database.marmotEngine.replayConfirmedSideEffects(staleObligationBytes)
-        assertEquals(1, ownFollowUpCount, "Retained obligation follow-up must execute once side effects succeed on retry")
+        assertFailsWith<IllegalStateException> {
+            database.marmotEngine.replayConfirmedSideEffects(staleObligationBytes)
+        }
+        assertEquals(1, ownFollowUpAttempts, "Follow-up step() should have been attempted once")
+        assertEquals(0, ownFollowUpSucceeded, "Follow-up step() threw on its first attempt")
         assertFalse(otherFollowUpRan, "Other obligation's follow-up must remain untouched")
+
+        // Second retry executes the retained follow-up cleanly and consumes it only after success!
+        database.marmotEngine.replayConfirmedSideEffects(staleObligationBytes)
+        assertEquals(2, ownFollowUpAttempts, "Retained follow-up must be retried after transient callback failure")
+        assertEquals(1, ownFollowUpSucceeded, "Retained follow-up must succeed on retry")
+        assertFalse(otherFollowUpRan, "Other obligation's follow-up must remain untouched")
+
+        // Repeating replay at the SAME epoch must NOT invoke the already-consumed follow-up again.
+        database.marmotEngine.replayConfirmedSideEffects(staleObligationBytes)
+        assertEquals(2, ownFollowUpAttempts)
+        assertEquals(1, ownFollowUpSucceeded)
 
         // Advance group one more epoch and replay again: must remain idempotent and never touch otherFollowUp.
         val erin = KeyPair()
         val stagedC = database.marmotEngine.groupManager.stageAddMember(routingId, makePeerPackage(erin).tlsEncodedMarmotKeyPackage)
         database.marmotEngine.groupManager.installState(routingId, stagedC.pendingState)
         database.marmotEngine.replayConfirmedSideEffects(staleObligationBytes)
-        assertEquals(1, ownFollowUpCount)
+        assertEquals(2, ownFollowUpAttempts)
+        assertEquals(1, ownFollowUpSucceeded)
         assertFalse(otherFollowUpRan)
         database.marmotEngine.cancelFollowUp("other-obligation-id")
         database.marmotEngine.discardRejected(staleObligation.obligationId)
