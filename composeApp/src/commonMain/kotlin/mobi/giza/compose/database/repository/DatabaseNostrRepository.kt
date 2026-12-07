@@ -890,17 +890,17 @@ class DatabaseNostrRepository(
             }
         }
 
-        // 5. Receipt-only legacy fallback: only reachable for a genuinely pre-upgrade (schema 58)
-        //    commit that already resolved and cleared its gate obligation prior to upgrade (no
-        //    confirmedAt, no deletedAt, no pending obligation, no retained snapshot).
-        val alreadyConfirmedLegacy = marmotCommitResult.viewedAt != null ||
-            database.broadcastNostrEventReceiptDao().hasAcceptedReceiptForEvent(nostrEventId)
-        if (alreadyConfirmedLegacy) {
+        // 5. Legacy completed follow-through (`viewedAt != null`) proves prior installation +
+        //    Welcome delivery. For obligation-bearing rows lacking `confirmedAt`, `viewedAt`, a
+        //    pending gate obligation, and a retained recovery snapshot, fail closed (do NOT trust
+        //    a bare accepted receipt alone, because schema 58 persisted receipts before
+        //    confirmPublished and a subsequent rejection could clear the obligation at priorState).
+        if (marmotCommitResult.viewedAt != null) {
             return CommitInstallState.INSTALLED to marmotCommitResult
         }
 
-        // 6. No confirmation marker, no pending obligation, no snapshot, and no legacy receipt:
-        //    mark permanently superseded if this commit was gated by an obligation.
+        // 6. No confirmation marker, no completed Welcome marker, no pending obligation, and no
+        //    recovery snapshot: fail closed as superseded for obligation-bearing commits.
         if (obligationId != null) {
             markCommitSupersededLocked(marmotCommitResult, announceIfNewlySuperseded = true)
             return CommitInstallState.SUPERSEDED to marmotCommitResult

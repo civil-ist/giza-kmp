@@ -121,6 +121,8 @@ internal class NostrSocketClientImpl(
     private val wsMutex = Mutex()
     private val sendMutex = Mutex()
     @Volatile
+    private var activeConnectJob: Job? = null
+    @Volatile
     private var activeSendJob: Job? = null
     @Volatile
     private var wsSession: WebSocketSession? = null
@@ -164,6 +166,7 @@ internal class NostrSocketClientImpl(
         // reconnect so a removed relay cannot enqueue or emit a frame even before async close() runs.
         val cause = CancellationException("Relay $socketUrl was removed from pool")
         reconnectJob?.cancel()
+        activeConnectJob?.cancel(cause)
         activeSendJob?.cancel(cause)
         wsSession?.let { session ->
             runCatching { session.outgoing.close(cause) }
@@ -313,32 +316,65 @@ internal class NostrSocketClientImpl(
                     }
                     ConnectOutcome.ALREADY_CONNECTED
                 } else {
-                    val openedSession = openSession(isReconnect = isReconnect)
-                        ?: return@withLock ConnectOutcome.ABORTED_CLOSED
-                    wsSession = openedSession
-                    // Assigned BEFORE the post-connect handshake below, because sendMESSAGE
-                    // writes to `wsSession` rather than to the session it was handed — the
-                    // compression REQ used to go to the previous (usually null) session and
-                    // was silently dropped.
-                    if (incomingCompressionEnabled) {
-                        val id = Uuid.generateV4().toHexDashString()
-                        sendMESSAGE(
-                            text = """["REQ","$id",{"cache":["set_primal_protocol",{"compression":"zlib"}]}]""",
-                            ensureSessionBeforeSend = false,
-                        )
-                    }
+                    val childConnectJob = SupervisorJob(currentCoroutineContext()[Job])
+                    activeConnectJob = childConnectJob
+                    try {
+                        withContext(childConnectJob) {
+                            val openedSession = openSession(isReconnect = isReconnect)
+                                ?: return@withContext ConnectOutcome.ABORTED_CLOSED
+                            wsSession = openedSession
+                            // Assigned BEFORE the post-connect handshake below, because sendMESSAGE
+                            // writes to `wsSession` rather than to the session it was handed — the
+                            // compression REQ used to go to the previous (usually null) session and
+                            // was silently dropped.
+                            if (incomingCompressionEnabled) {
+                                val id = Uuid.generateV4().toHexDashString()
+                                sendMESSAGE(
+                                    text = """["REQ","$id",{"cache":["set_primal_protocol",{"compression":"zlib"}]}]""",
+                                    ensureSessionBeforeSend = false,
+                                )
+                            }
 
-                    if (isReconnect) {
-                        reconnectJob = null
-                    } else {
-                        reconnectJob?.cancel()
-                        reconnectJob = null
-                    }
+                            if (isReconnect) {
+                                reconnectJob = null
+                            } else {
+                                reconnectJob?.cancel()
+                                reconnectJob = null
+                            }
 
-                    val reopened = hasConnected
-                    hasConnected = true
-                    reconnectAttempts = 0
-                    if (reopened) ConnectOutcome.REOPENED else ConnectOutcome.OPENED
+                            val reopened = hasConnected
+                            hasConnected = true
+                            reconnectAttempts = 0
+                            if (reopened) ConnectOutcome.REOPENED else ConnectOutcome.OPENED
+                        }
+                    } catch (e: CancellationException) {
+                        if (!currentCoroutineContext().isActive) {
+                            throw e
+                        }
+                        // activeConnectJob was cancelled by close() or markRetired() while holding
+                        // lifecycleMutex; release the lock cleanly without cancelling caller's scope.
+                        wsSession?.let { session ->
+                            wsSession = null
+                            wsReceiverJob?.cancel()
+                            wsReceiverJob = null
+                            withContext(NonCancellable) {
+                                closeSessionBounded(session, "Closed while connecting.")
+                            }
+                        }
+                        if (isReconnect) {
+                            ConnectOutcome.ABORTED_CLOSED
+                        } else {
+                            throw mobi.giza.compose.exceptions.NetworkException(
+                                message = "Relay $socketUrl closed while connecting",
+                                cause = e,
+                            )
+                        }
+                    } finally {
+                        if (activeConnectJob === childConnectJob) {
+                            activeConnectJob = null
+                        }
+                        childConnectJob.cancel()
+                    }
                 }
             }
         }
@@ -379,14 +415,7 @@ internal class NostrSocketClientImpl(
             if (retiredByPool || closedByClient) {
                 connectionEpoch += 1L
                 withContext(NonCancellable) {
-                    runCatching {
-                        opened.close(
-                            reason = CloseReason(
-                                code = CloseReason.Codes.NORMAL,
-                                message = "Socket retired before open completed.",
-                            ),
-                        )
-                    }
+                    closeSessionBounded(opened, "Socket retired before open completed.")
                     opened.cancel(CancellationException("Relay $socketUrl closed before open completed"))
                 }
                 if (isReconnect) {
@@ -542,17 +571,39 @@ internal class NostrSocketClientImpl(
 
             if (!wasCurrent) return@withContext
 
-            runCatching {
-                session.close(
-                    reason = CloseReason(
-                        code = CloseReason.Codes.NORMAL,
-                        message = "Session ended.",
-                    ),
-                )
-            }
+            closeSessionBounded(session, "Session ended.")
             onSocketConnectionClosed?.invoke(socketUrl, error)
             scheduleReconnect()
         }
+
+    /**
+     * Sends a graceful WebSocket `Close` frame bounded by [CLOSE_SEND_BARRIER_TIMEOUT_MS]; if the
+     * outgoing channel is saturated and the graceful close times out, closes `outgoing` and cancels
+     * [session] so neither [close] nor [onSessionLost] (awaited via `receiverJob.join()`) can wedge.
+     */
+    private suspend fun closeSessionBounded(session: WebSocketSession, reasonText: String) {
+        val closedGracefully = withTimeoutOrNull(CLOSE_SEND_BARRIER_TIMEOUT_MS) {
+            try {
+                session.close(
+                    reason = CloseReason(
+                        code = CloseReason.Codes.NORMAL,
+                        message = reasonText,
+                    ),
+                )
+                true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                // Already closed or broken transport; fall through cleanly.
+                true
+            }
+        } != null
+        if (!closedGracefully) {
+            val cause = CancellationException("$reasonText (graceful close timed out)")
+            runCatching { session.outgoing.close(cause) }
+            session.cancel(cause)
+        }
+    }
 
     /**
      * Re-opens a dropped socket with exponential backoff, for as long as the pool says it
@@ -604,9 +655,11 @@ internal class NostrSocketClientImpl(
     }
 
     override suspend fun close() {
-        // Cancel any in-flight automatic reconnect immediately so a slow connect attempt
-        // holding lifecycleMutex unwinds promptly instead of delaying close().
+        // Cancel any in-flight automatic reconnect or caller-driven connect immediately so a
+        // stalled open holding lifecycleMutex unwinds promptly instead of wedging close().
+        closedByClient = true
         reconnectJob?.cancel()
+        activeConnectJob?.cancel(CancellationException("Closed by client."))
 
         lifecycleMutex.withLock {
             val captured = withContext(NonCancellable) {
@@ -679,22 +732,7 @@ internal class NostrSocketClientImpl(
                 withContext(NonCancellable) {
                     if (!sessionForceCancelled) {
                         captured.session?.let { session ->
-                            val closedGracefully = withTimeoutOrNull(CLOSE_SEND_BARRIER_TIMEOUT_MS) {
-                                runCatching {
-                                    session.close(
-                                        reason = CloseReason(
-                                            code = CloseReason.Codes.NORMAL,
-                                            message = "Closed by client.",
-                                        ),
-                                    )
-                                }
-                                true
-                            } != null
-                            if (!closedGracefully) {
-                                val cause = CancellationException("Closed by client (graceful close timed out).")
-                                runCatching { session.outgoing.close(cause) }
-                                session.cancel(cause)
-                            }
+                            closeSessionBounded(session, "Closed by client.")
                         }
                     }
                 }
@@ -803,7 +841,11 @@ internal class NostrSocketClientImpl(
                 logger.w { "Dropping a send to $socketUrl: no session" }
                 return
             }
-            val childSendJob = Job(currentCoroutineContext()[Job])
+            // SupervisorJob isolates non-cancellation session.send failures from the caller's
+            // parent scope (e.g. sibling relay publishes in RelayPool.publishEvent) while still
+            // propagating parent cancellation and allowing close()/markRetired() to abort a
+            // suspended send cleanly.
+            val childSendJob = SupervisorJob(currentCoroutineContext()[Job])
             activeSendJob = childSendJob
             try {
                 withContext(childSendJob) {

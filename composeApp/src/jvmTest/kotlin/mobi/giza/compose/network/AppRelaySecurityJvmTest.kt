@@ -51,6 +51,7 @@ import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.flow.take
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -1474,7 +1475,10 @@ class AppRelaySecurityJvmTest {
         ).apply {
             sessionOpenerForTest = {
                 openerEntered.complete(Unit)
-                releaseOpener.await()
+                // Simulate an opener that finishes returning a session just as markRetired() fires.
+                kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                    releaseOpener.await()
+                }
                 fakeSession1
             }
         }
@@ -1575,5 +1579,114 @@ class AppRelaySecurityJvmTest {
         val sendOutcome = withTimeout(1_000) { wedgedSend.await() }
         assertTrue(sendOutcome.isFailure, "Suspended sendMESSAGE must abort when close() force-cancels the saturated session")
         assertFalse(client.isSessionActiveForTest())
+    }
+
+    @Test
+    fun `M3 - send failure isolates sibling coroutines, graceful-close timeout force-cancels, close unblocks stalled open, and onSessionLost is bounded`(): Unit = runBlocking {
+        // 1. P1 #1: Non-cancellation send failure must NOT cancel caller's parent scope or sibling publishes.
+        val throwingOutgoing = object : SendChannel<Frame> by Channel<Frame>(Channel.UNLIMITED) {
+            override suspend fun send(element: Frame) {
+                throw IllegalStateException("simulated broken relay transport")
+            }
+        }
+        val failingJob = Job()
+        val failingSession = object : WebSocketSession {
+            override val coroutineContext: CoroutineContext = failingJob + Dispatchers.Unconfined
+            override val incoming: ReceiveChannel<Frame> = Channel(Channel.UNLIMITED)
+            override val outgoing: SendChannel<Frame> = throwingOutgoing
+            override val extensions: List<WebSocketExtension<*>> = emptyList()
+            override var masking: Boolean = false
+            override var maxFrameSize: Long = Long.MAX_VALUE
+            override suspend fun flush() = Unit
+            @Deprecated("Use cancel() instead.", ReplaceWith("cancel()", "kotlinx.coroutines.cancel"), level = DeprecationLevel.ERROR)
+            override fun terminate() { failingJob.cancel() }
+        }
+        val failingClient = NostrSocketClientImpl(
+            wssUrl = "wss://send-fail-isolate.example.com",
+            httpClient = HttpClient { install(WebSockets) },
+            incomingCompressionEnabled = false,
+        ).apply { sessionOpenerForTest = { failingSession } }
+        failingClient.ensureSocketConnectionOrThrow()
+
+        var siblingCompleted = false
+        kotlinx.coroutines.coroutineScope {
+            val sibling = launch(Dispatchers.Default) {
+                delay(40)
+                siblingCompleted = true
+            }
+            val failed = launch(Dispatchers.Default) {
+                val res = runCatching {
+                    failingClient.sendMESSAGE("""["EVENT",{"id":"boom"}]""", ensureSessionBeforeSend = false)
+                }
+                assertTrue(res.exceptionOrNull() is IllegalStateException)
+            }
+            failed.join()
+            sibling.join()
+        }
+        assertTrue(siblingCompleted, "Non-cancellation send failure must NOT cancel sibling coroutine")
+        failingClient.close()
+
+        // 2. P1 #2 + P1 #4: Graceful close timeout on saturated outgoing force-cancels session
+        //    in BOTH ordinary close() AND onSessionLost() (awaited via receiverJob.join()).
+        fun makeSaturatedSession(): Pair<WebSocketSession, Channel<Frame>> {
+            val incomingCh = Channel<Frame>(Channel.UNLIMITED)
+            val blockedOut = Channel<Frame>(capacity = Channel.RENDEZVOUS)
+            val sJob = Job()
+            val s = object : WebSocketSession {
+                override val coroutineContext: CoroutineContext = sJob + Dispatchers.Unconfined
+                override val incoming: ReceiveChannel<Frame> = incomingCh
+                override val outgoing: SendChannel<Frame> = blockedOut
+                override val extensions: List<WebSocketExtension<*>> = emptyList()
+                override var masking: Boolean = false
+                override var maxFrameSize: Long = Long.MAX_VALUE
+                override suspend fun flush() = Unit
+                @Deprecated("Use cancel() instead.", ReplaceWith("cancel()", "kotlinx.coroutines.cancel"), level = DeprecationLevel.ERROR)
+                override fun terminate() { sJob.cancel(); incomingCh.close(); blockedOut.close() }
+            }
+            return s to incomingCh
+        }
+
+        val (satSession1, _) = makeSaturatedSession()
+        val satClient1 = NostrSocketClientImpl(
+            wssUrl = "wss://graceful-close-timeout.example.com",
+            httpClient = HttpClient { install(WebSockets) },
+            incomingCompressionEnabled = false,
+        ).apply { sessionOpenerForTest = { satSession1 } }
+        satClient1.ensureSocketConnectionOrThrow()
+        withTimeout(3_000) { satClient1.close() }
+        assertFalse(satSession1.isActive, "Graceful close timeout must force-cancel the saturated session instead of leaking it")
+
+        val (satSession2, satIncoming2) = makeSaturatedSession()
+        val satClient2 = NostrSocketClientImpl(
+            wssUrl = "wss://on-session-lost-bounded.example.com",
+            httpClient = HttpClient { install(WebSockets) },
+            incomingCompressionEnabled = false,
+        ).apply { sessionOpenerForTest = { satSession2 } }
+        satClient2.ensureSocketConnectionOrThrow()
+        satIncoming2.send(Frame.Close(io.ktor.websocket.CloseReason(io.ktor.websocket.CloseReason.Codes.NORMAL, "bye")))
+        delay(30)
+        withTimeout(3_000) { satClient2.close() }
+        assertFalse(satSession2.isActive, "onSessionLost must use bounded close so receiverJob.join() in close() never wedges")
+
+        // 3. P1 #3: close() immediately cancels a stalled caller-driven open holding lifecycleMutex.
+        val openStarted = CompletableDeferred<Unit>()
+        val stalledOpenClient = NostrSocketClientImpl(
+            wssUrl = "wss://stalled-open-close.example.com",
+            httpClient = HttpClient { install(WebSockets) },
+            incomingCompressionEnabled = false,
+        ).apply {
+            sessionOpenerForTest = {
+                openStarted.complete(Unit)
+                awaitCancellation()
+            }
+        }
+        val openDeferred = async(Dispatchers.Default) {
+            runCatching { stalledOpenClient.ensureSocketConnectionOrThrow() }
+        }
+        withTimeout(1_000) { openStarted.await() }
+        withTimeout(3_000) { stalledOpenClient.close() }
+        val openOutcome = withTimeout(1_000) { openDeferred.await() }
+        assertTrue(openOutcome.exceptionOrNull() is mobi.giza.compose.exceptions.NetworkException)
+        assertFalse(stalledOpenClient.isSessionActiveForTest())
     }
 }

@@ -1414,20 +1414,67 @@ class BroadcastReceiptReconciliationJvmTest {
             "Superseded commit A must NOT queue Charlie's Welcome on later echo",
         )
 
-        // 2. Verify stale confirmed side-effect replay does NOT consume a newer commit's follow-up.
+        // 2. Verify stale confirmed side-effect replay does NOT consume a newer commit's follow-up
+        //    (even if liveState still matches the older commit's pendingState, because follow-ups
+        //    are bound to their specific obligationId and captured under withStateTransitionLock).
         var newerFollowUpRan = false
         database.marmotEngine.afterConfirmed(routingId) { newerFollowUpRan = true }
-        val staleObligationBytes = database.marmotEngine.gate.prepare(
+        val staleObligation = database.marmotEngine.gate.prepare(
             groupId = routingId,
             staged = stagedB,
             outboundBytes = stagedB.result.framedCommitBytes,
             recipientScope = listOf(reqA.relayURL),
-        ).encodeTls()
-        // Advance group one more epoch so liveState != stagedB.pendingState.
+        )
+        val staleObligationBytes = staleObligation.encodeTls()
+        // Replay while liveState STILL equals stagedB.pendingState (before advancing to epoch 3):
+        // newerFollowUp is unbound / not bound to staleObligation's ID, so replay MUST NOT consume it.
+        database.marmotEngine.replayConfirmedSideEffects(staleObligationBytes)
+        assertFalse(newerFollowUpRan, "Confirmed replay must NOT consume an unbound or differently-bound follow-up")
+        // Advance group one more epoch and replay again: still must NOT consume it.
         val erin = KeyPair()
         val stagedC = database.marmotEngine.groupManager.stageAddMember(routingId, makePeerPackage(erin).tlsEncodedMarmotKeyPackage)
         database.marmotEngine.groupManager.installState(routingId, stagedC.pendingState)
         database.marmotEngine.replayConfirmedSideEffects(staleObligationBytes)
         assertFalse(newerFollowUpRan, "Stale confirmed replay at an older epoch must NOT consume a newer commit's follow-up")
+        database.marmotEngine.discardRejected(staleObligation.obligationId)
+
+        // 3. Round 5 P1 #5: Obligation-bearing row with ONLY a bare legacy schema-58 accepted
+        //    receipt (no confirmedAt, no viewedAt, no pending obligation, no recovery snapshot)
+        //    must fail closed as SUPERSEDED rather than delivering Welcome at prior MLS state.
+        val frank = KeyPair()
+        val frankPub = frank.pubKey.toHexKey()
+        chatRepository.inviteMember(database.chatRoomDao().findChatRoomById(mlsRoomId)!!, frankPub, makePeerPackage(frank))
+        val commitF = database.nostrEventDao()
+            .getMLSGroupEvents(since = Instant.fromEpochSeconds(0), limit = 30)
+            .filter { it.kind == GroupEvent.KIND }
+            .single { ev ->
+                database.marmotCommitResultDao().getMarmotCommitRequestById(ev.id)?.peerKeyPackageEventId == frankPub
+            }
+        val commitFRow = database.marmotCommitResultDao().getMarmotCommitRequestById(commitF.id)!!
+        val reqF = database.broadcastNostrEventRequestDao().getBroadcastNostrEventRequestsByNostrEventId(commitF.id).first()
+        // Seed bare legacy accepted receipt, then discard the gate obligation without retaining a snapshot
+        // (reproducing schema-58 receipt -> crash -> terminal rejection before upgrade).
+        database.broadcastNostrEventReceiptDao().upsert(
+            BroadcastNostrEventReceipt(
+                nostrEventId = commitF.id,
+                unsignedNostrEventId = reqF.unsignedNostrEventId,
+                isAccepted = true,
+                relayURL = reqF.relayURL,
+            )
+        )
+        database.marmotEngine.discardRejected(commitFRow.obligationId!!)
+        val welcomesBeforeF = database.giftWrapPayloadDao().getAllGiftWrapUnsigned().count { it.chatRoomId == mlsRoomId && it.kind == 444 }
+        repository.broadcastProcessed(reqF, BroadcastStatus.PUBLISHED)
+        assertEquals(
+            BroadcastStatus.REJECTED,
+            database.broadcastNostrEventRequestDao().getBroadcastNostrEventRequestById(reqF.id)?.status,
+            "Bare legacy accepted receipt without installation/recovery evidence must fail closed as REJECTED",
+        )
+        assertNotNull(database.marmotCommitResultDao().getMarmotCommitRequestById(commitF.id)?.deletedAt)
+        assertEquals(
+            welcomesBeforeF,
+            database.giftWrapPayloadDao().getAllGiftWrapUnsigned().count { it.chatRoomId == mlsRoomId && it.kind == 444 },
+            "Uninstalled obligation-bearing commit with bare legacy receipt must NOT queue Welcome",
+        )
     }
 }

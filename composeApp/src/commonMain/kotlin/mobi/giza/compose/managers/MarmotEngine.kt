@@ -141,25 +141,56 @@ class MarmotEngine(
      * an ex-admin who has not left, and either can be finished with one tap.
      * docs/member-admin-promotion.md, Phases 6 and 10.
      */
-    private val followUps = mutableMapOf<HexKey, suspend () -> Unit>()
+    private data class BoundFollowUp(
+        val obligationId: HexKey?,
+        val step: suspend () -> Unit,
+    )
+
+    private val followUps = mutableMapOf<HexKey, BoundFollowUp>()
     private val followUpsMutex = Mutex()
 
     /**
      * Runs [step] once [routingId]'s next commit is confirmed. Registered *before*
      * that commit is published, so a relay's OK cannot arrive ahead of it; a caller
      * whose publish then fails takes it back with [cancelFollowUp].
+     *
+     * Bound to the prepared commit's `obligationId` inside [prepareGatedCommit] /
+     * [prepareEnvelopeObligation] and captured atomically inside [withStateTransitionLock]
+     * so neither a rejected-commit recovery nor a delayed replay can consume a newer
+     * commit's follow-up.
      */
     suspend fun afterConfirmed(routingId: HexKey, step: suspend () -> Unit) {
-        followUpsMutex.withLock { followUps[routingId] = step }
+        followUpsMutex.withLock { followUps[routingId] = BoundFollowUp(obligationId = null, step = step) }
     }
 
     /** Drops the step [afterConfirmed] registered for [routingId], if any. */
     suspend fun cancelFollowUp(routingId: HexKey) {
-        takeFollowUp(routingId)
+        followUpsMutex.withLock { followUps.remove(routingId) }
     }
 
-    private suspend fun takeFollowUp(routingId: HexKey): (suspend () -> Unit)? =
-        followUpsMutex.withLock { followUps.remove(routingId) }
+    private suspend fun bindPendingFollowUp(routingId: HexKey, obligationId: HexKey) {
+        followUpsMutex.withLock {
+            val existing = followUps[routingId]
+            if (existing != null && existing.obligationId == null) {
+                followUps[routingId] = existing.copy(obligationId = obligationId)
+            }
+        }
+    }
+
+    private suspend fun takeFollowUpForObligation(
+        routingId: HexKey,
+        obligationId: HexKey,
+        allowUnbound: Boolean,
+    ): (suspend () -> Unit)? = followUpsMutex.withLock {
+        val entry = followUps[routingId] ?: return@withLock null
+        val matches = entry.obligationId == obligationId || (allowUnbound && entry.obligationId == null)
+        if (matches) {
+            followUps.remove(routingId)
+            entry.step
+        } else {
+            null
+        }
+    }
     private var restored = false
 
     /**
@@ -310,6 +341,7 @@ class MarmotEngine(
                     outboundBytes = staged.result.framedCommitBytes,
                     recipientScope = relays,
                 )
+                bindPendingFollowUp(routingId, obligation.obligationId)
                 staged.result to obligation.obligationId
             }
         }
@@ -353,6 +385,7 @@ class MarmotEngine(
                 outboundBytes = staged.result.framedCommitBytes,
                 recipientScope = relays,
             )
+            bindPendingFollowUp(routingId, obligation.obligationId)
             carrier to obligation
         }
     }
@@ -361,14 +394,14 @@ class MarmotEngine(
      * A relay accepted the commit behind [obligationId]: validates the full live `GroupContext`
      * against the obligation's `priorState` / `pendingState` under [withStateTransitionLock] so a
      * late OK can never overwrite an already-applied inbound commit, installs `pendingState` and
-     * stamps `MarmotCommitResult.confirmedAt` in the same atomic transaction, and informs
-     * convergence of the commit we authored.
+     * stamps `MarmotCommitResult.confirmedAt` in the same atomic transaction, captures any bound
+     * follow-up atomically under the lock, and informs convergence of the commit we authored.
      */
     suspend fun confirmPublished(obligationId: HexKey): CommitApplyOutcome {
         ensureRestored()
-        val (outcome, confirmedObligation) = withStateTransitionLock {
+        val (outcome, confirmedObligation, boundFollowUp) = withStateTransitionLock {
             val obligation = gate.allPending().firstOrNull { it.obligationId == obligationId }
-                ?: return@withStateTransitionLock (CommitApplyOutcome.NOT_APPLICABLE to null)
+                ?: return@withStateTransitionLock Triple(CommitApplyOutcome.NOT_APPLICABLE, null, null)
             val group = groupFor(obligation.groupId)
             val liveContextBytes = group?.saveState()?.groupContext?.toTlsBytes()
             val pendingContextBytes = obligation.pendingState.groupContext.toTlsBytes()
@@ -388,7 +421,12 @@ class MarmotEngine(
                     sourceEpoch = obligation.priorState.groupContext.epoch,
                     preState = obligation.priorState,
                 )
-                return@withStateTransitionLock (CommitApplyOutcome.ALREADY_APPLIED to obligation)
+                val followUp = takeFollowUpForObligation(
+                    routingId = obligation.groupId,
+                    obligationId = obligationId,
+                    allowUnbound = true,
+                )
+                return@withStateTransitionLock Triple(CommitApplyOutcome.ALREADY_APPLIED, obligation, followUp)
             }
 
             if (liveContextBytes == null || !liveContextBytes.contentEquals(priorContextBytes)) {
@@ -396,12 +434,16 @@ class MarmotEngine(
                 // landed while this local commit A was in flight): refuse to overwrite live state
                 // and drop the stale obligation from the gate.
                 gate.resolve(obligationId, PublishOutcome.FAILED)
-                takeFollowUp(obligation.groupId)
+                takeFollowUpForObligation(
+                    routingId = obligation.groupId,
+                    obligationId = obligationId,
+                    allowUnbound = true,
+                )
                 logger.w(
                     "Refusing stale confirmPublished for ${obligationId.take(8)}… on ${obligation.groupId.take(8)}…: " +
                         "live GroupContext (epoch=${group?.epoch}) does not match priorState (epoch=${obligation.priorState.groupContext.epoch})"
                 )
-                return@withStateTransitionLock (CommitApplyOutcome.NOT_APPLICABLE to null)
+                return@withStateTransitionLock Triple(CommitApplyOutcome.NOT_APPLICABLE, null, null)
             }
 
             database.withMonotonicStateAdvance {
@@ -417,13 +459,18 @@ class MarmotEngine(
                 sourceEpoch = obligation.priorState.groupContext.epoch,
                 preState = obligation.priorState,
             )
+            val followUp = takeFollowUpForObligation(
+                routingId = obligation.groupId,
+                obligationId = obligationId,
+                allowUnbound = true,
+            )
             logger.i("Commit ${obligationId.take(8)}… confirmed; ${obligation.groupId.take(8)}… is at epoch ${obligation.pendingState.groupContext.epoch}")
-            CommitApplyOutcome.APPLIED to obligation
+            Triple(CommitApplyOutcome.APPLIED, obligation, followUp)
         }
         database.flushPendingWalScrubIfNeeded()
 
         if (confirmedObligation != null && (outcome == CommitApplyOutcome.APPLIED || outcome == CommitApplyOutcome.ALREADY_APPLIED)) {
-            applyConfirmedCommitSideEffects(confirmedObligation)
+            applyConfirmedCommitSideEffects(confirmedObligation, boundFollowUp)
         }
         return outcome
     }
@@ -437,12 +484,11 @@ class MarmotEngine(
     /**
      * Replays convergence tracking (when live state still matches `pendingState`) and always
      * replays idempotent post-commit membership/disband side effects for a commit that is ALREADY
-     * durably confirmed (`confirmedAt` / `viewedAt` / accepted receipt).
+     * durably confirmed (`confirmedAt` / `viewedAt`).
      *
-     * Keeping `applyConfirmedCommitSideEffects` unconditional guarantees that a crash between
-     * state install and side effects followed by a later commit advancing the group epoch can
-     * never leave membership out of sync or a `DISBANDING` gate wedged before the snapshot is
-     * scrubbed (M9/M10).
+     * Any bound follow-up is captured atomically under [withStateTransitionLock] ONLY when live
+     * state still matches `pendingState` AND the callback is explicitly bound to this obligation's
+     * ID, so a delayed replay can never steal a newer commit's follow-up.
      */
     suspend fun replayConfirmedSideEffects(obligationBytes: ByteArray) {
         ensureRestored()
@@ -451,8 +497,8 @@ class MarmotEngine(
             .getOrNull()
             ?: return
 
-        val matchesLivePending = withStateTransitionLock {
-            val group = groupFor(obligation.groupId) ?: return@withStateTransitionLock false
+        val boundFollowUp = withStateTransitionLock {
+            val group = groupFor(obligation.groupId) ?: return@withStateTransitionLock null
             val liveContextBytes = group.saveState().groupContext.toTlsBytes()
             val pendingContextBytes = obligation.pendingState.groupContext.toTlsBytes()
             if (liveContextBytes.contentEquals(pendingContextBytes)) {
@@ -462,15 +508,17 @@ class MarmotEngine(
                     sourceEpoch = obligation.priorState.groupContext.epoch,
                     preState = obligation.priorState,
                 )
-                true
+                takeFollowUpForObligation(
+                    routingId = obligation.groupId,
+                    obligationId = obligation.obligationId,
+                    allowUnbound = false,
+                )
             } else {
-                false
+                null
             }
         }
 
-        // Only consume the group-keyed in-memory follow-up when live state still matches this
-        // commit's pendingState so a stale replay cannot steal a newer commit's follow-up.
-        applyConfirmedCommitSideEffects(obligation, consumeFollowUp = matchesLivePending)
+        applyConfirmedCommitSideEffects(obligation, boundFollowUp)
     }
 
     /**
@@ -494,13 +542,14 @@ class MarmotEngine(
             .getOrNull()
             ?: return CommitApplyOutcome.NOT_APPLICABLE
 
-        val outcome: CommitApplyOutcome = withStateTransitionLock {
-            val group = groupFor(obligation.groupId) ?: return@withStateTransitionLock CommitApplyOutcome.NOT_APPLICABLE
+        val (outcome, boundFollowUp) = withStateTransitionLock {
+            val group = groupFor(obligation.groupId) ?: return@withStateTransitionLock (CommitApplyOutcome.NOT_APPLICABLE to null)
             val liveContextBytes = group.saveState().groupContext.toTlsBytes()
             val pendingContextBytes = obligation.pendingState.groupContext.toTlsBytes()
 
             // Idempotent crash/re-echo recovery: pendingState is already installed, so ensure
-            // confirmedAt is stamped, recordLocalCommit (idempotent), and replay side effects.
+            // confirmedAt is stamped, recordLocalCommit (idempotent), and capture only a follow-up
+            // explicitly bound to this obligationId.
             if (liveContextBytes.contentEquals(pendingContextBytes)) {
                 database.marmotCommitResultDao().markConfirmedByObligationId(
                     obligationId = obligation.obligationId,
@@ -512,7 +561,12 @@ class MarmotEngine(
                     sourceEpoch = obligation.priorState.groupContext.epoch,
                     preState = obligation.priorState,
                 )
-                return@withStateTransitionLock CommitApplyOutcome.ALREADY_APPLIED
+                val followUp = takeFollowUpForObligation(
+                    routingId = obligation.groupId,
+                    obligationId = obligation.obligationId,
+                    allowUnbound = false,
+                )
+                return@withStateTransitionLock (CommitApplyOutcome.ALREADY_APPLIED to followUp)
             }
 
             // Require exact full GroupContext match (version, cipherSuite, groupId, epoch,
@@ -523,7 +577,7 @@ class MarmotEngine(
                     "Cannot recover rejected commit ${obligation.obligationId.take(8)}… for ${obligation.groupId.take(8)}…: " +
                         "live GroupContext (epoch=${group.epoch}) does not match priorState (epoch=${obligation.priorState.groupContext.epoch})"
                 )
-                return@withStateTransitionLock CommitApplyOutcome.NOT_APPLICABLE
+                return@withStateTransitionLock (CommitApplyOutcome.NOT_APPLICABLE to null)
             }
 
             val conflictingPending = gate.pendingFor(obligation.groupId)
@@ -546,6 +600,12 @@ class MarmotEngine(
                         )
                     }
                     gate.resolve(pending.obligationId, PublishOutcome.FAILED)
+                    // Drop any follow-up bound specifically to the superseded replacement commit.
+                    takeFollowUpForObligation(
+                        routingId = obligation.groupId,
+                        obligationId = pending.obligationId,
+                        allowUnbound = false,
+                    )
                 }
 
                 groupManager.installState(obligation.groupId, obligation.pendingState)
@@ -560,23 +620,28 @@ class MarmotEngine(
                 sourceEpoch = obligation.priorState.groupContext.epoch,
                 preState = obligation.priorState,
             )
+            val followUp = takeFollowUpForObligation(
+                routingId = obligation.groupId,
+                obligationId = obligation.obligationId,
+                allowUnbound = false,
+            )
             logger.i(
                 "Recovered rejected commit ${obligation.obligationId.take(8)}… from exact relay echo; " +
                     "${obligation.groupId.take(8)}… advanced to epoch ${obligation.pendingState.groupContext.epoch}"
             )
-            CommitApplyOutcome.APPLIED
+            CommitApplyOutcome.APPLIED to followUp
         }
         database.flushPendingWalScrubIfNeeded()
 
         if (outcome == CommitApplyOutcome.APPLIED || outcome == CommitApplyOutcome.ALREADY_APPLIED) {
-            applyConfirmedCommitSideEffects(obligation)
+            applyConfirmedCommitSideEffects(obligation, boundFollowUp)
         }
         return outcome
     }
 
     private suspend fun applyConfirmedCommitSideEffects(
         obligation: MarmotPublishObligation,
-        consumeFollowUp: Boolean = true,
+        boundFollowUp: (suspend () -> Unit)? = null,
     ) {
         // The room follows the state it just gained -- a member removed, a group
         // disbanded -- without a caption for what this device asked for itself,
@@ -601,10 +666,8 @@ class MarmotEngine(
             commitMembershipDelta = commitMembershipDelta,
         )
         database.marmotOutboundDao().continueDisband(localChatRoom)
-        if (consumeFollowUp) {
-            takeFollowUp(obligation.groupId)?.let { step ->
-                runCatching { step() }.onFailure { logger.w("The step after ${obligation.groupId.take(8)}…'s commit failed: ${it.message}") }
-            }
+        boundFollowUp?.let { step ->
+            runCatching { step() }.onFailure { logger.w("The step after ${obligation.groupId.take(8)}…'s commit failed: ${it.message}") }
         }
     }
 
@@ -622,7 +685,11 @@ class MarmotEngine(
         return withStateTransitionLock {
             val obligation = gate.allPending().firstOrNull { it.obligationId == obligationId } ?: return@withStateTransitionLock false
             gate.resolve(obligationId, PublishOutcome.FAILED)
-            takeFollowUp(obligation.groupId)
+            takeFollowUpForObligation(
+                routingId = obligation.groupId,
+                obligationId = obligationId,
+                allowUnbound = true,
+            )
             logger.w("Commit ${obligationId.take(8)}… discarded; ${obligation.groupId.take(8)}… stays at epoch ${obligation.priorState.groupContext.epoch}")
             true
         }
