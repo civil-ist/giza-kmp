@@ -2069,4 +2069,175 @@ class GovernanceGateJvmTest {
                 "Confirmed PUBLISHED proposal must NOT be downgraded to STALE",
             )
         }
+
+    @Test
+    fun `Kimi-P1 1 - two colliding same-prior legacy obligation IDs never cross-heal or cross-confirm`(): Unit =
+        runBlocking<Unit> {
+            governedRoom()
+            appIsAdmin()
+            val priorState = appGroup().saveState()
+            val preCommitExporterSecret = com.vitorpamplona.mls.group.MlsGroup.restore(
+                priorState,
+                com.vitorpamplona.marmot.groups.MarmotGroupPolicy,
+            ).let {
+                com.vitorpamplona.mls.schedule.KeySchedule.Companion.mlsExporter(
+                    it.saveState().epochSecrets.exporterSecret,
+                    "marmot",
+                    ByteArray(0),
+                    32,
+                )
+            }
+            val sharedLegacyId = com.vitorpamplona.marmot.protocolCore.MarmotPublishObligation.idFor(
+                preCommitExporterSecret,
+            )
+
+            // Publish commit A from priorState, capture its artifacts, and discard back to priorState.
+            val (proposalA, signedA) = appProposes { copy ->
+                copy.proposeAppDataUpdate(AdminPolicyV1.COMPONENT_ID, AdminPolicyV1.ofHex(listOf(userHex)).encode())
+            }
+            GovernanceManager.publish(db, proposalA, signedA)
+            val pendingA = assertNotNull(db.marmotEngine.gate.allPending().singleOrNull())
+            val commitRowA = assertNotNull(db.marmotCommitResultDao().getMarmotCommitRequestById(proposalA.commitEventId))
+            db.broadcastNostrEventRequestDao().upsert(
+                mobi.giza.compose.database.model.BroadcastNostrEventRequest(
+                    nostrEventId = commitRowA.id,
+                    relayURL = "wss://relay.example.com",
+                ),
+            )
+            val reqA = assertNotNull(
+                db.broadcastNostrEventRequestDao().getFirstBroadcastNostrEventRequestByNostrEventId(commitRowA.id),
+            )
+            val trueFramedA = commitRowA.framedCommitBytes
+            assertTrue(db.marmotEngine.discardRejected(pendingA.obligationId))
+
+            // Publish distinct competing commit B from the EXACT same priorState.
+            val (proposalB, signedB) = appProposes { copy ->
+                copy.proposeAppDataUpdate(
+                    AdminPolicyV1.COMPONENT_ID,
+                    AdminPolicyV1.ofHex(listOf(dana.hex)).encode(),
+                )
+            }
+            GovernanceManager.publish(db, proposalB, signedB)
+            val pendingB = assertNotNull(db.marmotEngine.gate.allPending().singleOrNull())
+            val commitRowB = assertNotNull(db.marmotCommitResultDao().getMarmotCommitRequestById(proposalB.commitEventId))
+            db.broadcastNostrEventRequestDao().upsert(
+                mobi.giza.compose.database.model.BroadcastNostrEventRequest(
+                    nostrEventId = commitRowB.id,
+                    relayURL = "wss://relay.example.com",
+                ),
+            )
+            val reqB = assertNotNull(
+                db.broadcastNostrEventRequestDao().getFirstBroadcastNostrEventRequestByNostrEventId(commitRowB.id),
+            )
+            val trueFramedB = commitRowB.framedCommitBytes
+            assertTrue(db.marmotEngine.discardRejected(pendingB.obligationId))
+
+            // Cryptographic pendingState binding rejects cross-commit bytes at the same priorState.
+            assertTrue(
+                GovernanceGate.isValidFramedCommit(
+                    priorState = priorState,
+                    framedCommitBytes = trueFramedA,
+                    preCommitExporterSecret = preCommitExporterSecret,
+                    pendingState = pendingA.pendingState,
+                ),
+            )
+            assertFalse(
+                GovernanceGate.isValidFramedCommit(
+                    priorState = priorState,
+                    framedCommitBytes = trueFramedB,
+                    preCommitExporterSecret = preCommitExporterSecret,
+                    pendingState = pendingA.pendingState,
+                ),
+                "Competing same-prior commit B must fail pendingState validation for A",
+            )
+
+            // Simulate legacy pre-fix rows for BOTH A and B sharing the same legacy obligationId
+            // (with identical timestamps and both having contaminated framedCommitBytes = exporterSecret).
+            val fixedTs = kotlin.time.Instant.fromEpochSeconds(1_790_000_000L)
+            val contaminatedObligationA = com.vitorpamplona.marmot.protocolCore.MarmotPublishObligation(
+                obligationId = sharedLegacyId,
+                groupId = pendingA.groupId,
+                outboundBytes = preCommitExporterSecret,
+                recipientScope = pendingA.recipientScope,
+                priorState = priorState,
+                pendingState = pendingA.pendingState,
+            )
+            db.marmotPublishObligationDao().upsert(
+                mobi.giza.compose.database.model.MarmotPublishObligation(
+                    obligationId = sharedLegacyId,
+                    bytes = contaminatedObligationA.encodeTls(),
+                ),
+            )
+            db.marmotCommitResultDao().upsert(
+                commitRowA.copy(
+                    obligationId = sharedLegacyId,
+                    framedCommitBytes = preCommitExporterSecret,
+                    rejectedObligationBytes = contaminatedObligationA.encodeTls(),
+                    confirmedAt = null,
+                    deletedAt = null,
+                    updatedAt = fixedTs,
+                ),
+            )
+            db.marmotCommitResultDao().upsert(
+                commitRowB.copy(
+                    obligationId = sharedLegacyId,
+                    framedCommitBytes = preCommitExporterSecret,
+                    rejectedObligationBytes = null,
+                    confirmedAt = null,
+                    deletedAt = null,
+                    updatedAt = fixedTs,
+                ),
+            )
+            db.governanceProposalDao().upsert(
+                proposalA.copy(stage = mobi.giza.compose.database.model.GovernanceProposalStage.PUBLISHED),
+            )
+            db.governanceProposalDao().upsert(
+                proposalB.copy(stage = mobi.giza.compose.database.model.GovernanceProposalStage.PUBLISHED),
+            )
+            var followUpRan = false
+            db.marmotEngine.gate.restore()
+            assertEquals(sharedLegacyId, db.marmotEngine.gate.allPending().single().obligationId)
+            db.marmotEngine.registerFollowUp(sharedLegacyId) { followUpRan = true }
+            db.marmotEngine.reconcileGateWithStore()
+
+            // 1. A competing relay confirmation for B (commitEventId = commitRowB.id) MUST NOT
+            //    confirm/hijack gate obligation A! B must be marked REJECTED/superseded, while gate A
+            //    and its follow-up remain intact.
+            nostrRepository.broadcastProcessed(reqB, mobi.giza.compose.database.model.BroadcastStatus.PUBLISHED, null)
+            assertFalse(followUpRan, "Competing B confirmation must not fire or drop A's follow-up")
+            assertEquals(
+                mobi.giza.compose.database.model.BroadcastStatus.REJECTED,
+                db.broadcastNostrEventRequestDao().getBroadcastNostrEventRequestById(reqB.id)?.status,
+            )
+            assertNotNull(db.marmotEngine.gate.allPending().singleOrNull { it.obligationId == sharedLegacyId })
+            kotlin.test.assertNull(db.marmotCommitResultDao().getMarmotCommitRequestById(commitRowB.id)?.confirmedAt)
+
+            // Restore B's un-deleted colliding row so we can verify confirming A leaves B unconfirmed.
+            db.marmotCommitResultDao().upsert(
+                commitRowB.copy(
+                    obligationId = sharedLegacyId,
+                    framedCommitBytes = trueFramedB,
+                    rejectedObligationBytes = null,
+                    confirmedAt = null,
+                    deletedAt = null,
+                    updatedAt = fixedTs,
+                ),
+            )
+
+            // 2. Confirming A via DatabaseNostrRepository (immutable commitEventId = commitRowA.id) heals ONLY A,
+            //    installs A's pendingState, confirms ONLY commitRowA, runs A's follow-up, and leaves commitRowB UNCONFIRMED!
+            nostrRepository.broadcastProcessed(reqA, mobi.giza.compose.database.model.BroadcastStatus.PUBLISHED, null)
+            assertTrue(followUpRan)
+            assertTrue(
+                appGroup().saveState().groupContext.toTlsBytes().contentEquals(pendingA.pendingState.groupContext.toTlsBytes()),
+            )
+            val confirmedA = assertNotNull(db.marmotCommitResultDao().getMarmotCommitRequestById(commitRowA.id))
+            assertNotNull(confirmedA.confirmedAt)
+            assertTrue(confirmedA.framedCommitBytes.contentEquals(trueFramedA))
+            val untouchedB = assertNotNull(db.marmotCommitResultDao().getMarmotCommitRequestById(commitRowB.id))
+            kotlin.test.assertNull(
+                untouchedB.confirmedAt,
+                "Confirming legacy commit A must NEVER confirm colliding legacy commit B sharing the same obligationId",
+            )
+        }
 }

@@ -354,6 +354,8 @@ class BridgeProfileEngine(
         }
     }
 
+    private var historyStoreClosed: Boolean = false
+
     suspend fun stop() {
         var closeFailure: Throwable? = null
         val newlyStopped = mutex.withLock {
@@ -367,9 +369,10 @@ class BridgeProfileEngine(
                     true
                 }
             }
-            if (stoppingNow) {
+            if (!historyStoreClosed) {
                 try {
                     historyStore.close()
+                    historyStoreClosed = true
                 } catch (t: Throwable) {
                     closeFailure = t
                 }

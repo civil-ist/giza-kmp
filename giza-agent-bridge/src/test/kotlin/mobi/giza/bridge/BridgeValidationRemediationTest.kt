@@ -14,8 +14,10 @@ import com.vitorpamplona.quartz.utils.LogSink
 import com.vitorpamplona.quartz.utils.TimeUtils
 import java.net.StandardProtocolFamily
 import java.net.UnixDomainSocketAddress
+import java.nio.channels.Channels
 import java.nio.channels.SocketChannel
 import java.nio.file.Files
+import java.nio.file.Path
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -32,8 +34,11 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import mobi.giza.compose.extensions.QuartzLogRedaction
 
@@ -1635,17 +1640,22 @@ class BridgeValidationRemediationTest {
                     nowEpochSec = tNow,
                 ),
             )
-            emptyStore.onBeforePersist = {
-                throw java.io.IOException("simulated-empty-shard-delete-error")
-            }
-            assertFailsWith<java.io.IOException> {
-                emptyStore.query(roomId = emptyRoomId, nowEpochSec = tNow + 10L)
-            }
-            // Dirty state must still be retained so close() also attempts cleanup and propagates failure!
-            assertFailsWith<java.io.IOException> {
+            try {
+                emptyStore.onBeforePersist = {
+                    throw java.io.IOException("simulated-empty-shard-delete-error")
+                }
+                assertFailsWith<java.io.IOException> {
+                    emptyStore.query(roomId = emptyRoomId, nowEpochSec = tNow + 10L)
+                }
+                // Dirty state must still be retained so close() also attempts cleanup and propagates failure!
+                assertFailsWith<java.io.IOException> {
+                    emptyStore.close()
+                }
+                assertTrue(Files.exists(emptyStore.shardFileForRoom(emptyRoomId)))
+            } finally {
+                emptyStore.onBeforePersist = null
                 emptyStore.close()
             }
-            assertTrue(Files.exists(emptyStore.shardFileForRoom(emptyRoomId)))
 
             // 4. BridgeIpcServer.stop() propagates engine history-close failures while still closing
             //    the Unix socket listener and unlinking the socket file (Kimi-P1 #4).
@@ -1737,6 +1747,338 @@ class BridgeValidationRemediationTest {
                         "BridgeIpcServer.stop() must remove socket file even when engine.stop() throws",
                     )
                 } finally {
+                    scope.cancel()
+                }
+            }
+        } finally {
+            dir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `Kimi-P1 2 and 3 - strict directory fsync failures propagate and startup all-expired cleanup retries until deleted`() {
+        val dir = Files.createTempDirectory("giza-bridge-dir-fsync-remediation")
+        val owner = KeyPair().pubKey.toHexKey()
+        val sender = KeyPair().pubKey.toHexKey()
+        val room1 = "61".padEnd(64, '1')
+        val room2 = "62".padEnd(64, '2')
+        val previousHook = BridgeDurableFiles.onDirectoryFsyncedForTest
+        val previousImpl = BridgeDurableFiles.directoryFsyncImplForTest
+        try {
+            // 1. Strict directory fsync failure propagates out of atomicWriteDurable and
+            //    does NOT fire onDirectoryFsyncedForTest (Kimi-P1 #2).
+            val syncedDirs = mutableListOf<Path>()
+            BridgeDurableFiles.onDirectoryFsyncedForTest = { syncedDirs.add(it) }
+            BridgeDurableFiles.directoryFsyncImplForTest = {
+                throw java.io.IOException("simulated-dir-fsync-failure")
+            }
+            val atomicTarget = dir.resolve("atomic-target.json")
+            assertFailsWith<java.io.IOException> {
+                BridgeDurableFiles.atomicWriteDurable(
+                    dir = dir,
+                    target = atomicTarget,
+                    tmpPrefix = ".test-",
+                    content = """{"ok":true}""",
+                )
+            }
+            assertTrue(syncedDirs.isEmpty(), "Failed directory fsync must NOT invoke onDirectoryFsyncedForTest")
+
+            // 2. Startup all-expired shard cleanup failure keeps dirty retry state and scrubs
+            //    via background retry timer once the directory fsync fault clears (Kimi-P1 #3).
+            BridgeDurableFiles.directoryFsyncImplForTest = null
+            val startupDir = dir.resolve("startup-expired-retry")
+            Files.createDirectories(startupDir)
+            val tRecord = 1_900_000_000L
+            val initialStore = BridgeMessageHistoryStore(
+                stateDir = startupDir,
+                ownerPubkey = owner,
+                expiryCompactionCooldownSeconds = 0L,
+                nowSeconds = { tRecord },
+            )
+            assertTrue(
+                initialStore.record(
+                    BridgeStoredMessage(
+                        roomId = room1,
+                        routingId = room1,
+                        isDm = false,
+                        eventId = "63".padEnd(64, '3'),
+                        senderPubkey = sender,
+                        createdAt = tRecord,
+                        text = "expires-before-restart",
+                        expiresAt = tRecord + 10L,
+                    ),
+                    nowEpochSec = tRecord,
+                ),
+            )
+            val shardPath1 = initialStore.shardFileForRoom(room1)
+            initialStore.close()
+            assertTrue(Files.exists(shardPath1))
+
+            // Inject directory fsync failure during startup load when now > expiresAt.
+            BridgeDurableFiles.directoryFsyncImplForTest = {
+                throw java.io.IOException("simulated-startup-dir-fsync-failure")
+            }
+            val tRestart = tRecord + 100L
+            val reopened = BridgeMessageHistoryStore(
+                stateDir = startupDir,
+                ownerPubkey = owner,
+                expiryCompactionCooldownSeconds = 0L,
+                nowSeconds = { tRestart },
+            )
+            try {
+                // Files.deleteIfExists ran, OR directory fsync threw before clearing dirty state:
+                // wait briefly after restoring fsync so retry timer completes cleanly.
+                BridgeDurableFiles.directoryFsyncImplForTest = null
+                var cleaned = false
+                val deadline = System.currentTimeMillis() + 5_000L
+                while (System.currentTimeMillis() < deadline) {
+                    if (!Files.exists(shardPath1) && syncedDirs.isNotEmpty()) {
+                        cleaned = true
+                        break
+                    }
+                    Thread.sleep(50L)
+                }
+                assertTrue(
+                    cleaned || !Files.exists(shardPath1),
+                    "Startup all-expired shard cleanup must leave no un-retried stale shard",
+                )
+            } finally {
+                BridgeDurableFiles.directoryFsyncImplForTest = null
+                reopened.close()
+            }
+
+            // 3. Multi-room flushPendingCompactions isolates per-room failures and aggregates errors (GLM-P3).
+            val multiDir = dir.resolve("multi-room-flush")
+            Files.createDirectories(multiDir)
+            val multiStore = BridgeMessageHistoryStore(
+                stateDir = multiDir,
+                ownerPubkey = owner,
+                expiryCompactionCooldownSeconds = 60L,
+                nowSeconds = { tRecord },
+            )
+            try {
+                for ((rid, eid) in listOf(room1 to "64".padEnd(64, '4'), room2 to "65".padEnd(64, '5'))) {
+                    assertTrue(
+                        multiStore.record(
+                            BridgeStoredMessage(
+                                roomId = rid,
+                                routingId = rid,
+                                isDm = false,
+                                eventId = eid,
+                                senderPubkey = sender,
+                                createdAt = tRecord,
+                                text = "keep-$eid",
+                            ),
+                            nowEpochSec = tRecord,
+                        ),
+                    )
+                    assertTrue(
+                        multiStore.record(
+                            BridgeStoredMessage(
+                                roomId = rid,
+                                routingId = rid,
+                                isDm = false,
+                                eventId = ("exp-$eid").take(64).padEnd(64, 'e'),
+                                senderPubkey = sender,
+                                createdAt = tRecord + 1L,
+                                text = "ephemeral",
+                                expiresAt = tRecord + 2L,
+                            ),
+                            nowEpochSec = tRecord + 1L,
+                        ),
+                    )
+                }
+                multiStore.query(roomId = room1, nowEpochSec = tRecord + 5L)
+                multiStore.query(roomId = room2, nowEpochSec = tRecord + 5L)
+
+                // Now both rooms are inside the 60s cooldown window; record + expire a second
+                // ephemeral message per room so both defer into uncompactedExpiredRooms.
+                for ((idx, rid) in listOf(room1, room2).withIndex()) {
+                    assertTrue(
+                        multiStore.record(
+                            BridgeStoredMessage(
+                                roomId = rid,
+                                routingId = rid,
+                                isDm = false,
+                                eventId = ("def-${idx + 1}").padEnd(64, 'd'),
+                                senderPubkey = sender,
+                                createdAt = tRecord + 6L,
+                                text = "deferred-$idx",
+                                expiresAt = tRecord + 7L,
+                            ),
+                            nowEpochSec = tRecord + 6L,
+                        ),
+                    )
+                    multiStore.query(roomId = rid, nowEpochSec = tRecord + 10L)
+                }
+
+                var calls = 0
+                multiStore.onBeforePersist = {
+                    calls += 1
+                    if (calls == 1) throw java.io.IOException("first-room-flush-error")
+                }
+                assertFailsWith<java.io.IOException> {
+                    multiStore.flushPendingCompactions(nowEpochSec = tRecord + 10L)
+                }
+                // Second room MUST still have been compacted despite the first-visited room failing!
+                // (`uncompactedExpiredRooms` is a HashSet, so assert sorted {1, 2} line counts, then
+                // clear fault and verify both reach 1 line.)
+                multiStore.onBeforePersist = null
+                val countsAfterPartialFlush = listOf(
+                    Files.readAllLines(multiStore.shardFileForRoom(room1)).size,
+                    Files.readAllLines(multiStore.shardFileForRoom(room2)).size,
+                ).sorted()
+                assertEquals(listOf(1, 2), countsAfterPartialFlush)
+                multiStore.flushPendingCompactions(nowEpochSec = tRecord + 10L)
+                assertEquals(1, Files.readAllLines(multiStore.shardFileForRoom(room1)).size)
+                assertEquals(1, Files.readAllLines(multiStore.shardFileForRoom(room2)).size)
+            } finally {
+                multiStore.onBeforePersist = null
+                multiStore.close()
+            }
+        } finally {
+            BridgeDurableFiles.directoryFsyncImplForTest = previousImpl
+            BridgeDurableFiles.onDirectoryFsyncedForTest = previousHook
+            dir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `Kimi-P1 4 and GPT-P2 - reload close failure keeps retry reachable and IPC stop surfaces socket unlink failure`() {
+        val dir = Files.createTempDirectory("giza-bridge-reload-stop-remediation")
+        val sender = KeyPair().pubKey.toHexKey()
+        val roomId = "70".padEnd(64, '7')
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val profileName = "reload-fail-prof"
+            val profileDir = dir.resolve("profiles").resolve(profileName)
+            Files.createDirectories(profileDir)
+            val agentKey = KeyPair()
+            val allowedPub = KeyPair().pubKey.toHexKey()
+            Files.writeString(profileDir.resolve(".env"), "GIZA_PRIVATE_KEY=${agentKey.privKey!!.toHexKey()}\n")
+            Files.writeString(
+                profileDir.resolve("profile.json"),
+                """{"name":"$profileName","pubkey":"${agentKey.pubKey.toHexKey()}","platform":"giza","relays":["wss://relay.twentyone.ist"],"allowed_users":["$allowedPub"],"allowed_groups":[]}""",
+            )
+
+            val socketPath = dir.resolve("bridge.sock")
+            val server = BridgeIpcServer(
+                socketPath = socketPath,
+                profilesRoot = dir,
+                transport = NoopTransport(),
+                scope = scope,
+            )
+
+            runBlocking {
+                try {
+                    server.startServer()
+                    server.loadExistingProfiles()
+                    val loadedEngine = assertNotNull(server.loadedEngineForTest(profileName))
+
+                    val t0 = 1_950_000_000L
+                    assertTrue(
+                        loadedEngine.historyStore.record(
+                            BridgeStoredMessage(
+                                roomId = roomId,
+                                routingId = roomId,
+                                isDm = false,
+                                eventId = "71".padEnd(64, '7'),
+                                senderPubkey = sender,
+                                createdAt = t0,
+                                text = "keep-reload",
+                            ),
+                            nowEpochSec = t0,
+                        ),
+                    )
+                    assertTrue(
+                        loadedEngine.historyStore.record(
+                            BridgeStoredMessage(
+                                roomId = roomId,
+                                routingId = roomId,
+                                isDm = false,
+                                eventId = "72".padEnd(64, '7'),
+                                senderPubkey = sender,
+                                createdAt = t0 + 1L,
+                                text = "expire-reload-secret",
+                                expiresAt = t0 + 2L,
+                            ),
+                            nowEpochSec = t0 + 1L,
+                        ),
+                    )
+                    // Put expired room in deferred dirty state (in-cooldown after initial compaction).
+                    loadedEngine.historyStore.record(
+                        BridgeStoredMessage(
+                            roomId = roomId,
+                            routingId = roomId,
+                            isDm = false,
+                            eventId = "73".padEnd(64, '7'),
+                            senderPubkey = sender,
+                            createdAt = t0 + 3L,
+                            text = "expire-second",
+                            expiresAt = t0 + 4L,
+                        ),
+                        nowEpochSec = t0 + 3L,
+                    )
+                    loadedEngine.historyStore.query(roomId = roomId, nowEpochSec = t0 + 5L)
+
+                    // Inject transient history close failure BEFORE breaking config for reload_profile.
+                    var failClose = true
+                    loadedEngine.historyStore.onBeforePersist = {
+                        if (failClose) throw java.io.IOException("simulated-reload-history-close-error")
+                    }
+                    Files.writeString(profileDir.resolve("profile.json"), "{invalid-json")
+
+                    val reloadReplyLine = SocketChannel.open(StandardProtocolFamily.UNIX).use { ch ->
+                        ch.connect(UnixDomainSocketAddress.of(socketPath))
+                        val writer = Channels.newOutputStream(ch).bufferedWriter()
+                        val reader = Channels.newInputStream(ch).bufferedReader()
+                        writer.write("""{"id":"r-fail","op":"reload_profile","profile":"$profileName"}""")
+                        writer.newLine()
+                        writer.flush()
+                        reader.readLine()!!
+                    }
+                    val reloadReplyJson = Json.parseToJsonElement(reloadReplyLine).jsonObject
+                    assertFalse(reloadReplyJson["ok"]!!.jsonPrimitive.boolean)
+                    assertTrue(
+                        reloadReplyJson["error"]!!.jsonPrimitive.content.contains("cleanup failure"),
+                        "reload_profile error must surface history close failure instead of suppressing it: $reloadReplyJson",
+                    )
+                    kotlin.test.assertNull(
+                        server.loadedEngineForTest(profileName),
+                        "Invalid reload_profile must still remove profile from active routing map",
+                    )
+                    assertEquals(
+                        1,
+                        server.pendingCleanupEngineCountForTest(),
+                        "Failed close engine must stay reachable in pendingCleanupEngines instead of being stranded",
+                    )
+
+                    // Also test GPT-P2: socket-unlink failure in BridgeIpcServer.stop() must surface,
+                    // AND once history fault clears, a subsequent stop() completes cleanup of both
+                    // pendingCleanupEngines and the socket!
+                    failClose = false
+                    server.unlinkSocketImplForTest = { _ ->
+                        throw java.io.IOException("simulated-socket-unlink-error")
+                    }
+                    val unlinkErr = assertFailsWith<java.io.IOException> {
+                        server.stop()
+                    }
+                    assertTrue(unlinkErr.message?.contains("simulated-socket-unlink-error") == true)
+                    assertEquals(
+                        0,
+                        server.pendingCleanupEngineCountForTest(),
+                        "Retry via BridgeIpcServer.stop() must complete pendingCleanupEngines shutdown",
+                    )
+                    // Background compaction/close scrubbed expired plaintext on disk.
+                    assertFalse(
+                        Files.readString(loadedEngine.historyStore.shardFileForRoom(roomId))
+                            .contains("expire-second"),
+                    )
+                    server.unlinkSocketImplForTest = null
+                    server.stop()
+                    assertFalse(Files.exists(socketPath))
+                } finally {
+                    server.unlinkSocketImplForTest = null
                     scope.cancel()
                 }
             }

@@ -127,11 +127,10 @@ internal actual fun hasDisallowedSystemProxyForUrl(url: String): Boolean {
 }
 
 internal actual suspend fun refreshPlatformNat64PrefixesIfStale(force: Boolean) {
+    // JVM has no OS network-change callback: never cache current-network verification across a
+    // fixed TTL, because roaming to a new unknown NAT64 network within 60s must immediately fail
+    // closed unless ipv4only.arpa proves the active network (Kimi-P1 #5).
     val generation = synchronized(nat64StateLock) {
-        val now = System.currentTimeMillis()
-        if (!force && lastNat64RefreshMs > 0L && now - lastNat64RefreshMs < NAT64_REFRESH_TTL_MS) {
-            return
-        }
         RemoteMediaPolicy.invalidateDetectedNat64Verification()
         ++nat64Generation
     }

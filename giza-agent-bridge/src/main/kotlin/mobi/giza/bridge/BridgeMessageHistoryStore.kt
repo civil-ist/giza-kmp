@@ -129,6 +129,7 @@ class BridgeMessageHistoryStore(
     private var closed: Boolean = false
     private var scheduledCompactionFuture: ScheduledFuture<*>? = null
     private var scheduledTargetEpochSec: Long? = null
+    private var consecutiveTimerFailures: Int = 0
     private val compactionScheduler: ScheduledExecutorService =
         Executors.newSingleThreadScheduledExecutor { runnable ->
             Thread(runnable, "giza-bridge-history-expiry-compactor").apply {
@@ -158,8 +159,8 @@ class BridgeMessageHistoryStore(
             if (resumed != null) {
                 quarantinedIdentityDir = resumed
             }
-            initializeAndLoad()
-            scheduleNextExpiryFlushLocked(nowSeconds())
+            val startupRetryNeeded = initializeAndLoad()
+            scheduleNextExpiryFlushLocked(nowSeconds(), retryAfterFailure = startupRetryNeeded)
         }
     }
 
@@ -173,7 +174,7 @@ class BridgeMessageHistoryStore(
         return resolved
     }
 
-    private fun initializeAndLoad() {
+    private fun initializeAndLoad(): Boolean {
         val hasLegacyFile = Files.exists(legacyHistoryFile, LinkOption.NOFOLLOW_LINKS)
         val hasHistoryDir = Files.exists(historyDir, LinkOption.NOFOLLOW_LINKS)
 
@@ -208,21 +209,23 @@ class BridgeMessageHistoryStore(
                 onDiskLineCounts.clear()
                 meta = HistoryStoreMeta(version = 2, ownerPubkey = normalizedOwnerPubkey)
                 persistMeta()
-                return
+                return false
             }
         }
 
         if (hasHistoryDir) {
-            loadShardedDirectory()
+            val retryNeeded = loadShardedDirectory()
             if (normalizedOwnerPubkey != null && meta.ownerPubkey == null) {
                 meta = meta.copy(ownerPubkey = normalizedOwnerPubkey)
                 persistMeta()
             }
+            return retryNeeded
         } else if (hasLegacyFile && normalizedOwnerPubkey == null) {
             // Legacy unowned mode (unit tests without ownerPubkey): migrate legacy JSON into shards
             // or recover cleanly to empty on corruption.
             loadLegacyFileUnowned()
         }
+        return false
     }
 
     private fun evaluateIdentityQuarantineTag(
@@ -283,10 +286,11 @@ class BridgeMessageHistoryStore(
         }
     }
 
-    private fun loadShardedDirectory() {
+    private fun loadShardedDirectory(): Boolean {
         val loadedMeta = readMetaOrNull()
         meta = loadedMeta ?: HistoryStoreMeta(version = 2, ownerPubkey = normalizedOwnerPubkey)
         val now = nowSeconds()
+        var startupRetryNeeded = false
         for (shard in listShardFiles()) {
             if (Files.isSymbolicLink(shard) || !Files.isRegularFile(shard, LinkOption.NOFOLLOW_LINKS)) {
                 continue
@@ -301,7 +305,13 @@ class BridgeMessageHistoryStore(
             val lines = runCatching { Files.readAllLines(shard, StandardCharsets.UTF_8) }
                 .getOrElse { err ->
                     logger.w("Recovering from unreadable history shard $fileName (${err::class.simpleName ?: "Exception"})")
-                    runCatching { Files.deleteIfExists(shard) }
+                    uncompactedExpiredRooms.add(roomKey)
+                    runCatching { deleteShardDurable(shard) }
+                        .onSuccess { uncompactedExpiredRooms.remove(roomKey) }
+                        .onFailure { delErr ->
+                            startupRetryNeeded = true
+                            logger.w("Startup cleanup of unreadable shard $fileName failed; retaining retry marker (${delErr::class.simpleName ?: "Exception"})")
+                        }
                     continue
                 }
             for (line in lines) {
@@ -331,17 +341,41 @@ class BridgeMessageHistoryStore(
                 .toMutableList()
             if (retained.isEmpty()) {
                 if (rawLineCount > 0 || hadExpiredOrCorrupt) {
-                    runCatching { Files.deleteIfExists(shard) }
+                    uncompactedExpiredRooms.add(roomKey)
+                    runCatching { deleteShardDurable(shard) }
+                        .onSuccess { uncompactedExpiredRooms.remove(roomKey) }
+                        .onFailure { delErr ->
+                            startupRetryNeeded = true
+                            logger.w("Startup cleanup of expired shard $fileName failed; retaining retry marker (${delErr::class.simpleName ?: "Exception"})")
+                        }
                 }
                 continue
             }
             rooms[roomKey] = retained
             onDiskLineCounts[roomKey] = rawLineCount
             if (hadExpiredOrCorrupt || rawLineCount > compactionThreshold()) {
-                rewriteRoomShard(roomKey, retained)
+                if (hadExpiredOrCorrupt) {
+                    uncompactedExpiredRooms.add(roomKey)
+                }
+                runCatching { rewriteRoomShard(roomKey, retained) }
+                    .onSuccess {
+                        if (hadExpiredOrCorrupt) {
+                            uncompactedExpiredRooms.remove(roomKey)
+                            lastExpiryCompactionEpochSec[roomKey] = now
+                        }
+                    }
+                    .onFailure { rwErr ->
+                        if (hadExpiredOrCorrupt) {
+                            startupRetryNeeded = true
+                            logger.w("Startup compaction of expired shard $fileName failed; retaining retry marker (${rwErr::class.simpleName ?: "Exception"})")
+                        } else {
+                            throw rwErr
+                        }
+                    }
             }
         }
         enforceRoomCapLocked(protectedRoomKey = null, activeRoomIds = emptySet())
+        return startupRetryNeeded
     }
 
     private fun loadLegacyFileUnowned() {
@@ -400,7 +434,7 @@ class BridgeMessageHistoryStore(
         if (created) {
             // Persist the new `message-history/` directory entry inside `stateDir` BEFORE writing
             // meta/shards or removing the corresponding outbox recovery row in `bridge-state.json`.
-            BridgeDurableFiles.fsyncDirectoryBestEffort(stateDir)
+            BridgeDurableFiles.fsyncDirectoryStrict(stateDir)
         }
     }
 
@@ -467,7 +501,7 @@ class BridgeMessageHistoryStore(
             ch.force(true)
         }
         if (isNewShard) {
-            BridgeDurableFiles.fsyncDirectoryBestEffort(historyDir)
+            BridgeDurableFiles.fsyncDirectoryStrict(historyDir)
         }
         onAppendSyncedForTest?.invoke(shard, isNewShard)
         lastWriteBytesForTest = bytes.size
@@ -476,7 +510,7 @@ class BridgeMessageHistoryStore(
 
     private fun deleteShardDurable(shard: Path) {
         if (Files.deleteIfExists(shard)) {
-            BridgeDurableFiles.fsyncDirectoryBestEffort(historyDir)
+            BridgeDurableFiles.fsyncDirectoryStrict(historyDir)
         }
     }
 
@@ -571,25 +605,37 @@ class BridgeMessageHistoryStore(
                 uncompactedExpiredRooms.add(roomKey)
             }
         }
+        val failures = mutableListOf<Throwable>()
         for (roomKey in uncompactedExpiredRooms.toList()) {
-            val list = rooms[roomKey]
-            if (list == null) {
-                rewriteRoomShard(roomKey, emptyList())
-                uncompactedExpiredRooms.remove(roomKey)
-                lastExpiryCompactionEpochSec.remove(roomKey)
-                continue
+            try {
+                val list = rooms[roomKey]
+                if (list == null) {
+                    rewriteRoomShard(roomKey, emptyList())
+                    uncompactedExpiredRooms.remove(roomKey)
+                    lastExpiryCompactionEpochSec.remove(roomKey)
+                    continue
+                }
+                list.removeAll { isExpired(it, nowEpochSec) }
+                if (list.isEmpty()) {
+                    rewriteRoomShard(roomKey, emptyList())
+                    rooms.remove(roomKey)
+                    uncompactedExpiredRooms.remove(roomKey)
+                    lastExpiryCompactionEpochSec.remove(roomKey)
+                } else {
+                    rewriteRoomShard(roomKey, list)
+                    uncompactedExpiredRooms.remove(roomKey)
+                    lastExpiryCompactionEpochSec[roomKey] = nowEpochSec
+                }
+            } catch (err: Throwable) {
+                failures += err
             }
-            list.removeAll { isExpired(it, nowEpochSec) }
-            if (list.isEmpty()) {
-                rewriteRoomShard(roomKey, emptyList())
-                rooms.remove(roomKey)
-                uncompactedExpiredRooms.remove(roomKey)
-                lastExpiryCompactionEpochSec.remove(roomKey)
-            } else {
-                rewriteRoomShard(roomKey, list)
-                uncompactedExpiredRooms.remove(roomKey)
-                lastExpiryCompactionEpochSec[roomKey] = nowEpochSec
+        }
+        if (failures.isNotEmpty()) {
+            val primary = failures.first()
+            for (extra in failures.drop(1)) {
+                primary.addSuppressed(extra)
             }
+            throw primary
         }
     }
 
@@ -646,7 +692,12 @@ class BridgeMessageHistoryStore(
         } else {
             targetSec - nowEpochSec
         }
-        val minDelayMs = if (retryAfterFailure) FAILED_RETRY_DELAY_MS else MIN_TIMER_DELAY_MS
+        val minDelayMs = if (retryAfterFailure) {
+            val shift = (consecutiveTimerFailures - 1).coerceIn(0, 4)
+            minOf(MAX_FAILED_RETRY_DELAY_MS, FAILED_RETRY_DELAY_MS shl shift)
+        } else {
+            MIN_TIMER_DELAY_MS
+        }
         val delayMs = if (remainingSec > Long.MAX_VALUE / 1_000L) {
             Long.MAX_VALUE
         } else {
@@ -707,23 +758,43 @@ class BridgeMessageHistoryStore(
                     }
                 }
             } finally {
+                consecutiveTimerFailures = if (anyFailure) {
+                    (consecutiveTimerFailures + 1).coerceAtMost(10)
+                } else {
+                    0
+                }
                 scheduleNextExpiryFlushLocked(nowEpochSec, retryAfterFailure = anyFailure)
             }
         }
     }
 
     override fun close() {
-        try {
-            synchronized(lock) {
-                closed = true
-                scheduledCompactionFuture?.cancel(false)
-                scheduledCompactionFuture = null
-                scheduledTargetEpochSec = null
+        var closeError: Throwable? = null
+        var shouldShutdownScheduler = false
+        synchronized(lock) {
+            scheduledCompactionFuture?.cancel(false)
+            scheduledCompactionFuture = null
+            scheduledTargetEpochSec = null
+            try {
                 flushPendingCompactionsLocked(nowSeconds())
+            } catch (err: Throwable) {
+                closeError = err
             }
-        } finally {
+            if (closeError == null && uncompactedExpiredRooms.isEmpty()) {
+                closed = true
+                shouldShutdownScheduler = true
+            } else {
+                // Keep expiry retry scheduling alive until every uncompacted expired shard is
+                // durably scrubbed or a later close() succeeds (Kimi-P1 #4).
+                closed = false
+                consecutiveTimerFailures = (consecutiveTimerFailures + 1).coerceAtMost(10)
+                scheduleNextExpiryFlushLocked(nowSeconds(), retryAfterFailure = true)
+            }
+        }
+        if (shouldShutdownScheduler) {
             compactionScheduler.shutdownNow()
         }
+        closeError?.let { throw it }
     }
 
     private fun purgeExpiredInRoom(roomKey: String, nowEpochSec: Long): Boolean {
@@ -982,6 +1053,7 @@ class BridgeMessageHistoryStore(
         internal const val DEFAULT_EXPIRY_COMPACTION_COOLDOWN_SECONDS = 60L
         internal const val MIN_TIMER_DELAY_MS = 50L
         internal const val FAILED_RETRY_DELAY_MS = 250L
+        internal const val MAX_FAILED_RETRY_DELAY_MS = 5_000L
         internal const val MAX_STORED_TEXT_CHARS = 8_192
         internal const val MAX_STORED_TEXT_UTF8_BYTES = 16_384
         internal const val MAX_STORED_RECORD_JSON_BYTES = 20_480

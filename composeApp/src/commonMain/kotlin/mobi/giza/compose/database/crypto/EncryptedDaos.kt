@@ -1394,6 +1394,13 @@ internal class EncryptedMarmotCommitResultDao(
             RowSecretCodec.decryptCommitResult(holder.requireCipher(), it)
         }
 
+    override suspend fun getAllByObligationId(obligationId: HexKey): List<MarmotCommitResult> {
+        val rows = delegate.getAllByObligationId(obligationId)
+        if (rows.isEmpty()) return emptyList()
+        val cipher = holder.requireCipher()
+        return rows.map { RowSecretCodec.decryptCommitResult(cipher, it) }
+    }
+
     override suspend fun clearRejectedObligationBytes(nostrEventId: HexKey, updatedAt: Instant): Int {
         val cleared = delegate.clearRejectedObligationBytes(nostrEventId, updatedAt)
         if (cleared > 0) {

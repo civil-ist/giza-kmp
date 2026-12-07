@@ -867,4 +867,50 @@ class RemoteMediaSecurityJvmTest {
             RemoteMediaPolicy.clearNat64Prefixes()
         }
     }
+
+    @Test
+    fun `Kimi-P1 5 - JVM client reproves ipv4only arpa per fetch on sub-TTL network roam and fails closed`(): Unit = runBlocking {
+        try {
+            RemoteMediaPolicy.clearNat64Prefixes()
+            resetNat64RefreshStateForTest()
+
+            var arpaAnswer: List<String>? = listOf("2001:67c:2b0:db32::192.0.0.170")
+            resolveIpv4OnlyArpaForTest = { arpaAnswer }
+
+            val client = SafeRemoteMediaHttpClient.create(
+                resolvePublicIps = { host ->
+                    when (host) {
+                        "roam-unknown-nsp.example.com" -> listOf("2001:67c:2b0:9999::127.0.0.1")
+                        else -> listOf("2001:67c:2b0:9999::127.0.0.1")
+                    }
+                },
+            )
+            try {
+                // 1. Initial fetch on verified DNS64 network A proves network A (but blocks embedded loopback under prefix A).
+                assertFailsWith<IllegalArgumentException> {
+                    client.get("https://[2001:67c:2b0:db32::127.0.0.1]/img.png")
+                }
+                assertTrue(RemoteMediaPolicy.isNat64ProtectionVerified())
+
+                // 2. Immediately (< 1s, well inside 60s TTL, WITHOUT calling force=true) roam to a
+                //    different network where ipv4only.arpa fails/returns empty AAAA.
+                //    Because JVM has no OS roam monitor, SafeRemoteMediaHttpClient must NOT trust a
+                //    60s cached affirmative state: the next fetch reproves ipv4only.arpa, invalidates
+                //    current-network verification, and fails closed on unknown NSP AAAA!
+                arpaAnswer = emptyList()
+                assertFailsWith<IllegalArgumentException> {
+                    client.get("https://roam-unknown-nsp.example.com/img.png")
+                }
+                assertTrue(
+                    !RemoteMediaPolicy.isNat64ProtectionVerified(),
+                    "Sub-TTL roam on JVM must clear NAT64 verification when ipv4only.arpa stops proving the network",
+                )
+            } finally {
+                client.close()
+            }
+        } finally {
+            resetNat64RefreshStateForTest()
+            RemoteMediaPolicy.clearNat64Prefixes()
+        }
+    }
 }

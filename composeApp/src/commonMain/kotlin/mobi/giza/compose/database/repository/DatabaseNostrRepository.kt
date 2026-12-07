@@ -828,7 +828,8 @@ class DatabaseNostrRepository(
         if (marmotCommitResult.confirmedAt != null) {
             if (marmotCommitResult.rejectedObligationBytes != null) {
                 database.marmotEngine.replayConfirmedSideEffects(
-                    marmotCommitResult.rejectedObligationBytes
+                    obligationBytes = marmotCommitResult.rejectedObligationBytes,
+                    commitEventId = marmotCommitResult.id,
                 )
             }
             return CommitInstallState.INSTALLED to marmotCommitResult
@@ -846,7 +847,10 @@ class DatabaseNostrRepository(
         //    retained-snapshot recovery or legacy receipt evidence.
         val obligationId = marmotCommitResult.obligationId
         if (obligationId != null) {
-            val pendingBytes = database.marmotEngine.pendingObligationBytes(obligationId)
+            val pendingBytes = database.marmotEngine.pendingObligationBytes(
+                obligationId = obligationId,
+                commitEventId = marmotCommitResult.id,
+            )
             if (pendingBytes != null) {
                 if (marmotCommitResult.rejectedObligationBytes == null) {
                     database.withMonotonicStateAdvance {
@@ -858,7 +862,10 @@ class DatabaseNostrRepository(
                         )
                     }
                 }
-                val outcome = database.marmotEngine.confirmPublished(obligationId)
+                val outcome = database.marmotEngine.confirmPublished(
+                    obligationId = obligationId,
+                    commitEventId = marmotCommitResult.id,
+                )
                 if (outcome == mobi.giza.compose.managers.MarmotEngine.CommitApplyOutcome.NOT_APPLICABLE) {
                     val refreshed = database.marmotCommitResultDao().getMarmotCommitRequestById(nostrEventId)
                         ?: marmotCommitResult
@@ -876,7 +883,8 @@ class DatabaseNostrRepository(
             //    GroupContext instead of bypassing installation.
             if (marmotCommitResult.rejectedObligationBytes != null) {
                 val outcome = database.marmotEngine.recoverRejectedCommit(
-                    marmotCommitResult.rejectedObligationBytes
+                    obligationBytes = marmotCommitResult.rejectedObligationBytes,
+                    commitEventId = marmotCommitResult.id,
                 )
                 if (outcome == mobi.giza.compose.managers.MarmotEngine.CommitApplyOutcome.NOT_APPLICABLE) {
                     val refreshed = database.marmotCommitResultDao().getMarmotCommitRequestById(nostrEventId)

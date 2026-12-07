@@ -331,6 +331,7 @@ object GovernanceManager {
         val commitRow = checkNotNull(database.marmotCommitResultDao().getMarmotCommitRequestById(currentProposal.commitEventId)) {
             "The proposed commit's parts are missing"
         }
+        val pendingState = MlsGroupState.decodeTls(currentProposal.pendingStateHex.hexToByteArray())
         val commitEvent = Event.fromJson(currentProposal.commitEventJson).let {
             GroupEvent(it.id, it.pubKey, it.createdAt, it.tags, it.content, it.sig)
         }
@@ -339,6 +340,7 @@ object GovernanceManager {
                 priorState = priorState,
                 framedCommitBytes = commitRow.framedCommitBytes,
                 preCommitExporterSecret = commitRow.preCommitExporterSecret,
+                pendingState = pendingState,
             )
         ) {
             commitRow.framedCommitBytes
@@ -358,6 +360,7 @@ object GovernanceManager {
                     priorState = priorState,
                     framedCommitBytes = candidate,
                     preCommitExporterSecret = commitRow.preCommitExporterSecret,
+                    pendingState = pendingState,
                 )
             }
             if (recovered == null) {
