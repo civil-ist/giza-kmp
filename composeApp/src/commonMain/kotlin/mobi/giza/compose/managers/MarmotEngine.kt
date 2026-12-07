@@ -116,12 +116,72 @@ class MarmotEngine(
      */
     private val stateTransitionMutex = Mutex()
 
+    /**
+     * Serializes post-commit side effects (`applyConfirmedCommitSideEffects` and follow-up step
+     * execution) strictly BEFORE [withStateTransitionLock] (`broadcastStatusMutex ->
+     * sideEffectsMutex -> Room writer -> stateTransitionMutex -> stateEpochMutex`) so direct
+     * concurrent `replayConfirmedSideEffects` calls are single-flight.
+     */
+    private val sideEffectsMutex = Mutex()
+
     private suspend fun <T> withStateTransitionLock(block: suspend () -> T): T =
         database.useWriterConnection {
             stateTransitionMutex.withLock {
                 block()
             }
         }
+
+    private suspend fun <T> withStateTransitionLockContext(block: suspend (inOuterTx: Boolean) -> T): T =
+        database.useWriterConnection { transactor ->
+            stateTransitionMutex.withLock {
+                block(transactor.inTransaction())
+            }
+        }
+
+    /**
+     * Reconciles `gate`'s in-memory pending obligations against the committed durable
+     * `MarmotPublishObligation` table whenever no outer SQLite transaction is active.
+     *
+     * If an outer Room `@Transaction` failed at `COMMIT` after `prepareGatedCommit` returned,
+     * SQLite rolled back the obligation row while `gate`'s in-memory map retained it; dropping
+     * any in-memory obligation absent from committed SQLite keeps the room un-wedged.
+     */
+    private suspend fun reconcilePendingGateWithStoreLocked(inOuterTx: Boolean) {
+        if (inOuterTx) return
+        val pendingInMemory = gate.allPending()
+        if (pendingInMemory.isEmpty()) return
+        val durableIds = database.marmotPublishObligationDao().getAll().mapTo(HashSet()) { it.obligationId }
+        for (ob in pendingInMemory) {
+            if (ob.obligationId !in durableIds) {
+                logger.w("Dropping rolled-back in-memory publish obligation ${ob.obligationId.take(8)}… for ${ob.groupId.take(8)}… absent from durable store")
+                cancelFollowUp(ob.obligationId)
+                gate.resolve(ob.obligationId, PublishOutcome.FAILED)
+            }
+        }
+    }
+
+    /** Public reconciliation entry point invoked after an outer Room `@Transaction` fails. */
+    suspend fun reconcileGateWithStore() {
+        ensureRestored()
+        withStateTransitionLockContext { inOuterTx ->
+            reconcilePendingGateWithStoreLocked(inOuterTx)
+        }
+    }
+
+    /**
+     * Store-consistent wrapper around `gate.canPrepareLocalCommit`: reconciles any in-memory
+     * obligation whose outer SQLite transaction rolled back on `COMMIT` before reporting status.
+     */
+    suspend fun canPrepareLocalCommit(
+        routingId: HexKey,
+        ignoringGate: LocalOutboundGate? = null,
+    ): Boolean {
+        ensureRestored()
+        return withStateTransitionLockContext { inOuterTx ->
+            reconcilePendingGateWithStoreLocked(inOuterTx)
+            gate.canPrepareLocalCommit(routingId, ignoringGate = ignoringGate)
+        }
+    }
 
     enum class CommitApplyOutcome {
         /** Installed `pendingState` as the live group state and ran post-commit follow-through. */
@@ -300,7 +360,8 @@ class MarmotEngine(
         stage: suspend (MlsGroupManager, HexKey) -> MlsGroupManager.StagedCommit,
     ): Pair<CommitResult, HexKey?> {
         ensureRestored()
-        return withStateTransitionLock {
+        return withStateTransitionLockContext { inOuterTx ->
+            reconcilePendingGateWithStoreLocked(inOuterTx)
             groupFor(routingId)
                 ?: throw MarmotMissingChatGroupException("No live group for $routingId")
             if (!inbound.convergenceStatus(routingId).allowsOutboundWork) {
@@ -322,8 +383,8 @@ class MarmotEngine(
                 staged.result to null
             } else {
                 var preparedObligationId: HexKey? = null
-                try {
-                    val result = database.withMonotonicStateAdvance {
+                val result = try {
+                    database.withMonotonicStateAdvance {
                         val obligation = gate.prepare(
                             groupId = routingId,
                             staged = staged,
@@ -334,19 +395,34 @@ class MarmotEngine(
                         persistInTransaction?.invoke(staged.result, obligation.obligationId)
                         staged.result to obligation.obligationId
                     }
-                    if (onConfirmed != null) {
-                        registerFollowUp(result.second, onConfirmed)
-                    }
-                    result
                 } catch (t: Throwable) {
                     preparedObligationId?.let { id ->
-                        cancelFollowUp(id)
                         withContext(NonCancellable) {
-                            runCatching { gate.resolve(id, PublishOutcome.FAILED) }
+                            // Distinguish pre-commit SQLite rollback from post-commit platform
+                            // state-epoch finalization failure: if the obligation row is already
+                            // committed in SQLite (outside an outer tx), NEVER delete it — preserve
+                            // the gate and bind onConfirmed so relay acceptance stays resumable.
+                            val committedInDb = !inOuterTx && runCatching {
+                                database.marmotPublishObligationDao().getAll().any { it.obligationId == id }
+                            }.getOrDefault(false)
+                            if (committedInDb) {
+                                if (onConfirmed != null) {
+                                    registerFollowUp(id, onConfirmed)
+                                }
+                            } else {
+                                cancelFollowUp(id)
+                                runCatching { gate.resolve(id, PublishOutcome.FAILED) }
+                            }
                         }
                     }
                     throw t
                 }
+                if (onConfirmed != null) {
+                    withContext(NonCancellable) {
+                        registerFollowUp(result.second, onConfirmed)
+                    }
+                }
+                result
             }
         }
     }
@@ -354,12 +430,13 @@ class MarmotEngine(
     /**
      * Atomically verifies live group context matches [staged.priorState], builds the carrier
      * application event, raises the publish gate, executes [persistInTransaction] in the same
-     * SQLite transaction (rolling back both durable rows and in-memory gate state on failure),
+     * SQLite transaction (rolling back both durable rows and in-memory gate state on pre-commit
+     * failure, while preserving committed obligations on post-commit platform finalization failure),
      * and binds any [onConfirmed] callback strictly to the resulting `obligationId` under
      * [withStateTransitionLock].
      *
-     * Returns `null` without side effects when [shouldPrepare] evaluates to `false` inside the
-     * transaction (for example when a concurrent retry already transitioned the proposal).
+     * Returns `null` without side effects when [shouldPrepare] evaluates to `false` under
+     * [withStateTransitionLock] (for example when a concurrent retry already transitioned the proposal).
      */
     suspend fun prepareEnvelopeObligation(
         routingId: HexKey,
@@ -371,7 +448,11 @@ class MarmotEngine(
         persistInTransaction: (suspend (GroupEvent, MarmotPublishObligation) -> Unit)? = null,
     ): Pair<GroupEvent, MarmotPublishObligation>? {
         ensureRestored()
-        return withStateTransitionLock {
+        return withStateTransitionLockContext { inOuterTx ->
+            reconcilePendingGateWithStoreLocked(inOuterTx)
+            if (shouldPrepare != null && !shouldPrepare()) {
+                return@withStateTransitionLockContext null
+            }
             val group = groupFor(routingId)
                 ?: throw MarmotMissingChatGroupException("No live group for $routingId")
             if (!inbound.convergenceStatus(routingId).allowsOutboundWork) {
@@ -392,8 +473,8 @@ class MarmotEngine(
                 )
             }
             var preparedObligationId: HexKey? = null
-            try {
-                val prepared = database.withMonotonicStateAdvance(shouldAdvance = { it != null }) {
+            val prepared = try {
+                database.withMonotonicStateAdvance(shouldAdvance = { it != null }) {
                     if (shouldPrepare != null && !shouldPrepare()) {
                         return@withMonotonicStateAdvance null
                     }
@@ -408,19 +489,30 @@ class MarmotEngine(
                     persistInTransaction?.invoke(carrier, obligation)
                     carrier to obligation
                 }
-                if (prepared != null && onConfirmed != null) {
-                    registerFollowUp(prepared.second.obligationId, onConfirmed)
-                }
-                prepared
             } catch (t: Throwable) {
                 preparedObligationId?.let { id ->
-                    cancelFollowUp(id)
                     withContext(NonCancellable) {
-                        runCatching { gate.resolve(id, PublishOutcome.FAILED) }
+                        val committedInDb = !inOuterTx && runCatching {
+                            database.marmotPublishObligationDao().getAll().any { it.obligationId == id }
+                        }.getOrDefault(false)
+                        if (committedInDb) {
+                            if (onConfirmed != null) {
+                                registerFollowUp(id, onConfirmed)
+                            }
+                        } else {
+                            cancelFollowUp(id)
+                            runCatching { gate.resolve(id, PublishOutcome.FAILED) }
+                        }
                     }
                 }
                 throw t
             }
+            if (prepared != null && onConfirmed != null) {
+                withContext(NonCancellable) {
+                    registerFollowUp(prepared.second.obligationId, onConfirmed)
+                }
+            }
+            prepared
         }
     }
 
@@ -435,9 +527,10 @@ class MarmotEngine(
      */
     suspend fun confirmPublished(obligationId: HexKey): CommitApplyOutcome {
         ensureRestored()
-        val (outcome, confirmedObligation) = withStateTransitionLock {
+        val (outcome, confirmedObligation) = withStateTransitionLockContext { inOuterTx ->
+            reconcilePendingGateWithStoreLocked(inOuterTx)
             val obligation = gate.allPending().firstOrNull { it.obligationId == obligationId }
-                ?: return@withStateTransitionLock (CommitApplyOutcome.NOT_APPLICABLE to null)
+                ?: return@withStateTransitionLockContext (CommitApplyOutcome.NOT_APPLICABLE to null)
             val group = groupFor(obligation.groupId)
             val liveContextBytes = group?.saveState()?.groupContext?.toTlsBytes()
             val pendingContextBytes = obligation.pendingState.groupContext.toTlsBytes()
@@ -457,7 +550,7 @@ class MarmotEngine(
                     sourceEpoch = obligation.priorState.groupContext.epoch,
                     preState = obligation.priorState,
                 )
-                return@withStateTransitionLock (CommitApplyOutcome.ALREADY_APPLIED to obligation)
+                return@withStateTransitionLockContext (CommitApplyOutcome.ALREADY_APPLIED to obligation)
             }
 
             if (liveContextBytes == null || !liveContextBytes.contentEquals(priorContextBytes)) {
@@ -470,7 +563,7 @@ class MarmotEngine(
                     "Refusing stale confirmPublished for ${obligationId.take(8)}… on ${obligation.groupId.take(8)}…: " +
                         "live GroupContext (epoch=${group?.epoch}) does not match priorState (epoch=${obligation.priorState.groupContext.epoch})"
                 )
-                return@withStateTransitionLock (CommitApplyOutcome.NOT_APPLICABLE to null)
+                return@withStateTransitionLockContext (CommitApplyOutcome.NOT_APPLICABLE to null)
             }
 
             database.withMonotonicStateAdvance {
@@ -500,7 +593,10 @@ class MarmotEngine(
     /** Returns the TLS-encoded pending [MarmotPublishObligation] bytes for [obligationId], if still pending. */
     suspend fun pendingObligationBytes(obligationId: HexKey): ByteArray? {
         ensureRestored()
-        return gate.allPending().firstOrNull { it.obligationId == obligationId }?.encodeTls()
+        return withStateTransitionLockContext { inOuterTx ->
+            reconcilePendingGateWithStoreLocked(inOuterTx)
+            gate.allPending().firstOrNull { it.obligationId == obligationId }?.encodeTls()
+        }
     }
 
     /**
@@ -562,8 +658,9 @@ class MarmotEngine(
             .getOrNull()
             ?: return CommitApplyOutcome.NOT_APPLICABLE
 
-        val outcome: CommitApplyOutcome = withStateTransitionLock {
-            val group = groupFor(obligation.groupId) ?: return@withStateTransitionLock CommitApplyOutcome.NOT_APPLICABLE
+        val outcome: CommitApplyOutcome = withStateTransitionLockContext { inOuterTx ->
+            reconcilePendingGateWithStoreLocked(inOuterTx)
+            val group = groupFor(obligation.groupId) ?: return@withStateTransitionLockContext CommitApplyOutcome.NOT_APPLICABLE
             val liveContextBytes = group.saveState().groupContext.toTlsBytes()
             val pendingContextBytes = obligation.pendingState.groupContext.toTlsBytes()
 
@@ -581,7 +678,7 @@ class MarmotEngine(
                     sourceEpoch = obligation.priorState.groupContext.epoch,
                     preState = obligation.priorState,
                 )
-                return@withStateTransitionLock CommitApplyOutcome.ALREADY_APPLIED
+                return@withStateTransitionLockContext CommitApplyOutcome.ALREADY_APPLIED
             }
 
             // Require exact full GroupContext match (version, cipherSuite, groupId, epoch,
@@ -593,7 +690,7 @@ class MarmotEngine(
                     "Cannot recover rejected commit ${obligation.obligationId.take(8)}… for ${obligation.groupId.take(8)}…: " +
                         "live GroupContext (epoch=${group.epoch}) does not match priorState (epoch=${obligation.priorState.groupContext.epoch})"
                 )
-                return@withStateTransitionLock CommitApplyOutcome.NOT_APPLICABLE
+                return@withStateTransitionLockContext CommitApplyOutcome.NOT_APPLICABLE
             }
 
             val conflictingPending = gate.pendingFor(obligation.groupId)
@@ -649,18 +746,18 @@ class MarmotEngine(
     private suspend fun applyConfirmedCommitSideEffects(
         obligation: MarmotPublishObligation,
         allowFollowUp: Boolean,
-    ) {
+    ) = sideEffectsMutex.withLock {
         // The room follows the state it just gained -- a member removed, a group
         // disbanded -- without a caption for what this device asked for itself,
         // which was written when it asked. A disband that has a step left takes it.
         // Note: rejectedObligationBytes is scrubbed by DatabaseNostrRepository strictly AFTER
         // all post-commit follow-through (including Welcome delivery) succeeds so crashes are
         // resumable (M9). Likewise, any follow-up bound to obligation.obligationId is removed
-        // and executed ONLY AFTER room lookup, membership reconciliation, and continueDisband
+        // ONLY AFTER room lookup, membership reconciliation, continueDisband, and step() itself
         // succeed so a transient failure never drops the required second step.
         val chatRoomId = database.marmotRoutingDao().chatRoomIdFor(obligation.groupId)
-        val localChatRoom = database.chatRoomDao().findChatRoomById(chatRoomId) ?: return
-        val group = groupManager.getGroup(obligation.groupId) ?: return
+        val localChatRoom = database.chatRoomDao().findChatRoomById(chatRoomId) ?: return@withLock
+        val group = groupManager.getGroup(obligation.groupId) ?: return@withLock
         val priorIncarnations = runCatching {
             PromotionManager.allMemberIncarnations(MlsGroup.restore(obligation.priorState))
         }.getOrNull()
@@ -685,7 +782,9 @@ class MarmotEngine(
                     logger.w("The step after ${obligation.groupId.take(8)}…'s commit failed; retaining follow-up for retry: ${t.message}")
                     throw t
                 }
-                completeFollowUpForObligation(obligation.obligationId, step)
+                withContext(NonCancellable) {
+                    completeFollowUpForObligation(obligation.obligationId, step)
+                }
             }
         }
     }
@@ -701,8 +800,9 @@ class MarmotEngine(
      */
     suspend fun discardRejected(obligationId: HexKey): Boolean {
         ensureRestored()
-        return withStateTransitionLock {
-            val obligation = gate.allPending().firstOrNull { it.obligationId == obligationId } ?: return@withStateTransitionLock false
+        return withStateTransitionLockContext { inOuterTx ->
+            reconcilePendingGateWithStoreLocked(inOuterTx)
+            val obligation = gate.allPending().firstOrNull { it.obligationId == obligationId } ?: return@withStateTransitionLockContext false
             gate.resolve(obligationId, PublishOutcome.FAILED)
             cancelFollowUp(obligationId)
             logger.w("Commit ${obligationId.take(8)}… discarded; ${obligation.groupId.take(8)}… stays at epoch ${obligation.priorState.groupContext.epoch}")

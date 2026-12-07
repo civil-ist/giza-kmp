@@ -1535,5 +1535,64 @@ class BroadcastReceiptReconciliationJvmTest {
             database.giftWrapPayloadDao().getAllGiftWrapUnsigned().count { it.chatRoomId == mlsRoomId && it.kind == 444 },
             "Uninstalled obligation-bearing commit with bare legacy receipt must NOT queue Welcome",
         )
+
+        // 4. Round 8 P1 #3: Established AddMember (both direct inviteMemberToChatRoom and batched
+        //    addMembersToChatRoom) must roll back durable obligation + in-memory gate + partial
+        //    rows when BroadcastNostrEventRequest insert fails.
+        val grace = KeyPair()
+        val gracePub = grace.pubKey.toHexKey()
+        val heidi = KeyPair()
+        val heidiPub = heidi.pubKey.toHexKey()
+        val requestsBeforeAddFail = database.broadcastNostrEventRequestDao().getAllBroadcastNostrEventRequests().size
+        database.useWriterConnection { conn ->
+            conn.usePrepared(
+                "CREATE TEMP TRIGGER fail_add_member_broadcast " +
+                    "BEFORE INSERT ON BroadcastNostrEventRequest " +
+                    "BEGIN SELECT RAISE(ABORT, 'simulated-add-member-broadcast-failure'); END"
+            ) { it.step() }
+        }
+        try {
+            assertFailsWith<Throwable> {
+                database.marmotOutboundDao().inviteMemberToChatRoom(
+                    localChatRoom = database.chatRoomDao().findChatRoomById(mlsRoomId)!!,
+                    peerPublicKey = gracePub,
+                    peerKeyPackage = makePeerPackage(grace),
+                )
+            }
+            assertTrue(
+                database.marmotPublishObligationDao().getAll().isEmpty(),
+                "Direct established inviteMemberToChatRoom failure must roll back durable obligation",
+            )
+            assertTrue(
+                database.marmotEngine.gate.canPrepareLocalCommit(routingId),
+                "Direct established inviteMemberToChatRoom failure must roll back in-memory gate",
+            )
+            assertEquals(
+                requestsBeforeAddFail,
+                database.broadcastNostrEventRequestDao().getAllBroadcastNostrEventRequests().size,
+            )
+
+            val notAdded = database.marmotOutboundDao().addMembersToChatRoom(
+                localChatRoom = database.chatRoomDao().findChatRoomById(mlsRoomId)!!,
+                peers = listOf(heidiPub to makePeerPackage(heidi)),
+            )
+            assertEquals(listOf(heidiPub), notAdded, "Batched addMembersToChatRoom must report failed invitee")
+            assertTrue(
+                database.marmotPublishObligationDao().getAll().isEmpty(),
+                "Batched addMembersToChatRoom failure must leave zero orphaned durable obligations",
+            )
+            assertTrue(
+                database.marmotEngine.gate.canPrepareLocalCommit(routingId),
+                "Batched addMembersToChatRoom failure must leave in-memory gate un-wedged",
+            )
+            assertEquals(
+                requestsBeforeAddFail,
+                database.broadcastNostrEventRequestDao().getAllBroadcastNostrEventRequests().size,
+            )
+        } finally {
+            database.useWriterConnection { conn ->
+                conn.usePrepared("DROP TRIGGER temp.fail_add_member_broadcast") { it.step() }
+            }
+        }
     }
 }

@@ -13,7 +13,7 @@ interface MarmotPublishObligationDao {
     suspend fun upsert(obligation: MarmotPublishObligation)
 
     @Query("DELETE FROM MarmotPublishObligation WHERE obligationId = :obligationId")
-    suspend fun delete(obligationId: HexKey)
+    suspend fun delete(obligationId: HexKey): Int
 
     @Query("SELECT * FROM MarmotPublishObligation")
     suspend fun getAll(): List<MarmotPublishObligation>

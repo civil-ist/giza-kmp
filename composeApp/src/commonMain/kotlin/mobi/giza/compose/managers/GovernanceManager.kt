@@ -129,7 +129,7 @@ object GovernanceManager {
         engine.awaitSettled(routingId)
         val live = engine.groupFor(routingId) ?: throw MarmotMissingChatGroupException("No live group for $roomId")
         check(GovernanceGate.isGoverned(live)) { "This group's changes do not need its signature" }
-        if (!engine.gate.canPrepareLocalCommit(routingId)) {
+        if (!engine.canPrepareLocalCommit(routingId)) {
             throw MarmotCommitPendingException("An earlier change to this room is still waiting for a relay to accept it; try again in a moment")
         }
 
@@ -306,17 +306,29 @@ object GovernanceManager {
     ) {
         val engine = database.marmotEngine
         val routingId = proposal.routingId
-        val room = database.chatRoomDao().findChatRoomById(proposal.chatRoomId) ?: return
+        val currentProposal = database.governanceProposalDao().getById(proposal.id) ?: return
+        if (currentProposal.stage != GovernanceProposalStage.SIGNING) return
+        val room = database.chatRoomDao().findChatRoomById(currentProposal.chatRoomId) ?: return
         val me = room.chatRoom.userPublicKey
         engine.awaitSettled(routingId)
         val live = engine.groupFor(routingId) ?: return
-        if (live.epoch != proposal.epoch || !engine.gate.canPrepareLocalCommit(routingId)) {
-            database.governanceProposalDao().upsert(proposal.copy(stage = GovernanceProposalStage.STALE, updatedAt = Clock.System.now()))
-            announce(database, proposal.chatRoomId, me, "A change the group signed was overtaken by another before it could be sent. Propose it again")
+        val priorState = MlsGroupState.decodeTls(currentProposal.priorStateHex.hexToByteArray())
+        val liveContextMatchesPrior = live.saveState().groupContext.toTlsBytes()
+            .contentEquals(priorState.groupContext.toTlsBytes())
+        if (live.epoch != currentProposal.epoch || !liveContextMatchesPrior || !engine.canPrepareLocalCommit(routingId)) {
+            // Atomically transition ONLY SIGNING -> STALE so a racing retry observing the winner's
+            // newly-raised publish gate can NEVER regress PUBLISHED/APPLIED/DONE back to STALE.
+            val markedStale = database.governanceProposalDao().markStaleIfSigning(
+                id = currentProposal.id,
+                updatedAt = Clock.System.now(),
+            ) > 0
+            if (markedStale) {
+                announce(database, currentProposal.chatRoomId, me, "A change the group signed was overtaken by another before it could be sent. Propose it again")
+            }
             return
         }
 
-        val commitRow = checkNotNull(database.marmotCommitResultDao().getMarmotCommitRequestById(proposal.commitEventId)) {
+        val commitRow = checkNotNull(database.marmotCommitResultDao().getMarmotCommitRequestById(currentProposal.commitEventId)) {
             "The proposed commit's parts are missing"
         }
         val result = CommitResult(
@@ -328,11 +340,11 @@ object GovernanceManager {
         )
         val staged = MlsGroupManager.StagedCommit(
             result,
-            MlsGroupState.decodeTls(proposal.priorStateHex.hexToByteArray()),
-            MlsGroupState.decodeTls(proposal.pendingStateHex.hexToByteArray()),
+            priorState,
+            MlsGroupState.decodeTls(currentProposal.pendingStateHex.hexToByteArray()),
         )
 
-        val commitEvent = Event.fromJson(proposal.commitEventJson).let {
+        val commitEvent = Event.fromJson(currentProposal.commitEventJson).let {
             GroupEvent(it.id, it.pubKey, it.createdAt, it.tags, it.content, it.sig)
         }
         // When a relay accepts it, the change is the group's: what has to follow it
@@ -341,7 +353,7 @@ object GovernanceManager {
         // prepareEnvelopeObligation so acceptance cannot overtake it and no other operation
         // on the room can overwrite or cancel it; a restart in between is caught there too.
         val markAppliedOnConfirmed: suspend () -> Unit = {
-            database.governanceProposalDao().getById(proposal.id)?.let { current ->
+            database.governanceProposalDao().getById(currentProposal.id)?.let { current ->
                 if (current.stage == GovernanceProposalStage.PUBLISHED) {
                     database.governanceProposalDao().upsert(current.copy(stage = GovernanceProposalStage.APPLIED, updatedAt = Clock.System.now()))
                 }
@@ -349,7 +361,7 @@ object GovernanceManager {
         }
         sendEnvelope(
             database = database,
-            chatRoomId = proposal.chatRoomId,
+            chatRoomId = currentProposal.chatRoomId,
             routingId = routingId,
             me = me,
             staged = staged,
@@ -357,14 +369,14 @@ object GovernanceManager {
             commitRow = commitRow,
             carrierKind = GovernanceCarrierEvent.KIND,
             carrierContent = signed.toJson(),
-            carrierTags = GovernanceCarrierEvent.assembleTags(proposal.chatRoomId),
+            carrierTags = GovernanceCarrierEvent.assembleTags(currentProposal.chatRoomId),
             relays = relays,
             onConfirmed = markAppliedOnConfirmed,
             shouldPrepare = {
-                database.governanceProposalDao().getById(proposal.id)?.stage == GovernanceProposalStage.SIGNING
+                database.governanceProposalDao().getById(currentProposal.id)?.stage == GovernanceProposalStage.SIGNING
             },
             beforeCommit = {
-                val current = database.governanceProposalDao().getById(proposal.id) ?: proposal
+                val current = database.governanceProposalDao().getById(currentProposal.id) ?: currentProposal
                 database.governanceProposalDao().upsert(
                     current.copy(stage = GovernanceProposalStage.PUBLISHED, updatedAt = Clock.System.now())
                 )
@@ -385,7 +397,7 @@ object GovernanceManager {
         val engine = database.marmotEngine
         val routingId = localChatRoom.routingId
         val me = localChatRoom.chatRoom.userPublicKey
-        if (!engine.groupManager.hasPendingProposals(routingId) || !engine.gate.canPrepareLocalCommit(routingId)) return
+        if (!engine.groupManager.hasPendingProposals(routingId) || !engine.canPrepareLocalCommit(routingId)) return
         engine.awaitSettled(routingId)
         val live = engine.groupFor(routingId) ?: return
         val prepared = prepare(live, routingId) { }

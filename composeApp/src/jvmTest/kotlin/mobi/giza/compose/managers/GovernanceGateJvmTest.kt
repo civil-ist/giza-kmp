@@ -1568,6 +1568,28 @@ class GovernanceGateJvmTest {
         GovernanceManager.retryPendingSigned(db)
         assertEquals(requestsAfterRetry, db.broadcastNostrEventRequestDao().getAllBroadcastNostrEventRequests().size)
 
+        // Calling publish() directly with the stale SIGNING snapshot while the winner's publish
+        // gate is raised MUST NOT regress PUBLISHED -> STALE or post a bogus "overtaken" line.
+        val staleAnnouncementsBefore = db.chatMessageDao().getChatMessagesByChatRoomId(roomId)
+            .count { it.chatMessage.content.contains("overtaken", ignoreCase = true) }
+        GovernanceManager.publish(db, proposal, signed)
+        assertEquals(
+            mobi.giza.compose.database.model.GovernanceProposalStage.PUBLISHED,
+            db.governanceProposalDao().getById(proposal.id)?.stage,
+            "Duplicate publish() with stale SIGNING snapshot must NOT regress PUBLISHED to STALE",
+        )
+        assertEquals(
+            0,
+            db.governanceProposalDao().markStaleIfSigning(proposal.id, kotlin.time.Clock.System.now()),
+            "Conditional SIGNING -> STALE update must be a no-op once PUBLISHED",
+        )
+        assertEquals(
+            staleAnnouncementsBefore,
+            db.chatMessageDao().getChatMessagesByChatRoomId(roomId)
+                .count { it.chatMessage.content.contains("overtaken", ignoreCase = true) },
+            "Duplicate publish() must not emit a bogus overtaken announcement",
+        )
+
         // Relay OK confirms the carrier, installs the commit, and runs markAppliedOnConfirmed -> APPLIED.
         lastCarrier()
         assertEquals(epoch + 1, appGroup().epoch)

@@ -3,6 +3,7 @@ package mobi.giza.compose.database.dao
 import androidx.room3.Dao
 import androidx.room3.Query
 import androidx.room3.Upsert
+import kotlin.time.Instant
 import mobi.giza.compose.database.model.GovernanceProposal
 
 /** Changes this device proposed to a governed room (docs/member-admin-promotion.md, Phase 5). */
@@ -19,6 +20,12 @@ interface GovernanceProposalDao {
 
     @Upsert
     suspend fun upsert(proposal: GovernanceProposal)
+
+    @Query(
+        "UPDATE GovernanceProposal SET stage = 'STALE', updatedAt = :updatedAt " +
+            "WHERE id = :id AND stage = 'SIGNING'"
+    )
+    suspend fun markStaleIfSigning(id: String, updatedAt: Instant): Int
 
     @Query("SELECT * FROM GovernanceProposal ORDER BY createdAt ASC")
     fun observeAll(): kotlinx.coroutines.flow.Flow<List<GovernanceProposal>>
