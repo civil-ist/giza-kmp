@@ -82,6 +82,9 @@ class DatabaseSecretCipherHolder(
     private var pendingFlushFailure: Boolean = false
 
     @Volatile
+    private var pendingVerifiedScrubAndVacuumBeforeFinalize: Boolean = false
+
+    @Volatile
     var lastAmbiguousRecoveryReport: AmbiguousEpochRecoveryReport? = null
         private set
 
@@ -155,6 +158,7 @@ class DatabaseSecretCipherHolder(
         committedStateEpoch = 0L
         stagedStateEpoch = null
         pendingFlushFailure = false
+        pendingVerifiedScrubAndVacuumBeforeFinalize = false
         lastAmbiguousRecoveryReport = null
         beforePlatformEpochCommitForTest = null
         cipher?.destroy()
@@ -162,36 +166,46 @@ class DatabaseSecretCipherHolder(
     }
 
     /**
-     * Verifies that the live `FrostSigningSession` table digest in SQLite matches the authenticated
-     * monotonic `DatabaseStateEpoch` row (anchored to `committedStateEpoch..stagedStateEpoch`),
-     * catching selective FROST row restoration, splicing, or deletion even when `DatabaseStateEpoch`
-     * was left untouched at the current epoch (H2 residual).
+     * Executes [block] AND verifies that the `FrostSigningSessionLedger` digest in that SAME SQLite
+     * MVCC snapshot matches the authenticated `DatabaseStateEpoch` row anchored to
+     * `committedStateEpoch..stagedStateEpoch`.
      *
-     * Lock-free on reader connections using an MVCC snapshot (`deferredTransaction`) bracketed by
-     * monotonic `committedStateEpoch` reads so readers can never AB-BA deadlock with writers holding
-     * `useWriterConnection -> stateEpochMutex`.
+     * Pinning one `deferredTransaction` on one reader connection (reading `DatabaseStateEpoch` and
+     * `FrostSigningSessionLedger` first so SQLite's `BEGIN DEFERRED` immediately acquires its WAL
+     * read-mark before [block] runs any DAO queries on the same connection) prevents a concurrent
+     * writer committing mid-read from splitting one DAO call or `Flow` emission across two
+     * snapshots (`T1` vs `T2`), while remaining completely lock-free with respect to writers.
      */
-    suspend fun verifyFrostStateBoundToCurrentEpoch(database: GizaDatabase) {
+    suspend fun <T> withAuthenticatedFrostReadSnapshot(
+        database: GizaDatabase,
+        block: suspend (DatabaseSecretCipher) -> T,
+    ): T {
         val activeNested = coroutineContext[ActiveMonotonicAdvanceContext]
         if (activeNested != null && activeNested.holder === this) {
             // Already authenticated on entry to the enclosing exclusive writer transaction.
-            return
+            return block(ensureReady(database))
         }
         val activeCipher = ensureReady(database)
         if (keySource !is DatabaseSecretKeySource.PlatformKeyStore) {
             val committedBefore = ephemeralCommittedFrostDigestHex
             val stagedBefore = ephemeralStagedFrostDigestHex
-            val actualHex = database.useReaderConnection { conn ->
+            val (result, actualHex) = database.useReaderConnection { conn ->
                 if (conn.inTransaction()) {
-                    DatabaseStateEpochAuth.computeFrostStateDigestHex(conn)
+                    val snapHex = DatabaseStateEpochAuth.computeFrostStateDigestHex(conn)
+                    val out = block(activeCipher)
+                    out to snapHex
                 } else {
                     conn.deferredTransaction {
-                        DatabaseStateEpochAuth.computeFrostStateDigestHex(conn)
+                        val snapHex = DatabaseStateEpochAuth.computeFrostStateDigestHex(conn)
+                        val out = block(activeCipher)
+                        out to snapHex
                     }
                 }
             }
-            val committedAfter = ephemeralCommittedFrostDigestHex
+            // Read staged BEFORE committed (reverse of writer's committed-then-null-staged order)
+            // so finalizing a concurrent advance can never hide the in-flight digest between reads.
             val stagedAfter = ephemeralStagedFrostDigestHex
+            val committedAfter = ephemeralCommittedFrostDigestHex
             val matches = actualHex == committedBefore ||
                 (stagedBefore != null && actualHex == stagedBefore) ||
                 actualHex == committedAfter ||
@@ -201,7 +215,7 @@ class DatabaseSecretCipherHolder(
                     "FROST signing session state replay or unauthenticated row mutation detected",
                 )
             }
-            return
+            return result
         }
 
         val currentAnchorId = anchorId
@@ -210,16 +224,27 @@ class DatabaseSecretCipherHolder(
         if (minEpoch < PlatformStateEpochSnapshot.INITIAL_EPOCH) {
             throw DatabaseStateRollbackException("Database monotonic state epoch is not initialized")
         }
-        val (dbRow, frostDigest) = database.useReaderConnection { conn ->
+        val (result, dbRow, frostDigest) = database.useReaderConnection { conn ->
             if (conn.inTransaction()) {
-                DatabaseStateEpochAuth.readRow(conn) to DatabaseStateEpochAuth.computeFrostStateDigest(conn)
+                val row = DatabaseStateEpochAuth.readRow(conn)
+                val digest = DatabaseStateEpochAuth.computeFrostStateDigest(conn)
+                val out = block(activeCipher)
+                Triple(out, row, digest)
             } else {
                 conn.deferredTransaction {
-                    DatabaseStateEpochAuth.readRow(conn) to DatabaseStateEpochAuth.computeFrostStateDigest(conn)
+                    val row = DatabaseStateEpochAuth.readRow(conn)
+                    val digest = DatabaseStateEpochAuth.computeFrostStateDigest(conn)
+                    val out = block(activeCipher)
+                    Triple(out, row, digest)
                 }
             }
         }
-        val maxEpoch = maxOf(committedStateEpoch, stagedStateEpoch ?: committedStateEpoch)
+        // Read stagedStateEpoch BEFORE committedStateEpoch (reverse of finalizePlatformEpochLocked's
+        // `committedStateEpoch = targetEpoch; stagedStateEpoch = null` write order) so a concurrent
+        // writer finalizing C+1 cannot produce a torn `(committed=C, staged=null)` upper bound.
+        val stagedAfter = stagedStateEpoch
+        val committedAfter = committedStateEpoch
+        val maxEpoch = maxOf(committedAfter, stagedAfter ?: committedAfter)
         if (dbRow == null) {
             throw DatabaseStateRollbackException("DatabaseStateEpoch row missing during FROST state verification")
         }
@@ -233,6 +258,17 @@ class DatabaseSecretCipherHolder(
                 "FROST signing session state does not match authenticated DatabaseStateEpoch (possible state replay)",
             )
         }
+        return result
+    }
+
+    /**
+     * Verifies that the live `FrostSigningSessionLedger` digest in SQLite matches the authenticated
+     * monotonic `DatabaseStateEpoch` row (anchored to `committedStateEpoch..stagedStateEpoch`),
+     * catching selective FROST row restoration, splicing, or deletion even when `DatabaseStateEpoch`
+     * was left untouched at the current epoch (H2 residual).
+     */
+    suspend fun verifyFrostStateBoundToCurrentEpoch(database: GizaDatabase) {
+        withAuthenticatedFrostReadSnapshot(database) { }
     }
 
     internal fun currentCommittedStateEpoch(): Long = committedStateEpoch
@@ -259,10 +295,16 @@ class DatabaseSecretCipherHolder(
     suspend fun <T> withMonotonicStateAdvance(
         database: GizaDatabase,
         shouldAdvance: (T) -> Boolean = { true },
+        requireVerifiedScrubBeforeFinalize: Boolean = false,
         block: suspend () -> T,
     ): T {
         val activeNested = coroutineContext[ActiveMonotonicAdvanceContext]
         if (activeNested != null && activeNested.holder === this) {
+            if (requireVerifiedScrubBeforeFinalize) {
+                throw DatabaseSecretKeyException(
+                    "Verified WAL+VACUUM scrub cannot execute inside a nested monotonic state advance",
+                )
+            }
             val out = block()
             if (shouldAdvance(out)) {
                 activeNested.advanceRequested = true
@@ -276,6 +318,11 @@ class DatabaseSecretCipherHolder(
             ?: throw DatabaseSecretKeyException("Database state epoch anchor is not initialized")
         return database.useWriterConnection { transactor ->
             val insideOuterTx = transactor.inTransaction()
+            if (insideOuterTx && requireVerifiedScrubBeforeFinalize) {
+                throw DatabaseSecretKeyException(
+                    "Verified WAL+VACUUM scrub cannot execute inside an enclosing database transaction",
+                )
+            }
             stateEpochMutex.withLock {
                 if (committedStateEpoch < PlatformStateEpochSnapshot.INITIAL_EPOCH) {
                     throw DatabaseStateRollbackException("Database monotonic state epoch is not initialized")
@@ -330,6 +377,9 @@ class DatabaseSecretCipherHolder(
                             ephemeralStagedFrostDigestHex = null
                             if (shouldAdvance(res) || advanceCtx.advanceRequested) {
                                 committedStateEpoch += 1L
+                            }
+                            if (requireVerifiedScrubBeforeFinalize) {
+                                verifyWalTruncateAndVacuumUnderWriterLock(transactor)
                             }
                             res
                         } catch (err: Throwable) {
@@ -485,6 +535,21 @@ class DatabaseSecretCipherHolder(
                     result
                 }
                 // Only reached after SQLite COMMIT succeeded without throwing.
+                if (requireVerifiedScrubBeforeFinalize) {
+                    // Keep platform in pending [C, C+1] (do NOT retire C) until verified WAL
+                    // truncation + VACUUM + WAL truncation complete. If an active reader blocks
+                    // truncation or the process crashes here, platform stays [C, C+1] with
+                    // dbEpoch == C+1 so both in-process retries and cold reopen (`verifyOrInitializeOnOpen`)
+                    // enforce verified WAL+VACUUM scrubbing before retiring C (M13 / Kimi-P1 #1).
+                    pendingVerifiedScrubAndVacuumBeforeFinalize = true
+                    try {
+                        verifyWalTruncateAndVacuumUnderWriterLock(transactor)
+                        pendingVerifiedScrubAndVacuumBeforeFinalize = false
+                    } catch (err: Throwable) {
+                        pendingFlushFailure = true
+                        throw err
+                    }
+                }
                 if (shouldFinalizeEpoch) {
                     finalizePlatformEpochLocked(
                         persistentSource = persistentSource,
@@ -495,6 +560,50 @@ class DatabaseSecretCipherHolder(
                 out
             }
         }
+    }
+
+    /**
+     * Runs `PRAGMA wal_checkpoint(TRUNCATE)` -> `VACUUM` -> `PRAGMA wal_checkpoint(TRUNCATE)` on
+     * [transactor] with bounded retries for transient concurrent-reader contention, throwing
+     * [DatabaseSecretKeyException] if un-truncated WAL frames remain or `VACUUM` is blocked.
+     */
+    private suspend fun verifyWalTruncateAndVacuumUnderWriterLock(
+        transactor: androidx.room3.Transactor,
+        maxAttempts: Int = 5,
+    ) {
+        suspend fun checkpointTruncateVerified(phase: String) {
+            val attempts = maxAttempts.coerceAtLeast(1)
+            for (attempt in 1..attempts) {
+                val truncated = transactor.usePrepared("PRAGMA wal_checkpoint(TRUNCATE)") { statement ->
+                    if (!statement.step()) {
+                        false
+                    } else {
+                        val busy = statement.getLong(0)
+                        val logFrames = statement.getLong(1)
+                        val checkpointedFrames = statement.getLong(2)
+                        busy == 0L && logFrames <= 0L && checkpointedFrames <= 0L
+                    }
+                }
+                if (truncated) return
+                if (attempt < attempts) {
+                    kotlinx.coroutines.delay(25L * attempt)
+                }
+            }
+            throw DatabaseSecretKeyException(
+                "Unable to guarantee WAL scrub during wipeData: wal_checkpoint(TRUNCATE) remained busy $phase",
+            )
+        }
+
+        checkpointTruncateVerified("before VACUUM")
+        try {
+            transactor.usePrepared("VACUUM") { it.step() }
+        } catch (err: Throwable) {
+            throw DatabaseSecretKeyException(
+                "Unable to guarantee database page compaction during wipeData: VACUUM failed (${err.message})",
+                err,
+            )
+        }
+        checkpointTruncateVerified("after VACUUM")
     }
 
     /**
@@ -598,6 +707,15 @@ class DatabaseSecretCipherHolder(
         }
         return when (dbRow.epoch) {
             staged -> {
+                if (pendingVerifiedScrubAndVacuumBeforeFinalize) {
+                    try {
+                        verifyWalTruncateAndVacuumUnderWriterLock(transactor)
+                        pendingVerifiedScrubAndVacuumBeforeFinalize = false
+                    } catch (err: Throwable) {
+                        pendingFlushFailure = true
+                        throw err
+                    }
+                }
                 finalizePlatformEpochLocked(
                     persistentSource = persistentSource,
                     currentAnchorId = currentAnchorId,
@@ -784,6 +902,7 @@ class DatabaseSecretCipherHolder(
                 }
                 stagedStateEpoch = null
                 pendingFlushFailure = false
+                pendingVerifiedScrubAndVacuumBeforeFinalize = false
                 initialized = true
             }
         } catch (err: DatabaseSecretKeyException) {

@@ -1477,4 +1477,162 @@ class BridgeValidationRemediationTest {
             dir.toFile().deleteRecursively()
         }
     }
+
+    @Test
+    fun historyStoreBackgroundTimerScrubsDeferredExpiredPlaintextWhileIdleAndClosePropagatesFlushErrors() {
+        val dir = Files.createTempDirectory("giza-history-idle-expiry-timer-test")
+        try {
+            val owner = "aa".repeat(32)
+            val sender = "bb".repeat(32)
+            val roomId = "dd".repeat(32)
+            val idleCanary = "IDLE_DEFERRED_DISAPPEARING_SECRET_887766"
+            val store = BridgeMessageHistoryStore(
+                stateDir = dir,
+                maxRooms = 16,
+                maxMessagesPerRoom = 500,
+                ownerPubkey = owner,
+                expiryCompactionCooldownSeconds = 1L,
+            )
+            try {
+                val baseNow = TimeUtils.now()
+                // 1. Seed a permanent message so the shard remains non-empty on disk.
+                assertTrue(
+                    store.record(
+                        BridgeStoredMessage(
+                            roomId = roomId,
+                            routingId = roomId,
+                            isDm = false,
+                            eventId = "30".padEnd(64, '1'),
+                            senderPubkey = sender,
+                            createdAt = baseNow - 10L,
+                            text = "permanent-anchor",
+                        ),
+                        nowEpochSec = baseNow,
+                    ),
+                )
+                // 2. Trigger an immediate expiry compaction at `baseNow` to start the 1s cooldown window.
+                assertTrue(
+                    store.record(
+                        BridgeStoredMessage(
+                            roomId = roomId,
+                            routingId = roomId,
+                            isDm = false,
+                            eventId = "31".padEnd(64, '1'),
+                            senderPubkey = sender,
+                            createdAt = baseNow - 1L,
+                            text = "first-short-ttl",
+                            expiresAt = baseNow + 1L,
+                        ),
+                        nowEpochSec = baseNow,
+                    ),
+                )
+                // Advance 1s to compact `first-short-ttl` and simultaneously append `idleCanary` (which expires 1s later,
+                // inside or right after the cooldown window), then leave the store COMPLETELY IDLE (zero record/query/flush calls!).
+                assertTrue(
+                    store.record(
+                        BridgeStoredMessage(
+                            roomId = roomId,
+                            routingId = roomId,
+                            isDm = false,
+                            eventId = "32".padEnd(64, '1'),
+                            senderPubkey = sender,
+                            createdAt = baseNow + 1L,
+                            text = idleCanary,
+                            expiresAt = baseNow + 2L,
+                        ),
+                        nowEpochSec = baseNow + 1L,
+                    ),
+                )
+
+                val shard = store.shardFileForRoom(roomId)
+                assertTrue(
+                    Files.readString(shard).contains(idleCanary),
+                    "Precondition: live disappearing message is appended to shard before expiry",
+                )
+
+                // Wait up to 4s with ZERO store calls: the background due-time timer must rewrite the shard
+                // and scrub `idleCanary` from disk automatically!
+                val deadlineMs = System.currentTimeMillis() + 4_500L
+                var scrubbedOnDisk = false
+                while (System.currentTimeMillis() < deadlineMs) {
+                    val diskText = runCatching { Files.readString(shard) }.getOrDefault("")
+                    if (diskText.contains("permanent-anchor") && !diskText.contains(idleCanary)) {
+                        scrubbedOnDisk = true
+                        break
+                    }
+                    Thread.sleep(100L)
+                }
+                assertTrue(
+                    scrubbedOnDisk,
+                    "Background compaction timer must scrub expired disappearing plaintext from .jsonl shard while daemon is idle",
+                )
+            } finally {
+                store.close()
+            }
+
+            // 3. Verify close() propagates compaction persistence errors instead of swallowing them.
+            val dirFail = dir.resolve("close-fail")
+            Files.createDirectories(dirFail)
+            val failingStore = BridgeMessageHistoryStore(
+                stateDir = dirFail,
+                ownerPubkey = owner,
+                expiryCompactionCooldownSeconds = 60L,
+            )
+            val t0 = 1_800_000_000L
+            assertTrue(
+                failingStore.record(
+                    BridgeStoredMessage(
+                        roomId = roomId,
+                        routingId = roomId,
+                        isDm = false,
+                        eventId = "40".padEnd(64, '2'),
+                        senderPubkey = sender,
+                        createdAt = t0,
+                        text = "keep",
+                    ),
+                    nowEpochSec = t0,
+                ),
+            )
+            assertTrue(
+                failingStore.record(
+                    BridgeStoredMessage(
+                        roomId = roomId,
+                        routingId = roomId,
+                        isDm = false,
+                        eventId = "41".padEnd(64, '2'),
+                        senderPubkey = sender,
+                        createdAt = t0 + 1L,
+                        text = "expiring-1",
+                        expiresAt = t0 + 2L,
+                    ),
+                    nowEpochSec = t0 + 1L,
+                ),
+            )
+            // First expiry compacts at t0 + 2 and starts the 60s cooldown; second expires inside cooldown (deferred!).
+            assertTrue(
+                failingStore.record(
+                    BridgeStoredMessage(
+                        roomId = roomId,
+                        routingId = roomId,
+                        isDm = false,
+                        eventId = "42".padEnd(64, '2'),
+                        senderPubkey = sender,
+                        createdAt = t0 + 2L,
+                        text = "expiring-2",
+                        expiresAt = t0 + 3L,
+                    ),
+                    nowEpochSec = t0 + 2L,
+                ),
+            )
+            failingStore.query(roomId = roomId, nowEpochSec = t0 + 4L)
+            failingStore.onBeforePersist = {
+                throw java.io.IOException("simulated-compaction-disk-error")
+            }
+            kotlin.test.assertFailsWith<java.io.IOException> {
+                failingStore.close()
+            }
+        } finally {
+            dir.toFile().deleteRecursively()
+        }
+    }
 }

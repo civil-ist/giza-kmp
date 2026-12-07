@@ -659,8 +659,14 @@ abstract class GizaDatabase: RoomDatabase() {
      */
     internal suspend fun <T> withMonotonicStateAdvance(
         shouldAdvance: (T) -> Boolean = { true },
+        requireVerifiedScrubBeforeFinalize: Boolean = false,
         block: suspend () -> T,
-    ): T = secretCipherHolder.withMonotonicStateAdvance(this, shouldAdvance, block)
+    ): T = secretCipherHolder.withMonotonicStateAdvance(
+        database = this,
+        shouldAdvance = shouldAdvance,
+        requireVerifiedScrubBeforeFinalize = requireVerifiedScrubBeforeFinalize,
+        block = block,
+    )
 
     /**
      * Finalizes any platform monotonic state-epoch commit deferred while executing inside an
@@ -938,15 +944,16 @@ abstract class GizaDatabase: RoomDatabase() {
 
     /**
      * Atomically deletes all user/protocol rows across every application table while advancing
-     * `DatabaseStateEpoch` monotonically (so pre-wipe database snapshots cannot be replayed
-     * against platform key storage), clears in-memory MLS group/engine caches, compacts freed
-     * pages via `VACUUM`, and verifies `PRAGMA wal_checkpoint(TRUNCATE)` completion (failing
-     * closed if active readers leave un-truncated WAL frames on disk, M13).
+     * `DatabaseStateEpoch` monotonically, clears in-memory MLS group/engine caches, and keeps the
+     * platform monotonic epoch in pending `[C, C+1]` (refusing to retire `C`) until
+     * `PRAGMA wal_checkpoint(TRUNCATE)` -> `VACUUM` -> `PRAGMA wal_checkpoint(TRUNCATE)` succeed
+     * under the writer/epoch locks — so neither an active reader blocking WAL truncation nor a
+     * mid-wipe crash can skip cold-open WAL+VACUUM scrubbing (M13).
      */
     suspend fun wipeData() {
         marmotEngineRef.exchange(null)?.cancelForWipe()
         mobi.giza.compose.managers.MlsGroupCache.clear()
-        withMonotonicStateAdvance {
+        withMonotonicStateAdvance(requireVerifiedScrubBeforeFinalize = true) {
             useWriterConnection { transactor ->
                 transactor.usePrepared("PRAGMA defer_foreign_keys = ON") { it.step() }
                 val tables = buildList {
@@ -968,20 +975,8 @@ abstract class GizaDatabase: RoomDatabase() {
                 }
             }
         }
+        pendingWalScrub = false
         marmotEngineRef.exchange(null)?.cancelForWipe()
         mobi.giza.compose.managers.MlsGroupCache.clear()
-        if (!scrubFreedPagesVerified()) {
-            throw mobi.giza.compose.security.DatabaseSecretKeyException(
-                "Unable to guarantee WAL scrub during wipeData: wal_checkpoint(TRUNCATE) remained busy before VACUUM",
-            )
-        }
-        useWriterConnection { transactor ->
-            transactor.usePrepared("VACUUM") { it.step() }
-        }
-        if (!scrubFreedPagesVerified()) {
-            throw mobi.giza.compose.security.DatabaseSecretKeyException(
-                "Unable to guarantee WAL scrub during wipeData: wal_checkpoint(TRUNCATE) remained busy after VACUUM",
-            )
-        }
     }
 }

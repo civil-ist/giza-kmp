@@ -26,6 +26,10 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
 import kotlin.time.Instant
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.builder.getRoomDatabase
@@ -541,4 +545,460 @@ class SecurityValidationWave3JvmTest {
             }
         }
     }
+
+    @Test
+    fun `GPT-P1 - concurrent FROST session and item writes interleaved with DAO reads and Flow observers never throw split-snapshot rollback errors`() =
+        runBlocking<Unit> {
+            val appDir = newDir("giza-wave3-frost-mvcc")
+            JvmKeyStore.unlock("wave3-mvcc-passphrase".toCharArray(), appDir)
+            val db = openPersistent(appDir)
+            try {
+                seedFrostSignerDevice(db)
+                val sessionCount = 6
+                val baseTime = Instant.fromEpochSeconds(1_700_050_000L)
+                for (i in 0 until sessionCount) {
+                    val sid = "mvcc-session-$i".padEnd(64, '0')
+                    db.frostSigningSessionDao().upsertSessionAndItems(
+                        session = FrostSigningSession(
+                            id = sid,
+                            chatRoomId = roomId,
+                            coordinatorPublicKey = alice,
+                            userPublicKey = alice,
+                            dkgSessionId = ceremonyId,
+                            threshold = 2,
+                            participantCount = 3,
+                            signerId = 1,
+                            stage = FrostSigningStage.COLLECTING_NONCES,
+                            createdAt = baseTime,
+                            updatedAt = baseTime,
+                        ),
+                        items = listOf(
+                            FrostSigningItem(
+                                sessionId = sid,
+                                itemIndex = 0,
+                                unsignedEventJson = """{"idx":$i}""",
+                                eventId = "f$i".padEnd(64, 'a'),
+                                nonceRandom = "${(i + 1).toString(16).padStart(2, '0')}".repeat(32),
+                            ),
+                        ),
+                    )
+                }
+
+                val targetSid = "mvcc-session-0".padEnd(64, '0')
+                val stopObservers = java.util.concurrent.atomic.AtomicBoolean(false)
+                val observedErrors = java.util.concurrent.ConcurrentLinkedQueue<Throwable>()
+
+                coroutineScope {
+                    val obs1 = launch(Dispatchers.Default) {
+                        try {
+                            db.frostSigningSessionDao().observeSessionById(targetSid).collect {
+                                if (stopObservers.get()) throw CancellationException()
+                            }
+                        } catch (_: CancellationException) {
+                        } catch (t: Throwable) {
+                            observedErrors.add(t)
+                        }
+                    }
+                    val obs2 = launch(Dispatchers.Default) {
+                        try {
+                            db.frostSigningSessionDao().observeSessionsForChatRoom(roomId).collect { list ->
+                                assertTrue(list.isNotEmpty())
+                                if (stopObservers.get()) throw CancellationException()
+                            }
+                        } catch (_: CancellationException) {
+                        } catch (t: Throwable) {
+                            observedErrors.add(t)
+                        }
+                    }
+                    val obs3 = launch(Dispatchers.Default) {
+                        try {
+                            db.frostSigningSessionDao().observeItems(targetSid).collect { items ->
+                                assertEquals(1, items.size)
+                                if (stopObservers.get()) throw CancellationException()
+                            }
+                        } catch (_: CancellationException) {
+                        } catch (t: Throwable) {
+                            observedErrors.add(t)
+                        }
+                    }
+
+                    // Hammer concurrent writers (both benign reseals and epoch-ratcheting partial-sign/complete transitions)
+                    // alongside 4 concurrent reader coroutines across all DAO read methods.
+                    val writerJob = launch(Dispatchers.Default) {
+                        for (round in 1..25) {
+                            for (i in 0 until sessionCount) {
+                                val sid = "mvcc-session-$i".padEnd(64, '0')
+                                val cur = assertNotNull(db.frostSigningSessionDao().getSessionById(sid))
+                                val ts = Instant.fromEpochSeconds(1_700_050_000L + round * 10L + i)
+                                if (round == 12 && i % 2 == 0) {
+                                    // Trigger genuine monotonic platform epoch ratchet mid-race!
+                                    val curItem = db.frostSigningSessionDao().getItems(sid).single()
+                                    db.frostSigningSessionDao().recordOwnPartialAndWipeSessionNonces(
+                                        session = cur.copy(
+                                            stage = FrostSigningStage.COLLECTING_PARTIAL_SIGNATURES,
+                                            signerIds = "1,2",
+                                            signApprovedAt = ts,
+                                            ownPartialSignedAt = ts,
+                                            updatedAt = ts,
+                                        ),
+                                        wipedItems = listOf(
+                                            curItem.copy(
+                                                nonceRandom = "",
+                                                aggregatedNonce = "02" + "11".repeat(32),
+                                            ),
+                                        ),
+                                        message = FrostSignerMessage(
+                                            sessionId = sid,
+                                            signerPublicKey = alice,
+                                            kind = FrostSigningEvents.PARTIAL_SIGNATURE,
+                                            payload = "partial",
+                                            createdAt = ts,
+                                        ),
+                                    )
+                                } else {
+                                    db.frostSigningSessionDao().upsert(
+                                        cur.copy(
+                                            resentAt = ts,
+                                            updatedAt = ts,
+                                        ),
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    val readerJobs = (0 until 4).map { readerIdx ->
+                        launch(Dispatchers.Default) {
+                            var iter = 0
+                            while (writerJob.isActive) {
+                                val sid = "mvcc-session-${(readerIdx + iter) % sessionCount}".padEnd(64, '0')
+                                assertNotNull(db.frostSigningSessionDao().getSessionById(sid))
+                                assertEquals(1, db.frostSigningSessionDao().getItems(sid).size)
+                                assertNotNull(db.frostSigningSessionDao().getItem(sid, 0))
+                                assertEquals(sessionCount, db.frostSigningSessionDao().getSessionsForChatRoom(roomId).size)
+                                assertEquals(sessionCount, db.frostSigningSessionDao().getSessionIdsForChatRoom(roomId).size)
+                                assertNotNull(db.frostSigningSessionDao().getLatestSessionForChatRoom(roomId))
+                                db.frostSigningSessionDao().getOpenUnansweredSessionsFor(alice)
+                                db.frostSigningSessionDao().getOpenSessionsForKey(ceremonyId)
+                                iter += 1
+                            }
+                        }
+                    }
+
+                    writerJob.join()
+                    readerJobs.forEach { it.join() }
+                    stopObservers.set(true)
+                    obs1.cancel()
+                    obs2.cancel()
+                    obs3.cancel()
+                    obs1.join()
+                    obs2.join()
+                    obs3.join()
+                }
+
+                assertTrue(
+                    observedErrors.isEmpty(),
+                    "Concurrent FROST Flow observers must never fail with false split-snapshot rollback errors, got: $observedErrors",
+                )
+            } finally {
+                db.close()
+            }
+        }
+
+    @Test
+    fun `Kimi-P1 1 - wipeData blocked by busy WAL reader leaves platform epoch pending and cold reopen enforces WAL and VACUUM scrub before retiring epoch`() =
+        runBlocking<Unit> {
+            val appDir = newDir("giza-wave3-wipe-busy-reader")
+            JvmKeyStore.unlock("wave3-busy-wipe-passphrase".toCharArray(), appDir)
+            val plaintextCanary = "BUSY_READER_WIPE_CANARY_9911223344"
+
+            val db = openPersistent(appDir)
+            var preWipeEpoch = 0L
+            var anchorId = ""
+            var rawReader: androidx.sqlite.SQLiteConnection? = null
+            try {
+                seedFrostSignerDevice(db)
+                db.chatMessageDao().upsert(
+                    ChatMessage(
+                        chatRoomId = roomId,
+                        senderPublicKey = alice,
+                        isUserMessage = true,
+                        giftWrapPayloadId = null,
+                        marmotGroupEventId = null,
+                        marmotInnerEventId = null,
+                        content = plaintextCanary,
+                        createdAt = Instant.fromEpochSeconds(1_700_000_999L),
+                    ),
+                )
+                // Force canary into main DB pages before opening a pinned WAL reader snapshot.
+                assertTrue(db.scrubFreedPagesVerified())
+                preWipeEpoch = db.secretCipherHolder.currentCommittedStateEpoch()
+                anchorId = assertNotNull(db.secretCipherHolder.currentAnchorIdForTest())
+
+                // Pin an older WAL read snapshot via a second raw SQLite connection holding an open read transaction.
+                rawReader = BundledSQLiteDriver().open(File(appDir, "aux.db").absolutePath)
+                rawReader.execSQL("BEGIN DEFERRED")
+                rawReader.prepare("SELECT COUNT(*) FROM `ChatMessage`").use { stmt ->
+                    assertTrue(stmt.step())
+                    assertEquals(1L, stmt.getLong(0))
+                }
+
+                // wipeData() deletes all rows & commits C+1 to SQLite, then MUST fail closed during
+                // wal_checkpoint(TRUNCATE) WITHOUT retiring platform epoch C!
+                assertFailsWith<DatabaseSecretKeyException> {
+                    db.wipeData()
+                }
+
+                val pendingSnapshot = assertNotNull(
+                    loadPlatformStateEpoch(anchorId, appDir.absolutePath.toPath(), KeyStoreNames.KEY_NO_AUTH),
+                )
+                assertEquals(
+                    preWipeEpoch,
+                    pendingSnapshot.committedEpoch,
+                    "Platform committedEpoch MUST stay at C while WAL scrub is blocked by a busy reader",
+                )
+                assertEquals(
+                    preWipeEpoch + 1L,
+                    pendingSnapshot.pendingEpoch,
+                    "Platform pendingEpoch MUST remain staged at [C, C+1] so cold reopen runs verified WAL+VACUUM scrub",
+                )
+            } finally {
+                runCatching { db.close() }
+            }
+
+            try {
+                // Simulate crash & cold reopen while the external reader STILL holds the old WAL frame open:
+                // reopen MUST ALSO fail closed without retiring C!
+                openPersistent(appDir).let { blockedReopen ->
+                    try {
+                        assertFailsWith<DatabaseSecretKeyException> {
+                            blockedReopen.chatRoomDao().findChatRoomById(roomId)
+                        }
+                    } finally {
+                        runCatching { blockedReopen.close() }
+                    }
+                }
+                val stillPending = assertNotNull(
+                    loadPlatformStateEpoch(anchorId, appDir.absolutePath.toPath(), KeyStoreNames.KEY_NO_AUTH),
+                )
+                assertEquals(preWipeEpoch + 1L, stillPending.pendingEpoch)
+            } finally {
+                runCatching { rawReader?.execSQL("COMMIT") }
+                runCatching { rawReader?.close() }
+            }
+
+            // Once the busy reader releases its WAL lock, cold reopen automatically completes
+            // checkpoint(TRUNCATE) -> VACUUM -> checkpoint(TRUNCATE), purges the canary from disk,
+            // and retires platform epoch C -> C+1!
+            openPersistent(appDir).let { cleanReopen ->
+                try {
+                    assertNull(cleanReopen.chatRoomDao().findChatRoomById(roomId))
+                    assertEquals(preWipeEpoch + 1L, cleanReopen.secretCipherHolder.currentCommittedStateEpoch())
+                } finally {
+                    cleanReopen.close()
+                }
+            }
+
+            val finalized = assertNotNull(
+                loadPlatformStateEpoch(anchorId, appDir.absolutePath.toPath(), KeyStoreNames.KEY_NO_AUTH),
+            )
+            assertEquals(preWipeEpoch + 1L, finalized.committedEpoch)
+            assertNull(finalized.pendingEpoch)
+
+            val diskBytesLatin1 = appDir.listFiles().orEmpty()
+                .filter { it.name.startsWith("aux.db") && it.isFile }
+                .joinToString("") { it.readBytes().toString(Charsets.ISO_8859_1) }
+            assertFalse(
+                plaintextCanary in diskBytesLatin1,
+                "Cold-open pending-epoch recovery after busy wipeData must scrub canary bytes from aux.db*",
+            )
+        }
+
+    @Test
+    fun `Kimi-P1 2 - deleting persisted MLS ChatRoom via stale ChatRoom entity with null mlsGroupState advances monotonic epoch and blocks pre-delete replay`() =
+        runBlocking<Unit> {
+            val appDir = newDir("giza-wave3-stale-room-delete")
+            val snapshotDir = newDir("giza-wave3-stale-room-delete-snap")
+            JvmKeyStore.unlock("wave3-stale-delete-passphrase".toCharArray(), appDir)
+
+            val db = openPersistent(appDir)
+            var preDeleteEpoch: Long
+            var mlsRoutingId = ""
+            try {
+                seedFrostSignerDevice(db)
+                val dana = MarmotStandIn()
+                mlsRoutingId = dana.createGroup("StaleDeleteRoom")
+                val mlsStateHex = dana.manager.getGroup(mlsRoutingId)!!.saveState().encodeTls().toHex()
+                db.chatRoomDao().upsert(
+                    ChatRoom(
+                        id = mlsRoutingId,
+                        userPublicKey = alice,
+                        subject = "StaleDeleteRoom",
+                        description = null,
+                        mlsGroupState = mlsStateHex,
+                    ),
+                )
+                assertTrue(db.scrubFreedPagesVerified())
+                preDeleteEpoch = db.secretCipherHolder.currentCommittedStateEpoch()
+
+                appDir.listFiles().orEmpty()
+                    .filter { it.name.startsWith("aux.db") && it.isFile }
+                    .forEach { src -> src.copyTo(File(snapshotDir, src.name), overwrite = true) }
+
+                // Delete the persisted MLS room by passing a STALE ChatRoom instance whose in-memory
+                // mlsGroupState is null while the DB row actually holds encrypted MLS state!
+                db.chatRoomDao().delete(
+                    ChatRoom(
+                        id = mlsRoutingId,
+                        userPublicKey = alice,
+                        subject = "StaleDeleteRoom",
+                        description = null,
+                        mlsGroupState = null,
+                    ),
+                )
+                assertEquals(
+                    preDeleteEpoch + 1L,
+                    db.secretCipherHolder.currentCommittedStateEpoch(),
+                    "Deleting an existing ChatRoom must advance monotonic epoch even if caller's entity has mlsGroupState = null",
+                )
+            } finally {
+                db.close()
+            }
+
+            // Replaying pre-delete aux.db* snapshot must fail closed!
+            appDir.listFiles().orEmpty()
+                .filter { it.name.startsWith("aux.db") && it.isFile }
+                .forEach { it.delete() }
+            snapshotDir.listFiles().orEmpty()
+                .filter { it.name.startsWith("aux.db") && it.isFile }
+                .forEach { src -> src.copyTo(File(appDir, src.name), overwrite = true) }
+
+            openPersistent(appDir).let { replayed ->
+                try {
+                    assertFailsWith<DatabaseStateRollbackException> {
+                        replayed.chatRoomDao().findChatRoomById(mlsRoutingId)
+                    }
+                } finally {
+                    replayed.close()
+                }
+            }
+        }
+
+    @Test
+    fun `v59 to v60 upgrade populates FrostSigningSessionLedger upgrades legacy v1 DatabaseStateEpoch MAC to v2 and anchors stateEpochV2AnchorId`() =
+        runBlocking<Unit> {
+            val appDir = newDir("giza-wave3-v59-to-v60-frost-upgrade")
+            JvmKeyStore.unlock("wave3-v59-v60-passphrase".toCharArray(), appDir)
+            val sessionId = "v59-existing-frost-session".padEnd(64, '0')
+            val ts = Instant.fromEpochSeconds(1_700_077_000L)
+
+            // 1. Seed an authenticated database with a live FROST signing session + item, then downgrade
+            //    its on-disk schema & metadata to the exact v59 state (no FrostSigningSessionLedger table,
+            //    PRAGMA user_version = 59, legacy v1 DatabaseStateEpoch MAC, and no stateEpochV2AnchorId).
+            var v1AnchorId = ""
+            var v2AnchorId = ""
+            var epochV2AnchorId = ""
+            var currentEpoch: Long
+            var legacyV1StateMac = ""
+            openPersistent(appDir).let { db ->
+                try {
+                    seedFrostSignerDevice(db)
+                    db.frostSigningSessionDao().upsertSessionAndItems(
+                        session = FrostSigningSession(
+                            id = sessionId,
+                            chatRoomId = roomId,
+                            coordinatorPublicKey = alice,
+                            userPublicKey = alice,
+                            dkgSessionId = ceremonyId,
+                            threshold = 2,
+                            participantCount = 3,
+                            signerId = 1,
+                            stage = FrostSigningStage.COLLECTING_NONCES,
+                            createdAt = ts,
+                            updatedAt = ts,
+                        ),
+                        items = listOf(
+                            FrostSigningItem(
+                                sessionId = sessionId,
+                                itemIndex = 0,
+                                unsignedEventJson = """{"kind":1,"content":"v59"}""",
+                                eventId = "77".repeat(32),
+                                nonceRandom = "59".repeat(32),
+                            ),
+                        ),
+                    )
+                    assertTrue(db.scrubFreedPagesVerified())
+                    currentEpoch = db.secretCipherHolder.currentCommittedStateEpoch()
+                    val loaded = assertNotNull(
+                        DatabaseSecretKeyStore.loadExisting(appDir.absolutePath.toPath(), KeyStoreNames.KEY_NO_AUTH),
+                    )
+                    try {
+                        v1AnchorId = DatabaseSecretKeyStore.computeMigrationAnchorId(loaded.dek)
+                        v2AnchorId = DatabaseSecretKeyStore.computeV2MigrationAnchorId(loaded.dek)
+                        epochV2AnchorId = DatabaseSecretKeyStore.computeStateEpochV2AnchorId(loaded.dek)
+                        val cipher = DatabaseSecretCipher(loaded.dek)
+                        legacyV1StateMac = cipher.computeMacHex(
+                            "giza-db-state-epoch-v1",
+                            "$v1AnchorId:$currentEpoch".encodeToByteArray(),
+                        )
+                        cipher.destroy()
+                    } finally {
+                        loaded.dek.fill(0)
+                    }
+                } finally {
+                    db.close()
+                }
+            }
+
+            BundledSQLiteDriver().open(File(appDir, "aux.db").absolutePath).use { raw ->
+                raw.execSQL("DROP TABLE `FrostSigningSessionLedger`")
+                DatabaseStateEpochAuth.writeRow(raw, currentEpoch, legacyV1StateMac)
+                raw.execSQL("PRAGMA user_version = 59")
+            }
+            // Rewrite aux-db-migration.anchor with ONLY v57's v1 & v2 anchors (omitting v60's stateEpochV2AnchorId).
+            File(appDir, "aux-db-migration.anchor").delete()
+            recordMigrationCompleteAnchor(v1AnchorId, appDir.absolutePath.toPath(), KeyStoreNames.KEY_NO_AUTH)
+            recordMigrationCompleteAnchor(v2AnchorId, appDir.absolutePath.toPath(), KeyStoreNames.KEY_NO_AUTH)
+            assertFalse(
+                isMigrationCompleteAnchored(epochV2AnchorId, appDir.absolutePath.toPath(), KeyStoreNames.KEY_NO_AUTH),
+            )
+
+            // 2. Open on v60: AutoMigration(59, 60) creates FrostSigningSessionLedger, and
+            //    DatabaseStateRollbackVerifier verifies all existing FROST sessions, populates the ledger,
+            //    upgrades DatabaseStateEpoch.stateMac to v2, and records stateEpochV2AnchorId!
+            openPersistent(appDir).let { upgraded ->
+                try {
+                    val loadedSession = assertNotNull(upgraded.frostSigningSessionDao().getSessionById(sessionId))
+                    val loadedItems = upgraded.frostSigningSessionDao().getItems(sessionId)
+                    assertEquals(1, loadedItems.size)
+                    assertEquals("59".repeat(32), loadedItems.single().nonceRandom)
+                    assertEquals(
+                        loadedSession.stateAuthMac,
+                        upgraded.frostSigningSessionLedgerDao().getMac(sessionId),
+                        "v59 -> v60 upgrade must populate FrostSigningSessionLedger 1-to-1 from verified sessions",
+                    )
+                } finally {
+                    upgraded.close()
+                }
+            }
+            assertTrue(
+                isMigrationCompleteAnchored(epochV2AnchorId, appDir.absolutePath.toPath(), KeyStoreNames.KEY_NO_AUTH),
+                "v59 -> v60 upgrade must permanently anchor stateEpochV2AnchorId",
+            )
+
+            // 3. Once stateEpochV2AnchorId is anchored, downgrading DatabaseStateEpoch.stateMac back to
+            //    legacy v1 MUST fail closed on reopen!
+            BundledSQLiteDriver().open(File(appDir, "aux.db").absolutePath).use { raw ->
+                DatabaseStateEpochAuth.writeRow(raw, currentEpoch, legacyV1StateMac)
+            }
+            openPersistent(appDir).let { downgraded ->
+                try {
+                    assertFailsWith<DatabaseStateRollbackException> {
+                        downgraded.frostSigningSessionDao().getSessionById(sessionId)
+                    }
+                } finally {
+                    downgraded.close()
+                }
+            }
+        }
 }

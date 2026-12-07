@@ -334,3 +334,60 @@ test('syncPrCheckRun uses reRunWorkflow for cancelled runs', async () => {
   assert.deepEqual(fullRerunIds, [55555]);
   assert.equal(failedOnlyCalls, 0);
 });
+
+test('syncPrCheckRun paginates listWorkflowRuns across 100-run pages to find matching PR run', async () => {
+  const core = makeCore();
+  const requestedPages = [];
+  const rerunIds = [];
+
+  const page1 = Array.from({ length: 100 }, (_, idx) =>
+    makeRun({
+      id: 10_000 + idx,
+      pull_requests: [{ number: 999 }],
+    })
+  );
+  const page2 = [
+    makeRun({
+      id: 77777,
+      pull_requests: [{ number: 46 }],
+      conclusion: 'failure',
+    }),
+  ];
+
+  const github = {
+    rest: {
+      pulls: {
+        async get() {
+          return { data: { state: 'open', base: { ref: 'giza' }, head: { sha: SHA } } };
+        },
+      },
+      actions: {
+        async listWorkflowRuns(params) {
+          requestedPages.push(params.page);
+          return {
+            data: {
+              workflow_runs: params.page === 1 ? page1 : page2,
+            },
+          };
+        },
+        async reRunWorkflowFailedJobs(params) {
+          rerunIds.push(params.run_id);
+        },
+      },
+    },
+  };
+
+  const result = await syncPrCheckRun({
+    github,
+    core,
+    owner: 'civil-ist',
+    repo: 'giza-kmp',
+    defaultBranch: 'giza',
+    prNumber: 46,
+    headSha: SHA,
+  });
+
+  assert.deepEqual(requestedPages, [1, 2]);
+  assert.deepEqual(result, { action: 'rerun', reason: 'failure', runId: 77777 });
+  assert.deepEqual(rerunIds, [77777]);
+});

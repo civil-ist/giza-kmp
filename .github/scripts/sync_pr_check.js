@@ -19,6 +19,8 @@ const WORKFLOW_FILE = 'civilist-pr-quorum.yml';
 const WORKFLOW_PATH = `.github/workflows/${WORKFLOW_FILE}`;
 const RERUNNABLE_CONCLUSIONS = new Set(['failure', 'cancelled', 'timed_out']);
 const TRANSIENT_RERUN_CONFLICT_STATUSES = new Set([409]);
+const WORKFLOW_RUNS_PAGE_SIZE = 100;
+const MAX_WORKFLOW_RUN_PAGES = 5;
 const HEX_40_RE = /^[0-9a-f]{40}$/;
 
 function normalizeHeadSha(raw) {
@@ -178,16 +180,25 @@ async function syncPrCheckRun({
       ? livePr.head.repo.full_name.trim()
       : null;
 
-  const { data } = await github.rest.actions.listWorkflowRuns({
-    owner,
-    repo,
-    workflow_id: workflowFile,
-    event: 'pull_request_target',
-    head_sha: normSha,
-    per_page: 100,
-  });
+  const allWorkflowRuns = [];
+  for (let page = 1; page <= MAX_WORKFLOW_RUN_PAGES; page += 1) {
+    const { data } = await github.rest.actions.listWorkflowRuns({
+      owner,
+      repo,
+      workflow_id: workflowFile,
+      event: 'pull_request_target',
+      head_sha: normSha,
+      per_page: WORKFLOW_RUNS_PAGE_SIZE,
+      page,
+    });
+    const pageRuns = data && Array.isArray(data.workflow_runs) ? data.workflow_runs : [];
+    allWorkflowRuns.push(...pageRuns);
+    if (pageRuns.length < WORKFLOW_RUNS_PAGE_SIZE) {
+      break;
+    }
+  }
 
-  const decision = selectPrCheckRunToRerun(data && data.workflow_runs, {
+  const decision = selectPrCheckRunToRerun(allWorkflowRuns, {
     prNumber: normPr,
     headSha: normSha,
     headBranch,

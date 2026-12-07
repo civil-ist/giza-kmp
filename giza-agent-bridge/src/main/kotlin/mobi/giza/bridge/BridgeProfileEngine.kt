@@ -355,6 +355,7 @@ class BridgeProfileEngine(
     }
 
     suspend fun stop() {
+        var closeFailure: Throwable? = null
         val newlyStopped = mutex.withLock {
             val stoppingNow = synchronized(sideEffectLock) {
                 if (stopped) {
@@ -367,23 +368,29 @@ class BridgeProfileEngine(
                 }
             }
             if (stoppingNow) {
-                runCatching { historyStore.flushPendingCompactions() }
+                try {
+                    historyStore.close()
+                } catch (t: Throwable) {
+                    closeFailure = t
+                }
             }
             stoppingNow
         }
-        if (!newlyStopped) return
-        // Cancel and join every in-flight publish / delivery side effect completely before returning
-        // so a stopped engine can never publish or notify after stop() returns, even when a relay
-        // connect/OK timeout exceeds a fixed wait window.
-        while (true) {
-            val inFlight = synchronized(sideEffectLock) { activeSideEffects.toList() }
-            if (inFlight.isEmpty()) break
-            inFlight.forEach { it.cancel() }
-            inFlight.forEach { it.join() }
+        if (newlyStopped) {
+            // Cancel and join every in-flight publish / delivery side effect completely before returning
+            // so a stopped engine can never publish or notify after stop() returns, even when a relay
+            // connect/OK timeout exceeds a fixed wait window.
+            while (true) {
+                val inFlight = synchronized(sideEffectLock) { activeSideEffects.toList() }
+                if (inFlight.isEmpty()) break
+                inFlight.forEach { it.cancel() }
+                inFlight.forEach { it.join() }
+            }
+            transport.removeSubscription(giftWrapSubscriptionId)
+            transport.removeSubscription(groupsSubscriptionId)
+            logger.i("Stopped profile engine ${config.name} (#$engineInstanceId)")
         }
-        transport.removeSubscription(giftWrapSubscriptionId)
-        transport.removeSubscription(groupsSubscriptionId)
-        logger.i("Stopped profile engine ${config.name} (#$engineInstanceId)")
+        closeFailure?.let { throw it }
     }
 
     suspend fun publishEvents(events: List<Event>) {

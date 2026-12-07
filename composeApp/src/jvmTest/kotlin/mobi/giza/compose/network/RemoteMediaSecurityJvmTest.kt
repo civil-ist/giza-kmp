@@ -729,11 +729,49 @@ class RemoteMediaSecurityJvmTest {
                     client.get("https://unverified-v6.example.com/img.png")
                 }
 
-                // 3. Authoritative IPv4-only WKA marks NAT64 verified (no DNS64 on network), allowing public IPv6.
+                // 3. Authoritative IPv4-only WKA (192.0.0.170 / 192.0.0.171 with zero AAAA) proves ONLY
+                //    absence of DNS64 synthesis — NOT absence of a routed stateful NAT64 NSP (Kimi-P1 #4).
+                //    With no manual/OS/DNS64 prefix configured, isNat64ProtectionVerified() MUST remain
+                //    false so literal NSP IPv6 URLs and attacker-supplied AAAA records still fail closed,
+                //    while public IPv4 and validated 64:ff9b::/96 continue working.
                 arpaAnswer = listOf("192.0.0.170", "192.0.0.171")
+                refreshPlatformNat64PrefixesIfStale(force = true)
+                assertTrue(!RemoteMediaPolicy.isNat64ProtectionVerified())
+                assertNull(
+                    RemoteMediaPolicy.validateRemoteMediaUrlOrNull("https://[2001:67c:2b0:db32::127.0.0.1]/img.png"),
+                    "Stateful NAT64 NSP literal must stay blocked after A-only WKA answer when no prefix is known",
+                )
+                assertNull(
+                    RemoteMediaPolicy.validateRemoteMediaUrlOrNull("https://[2606:4700:4700::1111]/img.png"),
+                    "Non-WKP IPv6 literal must stay blocked when no NAT64 prefix is known",
+                )
+                assertFailsWith<IllegalArgumentException> {
+                    client.get("https://unverified-v6.example.com/img.png")
+                }
+                assertNotNull(RemoteMediaPolicy.validateRemoteMediaUrlOrNull("https://93.184.216.34/img.png"))
+                assertNotNull(RemoteMediaPolicy.validateRemoteMediaUrlOrNull("https://[64:ff9b::8.8.8.8]/img.png"))
+
+                // 4. Once an explicit NAT64 prefix IS detected (via DNS64 AAAA or manual/OS prefix),
+                //    isNat64ProtectionVerified() becomes true: non-NAT64 public IPv6 is allowed while
+                //    private IPv4 embedded under the detected NAT64 prefix is blocked!
+                arpaAnswer = listOf(
+                    "2001:67c:2b0:db32::192.0.0.170",
+                    "2001:67c:2b0:db32::192.0.0.171",
+                )
                 refreshPlatformNat64PrefixesIfStale(force = true)
                 assertTrue(RemoteMediaPolicy.isNat64ProtectionVerified())
                 assertNotNull(RemoteMediaPolicy.validateRemoteMediaUrlOrNull("https://[2606:4700:4700::1111]/img.png"))
+                assertNull(RemoteMediaPolicy.validateRemoteMediaUrlOrNull("https://[2001:67c:2b0:db32::127.0.0.1]/img.png"))
+                assertFailsWith<IllegalArgumentException> {
+                    client.get("https://unverified-v6.example.com/img.png")
+                }
+
+                // 5. Moving back to an IPv4-only network (A-only 192.0.0.170 / 192.0.0.171) clears the
+                //    stale DNS64 prefix AND returns isNat64ProtectionVerified() to false.
+                arpaAnswer = listOf("192.0.0.170", "192.0.0.171")
+                refreshPlatformNat64PrefixesIfStale(force = true)
+                assertTrue(RemoteMediaPolicy.currentNat64Prefixes().isEmpty())
+                assertTrue(!RemoteMediaPolicy.isNat64ProtectionVerified())
             } finally {
                 client.close()
             }

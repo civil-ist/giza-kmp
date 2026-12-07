@@ -125,7 +125,6 @@ internal actual suspend fun refreshPlatformNat64PrefixesIfStale(force: Boolean) 
             val detected = RemoteMediaPolicy.detectNat64PrefixesFromIpv4OnlyArpa(resolvedIpv6)
             if (detected.isNotEmpty()) {
                 RemoteMediaPolicy.setDetectedNat64Prefixes(detected)
-                RemoteMediaPolicy.markNat64DiscoveryAuthoritativeIpv4Only(false)
                 lastNat64RefreshMs = Clock.System.now().toEpochMilliseconds()
             }
         }

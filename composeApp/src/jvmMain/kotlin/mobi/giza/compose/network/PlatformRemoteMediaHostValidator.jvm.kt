@@ -163,15 +163,14 @@ internal actual suspend fun refreshPlatformNat64PrefixesIfStale(force: Boolean) 
                 val detected = RemoteMediaPolicy.detectNat64PrefixesFromIpv4OnlyArpa(ipv6Answers)
                 if (detected.isNotEmpty()) {
                     RemoteMediaPolicy.setDetectedNat64Prefixes(detected)
-                    RemoteMediaPolicy.markNat64DiscoveryAuthoritativeIpv4Only(false)
                     lastNat64RefreshMs = System.currentTimeMillis()
                 }
                 // Non-WKA bogus AAAA answers neither overwrite active prefixes nor cache TTL.
             } else if (hasAuthoritativeIpv4Wka) {
                 // Definitive RFC 7050 IPv4-only answer (192.0.0.170 / 192.0.0.171 with zero AAAA):
-                // clears stale DNS64 prefixes and marks non-NAT64 discovery verified.
+                // clears stale DNS64 prefixes while keeping isNat64ProtectionVerified() dependent
+                // on an explicit manual/OS/DNS64 prefix so unknown stateful NAT64 NSPs stay blocked.
                 RemoteMediaPolicy.setDetectedNat64Prefixes(emptyList())
-                RemoteMediaPolicy.markNat64DiscoveryAuthoritativeIpv4Only(true)
                 lastNat64RefreshMs = System.currentTimeMillis()
             }
             // An empty AAAA answer without authoritative 192.0.0.170/171 IPv4 proof is inconclusive:

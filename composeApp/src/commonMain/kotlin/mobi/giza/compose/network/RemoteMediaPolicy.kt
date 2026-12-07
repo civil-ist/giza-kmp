@@ -65,9 +65,6 @@ object RemoteMediaPolicy {
     @Volatile
     private var detectedNat64Prefixes: List<Nat64Prefix> = emptyList()
 
-    @Volatile
-    private var nat64DiscoveryAuthoritativeIpv4Only: Boolean = false
-
     /**
      * Returns the merged set of manually configured and automatically detected RFC 6052
      * network-specific NAT64 prefixes currently enforced by [isDisallowedLocalOrPrivateHost].
@@ -81,23 +78,18 @@ object RemoteMediaPolicy {
     }
 
     /**
-     * Records whether RFC 7050 `ipv4only.arpa` resolution definitively returned authoritative
-     * IPv4-only well-known records (`192.0.0.170` / `192.0.0.171`) with zero synthesized AAAA
-     * records, proving the active DNS resolver is not performing DNS64 synthesis.
-     */
-    fun markNat64DiscoveryAuthoritativeIpv4Only(authoritative: Boolean) {
-        nat64DiscoveryAuthoritativeIpv4Only = authoritative
-    }
-
-    /**
-     * `true` ONLY when either at least one manual/OS/DNS64 NAT64 prefix is active OR
-     * `ipv4only.arpa` definitively returned authoritative IPv4-only WKA records.
-     * When `false` (e.g. `ipv4only.arpa` failed/timed out/returned empty AAAA and the OS provided
-     * no NAT64 prefix), non-`64:ff9b::/96` IPv6 destinations could belong to an unconfigured
-     * network-specific NAT64 gateway and MUST fail closed during remote media fetches (M4).
+     * `true` ONLY when at least one manual, OS (`LinkProperties.nat64Prefix`), or DNS64
+     * (`ipv4only.arpa` AAAA) RFC 6052 NAT64 prefix is active.
+     *
+     * Note: an authoritative RFC 7050 `A`-only response (`192.0.0.170` / `192.0.0.171` with zero
+     * `AAAA`) proves only that the DNS resolver is not synthesizing DNS64 records — it does NOT
+     * rule out a routed stateful NAT64 gateway using an unconfigured network-specific prefix (NSP)
+     * reachable via literal IPv6 URLs or attacker-controlled `AAAA` answers. Therefore, whenever
+     * no NAT64 prefix is active, non-`64:ff9b::/96` IPv6 destinations fail closed during remote
+     * media fetches while IPv4 and validated `64:ff9b::/96` destinations continue working (M4).
      */
     fun isNat64ProtectionVerified(): Boolean =
-        currentNat64Prefixes().isNotEmpty() || nat64DiscoveryAuthoritativeIpv4Only
+        currentNat64Prefixes().isNotEmpty()
 
     /**
      * Returns `true` when [rawHost] is an IPv6 literal outside the already-validated well-known
@@ -152,7 +144,6 @@ object RemoteMediaPolicy {
     fun clearNat64Prefixes() {
         manualNat64Prefixes = emptyList()
         detectedNat64Prefixes = emptyList()
-        nat64DiscoveryAuthoritativeIpv4Only = false
     }
 
     /** Parses an RFC 6052 NAT64 prefix in CIDR notation (e.g. `2001:67c:2b0:db32::/96`), or `null` if invalid. */

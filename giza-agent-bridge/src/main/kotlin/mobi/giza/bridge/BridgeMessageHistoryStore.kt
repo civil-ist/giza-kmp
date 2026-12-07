@@ -3,6 +3,7 @@ package mobi.giza.bridge
 import co.touchlab.kermit.Logger
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.utils.TimeUtils
+import java.io.Closeable
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
 import java.nio.charset.StandardCharsets
@@ -11,6 +12,11 @@ import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.nio.file.StandardOpenOption
 import java.nio.file.attribute.PosixFilePermissions
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
+import kotlin.math.abs
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -91,7 +97,8 @@ private data class LegacyPersistedMessageHistory(
  * Kept strictly separate from `bridge-state.json` (MLS keys/ratchets) and
  * `inbound-delivery-state.json` (subscriber delivery outbox / command approvals).
  *
- * Caller MUST hold [BridgeProfileEngine.mutex].
+ * Thread-safe (`synchronized(lock)`), with an internal daemon timer guaranteeing bounded-time disk
+ * scrubbing of expired disappearing messages even when the profile goes idle after a message batch.
  */
 class BridgeMessageHistoryStore(
     private val stateDir: Path,
@@ -101,7 +108,8 @@ class BridgeMessageHistoryStore(
     ownerPubkey: HexKey? = null,
     private val nowSeconds: () -> Long = { TimeUtils.now() },
     private val expiryCompactionCooldownSeconds: Long = DEFAULT_EXPIRY_COMPACTION_COOLDOWN_SECONDS,
-) {
+) : Closeable {
+    private val lock = Any()
     private val normalizedOwnerPubkey: String? = ownerPubkey?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
     private val logger = Logger.withTag("BridgeMessageHistoryStore")
     private val json = Json {
@@ -118,13 +126,24 @@ class BridgeMessageHistoryStore(
     private val lastExpiryCompactionEpochSec: HashMap<String, Long> = HashMap()
     private val uncompactedExpiredRooms: HashSet<String> = HashSet()
     private var meta: HistoryStoreMeta = HistoryStoreMeta(version = 2, ownerPubkey = normalizedOwnerPubkey)
+    private var closed: Boolean = false
+    private var scheduledCompactionFuture: ScheduledFuture<*>? = null
+    private var scheduledTargetEpochSec: Long? = null
+    private val compactionScheduler: ScheduledExecutorService =
+        Executors.newSingleThreadScheduledExecutor { runnable ->
+            Thread(runnable, "giza-bridge-history-expiry-compactor").apply {
+                isDaemon = true
+            }
+        }
 
     internal var quarantinedIdentityDir: Path? = null
         private set
     internal var onBeforePersist: (() -> Unit)? = null
     internal var onAppendSyncedForTest: ((shard: Path, dirFsynced: Boolean) -> Unit)? = null
+    @Volatile
     internal var lastWriteBytesForTest: Int = 0
         private set
+    @Volatile
     internal var compactionCountForTest: Int = 0
         private set
 
@@ -134,14 +153,17 @@ class BridgeMessageHistoryStore(
         require(maxStoredTextChars >= 16) { "maxStoredTextChars must be at least 16" }
         require(expiryCompactionCooldownSeconds >= 0L) { "expiryCompactionCooldownSeconds must be non-negative" }
 
-        val resumed = BridgeDurableFiles.resumeQuarantineIfPresent(stateDir)
-        if (resumed != null) {
-            quarantinedIdentityDir = resumed
+        synchronized(lock) {
+            val resumed = BridgeDurableFiles.resumeQuarantineIfPresent(stateDir)
+            if (resumed != null) {
+                quarantinedIdentityDir = resumed
+            }
+            initializeAndLoad()
+            scheduleNextExpiryFlushLocked(nowSeconds())
         }
-        initializeAndLoad()
     }
 
-    fun ownerPubkey(): String? = meta.ownerPubkey
+    fun ownerPubkey(): String? = synchronized(lock) { meta.ownerPubkey }
 
     internal fun shardFileForRoom(roomId: HexKey): Path {
         val roomKey = sanitizeRoomKey(roomId)
@@ -514,9 +536,29 @@ class BridgeMessageHistoryStore(
     }
 
     /**
-     * Flushes any deferred expired-message room compactions immediately (invoked on engine stop).
+     * Flushes any deferred or newly-expired room compactions immediately (invoked on engine stop).
      */
     fun flushPendingCompactions(nowEpochSec: Long = nowSeconds()) {
+        synchronized(lock) {
+            try {
+                flushPendingCompactionsLocked(nowEpochSec)
+            } finally {
+                if (!closed) {
+                    scheduleNextExpiryFlushLocked(nowEpochSec)
+                }
+            }
+        }
+    }
+
+    private fun flushPendingCompactionsLocked(nowEpochSec: Long) {
+        for (roomKey in rooms.keys.toList()) {
+            val list = rooms[roomKey] ?: continue
+            val before = list.size
+            list.removeAll { isExpired(it, nowEpochSec) }
+            if (list.size != before) {
+                uncompactedExpiredRooms.add(roomKey)
+            }
+        }
         for (roomKey in uncompactedExpiredRooms.toList()) {
             val list = rooms[roomKey]
             if (list == null) {
@@ -535,6 +577,108 @@ class BridgeMessageHistoryStore(
                 lastExpiryCompactionEpochSec[roomKey] = nowEpochSec
                 rewriteRoomShard(roomKey, list)
             }
+        }
+    }
+
+    private fun scheduleNextExpiryFlushLocked(nowEpochSec: Long) {
+        if (closed) return
+        var earliestDueSec: Long? = null
+        fun consider(candidateSec: Long) {
+            if (earliestDueSec == null || candidateSec < earliestDueSec!!) {
+                earliestDueSec = candidateSec
+            }
+        }
+
+        for (roomKey in uncompactedExpiredRooms) {
+            val last = lastExpiryCompactionEpochSec[roomKey]
+            val dueSec = if (last == null) nowEpochSec else last + expiryCompactionCooldownSeconds
+            consider(dueSec)
+        }
+        for ((roomKey, list) in rooms) {
+            val minExpiresAt = list.asSequence().mapNotNull { it.expiresAt }.minOrNull() ?: continue
+            val cooldownEnd = lastExpiryCompactionEpochSec[roomKey]?.plus(expiryCompactionCooldownSeconds) ?: minExpiresAt
+            consider(maxOf(minExpiresAt, cooldownEnd))
+        }
+
+        val targetSec = earliestDueSec
+        if (targetSec == null) {
+            scheduledCompactionFuture?.cancel(false)
+            scheduledCompactionFuture = null
+            scheduledTargetEpochSec = null
+            return
+        }
+
+        val existingFuture = scheduledCompactionFuture
+        val existingTarget = scheduledTargetEpochSec
+        if (existingFuture != null && !existingFuture.isDone && existingTarget != null && existingTarget <= targetSec) {
+            return
+        }
+
+        existingFuture?.cancel(false)
+        scheduledTargetEpochSec = targetSec
+        val delayMs = ((targetSec - nowEpochSec).coerceAtLeast(0L) * 1_000L).coerceAtLeast(50L)
+        val scheduledBaseSec = nowEpochSec
+        val clockNowAtSchedule = nowSeconds()
+        val scheduledAtNanos = System.nanoTime()
+        scheduledCompactionFuture = runCatching {
+            compactionScheduler.schedule(
+                {
+                    val elapsedSec = ((System.nanoTime() - scheduledAtNanos) / 1_000_000_000L).coerceAtLeast(0L)
+                    val clockNow = nowSeconds()
+                    val effectiveNow = if (abs(scheduledBaseSec - clockNowAtSchedule) <= 5L) {
+                        maxOf(clockNow, scheduledBaseSec + elapsedSec)
+                    } else {
+                        scheduledBaseSec + elapsedSec
+                    }
+                    flushDueCompactionsFromTimer(effectiveNow)
+                },
+                delayMs,
+                TimeUnit.MILLISECONDS,
+            )
+        }.getOrNull()
+    }
+
+    private fun flushDueCompactionsFromTimer(nowEpochSec: Long) {
+        synchronized(lock) {
+            scheduledCompactionFuture = null
+            scheduledTargetEpochSec = null
+            if (closed) return
+            try {
+                for (roomKey in rooms.keys.toList()) {
+                    val list = rooms[roomKey] ?: continue
+                    val before = list.size
+                    list.removeAll { isExpired(it, nowEpochSec) }
+                    val newlyExpired = list.size != before
+                    if (newlyExpired || roomKey in uncompactedExpiredRooms) {
+                        compactRoomAfterExpiryOrDefer(roomKey, list, nowEpochSec)
+                    }
+                }
+                for (roomKey in uncompactedExpiredRooms.toList()) {
+                    if (roomKey !in rooms && shouldCompactExpiredNow(roomKey, nowEpochSec)) {
+                        uncompactedExpiredRooms.remove(roomKey)
+                        lastExpiryCompactionEpochSec.remove(roomKey)
+                        rewriteRoomShard(roomKey, emptyList())
+                    }
+                }
+            } catch (err: Throwable) {
+                logger.w("Background expired-message shard compaction failed (${err::class.simpleName ?: "Exception"})")
+            } finally {
+                scheduleNextExpiryFlushLocked(nowEpochSec)
+            }
+        }
+    }
+
+    override fun close() {
+        try {
+            synchronized(lock) {
+                closed = true
+                scheduledCompactionFuture?.cancel(false)
+                scheduledCompactionFuture = null
+                scheduledTargetEpochSec = null
+                flushPendingCompactionsLocked(nowSeconds())
+            }
+        } finally {
+            compactionScheduler.shutdownNow()
         }
     }
 
@@ -575,6 +719,18 @@ class BridgeMessageHistoryStore(
         message: BridgeStoredMessage,
         activeRoomIds: Set<String> = emptySet(),
         nowEpochSec: Long = nowSeconds(),
+    ): Boolean = synchronized(lock) {
+        try {
+            recordLocked(message, activeRoomIds, nowEpochSec)
+        } finally {
+            scheduleNextExpiryFlushLocked(nowEpochSec)
+        }
+    }
+
+    private fun recordLocked(
+        message: BridgeStoredMessage,
+        activeRoomIds: Set<String>,
+        nowEpochSec: Long,
     ): Boolean {
         val roomKey = sanitizeRoomKey(message.roomId) ?: return false
         val eventKey = message.eventId.trim().lowercase()
@@ -649,15 +805,18 @@ class BridgeMessageHistoryStore(
     }
 
     fun deleteRoom(roomId: HexKey) {
-        val roomKey = sanitizeRoomKey(roomId) ?: return
-        val hadInMemory = rooms.remove(roomKey) != null
-        uncompactedExpiredRooms.remove(roomKey)
-        lastExpiryCompactionEpochSec.remove(roomKey)
-        val shard = shardFileForRoom(roomKey)
-        if (!hadInMemory && !Files.exists(shard, LinkOption.NOFOLLOW_LINKS)) return
-        onBeforePersist?.invoke()
-        onDiskLineCounts.remove(roomKey)
-        runCatching { Files.deleteIfExists(shard) }
+        synchronized(lock) {
+            val roomKey = sanitizeRoomKey(roomId) ?: return
+            val hadInMemory = rooms.remove(roomKey) != null
+            uncompactedExpiredRooms.remove(roomKey)
+            lastExpiryCompactionEpochSec.remove(roomKey)
+            val shard = shardFileForRoom(roomKey)
+            if (!hadInMemory && !Files.exists(shard, LinkOption.NOFOLLOW_LINKS)) return
+            onBeforePersist?.invoke()
+            onDiskLineCounts.remove(roomKey)
+            runCatching { Files.deleteIfExists(shard) }
+            scheduleNextExpiryFlushLocked(nowSeconds())
+        }
     }
 
     fun query(
@@ -667,6 +826,28 @@ class BridgeMessageHistoryStore(
         limit: Int = DEFAULT_QUERY_LIMIT,
         includeNotices: Boolean = true,
         nowEpochSec: Long = nowSeconds(),
+    ): BridgeMessageHistoryQueryResult = synchronized(lock) {
+        try {
+            queryLocked(
+                roomId = roomId,
+                threadRootEventId = threadRootEventId,
+                since = since,
+                limit = limit,
+                includeNotices = includeNotices,
+                nowEpochSec = nowEpochSec,
+            )
+        } finally {
+            scheduleNextExpiryFlushLocked(nowEpochSec)
+        }
+    }
+
+    private fun queryLocked(
+        roomId: HexKey,
+        threadRootEventId: HexKey?,
+        since: Long?,
+        limit: Int,
+        includeNotices: Boolean,
+        nowEpochSec: Long,
     ): BridgeMessageHistoryQueryResult {
         val roomKey = sanitizeRoomKey(roomId)
             ?: return BridgeMessageHistoryQueryResult(messages = emptyList(), truncated = false)

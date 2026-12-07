@@ -1720,4 +1720,189 @@ class GovernanceGateJvmTest {
         assertEquals(0, scrubbedRow2.framedCommitBytes.size, "Contaminated framedCommitBytes must be cleared to empty")
         assertNotNull(scrubbedRow2.deletedAt)
     }
+
+    @Test
+    fun `Kimi-P1 3 - legacy PUBLISHED obligation and rejectedObligationBytes with contaminated outboundBytes heal on confirmPublished and recoverRejectedCommit or fail closed`() =
+        runBlocking<Unit> {
+            governedRoom()
+            appIsAdmin()
+
+            // 1. Create and publish a real governed proposal, then contaminate its ALREADY-PUBLISHED
+            //    MarmotPublishObligation.outboundBytes and MarmotCommitResult.framedCommitBytes with
+            //    preCommitExporterSecret (simulating a pre-fix PUBLISHED obligation surviving upgrade).
+            val (proposalA, signedA) = appProposes { copy ->
+                copy.proposeAppDataUpdate(AdminPolicyV1.COMPONENT_ID, AdminPolicyV1.ofHex(listOf(userHex)).encode())
+            }
+            GovernanceManager.publish(db, proposalA, signedA)
+            assertEquals(
+                mobi.giza.compose.database.model.GovernanceProposalStage.PUBLISHED,
+                db.governanceProposalDao().getById(proposalA.id)?.stage,
+            )
+
+            val cleanPendingA = assertNotNull(db.marmotEngine.gate.allPending().singleOrNull())
+            val trueFramedA = cleanPendingA.outboundBytes
+            val commitRowA = assertNotNull(db.marmotCommitResultDao().getByObligationId(cleanPendingA.obligationId))
+            val leakedExporterA = commitRowA.preCommitExporterSecret
+            assertEquals(32, leakedExporterA.size)
+
+            // Pre-fix `gate.prepare(..., outboundBytes = leakedExporterA)` computed `obligationId = idFor(leakedExporterA)`
+            // and persisted that ID on both MarmotPublishObligation and MarmotCommitResult.
+            val legacyObligationIdA = com.vitorpamplona.marmot.protocolCore.MarmotPublishObligation.idFor(leakedExporterA)
+            val contaminatedObligationA = com.vitorpamplona.marmot.protocolCore.MarmotPublishObligation(
+                obligationId = legacyObligationIdA,
+                groupId = cleanPendingA.groupId,
+                outboundBytes = leakedExporterA,
+                recipientScope = cleanPendingA.recipientScope,
+                priorState = cleanPendingA.priorState,
+                pendingState = cleanPendingA.pendingState,
+            )
+            db.marmotPublishObligationDao().delete(cleanPendingA.obligationId)
+            db.marmotCommitResultDao().upsert(
+                commitRowA.copy(
+                    obligationId = legacyObligationIdA,
+                    framedCommitBytes = leakedExporterA,
+                    rejectedObligationBytes = contaminatedObligationA.encodeTls(),
+                ),
+            )
+            db.marmotPublishObligationDao().upsert(
+                mobi.giza.compose.database.model.MarmotPublishObligation(
+                    obligationId = legacyObligationIdA,
+                    bytes = contaminatedObligationA.encodeTls(),
+                ),
+            )
+            // Simulate post-upgrade app restart opening a fresh MarmotEngine over the surviving PUBLISHED obligation row.
+            val upgradedEngineA = MarmotEngine(db)
+            upgradedEngineA.ensureRestored()
+            assertTrue(
+                upgradedEngineA.gate.allPending().single().outboundBytes.contentEquals(leakedExporterA),
+                "Precondition: restored gate obligation holds contaminated 32-byte exporter secret",
+            )
+
+            // pendingObligationBytes + confirmPublished MUST heal framedCommitBytes from proposalA.commitEventJson / NostrEvent
+            // before recording local convergence or running membership delta, and advance the live group cleanly!
+            assertNotNull(upgradedEngineA.pendingObligationBytes(legacyObligationIdA))
+            val epochBeforeA = upgradedEngineA.groupFor(routingId)!!.epoch
+            val confirmOutcomeA = upgradedEngineA.confirmPublished(legacyObligationIdA)
+            assertEquals(MarmotEngine.CommitApplyOutcome.APPLIED, confirmOutcomeA)
+            assertEquals(epochBeforeA + 1L, upgradedEngineA.groupFor(routingId)!!.epoch)
+            // Reload db.marmotEngine's view to the newly persisted state so subsequent appProposes uses epochBeforeA + 1.
+            db.marmotEngine.groupManager.installState(routingId, cleanPendingA.pendingState)
+            db.marmotEngine.reconcileGateWithStore()
+
+            val healedCommitRowA = assertNotNull(db.marmotCommitResultDao().getByObligationId(legacyObligationIdA))
+            assertTrue(
+                healedCommitRowA.framedCommitBytes.contentEquals(trueFramedA),
+                "confirmPublished must heal contaminated MarmotCommitResult.framedCommitBytes",
+            )
+            assertNotNull(
+                healedCommitRowA.confirmedAt,
+                "confirmPublished must stamp confirmedAt under the preserved obligationId",
+            )
+
+            // Sync Dana to epochBeforeA + 1 so we can test recoverRejectedCommit next.
+            val carrierA = lastCarrier()
+            val carriedA = assertIs<com.vitorpamplona.marmot.GroupEventResult.ApplicationMessage>(dana.inbound.processGroupEvent(carrierA))
+            val statementA = assertNotNull(GovernanceCarrierEvent.statementOf(Event.fromJson(carriedA.innerEventJson)))
+            dana.inbound.processGroupEvent(assertNotNull(mobi.giza.compose.nostr.frost.GovernanceEvents.innerCommitOf(statementA)))
+
+            // 2. Test recoverRejectedCommit + replayConfirmedSideEffects on a contaminated rejected obligation!
+            val (proposalB, signedB) = appProposes { copy ->
+                copy.proposeAppDataUpdate(AdminPolicyV1.COMPONENT_ID, AdminPolicyV1.ofHex(listOf(dana.hex, userHex)).encode())
+            }
+            GovernanceManager.publish(db, proposalB, signedB)
+            val cleanPendingB = assertNotNull(db.marmotEngine.gate.allPending().singleOrNull())
+            val trueFramedB = cleanPendingB.outboundBytes
+            val commitRowB = assertNotNull(db.marmotCommitResultDao().getByObligationId(cleanPendingB.obligationId))
+            val leakedExporterB = commitRowB.preCommitExporterSecret
+            val legacyObligationIdB = com.vitorpamplona.marmot.protocolCore.MarmotPublishObligation.idFor(leakedExporterB)
+            val contaminatedBytesB = com.vitorpamplona.marmot.protocolCore.MarmotPublishObligation(
+                obligationId = legacyObligationIdB,
+                groupId = cleanPendingB.groupId,
+                outboundBytes = leakedExporterB,
+                recipientScope = cleanPendingB.recipientScope,
+                priorState = cleanPendingB.priorState,
+                pendingState = cleanPendingB.pendingState,
+            ).encodeTls()
+            assertTrue(db.marmotEngine.discardRejected(cleanPendingB.obligationId))
+            db.marmotCommitResultDao().upsert(
+                commitRowB.copy(
+                    obligationId = legacyObligationIdB,
+                    framedCommitBytes = leakedExporterB,
+                    rejectedObligationBytes = contaminatedBytesB,
+                ),
+            )
+
+            val epochBeforeB = appGroup().epoch
+            val recoverOutcomeB = db.marmotEngine.recoverRejectedCommit(contaminatedBytesB)
+            assertEquals(MarmotEngine.CommitApplyOutcome.APPLIED, recoverOutcomeB)
+            assertEquals(epochBeforeB + 1L, appGroup().epoch)
+            val healedCommitRowB = assertNotNull(db.marmotCommitResultDao().getByObligationId(legacyObligationIdB))
+            assertTrue(healedCommitRowB.framedCommitBytes.contentEquals(trueFramedB))
+            assertNotNull(healedCommitRowB.confirmedAt)
+            // Replay confirmed side effects with contaminated bytes also heals cleanly without throwing.
+            db.marmotEngine.replayConfirmedSideEffects(contaminatedBytesB)
+
+            // Sync Dana to epochBeforeB + 1 so we can test unrecoverable fail-closed next.
+            val carrierB = lastCarrier()
+            val carriedB = assertIs<com.vitorpamplona.marmot.GroupEventResult.ApplicationMessage>(dana.inbound.processGroupEvent(carrierB))
+            val statementB = assertNotNull(GovernanceCarrierEvent.statementOf(Event.fromJson(carriedB.innerEventJson)))
+            dana.inbound.processGroupEvent(assertNotNull(mobi.giza.compose.nostr.frost.GovernanceEvents.innerCommitOf(statementB)))
+
+            // 3. Unrecoverable PUBLISHED contamination (both framedCommitBytes AND encrypted commit events corrupted):
+            //    confirmPublished MUST fail closed (NOT_APPLICABLE), drop the gate obligation, scrub commit bytes,
+            //    mark the PUBLISHED GovernanceProposal STALE, and leave live MLS epoch untouched!
+            val (proposalC, signedC) = appProposes { copy ->
+                copy.proposeAppDataUpdate(AdminPolicyV1.COMPONENT_ID, AdminPolicyV1.ofHex(listOf(userHex)).encode())
+            }
+            GovernanceManager.publish(db, proposalC, signedC)
+            val cleanPendingC = assertNotNull(db.marmotEngine.gate.allPending().singleOrNull())
+            val commitRowC = assertNotNull(db.marmotCommitResultDao().getByObligationId(cleanPendingC.obligationId))
+            val legacyObligationIdC = com.vitorpamplona.marmot.protocolCore.MarmotPublishObligation.idFor(
+                commitRowC.preCommitExporterSecret,
+            )
+            val contaminatedObligationC = com.vitorpamplona.marmot.protocolCore.MarmotPublishObligation(
+                obligationId = legacyObligationIdC,
+                groupId = cleanPendingC.groupId,
+                outboundBytes = commitRowC.preCommitExporterSecret,
+                recipientScope = cleanPendingC.recipientScope,
+                priorState = cleanPendingC.priorState,
+                pendingState = cleanPendingC.pendingState,
+            )
+            // Corrupt proposalC.commitEventJson and stored kind:445 NostrEvent rows so recovery is impossible.
+            db.governanceProposalDao().upsert(proposalC.copy(stage = mobi.giza.compose.database.model.GovernanceProposalStage.PUBLISHED, commitEventJson = "{}"))
+            for (ev in db.nostrEventDao().getMarmotGroupNostrEventsByChatRoomId(routingId)) {
+                db.nostrEventDao().upsert(ev.copy(content = "corrupted"))
+            }
+            db.marmotPublishObligationDao().delete(cleanPendingC.obligationId)
+            db.marmotCommitResultDao().upsert(
+                commitRowC.copy(
+                    obligationId = legacyObligationIdC,
+                    framedCommitBytes = commitRowC.preCommitExporterSecret,
+                    rejectedObligationBytes = contaminatedObligationC.encodeTls(),
+                ),
+            )
+            db.marmotPublishObligationDao().upsert(
+                mobi.giza.compose.database.model.MarmotPublishObligation(
+                    obligationId = legacyObligationIdC,
+                    bytes = contaminatedObligationC.encodeTls(),
+                ),
+            )
+            val upgradedEngineC = MarmotEngine(db)
+            upgradedEngineC.ensureRestored()
+
+            val epochBeforeC = upgradedEngineC.groupFor(routingId)!!.epoch
+            val outcomeC = upgradedEngineC.confirmPublished(legacyObligationIdC)
+            assertEquals(MarmotEngine.CommitApplyOutcome.NOT_APPLICABLE, outcomeC)
+            assertEquals(epochBeforeC, upgradedEngineC.groupFor(routingId)!!.epoch, "Unrecoverable contaminated PUBLISHED obligation must not advance live MLS epoch")
+            assertTrue(upgradedEngineC.gate.allPending().isEmpty(), "Unrecoverable obligation must be resolved out of publish gate")
+            db.marmotEngine.reconcileGateWithStore()
+            assertEquals(
+                mobi.giza.compose.database.model.GovernanceProposalStage.STALE,
+                db.governanceProposalDao().getById(proposalC.id)?.stage,
+                "Unrecoverable PUBLISHED proposal must transition to STALE",
+            )
+            val scrubbedRowC = assertNotNull(db.marmotCommitResultDao().getByObligationId(legacyObligationIdC))
+            assertEquals(0, scrubbedRowC.framedCommitBytes.size)
+            kotlin.test.assertNull(scrubbedRowC.rejectedObligationBytes)
+        }
 }

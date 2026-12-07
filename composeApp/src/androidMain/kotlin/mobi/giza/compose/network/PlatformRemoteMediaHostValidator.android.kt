@@ -166,9 +166,6 @@ private suspend fun applyLinkPropertiesAndFallback(
         if (generation != nat64Generation.get()) return
         if (hasOsField) {
             osDetectedNat64Prefix = osPrefix
-            if (osPrefix != null) {
-                RemoteMediaPolicy.markNat64DiscoveryAuthoritativeIpv4Only(false)
-            }
             publishMergedDetectedPrefixesLocked()
         }
     }
@@ -186,13 +183,11 @@ private suspend fun applyLinkPropertiesAndFallback(
                 val detected = RemoteMediaPolicy.detectNat64PrefixesFromIpv4OnlyArpa(dnsIpv6)
                 if (detected.isNotEmpty()) {
                     dnsDetectedNat64Prefixes = detected
-                    RemoteMediaPolicy.markNat64DiscoveryAuthoritativeIpv4Only(false)
                     publishMergedDetectedPrefixesLocked()
                     lastNat64RefreshMs.set(System.currentTimeMillis())
                 }
             } else if (hasAuthoritativeIpv4Wka) {
                 dnsDetectedNat64Prefixes = emptyList()
-                RemoteMediaPolicy.markNat64DiscoveryAuthoritativeIpv4Only(osDetectedNat64Prefix == null)
                 publishMergedDetectedPrefixesLocked()
                 lastNat64RefreshMs.set(System.currentTimeMillis())
             }
@@ -247,7 +242,6 @@ actual fun startPlatformNat64PrefixMonitoring(platformContext: PlatformContext) 
                     synchronized(nat64StateLock) {
                         if (generation == nat64Generation.get()) {
                             osDetectedNat64Prefix = null
-                            RemoteMediaPolicy.markNat64DiscoveryAuthoritativeIpv4Only(false)
                             lastNat64RefreshMs.set(0L)
                             publishMergedDetectedPrefixesLocked()
                         }
