@@ -1699,6 +1699,49 @@ class DatabaseStateRollbackJvmTest {
                 assertTrue(db.marmotEngine.gate.allPending().isEmpty())
                 assertFalse(rolledBackFollowUpRan)
 
+                // 1b. Round 9 P1 #2: Outer Room transaction raises DISBANDING or LEAVING outbound
+                //     gate and rolls back BEFORE preparing an obligation. Reconciliation MUST clear
+                //     the stale in-memory outbound gate too so retries are not blocked until restart.
+                assertFailsWith<IllegalStateException> {
+                    db.useWriterConnection { tx ->
+                        tx.immediateTransaction {
+                            db.marmotEngine.gate.raiseGate(
+                                roomId,
+                                com.vitorpamplona.marmot.protocolCore.LocalOutboundGate.DISBANDING,
+                            )
+                            throw IllegalStateException("simulated-disband-tx-rollback")
+                        }
+                    }
+                }
+                assertTrue(db.marmotPublishObligationDao().getAllGates().isEmpty())
+                assertNull(
+                    db.marmotEngine.outboundGate(roomId),
+                    "outboundGate reconciliation must clear rolled-back in-memory DISBANDING gate",
+                )
+                assertTrue(
+                    db.marmotEngine.canPrepareLocalCommit(roomId),
+                    "Room must not remain blocked by rolled-back DISBANDING gate",
+                )
+
+                assertFailsWith<IllegalStateException> {
+                    db.useWriterConnection { tx ->
+                        tx.immediateTransaction {
+                            db.marmotEngine.gate.raiseGate(
+                                roomId,
+                                com.vitorpamplona.marmot.protocolCore.LocalOutboundGate.LEAVING,
+                            )
+                            throw IllegalStateException("simulated-leave-tx-rollback")
+                        }
+                    }
+                }
+                assertTrue(db.marmotPublishObligationDao().getAllGates().isEmpty())
+                db.marmotEngine.reconcileGateWithStore()
+                assertNull(
+                    db.marmotEngine.gate.outboundGate(roomId),
+                    "reconcileGateWithStore must clear rolled-back in-memory LEAVING gate",
+                )
+                assertTrue(db.marmotEngine.canPrepareLocalCommit(roomId))
+
                 // 2. P1 #1: Post-commit platform state-epoch finalization failure inside
                 //    withMonotonicStateAdvance MUST NOT delete the already-committed obligation or
                 //    drop the bound follow-up.

@@ -1552,6 +1552,8 @@ class BroadcastReceiptReconciliationJvmTest {
             ) { it.step() }
         }
         try {
+            val participantsBeforeAddFail = database.chatRoomDao().findChatRoomById(mlsRoomId)!!
+                .localParticipants.map { it.participant.participantPublicKey }.toSet()
             assertFailsWith<Throwable> {
                 database.marmotOutboundDao().inviteMemberToChatRoom(
                     localChatRoom = database.chatRoomDao().findChatRoomById(mlsRoomId)!!,
@@ -1571,6 +1573,12 @@ class BroadcastReceiptReconciliationJvmTest {
                 requestsBeforeAddFail,
                 database.broadcastNostrEventRequestDao().getAllBroadcastNostrEventRequests().size,
             )
+            assertEquals(
+                participantsBeforeAddFail,
+                database.chatRoomDao().findChatRoomById(mlsRoomId)!!
+                    .localParticipants.map { it.participant.participantPublicKey }.toSet(),
+                "Direct established inviteMemberToChatRoom failure must roll back partial Participant row",
+            )
 
             val notAdded = database.marmotOutboundDao().addMembersToChatRoom(
                 localChatRoom = database.chatRoomDao().findChatRoomById(mlsRoomId)!!,
@@ -1589,10 +1597,27 @@ class BroadcastReceiptReconciliationJvmTest {
                 requestsBeforeAddFail,
                 database.broadcastNostrEventRequestDao().getAllBroadcastNostrEventRequests().size,
             )
+            assertEquals(
+                participantsBeforeAddFail,
+                database.chatRoomDao().findChatRoomById(mlsRoomId)!!
+                    .localParticipants.map { it.participant.participantPublicKey }.toSet(),
+                "Batched addMembersToChatRoom failure must roll back partial Participant row",
+            )
         } finally {
             database.useWriterConnection { conn ->
                 conn.usePrepared("DROP TRIGGER temp.fail_add_member_broadcast") { it.step() }
             }
         }
+        // Retry direct inviteMemberToChatRoom after fault clears: must succeed cleanly without gate wedge.
+        database.marmotOutboundDao().inviteMemberToChatRoom(
+            localChatRoom = database.chatRoomDao().findChatRoomById(mlsRoomId)!!,
+            peerPublicKey = gracePub,
+            peerKeyPackage = makePeerPackage(grace),
+        )
+        assertTrue(
+            database.broadcastNostrEventRequestDao().getAllBroadcastNostrEventRequests().size > requestsBeforeAddFail,
+            "Retry after AddMember rollback must enqueue broadcast request cleanly",
+        )
+        assertEquals(1, database.marmotPublishObligationDao().getAll().size)
     }
 }

@@ -1244,7 +1244,7 @@ abstract class MarmotOutboundDao(
         val engine = database.marmotEngine
         val routingId = localChatRoom.routingId
         val group = engine.groupFor(routingId) ?: return
-        if (engine.gate.outboundGate(routingId) != LocalOutboundGate.DISBANDING) return
+        if (engine.outboundGate(routingId) != LocalOutboundGate.DISBANDING) return
         if (group.currentGroupState().isDisbanded) return
         // The gate this device raised is the one it is acting under, so it is the
         // one exception to "no commit while gated".
@@ -1296,8 +1296,11 @@ abstract class MarmotOutboundDao(
      * canonical. A legacy room has no such proposal to send: its leave is the
      * local flag and the line it always was.
      */
+    suspend fun leave(localChatRoom: LocalChatRoom, relays: List<String> = Relays.DefaultDMRelayList.map { it.url }) =
+        runWithGateRollbackOnFailure { leaveTx(localChatRoom, relays) }
+
     @Transaction
-    open suspend fun leave(localChatRoom: LocalChatRoom, relays: List<String> = Relays.DefaultDMRelayList.map { it.url }) {
+    open suspend fun leaveTx(localChatRoom: LocalChatRoom, relays: List<String> = Relays.DefaultDMRelayList.map { it.url }) {
         require(localChatRoom.chatRoom.marmotProfile() == MarmotProfile.CURRENT) { "Only a current-profile room leaves by proposal" }
         val engine = database.marmotEngine
         val routingId = localChatRoom.routingId

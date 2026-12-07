@@ -139,23 +139,45 @@ class MarmotEngine(
         }
 
     /**
-     * Reconciles `gate`'s in-memory pending obligations against the committed durable
-     * `MarmotPublishObligation` table whenever no outer SQLite transaction is active.
+     * Reconciles `gate`'s in-memory pending obligations AND outbound gates (`DISBANDING` /
+     * `LEAVING`) against the committed durable `MarmotPublishObligation` and `MarmotOutboundGate`
+     * tables whenever no outer SQLite transaction is active.
      *
-     * If an outer Room `@Transaction` failed at `COMMIT` after `prepareGatedCommit` returned,
-     * SQLite rolled back the obligation row while `gate`'s in-memory map retained it; dropping
-     * any in-memory obligation absent from committed SQLite keeps the room un-wedged.
+     * If an outer Room `@Transaction` (e.g. `disband`, `leave`, `inviteMemberToChatRoom`,
+     * `removeMember`) failed after mutating in-memory gate state, SQLite rolled back the durable
+     * rows while `gate`'s in-memory maps retained them; reconciling both maps keeps the room
+     * un-wedged for retries.
      */
     private suspend fun reconcilePendingGateWithStoreLocked(inOuterTx: Boolean) {
         if (inOuterTx) return
         val pendingInMemory = gate.allPending()
-        if (pendingInMemory.isEmpty()) return
-        val durableIds = database.marmotPublishObligationDao().getAll().mapTo(HashSet()) { it.obligationId }
-        for (ob in pendingInMemory) {
-            if (ob.obligationId !in durableIds) {
-                logger.w("Dropping rolled-back in-memory publish obligation ${ob.obligationId.take(8)}… for ${ob.groupId.take(8)}… absent from durable store")
-                cancelFollowUp(ob.obligationId)
-                gate.resolve(ob.obligationId, PublishOutcome.FAILED)
+        if (pendingInMemory.isNotEmpty()) {
+            val durableIds = database.marmotPublishObligationDao().getAll().mapTo(HashSet()) { it.obligationId }
+            for (ob in pendingInMemory) {
+                if (ob.obligationId !in durableIds) {
+                    logger.w("Dropping rolled-back in-memory publish obligation ${ob.obligationId.take(8)}… for ${ob.groupId.take(8)}… absent from durable store")
+                    cancelFollowUp(ob.obligationId)
+                    gate.resolve(ob.obligationId, PublishOutcome.FAILED)
+                }
+            }
+        }
+        val inMemoryGates = gate.outboundGates.value
+        if (inMemoryGates.isNotEmpty()) {
+            val durableGates = database.marmotPublishObligationDao().getAllGates()
+                .associate { it.groupId to it.gate }
+            for ((groupId, inMemoryGate) in inMemoryGates) {
+                val durableName = durableGates[groupId]
+                if (durableName == null) {
+                    logger.w("Clearing rolled-back in-memory outbound gate $inMemoryGate for ${groupId.take(8)}… absent from durable store")
+                    gate.clearGate(groupId)
+                } else if (durableName != inMemoryGate.name) {
+                    val durableEnum = runCatching { LocalOutboundGate.valueOf(durableName) }.getOrNull()
+                    if (durableEnum != null) {
+                        gate.raiseGate(groupId, durableEnum)
+                    } else {
+                        gate.clearGate(groupId)
+                    }
+                }
             }
         }
     }
@@ -165,6 +187,18 @@ class MarmotEngine(
         ensureRestored()
         withStateTransitionLockContext { inOuterTx ->
             reconcilePendingGateWithStoreLocked(inOuterTx)
+        }
+    }
+
+    /**
+     * Store-consistent wrapper around `gate.outboundGate`: reconciles any rolled-back in-memory
+     * outbound gate (`DISBANDING` / `LEAVING`) before reporting the active gate for [routingId].
+     */
+    suspend fun outboundGate(routingId: HexKey): LocalOutboundGate? {
+        ensureRestored()
+        return withStateTransitionLockContext { inOuterTx ->
+            reconcilePendingGateWithStoreLocked(inOuterTx)
+            gate.outboundGate(routingId)
         }
     }
 
@@ -398,20 +432,19 @@ class MarmotEngine(
                 } catch (t: Throwable) {
                     preparedObligationId?.let { id ->
                         withContext(NonCancellable) {
-                            // Distinguish pre-commit SQLite rollback from post-commit platform
-                            // state-epoch finalization failure: if the obligation row is already
-                            // committed in SQLite (outside an outer tx), NEVER delete it — preserve
-                            // the gate and bind onConfirmed so relay acceptance stays resumable.
-                            val committedInDb = !inOuterTx && runCatching {
-                                database.marmotPublishObligationDao().getAll().any { it.obligationId == id }
+                            // Fail closed against deleting committed state: ONLY resolve FAILED
+                            // when inside an unwinding outer tx OR a successful durable lookup
+                            // proves the obligation row was rolled back. If SQLite committed (e.g.
+                            // post-commit platform finalization threw) or lookup itself failed
+                            // transiently, preserve the gate and bind onConfirmed.
+                            val provenAbsentInDb = inOuterTx || runCatching {
+                                database.marmotPublishObligationDao().getAll().none { it.obligationId == id }
                             }.getOrDefault(false)
-                            if (committedInDb) {
-                                if (onConfirmed != null) {
-                                    registerFollowUp(id, onConfirmed)
-                                }
-                            } else {
+                            if (provenAbsentInDb) {
                                 cancelFollowUp(id)
                                 runCatching { gate.resolve(id, PublishOutcome.FAILED) }
+                            } else if (onConfirmed != null) {
+                                registerFollowUp(id, onConfirmed)
                             }
                         }
                     }
@@ -492,16 +525,17 @@ class MarmotEngine(
             } catch (t: Throwable) {
                 preparedObligationId?.let { id ->
                     withContext(NonCancellable) {
-                        val committedInDb = !inOuterTx && runCatching {
-                            database.marmotPublishObligationDao().getAll().any { it.obligationId == id }
+                        // Fail closed against deleting committed state: ONLY resolve FAILED
+                        // when inside an unwinding outer tx OR a successful durable lookup
+                        // proves the obligation row was rolled back.
+                        val provenAbsentInDb = inOuterTx || runCatching {
+                            database.marmotPublishObligationDao().getAll().none { it.obligationId == id }
                         }.getOrDefault(false)
-                        if (committedInDb) {
-                            if (onConfirmed != null) {
-                                registerFollowUp(id, onConfirmed)
-                            }
-                        } else {
+                        if (provenAbsentInDb) {
                             cancelFollowUp(id)
                             runCatching { gate.resolve(id, PublishOutcome.FAILED) }
+                        } else if (onConfirmed != null) {
+                            registerFollowUp(id, onConfirmed)
                         }
                     }
                 }
