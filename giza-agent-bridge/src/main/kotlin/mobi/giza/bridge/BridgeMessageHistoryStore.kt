@@ -125,6 +125,11 @@ class BridgeMessageHistoryStore(
     private val onDiskLineCounts: HashMap<String, Int> = HashMap()
     private val lastExpiryCompactionEpochSec: HashMap<String, Long> = HashMap()
     private val uncompactedExpiredRooms: HashSet<String> = HashSet()
+    private var historyDirParentFsyncPending: Boolean = false
+    private var metaDirFsyncPending: Boolean = false
+    private val pendingDirFsyncShards: HashSet<String> = HashSet()
+    private val pendingSyncedAppendedEventsByRoom: HashMap<String, HashSet<String>> = HashMap()
+    private val pendingDirFsyncDeletes: HashSet<Path> = HashSet()
     private var meta: HistoryStoreMeta = HistoryStoreMeta(version = 2, ownerPubkey = normalizedOwnerPubkey)
     private var closed: Boolean = false
     private var scheduledCompactionFuture: ScheduledFuture<*>? = null
@@ -432,33 +437,43 @@ class BridgeMessageHistoryStore(
             Files.setPosixFilePermissions(historyDir, PosixFilePermissions.fromString("rwx------"))
         }
         if (created) {
+            historyDirParentFsyncPending = true
+        }
+        if (historyDirParentFsyncPending) {
             // Persist the new `message-history/` directory entry inside `stateDir` BEFORE writing
-            // meta/shards or removing the corresponding outbox recovery row in `bridge-state.json`.
+            // meta/shards or removing the corresponding outbox recovery row in `bridge-state.json`;
+            // retain pending flag across failures so retries still sync `stateDir`.
             BridgeDurableFiles.fsyncDirectoryStrict(stateDir)
+            historyDirParentFsyncPending = false
         }
     }
 
     private fun persistMeta() {
         ensureHistoryDir()
         val encoded = json.encodeToString(meta)
+        metaDirFsyncPending = true
         BridgeDurableFiles.atomicWriteDurable(
             dir = historyDir,
             target = metaFile,
             tmpPrefix = ".meta.",
             content = encoded,
         )
+        metaDirFsyncPending = false
     }
 
     private fun ensureMetaWritten() {
         if (!Files.exists(metaFile, LinkOption.NOFOLLOW_LINKS)) {
             persistMeta()
+        } else if (metaDirFsyncPending) {
+            BridgeDurableFiles.fsyncDirectoryStrict(historyDir)
+            metaDirFsyncPending = false
         }
     }
 
     private fun compactionThreshold(): Int =
         (maxMessagesPerRoom * COMPACTION_MULTIPLIER).coerceAtLeast(maxMessagesPerRoom + 1)
 
-    private fun appendRoomLine(roomKey: String, line: String) {
+    private fun appendRoomLine(roomKey: String, eventKey: String, line: String) {
         onBeforePersist?.invoke()
         ensureHistoryDir()
         ensureMetaWritten()
@@ -467,50 +482,71 @@ class BridgeMessageHistoryStore(
             throw IllegalStateException("History shard is a symbolic link: $shard")
         }
         val isNewShard = !Files.exists(shard, LinkOption.NOFOLLOW_LINKS)
+        if (isNewShard) {
+            pendingDirFsyncShards.add(roomKey)
+        }
         val bytes = (line + "\n").toByteArray(StandardCharsets.UTF_8)
-        val openOptions = setOf(
-            StandardOpenOption.CREATE,
-            StandardOpenOption.WRITE,
-            StandardOpenOption.APPEND,
-            LinkOption.NOFOLLOW_LINKS,
-        )
-        val channel = try {
-            FileChannel.open(
-                shard,
-                openOptions,
-                PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")),
-            )
-        } catch (_: UnsupportedOperationException) {
-            FileChannel.open(
-                shard,
+        val pendingEvents = pendingSyncedAppendedEventsByRoom.getOrPut(roomKey) { HashSet() }
+        val alreadyForcedLine = eventKey in pendingEvents
+        if (!alreadyForcedLine) {
+            val openOptions = setOf(
                 StandardOpenOption.CREATE,
                 StandardOpenOption.WRITE,
                 StandardOpenOption.APPEND,
+                LinkOption.NOFOLLOW_LINKS,
             )
-        }
-        channel.use { ch ->
-            runCatching {
-                Files.setPosixFilePermissions(shard, PosixFilePermissions.fromString("rw-------"))
+            val channel = try {
+                FileChannel.open(
+                    shard,
+                    openOptions,
+                    PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")),
+                )
+            } catch (_: UnsupportedOperationException) {
+                FileChannel.open(
+                    shard,
+                    StandardOpenOption.CREATE,
+                    StandardOpenOption.WRITE,
+                    StandardOpenOption.APPEND,
+                )
             }
-            val buffer = ByteBuffer.wrap(bytes)
-            while (buffer.hasRemaining()) {
-                ch.write(buffer)
+            channel.use { ch ->
+                runCatching {
+                    Files.setPosixFilePermissions(shard, PosixFilePermissions.fromString("rw-------"))
+                }
+                val buffer = ByteBuffer.wrap(bytes)
+                while (buffer.hasRemaining()) {
+                    ch.write(buffer)
+                }
+                // Force both file contents and file-size metadata to stable storage BEFORE any caller
+                // deletes the durable outbox recovery copy in bridge-state.json.
+                ch.force(true)
             }
-            // Force both file contents and file-size metadata to stable storage BEFORE any caller
-            // deletes the durable outbox recovery copy in bridge-state.json.
-            ch.force(true)
+            pendingEvents.add(eventKey)
+            onDiskLineCounts[roomKey] = (onDiskLineCounts[roomKey] ?: 0) + 1
         }
-        if (isNewShard) {
+        val needsDirFsync = roomKey in pendingDirFsyncShards
+        if (needsDirFsync) {
             BridgeDurableFiles.fsyncDirectoryStrict(historyDir)
+            pendingDirFsyncShards.remove(roomKey)
         }
-        onAppendSyncedForTest?.invoke(shard, isNewShard)
+        pendingEvents.remove(eventKey)
+        if (pendingEvents.isEmpty()) {
+            pendingSyncedAppendedEventsByRoom.remove(roomKey)
+        }
+        onAppendSyncedForTest?.invoke(shard, needsDirFsync)
         lastWriteBytesForTest = bytes.size
-        onDiskLineCounts[roomKey] = (onDiskLineCounts[roomKey] ?: 0) + 1
     }
 
-    private fun deleteShardDurable(shard: Path) {
-        if (Files.deleteIfExists(shard)) {
+    private fun deleteShardDurable(shard: Path, forceDirFsync: Boolean = false) {
+        val existed = Files.deleteIfExists(shard)
+        if (existed) {
+            pendingDirFsyncDeletes.add(shard)
+        }
+        if ((existed || forceDirFsync || shard in pendingDirFsyncDeletes) &&
+            Files.exists(historyDir, LinkOption.NOFOLLOW_LINKS)
+        ) {
             BridgeDurableFiles.fsyncDirectoryStrict(historyDir)
+            pendingDirFsyncDeletes.remove(shard)
         }
     }
 
@@ -518,7 +554,10 @@ class BridgeMessageHistoryStore(
         onBeforePersist?.invoke()
         val shard = shardFileForRoom(roomKey)
         if (messages.isEmpty()) {
-            deleteShardDurable(shard)
+            val forceDirFsync = (roomKey in uncompactedExpiredRooms) || (shard in pendingDirFsyncDeletes)
+            deleteShardDurable(shard, forceDirFsync = forceDirFsync)
+            pendingDirFsyncShards.remove(roomKey)
+            pendingSyncedAppendedEventsByRoom.remove(roomKey)
             onDiskLineCounts.remove(roomKey)
             lastWriteBytesForTest = 0
             return
@@ -537,6 +576,9 @@ class BridgeMessageHistoryStore(
             tmpPrefix = ".room-$roomKey.",
             content = content,
         )
+        pendingDirFsyncShards.remove(roomKey)
+        pendingSyncedAppendedEventsByRoom.remove(roomKey)
+        pendingDirFsyncDeletes.remove(shard)
         lastWriteBytesForTest = content.toByteArray(StandardCharsets.UTF_8).size
         onDiskLineCounts[roomKey] = messages.size
         compactionCountForTest += 1
@@ -919,7 +961,7 @@ class BridgeMessageHistoryStore(
             if (hasExpiredToScrub) {
                 uncompactedExpiredRooms.add(roomKey)
             }
-            appendRoomLine(roomKey, serializedLine)
+            appendRoomLine(roomKey, eventKey, serializedLine)
         }
         rooms[roomKey] = nextList
         enforceRoomCapLocked(protectedRoomKey = roomKey, activeRoomIds = activeRoomIds)
@@ -932,21 +974,26 @@ class BridgeMessageHistoryStore(
             val hadInMemory = rooms.containsKey(roomKey)
             val shard = shardFileForRoom(roomKey)
             val shardExists = Files.exists(shard, LinkOption.NOFOLLOW_LINKS)
-            if (!hadInMemory && !shardExists) {
+            val pendingDeleteFsync = shard in pendingDirFsyncDeletes
+            if (!hadInMemory && !shardExists && !pendingDeleteFsync) {
                 uncompactedExpiredRooms.remove(roomKey)
                 lastExpiryCompactionEpochSec.remove(roomKey)
                 onDiskLineCounts.remove(roomKey)
+                pendingDirFsyncShards.remove(roomKey)
+                pendingSyncedAppendedEventsByRoom.remove(roomKey)
                 return
             }
             try {
-                if (shardExists) {
+                if (shardExists || pendingDeleteFsync) {
                     onBeforePersist?.invoke()
-                    deleteShardDurable(shard)
+                    deleteShardDurable(shard, forceDirFsync = true)
                 }
                 rooms.remove(roomKey)
                 uncompactedExpiredRooms.remove(roomKey)
                 lastExpiryCompactionEpochSec.remove(roomKey)
                 onDiskLineCounts.remove(roomKey)
+                pendingDirFsyncShards.remove(roomKey)
+                pendingSyncedAppendedEventsByRoom.remove(roomKey)
             } finally {
                 scheduleNextExpiryFlushLocked(nowSeconds())
             }

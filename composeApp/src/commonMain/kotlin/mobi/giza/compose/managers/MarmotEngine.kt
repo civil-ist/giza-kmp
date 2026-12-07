@@ -587,16 +587,9 @@ class MarmotEngine(
         obligation: MarmotPublishObligation,
         exporterForValidation: ByteArray,
     ): Boolean? {
-        val expectedPriorCtx = obligation.priorState.groupContext.toTlsBytes()
-        val expectedPendingCtx = obligation.pendingState.groupContext.toTlsBytes()
-        val rejected = row.rejectedObligationBytes
-        if (rejected != null && rejected.isNotEmpty()) {
-            val decoded = runCatching { MarmotPublishObligation.decodeTls(rejected) }.getOrNull()
-            if (decoded != null) {
-                return decoded.priorState.groupContext.toTlsBytes().contentEquals(expectedPriorCtx) &&
-                    decoded.pendingState.groupContext.toTlsBytes().contentEquals(expectedPendingCtx)
-            }
-        }
+        // NEVER trust `row.rejectedObligationBytes` as proof of commit-row ownership: pre-fix
+        // same-prior rows share `obligationId`, so a colliding snapshot A could be attached to row B
+        // and cross-confirm B without B owning or installing A (GPT-P1 / Kimi-P1 #1).
         val storedCommit = row.framedCommitBytes
         if (storedCommit.isNotEmpty()) {
             if (GovernanceGate.isValidFramedCommit(
@@ -621,21 +614,24 @@ class MarmotEngine(
         if (exporterForValidation.isNotEmpty()) {
             val exactEvent = database.nostrEventDao().getNostrEventById(row.id)
             if (exactEvent != null && exactEvent.kind == GroupEvent.KIND) {
-                val decrypted = runCatching {
-                    val ge = GroupEvent(
-                        exactEvent.id,
-                        exactEvent.pubKey,
-                        exactEvent.createdAt.epochSeconds,
-                        exactEvent.tags,
-                        exactEvent.content,
-                        exactEvent.sig,
-                    )
-                    GroupEventEncryption.decrypt(ge.encryptedContent(), exporterForValidation)
-                }.getOrNull()
-                if (decrypted != null) {
+                val ge = GroupEvent(
+                    exactEvent.id,
+                    exactEvent.pubKey,
+                    exactEvent.createdAt.epochSeconds,
+                    exactEvent.tags,
+                    exactEvent.content,
+                    exactEvent.sig,
+                )
+                val extracted = GovernanceGate.extractAuthenticatedCommitBytes(
+                    priorState = obligation.priorState,
+                    groupEvent = ge,
+                    preCommitExporterSecret = exporterForValidation,
+                    chatRoomId = row.chatRoomId,
+                )
+                if (extracted != null) {
                     if (GovernanceGate.isValidFramedCommit(
                             priorState = obligation.priorState,
-                            framedCommitBytes = decrypted,
+                            framedCommitBytes = extracted,
                             preCommitExporterSecret = exporterForValidation,
                             pendingState = obligation.pendingState,
                         )
@@ -644,7 +640,7 @@ class MarmotEngine(
                     }
                     if (GovernanceGate.isValidFramedCommit(
                             priorState = obligation.priorState,
-                            framedCommitBytes = decrypted,
+                            framedCommitBytes = extracted,
                             preCommitExporterSecret = exporterForValidation,
                             pendingState = null,
                         )
@@ -665,8 +661,8 @@ class MarmotEngine(
         val exporterForValidation = exporterSecret ?: ByteArray(0)
         if (commitEventId != null) {
             val exactRow = database.marmotCommitResultDao().getMarmotCommitRequestById(commitEventId)
-                ?: return null to false
-            if (commitRowMatchesObligationPendingState(exactRow, obligation, exporterForValidation) == false) {
+                ?: return null to true
+            if (commitRowMatchesObligationPendingState(exactRow, obligation, exporterForValidation) != true) {
                 return null to true
             }
             return exactRow to false
@@ -696,12 +692,20 @@ class MarmotEngine(
         val exporterSecret = runCatching {
             MlsGroup.restore(obligation.priorState, MarmotGroupPolicy).exporterSecret()
         }.getOrNull()
+        val exporterForValidation = exporterSecret ?: ByteArray(0)
+        val isLegacyObligationId = exporterForValidation.isNotEmpty() &&
+            obligation.obligationId == MarmotPublishObligation.idFor(exporterForValidation)
         val (targetRow, explicitMismatch) = resolveAuthoritativeCommitRowLocked(
             obligation = obligation,
             commitEventId = commitEventId,
             exporterSecret = exporterSecret,
         )
         if (!explicitMismatch && targetRow != null) {
+            if (isLegacyObligationId &&
+                commitRowMatchesObligationPendingState(targetRow, obligation, exporterForValidation) != true
+            ) {
+                return
+            }
             database.marmotCommitResultDao().markConfirmedById(
                 nostrEventId = targetRow.id,
                 confirmedAt = confirmedAt,
@@ -743,6 +747,10 @@ class MarmotEngine(
         val exporterSecret = commitRow?.preCommitExporterSecret?.takeIf { it.isNotEmpty() }
             ?: priorExporterSecret
         val exporterForValidation = exporterSecret ?: ByteArray(0)
+        val isLegacyObligationId = exporterForValidation.isNotEmpty() &&
+            obligation.obligationId == MarmotPublishObligation.idFor(exporterForValidation)
+        val rowProvenOwner = commitRow != null &&
+            commitRowMatchesObligationPendingState(commitRow, obligation, exporterForValidation) == true
 
         if (
             GovernanceGate.isValidFramedCommit(
@@ -752,7 +760,15 @@ class MarmotEngine(
                 pendingState = obligation.pendingState,
             )
         ) {
-            return obligation
+            if (!isLegacyObligationId || rowProvenOwner) {
+                return obligation
+            }
+            logger.w(
+                "Refusing legacy obligation ${obligation.obligationId.take(8)}… lacking row-owned cryptographic pendingState proof",
+            )
+            if (preserveStateOnUnrecoverable || commitRow?.confirmedAt != null) {
+                return null
+            }
         }
 
         val chatRoomId = commitRow?.chatRoomId
@@ -770,11 +786,12 @@ class MarmotEngine(
                 )
             }
 
-        // 1. Authoritative commit row keyed specifically to this obligationId.
+        // 1. Authoritative commit row keyed specifically to this obligationId / commitEventId.
         var recovered: ByteArray? = isValidCandidate(commitRow?.framedCommitBytes)
 
-        // 2. Matching governed proposal requiring BOTH exact priorState AND pendingState GroupContexts.
-        if (recovered == null && chatRoomId != null && exporterSecret != null && exporterSecret.isNotEmpty()) {
+        // 2. Matching governed proposal requiring BOTH exact priorState AND pendingState GroupContexts,
+        //    and bound to commitRow.id when legacy ID collision is possible.
+        if (recovered == null && chatRoomId != null && exporterSecret != null && exporterSecret.isNotEmpty() && (!isLegacyObligationId || rowProvenOwner)) {
             val proposals = database.governanceProposalDao().getForRoom(chatRoomId)
             for (proposal in proposals) {
                 if (proposal.epoch != obligation.priorState.groupContext.epoch) continue
@@ -794,27 +811,31 @@ class MarmotEngine(
             }
         }
 
-        // 3. Exact commit NostrEvent referenced by commitRow.id ONLY (never scan arbitrary room events,
-        //    which could contain a competing same-epoch commit B targeting a different pendingState).
+        // 3. Exact commit/carrier NostrEvent referenced by commitRow.id ONLY (authenticates both
+        //    bare commits and governed GovernanceCarrierEvent/OwnCommitEvent envelopes).
         if (recovered == null && commitRow != null && exporterSecret != null && exporterSecret.isNotEmpty()) {
             val exactEvent = database.nostrEventDao().getNostrEventById(commitRow.id)
             if (exactEvent != null && exactEvent.kind == GroupEvent.KIND) {
-                val decrypted = runCatching {
-                    val ge = GroupEvent(
-                        exactEvent.id,
-                        exactEvent.pubKey,
-                        exactEvent.createdAt.epochSeconds,
-                        exactEvent.tags,
-                        exactEvent.content,
-                        exactEvent.sig,
-                    )
-                    GroupEventEncryption.decrypt(ge.encryptedContent(), exporterSecret)
-                }.getOrNull()
-                recovered = isValidCandidate(decrypted)
+                val ge = GroupEvent(
+                    exactEvent.id,
+                    exactEvent.pubKey,
+                    exactEvent.createdAt.epochSeconds,
+                    exactEvent.tags,
+                    exactEvent.content,
+                    exactEvent.sig,
+                )
+                val extracted = GovernanceGate.extractAuthenticatedCommitBytes(
+                    priorState = obligation.priorState,
+                    groupEvent = ge,
+                    preCommitExporterSecret = exporterSecret,
+                    chatRoomId = commitRow.chatRoomId,
+                )
+                recovered = isValidCandidate(extracted)
             }
         }
 
-        if (recovered != null) {
+        val recoveredAllowed = recovered != null && (!isLegacyObligationId || commitRow != null)
+        if (recovered != null && recoveredAllowed) {
             // Preserve `obligation.obligationId` in memory: `MarmotPublishObligation.decodeTls`
             // derives `obligationId = idFor(outboundBytes)`, so re-encoding `recovered` into
             // `MarmotPublishObligation` / `rejectedObligationBytes` would change `obligationId`
@@ -1260,11 +1281,31 @@ class MarmotEngine(
      * not a branch any member will ever see. Returns whether there was an
      * obligation to discard.
      */
-    suspend fun discardRejected(obligationId: HexKey): Boolean {
+    suspend fun discardRejected(
+        obligationId: HexKey,
+        commitEventId: HexKey? = null,
+    ): Boolean {
         ensureRestored()
         return withStateTransitionLockContext { inOuterTx ->
             reconcilePendingGateWithStoreLocked(inOuterTx)
             val obligation = gate.allPending().firstOrNull { it.obligationId == obligationId } ?: return@withStateTransitionLockContext false
+            if (commitEventId != null) {
+                val exporterSecret = runCatching {
+                    MlsGroup.restore(obligation.priorState, MarmotGroupPolicy).exporterSecret()
+                }.getOrNull()
+                val (_, explicitMismatch) = resolveAuthoritativeCommitRowLocked(
+                    obligation = obligation,
+                    commitEventId = commitEventId,
+                    exporterSecret = exporterSecret,
+                )
+                if (explicitMismatch) {
+                    logger.w(
+                        "Refusing discardRejected for non-authoritative event ${commitEventId.take(8)}… " +
+                            "sharing obligation ${obligationId.take(8)}…",
+                    )
+                    return@withStateTransitionLockContext false
+                }
+            }
             gate.resolve(obligationId, PublishOutcome.FAILED)
             cancelFollowUp(obligationId)
             logger.w("Commit ${obligationId.take(8)}… discarded; ${obligation.groupId.take(8)}… stays at epoch ${obligation.priorState.groupContext.epoch}")

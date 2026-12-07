@@ -2200,19 +2200,115 @@ class GovernanceGateJvmTest {
             db.marmotEngine.registerFollowUp(sharedLegacyId) { followUpRan = true }
             db.marmotEngine.reconcileGateWithStore()
 
-            // 1. A competing relay confirmation for B (commitEventId = commitRowB.id) MUST NOT
-            //    confirm/hijack gate obligation A! B must be marked REJECTED/superseded, while gate A
-            //    and its follow-up remain intact.
-            nostrRepository.broadcastProcessed(reqB, mobi.giza.compose.database.model.BroadcastStatus.PUBLISHED, null)
+            // 1. Out-of-scope / rejection / competing confirmation for B (commitEventId = commitRowB.id)
+            //    MUST NOT confirm, snapshot A onto B, or discard gate obligation A!
+            kotlin.test.assertNull(
+                db.marmotEngine.pendingObligationBytes(sharedLegacyId, commitEventId = commitRowB.id),
+                "Competing carrier B must not see pending gate obligation owned by A",
+            )
+            assertNotNull(
+                db.marmotEngine.pendingObligationBytes(sharedLegacyId, commitEventId = commitRowA.id),
+                "Authoritative carrier A must see its pending gate obligation",
+            )
+
+            db.broadcastNostrEventRequestDao().upsert(
+                mobi.giza.compose.database.model.BroadcastNostrEventRequest(
+                    nostrEventId = commitRowB.id,
+                    relayURL = "wss://reject-relay.example.com",
+                ),
+            )
+            val reqBReject = assertNotNull(
+                db.broadcastNostrEventRequestDao().getBroadcastNostrEventRequestsByNostrEventId(commitRowB.id)
+                    .firstOrNull { it.relayURL == "wss://reject-relay.example.com" },
+            )
+            // Mark reqB REJECTED first so rejecting reqBReject rejects B across all relays in scope.
+            db.broadcastNostrEventRequestDao().upsert(
+                reqB.copy(status = mobi.giza.compose.database.model.BroadcastStatus.REJECTED),
+            )
+            nostrRepository.broadcastProcessed(reqBReject, mobi.giza.compose.database.model.BroadcastStatus.REJECTED, "refused")
+            kotlin.test.assertNull(
+                db.marmotCommitResultDao().getMarmotCommitRequestById(commitRowB.id)?.rejectedObligationBytes,
+                "Rejecting colliding B must NOT snapshot A onto B",
+            )
+            assertNotNull(
+                db.marmotEngine.gate.allPending().singleOrNull { it.obligationId == sharedLegacyId },
+                "Rejecting colliding B must NOT discard gate obligation A",
+            )
+            assertFalse(followUpRan)
+
+            db.broadcastNostrEventRequestDao().upsert(
+                mobi.giza.compose.database.model.BroadcastNostrEventRequest(
+                    nostrEventId = commitRowB.id,
+                    relayURL = "wss://relay.example.com",
+                ),
+            )
+            val reqBCheck1 = assertNotNull(
+                db.broadcastNostrEventRequestDao().getBroadcastNostrEventRequestsByNostrEventId(commitRowB.id)
+                    .firstOrNull { it.relayURL == "wss://relay.example.com" },
+            )
+            // Also poison B.rejectedObligationBytes with A's snapshot (GPT-P1): even with poisoned
+            // rejectedObligationBytes AND intact carrier B (Case 2a), B must fail closed!
+            db.marmotCommitResultDao().upsert(
+                commitRowB.copy(
+                    obligationId = sharedLegacyId,
+                    framedCommitBytes = preCommitExporterSecret,
+                    rejectedObligationBytes = contaminatedObligationA.encodeTls(),
+                    confirmedAt = null,
+                    deletedAt = null,
+                    updatedAt = fixedTs,
+                ),
+            )
+            nostrRepository.broadcastProcessed(reqBCheck1, mobi.giza.compose.database.model.BroadcastStatus.PUBLISHED, null)
             assertFalse(followUpRan, "Competing B confirmation must not fire or drop A's follow-up")
             assertEquals(
                 mobi.giza.compose.database.model.BroadcastStatus.REJECTED,
-                db.broadcastNostrEventRequestDao().getBroadcastNostrEventRequestById(reqB.id)?.status,
+                db.broadcastNostrEventRequestDao().getBroadcastNostrEventRequestById(reqBCheck1.id)?.status,
             )
             assertNotNull(db.marmotEngine.gate.allPending().singleOrNull { it.obligationId == sharedLegacyId })
             kotlin.test.assertNull(db.marmotCommitResultDao().getMarmotCommitRequestById(commitRowB.id)?.confirmedAt)
 
-            // Restore B's un-deleted colliding row so we can verify confirming A leaves B unconfirmed.
+            // Case 2b (GPT-P1 / Kimi-P1 #1): Poisoned B.rejectedObligationBytes = A AND corrupted
+            // NostrEvent(B.id) (unknown pendingState proof = null) MUST ALSO fail closed without
+            // recovering A via B or confirming B!
+            val originalEventB = assertNotNull(db.nostrEventDao().getNostrEventById(commitRowB.id))
+            db.nostrEventDao().upsert(originalEventB.copy(content = "corrupted-carrier-b"))
+            db.marmotCommitResultDao().upsert(
+                commitRowB.copy(
+                    obligationId = sharedLegacyId,
+                    framedCommitBytes = preCommitExporterSecret,
+                    rejectedObligationBytes = contaminatedObligationA.encodeTls(),
+                    confirmedAt = null,
+                    deletedAt = null,
+                    updatedAt = fixedTs,
+                ),
+            )
+            assertEquals(
+                MarmotEngine.CommitApplyOutcome.NOT_APPLICABLE,
+                db.marmotEngine.recoverRejectedCommit(
+                    obligationBytes = contaminatedObligationA.encodeTls(),
+                    commitEventId = commitRowB.id,
+                ),
+                "Unproven B with poisoned rejectedObligationBytes=A must NOT recover A",
+            )
+            db.broadcastNostrEventRequestDao().upsert(
+                mobi.giza.compose.database.model.BroadcastNostrEventRequest(
+                    nostrEventId = commitRowB.id,
+                    relayURL = "wss://relay2.example.com",
+                ),
+            )
+            val reqBCheck2 = assertNotNull(
+                db.broadcastNostrEventRequestDao().getBroadcastNostrEventRequestsByNostrEventId(commitRowB.id)
+                    .firstOrNull { it.relayURL == "wss://relay2.example.com" },
+            )
+            nostrRepository.broadcastProcessed(reqBCheck2, mobi.giza.compose.database.model.BroadcastStatus.PUBLISHED, null)
+            assertEquals(
+                mobi.giza.compose.database.model.BroadcastStatus.REJECTED,
+                db.broadcastNostrEventRequestDao().getBroadcastNostrEventRequestById(reqBCheck2.id)?.status,
+            )
+            assertNotNull(db.marmotEngine.gate.allPending().singleOrNull { it.obligationId == sharedLegacyId })
+            kotlin.test.assertNull(db.marmotCommitResultDao().getMarmotCommitRequestById(commitRowB.id)?.confirmedAt)
+            // Restore original eventB and unconfirmed B row so we can verify confirming A leaves B unconfirmed.
+            db.nostrEventDao().upsert(originalEventB)
             db.marmotCommitResultDao().upsert(
                 commitRowB.copy(
                     obligationId = sharedLegacyId,

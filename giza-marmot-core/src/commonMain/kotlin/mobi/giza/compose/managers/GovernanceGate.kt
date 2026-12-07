@@ -1,5 +1,6 @@
 package mobi.giza.compose.managers
 
+import com.vitorpamplona.marmot.foundation.appEvents.MarmotAppEvent
 import com.vitorpamplona.marmot.groups.MarmotGroupPolicy
 import com.vitorpamplona.marmot.groups.currentAdminIdentities
 import com.vitorpamplona.marmot.groups.currentGroupState
@@ -30,7 +31,9 @@ import com.vitorpamplona.quartz.marmot.mip03GroupMessages.GroupEvent
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.core.toHexKey
+import com.vitorpamplona.quartz.nip01Core.crypto.verify
 import mobi.giza.compose.extensions.exporterSecret
+import mobi.giza.compose.nostr.frost.GovernanceCarrierEvent
 import mobi.giza.compose.nostr.frost.GovernanceChange
 import mobi.giza.compose.nostr.frost.GovernanceEvents
 import mobi.giza.compose.nostr.frost.GovernanceStatementEvent
@@ -205,6 +208,100 @@ object GovernanceGate {
             }
             true
         }.getOrDefault(false)
+    }
+
+    /**
+     * Decrypts and cryptographically authenticates [groupEvent] against [priorState] and
+     * [preCommitExporterSecret], returning the TLS-encoded MLS Commit bytes whether [groupEvent]
+     * is a bare commit (`ContentType.COMMIT`) or a governed envelope carrier
+     * ([GovernanceCarrierEvent] / [OwnCommitEvent] carrying an inner signed `GroupEvent` commit).
+     * Returns `null` if signatures, MIP-03 sender binding, room matching, or MLS opening fail.
+     */
+    fun extractAuthenticatedCommitBytes(
+        priorState: MlsGroupState,
+        groupEvent: GroupEvent,
+        preCommitExporterSecret: ByteArray,
+        chatRoomId: HexKey? = null,
+    ): ByteArray? {
+        if (preCommitExporterSecret.isEmpty() || !groupEvent.verify()) return null
+        return runCatching {
+            val mlsBytes = GroupEventEncryption.decrypt(groupEvent.encryptedContent(), preCommitExporterSecret)
+            val topReader = TlsReader(mlsBytes)
+            val message = MlsMessage.decodeTls(topReader)
+            if (topReader.hasRemaining) return@runCatching null
+            when (message.wireFormat) {
+                WireFormat.PUBLIC_MESSAGE -> {
+                    val pubReader = TlsReader(message.payload)
+                    val pub = PublicMessage.decodeTls(pubReader)
+                    if (pubReader.hasRemaining || pub.contentType != ContentType.COMMIT) null else mlsBytes
+                }
+                WireFormat.PRIVATE_MESSAGE -> {
+                    val privReader = TlsReader(message.payload)
+                    val priv = PrivateMessage.decodeTls(privReader)
+                    if (privReader.hasRemaining) return@runCatching null
+                    when (priv.contentType) {
+                        ContentType.COMMIT -> mlsBytes
+                        ContentType.APPLICATION -> {
+                            val beforeGroup = MlsGroup.restore(priorState)
+                            val senderData = PrivateMessageCodec.openSenderData(
+                                priv,
+                                priorState.epochSecrets.senderDataSecret,
+                            )
+                            val secretTree = SecretTree(priorState.encryptionSecret, beforeGroup.view().leafCount)
+                            val keyNonce = secretTree.applicationKeyNonceForGeneration(
+                                senderData.leafIndex,
+                                senderData.generation,
+                            )
+                            val opened = PrivateMessageCodec.openContent(priv, senderData, keyNonce)
+                            if (opened.content.contentType != ContentType.APPLICATION) return@runCatching null
+                            if (!opened.content.groupId.contentEquals(priorState.groupContext.groupId) ||
+                                opened.content.epoch != priorState.groupContext.epoch
+                            ) {
+                                return@runCatching null
+                            }
+                            val senderIdentity = beforeGroup.view().memberIdentityHex(senderData.leafIndex)
+                                ?: return@runCatching null
+                            val innerJson = opened.content.body.decodeToString()
+                            val appEvent = MarmotAppEvent.decodeOrNull(innerJson)
+                            val innerEvent = if (appEvent != null && appEvent.hasValidId()) {
+                                Event(
+                                    id = appEvent.id,
+                                    pubKey = appEvent.pubKey,
+                                    createdAt = appEvent.createdAt,
+                                    kind = appEvent.kind,
+                                    tags = appEvent.tags,
+                                    content = appEvent.content,
+                                    sig = "",
+                                )
+                            } else {
+                                Event.fromJson(innerJson).takeIf { it.verify() } ?: return@runCatching null
+                            }
+                            if (!innerEvent.pubKey.equals(senderIdentity, ignoreCase = true)) {
+                                return@runCatching null
+                            }
+                            val envelope = when (innerEvent.kind) {
+                                GovernanceCarrierEvent.KIND ->
+                                    GovernanceCarrierEvent.statementOf(innerEvent)?.takeIf { it.verify() }
+                                OwnCommitEvent.KIND -> innerEvent
+                                else -> null
+                            } ?: return@runCatching null
+                            if (chatRoomId != null &&
+                                GovernanceEvents.roomOf(envelope)?.equals(chatRoomId, ignoreCase = true) != true
+                            ) {
+                                return@runCatching null
+                            }
+                            if (GovernanceEvents.epochOf(envelope) != priorState.groupContext.epoch) {
+                                return@runCatching null
+                            }
+                            val innerCommit = GovernanceEvents.innerCommitOf(envelope) ?: return@runCatching null
+                            GroupEventEncryption.decrypt(innerCommit.encryptedContent(), preCommitExporterSecret)
+                        }
+                        else -> null
+                    }
+                }
+                else -> null
+            }
+        }.getOrNull()
     }
 
     /**

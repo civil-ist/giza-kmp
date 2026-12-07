@@ -191,9 +191,45 @@ class BridgeIpcServer(
 
     internal fun pendingCleanupEngineCountForTest(): Int = pendingCleanupCountForTest
 
+    private suspend fun drainPendingCleanupLocked(
+        canonicalName: String,
+        canonicalDir: Path? = null,
+        targetStateDir: Path? = null,
+    ) {
+        val normCanonicalDir = canonicalDir?.toAbsolutePath()?.normalize()
+        val normTargetStateDir = targetStateDir?.toAbsolutePath()?.normalize()
+        val matching = pendingCleanupEngines.filter { stranded ->
+            val strandedStateDir = stranded.config.stateDir.toAbsolutePath().normalize()
+            stranded.config.name == canonicalName ||
+                (normTargetStateDir != null && strandedStateDir == normTargetStateDir) ||
+                (normCanonicalDir != null && strandedStateDir.startsWith(normCanonicalDir))
+        }
+        if (matching.isEmpty()) return
+        val failures = mutableListOf<Throwable>()
+        for (stranded in matching) {
+            try {
+                stranded.stop()
+                pendingCleanupEngines.remove(stranded)
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                logger.e("Pending cleanup failed for profile ${stranded.config.name}: ${t.message}", t)
+                failures += t
+            }
+        }
+        pendingCleanupCountForTest = pendingCleanupEngines.size
+        if (failures.isNotEmpty()) {
+            val primary = failures.first()
+            for (extra in failures.drop(1)) {
+                primary.addSuppressed(extra)
+            }
+            throw primary
+        }
+    }
+
     private suspend fun stopAndRemoveEngineLocked(canonicalName: String, canonicalDir: Path?) {
         val byName = engines.remove(canonicalName)
         val byDir = canonicalDir?.let { enginesByCanonicalDir.remove(it) }
+        val normCanonicalDir = canonicalDir?.toAbsolutePath()?.normalize()
         val toStop = LinkedHashSet<BridgeProfileEngine>()
         if (byName != null) {
             enginesByCanonicalDir.entries.removeIf { it.value === byName }
@@ -204,7 +240,10 @@ class BridgeIpcServer(
             toStop += byDir
         }
         for (stranded in pendingCleanupEngines) {
-            if (stranded.config.name == canonicalName) {
+            val strandedStateDir = stranded.config.stateDir.toAbsolutePath().normalize()
+            if (stranded.config.name == canonicalName ||
+                (normCanonicalDir != null && strandedStateDir.startsWith(normCanonicalDir))
+            ) {
                 toStop += stranded
             }
         }
@@ -235,6 +274,9 @@ class BridgeIpcServer(
         canonicalDir: Path,
         cfg: BridgeProfileConfig,
     ): BridgeProfileEngine {
+        // Never reuse or construct an engine over a profile/state directory whose previous
+        // engine still has unfinished history cleanup in pendingCleanupEngines (Kimi-P1 #5).
+        drainPendingCleanupLocked(canonicalName, canonicalDir, cfg.stateDir)
         val existing = engines[canonicalName] ?: enginesByCanonicalDir[canonicalDir]
         if (existing != null && existing.config == cfg) {
             engines[canonicalName] = existing
