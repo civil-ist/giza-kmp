@@ -587,33 +587,17 @@ class MarmotEngine(
         obligation: MarmotPublishObligation,
         exporterForValidation: ByteArray,
     ): Boolean? {
-        // NEVER trust `row.rejectedObligationBytes` as proof of commit-row ownership: pre-fix
-        // same-prior rows share `obligationId`, so a colliding snapshot A could be attached to row B
-        // and cross-confirm B without B owning or installing A (GPT-P1 / Kimi-P1 #1).
-        val storedCommit = row.framedCommitBytes
-        if (storedCommit.isNotEmpty()) {
-            if (GovernanceGate.isValidFramedCommit(
-                    priorState = obligation.priorState,
-                    framedCommitBytes = storedCommit,
-                    preCommitExporterSecret = exporterForValidation,
-                    pendingState = obligation.pendingState,
-                )
-            ) {
-                return true
-            }
-            if (GovernanceGate.isValidFramedCommit(
-                    priorState = obligation.priorState,
-                    framedCommitBytes = storedCommit,
-                    preCommitExporterSecret = exporterForValidation,
-                    pendingState = null,
-                )
-            ) {
-                return false
-            }
-        }
+        val isLegacyObligationId = exporterForValidation.isNotEmpty() &&
+            obligation.obligationId == MarmotPublishObligation.idFor(exporterForValidation)
+        // NEVER trust `row.rejectedObligationBytes` as ownership proof, and ALWAYS verify against
+        // `NostrEvent(row.id)` first when present so a previously healed or poisoned
+        // `row.framedCommitBytes` cannot pass for another commit's obligation (GPT-P1 / Kimi-P1 #1).
         if (exporterForValidation.isNotEmpty()) {
             val exactEvent = database.nostrEventDao().getNostrEventById(row.id)
-            if (exactEvent != null && exactEvent.kind == GroupEvent.KIND) {
+            if (exactEvent != null) {
+                if (exactEvent.kind != GroupEvent.KIND) {
+                    return false
+                }
                 val ge = GroupEvent(
                     exactEvent.id,
                     exactEvent.pubKey,
@@ -648,6 +632,34 @@ class MarmotEngine(
                         return false
                     }
                 }
+                // Present NostrEvent(row.id) could not be authenticated/matched: do NOT fall
+                // through to mutable `row.framedCommitBytes`.
+                return null
+            }
+        }
+        val storedCommit = row.framedCommitBytes
+        if (storedCommit.isNotEmpty()) {
+            val matchesPending = GovernanceGate.isValidFramedCommit(
+                priorState = obligation.priorState,
+                framedCommitBytes = storedCommit,
+                preCommitExporterSecret = exporterForValidation,
+                pendingState = obligation.pendingState,
+            )
+            if (!isLegacyObligationId &&
+                MarmotPublishObligation.idFor(storedCommit) == obligation.obligationId &&
+                matchesPending
+            ) {
+                return true
+            }
+            if (!matchesPending &&
+                GovernanceGate.isValidFramedCommit(
+                    priorState = obligation.priorState,
+                    framedCommitBytes = storedCommit,
+                    preCommitExporterSecret = exporterForValidation,
+                    pendingState = null,
+                )
+            ) {
+                return false
             }
         }
         return null
@@ -662,10 +674,25 @@ class MarmotEngine(
         if (commitEventId != null) {
             val exactRow = database.marmotCommitResultDao().getMarmotCommitRequestById(commitEventId)
                 ?: return null to true
-            if (commitRowMatchesObligationPendingState(exactRow, obligation, exporterForValidation) != true) {
+            if (exactRow.obligationId != null && exactRow.obligationId != obligation.obligationId) {
                 return null to true
             }
-            return exactRow to false
+            val match = commitRowMatchesObligationPendingState(exactRow, obligation, exporterForValidation)
+            if (match == true) {
+                return exactRow to false
+            }
+            if (match == false) {
+                return null to true
+            }
+            // `match == null` (unprovable): refuse if colliding siblings exist under the same
+            // obligationId so an unproven event never discards or wipes another commit's obligation;
+            // allow sole pre-fix unrecoverable rows to reach destructive cleanup (GLM-P2).
+            val siblings = database.marmotCommitResultDao().getAllByObligationId(obligation.obligationId)
+            return if (siblings.any { it.id != commitEventId }) {
+                null to true
+            } else {
+                exactRow to false
+            }
         }
         val candidates = database.marmotCommitResultDao().getAllByObligationId(obligation.obligationId)
         if (candidates.isEmpty()) return null to false
@@ -787,7 +814,11 @@ class MarmotEngine(
             }
 
         // 1. Authoritative commit row keyed specifically to this obligationId / commitEventId.
-        var recovered: ByteArray? = isValidCandidate(commitRow?.framedCommitBytes)
+        var recovered: ByteArray? = if (!isLegacyObligationId || rowProvenOwner) {
+            isValidCandidate(commitRow?.framedCommitBytes)
+        } else {
+            null
+        }
 
         // 2. Matching governed proposal requiring BOTH exact priorState AND pendingState GroupContexts,
         //    and bound to commitRow.id when legacy ID collision is possible.
@@ -834,7 +865,7 @@ class MarmotEngine(
             }
         }
 
-        val recoveredAllowed = recovered != null && (!isLegacyObligationId || commitRow != null)
+        val recoveredAllowed = recovered != null && (!isLegacyObligationId || rowProvenOwner)
         if (recovered != null && recoveredAllowed) {
             // Preserve `obligation.obligationId` in memory: `MarmotPublishObligation.decodeTls`
             // derives `obligationId = idFor(outboundBytes)`, so re-encoding `recovered` into

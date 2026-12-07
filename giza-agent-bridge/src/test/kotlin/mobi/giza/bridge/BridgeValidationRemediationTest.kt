@@ -2272,4 +2272,241 @@ class BridgeValidationRemediationTest {
             dir.toFile().deleteRecursively()
         }
     }
+
+    @Test
+    fun `Kimi-P1 cold restart - duplicate replay forces shard and fsyncs history and state dirs before deleting outbox`() =
+        runBlocking {
+            val dir = Files.createTempDirectory("giza-bridge-cold-restart-fsync-remediation")
+            val previousImpl = BridgeDurableFiles.directoryFsyncImplForTest
+            val previousHook = BridgeDurableFiles.onDirectoryFsyncedForTest
+            try {
+                val agentKey = KeyPair()
+                val sender = KeyPair().pubKey.toHexKey()
+                val roomId = "88".padEnd(64, '8')
+                val now = TimeUtils.now()
+                val groupEv = NostrSignerInternal(KeyPair()).sign(
+                    EventTemplate<Event>(
+                        createdAt = now,
+                        kind = GroupEvent.KIND,
+                        tags = arrayOf(arrayOf("h", roomId)),
+                        content = "cold-restart-barrier-ciphertext",
+                    ),
+                )
+                val historyMsg = BridgeStoredMessage(
+                    roomId = roomId,
+                    routingId = roomId,
+                    isDm = false,
+                    eventId = "89".padEnd(64, '9'),
+                    senderPubkey = sender,
+                    createdAt = now,
+                    text = "cold-restart-durable-line",
+                )
+                val cfg = BridgeProfileConfig(
+                    name = "agent-cold-restart-fsync",
+                    privateKeyHex = agentKey.privKey!!.toHexKey(),
+                    relays = listOf("wss://relay.example.com"),
+                    allowedUsersHex = setOf(sender),
+                    allowedGroupsHex = emptySet(),
+                    stateDir = dir,
+                )
+                val normalizedStateDir = dir.normalize()
+                val historyDir = dir.resolve(BridgeMessageHistoryStore.HISTORY_DIR_NAME).normalize()
+
+                // Fail historyDir fsync starting on the 2nd historyDir fsync (1st completes persistMeta(),
+                // 2nd is the new-shard creation dir fsync AFTER ch.force(true) wrote the shard line!).
+                var historyDirFsyncAttempts = 0
+                var failHistoryDirAfterMeta = true
+                BridgeDurableFiles.directoryFsyncImplForTest = { targetDir ->
+                    if (targetDir.normalize() == historyDir) {
+                        historyDirFsyncAttempts += 1
+                        if (failHistoryDirAfterMeta && historyDirFsyncAttempts >= 2) {
+                            throw java.io.IOException("simulated-history-dir-fsync-failure-on-shard")
+                        }
+                    }
+                }
+
+                val engine1 = BridgeProfileEngine(
+                    config = cfg,
+                    transport = NoopTransport(),
+                    onInboundMessage = { true },
+                )
+                val shardPath = engine1.historyStore.shardFileForRoom(roomId)
+                try {
+                    engine1.stateStore.enqueuePendingPublish(
+                        StoredOutboundPublish(
+                            eventId = groupEv.id,
+                            eventJson = groupEv.toJson(),
+                            relays = listOf("wss://relay.example.com"),
+                            isProtocolEvent = false,
+                            outboundSchemaVersion = StoredOutboundPublish.OUTBOUND_SCHEMA_VERSION_CLASSIFIED,
+                            historyMessage = historyMsg,
+                        ),
+                    )
+                    // flushPendingPublishes catches historyStore.record error and retains the outbox row.
+                    assertEquals(0, engine1.flushPendingPublishes())
+                    assertEquals(1, engine1.stateStore.pendingPublishes().size)
+                    assertTrue(Files.exists(shardPath))
+                    assertEquals(1, Files.readAllLines(shardPath).size)
+                } finally {
+                    // Clear fault briefly if needed only after engine2 cold-starts; engine1 closes cleanly
+                    // once we let stop() close without deleting history. Wait: engine1 still holds pendingDirFsyncShards,
+                    // so we test engine2 cold restart WITHOUT running flush on engine1 first.
+                    runCatching { engine1.historyStore.close() }
+                }
+
+                // Cold restart engine2 against the SAME stateDir while historyDir fsync STILL fails!
+                // Startup best-effort barrier fails and retains startupUnverifiedShardRooms / barriers,
+                // so duplicate replay MUST throw and MUST keep the outbox row instead of deleting it!
+                val engine2 = BridgeProfileEngine(
+                    config = cfg,
+                    transport = NoopTransport(),
+                    onInboundMessage = { true },
+                )
+                try {
+                    assertEquals(
+                        0,
+                        engine2.flushPendingPublishes(),
+                        "Cold-restarted duplicate replay must fail closed while historyDir fsync fails",
+                    )
+                    assertEquals(
+                        1,
+                        engine2.stateStore.pendingPublishes().size,
+                        "Outbox recovery copy must remain retained until cold-restarted duplicate shard barriers succeed",
+                    )
+
+                    // Clear fsync fault and verify forced shard + historyDir + stateDir fsync BEFORE outbox removal.
+                    failHistoryDirAfterMeta = false
+                    val events = CopyOnWriteArrayList<String>()
+                    BridgeDurableFiles.onDirectoryFsyncedForTest = { syncedDir ->
+                        when (syncedDir.normalize()) {
+                            normalizedStateDir -> events += "state-dir-fsync"
+                            historyDir -> events += "history-dir-fsync"
+                        }
+                    }
+                    engine2.historyStore.onShardForcedForTest = { forced ->
+                        if (forced.normalize() == shardPath.normalize()) {
+                            events += "shard-forced"
+                        }
+                    }
+                    engine2.stateStore.onBridgeStateDirSynced = {
+                        events += "outbox-updated"
+                    }
+
+                    val accepted = engine2.flushPendingPublishes()
+                    assertEquals(1, accepted)
+                    assertTrue(engine2.stateStore.pendingPublishes().isEmpty(), "Outbox row should clear after barrier succeeds")
+                    assertEquals(1, Files.readAllLines(shardPath).size, "Cold-restarted duplicate must not append duplicate line")
+
+                    val forcedIdx = events.indexOf("shard-forced")
+                    val histSyncIdx = events.lastIndexOf("history-dir-fsync")
+                    val stateSyncIdx = events.lastIndexOf("state-dir-fsync")
+                    val outboxIdx = events.lastIndexOf("outbox-updated")
+                    assertTrue(forcedIdx >= 0, "Expected cold-restarted duplicate to force shard file: $events")
+                    assertTrue(histSyncIdx > forcedIdx, "Expected historyDir fsync after forcing shard: $events")
+                    assertTrue(stateSyncIdx > forcedIdx, "Expected stateDir fsync after forcing shard: $events")
+                    assertTrue(outboxIdx > histSyncIdx && outboxIdx > stateSyncIdx, "Outbox update must happen strictly after dir fsyncs: $events")
+                } finally {
+                    engine2.historyStore.onShardForcedForTest = null
+                    BridgeDurableFiles.onDirectoryFsyncedForTest = previousHook
+                    runCatching { engine2.historyStore.close() }
+                }
+            } finally {
+                BridgeDurableFiles.directoryFsyncImplForTest = previousImpl
+                BridgeDurableFiles.onDirectoryFsyncedForTest = previousHook
+                dir.toFile().deleteRecursively()
+            }
+        }
+
+    @Test
+    fun `Kimi-P1 cold restart - startup barrier fsyncs state and history dirs after failed delete dir fsync`() {
+        val dir = Files.createTempDirectory("giza-bridge-cold-restart-unlink-remediation")
+        val previousImpl = BridgeDurableFiles.directoryFsyncImplForTest
+        val previousHook = BridgeDurableFiles.onDirectoryFsyncedForTest
+        try {
+            val owner = KeyPair().pubKey.toHexKey()
+            val sender = KeyPair().pubKey.toHexKey()
+            val roomId = "90".padEnd(64, 'a')
+            val t0 = 1_960_000_000L
+            val normalizedStateDir = dir.normalize()
+            val historyDir = dir.resolve(BridgeMessageHistoryStore.HISTORY_DIR_NAME).normalize()
+
+            var failHistoryDirFsync = false
+            BridgeDurableFiles.directoryFsyncImplForTest = { targetDir ->
+                if (failHistoryDirFsync && targetDir.normalize() == historyDir) {
+                    throw java.io.IOException("simulated-unlink-dir-fsync-failure")
+                }
+            }
+
+            val store1 = BridgeMessageHistoryStore(
+                stateDir = dir,
+                ownerPubkey = owner,
+                expiryCompactionCooldownSeconds = 60L,
+                nowSeconds = { t0 },
+            )
+            val shard = store1.shardFileForRoom(roomId)
+            try {
+                assertTrue(
+                    store1.record(
+                        BridgeStoredMessage(
+                            roomId = roomId,
+                            routingId = roomId,
+                            isDm = false,
+                            eventId = "91".padEnd(64, 'b'),
+                            senderPubkey = sender,
+                            createdAt = t0,
+                            text = "ephemeral-cold-unlink",
+                            expiresAt = t0 + 5L,
+                        ),
+                        nowEpochSec = t0,
+                    ),
+                )
+                assertTrue(Files.exists(shard))
+
+                // Inject historyDir fsync failure on expiry deletion so shard is unlinked
+                // while directory fsync fails.
+                failHistoryDirFsync = true
+                assertFailsWith<java.io.IOException> {
+                    store1.query(roomId = roomId, nowEpochSec = t0 + 10L)
+                }
+                assertFalse(Files.exists(shard))
+            } finally {
+                // Close after clearing or best-effort without mutating disk; here keep failHistoryDirFsync = true
+                // so store1 does NOT clear the dir fsync before cold restart of store2!
+                runCatching { store1.close() }
+            }
+
+            // Cold restart store2 while failHistoryDirFsync is still true:
+            // startup records stateDir & historyDir fsync attempts and retains the barrier!
+            val syncedDirs = CopyOnWriteArrayList<Path>()
+            BridgeDurableFiles.onDirectoryFsyncedForTest = { syncedDir ->
+                syncedDirs.add(syncedDir.normalize())
+            }
+            val store2 = BridgeMessageHistoryStore(
+                stateDir = dir,
+                ownerPubkey = owner,
+                expiryCompactionCooldownSeconds = 60L,
+                nowSeconds = { t0 + 10L },
+            )
+            try {
+                assertTrue(normalizedStateDir in syncedDirs, "Startup must fsync stateDir on cold restart: $syncedDirs")
+                assertFailsWith<java.io.IOException>("close() must fail while startup historyDir barrier remains unsynced") {
+                    store2.close()
+                }
+                failHistoryDirFsync = false
+                syncedDirs.clear()
+                store2.flushPendingCompactions(nowEpochSec = t0 + 10L)
+                assertTrue(historyDir in syncedDirs, "Retry after clearing fault must strictly fsync historyDir: $syncedDirs")
+                store2.close()
+            } finally {
+                runCatching {
+                    failHistoryDirFsync = false
+                    store2.close()
+                }
+            }
+        } finally {
+            BridgeDurableFiles.directoryFsyncImplForTest = previousImpl
+            BridgeDurableFiles.onDirectoryFsyncedForTest = previousHook
+            dir.toFile().deleteRecursively()
+        }
+    }
 }

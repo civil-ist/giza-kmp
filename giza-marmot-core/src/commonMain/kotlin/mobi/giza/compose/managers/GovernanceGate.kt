@@ -38,6 +38,7 @@ import mobi.giza.compose.nostr.frost.GovernanceChange
 import mobi.giza.compose.nostr.frost.GovernanceEvents
 import mobi.giza.compose.nostr.frost.GovernanceStatementEvent
 import mobi.giza.compose.nostr.frost.OwnCommitEvent
+import mobi.giza.compose.nostr.frost.RoomSignatureCheck
 
 /**
  * The door every commit into a governed room comes through. docs/member-admin-promotion.md,
@@ -281,7 +282,12 @@ object GovernanceGate {
                             }
                             val envelope = when (innerEvent.kind) {
                                 GovernanceCarrierEvent.KIND ->
-                                    GovernanceCarrierEvent.statementOf(innerEvent)?.takeIf { it.verify() }
+                                    GovernanceCarrierEvent.statementOf(innerEvent)?.takeIf { statement ->
+                                        val targetRoom = chatRoomId ?: GovernanceEvents.roomOf(statement)
+                                        targetRoom != null &&
+                                            statement.verify() &&
+                                            RoomSignatureCheck.isSignedByRoom(statement, targetRoom)
+                                    }
                                 OwnCommitEvent.KIND -> innerEvent
                                 else -> null
                             } ?: return@runCatching null

@@ -126,8 +126,10 @@ class BridgeMessageHistoryStore(
     private val lastExpiryCompactionEpochSec: HashMap<String, Long> = HashMap()
     private val uncompactedExpiredRooms: HashSet<String> = HashSet()
     private var historyDirParentFsyncPending: Boolean = false
+    private var historyDirStartupFsyncPending: Boolean = false
     private var metaDirFsyncPending: Boolean = false
     private val pendingDirFsyncShards: HashSet<String> = HashSet()
+    private val startupUnverifiedShardRooms: HashSet<String> = HashSet()
     private val pendingSyncedAppendedEventsByRoom: HashMap<String, HashSet<String>> = HashMap()
     private val pendingDirFsyncDeletes: HashSet<Path> = HashSet()
     private var meta: HistoryStoreMeta = HistoryStoreMeta(version = 2, ownerPubkey = normalizedOwnerPubkey)
@@ -146,6 +148,7 @@ class BridgeMessageHistoryStore(
         private set
     internal var onBeforePersist: (() -> Unit)? = null
     internal var onAppendSyncedForTest: ((shard: Path, dirFsynced: Boolean) -> Unit)? = null
+    internal var onShardForcedForTest: ((shard: Path) -> Unit)? = null
     @Volatile
     internal var lastWriteBytesForTest: Int = 0
         private set
@@ -219,12 +222,23 @@ class BridgeMessageHistoryStore(
         }
 
         if (hasHistoryDir) {
+            historyDirParentFsyncPending = true
+            historyDirStartupFsyncPending = true
             val retryNeeded = loadShardedDirectory()
             if (normalizedOwnerPubkey != null && meta.ownerPubkey == null) {
                 meta = meta.copy(ownerPubkey = normalizedOwnerPubkey)
                 persistMeta()
             }
-            return retryNeeded
+            var startupBarrierFailed = false
+            runCatching { flushPendingDirBarriersLocked() }
+                .onFailure { err ->
+                    startupBarrierFailed = true
+                    logger.w(
+                        "Startup directory fsync barrier failed; retaining barrier for retry " +
+                            "(${err::class.simpleName ?: "Exception"})",
+                    )
+                }
+            return retryNeeded || startupBarrierFailed
         } else if (hasLegacyFile && normalizedOwnerPubkey == null) {
             // Legacy unowned mode (unit tests without ownerPubkey): migrate legacy JSON into shards
             // or recover cleanly to empty on corruption.
@@ -358,6 +372,7 @@ class BridgeMessageHistoryStore(
             }
             rooms[roomKey] = retained
             onDiskLineCounts[roomKey] = rawLineCount
+            startupUnverifiedShardRooms.add(roomKey)
             if (hadExpiredOrCorrupt || rawLineCount > compactionThreshold()) {
                 if (hadExpiredOrCorrupt) {
                     uncompactedExpiredRooms.add(roomKey)
@@ -461,6 +476,75 @@ class BridgeMessageHistoryStore(
         metaDirFsyncPending = false
     }
 
+    private fun hasPendingDirBarriersLocked(): Boolean =
+        historyDirParentFsyncPending ||
+            historyDirStartupFsyncPending ||
+            metaDirFsyncPending ||
+            pendingDirFsyncShards.isNotEmpty() ||
+            pendingDirFsyncDeletes.isNotEmpty()
+
+    private fun flushPendingDirBarriersLocked() {
+        if (historyDirParentFsyncPending && Files.exists(stateDir, LinkOption.NOFOLLOW_LINKS)) {
+            BridgeDurableFiles.fsyncDirectoryStrict(stateDir)
+            historyDirParentFsyncPending = false
+        }
+        if (historyDirStartupFsyncPending ||
+            metaDirFsyncPending ||
+            pendingDirFsyncShards.isNotEmpty() ||
+            pendingDirFsyncDeletes.isNotEmpty()
+        ) {
+            if (Files.exists(historyDir, LinkOption.NOFOLLOW_LINKS)) {
+                BridgeDurableFiles.fsyncDirectoryStrict(historyDir)
+            }
+            historyDirStartupFsyncPending = false
+            metaDirFsyncPending = false
+            pendingDirFsyncShards.clear()
+            pendingDirFsyncDeletes.clear()
+        }
+    }
+
+    private fun forceShardFileStrict(shard: Path) {
+        if (Files.isSymbolicLink(shard)) {
+            throw IllegalStateException("History shard is a symbolic link: $shard")
+        }
+        if (!Files.exists(shard, LinkOption.NOFOLLOW_LINKS)) return
+        FileChannel.open(shard, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS).use { ch ->
+            ch.force(true)
+        }
+        onShardForcedForTest?.invoke(shard)
+    }
+
+    private fun ensureDuplicateShardDurableLocked(roomKey: String) {
+        val unverifiedStartup = roomKey in startupUnverifiedShardRooms
+        val needsShardDirSync = unverifiedStartup ||
+            roomKey in pendingDirFsyncShards ||
+            historyDirStartupFsyncPending ||
+            metaDirFsyncPending
+        val needsParentDirSync = unverifiedStartup || historyDirParentFsyncPending
+        if (!unverifiedStartup && !needsShardDirSync && !needsParentDirSync) {
+            return
+        }
+        ensureHistoryDir()
+        ensureMetaWritten()
+        val shard = shardFileForRoom(roomKey)
+        if (unverifiedStartup) {
+            forceShardFileStrict(shard)
+        }
+        if (needsShardDirSync && Files.exists(historyDir, LinkOption.NOFOLLOW_LINKS)) {
+            BridgeDurableFiles.fsyncDirectoryStrict(historyDir)
+            historyDirStartupFsyncPending = false
+            metaDirFsyncPending = false
+            pendingDirFsyncShards.remove(roomKey)
+        }
+        if (needsParentDirSync && Files.exists(stateDir, LinkOption.NOFOLLOW_LINKS)) {
+            BridgeDurableFiles.fsyncDirectoryStrict(stateDir)
+            historyDirParentFsyncPending = false
+        }
+        if (unverifiedStartup) {
+            startupUnverifiedShardRooms.remove(roomKey)
+        }
+    }
+
     private fun ensureMetaWritten() {
         if (!Files.exists(metaFile, LinkOption.NOFOLLOW_LINKS)) {
             persistMeta()
@@ -557,6 +641,7 @@ class BridgeMessageHistoryStore(
             val forceDirFsync = (roomKey in uncompactedExpiredRooms) || (shard in pendingDirFsyncDeletes)
             deleteShardDurable(shard, forceDirFsync = forceDirFsync)
             pendingDirFsyncShards.remove(roomKey)
+            startupUnverifiedShardRooms.remove(roomKey)
             pendingSyncedAppendedEventsByRoom.remove(roomKey)
             onDiskLineCounts.remove(roomKey)
             lastWriteBytesForTest = 0
@@ -577,6 +662,7 @@ class BridgeMessageHistoryStore(
             content = content,
         )
         pendingDirFsyncShards.remove(roomKey)
+        startupUnverifiedShardRooms.remove(roomKey)
         pendingSyncedAppendedEventsByRoom.remove(roomKey)
         pendingDirFsyncDeletes.remove(shard)
         lastWriteBytesForTest = content.toByteArray(StandardCharsets.UTF_8).size
@@ -672,6 +758,15 @@ class BridgeMessageHistoryStore(
                 failures += err
             }
         }
+        if (failures.isEmpty()) {
+            try {
+                flushPendingDirBarriersLocked()
+            } catch (err: Throwable) {
+                failures += err
+            }
+        } else {
+            runCatching { flushPendingDirBarriersLocked() }.onFailure { failures += it }
+        }
         if (failures.isNotEmpty()) {
             val primary = failures.first()
             for (extra in failures.drop(1)) {
@@ -697,6 +792,9 @@ class BridgeMessageHistoryStore(
             val last = lastExpiryCompactionEpochSec[roomKey]
             val dueSec = if (last == null) nowEpochSec else safeAddSeconds(last, expiryCompactionCooldownSeconds)
             consider(dueSec)
+        }
+        if (hasPendingDirBarriersLocked()) {
+            consider(nowEpochSec)
         }
         for ((roomKey, list) in rooms) {
             val minExpiresAt = list.asSequence().mapNotNull { it.expiresAt }.minOrNull() ?: continue
@@ -799,6 +897,14 @@ class BridgeMessageHistoryStore(
                         }
                     }
                 }
+                if (hasPendingDirBarriersLocked()) {
+                    try {
+                        flushPendingDirBarriersLocked()
+                    } catch (err: Throwable) {
+                        anyFailure = true
+                        logger.w("Background history directory barrier fsync failed (${err::class.simpleName ?: "Exception"})")
+                    }
+                }
             } finally {
                 consecutiveTimerFailures = if (anyFailure) {
                     (consecutiveTimerFailures + 1).coerceAtMost(10)
@@ -822,7 +928,7 @@ class BridgeMessageHistoryStore(
             } catch (err: Throwable) {
                 closeError = err
             }
-            if (closeError == null && uncompactedExpiredRooms.isEmpty()) {
+            if (closeError == null && uncompactedExpiredRooms.isEmpty() && !hasPendingDirBarriersLocked()) {
                 closed = true
                 shouldShutdownScheduler = true
             } else {
@@ -873,6 +979,7 @@ class BridgeMessageHistoryStore(
             onDiskLineCounts.remove(evictKey)
             uncompactedExpiredRooms.remove(evictKey)
             lastExpiryCompactionEpochSec.remove(evictKey)
+            startupUnverifiedShardRooms.remove(evictKey)
         }
     }
 
@@ -913,6 +1020,7 @@ class BridgeMessageHistoryStore(
                 if (expiredPurged || roomKey in uncompactedExpiredRooms) {
                     compactRoomAfterExpiryOrDefer(roomKey, existing, nowEpochSec)
                 }
+                ensureDuplicateShardDurableLocked(roomKey)
                 return false
             }
         }
@@ -980,6 +1088,7 @@ class BridgeMessageHistoryStore(
                 lastExpiryCompactionEpochSec.remove(roomKey)
                 onDiskLineCounts.remove(roomKey)
                 pendingDirFsyncShards.remove(roomKey)
+                startupUnverifiedShardRooms.remove(roomKey)
                 pendingSyncedAppendedEventsByRoom.remove(roomKey)
                 return
             }
@@ -993,6 +1102,7 @@ class BridgeMessageHistoryStore(
                 lastExpiryCompactionEpochSec.remove(roomKey)
                 onDiskLineCounts.remove(roomKey)
                 pendingDirFsyncShards.remove(roomKey)
+                startupUnverifiedShardRooms.remove(roomKey)
                 pendingSyncedAppendedEventsByRoom.remove(roomKey)
             } finally {
                 scheduleNextExpiryFlushLocked(nowSeconds())
