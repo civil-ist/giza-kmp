@@ -551,4 +551,154 @@ class RemoteMediaSecurityJvmTest {
             RemoteMediaPolicy.clearNat64Prefixes()
         }
     }
+
+    @Test
+    fun `M4 - production SafeRemoteMediaHttpClient auto-detects RFC 7050 NAT64 prefixes and retains them across transient DNS errors`(): Unit = runBlocking {
+        try {
+            RemoteMediaPolicy.clearNat64Prefixes()
+            resetNat64RefreshStateForTest()
+
+            // Simulate an IPv6-only network whose ipv4only.arpa resolves under a /96 NSP.
+            var arpaAnswer: List<String>? = listOf("2001:67c:2b0:db32::192.0.0.170")
+            resolveIpv4OnlyArpaForTest = { arpaAnswer }
+
+            // No manual setNat64Prefixes call: SafeRemoteMediaHttpClient must auto-detect on request.
+            val client = SafeRemoteMediaHttpClient.create(
+                resolvePublicIps = { host ->
+                    when (host) {
+                        "auto-nsp-rebind.example.com" -> listOf("2001:67c:2b0:db32::169.254.169.254")
+                        else -> listOf("93.184.216.34")
+                    }
+                },
+            )
+            try {
+                // 1. Literal IPv6 URL under auto-detected NSP embedding loopback IPv4 is blocked.
+                assertFailsWith<IllegalArgumentException> {
+                    client.get("https://[2001:67c:2b0:db32::127.0.0.1]/img.png")
+                }
+                assertEquals(1, RemoteMediaPolicy.currentNat64Prefixes().size)
+                assertEquals(96, RemoteMediaPolicy.currentNat64Prefixes().single().prefixLengthBits)
+
+                // 2. DNS-resolved AAAA under the same auto-detected NSP embedding metadata IPv4 is blocked.
+                assertFailsWith<IllegalArgumentException> {
+                    client.get("https://auto-nsp-rebind.example.com/img.png")
+                }
+
+                // 3. Transient DNS failure (null) MUST preserve previously detected prefixes.
+                arpaAnswer = null
+                refreshPlatformNat64PrefixesIfStale(force = true)
+                assertEquals(1, RemoteMediaPolicy.currentNat64Prefixes().size)
+                assertNull(
+                    RemoteMediaPolicy.validateRemoteMediaUrlOrNull("https://[2001:67c:2b0:db32::127.0.0.1]/img.png"),
+                    "Transient DNS error must not clear active NAT64 protection",
+                )
+
+                // 4. Definitive non-NAT64 answer (empty IPv6 list) clears stale auto-detected prefixes
+                //    while leaving any manually configured prefixes untouched.
+                RemoteMediaPolicy.setNat64Prefixes(listOf("2001:67c:2b0:db33::/64"))
+                arpaAnswer = emptyList()
+                refreshPlatformNat64PrefixesIfStale(force = true)
+                assertEquals(1, RemoteMediaPolicy.currentNat64Prefixes().size)
+                assertEquals(64, RemoteMediaPolicy.currentNat64Prefixes().single().prefixLengthBits)
+            } finally {
+                client.close()
+            }
+        } finally {
+            resetNat64RefreshStateForTest()
+            RemoteMediaPolicy.clearNat64Prefixes()
+        }
+    }
+
+    @Test
+    fun `M4 - RFC 7050 duplicate-WKA retains all matching candidates including dual-prefix coexistence`() {
+        try {
+            RemoteMediaPolicy.clearNat64Prefixes()
+
+            // 1. Dual-prefix coexistence (P1 #4): a /96 prefix confirmed by BOTH WKAs (170 & 171)
+            //    paired with a /32 prefix sharing WKA octets in a single address MUST retain BOTH
+            //    the /96 and /32 prefixes so /32-embedded loopback cannot bypass SSRF validation.
+            val dualPrefix = RemoteMediaPolicy.detectNat64PrefixesFromIpv4OnlyArpa(
+                listOf(
+                    "2001:67d:c000:aa:0:0:c000:aa",
+                    "2001:67d:c000:aa:0:0:c000:ab",
+                )
+            )
+            assertEquals(
+                setOf(32, 96),
+                dualPrefix.map { it.prefixLengthBits }.toSet(),
+                "Dual-prefix network must retain both /96 and /32 candidate prefixes",
+            )
+            RemoteMediaPolicy.setDetectedNat64Prefixes(dualPrefix)
+            assertNull(
+                RemoteMediaPolicy.validateRemoteMediaUrlOrNull("https://[2001:67d:7f00:0001::]/img.png"),
+                "Loopback IPv4 embedded under /32 NAT64 prefix must be blocked even when /96 has both WKAs",
+            )
+
+            // 2. Single ambiguous address with NO companion WKA: must fail safe by blocking all
+            //    matching candidate prefix lengths (/32 AND /96).
+            val failSafe = RemoteMediaPolicy.detectNat64PrefixesFromIpv4OnlyArpa(
+                listOf("2001:67d:c000:aa:0:0:c000:aa")
+            )
+            assertEquals(setOf(32, 96), failSafe.map { it.prefixLengthBits }.toSet())
+            RemoteMediaPolicy.setDetectedNat64Prefixes(failSafe)
+            assertNull(
+                RemoteMediaPolicy.validateRemoteMediaUrlOrNull("https://[2001:67d:7f00:0001::]/img.png"),
+                "Fail-safe duplicate-WKA detection must still block loopback under /32",
+            )
+        } finally {
+            RemoteMediaPolicy.clearNat64Prefixes()
+        }
+    }
+
+    @Test
+    fun `M4 - concurrent JVM NAT64 refreshes never let an older generation overwrite newer prefixes`(): Unit = runBlocking {
+        try {
+            RemoteMediaPolicy.clearNat64Prefixes()
+            resetNat64RefreshStateForTest()
+
+            val olderStarted = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val releaseOlder = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val callCount = AtomicInteger(0)
+
+            resolveIpv4OnlyArpaForTest = {
+                if (callCount.incrementAndGet() == 1) {
+                    olderStarted.complete(Unit)
+                    releaseOlder.await()
+                    // Stale network A (/96 prefix 2001:67c:2b0:aaaa::/96)
+                    listOf("2001:67c:2b0:aaaa::192.0.0.170")
+                } else {
+                    // Newer network B (/96 prefix 2001:67c:2b0:bbbb::/96)
+                    listOf("2001:67c:2b0:bbbb::192.0.0.170")
+                }
+            }
+
+            val olderJob = launch(Dispatchers.Default) {
+                refreshPlatformNat64PrefixesIfStale(force = true)
+            }
+            olderStarted.await()
+
+            // Newer refresh starts and finishes while older refresh is suspended on DNS.
+            refreshPlatformNat64PrefixesIfStale(force = true)
+            assertNull(
+                RemoteMediaPolicy.validateRemoteMediaUrlOrNull("https://[2001:67c:2b0:bbbb::127.0.0.1]/img.png"),
+                "Newer network B prefix must be active immediately",
+            )
+
+            // Now let the slower older refresh return: generation fence must discard it.
+            releaseOlder.complete(Unit)
+            olderJob.join()
+
+            assertNull(
+                RemoteMediaPolicy.validateRemoteMediaUrlOrNull("https://[2001:67c:2b0:bbbb::127.0.0.1]/img.png"),
+                "Stale older refresh must NOT overwrite newer network B prefix",
+            )
+            assertNotNull(
+                RemoteMediaPolicy.validateRemoteMediaUrlOrNull("https://[2001:67c:2b0:aaaa::127.0.0.1]/img.png"),
+                "Discarded older network A prefix must NOT replace newer network B prefix",
+            )
+        } finally {
+            resetNat64RefreshStateForTest()
+            RemoteMediaPolicy.clearNat64Prefixes()
+        }
+    }
 }

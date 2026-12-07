@@ -234,6 +234,15 @@ class SynchronizationViewModel(
     }
 
     init {
+        // Keep failed-broadcast retry tracking synchronized with terminal outcomes from ALL paths
+        // (direct publish AND relay echo reconciliation) across the entire process lifetime.
+        scope.launch {
+            nostrRepository.terminalBroadcastRequestIds.collect { requestId ->
+                failedBroadcastRetryMutex.withLock {
+                    failedBroadcastRetryTracker.clear(requestId)
+                }
+            }
+        }
         scope.launch {
             activeIdentityStateFlow.collectLatest { identity ->
                 logger.d("Synchronization identity: $identity")
@@ -298,9 +307,9 @@ class SynchronizationViewModel(
                             // written. docs/robust-group-admins.md, Phase 6.
                             runCatching { chatRepository.reconcileAdminFlags() }
                                 .onFailure { logger.e("Could not bring admin flags in line", it) }
-                            failedBroadcastRetryMutex.withLock {
-                                failedBroadcastRetryTracker.reset()
-                            }
+                            // Do NOT reset failedBroadcastRetryTracker on identity emission:
+                            // BroadcastNostrEventRequest is a global table, so resetting here
+                            // would refresh exhausted retry budgets whenever profiles switch (M11).
                             launch(Dispatchers.IO) { observePendingBroadcastNostrEventRequests(keyPair) }
                             launch(Dispatchers.IO) { retryFailedBroadcasts() }
                             // Runs until cancelled rather than draining a queue, but it
@@ -1036,16 +1045,22 @@ class SynchronizationViewModel(
             failedBroadcastRetryMutex.withLock {
                 val now = Clock.System.now()
                 val failed = nostrRepository.getFailedBroadcastNostrEventRequests()
+                val inFlightIds = nostrRepository.getInFlightBroadcastNostrEventRequestIds()
                 val idsToRequeue = failedBroadcastRetryTracker.selectIdsToRequeue(
                     failedRequests = failed,
                     connectedRelays = connectedRelays,
                     reconnectedRelays = reconnectedRelays,
                     now = now,
+                    inFlightRequestIds = inFlightIds,
                 )
                 if (idsToRequeue.isNotEmpty()) {
-                    val requeued = nostrRepository.requeueFailedBroadcastNostrEventRequests(idsToRequeue)
-                    if (requeued > 0) {
-                        failedBroadcastRetryTracker.recordRequeued(idsToRequeue, now)
+                    // Run DB requeue and in-memory retry accounting together under NonCancellable
+                    // so cancellation right after DB commit cannot skip attempt accounting.
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                        val requeuedIds = nostrRepository.requeueFailedBroadcastNostrEventRequestsReturningIds(idsToRequeue)
+                        if (requeuedIds.isNotEmpty()) {
+                            failedBroadcastRetryTracker.recordRequeued(requeuedIds, now)
+                        }
                     }
                 }
             }

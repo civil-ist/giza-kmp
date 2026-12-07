@@ -1112,7 +1112,7 @@ class DatabaseChatRepository(
                     // commit until a relay accepts it, and offers nobody has answered.
                     // docs/member-row-actions.md, Phase 5.
                     changePending = engine.groupFor(localChatRoom.routingId) != null &&
-                        !engine.gate.canPrepareLocalCommit(localChatRoom.routingId),
+                        !engine.canPrepareLocalCommit(localChatRoom.routingId),
                     offeredAdmin = if (context.isKeyed) PromotionManager.unansweredOfferTargets(database, chatRoom.id) else emptySet(),
                 ).let { if (it.isKeyed) withShares(localChatRoom, it) else it }
             }

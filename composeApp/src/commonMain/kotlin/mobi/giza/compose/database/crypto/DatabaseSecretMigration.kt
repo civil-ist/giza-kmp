@@ -1109,7 +1109,7 @@ object DatabaseSecretMigration {
         BlobTableSpec(
             table = "MarmotCommitResult",
             pkColumns = listOf(PkColumn("id")),
-            secretColumns = listOf("preCommitExporterSecret", "framedCommitBytes"),
+            secretColumns = listOf("preCommitExporterSecret", "framedCommitBytes", "rejectedObligationBytes"),
         ),
     )
 

@@ -20,10 +20,12 @@ class RoomPublishObligationStore(
     }
 
     override suspend fun delete(obligationId: HexKey) {
-        database.withMonotonicStateAdvance {
+        val deleted = database.withMonotonicStateAdvance(shouldAdvance = { it > 0 }) {
             database.marmotPublishObligationDao().delete(obligationId)
         }
-        database.scrubFreedPages()
+        if (deleted > 0) {
+            database.scrubFreedPages()
+        }
     }
 
     override suspend fun loadAll(): List<ByteArray> =

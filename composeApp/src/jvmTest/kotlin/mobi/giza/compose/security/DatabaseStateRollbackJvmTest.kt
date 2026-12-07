@@ -1624,4 +1624,166 @@ class DatabaseStateRollbackJvmTest {
             dbA.close()
         }
     }
+
+    @Test
+    fun `M9 - Round 8 post-commit platform finalization failure preserves committed obligation and follow-up, while outer tx rollback reconciles in-memory gate`() = runBlocking<Unit> {
+        val appDir = newDir("giza-m9-post-commit-and-outer-rollback")
+        JvmKeyStore.unlock("m9-post-commit-passphrase".toCharArray(), appDir)
+        val alice = KeyPair()
+        val bob = KeyPair()
+        val charlie = KeyPair()
+        val dave = KeyPair()
+        val aliceHex = alice.pubKey.toHexKey()
+        val roomId = "a7".repeat(32)
+
+        val aliceGroup = MlsGroup.create(
+            alice.pubKey,
+            Ed25519.generateKeyPair().privateKey,
+            emptyList(),
+            policy = MarmotGroupPolicy,
+        )
+        val bobBundle = CurrentProfileGroupFactory.createKeyPackage(NostrSignerInternal(bob))
+        aliceGroup.addMember(bobBundle.keyPackage.toTlsBytes())
+        val charlieBundle = CurrentProfileGroupFactory.createKeyPackage(NostrSignerInternal(charlie))
+        val daveBundle = CurrentProfileGroupFactory.createKeyPackage(NostrSignerInternal(dave))
+
+        openPersistent(appDir).let { db ->
+            try {
+                seedRoomAndUser(db, aliceHex, roomId)
+                db.nostrEventDao().upsert(
+                    NostrEvent(
+                        id = "45".repeat(32),
+                        pubKey = aliceHex,
+                        createdAt = Instant.fromEpochSeconds(1_700_000_001),
+                        kind = com.vitorpamplona.quartz.marmot.mip03GroupMessages.GroupEvent.KIND,
+                        tags = emptyArray(),
+                        content = "",
+                        sig = "00".repeat(64),
+                    )
+                )
+                db.participantDao().upsert(
+                    listOf(
+                        mobi.giza.compose.database.model.Participant(
+                            participantPublicKey = aliceHex,
+                            chatRoomId = roomId,
+                            relayHint = "wss://relay.example.com",
+                        )
+                    )
+                )
+                db.marmotEngine.groupManager.adoptGroup(roomId, aliceGroup)
+                val initialEpoch = assertNotNull(db.marmotEngine.groupFor(roomId)).epoch
+
+                // 1. P1 #4: Outer Room transaction fails AFTER prepareGatedCommit returns (simulating
+                //    outer @Transaction COMMIT rollback). SQLite rolls back the obligation row; the
+                //    in-memory gate and follow-up MUST reconcile cleanly instead of wedging the room.
+                var rolledBackFollowUpRan = false
+                assertFailsWith<IllegalStateException> {
+                    db.useWriterConnection { tx ->
+                        tx.immediateTransaction {
+                            db.marmotEngine.prepareGatedCommit(
+                                routingId = roomId,
+                                relays = listOf("wss://relay.example.com"),
+                                onConfirmed = { rolledBackFollowUpRan = true },
+                            ) { manager, id ->
+                                manager.stageAddMember(id, charlieBundle.keyPackage.toTlsBytes())
+                            }
+                            throw IllegalStateException("simulated-outer-tx-commit-rollback")
+                        }
+                    }
+                }
+                assertTrue(db.marmotPublishObligationDao().getAll().isEmpty())
+                assertTrue(
+                    db.marmotEngine.canPrepareLocalCommit(roomId),
+                    "canPrepareLocalCommit must reconcile in-memory gate after outer transaction rollback",
+                )
+                assertTrue(db.marmotEngine.gate.allPending().isEmpty())
+                assertFalse(rolledBackFollowUpRan)
+
+                // 1b. Round 9 P1 #2: Outer Room transaction raises DISBANDING or LEAVING outbound
+                //     gate and rolls back BEFORE preparing an obligation. Reconciliation MUST clear
+                //     the stale in-memory outbound gate too so retries are not blocked until restart.
+                assertFailsWith<IllegalStateException> {
+                    db.useWriterConnection { tx ->
+                        tx.immediateTransaction {
+                            db.marmotEngine.gate.raiseGate(
+                                roomId,
+                                com.vitorpamplona.marmot.protocolCore.LocalOutboundGate.DISBANDING,
+                            )
+                            throw IllegalStateException("simulated-disband-tx-rollback")
+                        }
+                    }
+                }
+                assertTrue(db.marmotPublishObligationDao().getAllGates().isEmpty())
+                assertNull(
+                    db.marmotEngine.outboundGate(roomId),
+                    "outboundGate reconciliation must clear rolled-back in-memory DISBANDING gate",
+                )
+                assertTrue(
+                    db.marmotEngine.canPrepareLocalCommit(roomId),
+                    "Room must not remain blocked by rolled-back DISBANDING gate",
+                )
+
+                assertFailsWith<IllegalStateException> {
+                    db.useWriterConnection { tx ->
+                        tx.immediateTransaction {
+                            db.marmotEngine.gate.raiseGate(
+                                roomId,
+                                com.vitorpamplona.marmot.protocolCore.LocalOutboundGate.LEAVING,
+                            )
+                            throw IllegalStateException("simulated-leave-tx-rollback")
+                        }
+                    }
+                }
+                assertTrue(db.marmotPublishObligationDao().getAllGates().isEmpty())
+                db.marmotEngine.reconcileGateWithStore()
+                assertNull(
+                    db.marmotEngine.gate.outboundGate(roomId),
+                    "reconcileGateWithStore must clear rolled-back in-memory LEAVING gate",
+                )
+                assertTrue(db.marmotEngine.canPrepareLocalCommit(roomId))
+
+                // 2. P1 #1: Post-commit platform state-epoch finalization failure inside
+                //    withMonotonicStateAdvance MUST NOT delete the already-committed obligation or
+                //    drop the bound follow-up.
+                var postCommitFollowUpRan = false
+                db.secretCipherHolder.beforePlatformEpochCommitForTest = {
+                    throw IllegalStateException("simulated-post-commit-platform-finalization-failure")
+                }
+                assertFailsWith<IllegalStateException> {
+                    db.marmotEngine.prepareGatedCommit(
+                        routingId = roomId,
+                        relays = listOf("wss://relay.example.com"),
+                        onConfirmed = { postCommitFollowUpRan = true },
+                    ) { manager, id ->
+                        manager.stageAddMember(id, daveBundle.keyPackage.toTlsBytes())
+                    }
+                }
+                // Clear injected fault so subsequent flush + relay confirmation succeed cleanly.
+                db.secretCipherHolder.beforePlatformEpochCommitForTest = null
+
+                val committedObligations = db.marmotPublishObligationDao().getAll()
+                assertEquals(
+                    1,
+                    committedObligations.size,
+                    "Post-commit finalization failure must preserve committed MarmotPublishObligation row",
+                )
+                val obligationId = committedObligations.single().obligationId
+                assertFalse(
+                    db.marmotEngine.canPrepareLocalCommit(roomId),
+                    "In-memory gate must remain raised for the committed obligation",
+                )
+
+                val outcome = db.marmotEngine.confirmPublished(obligationId)
+                assertEquals(mobi.giza.compose.managers.MarmotEngine.CommitApplyOutcome.APPLIED, outcome)
+                assertEquals(initialEpoch + 1L, assertNotNull(db.marmotEngine.groupFor(roomId)).epoch)
+                assertTrue(
+                    postCommitFollowUpRan,
+                    "Follow-up bound across post-commit finalization failure must run on relay confirmation",
+                )
+            } finally {
+                db.secretCipherHolder.beforePlatformEpochCommitForTest = null
+                db.close()
+            }
+        }
+    }
 }

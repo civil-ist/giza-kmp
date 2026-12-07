@@ -1,12 +1,49 @@
 package mobi.giza.compose.network
 
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.net.Network
+import android.os.Build
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.cio.CIO
 import io.ktor.client.plugins.HttpTimeout
+import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.Proxy
 import java.net.ProxySelector
 import java.net.URI
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import mobi.giza.compose.PlatformContext
+
+private const val IPV4_ONLY_ARPA_HOST = "ipv4only.arpa"
+private const val NAT64_REFRESH_TTL_MS = 60_000L
+private const val NAT64_DNS_TIMEOUT_MS = 1_500L
+
+private val lastNat64RefreshMs = AtomicLong(0L)
+private val nat64MonitoringStarted = AtomicBoolean(false)
+private val nat64MonitorScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+/**
+ * Monotonic generation counter and lock protecting OS vs DNS NAT64 prefix state.
+ * Every network change callback or forced refresh bumps [nat64Generation] before suspending on
+ * DNS so a slower callback from an older network can never roll back a newer network's prefixes
+ * or refresh its TTL (M4).
+ */
+private val nat64Generation = AtomicLong(0L)
+private val nat64StateLock = Any()
+private var osDetectedNat64Prefix: RemoteMediaPolicy.Nat64Prefix? = null
+private var dnsDetectedNat64Prefixes: List<RemoteMediaPolicy.Nat64Prefix> = emptyList()
+
+@Volatile
+private var androidConnectivityManager: ConnectivityManager? = null
 
 internal actual fun resolvePublicRemoteMediaIps(host: String): List<String> {
     if (RemoteMediaPolicy.isDisallowedLocalOrPrivateHost(host)) return emptyList()
@@ -77,4 +114,122 @@ internal actual fun hasDisallowedSystemProxyForUrl(url: String): Boolean {
     // only when ProxySelector returns empty or a single DIRECT proxy. Any non-DIRECT or multi-entry
     // proxy selection fails closed.
     return !(proxies.size == 1 && proxies[0].type() == Proxy.Type.DIRECT)
+}
+
+private fun extractOsNat64Prefix(linkProperties: LinkProperties?): RemoteMediaPolicy.Nat64Prefix? {
+    if (linkProperties == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+    val ipPrefix = linkProperties.nat64Prefix ?: return null
+    val host = ipPrefix.address.hostAddress?.substringBefore('%') ?: return null
+    return RemoteMediaPolicy.parseNat64PrefixOrNull("$host/${ipPrefix.prefixLength}")
+}
+
+private suspend fun resolveIpv4OnlyArpaIpv6(): List<String>? =
+    withTimeoutOrNull(NAT64_DNS_TIMEOUT_MS) {
+        withContext(Dispatchers.IO) {
+            try {
+                InetAddress.getAllByName(IPV4_ONLY_ARPA_HOST).mapNotNull { addr ->
+                    if (addr is Inet6Address) addr.hostAddress?.substringBefore('%') else null
+                }
+            } catch (_: Exception) {
+                null
+            }
+        }
+    }
+
+private fun publishMergedDetectedPrefixesLocked() {
+    val combined = buildList {
+        osDetectedNat64Prefix?.let { add(it) }
+        addAll(dnsDetectedNat64Prefixes)
+    }.distinct()
+    RemoteMediaPolicy.setDetectedNat64Prefixes(combined)
+}
+
+private suspend fun applyLinkPropertiesAndFallback(
+    linkProperties: LinkProperties?,
+    generation: Long,
+) {
+    val osPrefix = extractOsNat64Prefix(linkProperties)
+    val hasOsField = linkProperties != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+    synchronized(nat64StateLock) {
+        if (generation != nat64Generation.get()) return
+        if (hasOsField) {
+            osDetectedNat64Prefix = osPrefix
+            publishMergedDetectedPrefixesLocked()
+        }
+    }
+
+    val dnsIpv6 = resolveIpv4OnlyArpaIpv6()
+    synchronized(nat64StateLock) {
+        // Discard stale results from an older network callback without touching prefixes or TTL.
+        if (generation != nat64Generation.get()) return
+        if (dnsIpv6 != null) {
+            dnsDetectedNat64Prefixes = RemoteMediaPolicy.detectNat64PrefixesFromIpv4OnlyArpa(dnsIpv6)
+            publishMergedDetectedPrefixesLocked()
+            lastNat64RefreshMs.set(System.currentTimeMillis())
+        } else if (osPrefix != null) {
+            // DNS failed/timed out: keep prior dnsDetectedNat64Prefixes intact while ensuring OS prefix is live.
+            publishMergedDetectedPrefixesLocked()
+        }
+        // When dnsIpv6 == null and osPrefix == null, retain prior dnsDetectedNat64Prefixes and
+        // leave lastNat64RefreshMs unchanged so the next request retries instead of caching failure.
+    }
+}
+
+internal actual suspend fun refreshPlatformNat64PrefixesIfStale(force: Boolean) {
+    val now = System.currentTimeMillis()
+    val previous = lastNat64RefreshMs.get()
+    if (!force && previous > 0L && now - previous < NAT64_REFRESH_TTL_MS) return
+
+    val generation = nat64Generation.incrementAndGet()
+    val cm = androidConnectivityManager
+    val linkProps = if (cm != null) {
+        runCatching { cm.getLinkProperties(cm.activeNetwork) }.getOrNull()
+    } else {
+        null
+    }
+    applyLinkPropertiesAndFallback(linkProps, generation)
+}
+
+actual fun startPlatformNat64PrefixMonitoring(platformContext: PlatformContext) {
+    if (!nat64MonitoringStarted.compareAndSet(false, true)) return
+    val cm = runCatching {
+        platformContext.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+    }.getOrNull()
+    androidConnectivityManager = cm
+
+    if (cm != null) {
+        runCatching {
+            cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    val generation = nat64Generation.incrementAndGet()
+                    val props = runCatching { cm.getLinkProperties(network) }.getOrNull()
+                    nat64MonitorScope.launch { applyLinkPropertiesAndFallback(props, generation) }
+                }
+
+                override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+                    val generation = nat64Generation.incrementAndGet()
+                    nat64MonitorScope.launch { applyLinkPropertiesAndFallback(linkProperties, generation) }
+                }
+
+                override fun onLost(network: Network) {
+                    val generation = nat64Generation.incrementAndGet()
+                    synchronized(nat64StateLock) {
+                        if (generation == nat64Generation.get()) {
+                            osDetectedNat64Prefix = null
+                            lastNat64RefreshMs.set(0L)
+                            publishMergedDetectedPrefixesLocked()
+                        }
+                    }
+                    nat64MonitorScope.launch {
+                        val activeProps = runCatching { cm.getLinkProperties(cm.activeNetwork) }.getOrNull()
+                        applyLinkPropertiesAndFallback(activeProps, generation)
+                    }
+                }
+            })
+        }
+    }
+
+    nat64MonitorScope.launch {
+        refreshPlatformNat64PrefixesIfStale(force = true)
+    }
 }

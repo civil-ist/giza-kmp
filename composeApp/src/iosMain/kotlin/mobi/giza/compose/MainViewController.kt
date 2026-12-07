@@ -3,6 +3,7 @@ package mobi.giza.compose
 import androidx.compose.ui.window.ComposeUIViewController
 import androidx.navigation.compose.rememberNavController
 import fr.acinq.phoenix.PhoenixGlobal
+import mobi.giza.compose.network.startPlatformNat64PrefixMonitoring
 import mobi.giza.compose.security.IosStorageHardening
 
 /**
@@ -12,8 +13,10 @@ import mobi.giza.compose.security.IosStorageHardening
  */
 fun gizaRuntime(): GizaRuntime = GizaRuntime.getOrCreate {
     IosStorageHardening.hardenLocalStorage()
+    val platformContext = PlatformContext()
+    startPlatformNat64PrefixMonitoring(platformContext)
     GizaRuntime(
-        gizaGlobal = GizaGlobal(platformContext = PlatformContext()),
+        gizaGlobal = GizaGlobal(platformContext = platformContext),
         phoenixGlobal = PhoenixGlobal(ctx = fr.acinq.phoenix.utils.PlatformContext()),
     )
 }

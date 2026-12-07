@@ -5,7 +5,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
+import mobi.giza.compose.network.relays.RelayPool
+import kotlin.time.Duration.Companion.milliseconds
 
 /**
  * As Seen in Primal
@@ -32,20 +36,24 @@ class NostrPublisherRepository(
 
     @Throws(mobi.giza.compose.exceptions.NostrPublishException::class, kotlin.coroutines.cancellation.CancellationException::class)
     private suspend fun publishAndImportEvent(signedNostrEvent: mobi.giza.compose.database.model.NostrEvent, outboxRelays: List<String> = emptyList()) {
-        relaysSocketManager.publishEvent(signedNostrEvent)
+        withTimeout(RelayPool.PUBLISH_TIMEOUT.milliseconds) {
+            relaysSocketManager.publishEvent(signedNostrEvent).collect()
+        }
         importEvent(signedNostrEvent)
         if (outboxRelays.isNotEmpty()) {
             runCatching {
-                relaysSocketManager.publishEvent(
-                    nostrEvent = signedNostrEvent,
-                    relays = outboxRelays.map {
-                        mobi.giza.compose.network.dto.RelayDTO(
-                            url = it,
-                            read = false,
-                            write = true
-                        )
-                    }.toSet(),
-                )
+                withTimeout(RelayPool.PUBLISH_TIMEOUT.milliseconds) {
+                    relaysSocketManager.publishEvent(
+                        nostrEvent = signedNostrEvent,
+                        relays = outboxRelays.map {
+                            mobi.giza.compose.network.dto.RelayDTO(
+                                url = it,
+                                read = false,
+                                write = true
+                            )
+                        }.toSet(),
+                    ).collect()
+                }
             }.onFailure { error ->
                 logger.w(throwable = error) { "Failed to publish to outbox relays." }
             }
@@ -66,7 +74,9 @@ class NostrPublisherRepository(
     @Throws(mobi.giza.compose.exceptions.NostrPublishException::class, mobi.giza.compose.exceptions.SignatureException::class, kotlin.coroutines.cancellation.CancellationException::class)
     suspend fun publishRelayList(userId: String, relays: List<mobi.giza.compose.network.dto.RelayDTO>): mobi.giza.compose.database.model.NostrEvent {
         val signedNostrEvent = nostrNotary.signRelayListMetadata(userId = userId, relays = relays).unwrapOrThrow()
-        relaysSocketManager.publishEvent(nostrEvent = signedNostrEvent, relays = relays.toSet())
+        withTimeout(RelayPool.PUBLISH_TIMEOUT.milliseconds) {
+            relaysSocketManager.publishEvent(nostrEvent = signedNostrEvent, relays = relays.toSet()).collect()
+        }
         importEvent(signedNostrEvent)
         return signedNostrEvent
     }

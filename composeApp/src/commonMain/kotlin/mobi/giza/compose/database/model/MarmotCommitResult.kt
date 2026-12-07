@@ -64,6 +64,24 @@ data class MarmotCommitResult( // TODO: Rename this to GiftWrapPayload...
     val obligationId: HexKey? = null,
 
     /**
+     * Soft-discarded serialized `MarmotPublishObligation` retained strictly after every relay in
+     * scope replied `REJECTED`, so that a subsequent verified exact-match relay echo of this
+     * commit can still install the committer's pending MLS state and avoid a permanent epoch fork
+     * (M9). Encrypted at rest under the database DEK, cleared on recovery, confirmation of a newer
+     * commit, or rollback quarantine.
+     */
+    val rejectedObligationBytes: ByteArray? = null,
+
+    /**
+     * Durably stamped inside the same SQLite transaction that installs this commit's `pendingState`
+     * into live MLS state (`MarmotEngine.confirmPublished` / `recoverRejectedCommit`), so crashes
+     * between state installation and receipt/Welcome follow-through — or Welcome retries after a
+     * subsequent commit validly advances the group — never misclassify an installed commit as
+     * superseded (M9/M10).
+     */
+    val confirmedAt: Instant? = null,
+
+    /**
      * Current time
      */
     override val createdAt: Instant = Clock.System.now(),
@@ -138,6 +156,10 @@ data class MarmotCommitResult( // TODO: Rename this to GiftWrapPayload...
         if (isOneMemberInitialGroupCreation != other.isOneMemberInitialGroupCreation) return false
         if (id != other.id) return false
         if (obligationId != other.obligationId) return false
+        if (rejectedObligationBytes != null) {
+            if (other.rejectedObligationBytes == null) return false
+            if (!rejectedObligationBytes.contentEquals(other.rejectedObligationBytes)) return false
+        } else if (other.rejectedObligationBytes != null) return false
         if (userPublicKey != other.userPublicKey) return false
         if (chatRoomId != other.chatRoomId) return false
         if (!commitBytes.contentEquals(other.commitBytes)) return false
@@ -148,6 +170,7 @@ data class MarmotCommitResult( // TODO: Rename this to GiftWrapPayload...
         if (createdAt != other.createdAt) return false
         if (updatedAt != other.updatedAt) return false
         if (savedAt != other.savedAt) return false
+        if (confirmedAt != other.confirmedAt) return false
         if (viewedAt != other.viewedAt) return false
         if (deletedAt != other.deletedAt) return false
         if (logger != other.logger) return false
@@ -159,6 +182,7 @@ data class MarmotCommitResult( // TODO: Rename this to GiftWrapPayload...
         var result = isOneMemberInitialGroupCreation.hashCode()
         result = 31 * result + id.hashCode()
         result = 31 * result + (obligationId?.hashCode() ?: 0)
+        result = 31 * result + (rejectedObligationBytes?.contentHashCode() ?: 0)
         result = 31 * result + userPublicKey.hashCode()
         result = 31 * result + chatRoomId.hashCode()
         result = 31 * result + commitBytes.contentHashCode()
@@ -169,6 +193,7 @@ data class MarmotCommitResult( // TODO: Rename this to GiftWrapPayload...
         result = 31 * result + createdAt.hashCode()
         result = 31 * result + updatedAt.hashCode()
         result = 31 * result + savedAt.hashCode()
+        result = 31 * result + (confirmedAt?.hashCode() ?: 0)
         result = 31 * result + (viewedAt?.hashCode() ?: 0)
         result = 31 * result + (deletedAt?.hashCode() ?: 0)
         result = 31 * result + logger.hashCode()

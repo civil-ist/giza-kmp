@@ -14,6 +14,7 @@ import mobi.giza.compose.ExperimentalFeatures
 import mobi.giza.compose.GizaGlobal
 import mobi.giza.compose.GizaRuntime
 import mobi.giza.compose.identity.remote.Nip55AndroidBridge
+import mobi.giza.compose.network.startPlatformNat64PrefixMonitoring
 
 /** This datastore persists preferences across node ids. */
 val Context.globalPrefs: DataStore<Preferences> by preferencesDataStore(name = "globalprefs")
@@ -38,6 +39,8 @@ class GizaApplication: Application() {
         // has no activity at all, and the pass declines to run while the app is "visible".
         AppLifecycle.enteredBackground()
         Nip55AndroidBridge.init(applicationContext)
+        val gizaPlatformContext = mobi.giza.compose.PlatformContext(applicationContext = applicationContext)
+        startPlatformNat64PrefixMonitoring(gizaPlatformContext)
 
         phoenixGlobal = PhoenixGlobal(PlatformContext(applicationContext))
         globalPrefs = GlobalPrefs(applicationContext.globalPrefs)
@@ -45,7 +48,7 @@ class GizaApplication: Application() {
         runtime = GizaRuntime.getOrCreate {
             GizaRuntime(
                 gizaGlobal = GizaGlobal(
-                    platformContext = mobi.giza.compose.PlatformContext(applicationContext = applicationContext)
+                    platformContext = gizaPlatformContext
                 ),
                 phoenixGlobal = phoenixGlobal,
             )

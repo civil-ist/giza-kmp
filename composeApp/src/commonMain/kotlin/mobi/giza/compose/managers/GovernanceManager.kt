@@ -18,6 +18,7 @@ import com.vitorpamplona.quartz.nip01Core.signers.EventTemplate
 import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerInternal
 import kotlin.time.Clock
 import kotlin.time.Instant
+import kotlinx.coroutines.CancellationException
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.model.BroadcastNostrEventRequest
 import mobi.giza.compose.database.model.ChatMessage
@@ -128,7 +129,7 @@ object GovernanceManager {
         engine.awaitSettled(routingId)
         val live = engine.groupFor(routingId) ?: throw MarmotMissingChatGroupException("No live group for $roomId")
         check(GovernanceGate.isGoverned(live)) { "This group's changes do not need its signature" }
-        if (!engine.gate.canPrepareLocalCommit(routingId)) {
+        if (!engine.canPrepareLocalCommit(routingId)) {
             throw MarmotCommitPendingException("An earlier change to this room is still waiting for a relay to accept it; try again in a moment")
         }
 
@@ -267,8 +268,29 @@ object GovernanceManager {
             val proposal = database.governanceProposalDao().getById(signed.id) ?: return@forEach
             if (proposal.stage != GovernanceProposalStage.SIGNING) return@forEach
             runCatching { publish(database, proposal, signed) }
-                .onFailure { logger.e("Signed ${signed.id.take(8)}… but could not publish it", it) }
+                .onFailure {
+                    if (it is CancellationException) throw it
+                    logger.e("Signed ${signed.id.take(8)}… but could not publish it", it)
+                }
         }
+    }
+
+    /**
+     * Retries publishing any local `SIGNING` governance proposal whose FROST signing session
+     * already completed and durably recorded its signed statement in [GroupSignedEventDao],
+     * so a transient publish failure or crash after signing does not strand the signed change.
+     */
+    suspend fun retryPendingSigned(database: GizaDatabase) {
+        database.governanceProposalDao().getAll()
+            .filter { it.stage == GovernanceProposalStage.SIGNING }
+            .forEach { proposal ->
+                val signed = database.groupSignedEventDao().getById(proposal.id)?.toEvent() ?: return@forEach
+                runCatching { publish(database, proposal, signed) }
+                    .onFailure {
+                        if (it is CancellationException) throw it
+                        logger.w("Retrying publish for signed proposal ${proposal.id.take(8)}… failed: ${it.message}")
+                    }
+            }
     }
 
     /**
@@ -284,17 +306,29 @@ object GovernanceManager {
     ) {
         val engine = database.marmotEngine
         val routingId = proposal.routingId
-        val room = database.chatRoomDao().findChatRoomById(proposal.chatRoomId) ?: return
+        val currentProposal = database.governanceProposalDao().getById(proposal.id) ?: return
+        if (currentProposal.stage != GovernanceProposalStage.SIGNING) return
+        val room = database.chatRoomDao().findChatRoomById(currentProposal.chatRoomId) ?: return
         val me = room.chatRoom.userPublicKey
         engine.awaitSettled(routingId)
         val live = engine.groupFor(routingId) ?: return
-        if (live.epoch != proposal.epoch || !engine.gate.canPrepareLocalCommit(routingId)) {
-            database.governanceProposalDao().upsert(proposal.copy(stage = GovernanceProposalStage.STALE, updatedAt = Clock.System.now()))
-            announce(database, proposal.chatRoomId, me, "A change the group signed was overtaken by another before it could be sent. Propose it again")
+        val priorState = MlsGroupState.decodeTls(currentProposal.priorStateHex.hexToByteArray())
+        val liveContextMatchesPrior = live.saveState().groupContext.toTlsBytes()
+            .contentEquals(priorState.groupContext.toTlsBytes())
+        if (live.epoch != currentProposal.epoch || !liveContextMatchesPrior || !engine.canPrepareLocalCommit(routingId)) {
+            // Atomically transition ONLY SIGNING -> STALE so a racing retry observing the winner's
+            // newly-raised publish gate can NEVER regress PUBLISHED/APPLIED/DONE back to STALE.
+            val markedStale = database.governanceProposalDao().markStaleIfSigning(
+                id = currentProposal.id,
+                updatedAt = Clock.System.now(),
+            ) > 0
+            if (markedStale) {
+                announce(database, currentProposal.chatRoomId, me, "A change the group signed was overtaken by another before it could be sent. Propose it again")
+            }
             return
         }
 
-        val commitRow = checkNotNull(database.marmotCommitResultDao().getMarmotCommitRequestById(proposal.commitEventId)) {
+        val commitRow = checkNotNull(database.marmotCommitResultDao().getMarmotCommitRequestById(currentProposal.commitEventId)) {
             "The proposed commit's parts are missing"
         }
         val result = CommitResult(
@@ -306,28 +340,28 @@ object GovernanceManager {
         )
         val staged = MlsGroupManager.StagedCommit(
             result,
-            MlsGroupState.decodeTls(proposal.priorStateHex.hexToByteArray()),
-            MlsGroupState.decodeTls(proposal.pendingStateHex.hexToByteArray()),
+            priorState,
+            MlsGroupState.decodeTls(currentProposal.pendingStateHex.hexToByteArray()),
         )
 
-        val commitEvent = Event.fromJson(proposal.commitEventJson).let {
+        val commitEvent = Event.fromJson(currentProposal.commitEventJson).let {
             GroupEvent(it.id, it.pubKey, it.createdAt, it.tags, it.content, it.sig)
         }
         // When a relay accepts it, the change is the group's: what has to follow it
         // -- a rotation without a member it demoted -- reads that off the row
-        // (GovernanceFollowThrough). Registered before the gate is raised, so the
-        // acceptance cannot overtake it; a restart in between is caught there too.
-        engine.afterConfirmed(routingId) {
-            database.governanceProposalDao().getById(proposal.id)?.let { current ->
+        // (GovernanceFollowThrough). Bound strictly to the prepared obligationId inside
+        // prepareEnvelopeObligation so acceptance cannot overtake it and no other operation
+        // on the room can overwrite or cancel it; a restart in between is caught there too.
+        val markAppliedOnConfirmed: suspend () -> Unit = {
+            database.governanceProposalDao().getById(currentProposal.id)?.let { current ->
                 if (current.stage == GovernanceProposalStage.PUBLISHED) {
                     database.governanceProposalDao().upsert(current.copy(stage = GovernanceProposalStage.APPLIED, updatedAt = Clock.System.now()))
                 }
             }
         }
-        try {
-            sendEnvelope(
+        sendEnvelope(
             database = database,
-            chatRoomId = proposal.chatRoomId,
+            chatRoomId = currentProposal.chatRoomId,
             routingId = routingId,
             me = me,
             staged = staged,
@@ -335,14 +369,19 @@ object GovernanceManager {
             commitRow = commitRow,
             carrierKind = GovernanceCarrierEvent.KIND,
             carrierContent = signed.toJson(),
-                carrierTags = GovernanceCarrierEvent.assembleTags(proposal.chatRoomId),
-                relays = relays,
-            )
-        } catch (e: Throwable) {
-            engine.cancelFollowUp(routingId)
-            throw e
-        }
-        database.governanceProposalDao().upsert(proposal.copy(stage = GovernanceProposalStage.PUBLISHED, updatedAt = Clock.System.now()))
+            carrierTags = GovernanceCarrierEvent.assembleTags(currentProposal.chatRoomId),
+            relays = relays,
+            onConfirmed = markAppliedOnConfirmed,
+            shouldPrepare = {
+                database.governanceProposalDao().getById(currentProposal.id)?.stage == GovernanceProposalStage.SIGNING
+            },
+            beforeCommit = {
+                val current = database.governanceProposalDao().getById(currentProposal.id) ?: currentProposal
+                database.governanceProposalDao().upsert(
+                    current.copy(stage = GovernanceProposalStage.PUBLISHED, updatedAt = Clock.System.now())
+                )
+            },
+        )
     }
 
     /**
@@ -358,7 +397,7 @@ object GovernanceManager {
         val engine = database.marmotEngine
         val routingId = localChatRoom.routingId
         val me = localChatRoom.chatRoom.userPublicKey
-        if (!engine.groupManager.hasPendingProposals(routingId) || !engine.gate.canPrepareLocalCommit(routingId)) return
+        if (!engine.groupManager.hasPendingProposals(routingId) || !engine.canPrepareLocalCommit(routingId)) return
         engine.awaitSettled(routingId)
         val live = engine.groupFor(routingId) ?: return
         val prepared = prepare(live, routingId) { }
@@ -420,6 +459,9 @@ object GovernanceManager {
         carrierContent: String,
         carrierTags: Array<Array<String>>,
         relays: List<String>,
+        onConfirmed: (suspend () -> Unit)? = null,
+        shouldPrepare: (suspend () -> Boolean)? = null,
+        beforeCommit: (suspend () -> Unit)? = null,
     ) {
         val engine = database.marmotEngine
         val payload = MarmotAppEvent.build(
@@ -429,32 +471,35 @@ object GovernanceManager {
             createdAt = Clock.System.now().epochSeconds,
             tags = carrierTags,
         ).encodeToPayload()
-        val carrier = engine.outbound.buildGroupEventFromBytes(routingId, payload).signedEvent
-        val obligation = engine.gate.prepare(
-            groupId = routingId,
+        engine.prepareEnvelopeObligation(
+            routingId = routingId,
             staged = staged,
-            outboundBytes = staged.result.framedCommitBytes,
-            recipientScope = relays,
-        )
-
-        listOf(commitEvent, carrier).forEach { event ->
-            database.nostrEventDao().upsert(
-                NostrEvent(
-                    id = event.id, createdAt = Instant.fromEpochSeconds(event.createdAt), content = event.content,
-                    sig = event.sig, tags = event.tags, kind = event.kind, pubKey = event.pubKey,
+            payload = payload,
+            relays = relays,
+            onConfirmed = onConfirmed,
+            shouldPrepare = shouldPrepare,
+            persistInTransaction = { carrier, obligation ->
+                listOf(commitEvent, carrier).forEach { event ->
+                    database.nostrEventDao().upsert(
+                        NostrEvent(
+                            id = event.id, createdAt = Instant.fromEpochSeconds(event.createdAt), content = event.content,
+                            sig = event.sig, tags = event.tags, kind = event.kind, pubKey = event.pubKey,
+                        )
+                    )
+                    database.marmotGroupEventDao().upsert(
+                        MarmotGroupEvent(
+                            id = event.id, createdAt = Instant.fromEpochSeconds(event.createdAt), encryptedContent = event.encryptedContent(),
+                            publicKey = event.pubKey, userPublicKey = me, expiresAt = null, chatRoomId = chatRoomId, signature = event.sig,
+                        )
+                    )
+                }
+                database.marmotCommitResultDao().upsert(
+                    commitRow.copy(id = carrier.id, obligationId = obligation.obligationId, createdAt = Instant.fromEpochSeconds(carrier.createdAt))
                 )
-            )
-            database.marmotGroupEventDao().upsert(
-                MarmotGroupEvent(
-                    id = event.id, createdAt = Instant.fromEpochSeconds(event.createdAt), encryptedContent = event.encryptedContent(),
-                    publicKey = event.pubKey, userPublicKey = me, expiresAt = null, chatRoomId = chatRoomId, signature = event.sig,
-                )
-            )
-        }
-        database.marmotCommitResultDao().upsert(
-            commitRow.copy(id = carrier.id, obligationId = obligation.obligationId, createdAt = Instant.fromEpochSeconds(carrier.createdAt))
+                database.broadcastNostrEventRequestDao().insert(relays.map { BroadcastNostrEventRequest(nostrEventId = carrier.id, relayURL = it) })
+                beforeCommit?.invoke()
+            },
         )
-        database.broadcastNostrEventRequestDao().insert(relays.map { BroadcastNostrEventRequest(nostrEventId = carrier.id, relayURL = it) })
     }
 
     // --- The changes, as the proposals a copy of the group is given ----------------

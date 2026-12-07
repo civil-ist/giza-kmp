@@ -330,6 +330,14 @@ internal object RowSecretCodec {
                 "preCommitExporterSecret",
                 result.id,
             ),
+            rejectedObligationBytes = result.rejectedObligationBytes?.let { bytes ->
+                cipher.encryptBytes(
+                    bytes,
+                    "MarmotCommitResult",
+                    "rejectedObligationBytes",
+                    result.id,
+                )
+            },
         )
 
     fun decryptCommitResult(
@@ -349,6 +357,14 @@ internal object RowSecretCodec {
                 "preCommitExporterSecret",
                 result.id,
             ),
+            rejectedObligationBytes = result.rejectedObligationBytes?.let { bytes ->
+                cipher.decryptBytes(
+                    bytes,
+                    "MarmotCommitResult",
+                    "rejectedObligationBytes",
+                    result.id,
+                )
+            },
         )
 }
 
@@ -1128,6 +1144,11 @@ internal class EncryptedMarmotCommitResultDao(
 ) : MarmotCommitResultDao by delegate {
     override suspend fun getMarmotCommitRequestById(nostrEventId: HexKey): MarmotCommitResult? =
         delegate.getMarmotCommitRequestById(nostrEventId)?.let {
+            RowSecretCodec.decryptCommitResult(holder.requireCipher(), it)
+        }
+
+    override suspend fun getByObligationId(obligationId: HexKey): MarmotCommitResult? =
+        delegate.getByObligationId(obligationId)?.let {
             RowSecretCodec.decryptCommitResult(holder.requireCipher(), it)
         }
 

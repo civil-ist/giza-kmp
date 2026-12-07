@@ -18,6 +18,12 @@ interface NostrSocketClient {
      */
     var autoReconnect: Boolean
 
+    /**
+     * Permanently fences this socket client from ever opening or sending frames again after it
+     * has been evicted or removed from a [mobi.giza.compose.network.relays.RelayPool] (M3).
+     */
+    fun markRetired() {}
+
     suspend fun close()
 
     @Throws(

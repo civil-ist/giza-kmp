@@ -20,6 +20,7 @@ import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.core.Kind
 import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
 
 interface NostrRepository {
     suspend fun getLocalAccounts(): List<LocalAccount>
@@ -140,8 +141,19 @@ interface NostrRepository {
     /** Failed broadcast rows eligible for bounded in-session retry inspection. */
     suspend fun getFailedBroadcastNostrEventRequests(): List<BroadcastNostrEventRequest> = emptyList()
 
+    /** IDs of currently `pending` or `processing` broadcast requests (for retry-tracker pinning). */
+    suspend fun getInFlightBroadcastNostrEventRequestIds(): Set<Long> = emptySet()
+
+    /** Emits request IDs as soon as they reach a terminal state (`published` or `rejected`), including via echo reconciliation. */
+    val terminalBroadcastRequestIds: Flow<Long>
+        get() = emptyFlow()
+
     /** Requeue specific failed broadcast rows back to "pending"; returns the updated row count. */
     suspend fun requeueFailedBroadcastNostrEventRequests(ids: List<Long>): Int = 0
+
+    /** Requeue specific failed broadcast rows back to "pending" and return the exact IDs transitioned. */
+    suspend fun requeueFailedBroadcastNostrEventRequestsReturningIds(ids: List<Long>): List<Long> =
+        if (requeueFailedBroadcastNostrEventRequests(ids) > 0) ids else emptyList()
 
     suspend fun synchronizeNostrEventRequestProcessed(synchronizeNostrEventRequest: SynchronizeNostrEventRequest)
 

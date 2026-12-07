@@ -41,6 +41,9 @@ import com.vitorpamplona.quartz.utils.TimeUtils
 import kotlin.io.encoding.Base64
 import kotlin.time.Clock
 import kotlin.time.Instant
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.model.BroadcastNostrEventRequest
 import mobi.giza.compose.database.model.ChatMessage
@@ -223,8 +226,26 @@ abstract class MarmotOutboundDao(
             MarmotProfile.CURRENT -> database.marmotEngine.groupFor(localChatRoom.routingId)
         }
 
+    private suspend inline fun <T> runWithGateRollbackOnFailure(block: () -> T): T =
+        try {
+            block()
+        } catch (t: Throwable) {
+            withContext(NonCancellable) {
+                runCatching { database.marmotEngine.reconcileGateWithStore() }
+            }
+            throw t
+        }
+
+    suspend fun inviteMemberToChatRoom(
+        localChatRoom: LocalChatRoom,
+        peerPublicKey: HexKey,
+        peerKeyPackage: MarmotKeyPackage,
+    ) = runWithGateRollbackOnFailure {
+        inviteMemberToChatRoomTx(localChatRoom, peerPublicKey, peerKeyPackage)
+    }
+
     @Transaction
-    open suspend fun inviteMemberToChatRoom(
+    open suspend fun inviteMemberToChatRoomTx(
         localChatRoom: LocalChatRoom,
         peerPublicKey: HexKey,
         peerKeyPackage: MarmotKeyPackage,
@@ -300,8 +321,15 @@ abstract class MarmotOutboundDao(
      *
      * @return the members that could not be added, in the order given.
      */
+    suspend fun addMembersToChatRoom(
+        localChatRoom: LocalChatRoom,
+        peers: List<Pair<HexKey, MarmotKeyPackage>>
+    ): List<HexKey> = runWithGateRollbackOnFailure {
+        addMembersToChatRoomTx(localChatRoom, peers)
+    }
+
     @Transaction
-    open suspend fun addMembersToChatRoom(
+    open suspend fun addMembersToChatRoomTx(
         localChatRoom: LocalChatRoom,
         peers: List<Pair<HexKey, MarmotKeyPackage>>
     ): List<HexKey> {
@@ -327,8 +355,9 @@ abstract class MarmotOutboundDao(
                 }
 
                 runCatching {
-                    inviteMemberToChatRoom(current, peerPublicKey, peerKeyPackage)
+                    inviteMemberToChatRoomTx(current, peerPublicKey, peerKeyPackage)
                 }.onFailure {
+                    if (it is CancellationException) throw it
                     logger.e("Failed to invite $peerPublicKey to ${localChatRoom.chatRoom.id}", it)
                     notAdded.add(peerPublicKey)
                     announceInviteFailed(
@@ -457,7 +486,7 @@ abstract class MarmotOutboundDao(
             // `deliveryWelcome` swallows what it catches and reports it as a
             // transcript line instead, so its answer is what says whether this peer
             // was reached -- a runCatching here would see nothing to catch.
-            val delivered = deliveryWelcome(
+            val outcome = deliveryWelcome(
                 chatRoomId = localChatRoom.chatRoom.id,
                 userPublicKey = localChatRoom.chatRoom.userPublicKey,
                 welcomeBytes = welcomeBytes,
@@ -466,7 +495,7 @@ abstract class MarmotOutboundDao(
                 createdAt = Clock.System.now()
             )
 
-            if (!delivered) {
+            if (outcome == WelcomeDeliveryOutcome.FAILED) {
                 logger.e("Failed to deliver the welcome to $peerPublicKey")
                 notAdded.add(peerPublicKey)
             }
@@ -658,8 +687,7 @@ abstract class MarmotOutboundDao(
             content = "Invited ${memberName(peerPublicKey)} to the group",
         )
 
-        var obligationId: HexKey? = null
-        val commitResult = if (mlsGroup.currentGroupState().isCurrentProfile) {
+        if (mlsGroup.currentGroupState().isCurrentProfile) {
             // Staged on a clone by the manager, which persists nothing yet. The
             // founding Add -- a group that is only its creator -- is installed at
             // once, which is the one exception publish-before-apply allows: there
@@ -668,7 +696,7 @@ abstract class MarmotOutboundDao(
             // installed only when a relay accepts it: MarmotEngine.confirmPublished,
             // from the relay's OK. See docs/marmot-v2.md, Phase 6.
             val engine = database.marmotEngine
-            if (!isOneMemberInitialGroupCreation && !engine.gate.canPrepareLocalCommit(routingId)) {
+            if (!isOneMemberInitialGroupCreation && !engine.canPrepareLocalCommit(routingId)) {
                 throw MarmotCommitPendingException(
                     "An earlier change to this room is still waiting for a relay to accept it; try again in a moment"
                 )
@@ -686,48 +714,73 @@ abstract class MarmotOutboundDao(
                 return
             }
             engine.awaitSettled(routingId)
-            val staged = engine.groupManager.stageAddMember(routingId, peerKeyPackage.tlsEncodedMarmotKeyPackage)
             if (isOneMemberInitialGroupCreation) {
-                engine.groupManager.installState(routingId, staged.pendingState)
+                val (result, _) = engine.prepareGatedCommit(
+                    routingId = routingId,
+                    relays = relays,
+                    installImmediately = true,
+                ) { manager, id ->
+                    manager.stageAddMember(id, peerKeyPackage.tlsEncodedMarmotKeyPackage)
+                }
+                result.welcomeBytes?.let { welcomeBytes ->
+                    deliveryWelcome(
+                        chatRoomId = chatRoomId,
+                        userPublicKey = userPublicKey,
+                        welcomeBytes = welcomeBytes,
+                        peerKeyPackageEventId = peerKeyPackage.id,
+                        relays = relays,
+                        createdAt = Clock.System.now()
+                    )
+                }
             } else {
-                obligationId = engine.gate.prepare(
-                    groupId = routingId,
-                    staged = staged,
-                    outboundBytes = staged.result.framedCommitBytes,
-                    recipientScope = relays,
-                ).obligationId
+                engine.prepareGatedCommit(
+                    routingId = routingId,
+                    relays = relays,
+                    installImmediately = false,
+                    persistInTransaction = { commitResult, preparedObligationId ->
+                        publishCommit(
+                            chatRoomId = chatRoomId,
+                            routingId = routingId,
+                            userPublicKey = userPublicKey,
+                            commitResult = commitResult,
+                            peerKeyPackageEventId = peerKeyPackage.id,
+                            obligationId = preparedObligationId,
+                            relays = relays,
+                        )
+                    },
+                ) { manager, id ->
+                    manager.stageAddMember(id, peerKeyPackage.tlsEncodedMarmotKeyPackage)
+                }
             }
-            staged.result
-        } else {
-            val retainedBefore = mlsGroup.retainedSecrets()
-            val commitResult = mlsGroup.addMember(
-                peerKeyPackage.tlsEncodedMarmotKeyPackage
-            )
-
-            database.marmotRetainedEpochSecretDao().insert(
-                MarmotRetainedEpochSecret(
-                    chatRoomId = chatRoomId,
-                    epoch = retainedBefore.epoch,
-                    senderDataSecret = retainedBefore.senderDataSecret,
-                    encryptionSecret = retainedBefore.encryptionSecret,
-                    leafCount = retainedBefore.leafCount,
-                    exporterSecret = retainedBefore.exporterSecret,
-                )
-            )
-
-            // Trim retained epochs out of the retention window...
-            val defenestratableMarmotRetainedEpochSecrets = database.marmotRetainedEpochSecretDao()
-                .getDefenestratableMarmotRetainedEpochSecretForChatRoomId(
-                    chatRoomId = chatRoomId,
-                    epochCutOffPoint = retainedBefore.epoch - EPOCH_RETENTION_WINDOW.toLong()
-                )
-            logger.d("Defenestratable Retained Epochs: ${defenestratableMarmotRetainedEpochSecrets.map { it.epoch }}")
-            database.marmotRetainedEpochSecretDao().defenestrate(
-                defenestratableMarmotRetainedEpochSecrets
-            )
-
-            commitResult
+            return
         }
+
+        val retainedBefore = mlsGroup.retainedSecrets()
+        val commitResult = mlsGroup.addMember(
+            peerKeyPackage.tlsEncodedMarmotKeyPackage
+        )
+
+        database.marmotRetainedEpochSecretDao().insert(
+            MarmotRetainedEpochSecret(
+                chatRoomId = chatRoomId,
+                epoch = retainedBefore.epoch,
+                senderDataSecret = retainedBefore.senderDataSecret,
+                encryptionSecret = retainedBefore.encryptionSecret,
+                leafCount = retainedBefore.leafCount,
+                exporterSecret = retainedBefore.exporterSecret,
+            )
+        )
+
+        // Trim retained epochs out of the retention window...
+        val defenestratableMarmotRetainedEpochSecrets = database.marmotRetainedEpochSecretDao()
+            .getDefenestratableMarmotRetainedEpochSecretForChatRoomId(
+                chatRoomId = chatRoomId,
+                epochCutOffPoint = retainedBefore.epoch - EPOCH_RETENTION_WINDOW.toLong()
+            )
+        logger.d("Defenestratable Retained Epochs: ${defenestratableMarmotRetainedEpochSecrets.map { it.epoch }}")
+        database.marmotRetainedEpochSecretDao().defenestrate(
+            defenestratableMarmotRetainedEpochSecrets
+        )
 
         if (isOneMemberInitialGroupCreation) {
             // Send welcome event to participant
@@ -748,7 +801,7 @@ abstract class MarmotOutboundDao(
                 userPublicKey = userPublicKey,
                 commitResult = commitResult,
                 peerKeyPackageEventId = peerKeyPackage.id,
-                obligationId = obligationId,
+                obligationId = null,
                 relays = relays,
             )
         }
@@ -849,34 +902,38 @@ abstract class MarmotOutboundDao(
     private suspend fun publishGatedCommit(
         localChatRoom: LocalChatRoom,
         relays: List<String> = Relays.DefaultDMRelayList.map { it.url },
+        onConfirmed: (suspend () -> Unit)? = null,
         stage: suspend (MlsGroupManager, HexKey) -> MlsGroupManager.StagedCommit,
     ): GroupEvent {
         val engine = database.marmotEngine
         val routingId = localChatRoom.routingId
         engine.groupFor(routingId)
             ?: throw MarmotMissingChatGroupException("No live group for ${localChatRoom.chatRoom.id}")
-        if (!engine.gate.canPrepareLocalCommit(routingId)) {
+        if (!engine.canPrepareLocalCommit(routingId)) {
             throw MarmotCommitPendingException(
                 "An earlier change to this room is still waiting for a relay to accept it; try again in a moment"
             )
         }
         engine.awaitSettled(routingId)
-        val staged = stage(engine.groupManager, routingId)
-        val obligation = engine.gate.prepare(
-            groupId = routingId,
-            staged = staged,
-            outboundBytes = staged.result.framedCommitBytes,
-            recipientScope = relays,
-        )
-        return publishCommit(
-            chatRoomId = localChatRoom.chatRoom.id,
+        var published: GroupEvent? = null
+        engine.prepareGatedCommit(
             routingId = routingId,
-            userPublicKey = localChatRoom.chatRoom.userPublicKey,
-            commitResult = staged.result,
-            peerKeyPackageEventId = MarmotCommitResult.NO_INVITEE,
-            obligationId = obligation.obligationId,
             relays = relays,
+            onConfirmed = onConfirmed,
+            persistInTransaction = { commitResult, preparedObligationId ->
+                published = publishCommit(
+                    chatRoomId = localChatRoom.chatRoom.id,
+                    routingId = routingId,
+                    userPublicKey = localChatRoom.chatRoom.userPublicKey,
+                    commitResult = commitResult,
+                    peerKeyPackageEventId = MarmotCommitResult.NO_INVITEE,
+                    obligationId = preparedObligationId,
+                    relays = relays,
+                )
+            },
+            stage = stage,
         )
+        return checkNotNull(published) { "Gated commit transaction completed without publishing event" }
     }
 
     /**
@@ -891,7 +948,7 @@ abstract class MarmotOutboundDao(
         val routingId = localChatRoom.routingId
         val group = engine.groupFor(routingId) ?: return
         if (!group.isLocalAdmin() || !engine.groupManager.hasPendingProposals(routingId)) return
-        if (!engine.gate.canPrepareLocalCommit(routingId)) return
+        if (!engine.canPrepareLocalCommit(routingId)) return
 
         // In a governed room a member's leave is committed inside this account's own
         // envelope, not bare (docs/member-admin-promotion.md, D6).
@@ -921,8 +978,11 @@ abstract class MarmotOutboundDao(
      * lost to a restart, the member is left demoted, and removing them again is
      * one commit.
      */
+    suspend fun removeMember(localChatRoom: LocalChatRoom, memberPublicKey: HexKey) =
+        runWithGateRollbackOnFailure { removeMemberTx(localChatRoom, memberPublicKey) }
+
     @Transaction
-    open suspend fun removeMember(localChatRoom: LocalChatRoom, memberPublicKey: HexKey) {
+    open suspend fun removeMemberTx(localChatRoom: LocalChatRoom, memberPublicKey: HexKey) {
         require(localChatRoom.chatRoom.marmotProfile() == MarmotProfile.CURRENT) { "Only a current-profile room can remove a member" }
         val engine = database.marmotEngine
         val group = engine.groupFor(localChatRoom.routingId)
@@ -954,10 +1014,13 @@ abstract class MarmotOutboundDao(
         }
 
         if (memberPublicKey in group.currentAdminIdentities()) {
-            thenAfterConfirmed(localChatRoom, publish = { publishAdmins(localChatRoom) { admins -> admins - memberPublicKey } }) {
-                database.chatRoomDao().findChatRoomById(localChatRoom.chatRoom.id)
-                    ?.let { removeMember(it, memberPublicKey) }
-            }
+            publishAdmins(
+                localChatRoom = localChatRoom,
+                onConfirmed = {
+                    database.chatRoomDao().findChatRoomById(localChatRoom.chatRoom.id)
+                        ?.let { removeMember(it, memberPublicKey) }
+                },
+            ) { admins -> admins - memberPublicKey }
             return
         }
 
@@ -974,8 +1037,20 @@ abstract class MarmotOutboundDao(
      * The line saying so is written when the commit is applied, on every device.
      * docs/member-admin-promotion.md, Phase 6.
      */
+    suspend fun promote(localChatRoom: LocalChatRoom, memberPublicKey: HexKey, nostrPrivateKey: ByteArray? = null) =
+        runWithGateRollbackOnFailure { promoteTx(localChatRoom, memberPublicKey, nostrPrivateKey) }
+
     @Transaction
-    open suspend fun promote(localChatRoom: LocalChatRoom, memberPublicKey: HexKey, nostrPrivateKey: ByteArray? = null) {
+    open suspend fun promoteTx(localChatRoom: LocalChatRoom, memberPublicKey: HexKey, nostrPrivateKey: ByteArray? = null) {
+        promoteWithFollowUp(localChatRoom, memberPublicKey, nostrPrivateKey, onConfirmed = null)
+    }
+
+    private suspend fun promoteWithFollowUp(
+        localChatRoom: LocalChatRoom,
+        memberPublicKey: HexKey,
+        nostrPrivateKey: ByteArray? = null,
+        onConfirmed: (suspend () -> Unit)?,
+    ) {
         val group = governedGroup(localChatRoom)
         if (memberPublicKey in group.currentAdminIdentities()) return
         // A keyed room: an offer the member accepts, then the group signs the change
@@ -990,7 +1065,7 @@ abstract class MarmotOutboundDao(
             throw IllegalArgumentException("${memberName(memberPublicKey)} is not in the group any more")
         }
 
-        publishAdmins(localChatRoom) { admins -> admins + memberPublicKey }
+        publishAdmins(localChatRoom, onConfirmed = onConfirmed) { admins -> admins + memberPublicKey }
     }
 
     /**
@@ -1002,8 +1077,19 @@ abstract class MarmotOutboundDao(
      * among the members -- the commit every peer refuses as admin depletion, said
      * here in words that name the fix. docs/member-admin-promotion.md, Phase 6.
      */
+    suspend fun demote(localChatRoom: LocalChatRoom, adminPublicKey: HexKey) =
+        runWithGateRollbackOnFailure { demoteTx(localChatRoom, adminPublicKey) }
+
     @Transaction
-    open suspend fun demote(localChatRoom: LocalChatRoom, adminPublicKey: HexKey) {
+    open suspend fun demoteTx(localChatRoom: LocalChatRoom, adminPublicKey: HexKey) {
+        demoteWithFollowUp(localChatRoom, adminPublicKey, onConfirmed = null)
+    }
+
+    private suspend fun demoteWithFollowUp(
+        localChatRoom: LocalChatRoom,
+        adminPublicKey: HexKey,
+        onConfirmed: (suspend () -> Unit)?,
+    ) {
         val group = governedGroup(localChatRoom)
         if (adminPublicKey !in group.currentAdminIdentities()) return
 
@@ -1037,7 +1123,7 @@ abstract class MarmotOutboundDao(
             )
         }
 
-        publishAdmins(localChatRoom) { admins -> admins - adminPublicKey }
+        publishAdmins(localChatRoom, onConfirmed = onConfirmed) { admins -> admins - adminPublicKey }
     }
 
     /**
@@ -1046,13 +1132,16 @@ abstract class MarmotOutboundDao(
      * leaves once that commit is accepted -- and, for the only admin, makes [heir]
      * an admin before that, so the room is never left with nobody to govern it.
      *
-     * The chain is held in memory ([MarmotEngine.afterConfirmed]). A restart part
-     * way through leaves this device a member that has not left, possibly no
+     * The chain is held in memory per obligation ([MarmotEngine.registerFollowUp]). A restart
+     * part way through leaves this device a member that has not left, possibly no
      * longer an admin, and **Leave group** finishes it. See
      * docs/member-admin-promotion.md, Phase 10.
      */
+    suspend fun stepDownAndLeave(localChatRoom: LocalChatRoom, heir: HexKey?) =
+        runWithGateRollbackOnFailure { stepDownAndLeaveTx(localChatRoom, heir) }
+
     @Transaction
-    open suspend fun stepDownAndLeave(localChatRoom: LocalChatRoom, heir: HexKey?) {
+    open suspend fun stepDownAndLeaveTx(localChatRoom: LocalChatRoom, heir: HexKey?) {
         val me = localChatRoom.chatRoom.userPublicKey
         val roomId = localChatRoom.chatRoom.id
         val group = database.marmotEngine.groupFor(localChatRoom.routingId)
@@ -1066,27 +1155,11 @@ abstract class MarmotOutboundDao(
             me !in admins -> leave(localChatRoom)
 
             heir == null || heir in admins ->
-                thenAfterConfirmed(localChatRoom, publish = { demote(localChatRoom, me) }, step = leaveOnceAccepted)
+                demoteWithFollowUp(localChatRoom, me, onConfirmed = leaveOnceAccepted)
 
-            else -> thenAfterConfirmed(localChatRoom, publish = { promote(localChatRoom, heir) }) {
-                fresh()?.let { room -> thenAfterConfirmed(room, publish = { demote(room, me) }, step = leaveOnceAccepted) }
-            }
-        }
-    }
-
-    /**
-     * Publishes a commit with [publish] and runs [step] once a relay accepts it. The
-     * step is registered first, so the acceptance cannot overtake it, and taken back
-     * if [publish] throws, so a refused change leaves nothing waiting.
-     */
-    private suspend fun thenAfterConfirmed(localChatRoom: LocalChatRoom, publish: suspend () -> Unit, step: suspend () -> Unit) {
-        val engine = database.marmotEngine
-        engine.afterConfirmed(localChatRoom.routingId, step)
-        try {
-            publish()
-        } catch (e: Throwable) {
-            engine.cancelFollowUp(localChatRoom.routingId)
-            throw e
+            else -> promoteWithFollowUp(localChatRoom, heir, onConfirmed = {
+                fresh()?.let { room -> demoteWithFollowUp(room, me, onConfirmed = leaveOnceAccepted) }
+            })
         }
     }
 
@@ -1109,8 +1182,12 @@ abstract class MarmotOutboundDao(
      * holds at the moment the commit is staged -- after any convergence pass has
      * settled -- rather than from one read before the wait.
      */
-    private suspend fun publishAdmins(localChatRoom: LocalChatRoom, change: (Set<HexKey>) -> Set<HexKey>) {
-        publishGatedCommit(localChatRoom) { manager, id ->
+    private suspend fun publishAdmins(
+        localChatRoom: LocalChatRoom,
+        onConfirmed: (suspend () -> Unit)? = null,
+        change: (Set<HexKey>) -> Set<HexKey>,
+    ) {
+        publishGatedCommit(localChatRoom, onConfirmed = onConfirmed) { manager, id ->
             val live = manager.getGroup(id) ?: throw MarmotMissingChatGroupException("No live group for $id")
             manager.stageAppDataUpdate(id, AdminPolicyV1.COMPONENT_ID, AdminPolicyV1.ofHex(change(live.currentAdminIdentities())).encode())
         }
@@ -1125,8 +1202,11 @@ abstract class MarmotOutboundDao(
      * crash between raising it and publishing the commit. The second step, where
      * there is one, is taken by [continueDisband] when the first is accepted.
      */
+    suspend fun disband(localChatRoom: LocalChatRoom) =
+        runWithGateRollbackOnFailure { disbandTx(localChatRoom) }
+
     @Transaction
-    open suspend fun disband(localChatRoom: LocalChatRoom) {
+    open suspend fun disbandTx(localChatRoom: LocalChatRoom) {
         require(localChatRoom.chatRoom.marmotProfile() == MarmotProfile.CURRENT) { "Only a current-profile room can be disbanded" }
         val engine = database.marmotEngine
         val routingId = localChatRoom.routingId
@@ -1146,7 +1226,7 @@ abstract class MarmotOutboundDao(
             throw IllegalStateException("The group first has to agree it can be disbanded, and that has been proposed. Disband again once the group has signed it")
         }
 
-        if (!engine.gate.canPrepareLocalCommit(routingId)) {
+        if (!engine.canPrepareLocalCommit(routingId)) {
             throw MarmotCommitPendingException(
                 "An earlier change to this room is still waiting for a relay to accept it; try again in a moment"
             )
@@ -1164,11 +1244,11 @@ abstract class MarmotOutboundDao(
         val engine = database.marmotEngine
         val routingId = localChatRoom.routingId
         val group = engine.groupFor(routingId) ?: return
-        if (engine.gate.outboundGate(routingId) != LocalOutboundGate.DISBANDING) return
+        if (engine.outboundGate(routingId) != LocalOutboundGate.DISBANDING) return
         if (group.currentGroupState().isDisbanded) return
         // The gate this device raised is the one it is acting under, so it is the
         // one exception to "no commit while gated".
-        if (!engine.gate.canPrepareLocalCommit(routingId, ignoringGate = LocalOutboundGate.DISBANDING)) return
+        if (!engine.canPrepareLocalCommit(routingId, ignoringGate = LocalOutboundGate.DISBANDING)) return
 
         val lifecycleRequired = group.currentGroupState().requires(AppComponentIds.GROUP_LIFECYCLE_V1)
         publishGatedCommitIgnoringGate(localChatRoom) { manager, id ->
@@ -1184,22 +1264,25 @@ abstract class MarmotOutboundDao(
     ): GroupEvent {
         val engine = database.marmotEngine
         val routingId = localChatRoom.routingId
-        val staged = stage(engine.groupManager, routingId)
-        val obligation = engine.gate.prepare(
-            groupId = routingId,
-            staged = staged,
-            outboundBytes = staged.result.framedCommitBytes,
-            recipientScope = relays,
-        )
-        return publishCommit(
-            chatRoomId = localChatRoom.chatRoom.id,
+        var published: GroupEvent? = null
+        engine.prepareGatedCommit(
             routingId = routingId,
-            userPublicKey = localChatRoom.chatRoom.userPublicKey,
-            commitResult = staged.result,
-            peerKeyPackageEventId = MarmotCommitResult.NO_INVITEE,
-            obligationId = obligation.obligationId,
             relays = relays,
+            ignoringGate = LocalOutboundGate.DISBANDING,
+            persistInTransaction = { commitResult, preparedObligationId ->
+                published = publishCommit(
+                    chatRoomId = localChatRoom.chatRoom.id,
+                    routingId = routingId,
+                    userPublicKey = localChatRoom.chatRoom.userPublicKey,
+                    commitResult = commitResult,
+                    peerKeyPackageEventId = MarmotCommitResult.NO_INVITEE,
+                    obligationId = preparedObligationId,
+                    relays = relays,
+                )
+            },
+            stage = stage,
         )
+        return checkNotNull(published) { "Disband commit transaction completed without publishing event" }
     }
 
     /**
@@ -1213,8 +1296,11 @@ abstract class MarmotOutboundDao(
      * canonical. A legacy room has no such proposal to send: its leave is the
      * local flag and the line it always was.
      */
+    suspend fun leave(localChatRoom: LocalChatRoom, relays: List<String> = Relays.DefaultDMRelayList.map { it.url }) =
+        runWithGateRollbackOnFailure { leaveTx(localChatRoom, relays) }
+
     @Transaction
-    open suspend fun leave(localChatRoom: LocalChatRoom, relays: List<String> = Relays.DefaultDMRelayList.map { it.url }) {
+    open suspend fun leaveTx(localChatRoom: LocalChatRoom, relays: List<String> = Relays.DefaultDMRelayList.map { it.url }) {
         require(localChatRoom.chatRoom.marmotProfile() == MarmotProfile.CURRENT) { "Only a current-profile room leaves by proposal" }
         val engine = database.marmotEngine
         val routingId = localChatRoom.routingId
@@ -1268,15 +1354,21 @@ abstract class MarmotOutboundDao(
         }
     }
 
+    enum class WelcomeDeliveryOutcome {
+        /** Newly queued the Welcome `GiftWrapPayload` for delivery. */
+        QUEUED,
+        /** Deterministic Welcome `GiftWrapPayload` was already queued by an earlier attempt. */
+        ALREADY_QUEUED,
+        /** Failed to queue the Welcome `GiftWrapPayload`; caller must leave follow-through retryable. */
+        FAILED,
+    }
+
     /**
      * Put the invitee's Welcome on the outbound queue.
      *
-     * Returns whether it got there. The caller cannot see that any other way -- the
-     * body swallows what it catches, deliberately, because on the deferred path this
-     * runs from a relay acknowledgement with no invite screen left to fail back to.
-     * What replaced reporting nothing at all is the [ChatMessage.TYPE_MEMBER_INVITE_FAILED]
-     * line written below, which outlives the screen and is the only account of a
-     * Welcome that never went out.
+     * Returns a [WelcomeDeliveryOutcome] distinguishing newly queued, already queued (idempotent
+     * retry), and failed delivery so deferred commit follow-through never marks a failed Welcome
+     * delivery as completed (M10).
      */
     suspend fun deliveryWelcome(
         chatRoomId: HexKey,
@@ -1285,7 +1377,7 @@ abstract class MarmotOutboundDao(
         peerKeyPackageEventId: HexKey,
         relays: List<String>,
         createdAt: Instant
-    ): Boolean {
+    ): WelcomeDeliveryOutcome {
         try {
             val welcomeBase64 = Base64.encode(
                 source = welcomeBytes
@@ -1323,7 +1415,7 @@ abstract class MarmotOutboundDao(
             // duplicate-key error or emit a false failure announcement.
             if (database.giftWrapPayloadDao().getById(welcomeEventId) != null) {
                 logger.d("Welcome payload $welcomeEventId already queued; skipping duplicate insert")
-                return false
+                return WelcomeDeliveryOutcome.ALREADY_QUEUED
             }
 
             database.giftWrapPayloadDao().insert(
@@ -1345,36 +1437,27 @@ abstract class MarmotOutboundDao(
             // missing key package or profile cost the line and not just the name.
             // `inviteMember` writes it when the invite is made instead; what this
             // function still owes the room is the failure below.
-            database.marmotKeyPackageDao().getMarmotKeyPackageById(peerKeyPackageEventId)?.let { marmotKeyPackage ->
-                // The group's signed work, offered to the member being invited.
-                // Nothing else will ever show it to them: MLS gives a joiner no
-                // history, and a group-signed event never travels -- every device
-                // derives it from a session it took part in, or does without. See
-                // docs/member-chronicle.md.
-                //
-                // **Queued behind the Welcome is not delivered after it.** These
-                // are different transports -- a relay-borne gift wrap and a
-                // kind:445 -- with no ordering between them, and a page that
-                // arrives before the invitee has processed their Welcome is from
-                // an epoch ahead of theirs and is dropped outright rather than
-                // deferred. So this is a latency optimisation and not the
-                // mechanism: what recovers it is the invitee asking for
-                // themselves once they are in, which `ChronicleManager.requestIfEmpty`
-                // does on their first open of the room.
-                //
-                // A push that does not land is therefore the ordinary case rather
-                // than an error, and nothing here reports one to the inviter. It
-                // is inside this function's catch for that reason, alongside the
-                // Welcome it rides behind.
-                ChronicleManager.sendTo(
-                    database = database,
-                    chatRoomId = chatRoomId,
-                    userPublicKey = userPublicKey,
-                    recipient = marmotKeyPackage.publicKey,
-                )
+            try {
+                database.marmotKeyPackageDao().getMarmotKeyPackageById(peerKeyPackageEventId)?.let { marmotKeyPackage ->
+                    // Best-effort chronicle push; once GiftWrapPayload is inserted above, the
+                    // Welcome is durably queued and a chronicle push hiccup must not report
+                    // Welcome delivery as failed.
+                    ChronicleManager.sendTo(
+                        database = database,
+                        chatRoomId = chatRoomId,
+                        userPublicKey = userPublicKey,
+                        recipient = marmotKeyPackage.publicKey,
+                    )
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (err: Throwable) {
+                logger.w("Best-effort chronicle push behind Welcome failed (Welcome remains queued): ${err.message}")
             }
 
-            return true
+            return WelcomeDeliveryOutcome.QUEUED
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Throwable) {
             logger.e("Failed to deliver welcome:", e)
 
@@ -1392,7 +1475,7 @@ abstract class MarmotOutboundDao(
                 )
             }.onFailure { logger.e("Failed to record the undelivered welcome:", it) }
 
-            return false
+            return WelcomeDeliveryOutcome.FAILED
         }
     }
 

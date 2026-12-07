@@ -11,36 +11,42 @@ import com.vitorpamplona.quartz.nip01Core.core.OptimizedJsonMapper
 import com.vitorpamplona.quartz.nip01Core.relay.commands.toRelay.CloseCmd
 import com.vitorpamplona.quartz.nip01Core.relay.commands.toRelay.ReqCmd
 import com.vitorpamplona.quartz.nip01Core.relay.normalizer.NormalizedRelayUrl
-import com.vitorpamplona.quartz.nip01Core.relay.normalizer.displayUrl
 import com.vitorpamplona.quartz.nip01Core.signers.EventTemplate
 import com.vitorpamplona.quartz.nip01Core.signers.NostrSigner
 import com.vitorpamplona.quartz.nip77Negentropy.NegCloseCmd
 import com.vitorpamplona.quartz.nip77Negentropy.NegMsgCmd
 import com.vitorpamplona.quartz.nip77Negentropy.NegOpenCmd
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.getAndUpdate
+import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.flow.timeout
-import kotlinx.coroutines.flow.transform
 import kotlinx.coroutines.flow.transformWhile
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
+import mobi.giza.compose.nostr.normalizedRelayComparisonKey
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.milliseconds
 
@@ -57,18 +63,30 @@ class RelayPool(
      * a relay-list change triggers, and the subscription replay a reconnect triggers.
      * Injectable so a test can drive that work deterministically rather than racing it.
      */
-    private val scope: CoroutineScope = CoroutineScope(Dispatchers.IO),
+    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
     /**
      * Supplies the active Nostr signer (local or NIP-46 remote) for answering NIP-42 AUTH
      * challenges (`kind:22242`). Null disables automatic AUTH responses.
      */
     private val activeSignerProvider: () -> NostrSigner? = { null },
+    /**
+     * Hard upper bound on simultaneous relay socket clients retained in this pool. When adding
+     * a new relay would exceed this cap, idle LRU sockets without retained live subscriptions or
+     * active in-flight publishes are closed and evicted first; if all slots are pinned, the new
+     * relay is rejected cleanly instead of growing memory unboundedly (M3).
+     */
+    private val maxSocketClients: Int = DEFAULT_MAX_SOCKET_CLIENTS,
 ) {
     val logger = Logger.withTag("RelayPool")
 
     companion object {
         const val PUBLISH_TIMEOUT = 30_000
         const val NIP42_AUTH_KIND = 22242
+        const val DEFAULT_MAX_SOCKET_CLIENTS = 32
+    }
+
+    init {
+        require(maxSocketClients > 0) { "maxSocketClients must be positive" }
     }
 
     val relays: MutableSet<mobi.giza.compose.network.dto.RelayDTO> = mutableSetOf()
@@ -79,6 +97,12 @@ class RelayPool(
     private val latestChallengeByRelay = mutableMapOf<String, String>()
     private val attemptedAuthByRelay = mutableMapOf<String, Pair<String, String>>()
     private val pendingAuthEventIds = mutableMapOf<String, String>()
+
+    /** Monotonic LRU access counter and active in-flight publish/negentropy pins, guarded by [relayMutex]. */
+    private var accessSeq: Long = 0L
+    private val lastAccessSeqByRelay = mutableMapOf<String, Long>()
+    private val activePublishCountsByRelay = mutableMapOf<String, Int>()
+    private val activeNegentropySubsByRelay = mutableMapOf<String, MutableSet<String>>()
 
     /**
      * The REQ text of every subscription still believed to be open, keyed by normalized
@@ -112,7 +136,7 @@ class RelayPool(
 
     private val onSocketConnectionClosedCallback: mobi.giza.compose.network.sockets.SocketConnectionClosedCallback = { url, _ ->
         updateRelayStatus(url = url, connected = false)
-        val key = NormalizedRelayUrl(url).displayUrl()
+        val key = normalizedRelayComparisonKey(url)
         scope.launch {
             authMutex.withLock {
                 latestChallengeByRelay.remove(key)
@@ -127,12 +151,21 @@ class RelayPool(
     }
 
     fun changeRelays(relays: List<mobi.giza.compose.network.dto.RelayDTO>) {
-        val existingRelayUrls = socketClients.map { it.socketUrl }
-        val newRelayUrls = relays.map { it.url }
+        val boundedRelays = relays
+            .distinctBy { normalizedRelayComparisonKey(it.url) }
+            .take(maxSocketClients)
+        if (boundedRelays.size < relays.size) {
+            logger.w("Capping changeRelays from ${relays.size} to maxSocketClients=$maxSocketClients")
+        }
+        val existingRelayKeys = socketClients.map { normalizedRelayComparisonKey(it.socketUrl) }.toSet()
+        val newRelayKeys = boundedRelays.map { normalizedRelayComparisonKey(it.url) }.toSet()
 
-        val toAddRelayUrls = newRelayUrls.filter { it !in existingRelayUrls }
-        val toAddSocketClients = relays.filter { it.url in toAddRelayUrls }.mapAsNostrSocketClient()
-        val toRemoveSocketClients = socketClients.filter { it.socketUrl !in newRelayUrls }
+        val toAddSocketClients = boundedRelays
+            .filter { normalizedRelayComparisonKey(it.url) !in existingRelayKeys }
+            .mapAsNostrSocketClient()
+        val toRemoveSocketClients = socketClients.filter {
+            normalizedRelayComparisonKey(it.socketUrl) !in newRelayKeys
+        }
 
         val newSocketClients = socketClients.toMutableSet().apply {
             removeAll(toRemoveSocketClients)
@@ -141,19 +174,26 @@ class RelayPool(
 
         socketClients = newSocketClients
         toRemoveSocketClients.forEach { client ->
+            client.markRetired()
+            lastAccessSeqByRelay.remove(normalizedRelayComparisonKey(client.socketUrl))
             updateRelayStatus(url = client.socketUrl, connected = false)
             detachAuthHandler(client.socketUrl)
             scope.launch { client.close() }
         }
+        newSocketClients.forEach { client ->
+            lastAccessSeqByRelay[normalizedRelayComparisonKey(client.socketUrl)] = ++accessSeq
+        }
         forgetRetainedRequests(toRemoveSocketClients.map { it.socketUrl })
         this.relays.clear()
-        this.relays.addAll(relays)
+        this.relays.addAll(boundedRelays)
     }
 
     fun removeRelays(relays: Set<mobi.giza.compose.network.dto.RelayDTO>) {
-        val relayUrls = relays.map { it.url }
+        val relayKeys = relays.map { normalizedRelayComparisonKey(it.url) }.toSet()
 
-        val toRemoveSocketClients = socketClients.filter { it.socketUrl in relayUrls }
+        val toRemoveSocketClients = socketClients.filter {
+            normalizedRelayComparisonKey(it.socketUrl) in relayKeys
+        }
 
         val newSocketClients = socketClients.toMutableSet().apply {
             removeAll(toRemoveSocketClients)
@@ -161,43 +201,125 @@ class RelayPool(
 
         socketClients = newSocketClients
         toRemoveSocketClients.forEach { client ->
+            client.markRetired()
+            lastAccessSeqByRelay.remove(normalizedRelayComparisonKey(client.socketUrl))
             updateRelayStatus(url = client.socketUrl, connected = false)
             detachAuthHandler(client.socketUrl)
             scope.launch { client.close() }
         }
         forgetRetainedRequests(toRemoveSocketClients.map { it.socketUrl })
-        this.relays.removeAll(relays)
+        this.relays.removeAll { normalizedRelayComparisonKey(it.url) in relayKeys }
     }
 
     suspend fun addRelaysIfMissing(relays: Set<mobi.giza.compose.network.dto.RelayDTO>) {
+        if (relays.isEmpty()) return
         relayMutex.withLock {
-            val existingRelayUrls = socketClients.map { NormalizedRelayUrl(it.socketUrl).displayUrl() }
-            val newRelayUrls = relays.map { it.url }
+            addRelaysIfMissingLocked(relays)
+        }
+    }
 
-            val toAddRelayUrls = newRelayUrls.filter { NormalizedRelayUrl(it).displayUrl() !in existingRelayUrls }.toSet()
-            val toAddSocketClients = relays.filter { it.url in toAddRelayUrls }.mapAsNostrSocketClient()
-            if (toAddSocketClients.isNotEmpty()) {
-                val newSocketClients = socketClients.toMutableSet().apply {
-                    addAll(toAddSocketClients)
+    /** Must be called while holding [relayMutex]. */
+    private suspend fun addRelaysIfMissingLocked(relays: Set<mobi.giza.compose.network.dto.RelayDTO>) {
+        if (relays.isEmpty()) return
+        val requestedByKey = linkedMapOf<String, mobi.giza.compose.network.dto.RelayDTO>()
+        for (relay in relays) {
+            val key = normalizedRelayComparisonKey(relay.url)
+            if (key.isNotEmpty() && key !in requestedByKey) {
+                requestedByKey[key] = relay
+            }
+        }
+        if (requestedByKey.isEmpty()) return
+
+        val existingKeys = socketClients.mapTo(HashSet(socketClients.size)) {
+            normalizedRelayComparisonKey(it.socketUrl)
+        }
+        // Refresh LRU timestamps for already-present relays being touched by this operation.
+        for (key in requestedByKey.keys) {
+            if (key in existingKeys) {
+                lastAccessSeqByRelay[key] = ++accessSeq
+            }
+        }
+
+        val candidatesToAdd = requestedByKey.entries
+            .filter { (key, _) -> key !in existingKeys }
+            .map { it.value }
+        if (candidatesToAdd.isEmpty()) return
+
+        val workingClients = socketClients.toMutableSet()
+        val evictedClients = mutableListOf<mobi.giza.compose.network.sockets.NostrSocketClient>()
+
+        val overflow = (workingClients.size + candidatesToAdd.size) - maxSocketClients
+        if (overflow > 0) {
+            val pinnedRetainedKeys = retainedRequestsMutex.withLock { retainedRequests.keys.toSet() }
+            val pinnedPublishKeys = activePublishCountsByRelay.filterValues { it > 0 }.keys
+            val pinnedNegentropyKeys = activeNegentropySubsByRelay.filterValues { it.isNotEmpty() }.keys
+            val evictable = workingClients
+                .filter { client ->
+                    val key = normalizedRelayComparisonKey(client.socketUrl)
+                    key !in requestedByKey &&
+                        key !in pinnedRetainedKeys &&
+                        key !in pinnedPublishKeys &&
+                        key !in pinnedNegentropyKeys
                 }
-                logger.d("newSocketClients: ${newSocketClients.map { it.socketUrl }}")
+                .sortedBy { client -> lastAccessSeqByRelay[normalizedRelayComparisonKey(client.socketUrl)] ?: 0L }
 
-                socketClients = newSocketClients
+            val toEvict = evictable.take(overflow)
+            if (toEvict.isNotEmpty()) {
+                workingClients.removeAll(toEvict.toSet())
+                evictedClients.addAll(toEvict)
+                val evictedKeys = toEvict.mapTo(HashSet(toEvict.size)) {
+                    normalizedRelayComparisonKey(it.socketUrl)
+                }
+                evictedKeys.forEach { lastAccessSeqByRelay.remove(it) }
+                this.relays.removeAll { normalizedRelayComparisonKey(it.url) in evictedKeys }
+            }
+        }
 
-                this.relays.addAll(relays)
+        val availableSlots = (maxSocketClients - workingClients.size).coerceAtLeast(0)
+        val admittedRelays = candidatesToAdd.take(availableSlots)
+        if (admittedRelays.size < candidatesToAdd.size) {
+            val droppedCount = candidatesToAdd.size - admittedRelays.size
+            logger.w(
+                "RelayPool at maxSocketClients=$maxSocketClients with all remaining slots pinned; " +
+                    "refusing to add $droppedCount relay(s)"
+            )
+        }
+
+        val toAddSocketClients = admittedRelays.mapAsNostrSocketClient()
+        if (toAddSocketClients.isNotEmpty() || evictedClients.isNotEmpty()) {
+            workingClients.addAll(toAddSocketClients)
+            toAddSocketClients.forEach { client ->
+                lastAccessSeqByRelay[normalizedRelayComparisonKey(client.socketUrl)] = ++accessSeq
+            }
+            logger.d("newSocketClients: ${workingClients.map { it.socketUrl }}")
+
+            socketClients = workingClients
+            this.relays.addAll(admittedRelays)
+
+            evictedClients.forEach { client ->
+                client.markRetired()
+                updateRelayStatus(url = client.socketUrl, connected = false)
+                detachAuthHandler(client.socketUrl)
+                scope.launch { client.close() }
+            }
+            if (evictedClients.isNotEmpty()) {
+                forgetRetainedRequests(evictedClients.map { it.socketUrl })
             }
         }
     }
 
     fun closePool() {
-        socketClients.forEach { client ->
+        val clientsToClose = socketClients
+        socketClients = emptySet()
+        clientsToClose.forEach { client ->
+            client.markRetired()
             updateRelayStatus(url = client.socketUrl, connected = false)
             detachAuthHandler(client.socketUrl)
             scope.launch { client.close() }
         }
-        forgetRetainedRequests(socketClients.map { it.socketUrl })
-        socketClients = emptySet()
+        forgetRetainedRequests(clientsToClose.map { it.socketUrl })
         relays.clear()
+        lastAccessSeqByRelay.clear()
     }
 
     fun hasRelays() = relays.isNotEmpty()
@@ -230,22 +352,24 @@ class RelayPool(
     }
 
     private fun socketClientFor(relayUrl: String): mobi.giza.compose.network.sockets.NostrSocketClient? {
-        val wanted = NormalizedRelayUrl(relayUrl).displayUrl()
+        val wanted = normalizedRelayComparisonKey(relayUrl)
 
-        return socketClients.find { NormalizedRelayUrl(it.socketUrl).displayUrl() == wanted }
+        return socketClients.find { normalizedRelayComparisonKey(it.socketUrl) == wanted }
     }
 
     /**
      * Remembers a subscription so it can be re-sent if this relay's socket comes back,
-     * and tells the socket it is now worth reconnecting.
+     * and tells the socket it is now worth reconnecting. Updates both the retained map
+     * and `autoReconnect` atomically under [retainedRequestsMutex] so a concurrent
+     * [releaseRequest] cannot disable reconnects for a newly retained subscription.
      */
     private suspend fun retainRequest(relayUrl: String, subId: String, message: String) {
-        val key = NormalizedRelayUrl(relayUrl).displayUrl()
+        val key = normalizedRelayComparisonKey(relayUrl)
 
         retainedRequestsMutex.withLock {
             retainedRequests.getOrPut(key) { mutableMapOf() }[subId] = message
+            socketClientFor(relayUrl)?.autoReconnect = true
         }
-        socketClientFor(relayUrl)?.autoReconnect = true
     }
 
     /**
@@ -254,26 +378,22 @@ class RelayPool(
      * nothing open on is battery spent on nothing.
      */
     private suspend fun releaseRequest(relayUrl: String, subId: String) {
-        val key = NormalizedRelayUrl(relayUrl).displayUrl()
+        val key = normalizedRelayComparisonKey(relayUrl)
 
-        val stillWanted = retainedRequestsMutex.withLock {
+        retainedRequestsMutex.withLock {
             val forRelay = retainedRequests[key]
             forRelay?.remove(subId)
             if (forRelay.isNullOrEmpty()) {
                 retainedRequests.remove(key)
-                false
-            } else {
-                true
+                socketClientFor(relayUrl)?.autoReconnect = false
             }
         }
-
-        if (!stillWanted) socketClientFor(relayUrl)?.autoReconnect = false
     }
 
     private fun forgetRetainedRequests(relayUrls: List<String>) {
         if (relayUrls.isEmpty()) return
 
-        val keys = relayUrls.map { NormalizedRelayUrl(it).displayUrl() }
+        val keys = relayUrls.map { normalizedRelayComparisonKey(it) }
         scope.launch {
             retainedRequestsMutex.withLock {
                 keys.forEach { retainedRequests.remove(it) }
@@ -290,7 +410,7 @@ class RelayPool(
      * simply starts receiving again.
      */
     private suspend fun replayRetainedRequests(relayUrl: String) {
-        val key = NormalizedRelayUrl(relayUrl).displayUrl()
+        val key = normalizedRelayComparisonKey(relayUrl)
         val messages = retainedRequestsMutex.withLock { retainedRequests[key]?.toMap() }
 
         if (messages.isNullOrEmpty()) return
@@ -316,7 +436,7 @@ class RelayPool(
         scope.launch {
             val pending = authMutex.withLock { latestChallengeByRelay.toMap() }
             pending.forEach { (key, challenge) ->
-                val client = socketClients.find { NormalizedRelayUrl(it.socketUrl).displayUrl() == key }
+                val client = socketClients.find { normalizedRelayComparisonKey(it.socketUrl) == key }
                     ?: return@forEach
                 scope.launch { attemptNip42Auth(client, key, challenge) }
             }
@@ -324,7 +444,7 @@ class RelayPool(
     }
 
     private fun attachAuthHandler(client: mobi.giza.compose.network.sockets.NostrSocketClient) {
-        val key = NormalizedRelayUrl(client.socketUrl).displayUrl()
+        val key = normalizedRelayComparisonKey(client.socketUrl)
         val job = scope.launch {
             client.incomingMessages.collect { message ->
                 when (message) {
@@ -369,7 +489,7 @@ class RelayPool(
     }
 
     private fun detachAuthHandler(relayUrl: String) {
-        val key = NormalizedRelayUrl(relayUrl).displayUrl()
+        val key = normalizedRelayComparisonKey(relayUrl)
         scope.launch {
             authMutex.withLock {
                 authCollectorJobs.remove(key)?.cancel()
@@ -438,42 +558,35 @@ class RelayPool(
 
     @Throws(mobi.giza.compose.exceptions.NostrPublishException::class, kotlin.coroutines.cancellation.CancellationException::class)
     suspend fun publishEvent(nostrEvent: mobi.giza.compose.database.model.NostrEvent, relays: Set<mobi.giza.compose.network.dto.RelayDTO> = emptySet()): Flow<NostrPublishResult> {
-        val relayUrls = relays.map { NormalizedRelayUrl(it.url).displayUrl() }
-
-        return if (relayUrls.isEmpty()) {
-            logger.w("Empty Relays")
-            handlePublishEventToRelays(socketClients, nostrEvent)
-        } else {
-            logger.d("Add Relays: $relays")
-            addRelaysIfMissing(relays)
-
-            val filteredSocketClients = socketClients.filter { NormalizedRelayUrl(it.socketUrl).displayUrl() in relayUrls }
-            logger.d("filteredSocketClients: ${filteredSocketClients.map { it.socketUrl }}")
-
-            handlePublishEventToRelays(filteredSocketClients.toSet(), nostrEvent)
-        }
+        return handlePublishEventToRelays(
+            targetRelays = relays,
+            nostrEvent = nostrEvent,
+        )
     }
 
     suspend fun query(reqCommand: ReqCmd, relayUrl: String): Flow<mobi.giza.compose.network.sockets.NostrIncomingMessage> {
-        addRelaysIfMissing(
-            setOf(
-                NormalizedRelayUrl(relayUrl).url.toRelayDTO()
+        val filterRequest = OptimizedJsonMapper.toJson(reqCommand)
+        // Atomically admit, look up, and retain under relayMutex so concurrent LRU eviction
+        // cannot drop this socket between admission and subscription retention (M3).
+        val nostrSocketClient = relayMutex.withLock {
+            addRelaysIfMissingLocked(
+                setOf(
+                    NormalizedRelayUrl(relayUrl).url.toRelayDTO()
+                )
             )
-        )
+            socketClientFor(relayUrl)?.also {
+                // Retained BEFORE the send, so a socket that dies between here and the relay's
+                // first answer still gets the REQ replayed when it comes back. Released by
+                // closeQuery, which every pump calls from a NonCancellable finally.
+                retainRequest(relayUrl = relayUrl, subId = reqCommand.subId, message = filterRequest)
+            }
+        }
 
         logger.d("socketClients: ${socketClients.map { it.socketUrl }}")
-        val nostrSocketClient = socketClientFor(relayUrl)
-
-        val filterRequest = OptimizedJsonMapper.toJson(reqCommand)
 
         if (nostrSocketClient == null) {
             throw mobi.giza.compose.exceptions.NetworkException("$relayUrl is not connected")
         }
-
-        // Retained BEFORE the send, so a socket that dies between here and the relay's
-        // first answer still gets the REQ replayed when it comes back. Released by
-        // closeQuery, which every pump calls from a NonCancellable finally.
-        retainRequest(relayUrl = relayUrl, subId = reqCommand.subId, message = filterRequest)
 
         return coroutineScope {
             val eventFlow =  nostrSocketClient.queryAsFlow(reqCommand.subId)
@@ -500,22 +613,22 @@ class RelayPool(
      * REQ, and the same collector starts receiving again without anything being rebuilt.
      */
     suspend fun openLiveSubscription(reqCommand: ReqCmd, relayUrl: String): Flow<mobi.giza.compose.network.sockets.NostrIncomingMessage> {
-        addRelaysIfMissing(
-            setOf(
-                NormalizedRelayUrl(relayUrl).url.toRelayDTO()
-            )
-        )
-
-        val nostrSocketClient = socketClientFor(relayUrl)
-            ?: throw mobi.giza.compose.exceptions.NetworkException("$relayUrl is not connected")
-
         val filterRequest = OptimizedJsonMapper.toJson(reqCommand)
+        val nostrSocketClient = relayMutex.withLock {
+            addRelaysIfMissingLocked(
+                setOf(
+                    NormalizedRelayUrl(relayUrl).url.toRelayDTO()
+                )
+            )
+            socketClientFor(relayUrl)?.also {
+                retainRequest(relayUrl = relayUrl, subId = reqCommand.subId, message = filterRequest)
+            }
+        } ?: throw mobi.giza.compose.exceptions.NetworkException("$relayUrl is not connected")
 
         // Attached before the send: the socket's message flow is buffered but not replayed,
         // so a collector subscribing after the first events arrived would miss them.
         val eventFlow = nostrSocketClient.incomingMessages.filterBySubscriptionId(id = reqCommand.subId)
 
-        retainRequest(relayUrl = relayUrl, subId = reqCommand.subId, message = filterRequest)
         nostrSocketClient.sendMESSAGE(filterRequest)
 
         return eventFlow
@@ -553,26 +666,50 @@ class RelayPool(
         closeQuery(CloseCmd(subId = subId), relayUrl)
 
     suspend fun negentropySync(negOpenCmd: NegOpenCmd, relayUrl: String): Flow<mobi.giza.compose.network.sockets.NostrIncomingMessage> {
-        addRelaysIfMissing(
-            setOf(
-                NormalizedRelayUrl(relayUrl).url.toRelayDTO()
-            )
-        )
+        val relayKey = normalizedRelayComparisonKey(relayUrl)
+        val nostrSocketClient = relayMutex.withLock {
+            addRelaysIfMissingLocked(setOf(NormalizedRelayUrl(relayUrl).url.toRelayDTO()))
+            val client = socketClientFor(relayUrl)
+            if (client != null && relayKey.isNotEmpty()) {
+                activeNegentropySubsByRelay.getOrPut(relayKey) { mutableSetOf() }.add(negOpenCmd.subId)
+            }
+            client
+        }
 
         logger.d("socketClients: ${socketClients.map { it.socketUrl }}")
-        val nostrSocketClient = socketClientFor(relayUrl)
-
         val negentropySyncRequest = OptimizedJsonMapper.toJson(negOpenCmd)
 
         if (nostrSocketClient == null) {
             throw mobi.giza.compose.exceptions.NetworkException("$relayUrl is not connected")
         }
-        return coroutineScope {
-            val eventFlow =  nostrSocketClient.queryAsFlow(negOpenCmd.subId)
-            with(nostrSocketClient) {
-                sendMESSAGE(negentropySyncRequest)
+        return try {
+            coroutineScope {
+                val eventFlow = nostrSocketClient.queryAsFlow(negOpenCmd.subId).onCompletion {
+                    withContext(NonCancellable) {
+                        releaseNegentropyPin(relayKey, negOpenCmd.subId)
+                    }
+                }
+                with(nostrSocketClient) {
+                    sendMESSAGE(negentropySyncRequest)
+                }
+                eventFlow
             }
-            eventFlow
+        } catch (t: Throwable) {
+            withContext(NonCancellable) {
+                releaseNegentropyPin(relayKey, negOpenCmd.subId)
+            }
+            throw t
+        }
+    }
+
+    private suspend fun releaseNegentropyPin(relayKey: String, subId: String) {
+        if (relayKey.isEmpty()) return
+        relayMutex.withLock {
+            val subs = activeNegentropySubsByRelay[relayKey] ?: return@withLock
+            subs.remove(subId)
+            if (subs.isEmpty()) {
+                activeNegentropySubsByRelay.remove(relayKey)
+            }
         }
     }
 
@@ -591,44 +728,26 @@ class RelayPool(
     suspend fun closeQuery(closeCmd: CloseCmd, relayUrl: String) {
         releaseRequest(relayUrl = relayUrl, subId = closeCmd.subId)
 
-        addRelaysIfMissing(
-            setOf(
-                NormalizedRelayUrl(relayUrl).url.toRelayDTO()
-            )
-        )
-
-        val nostrSocketClient = socketClientFor(relayUrl)
+        // Never allocate or reopen a socket client just to send CLOSE to a relay that is no
+        // longer in the pool or already closed (M3).
+        val nostrSocketClient = socketClientFor(relayUrl) ?: return
 
         val closeSubscription = OptimizedJsonMapper.toJson(closeCmd)
-
-        if (nostrSocketClient == null) {
-            throw mobi.giza.compose.exceptions.NetworkException("$relayUrl is not connected")
-        }
         coroutineScope {
             with(nostrSocketClient) {
-                sendMESSAGE(closeSubscription)
+                sendMESSAGE(closeSubscription, ensureSessionBeforeSend = false)
             }
         }
     }
 
     suspend fun closeNegentropySync(negCloseCmd: NegCloseCmd, relayUrl: String) {
-        addRelaysIfMissing(
-            setOf(
-                NormalizedRelayUrl(relayUrl).url.toRelayDTO()
-            )
-        )
-
-        logger.d("socketClients: ${socketClients.map { it.socketUrl }}")
-        val nostrSocketClient = socketClientFor(relayUrl)
+        releaseNegentropyPin(normalizedRelayComparisonKey(relayUrl), negCloseCmd.subId)
+        val nostrSocketClient = socketClientFor(relayUrl) ?: return
 
         val closeNegentropySubscription = OptimizedJsonMapper.toJson(negCloseCmd)
-
-        if (nostrSocketClient == null) {
-            throw mobi.giza.compose.exceptions.NetworkException("$relayUrl is not connected")
-        }
         coroutineScope {
             with(nostrSocketClient) {
-                sendMESSAGE(closeNegentropySubscription)
+                sendMESSAGE(closeNegentropySubscription, ensureSessionBeforeSend = false)
             }
         }
     }
@@ -650,67 +769,151 @@ class RelayPool(
             .completeOnSubscriptionEnd(id = subscriptionId)
     }
 
-    @OptIn(FlowPreview::class)
-    private suspend fun handlePublishEventToRelays(relayConnections: Set<mobi.giza.compose.network.sockets.NostrSocketClient>, nostrEvent: mobi.giza.compose.database.model.NostrEvent): Flow<NostrPublishResult> {
-        val responseFlow = MutableSharedFlow<NostrPublishResult>(
-            replay = relayConnections.size.coerceAtLeast(1),
-            extraBufferCapacity = relayConnections.size.coerceAtLeast(1),
-        )
-        relayConnections.forEach { nostrSocketClient ->
-            scope.launch {
-                with(nostrSocketClient) {
-                    val sendEventResult = runCatching {
-                        ensureSocketConnectionOrThrow()
-                        sendEventAndAwaitOk(nostrEvent)
-                    }
-                    sendEventResult.getOrNull()?.let {
-                        // A relay that answers ["OK", id, false, reason] has REJECTED the event.
-                        // Surfacing it as an error keeps the caller from recording a receipt for
-                        // an event that was never stored, and preserves the relay's reason.
-                        val rejection = if (!it.success) {
-                            logger.w { "relay $socketUrl rejected ${nostrEvent.id}: ${it.message}" }
-                            mobi.giza.compose.exceptions.NostrPublishException(
-                                message = it.message ?: "rejected by $socketUrl"
-                            )
-                        } else {
-                            null
-                        }
-                        responseFlow.emit(
-                            NostrPublishResult(
-                                result = it,
-                                error = rejection,
-                                relayUrl = nostrSocketClient.socketUrl
-                            )
-                        )
-                    }
-                    sendEventResult.exceptionOrNull()?.let {
-                        logger.w(throwable = it) { "sendEVENT failed to $socketUrl" }
-                        responseFlow.emit(
-                            NostrPublishResult(
-                                error = it,
-                                relayUrl = nostrSocketClient.socketUrl
-                            )
-                        )
+    private data class PinnedPublishTargets(
+        val pinnedClients: List<Pair<String, mobi.giza.compose.network.sockets.NostrSocketClient>>,
+        val missingUrls: List<String>,
+    )
+
+    /**
+     * Atomically resolves target relays, admits missing relays within [maxSocketClients], and
+     * increments [activePublishCountsByRelay] under [relayMutex] BEFORE releasing the lock so
+     * concurrent LRU eviction can never close a client between lookup and publish collection (M3).
+     */
+    private suspend fun acquireAndPinForPublish(
+        targetRelays: Set<mobi.giza.compose.network.dto.RelayDTO>,
+    ): PinnedPublishTargets = relayMutex.withLock {
+        val requestedKeys = targetRelays.map { normalizedRelayComparisonKey(it.url) }.filter { it.isNotEmpty() }.toSet()
+        val selectedClients: List<mobi.giza.compose.network.sockets.NostrSocketClient>
+        val missingUrls: List<String>
+        if (targetRelays.isEmpty()) {
+            logger.w("Empty Relays")
+            selectedClients = socketClients.toList()
+            missingUrls = emptyList()
+        } else {
+            logger.d("Add Relays: $targetRelays")
+            addRelaysIfMissingLocked(targetRelays)
+            selectedClients = socketClients.filter {
+                normalizedRelayComparisonKey(it.socketUrl) in requestedKeys
+            }
+            val presentKeys = selectedClients.mapTo(HashSet(selectedClients.size)) {
+                normalizedRelayComparisonKey(it.socketUrl)
+            }
+            missingUrls = targetRelays
+                .filter { normalizedRelayComparisonKey(it.url) !in presentKeys }
+                .map { it.url }
+            logger.d("filteredSocketClients: ${selectedClients.map { it.socketUrl }}")
+        }
+
+        val pinned = selectedClients.map { client ->
+            val key = normalizedRelayComparisonKey(client.socketUrl)
+            activePublishCountsByRelay[key] = (activePublishCountsByRelay[key] ?: 0) + 1
+            lastAccessSeqByRelay[key] = ++accessSeq
+            key to client
+        }
+        PinnedPublishTargets(pinnedClients = pinned, missingUrls = missingUrls)
+    }
+
+    private suspend fun releasePublishPins(relayKeys: List<String>) {
+        if (relayKeys.isEmpty()) return
+        withContext(NonCancellable) {
+            relayMutex.withLock {
+                for (relayKey in relayKeys) {
+                    val remaining = (activePublishCountsByRelay[relayKey] ?: 1) - 1
+                    if (remaining <= 0) {
+                        activePublishCountsByRelay.remove(relayKey)
+                    } else {
+                        activePublishCountsByRelay[relayKey] = remaining
                     }
                 }
             }
         }
+    }
 
-//        var responseCount = 0
-//        responseFlow.timeout(PUBLISH_TIMEOUT.milliseconds)
-//            .catch {
-//                logger.e("Caught a nostr publish exception: $it")
-//                throw NostrPublishException(cause = it)
-//            }
-//            .transform {
-//                emit(it)
-//                responseCount++
-//                if (relayConnections.size == responseCount && !it.isSuccessful()) {
-//                    throw NostrPublishException(cause = null)
-//                }
-//            }
-//            .first { it.isSuccessful() }
-        return responseFlow
+    /**
+     * Structured cold [channelFlow] for relay publish attempts: target sockets are resolved and
+     * pinned atomically at collection time under [relayMutex] (preventing eviction/reopen races, M3),
+     * and every per-relay connect/send/OK coroutine is a child of the collector's [ProducerScope],
+     * so caller timeouts (`withTimeout`, `.timeout()`), `.take(1)`, or identity switches immediately
+     * cancel in-flight socket work instead of leaking detached coroutines on [scope] (M12).
+     */
+    @OptIn(FlowPreview::class)
+    private fun handlePublishEventToRelays(
+        targetRelays: Set<mobi.giza.compose.network.dto.RelayDTO>,
+        nostrEvent: mobi.giza.compose.database.model.NostrEvent,
+    ): Flow<NostrPublishResult> = channelFlow {
+        val targets = acquireAndPinForPublish(targetRelays)
+        val pinnedKeys = targets.pinnedClients.map { it.first }
+        try {
+            for (missingUrl in targets.missingUrls) {
+                send(
+                    NostrPublishResult(
+                        error = mobi.giza.compose.exceptions.NetworkException("Relay pool capacity reached for $missingUrl"),
+                        relayUrl = missingUrl,
+                    )
+                )
+            }
+            coroutineScope {
+                for ((_, nostrSocketClient) in targets.pinnedClients) {
+                    launch {
+                        // Revalidate pool membership right before connecting so an explicit
+                        // changeRelays/removeRelays/closePool never gets reopened as a zombie socket.
+                        if (socketClients.none { it === nostrSocketClient }) {
+                            send(
+                                NostrPublishResult(
+                                    error = mobi.giza.compose.exceptions.NetworkException("Relay ${nostrSocketClient.socketUrl} was removed from pool"),
+                                    relayUrl = nostrSocketClient.socketUrl,
+                                )
+                            )
+                            return@launch
+                        }
+                        with(nostrSocketClient) {
+                            val sendEventResult = try {
+                                ensureSocketConnectionOrThrow()
+                                Result.success(sendEventAndAwaitOk(nostrEvent))
+                            } catch (e: CancellationException) {
+                                // Propagate caller cancellation immediately, while surfacing an inner
+                                // per-relay PUBLISH_TIMEOUT expiry as a per-relay error result.
+                                if (!currentCoroutineContext().isActive) throw e
+                                Result.failure(e)
+                            } catch (t: Throwable) {
+                                Result.failure(t)
+                            }
+                            sendEventResult.getOrNull()?.let {
+                                // A relay that answers ["OK", id, false, reason] has REJECTED the event.
+                                // Surfacing it as an error keeps the caller from recording a receipt for
+                                // an event that was never stored, and preserves the relay's reason.
+                                val rejection = if (!it.success) {
+                                    logger.w { "relay $socketUrl rejected ${nostrEvent.id}: ${it.message}" }
+                                    mobi.giza.compose.exceptions.NostrPublishException(
+                                        message = it.message ?: "rejected by $socketUrl"
+                                    )
+                                } else {
+                                    null
+                                }
+                                send(
+                                    NostrPublishResult(
+                                        result = it,
+                                        error = rejection,
+                                        relayUrl = nostrSocketClient.socketUrl
+                                    )
+                                )
+                            }
+                            sendEventResult.exceptionOrNull()?.let {
+                                logger.w(throwable = it) { "sendEVENT failed to $socketUrl" }
+                                send(
+                                    NostrPublishResult(
+                                        error = it,
+                                        relayUrl = nostrSocketClient.socketUrl
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        } finally {
+            releasePublishPins(pinnedKeys)
+        }
     }
 
     @FlowPreview

@@ -6,6 +6,8 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.time.Duration
 
 /**
  * Shared aggregate-byte and per-relay message-count budget for buffered incoming relay messages
@@ -71,6 +73,12 @@ internal class RelayInboundByteBudget(
     private val perRelayMessageCounts = mutableMapOf<String, Int>()
     private val waiters = ArrayDeque<CompletableDeferred<Unit>>()
 
+    internal sealed class AcquireResult {
+        internal data class Acquired(val lease: Lease) : AcquireResult()
+        internal data object Oversized : AcquireResult()
+        internal data object TimedOut : AcquireResult()
+    }
+
     /**
      * Reserves [bytes] and one message slot against [relayKey]'s per-relay ceilings and the
      * global byte ceiling, suspending until capacity is available.
@@ -78,10 +86,54 @@ internal class RelayInboundByteBudget(
      * Returns `null` without suspending if a single message exceeds [maxPerRelayBytes] or
      * [maxGlobalBytes], preventing deadlock on an impossible reservation.
      */
-    suspend fun acquire(relayKey: String, bytes: Long): Lease? {
-        val reservedBytes = bytes.coerceAtLeast(1L)
-        if (reservedBytes > maxPerRelayBytes || reservedBytes > maxGlobalBytes) return null
+    suspend fun acquire(relayKey: String, bytes: Long): Lease? =
+        (acquireWithTimeout(relayKey, bytes, timeout = null) as? AcquireResult.Acquired)?.lease
 
+    /**
+     * Bounded variant of [acquire]: waits at most [timeout] for capacity before returning
+     * [AcquireResult.TimedOut] (removing the waiter under [NonCancellable] so stalled collectors
+     * on other relays cannot indefinitely block this socket's reader loop).
+     */
+    suspend fun acquireWithTimeout(
+        relayKey: String,
+        bytes: Long,
+        timeout: Duration?,
+    ): AcquireResult {
+        val reservedBytes = bytes.coerceAtLeast(1L)
+        if (reservedBytes > maxPerRelayBytes || reservedBytes > maxGlobalBytes) {
+            return AcquireResult.Oversized
+        }
+
+        var lateAcquiredLease: Lease? = null
+        val acquired: Lease? = try {
+            if (timeout != null) {
+                withTimeoutOrNull(timeout) {
+                    acquireLoop(relayKey, reservedBytes) { lease ->
+                        lateAcquiredLease = lease
+                    }
+                }
+            } else {
+                acquireLoop(relayKey, reservedBytes) { lease ->
+                    lateAcquiredLease = lease
+                }
+            }
+        } catch (e: CancellationException) {
+            // Release any lease reserved inside mutex.withLock right before external cancellation.
+            lateAcquiredLease?.release()
+            throw e
+        }
+        if (acquired != null) return AcquireResult.Acquired(acquired)
+        // Guard against the cancellation race where acquireLoop reserved a Lease just as
+        // withTimeoutOrNull expired: release any late-acquired lease so global bytes never leak.
+        lateAcquiredLease?.release()
+        return AcquireResult.TimedOut
+    }
+
+    private suspend fun acquireLoop(
+        relayKey: String,
+        reservedBytes: Long,
+        onAcquiredLocked: (Lease) -> Unit,
+    ): Lease {
         while (true) {
             var lease: Lease? = null
             var signal: CompletableDeferred<Unit>? = null
@@ -96,7 +148,9 @@ internal class RelayInboundByteBudget(
                     perRelayUsedBytes[relayKey] = relayUsed + reservedBytes
                     perRelayMessageCounts[relayKey] = relayCount + 1
                     globalUsedBytes += reservedBytes
-                    lease = Lease(this, relayKey, reservedBytes)
+                    val created = Lease(this, relayKey, reservedBytes)
+                    onAcquiredLocked(created)
+                    lease = created
                 } else {
                     signal = CompletableDeferred<Unit>().also { waiters.addLast(it) }
                 }

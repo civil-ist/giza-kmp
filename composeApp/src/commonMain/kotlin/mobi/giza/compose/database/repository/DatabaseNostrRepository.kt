@@ -56,11 +56,14 @@ import kotlin.time.Instant
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import mobi.giza.compose.ExperimentalFeatures
+import mobi.giza.compose.database.dao.MarmotOutboundDao
 import mobi.giza.compose.managers.ChillDkgRitualManager
 import mobi.giza.compose.managers.ConfederationActor
 import mobi.giza.compose.managers.ConfederationRitualManager
@@ -108,6 +111,9 @@ class DatabaseNostrRepository(
 
     /** Serializes status transitions on broadcast rows so concurrent OK/timeout/echo paths cannot regress `published`. */
     private val broadcastStatusMutex = Mutex()
+
+    private val _terminalBroadcastRequestIds = MutableSharedFlow<Long>(extraBufferCapacity = 256)
+    override val terminalBroadcastRequestIds: Flow<Long> = _terminalBroadcastRequestIds.asSharedFlow()
 
     override suspend fun getLocalAccounts(): List<LocalAccount> {
         return database.unsignedNostrEventDao().getLocalAccounts()
@@ -648,26 +654,60 @@ class DatabaseNostrRepository(
     override suspend fun getFailedBroadcastNostrEventRequests(): List<BroadcastNostrEventRequest> =
         database.broadcastNostrEventRequestDao().getBroadcastNostrEventRequestsByStatus(BroadcastStatus.FAILED)
 
-    override suspend fun requeueFailedBroadcastNostrEventRequests(ids: List<Long>): Int {
-        if (ids.isEmpty()) return 0
-        val now = Clock.System.now()
-        var total = 0
-        ids.chunked(500).forEach { chunk ->
-            total += database.broadcastNostrEventRequestDao().requeueFailedBroadcastNostrEventRequestsByIds(
-                ids = chunk,
-                updatedAt = now,
+    override suspend fun getInFlightBroadcastNostrEventRequestIds(): Set<Long> =
+        database.broadcastNostrEventRequestDao()
+            .getBroadcastNostrEventRequestIdsByStatuses(
+                listOf(BroadcastStatus.PENDING, BroadcastStatus.PROCESSING),
             )
+            .toSet()
+
+    override suspend fun requeueFailedBroadcastNostrEventRequests(ids: List<Long>): Int =
+        requeueFailedBroadcastNostrEventRequestsReturningIds(ids).size
+
+    override suspend fun requeueFailedBroadcastNostrEventRequestsReturningIds(ids: List<Long>): List<Long> =
+        broadcastStatusMutex.withLock {
+            if (ids.isEmpty()) return@withLock emptyList()
+            val now = Clock.System.now()
+            val actuallyRequeued = mutableListOf<Long>()
+            ids.distinct().chunked(500).forEach { chunk ->
+                val stillFailed = database.broadcastNostrEventRequestDao()
+                    .getFailedBroadcastNostrEventRequestIdsIn(chunk)
+                if (stillFailed.isNotEmpty()) {
+                    database.broadcastNostrEventRequestDao().requeueFailedBroadcastNostrEventRequestsByIds(
+                        ids = stillFailed,
+                        updatedAt = now,
+                    )
+                    actuallyRequeued.addAll(stillFailed)
+                }
+            }
+            if (actuallyRequeued.isNotEmpty()) {
+                logger.i("Requeued ${actuallyRequeued.size} failed broadcast request(s) for in-session retry")
+            }
+            actuallyRequeued
         }
-        if (total > 0) {
-            logger.i("Requeued $total failed broadcast request(s) for in-session retry")
-        }
-        return total
+
+    private enum class CommitInstallState {
+        NON_COMMIT,
+        INSTALLED,
+        SUPERSEDED,
     }
 
     override suspend fun broadcastProcessed(
         broadcastNostrEventRequest: BroadcastNostrEventRequest,
         status: String,
         reason: String?,
+    ) = broadcastProcessedInternal(
+        broadcastNostrEventRequest = broadcastNostrEventRequest,
+        status = status,
+        reason = reason,
+        allowRecoveryFromRejected = false,
+    )
+
+    private suspend fun broadcastProcessedInternal(
+        broadcastNostrEventRequest: BroadcastNostrEventRequest,
+        status: String,
+        reason: String?,
+        allowRecoveryFromRejected: Boolean,
     ) = broadcastStatusMutex.withLock {
         val current = if (broadcastNostrEventRequest.id != 0L) {
             database.broadcastNostrEventRequestDao().getBroadcastNostrEventRequestById(broadcastNostrEventRequest.id)
@@ -677,8 +717,11 @@ class DatabaseNostrRepository(
         // Never regress an already-published row (e.g. a 30s publish timeout racing a live echo)
         // and never duplicate receipts / Welcome delivery on a second PUBLISHED signal.
         if (current?.status == BroadcastStatus.PUBLISHED) return@withLock
-        // Terminal rejections remain terminal; neither retries nor late timeouts may overwrite them.
-        if (current?.status == BroadcastStatus.REJECTED) return@withLock
+        // Terminal rejections remain terminal for retries and late timeouts; only a verified exact
+        // relay echo (allowRecoveryFromRejected == true, status == PUBLISHED) may recover them (M9).
+        if (current?.status == BroadcastStatus.REJECTED && !(allowRecoveryFromRejected && status == BroadcastStatus.PUBLISHED)) {
+            return@withLock
+        }
 
         val target = (current ?: broadcastNostrEventRequest).copy(
             status = status,
@@ -694,14 +737,27 @@ class DatabaseNostrRepository(
                 excludingRequestId = target.id,
             )
             database.broadcastNostrEventRequestDao().upsert(target)
+            if (target.id != 0L) _terminalBroadcastRequestIds.tryEmit(target.id)
             return@withLock
         }
 
         if (status == BroadcastStatus.PUBLISHED) {
-            // Complete idempotent receipt, relation, and commit follow-through BEFORE marking the
-            // broadcast row PUBLISHED. If any step throws or the process crashes mid-flight, the
-            // row stays non-terminal so the caller's failure handler, retry sweep, or echo path
-            // can cleanly resume finalization without duplicating receipts.
+            // Step 1: For MLS commits, verify/install the commit BEFORE recording any receipt or
+            // marking PUBLISHED so a superseded replacement commit (P1 #7) can never be falsely
+            // marked PUBLISHED or deliver its Welcome.
+            val (installState, commitResult) = ensureMarmotCommitInstalledLocked(target.nostrEventId)
+            if (installState == CommitInstallState.SUPERSEDED) {
+                if (target.id != 0L) {
+                    database.broadcastNostrEventRequestDao().upsert(
+                        target.copy(status = BroadcastStatus.REJECTED, updatedAt = Clock.System.now())
+                    )
+                    _terminalBroadcastRequestIds.tryEmit(target.id)
+                }
+                return@withLock
+            }
+
+            // Step 2: Complete idempotent receipt and relation writes BEFORE Welcome follow-through
+            // and BEFORE marking the broadcast row PUBLISHED.
             val existingReceipt = database.broadcastNostrEventReceiptDao()
                 .getAcceptedReceiptByEventAndRelay(
                     nostrEventId = target.nostrEventId,
@@ -736,90 +792,277 @@ class DatabaseNostrRepository(
                 }
             }
 
-            database.marmotCommitResultDao().getMarmotCommitRequestById(
-                nostrEventId = target.nostrEventId
-            )?.let { marmotCommitResult ->
-                logger.d("marmotCommitResult: $marmotCommitResult")
-
-                // Publish before apply: a relay accepted the commit, so the state it
-                // makes canonical is installed now -- and only now, and before the
-                // Welcome below, which is the MIP-02 ordering enforced by sequence
-                // rather than by hope. See docs/marmot-v2.md, Phase 6.
-                marmotCommitResult.obligationId?.let { obligationId ->
-                    database.marmotEngine.confirmPublished(obligationId)
-                }
-
-                // A removal, a committed leave or a disband invites nobody, and so
-                // has no Welcome to send once it is applied.
-                if (marmotCommitResult.peerKeyPackageEventId == MarmotCommitResult.NO_INVITEE) return@let
-
-                // Post-publish Welcome/invite follow-through already completed durably (either on
-                // another relay or before a crash prior to marking this request PUBLISHED).
-                if (marmotCommitResult.viewedAt != null) return@let
-
-                if (marmotCommitResult.isOneMemberInitialGroupCreation.not()) {
-                    logger.d("Deliver Welcome")
-                    database.chatRoomDao().findChatRoomById(marmotCommitResult.chatRoomId)?.let { localChatRoom ->
-                        // TODO: Update status of participant Invitation.PENDING -> Invitation.SENT
-                        logger.d("localChatRoom: id=${localChatRoom.chatRoom.id.take(8)}…")
-                        val welcomeBytes = marmotCommitResult.welcomeBytes
-                        if (welcomeBytes == null) {
-                            // The commit was acknowledged and there is nothing to let
-                            // the invitee in with, so this invite is over. Nobody is
-                            // waiting on the answer by now -- the screen that asked
-                            // closed when the commit was made -- which is why it goes
-                            // in the room rather than to a caller.
-                            database.marmotOutboundDao().announceInviteFailed(
-                                chatRoomId = marmotCommitResult.chatRoomId,
-                                userPublicKey = marmotCommitResult.userPublicKey,
-                                peerPublicKey = database.marmotKeyPackageDao()
-                                    .getMarmotKeyPackageById(marmotCommitResult.peerKeyPackageEventId)
-                                    ?.publicKey,
-                                reason = "the commit carried no invitation",
-                            )
-                            database.marmotCommitResultDao().markPublishFollowThroughCompleted(
-                                nostrEventId = target.nostrEventId,
-                                completedAt = Clock.System.now(),
-                            )
-                            return@let
-                        }
-
-                        logger.d("welcomeBytes: ${welcomeBytes.size}B")
-                        val delivered = database.marmotOutboundDao().deliveryWelcome(
-                            chatRoomId = marmotCommitResult.chatRoomId,
-                            userPublicKey = marmotCommitResult.userPublicKey,
-                            welcomeBytes = welcomeBytes,
-                            peerKeyPackageEventId = marmotCommitResult.peerKeyPackageEventId,
-                            createdAt = marmotCommitResult.createdAt,
-                            relays = Relays.DefaultDMRelayList.map { it.url } // TODO: Get localChatRoom relays...
-                        )
-
-                        // This is the deferred delivery site, and the only one where
-                        // the Welcome goes out later than the invite that made it --
-                        // so it is the only one that owes the room a second line. An
-                        // invite whose room was still just its creator sent its
-                        // Welcome in the same breath and said so once already. A
-                        // failure needs nothing here: `deliveryWelcome` files its own.
-                        if (delivered) {
-                            database.marmotOutboundDao().announceInviteSent(
-                                chatRoomId = marmotCommitResult.chatRoomId,
-                                userPublicKey = marmotCommitResult.userPublicKey,
-                                peerKeyPackageEventId = marmotCommitResult.peerKeyPackageEventId,
-                            )
-                        }
-                        database.marmotCommitResultDao().markPublishFollowThroughCompleted(
-                            nostrEventId = target.nostrEventId,
-                            completedAt = Clock.System.now(),
-                        )
-                    }
-                }
+            // Step 3: Deliver Welcome (if applicable) and ONLY afterward scrub retained rejected
+            // obligation snapshots so crashes mid-follow-through remain fully resumable (M9/M10).
+            if (commitResult != null) {
+                completeMarmotCommitFollowThroughLocked(commitResult)
             }
 
+            // Step 4: Persist terminal PUBLISHED only after every step above succeeded.
             database.broadcastNostrEventRequestDao().upsert(target)
+            if (target.id != 0L) _terminalBroadcastRequestIds.tryEmit(target.id)
             return@withLock
         }
 
         database.broadcastNostrEventRequestDao().upsert(target)
+    }
+
+    /**
+     * Ensures any MLS commit associated with [nostrEventId] is genuinely installed before any
+     * receipt, Welcome, or `PUBLISHED` status is recorded.
+     *
+     * Must be called while holding [broadcastStatusMutex].
+     */
+    private suspend fun ensureMarmotCommitInstalledLocked(
+        nostrEventId: HexKey,
+    ): Pair<CommitInstallState, MarmotCommitResult?> {
+        val marmotCommitResult = database.marmotCommitResultDao().getMarmotCommitRequestById(
+            nostrEventId = nostrEventId
+        ) ?: return CommitInstallState.NON_COMMIT to null
+        logger.d("marmotCommitResult: $marmotCommitResult")
+
+        // 1. Only `confirmedAt` (stamped atomically in the same transaction as MLS state
+        //    installation) unconditionally short-circuits installation. If a recovery snapshot
+        //    is still attached (crash before side-effects/Welcome), always replay idempotent
+        //    confirmed side effects before caller scrubs the snapshot (M9/M10).
+        if (marmotCommitResult.confirmedAt != null) {
+            if (marmotCommitResult.rejectedObligationBytes != null) {
+                database.marmotEngine.replayConfirmedSideEffects(
+                    marmotCommitResult.rejectedObligationBytes
+                )
+            }
+            return CommitInstallState.INSTALLED to marmotCommitResult
+        }
+
+        // 2. Permanent supersession (`deletedAt != null`) MUST be checked BEFORE any legacy
+        //    receipt fallback so a schema-58 crash that left an accepted receipt without
+        //    installation can never resurrect an already-superseded commit on a later echo.
+        if (marmotCommitResult.deletedAt != null) {
+            markCommitSupersededLocked(marmotCommitResult, announceIfNewlySuperseded = false)
+            return CommitInstallState.SUPERSEDED to marmotCommitResult
+        }
+
+        // 3. Always check and resolve a still-pending gate obligation BEFORE consulting
+        //    retained-snapshot recovery or legacy receipt evidence.
+        val obligationId = marmotCommitResult.obligationId
+        if (obligationId != null) {
+            val pendingBytes = database.marmotEngine.pendingObligationBytes(obligationId)
+            if (pendingBytes != null) {
+                if (marmotCommitResult.rejectedObligationBytes == null) {
+                    database.withMonotonicStateAdvance {
+                        database.marmotCommitResultDao().upsert(
+                            marmotCommitResult.copy(
+                                rejectedObligationBytes = pendingBytes,
+                                updatedAt = Clock.System.now(),
+                            )
+                        )
+                    }
+                }
+                val outcome = database.marmotEngine.confirmPublished(obligationId)
+                if (outcome == mobi.giza.compose.managers.MarmotEngine.CommitApplyOutcome.NOT_APPLICABLE) {
+                    val refreshed = database.marmotCommitResultDao().getMarmotCommitRequestById(nostrEventId)
+                        ?: marmotCommitResult
+                    markCommitSupersededLocked(refreshed, announceIfNewlySuperseded = true)
+                    return CommitInstallState.SUPERSEDED to refreshed
+                }
+                val refreshed = database.marmotCommitResultDao().getMarmotCommitRequestById(nostrEventId)
+                    ?: marmotCommitResult
+                return CommitInstallState.INSTALLED to refreshed
+            }
+
+            // 4. Retained-snapshot recovery (`rejectedObligationBytes != null` with
+            //    `confirmedAt == null`) MUST run BEFORE receipt-only legacy evidence so a
+            //    superseded or rejected commit with a stale legacy receipt still checks live
+            //    GroupContext instead of bypassing installation.
+            if (marmotCommitResult.rejectedObligationBytes != null) {
+                val outcome = database.marmotEngine.recoverRejectedCommit(
+                    marmotCommitResult.rejectedObligationBytes
+                )
+                if (outcome == mobi.giza.compose.managers.MarmotEngine.CommitApplyOutcome.NOT_APPLICABLE) {
+                    val refreshed = database.marmotCommitResultDao().getMarmotCommitRequestById(nostrEventId)
+                        ?: marmotCommitResult
+                    markCommitSupersededLocked(refreshed, announceIfNewlySuperseded = true)
+                    return CommitInstallState.SUPERSEDED to refreshed
+                }
+                val refreshed = database.marmotCommitResultDao().getMarmotCommitRequestById(nostrEventId)
+                    ?: marmotCommitResult
+                return CommitInstallState.INSTALLED to refreshed
+            }
+        }
+
+        // 5. Legacy completed follow-through (`viewedAt != null`) proves prior installation +
+        //    Welcome delivery. For obligation-bearing rows lacking `confirmedAt`, `viewedAt`, a
+        //    pending gate obligation, and a retained recovery snapshot, fail closed (do NOT trust
+        //    a bare accepted receipt alone, because schema 58 persisted receipts before
+        //    confirmPublished and a subsequent rejection could clear the obligation at priorState).
+        if (marmotCommitResult.viewedAt != null) {
+            return CommitInstallState.INSTALLED to marmotCommitResult
+        }
+
+        // 6. No confirmation marker, no completed Welcome marker, no pending obligation, and no
+        //    recovery snapshot: fail closed as superseded for obligation-bearing commits.
+        if (obligationId != null) {
+            markCommitSupersededLocked(marmotCommitResult, announceIfNewlySuperseded = true)
+            return CommitInstallState.SUPERSEDED to marmotCommitResult
+        }
+        return CommitInstallState.INSTALLED to marmotCommitResult
+    }
+
+    /**
+     * Permanently marks a commit as superseded (its pending state could not be installed because
+     * the live group moved onto another branch/epoch), scrubs its retained snapshot, marks all
+     * non-`PUBLISHED` broadcast rows `REJECTED`, and announces the failure in the room once.
+     */
+    private suspend fun markCommitSupersededLocked(
+        marmotCommitResult: MarmotCommitResult,
+        announceIfNewlySuperseded: Boolean,
+    ) {
+        val now = Clock.System.now()
+        val hadSnapshot = marmotCommitResult.rejectedObligationBytes != null
+        if (hadSnapshot) {
+            database.withMonotonicStateAdvance {
+                database.marmotCommitResultDao().markSuperseded(
+                    nostrEventId = marmotCommitResult.id,
+                    supersededAt = now,
+                )
+            }
+            database.scrubFreedPages()
+        } else if (marmotCommitResult.deletedAt == null) {
+            database.marmotCommitResultDao().markSuperseded(
+                nostrEventId = marmotCommitResult.id,
+                supersededAt = now,
+            )
+        }
+
+        val requests = database.broadcastNostrEventRequestDao()
+            .getBroadcastNostrEventRequestsByNostrEventId(marmotCommitResult.id)
+        for (req in requests) {
+            if (req.status != BroadcastStatus.PUBLISHED && req.status != BroadcastStatus.REJECTED) {
+                database.broadcastNostrEventRequestDao().upsert(
+                    req.copy(status = BroadcastStatus.REJECTED, updatedAt = now)
+                )
+                if (req.id != 0L) _terminalBroadcastRequestIds.tryEmit(req.id)
+            }
+        }
+
+        if (!announceIfNewlySuperseded) return
+        val reason = "superseded by another commit at the same epoch"
+        if (marmotCommitResult.peerKeyPackageEventId != MarmotCommitResult.NO_INVITEE) {
+            database.marmotOutboundDao().announceInviteFailed(
+                chatRoomId = marmotCommitResult.chatRoomId,
+                userPublicKey = marmotCommitResult.userPublicKey,
+                peerPublicKey = database.marmotKeyPackageDao()
+                    .getMarmotKeyPackageById(marmotCommitResult.peerKeyPackageEventId)
+                    ?.publicKey,
+                reason = reason,
+            )
+        } else {
+            database.marmotOutboundDao().announceChangeRejected(
+                chatRoomId = marmotCommitResult.chatRoomId,
+                userPublicKey = marmotCommitResult.userPublicKey,
+                reason = reason,
+            )
+        }
+    }
+
+    /**
+     * Completes Welcome follow-through (leaving `viewedAt` unset and throwing on transient Welcome
+     * delivery failure so retries or another relay's OK can finish delivery, M10) and only AFTER
+     * all follow-through succeeds scrubs any retained rejected-obligation snapshots for the room.
+     *
+     * Must be called while holding [broadcastStatusMutex].
+     */
+    private suspend fun completeMarmotCommitFollowThroughLocked(marmotCommitResult: MarmotCommitResult) {
+        val nostrEventId = marmotCommitResult.id
+
+        // Deliver Welcome if this commit invited a peer into an established room and follow-through
+        // has not already completed durably.
+        if (
+            marmotCommitResult.peerKeyPackageEventId != MarmotCommitResult.NO_INVITEE &&
+            marmotCommitResult.viewedAt == null &&
+            marmotCommitResult.isOneMemberInitialGroupCreation.not()
+        ) {
+            logger.d("Deliver Welcome")
+            database.chatRoomDao().findChatRoomById(marmotCommitResult.chatRoomId)?.let { localChatRoom ->
+                // TODO: Update status of participant Invitation.PENDING -> Invitation.SENT
+                logger.d("localChatRoom: id=${localChatRoom.chatRoom.id.take(8)}…")
+                val welcomeBytes = marmotCommitResult.welcomeBytes
+                if (welcomeBytes == null) {
+                    // The commit was acknowledged and there is nothing to let
+                    // the invitee in with, so this invite is over. Nobody is
+                    // waiting on the answer by now -- the screen that asked
+                    // closed when the commit was made -- which is why it goes
+                    // in the room rather than to a caller.
+                    database.marmotOutboundDao().announceInviteFailed(
+                        chatRoomId = marmotCommitResult.chatRoomId,
+                        userPublicKey = marmotCommitResult.userPublicKey,
+                        peerPublicKey = database.marmotKeyPackageDao()
+                            .getMarmotKeyPackageById(marmotCommitResult.peerKeyPackageEventId)
+                            ?.publicKey,
+                        reason = "the commit carried no invitation",
+                    )
+                    database.marmotCommitResultDao().markPublishFollowThroughCompleted(
+                        nostrEventId = nostrEventId,
+                        completedAt = Clock.System.now(),
+                    )
+                    return@let
+                }
+
+                logger.d("welcomeBytes: ${welcomeBytes.size}B")
+                when (
+                    database.marmotOutboundDao().deliveryWelcome(
+                        chatRoomId = marmotCommitResult.chatRoomId,
+                        userPublicKey = marmotCommitResult.userPublicKey,
+                        welcomeBytes = welcomeBytes,
+                        peerKeyPackageEventId = marmotCommitResult.peerKeyPackageEventId,
+                        createdAt = marmotCommitResult.createdAt,
+                        relays = Relays.DefaultDMRelayList.map { it.url } // TODO: Get localChatRoom relays...
+                    )
+                ) {
+                    MarmotOutboundDao.WelcomeDeliveryOutcome.QUEUED -> {
+                        // This is the deferred delivery site, and the only one where
+                        // the Welcome goes out later than the invite that made it --
+                        // so it is the only one that owes the room a second line.
+                        database.marmotOutboundDao().announceInviteSent(
+                            chatRoomId = marmotCommitResult.chatRoomId,
+                            userPublicKey = marmotCommitResult.userPublicKey,
+                            peerKeyPackageEventId = marmotCommitResult.peerKeyPackageEventId,
+                        )
+                        database.marmotCommitResultDao().markPublishFollowThroughCompleted(
+                            nostrEventId = nostrEventId,
+                            completedAt = Clock.System.now(),
+                        )
+                    }
+
+                    MarmotOutboundDao.WelcomeDeliveryOutcome.ALREADY_QUEUED -> {
+                        database.marmotCommitResultDao().markPublishFollowThroughCompleted(
+                            nostrEventId = nostrEventId,
+                            completedAt = Clock.System.now(),
+                        )
+                    }
+
+                    MarmotOutboundDao.WelcomeDeliveryOutcome.FAILED -> {
+                        // Do NOT stamp viewedAt, scrub snapshots, or mark the broadcast row
+                        // PUBLISHED so another relay's OK or a retry/echo can re-attempt Welcome
+                        // delivery (M10).
+                        throw IllegalStateException("Welcome delivery failed for commit $nostrEventId")
+                    }
+                }
+            }
+        }
+
+        // Only scrub retained rejected-obligation snapshots AFTER commit installation AND Welcome
+        // follow-through have succeeded, and only bump the monotonic rollback epoch when at least
+        // one snapshot actually exists to scrub.
+        if (marmotCommitResult.rejectedObligationBytes != null) {
+            val cleared = database.withMonotonicStateAdvance {
+                database.marmotCommitResultDao().clearRejectedObligationBytes(
+                    nostrEventId = nostrEventId,
+                    updatedAt = Clock.System.now(),
+                )
+            }
+            if (cleared > 0) database.scrubFreedPages()
+        }
     }
 
     /**
@@ -835,6 +1078,12 @@ class DatabaseNostrRepository(
      * the relay's words, because the screen that asked closed when the commit
      * was made and the line is the only account the user gets. See
      * docs/marmot-v2.md, Phase 6.
+     *
+     * Before dropping the active obligation, we retain an encrypted snapshot on
+     * [MarmotCommitResult.rejectedObligationBytes] so that if a relay later echoes
+     * the exact signed commit (lying relay / out-of-scope propagation), the committer
+     * can still recover its pending MLS state instead of suffering a permanent epoch
+     * desync (M9).
      */
     private suspend fun discardCommitRejectedEverywhere(
         nostrEventId: HexKey,
@@ -846,8 +1095,17 @@ class DatabaseNostrRepository(
         val requests = database.broadcastNostrEventRequestDao().getBroadcastNostrEventRequestsByNostrEventId(nostrEventId)
         if (requests.any { it.id != excludingRequestId && it.status != BroadcastStatus.REJECTED }) return
 
+        val snapshotBytes = database.marmotEngine.pendingObligationBytes(obligationId) ?: return
+        database.withMonotonicStateAdvance {
+            database.marmotCommitResultDao().upsert(
+                marmotCommitResult.copy(
+                    rejectedObligationBytes = snapshotBytes,
+                    updatedAt = Clock.System.now(),
+                )
+            )
+        }
         if (!database.marmotEngine.discardRejected(obligationId)) return
-        logger.w("Commit $nostrEventId rejected by every relay in scope; its obligation is discarded: $reason")
+        logger.w("Commit $nostrEventId rejected by every relay in scope; its obligation is discarded (retained for exact-echo recovery): $reason")
 
         if (marmotCommitResult.peerKeyPackageEventId != MarmotCommitResult.NO_INVITEE) {
             database.marmotOutboundDao().announceInviteFailed(
@@ -988,10 +1246,12 @@ class DatabaseNostrRepository(
 
     /**
      * When a relay serves back an event that exactly matches a pre-existing locally stored
-     * outbound event (captured before `storeNostrEvent`), reconcile any non-terminal
-     * (`pending` / `processing` / `failed`) broadcast request for that relay to
-     * [BroadcastStatus.PUBLISHED]. This recovers receipts when a publish timed out waiting for
-     * `OK` but the relay accepted and later echoed (or synced) the event.
+     * outbound event (captured before `storeNostrEvent`), reconcile any broadcast request for that
+     * relay (`pending` / `processing` / `failed` / `rejected`) to [BroadcastStatus.PUBLISHED].
+     *
+     * This recovers receipts after a publish timeout AND recovers commits that relays in scope
+     * previously rejected (`REJECTED`) if any relay actually persisted and later served the exact
+     * signed event (M9).
      */
     private suspend fun reconcileBroadcastRequestsFromRelay(
         nostrEvent: NostrEvent,
@@ -1007,19 +1267,63 @@ class DatabaseNostrRepository(
 
             val requests = database.broadcastNostrEventRequestDao()
                 .getBroadcastNostrEventRequestsByNostrEventId(nostrEvent.id)
-            if (requests.isEmpty()) return
-
             val normalizedRelay = normalizedRelayComparisonKey(relayURL)
             val matching = requests.filter { req ->
                 (req.status == BroadcastStatus.PENDING ||
                     req.status == BroadcastStatus.PROCESSING ||
-                    req.status == BroadcastStatus.FAILED) &&
+                    req.status == BroadcastStatus.FAILED ||
+                    req.status == BroadcastStatus.REJECTED) &&
                     normalizedRelayComparisonKey(req.relayURL) == normalizedRelay
             }
-            if (matching.isEmpty()) return
+            if (matching.isNotEmpty()) {
+                matching.forEach { request ->
+                    broadcastProcessedInternal(
+                        broadcastNostrEventRequest = request,
+                        status = BroadcastStatus.PUBLISHED,
+                        reason = null,
+                        allowRecoveryFromRejected = request.status == BroadcastStatus.REJECTED,
+                    )
+                }
+                return
+            }
 
-            matching.forEach { request ->
-                broadcastProcessed(request, BroadcastStatus.PUBLISHED)
+            // Out-of-scope relay echo of a local commit (including one whose in-scope relays all
+            // rejected or whose Welcome follow-through failed on a prior attempt, M9/M10): verify
+            // installation BEFORE recording an accepted receipt so superseded commits never write
+            // receipts or deliver Welcomes.
+            val commitResult = database.marmotCommitResultDao().getMarmotCommitRequestById(nostrEvent.id)
+            val needsOutOfScopeCommitFollowThrough = commitResult != null &&
+                commitResult.deletedAt == null && (
+                    commitResult.rejectedObligationBytes != null ||
+                        (commitResult.obligationId != null &&
+                            database.marmotEngine.pendingObligationBytes(commitResult.obligationId) != null) ||
+                        (commitResult.peerKeyPackageEventId != MarmotCommitResult.NO_INVITEE &&
+                            commitResult.viewedAt == null &&
+                            !commitResult.isOneMemberInitialGroupCreation)
+                )
+            if (needsOutOfScopeCommitFollowThrough) {
+                broadcastStatusMutex.withLock {
+                    val (installState, loadedCommit) = ensureMarmotCommitInstalledLocked(nostrEvent.id)
+                    if (installState == CommitInstallState.SUPERSEDED) return@withLock
+                    val existingReceipt = database.broadcastNostrEventReceiptDao()
+                        .getAcceptedReceiptByEventAndRelay(
+                            nostrEventId = nostrEvent.id,
+                            relayURL = relayURL,
+                        )
+                    if (existingReceipt == null) {
+                        database.broadcastNostrEventReceiptDao().upsert(
+                            mobi.giza.compose.database.model.BroadcastNostrEventReceipt(
+                                nostrEventId = nostrEvent.id,
+                                unsignedNostrEventId = nostrEvent.unsignedNostrEventId,
+                                isAccepted = true,
+                                relayURL = relayURL,
+                            )
+                        )
+                    }
+                    if (loadedCommit != null) {
+                        completeMarmotCommitFollowThroughLocked(loadedCommit)
+                    }
+                }
             }
         } catch (e: CancellationException) {
             throw e
