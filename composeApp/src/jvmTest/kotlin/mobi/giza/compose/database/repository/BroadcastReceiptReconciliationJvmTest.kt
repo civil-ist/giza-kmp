@@ -1172,4 +1172,146 @@ class BroadcastReceiptReconciliationJvmTest {
         assertNotNull(database.marmotCommitResultDao().getMarmotCommitRequestById(commitA.id)?.deletedAt)
         assertTrue(database.marmotEngine.gate.canPrepareLocalCommit(routingId), "Stale obligation must be released from gate")
     }
+
+    @Test
+    fun `M9 - legacy schema-58 accepted receipt still resolves pending obligation and confirmed side effects replay after later epoch advance`(): Unit = runBlocking {
+        val chatRepository = DatabaseChatRepository(database, CoroutineScope(Dispatchers.Default))
+        val alice = KeyPair()
+        val alicePub = alice.pubKey.toHexKey()
+        val mlsRoomId = SharedKeyDerivation.marmotGroupId("02" + KeyPair().pubKey.toHexKey())
+
+        suspend fun seedMemberProfile(pub: String) {
+            val evId = pub.take(32).padEnd(64, 'a')
+            database.nostrEventDao().upsert(
+                NostrEvent(id = evId, pubKey = pub, kind = 0, tags = emptyArray(), content = "{}", sig = "0".repeat(128))
+            )
+            database.profileDao().upsert(Profile(publicKey = pub, userName = pub.take(8), nostrEventId = evId))
+        }
+        suspend fun makePeerPackage(peer: KeyPair): MarmotKeyPackage {
+            val pub = peer.pubKey.toHexKey()
+            seedMemberProfile(pub)
+            val kp = CurrentProfileGroupFactory.createKeyPackage(NostrSignerInternal(peer)).keyPackage
+            return MarmotKeyPackage(
+                id = pub,
+                publicKey = pub,
+                tlsEncodedMarmotKeyPackage = kp.toTlsBytes(),
+                profile = MarmotProfile.CURRENT.wireName,
+            )
+        }
+
+        seedMemberProfile(alicePub)
+        assertIs<MarmotGroupCreation.Outcome.Created>(
+            MarmotGroupCreation.create(
+                database = database,
+                chatRepository = chatRepository,
+                groupId = mlsRoomId,
+                name = "m9-legacy-upgrade-side-effects-room",
+                purpose = "Test Round 3 P1 #2 and P1 #3",
+                adminPublicKeys = setOf(alicePub),
+                minimumAdmins = null,
+                userPublicKey = alicePub,
+                keyPair = alice,
+                profile = MarmotProfile.CURRENT,
+            )
+        )
+        val bob = KeyPair()
+        chatRepository.inviteMember(database.chatRoomDao().findChatRoomById(mlsRoomId)!!, bob.pubKey.toHexKey(), makePeerPackage(bob))
+        val routingId = database.marmotRoutingDao().activeRoutingIdFor(mlsRoomId)
+        assertEquals(1L, database.marmotEngine.groupManager.getGroup(routingId)!!.epoch)
+
+        // 1. Round 3 P1 #2: Stage commit A (invites Charlie, epoch 1 -> 2), then simulate a legacy
+        //    schema-58 crash where an accepted receipt ALREADY exists while the gate obligation is
+        //    still pending and confirmedAt == null.
+        val charlie = KeyPair()
+        val charliePub = charlie.pubKey.toHexKey()
+        chatRepository.inviteMember(database.chatRoomDao().findChatRoomById(mlsRoomId)!!, charliePub, makePeerPackage(charlie))
+        val commitA = database.nostrEventDao()
+            .getMLSGroupEvents(since = Instant.fromEpochSeconds(0), limit = 20)
+            .filter { it.kind == GroupEvent.KIND }
+            .single { ev ->
+                database.marmotCommitResultDao().getMarmotCommitRequestById(ev.id)?.peerKeyPackageEventId == charliePub
+            }
+        val reqA = database.broadcastNostrEventRequestDao().getBroadcastNostrEventRequestsByNostrEventId(commitA.id).first()
+
+        // Seed pre-existing accepted receipt before confirmPublished ran (schema 58 crash state).
+        database.broadcastNostrEventReceiptDao().upsert(
+            BroadcastNostrEventReceipt(
+                nostrEventId = commitA.id,
+                unsignedNostrEventId = reqA.unsignedNostrEventId,
+                isAccepted = true,
+                relayURL = reqA.relayURL,
+            )
+        )
+        assertEquals(1L, database.marmotEngine.groupManager.getGroup(routingId)!!.epoch)
+        assertNull(database.marmotCommitResultDao().getMarmotCommitRequestById(commitA.id)?.confirmedAt)
+        assertFalse(database.marmotEngine.gate.canPrepareLocalCommit(routingId))
+
+        // Inject transient Welcome failure so commit A installs + stamps confirmedAt + retains
+        // rejectedObligationBytes, leaving Welcome & side-effect replay pending for step 2.
+        database.useWriterConnection { conn ->
+            conn.usePrepared(
+                "CREATE TEMP TRIGGER fail_r3_welcome_once " +
+                    "BEFORE INSERT ON GiftWrapPayload " +
+                    "BEGIN SELECT RAISE(ABORT, 'simulated-r3-welcome-fail'); END"
+            ) { it.step() }
+        }
+        assertFailsWith<Throwable> {
+            repository.broadcastProcessed(reqA, BroadcastStatus.PUBLISHED)
+        }
+        // Pending obligation MUST have been resolved despite the pre-existing legacy receipt!
+        assertEquals(2L, database.marmotEngine.groupManager.getGroup(routingId)!!.epoch)
+        assertTrue(database.marmotEngine.gate.canPrepareLocalCommit(routingId))
+        assertNotNull(database.marmotCommitResultDao().getMarmotCommitRequestById(commitA.id)?.confirmedAt)
+        assertNotNull(database.marmotCommitResultDao().getMarmotCommitRequestById(commitA.id)?.rejectedObligationBytes)
+
+        // 2. Round 3 P1 #3: Simulate commit A having crashed before membership side effects ran
+        //    (remove Charlie's Participant row), then let commit B validly advance epoch 2 -> 3
+        //    (inviting Dave). When commit A retries, replayConfirmedSideEffects MUST still run
+        //    applyConfirmedCommitSideEffects (reconciling Charlie's Participant row) before scrubbing!
+        database.useWriterConnection { conn ->
+            conn.usePrepared("DROP TRIGGER temp.fail_r3_welcome_once") { it.step() }
+        }
+        val dave = KeyPair()
+        val davePub = dave.pubKey.toHexKey()
+        chatRepository.inviteMember(database.chatRoomDao().findChatRoomById(mlsRoomId)!!, davePub, makePeerPackage(dave))
+        val commitB = database.nostrEventDao()
+            .getMLSGroupEvents(since = Instant.fromEpochSeconds(0), limit = 20)
+            .filter { it.kind == GroupEvent.KIND }
+            .single { ev ->
+                database.marmotCommitResultDao().getMarmotCommitRequestById(ev.id)?.peerKeyPackageEventId == davePub
+            }
+        val reqB = database.broadcastNostrEventRequestDao().getBroadcastNostrEventRequestsByNostrEventId(commitB.id).first()
+        repository.broadcastProcessed(reqB, BroadcastStatus.PUBLISHED)
+        assertEquals(3L, database.marmotEngine.groupManager.getGroup(routingId)!!.epoch)
+
+        // Remove Charlie's Participant row to prove commit A's confirmed side-effect replay runs
+        // even when live epoch (3) has moved past commit A's pending epoch (2).
+        database.useWriterConnection { conn ->
+            conn.usePrepared(
+                "DELETE FROM Participant WHERE chatRoomId = ? AND participantPublicKey = ?"
+            ) { stmt ->
+                stmt.bindText(1, mlsRoomId)
+                stmt.bindText(2, charliePub)
+                stmt.step()
+            }
+        }
+        assertFalse(
+            database.participantDao().findParticipantsByChatRoomId(mlsRoomId).any { it.participantPublicKey == charliePub },
+            "Precondition: Charlie participant row removed before replay",
+        )
+
+        // Retry commit A at epoch 3: must replay side effects (restoring Charlie's Participant row),
+        // deliver Charlie's Welcome, scrub A's snapshot, and mark reqA PUBLISHED!
+        repository.broadcastProcessed(reqA, BroadcastStatus.PUBLISHED)
+        assertEquals(
+            BroadcastStatus.PUBLISHED,
+            database.broadcastNostrEventRequestDao().getBroadcastNostrEventRequestById(reqA.id)?.status,
+        )
+        assertTrue(
+            database.participantDao().findParticipantsByChatRoomId(mlsRoomId).any { it.participantPublicKey == charliePub },
+            "Confirmed side-effect replay must still reconcile membership even after a later commit advanced the epoch",
+        )
+        assertNull(database.marmotCommitResultDao().getMarmotCommitRequestById(commitA.id)?.rejectedObligationBytes)
+        assertNotNull(database.marmotCommitResultDao().getMarmotCommitRequestById(commitA.id)?.viewedAt)
+    }
 }

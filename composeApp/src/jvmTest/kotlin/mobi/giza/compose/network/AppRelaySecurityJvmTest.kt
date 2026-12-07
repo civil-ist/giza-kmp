@@ -1456,4 +1456,64 @@ class AppRelaySecurityJvmTest {
             pool.closePool()
         }
     }
+
+    @Test
+    fun `M3 - retirement during suspending session opener never installs session or fires onOpened and closes outgoing synchronously`(): Unit = runBlocking {
+        // 1. Retirement while opener is suspended must close the returned session, never install it,
+        //    and never fire onSocketConnectionOpened.
+        var openedCallbacks = 0
+        val openerEntered = CompletableDeferred<Unit>()
+        val releaseOpener = CompletableDeferred<Unit>()
+        val fakeSession1 = FakeWebSocketSession()
+
+        val client1 = NostrSocketClientImpl(
+            wssUrl = "wss://retire-during-open.example.com",
+            httpClient = HttpClient { install(WebSockets) },
+            incomingCompressionEnabled = false,
+            onSocketConnectionOpened = { openedCallbacks += 1 },
+        ).apply {
+            sessionOpenerForTest = {
+                openerEntered.complete(Unit)
+                releaseOpener.await()
+                fakeSession1
+            }
+        }
+
+        val connectDeferred = async(Dispatchers.Default) {
+            runCatching { client1.ensureSocketConnectionOrThrow() }
+        }
+        withTimeout(1_000) { openerEntered.await() }
+        client1.markRetired()
+        releaseOpener.complete(Unit)
+
+        val connectResult = withTimeout(1_000) { connectDeferred.await() }
+        assertTrue(connectResult.isFailure, "Retired socket must fail ensureSocketConnectionOrThrow")
+        assertTrue(connectResult.exceptionOrNull() is mobi.giza.compose.exceptions.NetworkException)
+        assertEquals(0, openedCallbacks, "onSocketConnectionOpened must NEVER fire for a retired socket")
+        assertFalse(client1.isSessionActiveForTest(), "Retired socket must never install an active session")
+        assertTrue(fakeSession1.closed, "Session returned after retirement must be closed immediately")
+
+        // 2. Retirement of an already-open socket synchronously closes outgoing so sendMESSAGE
+        //    throws NetworkException and never enqueues a frame even before async close() runs.
+        val fakeSession2 = FakeWebSocketSession()
+        val client2 = NostrSocketClientImpl(
+            wssUrl = "wss://retire-before-send.example.com",
+            httpClient = HttpClient { install(WebSockets) },
+            incomingCompressionEnabled = false,
+        ).apply {
+            sessionOpenerForTest = { fakeSession2 }
+        }
+        client2.ensureSocketConnectionOrThrow()
+        assertTrue(client2.isSessionActiveForTest())
+
+        client2.markRetired()
+        assertFailsWith<mobi.giza.compose.exceptions.NetworkException> {
+            client2.sendMESSAGE("""["EVENT",{"id":"dead"}]""", ensureSessionBeforeSend = true)
+        }
+        assertNull(
+            fakeSession2.outgoingChannel.tryReceive().getOrNull(),
+            "No EVENT frame may be enqueued after markRetired()",
+        )
+        client2.close()
+    }
 }

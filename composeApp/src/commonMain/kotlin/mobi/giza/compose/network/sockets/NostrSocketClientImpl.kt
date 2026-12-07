@@ -16,6 +16,7 @@ import kotlinx.coroutines.IO
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -102,12 +103,14 @@ internal class NostrSocketClientImpl(
     private val inboundDispatchScope = CoroutineScope(SupervisorJob() + inboundDispatchContext)
 
     /**
-     * Strict lock hierarchy: [lifecycleMutex] -> [wsMutex] -> [queueMutex].
+     * Strict lock hierarchy: [lifecycleMutex] -> [wsMutex] -> [sendMutex] / [queueMutex].
      * [lifecycleMutex] serializes full [close] teardown (including joining old receiver/dispatcher
      * jobs) against [ensureSocketConnectionOrThrow] and automatic reconnects.
+     * [sendMutex] serializes the final retirement check + frame write against [close] teardown.
      */
     private val lifecycleMutex = Mutex()
     private val wsMutex = Mutex()
+    private val sendMutex = Mutex()
     @Volatile
     private var wsSession: WebSocketSession? = null
     private var wsReceiverJob: Job? = null
@@ -146,6 +149,14 @@ internal class NostrSocketClientImpl(
         retiredByPool = true
         closedByClient = true
         autoReconnect = false
+        // Synchronously close outgoing and cancel any live session / reconnect so an in-flight
+        // send cannot enqueue or emit a frame to a removed relay even before async close() runs.
+        val cause = CancellationException("Relay $socketUrl was removed from pool")
+        reconnectJob?.cancel()
+        wsSession?.let { session ->
+            runCatching { session.outgoing.close(cause) }
+            session.cancel(cause)
+        }
     }
 
     override val socketUrl = wssUrl.cleanWebSocketUrl()
@@ -290,7 +301,9 @@ internal class NostrSocketClientImpl(
                     }
                     ConnectOutcome.ALREADY_CONNECTED
                 } else {
-                    wsSession = openSession()
+                    val openedSession = openSession(isReconnect = isReconnect)
+                        ?: return@withLock ConnectOutcome.ABORTED_CLOSED
+                    wsSession = openedSession
                     // Assigned BEFORE the post-connect handshake below, because sendMESSAGE
                     // writes to `wsSession` rather than to the session it was handed — the
                     // compression REQ used to go to the previous (usually null) session and
@@ -321,6 +334,12 @@ internal class NostrSocketClientImpl(
         if (outcome == ConnectOutcome.ALREADY_CONNECTED || outcome == ConnectOutcome.ABORTED_CLOSED) {
             return outcome
         }
+        if (retiredByPool) {
+            if (!isReconnect) {
+                throw mobi.giza.compose.exceptions.NetworkException("Relay $socketUrl was removed from pool")
+            }
+            return ConnectOutcome.ABORTED_CLOSED
+        }
 
         // Fired outside the locks. A callback that turns around and sends or closes on this
         // socket would otherwise queue behind a mutex the caller still holds.
@@ -332,7 +351,7 @@ internal class NostrSocketClientImpl(
     private fun isSessionActive() = wsSession?.isActive == true
 
     /** Opens a session and starts its receiver. Call with [lifecycleMutex] and [wsMutex] held. */
-    private suspend fun openSession(): WebSocketSession {
+    private suspend fun openSession(isReconnect: Boolean): WebSocketSession? {
         if (!RelayUrlSecurity.isAllowedRelayUrl(socketUrl)) {
             val error = IllegalArgumentException("Insecure or invalid relay URL rejected: $socketUrl")
             logger.w("NostrSocketClient::openSession($socketUrl) rejected.", error)
@@ -342,12 +361,49 @@ internal class NostrSocketClientImpl(
         return try {
             val sessionEpoch = ++connectionEpoch
             val opener = sessionOpenerForTest ?: { url -> httpClient.webSocketSession(urlString = url) }
-            opener(socketUrl).apply { launchWebSocketReceiver(sessionEpoch) }
+            val opened = opener(socketUrl)
+            // Recheck retirement/closure immediately after the suspending opener returns so a
+            // relay removed while connecting can never install a session or fire onOpened (M3).
+            if (retiredByPool || closedByClient) {
+                connectionEpoch += 1L
+                withContext(NonCancellable) {
+                    runCatching {
+                        opened.close(
+                            reason = CloseReason(
+                                code = CloseReason.Codes.NORMAL,
+                                message = "Socket retired before open completed.",
+                            ),
+                        )
+                    }
+                    opened.cancel(CancellationException("Relay $socketUrl closed before open completed"))
+                }
+                if (isReconnect) {
+                    return null
+                }
+                throw mobi.giza.compose.exceptions.NetworkException("Relay $socketUrl was removed from pool")
+            }
+            opened.apply { launchWebSocketReceiver(sessionEpoch) }
         } catch (error: CancellationException) {
             connectionEpoch += 1L
             wsReceiverJob?.cancel()
             wsReceiverJob = null
             wsSession = null
+            throw error
+        } catch (error: mobi.giza.compose.exceptions.NetworkException) {
+            if (retiredByPool) {
+                connectionEpoch += 1L
+                wsReceiverJob?.cancel()
+                wsReceiverJob = null
+                wsSession = null
+                throw error
+            }
+            logger.w("NostrSocketClient::openSession($socketUrl) failed.", error)
+            connectionEpoch += 1L
+            wsReceiverJob?.cancel()
+            wsReceiverJob = null
+            wsSession = null
+            onSocketConnectionClosed?.invoke(socketUrl, error)
+            scheduleReconnectLocked()
             throw error
         } catch (error: Exception) {
             logger.w("NostrSocketClient::openSession($socketUrl) failed.", error)
@@ -573,6 +629,11 @@ internal class NostrSocketClientImpl(
             captured.reconnectJob?.cancel()
             captured.receiverJob?.cancel()
             captured.dispatcherJob?.cancel()
+            // Barrier against any sendMESSAGE currently holding sendMutex on the old session
+            // without preempting the graceful CloseReason frame sent in finally below.
+            withContext(NonCancellable) {
+                sendMutex.withLock {}
+            }
 
             withContext(NonCancellable) {
                 for (item in captured.drained) {
@@ -685,20 +746,38 @@ internal class NostrSocketClientImpl(
             ensureSocketConnectionOrThrow()
         }
         logLargeText(text = text, url = socketUrl, incoming = false)
-        val session = wsSession
-        if (retiredByPool) {
-            if (ensureSessionBeforeSend) {
-                throw mobi.giza.compose.exceptions.NetworkException("Relay $socketUrl was removed from pool")
+        sendMutex.withLock {
+            if (retiredByPool) {
+                if (ensureSessionBeforeSend) {
+                    throw mobi.giza.compose.exceptions.NetworkException("Relay $socketUrl was removed from pool")
+                }
+                return
             }
-            return
+            val session = wsSession
+            if (session == null || !session.isActive) {
+                if (retiredByPool && ensureSessionBeforeSend) {
+                    throw mobi.giza.compose.exceptions.NetworkException("Relay $socketUrl was removed from pool")
+                }
+                // Used to be a silent `?.` no-op, which is how a dropped socket could swallow
+                // a send and leave the caller waiting on an answer to a message never sent.
+                logger.w { "Dropping a send to $socketUrl: no session" }
+                return
+            }
+            try {
+                session.send(Frame.Text(text = text))
+            } catch (t: Throwable) {
+                if (retiredByPool) {
+                    if (ensureSessionBeforeSend) {
+                        throw mobi.giza.compose.exceptions.NetworkException(
+                            message = "Relay $socketUrl was removed from pool",
+                            cause = t,
+                        )
+                    }
+                    return
+                }
+                throw t
+            }
         }
-        if (session == null) {
-            // Used to be a silent `?.` no-op, which is how a dropped socket could swallow
-            // a send and leave the caller waiting on an answer to a message never sent.
-            logger.w { "Dropping a send to $socketUrl: no session" }
-            return
-        }
-        session.send(Frame.Text(text = text))
     }
 
     override suspend fun sendREQ(subscriptionId: String, data: JsonObject) {

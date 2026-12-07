@@ -821,57 +821,80 @@ class DatabaseNostrRepository(
         ) ?: return CommitInstallState.NON_COMMIT to null
         logger.d("marmotCommitResult: $marmotCommitResult")
 
-        // Check durable confirmation evidence FIRST (confirmedAt stamped atomically with state
-        // installation, viewedAt stamped on Welcome completion, or accepted receipt) BEFORE
-        // consulting rejectedObligationBytes. That guarantees a Welcome retry for an already
-        // accepted commit A never gets misclassified as superseded after a subsequent commit B
-        // validly advances the group to a newer epoch (P1 #8 / P1 #9).
-        val alreadyConfirmed = marmotCommitResult.confirmedAt != null ||
-            marmotCommitResult.viewedAt != null ||
-            database.broadcastNostrEventReceiptDao().hasAcceptedReceiptForEvent(nostrEventId)
-        if (alreadyConfirmed) {
+        // 1. Only `confirmedAt` (stamped atomically in the same transaction as MLS state
+        //    installation) unconditionally short-circuits installation. If a recovery snapshot
+        //    is still attached (crash before side-effects/Welcome), always replay idempotent
+        //    confirmed side effects before caller scrubs the snapshot (M9/M10).
+        if (marmotCommitResult.confirmedAt != null) {
             if (marmotCommitResult.rejectedObligationBytes != null) {
-                database.marmotEngine.replayConfirmedSideEffectsIfStillAtPendingState(
+                database.marmotEngine.replayConfirmedSideEffects(
                     marmotCommitResult.rejectedObligationBytes
                 )
             }
             return CommitInstallState.INSTALLED to marmotCommitResult
         }
 
-        // If previously marked superseded, re-run superseded follow-through idempotently (without
-        // duplicating the room announcement) so a crash mid-markCommitSupersededLocked still
-        // finishes flipping remaining broadcast rows to REJECTED and scrubbing snapshots.
+        // 2. Always check and resolve a still-pending gate obligation BEFORE consulting a legacy
+        //    accepted receipt or `viewedAt`. Schema 58 wrote accepted receipts before calling
+        //    `confirmPublished`, so a crash in that window can leave BOTH an accepted receipt
+        //    AND a pending obligation while live MLS state is still at `priorState`.
+        val obligationId = marmotCommitResult.obligationId
+        if (obligationId != null) {
+            val pendingBytes = database.marmotEngine.pendingObligationBytes(obligationId)
+            if (pendingBytes != null) {
+                if (marmotCommitResult.rejectedObligationBytes == null) {
+                    database.withMonotonicStateAdvance {
+                        database.marmotCommitResultDao().upsert(
+                            marmotCommitResult.copy(
+                                rejectedObligationBytes = pendingBytes,
+                                updatedAt = Clock.System.now(),
+                            )
+                        )
+                    }
+                }
+                val outcome = database.marmotEngine.confirmPublished(obligationId)
+                if (outcome == mobi.giza.compose.managers.MarmotEngine.CommitApplyOutcome.NOT_APPLICABLE) {
+                    val refreshed = database.marmotCommitResultDao().getMarmotCommitRequestById(nostrEventId)
+                        ?: marmotCommitResult
+                    markCommitSupersededLocked(refreshed, announceIfNewlySuperseded = true)
+                    return CommitInstallState.SUPERSEDED to refreshed
+                }
+                val refreshed = database.marmotCommitResultDao().getMarmotCommitRequestById(nostrEventId)
+                    ?: marmotCommitResult
+                return CommitInstallState.INSTALLED to refreshed
+            }
+        }
+
+        // 3. No pending obligation remains: check legacy durable confirmation evidence (`viewedAt`
+        //    or accepted receipt) BEFORE `rejectedObligationBytes` / `deletedAt` so a Welcome
+        //    retry for an already-accepted commit never gets misclassified as superseded after a
+        //    subsequent commit validly advances the group epoch (M9/M10).
+        val alreadyConfirmedLegacy = marmotCommitResult.viewedAt != null ||
+            database.broadcastNostrEventReceiptDao().hasAcceptedReceiptForEvent(nostrEventId)
+        if (alreadyConfirmedLegacy) {
+            if (marmotCommitResult.rejectedObligationBytes != null) {
+                database.marmotEngine.replayConfirmedSideEffects(
+                    marmotCommitResult.rejectedObligationBytes
+                )
+            }
+            return CommitInstallState.INSTALLED to marmotCommitResult
+        }
+
+        // 4. If previously marked superseded, re-run superseded follow-through idempotently
+        //    (without duplicating the room announcement) so a crash mid-markCommitSupersededLocked
+        //    still finishes flipping remaining broadcast rows to REJECTED and scrubbing snapshots.
         if (marmotCommitResult.deletedAt != null) {
             markCommitSupersededLocked(marmotCommitResult, announceIfNewlySuperseded = false)
             return CommitInstallState.SUPERSEDED to marmotCommitResult
         }
 
-        val obligationId = marmotCommitResult.obligationId
+        // 5. No pending obligation and not confirmed: attempt exact-echo recovery from
+        //    `rejectedObligationBytes`, or mark permanently superseded on `NOT_APPLICABLE`.
         if (obligationId != null) {
-            val pendingBytes = database.marmotEngine.pendingObligationBytes(obligationId)
-            val outcome = when {
-                pendingBytes != null -> {
-                    // Retain the serialized obligation before confirmPublished deletes it from the
-                    // gate so a crash between atomic state install and post-commit side-effects /
-                    // Welcome delivery remains fully resumable (P1 #8).
-                    if (marmotCommitResult.rejectedObligationBytes == null) {
-                        database.withMonotonicStateAdvance {
-                            database.marmotCommitResultDao().upsert(
-                                marmotCommitResult.copy(
-                                    rejectedObligationBytes = pendingBytes,
-                                    updatedAt = Clock.System.now(),
-                                )
-                            )
-                        }
-                    }
-                    database.marmotEngine.confirmPublished(obligationId)
-                }
-
-                marmotCommitResult.rejectedObligationBytes != null -> {
-                    database.marmotEngine.recoverRejectedCommit(marmotCommitResult.rejectedObligationBytes)
-                }
-
-                else -> mobi.giza.compose.managers.MarmotEngine.CommitApplyOutcome.NOT_APPLICABLE
+            val outcome = if (marmotCommitResult.rejectedObligationBytes != null) {
+                database.marmotEngine.recoverRejectedCommit(marmotCommitResult.rejectedObligationBytes)
+            } else {
+                mobi.giza.compose.managers.MarmotEngine.CommitApplyOutcome.NOT_APPLICABLE
             }
             if (outcome == mobi.giza.compose.managers.MarmotEngine.CommitApplyOutcome.NOT_APPLICABLE) {
                 val refreshed = database.marmotCommitResultDao().getMarmotCommitRequestById(nostrEventId)

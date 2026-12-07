@@ -435,21 +435,24 @@ class MarmotEngine(
     }
 
     /**
-     * Best-effort idempotent replay of convergence tracking and post-commit membership/disband
-     * side effects for a commit that is ALREADY durably confirmed (`confirmedAt` / `viewedAt` /
-     * accepted receipt), used when resuming after a crash between state install and follow-through
-     * without ever misclassifying a confirmed commit as superseded if a later commit has already
-     * moved the group to a newer epoch (M9/M10).
+     * Replays convergence tracking (when live state still matches `pendingState`) and always
+     * replays idempotent post-commit membership/disband side effects for a commit that is ALREADY
+     * durably confirmed (`confirmedAt` / `viewedAt` / accepted receipt).
+     *
+     * Keeping `applyConfirmedCommitSideEffects` unconditional guarantees that a crash between
+     * state install and side effects followed by a later commit advancing the group epoch can
+     * never leave membership out of sync or a `DISBANDING` gate wedged before the snapshot is
+     * scrubbed (M9/M10).
      */
-    suspend fun replayConfirmedSideEffectsIfStillAtPendingState(obligationBytes: ByteArray) {
+    suspend fun replayConfirmedSideEffects(obligationBytes: ByteArray) {
         ensureRestored()
         val obligation = runCatching { MarmotPublishObligation.decodeTls(obligationBytes) }
             .onFailure { logger.w("Failed to decode retained obligation for confirmed replay: ${it.message}") }
             .getOrNull()
             ?: return
 
-        val matchesLivePending = withStateTransitionLock {
-            val group = groupFor(obligation.groupId) ?: return@withStateTransitionLock false
+        withStateTransitionLock {
+            val group = groupFor(obligation.groupId) ?: return@withStateTransitionLock
             val liveContextBytes = group.saveState().groupContext.toTlsBytes()
             val pendingContextBytes = obligation.pendingState.groupContext.toTlsBytes()
             if (liveContextBytes.contentEquals(pendingContextBytes)) {
@@ -459,15 +462,10 @@ class MarmotEngine(
                     sourceEpoch = obligation.priorState.groupContext.epoch,
                     preState = obligation.priorState,
                 )
-                true
-            } else {
-                false
             }
         }
 
-        if (matchesLivePending) {
-            applyConfirmedCommitSideEffects(obligation)
-        }
+        applyConfirmedCommitSideEffects(obligation)
     }
 
     /**
