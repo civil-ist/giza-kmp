@@ -100,6 +100,7 @@ class BridgeMessageHistoryStore(
     private val maxStoredTextChars: Int = MAX_STORED_TEXT_CHARS,
     ownerPubkey: HexKey? = null,
     private val nowSeconds: () -> Long = { TimeUtils.now() },
+    private val expiryCompactionCooldownSeconds: Long = DEFAULT_EXPIRY_COMPACTION_COOLDOWN_SECONDS,
 ) {
     private val normalizedOwnerPubkey: String? = ownerPubkey?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
     private val logger = Logger.withTag("BridgeMessageHistoryStore")
@@ -114,6 +115,8 @@ class BridgeMessageHistoryStore(
 
     private val rooms: LinkedHashMap<String, MutableList<BridgeStoredMessage>> = LinkedHashMap()
     private val onDiskLineCounts: HashMap<String, Int> = HashMap()
+    private val lastExpiryCompactionEpochSec: HashMap<String, Long> = HashMap()
+    private val uncompactedExpiredRooms: HashSet<String> = HashSet()
     private var meta: HistoryStoreMeta = HistoryStoreMeta(version = 2, ownerPubkey = normalizedOwnerPubkey)
 
     internal var quarantinedIdentityDir: Path? = null
@@ -129,6 +132,7 @@ class BridgeMessageHistoryStore(
         require(maxRooms >= 1) { "maxRooms must be positive" }
         require(maxMessagesPerRoom >= 1) { "maxMessagesPerRoom must be positive" }
         require(maxStoredTextChars >= 16) { "maxStoredTextChars must be at least 16" }
+        require(expiryCompactionCooldownSeconds >= 0L) { "expiryCompactionCooldownSeconds must be non-negative" }
 
         val resumed = BridgeDurableFiles.resumeQuarantineIfPresent(stateDir)
         if (resumed != null) {
@@ -476,18 +480,72 @@ class BridgeMessageHistoryStore(
         compactionCountForTest += 1
     }
 
+    private fun shouldCompactExpiredNow(roomKey: String, nowEpochSec: Long): Boolean {
+        val last = lastExpiryCompactionEpochSec[roomKey] ?: return true
+        return nowEpochSec - last >= expiryCompactionCooldownSeconds
+    }
+
+    /**
+     * Coalesces on-disk room shard rewrites caused by expiring disappearing messages to at most
+     * one compaction per [expiryCompactionCooldownSeconds] per room (while immediately evicting
+     * expired entries from memory and deleting completely emptied shards in O(1)), preventing a
+     * stream of short-TTL disappearing messages from triggering an O(N) full-shard rewrite + fsync
+     * on every message under `BridgeProfileEngine.mutex`.
+     */
+    private fun compactRoomAfterExpiryOrDefer(
+        roomKey: String,
+        retained: MutableList<BridgeStoredMessage>,
+        nowEpochSec: Long,
+    ) {
+        if (retained.isEmpty()) {
+            rooms.remove(roomKey)
+            uncompactedExpiredRooms.remove(roomKey)
+            lastExpiryCompactionEpochSec.remove(roomKey)
+            rewriteRoomShard(roomKey, emptyList())
+            return
+        }
+        if (shouldCompactExpiredNow(roomKey, nowEpochSec)) {
+            uncompactedExpiredRooms.remove(roomKey)
+            lastExpiryCompactionEpochSec[roomKey] = nowEpochSec
+            rewriteRoomShard(roomKey, retained)
+        } else {
+            uncompactedExpiredRooms.add(roomKey)
+        }
+    }
+
+    /**
+     * Flushes any deferred expired-message room compactions immediately (invoked on engine stop).
+     */
+    fun flushPendingCompactions(nowEpochSec: Long = nowSeconds()) {
+        for (roomKey in uncompactedExpiredRooms.toList()) {
+            val list = rooms[roomKey]
+            if (list == null) {
+                uncompactedExpiredRooms.remove(roomKey)
+                lastExpiryCompactionEpochSec.remove(roomKey)
+                rewriteRoomShard(roomKey, emptyList())
+                continue
+            }
+            list.removeAll { isExpired(it, nowEpochSec) }
+            uncompactedExpiredRooms.remove(roomKey)
+            if (list.isEmpty()) {
+                rooms.remove(roomKey)
+                lastExpiryCompactionEpochSec.remove(roomKey)
+                rewriteRoomShard(roomKey, emptyList())
+            } else {
+                lastExpiryCompactionEpochSec[roomKey] = nowEpochSec
+                rewriteRoomShard(roomKey, list)
+            }
+        }
+    }
+
     private fun purgeExpiredInRoom(roomKey: String, nowEpochSec: Long): Boolean {
         val list = rooms[roomKey] ?: return false
         val before = list.size
         list.removeAll { isExpired(it, nowEpochSec) }
-        if (list.size == before) return false
-        if (list.isEmpty()) {
-            rooms.remove(roomKey)
-            rewriteRoomShard(roomKey, emptyList())
-        } else {
-            rewriteRoomShard(roomKey, list)
-        }
-        return true
+        val newlyExpired = list.size != before
+        if (!newlyExpired && roomKey !in uncompactedExpiredRooms) return false
+        compactRoomAfterExpiryOrDefer(roomKey, list, nowEpochSec)
+        return newlyExpired
     }
 
     private fun enforceRoomCapLocked(protectedRoomKey: String?, activeRoomIds: Set<String>) {
@@ -507,6 +565,8 @@ class BridgeMessageHistoryStore(
                 ?: break
             rooms.remove(evictKey)
             onDiskLineCounts.remove(evictKey)
+            uncompactedExpiredRooms.remove(evictKey)
+            lastExpiryCompactionEpochSec.remove(evictKey)
             runCatching { Files.deleteIfExists(shardFileForRoom(evictKey)) }
         }
     }
@@ -533,13 +593,8 @@ class BridgeMessageHistoryStore(
             existing.removeAll { isExpired(it, nowEpochSec) }
             expiredPurged = existing.size != before
             if (existing.any { it.eventId.equals(eventKey, ignoreCase = true) }) {
-                if (expiredPurged) {
-                    if (existing.isEmpty()) {
-                        rooms.remove(roomKey)
-                        rewriteRoomShard(roomKey, emptyList())
-                    } else {
-                        rewriteRoomShard(roomKey, existing)
-                    }
+                if (expiredPurged || roomKey in uncompactedExpiredRooms) {
+                    compactRoomAfterExpiryOrDefer(roomKey, existing, nowEpochSec)
                 }
                 return false
             }
@@ -559,29 +614,33 @@ class BridgeMessageHistoryStore(
         }
 
         // If an out-of-order message is older than the retained ring buffer window, drop it
-        // without touching disk (unless we also need to persist expired-message purges).
+        // without touching disk (unless a due expiry compaction needs to run).
         val retainedNew = nextList.any { it.eventId == eventKey }
         if (!retainedNew) {
-            if (expiredPurged) {
-                if (currentList.isEmpty()) {
-                    rooms.remove(roomKey)
-                    rewriteRoomShard(roomKey, emptyList())
-                } else {
-                    rewriteRoomShard(roomKey, currentList)
-                }
+            if (expiredPurged || roomKey in uncompactedExpiredRooms) {
+                compactRoomAfterExpiryOrDefer(roomKey, currentList, nowEpochSec)
             }
             return false
         }
 
-        // Out-of-order messages still append in O(1) because loadShardedDirectory() sorts by
-        // createdAt on reload; only expired purges or hitting the 2x line threshold trigger a
-        // single-room compaction rewrite. This prevents backdated messages from causing O(N) churn.
+        // Out-of-order messages and sub-cooldown expiry purges still append in O(1); only a due
+        // expiry compaction (throttled per room) or hitting the 2x line threshold triggers a
+        // single-room compaction rewrite, preventing short-TTL message floods from causing O(N) churn.
         val projectedDiskLines = (onDiskLineCounts[roomKey] ?: 0) + 1
-        val needsCompaction = expiredPurged || projectedDiskLines >= compactionThreshold()
+        val hasExpiredToScrub = expiredPurged || roomKey in uncompactedExpiredRooms
+        val dueExpiryCompaction = hasExpiredToScrub && shouldCompactExpiredNow(roomKey, nowEpochSec)
+        val needsCompaction = dueExpiryCompaction || projectedDiskLines >= compactionThreshold()
 
         if (needsCompaction) {
+            uncompactedExpiredRooms.remove(roomKey)
+            if (hasExpiredToScrub) {
+                lastExpiryCompactionEpochSec[roomKey] = nowEpochSec
+            }
             rewriteRoomShard(roomKey, nextList)
         } else {
+            if (hasExpiredToScrub) {
+                uncompactedExpiredRooms.add(roomKey)
+            }
             appendRoomLine(roomKey, serializedLine)
         }
         rooms[roomKey] = nextList
@@ -592,6 +651,8 @@ class BridgeMessageHistoryStore(
     fun deleteRoom(roomId: HexKey) {
         val roomKey = sanitizeRoomKey(roomId) ?: return
         val hadInMemory = rooms.remove(roomKey) != null
+        uncompactedExpiredRooms.remove(roomKey)
+        lastExpiryCompactionEpochSec.remove(roomKey)
         val shard = shardFileForRoom(roomKey)
         if (!hadInMemory && !Files.exists(shard, LinkOption.NOFOLLOW_LINKS)) return
         onBeforePersist?.invoke()
@@ -674,6 +735,7 @@ class BridgeMessageHistoryStore(
         internal const val MAX_ROOMS = 64
         internal const val MAX_MESSAGES_PER_ROOM = 500
         internal const val COMPACTION_MULTIPLIER = 2
+        internal const val DEFAULT_EXPIRY_COMPACTION_COOLDOWN_SECONDS = 60L
         internal const val MAX_STORED_TEXT_CHARS = 8_192
         internal const val MAX_STORED_TEXT_UTF8_BYTES = 16_384
         internal const val MAX_STORED_RECORD_JSON_BYTES = 20_480

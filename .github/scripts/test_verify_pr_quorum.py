@@ -1010,36 +1010,83 @@ class PrQuorumVerifierTests(unittest.TestCase):
     def test_kind_31981_equal_timestamp_tiebreaker_prefers_lowest_event_id(self) -> None:
         panel_pub, _ = make_signed_approval(privkey_int=107)
         sha = "d4ce1981677d6d10a48ffe77cc30f60f6f9d7650"
-        glm_pub, ev_a = make_signed_review(
+        glm_pub, _ = make_signed_review(
             109,
             panel_pubkey=panel_pub,
             verdict="approve",
-            summary="candidate A",
+            summary="probe",
             created_at=1796155000,
         )
-        _, ev_b = make_signed_review(
-            109,
-            panel_pubkey=panel_pub,
-            verdict="request_changes",
-            summary="candidate B",
-            blocking=[{"severity": "P1", "location": "foo.kt:1", "title": "Fix issue"}],
-            created_at=1796155000,
-        )
-        self.assertNotEqual(ev_a["id"], ev_b["id"])
-        low_ev, high_ev = (ev_a, ev_b) if ev_a["id"] < ev_b["id"] else (ev_b, ev_a)
+        pinned = {glm_pub: "pr-glm"}
 
-        # Must retain lexicographically lowest event_id (NIP-01/33 addressable replaceable tiebreak)
-        # regardless of arrival order across sources.
-        for order in ([low_ev, high_ev], [high_ev, low_ev]):
-            collected = collect_verified_pr_reviews(
-                [("relay", order)],
-                reviewers=[("pr-glm", glm_pub)],
+        # Construct two opposite-verdict scenarios (one where `approve` has the lower event_id and
+        # one where `request_changes` has the lower event_id), explicitly proving BOTH candidates
+        # pass `verify_pr_review_event` before testing equal-timestamp NIP-01 tiebreaking.
+        approve_lower_pair = None
+        rc_lower_pair = None
+        for idx in range(64):
+            _, cand_approve = make_signed_review(
+                109,
+                panel_pubkey=panel_pub,
+                verdict="approve",
+                summary=f"candidate approve {idx}",
+                created_at=1796155000,
+            )
+            _, cand_rc = make_signed_review(
+                109,
+                panel_pubkey=panel_pub,
+                verdict="request_changes",
+                summary=f"candidate request_changes {idx}",
+                blocking=[
+                    {
+                        "severity": "P1",
+                        "location": f"Foo.kt:{idx + 1}",
+                        "issue": "Verified issue payload",
+                        "fix": "Apply verified fix",
+                    }
+                ],
+                created_at=1796155000,
+            )
+            ok_a, reason_a, _ = verify_pr_review_event(
+                cand_approve,
+                expected_reviewers_by_pubkey=pinned,
                 expected_panel_pubkey=panel_pub,
                 expected_repo="civil-ist/giza-kmp",
                 expected_pr=32,
                 expected_head_sha=sha,
             )
-            self.assertEqual(collected["pr-glm"]["event_id"], low_ev["id"])
+            ok_b, reason_b, _ = verify_pr_review_event(
+                cand_rc,
+                expected_reviewers_by_pubkey=pinned,
+                expected_panel_pubkey=panel_pub,
+                expected_repo="civil-ist/giza-kmp",
+                expected_pr=32,
+                expected_head_sha=sha,
+            )
+            self.assertTrue(ok_a, f"approve candidate must pass verification: {reason_a}")
+            self.assertTrue(ok_b, f"request_changes candidate must pass verification: {reason_b}")
+            self.assertNotEqual(cand_approve["id"], cand_rc["id"])
+            if cand_approve["id"] < cand_rc["id"] and approve_lower_pair is None:
+                approve_lower_pair = (cand_approve, cand_rc, "approve")
+            elif cand_rc["id"] < cand_approve["id"] and rc_lower_pair is None:
+                rc_lower_pair = (cand_rc, cand_approve, "request_changes")
+            if approve_lower_pair is not None and rc_lower_pair is not None:
+                break
+
+        self.assertIsNotNone(approve_lower_pair)
+        self.assertIsNotNone(rc_lower_pair)
+        for low_ev, high_ev, expected_verdict in (approve_lower_pair, rc_lower_pair):  # type: ignore[misc]
+            for order in ([low_ev, high_ev], [high_ev, low_ev]):
+                collected = collect_verified_pr_reviews(
+                    [("relay", order)],
+                    reviewers=[("pr-glm", glm_pub)],
+                    expected_panel_pubkey=panel_pub,
+                    expected_repo="civil-ist/giza-kmp",
+                    expected_pr=32,
+                    expected_head_sha=sha,
+                )
+                self.assertEqual(collected["pr-glm"]["event_id"], low_ev["id"])
+                self.assertEqual(collected["pr-glm"]["verdict"], expected_verdict)
 
 
 if __name__ == "__main__":

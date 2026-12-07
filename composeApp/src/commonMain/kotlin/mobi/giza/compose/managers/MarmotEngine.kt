@@ -25,6 +25,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -268,6 +269,10 @@ class MarmotEngine(
     }
     private var restored = false
 
+    internal fun cancelForWipe() {
+        scope.cancel()
+    }
+
     /**
      * Load every group from the store, once, and seed convergence with each.
      *
@@ -409,6 +414,15 @@ class MarmotEngine(
                 )
             }
             val staged = stage(groupManager, routingId)
+            require(
+                GovernanceGate.isValidFramedCommit(
+                    priorState = staged.priorState,
+                    framedCommitBytes = staged.result.framedCommitBytes,
+                    preCommitExporterSecret = staged.result.preCommitExporterSecret,
+                ),
+            ) {
+                "Refusing to stage MLS commit with invalid or contaminated framedCommitBytes"
+            }
             if (installImmediately) {
                 database.withMonotonicStateAdvance {
                     groupManager.installState(routingId, staged.pendingState)
@@ -504,6 +518,15 @@ class MarmotEngine(
                 throw IllegalStateException(
                     "Live group state changed before governed envelope commit could be staged"
                 )
+            }
+            require(
+                GovernanceGate.isValidFramedCommit(
+                    priorState = staged.priorState,
+                    framedCommitBytes = staged.result.framedCommitBytes,
+                    preCommitExporterSecret = staged.result.preCommitExporterSecret,
+                ),
+            ) {
+                "Refusing to publish governed envelope with invalid or contaminated framedCommitBytes"
             }
             var preparedObligationId: HexKey? = null
             val prepared = try {

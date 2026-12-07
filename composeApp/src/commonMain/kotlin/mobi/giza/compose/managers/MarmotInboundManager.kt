@@ -245,12 +245,24 @@ object MarmotInboundManager {
         // Any member whose incarnation changed OR who was explicitly targeted by Remove/SelfRemove/Add
         // proposals in this commit (even if re-added at the same leaf with identical leaf bytes) must
         // get a fresh joinedEpoch and have all prior promotion OFFER/ACCEPT consent invalidated (M2).
+        // Also backfill joinedEpoch on any legacy active participant row where joinedEpoch was null.
         val rejoinedExistingMembers =
             (replacedIncarnationMembers + (normalizedDelta intersect committedLower)) - newParticipantKeys
-        if (rejoinedExistingMembers.isNotEmpty()) {
+        val missingJoinedEpochMembers = localChatRoom.localParticipants
+            .map { it.participant }
+            .filter {
+                it.deletedAt == null &&
+                    it.joinedEpoch == null &&
+                    it.participantPublicKey.lowercase() in committedLower &&
+                    it.participantPublicKey.lowercase() !in newParticipantKeys
+            }
+            .map { it.participantPublicKey.lowercase() }
+            .toSet()
+        val participantsToStampEpoch = rejoinedExistingMembers + missingJoinedEpochMembers
+        if (participantsToStampEpoch.isNotEmpty()) {
             val updatedReplaced = localChatRoom.localParticipants
                 .map { it.participant }
-                .filter { it.participantPublicKey.lowercase() in rejoinedExistingMembers && it.deletedAt == null }
+                .filter { it.participantPublicKey.lowercase() in participantsToStampEpoch && it.deletedAt == null }
                 .map { it.copy(joinedEpoch = mlsGroup.epoch) }
             if (updatedReplaced.isNotEmpty()) {
                 database.participantDao().upsert(updatedReplaced)

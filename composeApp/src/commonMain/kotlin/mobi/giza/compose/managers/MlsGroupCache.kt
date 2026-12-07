@@ -76,6 +76,10 @@ object MlsGroupCache {
         save = save,
         block = block
     )
+
+    suspend fun clear() {
+        cache.clear()
+    }
 }
 
 /**
@@ -145,6 +149,23 @@ internal class LiveInstanceCache<T : Any>(
         entries[key] = Entry(instance = instance, state = state)
 
         result
+    }
+
+    /** Evicts all cached live instances under their per-key locks (used by `GizaDatabase.wipeData`). */
+    suspend fun clear() {
+        val snapshotLocks = locksGuard.withLock { locks.values.toList() }
+        suspend fun clearUnderRemaining(idx: Int) {
+            if (idx >= snapshotLocks.size) {
+                locksGuard.withLock {
+                    entries.clear()
+                }
+            } else {
+                snapshotLocks[idx].withLock {
+                    clearUnderRemaining(idx + 1)
+                }
+            }
+        }
+        clearUnderRemaining(0)
     }
 
     /** How many instances are held. For tests. */

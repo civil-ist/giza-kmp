@@ -7,8 +7,8 @@ import io.ktor.websocket.ChannelOverflow
 import kotlinx.serialization.json.Json
 import mobi.giza.compose.network.platformHttpClientEngineFactory
 
-internal const val MAX_WEBSOCKET_INCOMING_QUEUE = 2
-internal const val MAX_WEBSOCKET_OUTGOING_QUEUE = 64
+internal const val MAX_WEBSOCKET_INCOMING_QUEUE = 1
+internal const val MAX_WEBSOCKET_OUTGOING_QUEUE = 16
 
 internal fun configureSocketsWebSockets(config: WebSockets.Config) {
     config.contentConverter = KotlinxWebsocketSerializationConverter(Json {

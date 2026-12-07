@@ -65,6 +65,9 @@ object RemoteMediaPolicy {
     @Volatile
     private var detectedNat64Prefixes: List<Nat64Prefix> = emptyList()
 
+    @Volatile
+    private var nat64DiscoveryAuthoritativeIpv4Only: Boolean = false
+
     /**
      * Returns the merged set of manually configured and automatically detected RFC 6052
      * network-specific NAT64 prefixes currently enforced by [isDisallowedLocalOrPrivateHost].
@@ -75,6 +78,52 @@ object RemoteMediaPolicy {
         if (manual.isEmpty()) return detected
         if (detected.isEmpty()) return manual
         return (manual + detected).distinct()
+    }
+
+    /**
+     * Records whether RFC 7050 `ipv4only.arpa` resolution definitively returned authoritative
+     * IPv4-only well-known records (`192.0.0.170` / `192.0.0.171`) with zero synthesized AAAA
+     * records, proving the active DNS resolver is not performing DNS64 synthesis.
+     */
+    fun markNat64DiscoveryAuthoritativeIpv4Only(authoritative: Boolean) {
+        nat64DiscoveryAuthoritativeIpv4Only = authoritative
+    }
+
+    /**
+     * `true` ONLY when either at least one manual/OS/DNS64 NAT64 prefix is active OR
+     * `ipv4only.arpa` definitively returned authoritative IPv4-only WKA records.
+     * When `false` (e.g. `ipv4only.arpa` failed/timed out/returned empty AAAA and the OS provided
+     * no NAT64 prefix), non-`64:ff9b::/96` IPv6 destinations could belong to an unconfigured
+     * network-specific NAT64 gateway and MUST fail closed during remote media fetches (M4).
+     */
+    fun isNat64ProtectionVerified(): Boolean =
+        currentNat64Prefixes().isNotEmpty() || nat64DiscoveryAuthoritativeIpv4Only
+
+    /**
+     * Returns `true` when [rawHost] is an IPv6 literal outside the already-validated well-known
+     * `64:ff9b::/96` prefix while [isNat64ProtectionVerified] is `false`.
+     */
+    fun isUnverifiedNat64RiskHost(rawHost: String): Boolean {
+        if (isNat64ProtectionVerified()) return false
+        val normalized = rawHost.trim().lowercase().trimEnd('.')
+        val unbracketed = if (normalized.startsWith("[") && normalized.endsWith("]")) {
+            normalized.substring(1, normalized.length - 1)
+        } else {
+            normalized
+        }
+        if (':' !in unbracketed) return false
+        val h = parseIpv6Hextets(unbracketed) ?: return true
+        // Well-known 64:ff9b::/96 has its embedded IPv4 validated directly by isDisallowedIpv6.
+        if (h[0] == 0x0064 && h[1] == 0xff9b && h[2] == 0 && h[3] == 0 && h[4] == 0 && h[5] == 0) {
+            return isDisallowedIpv6(h)
+        }
+        return true
+    }
+
+    /** Returns `true` if [rawIp] is an authoritative RFC 7050 `ipv4only.arpa` IPv4 WKA (`192.0.0.170` or `192.0.0.171`). */
+    fun isIpv4OnlyArpaWellKnownIpv4(rawIp: String): Boolean {
+        val ipv4 = parseStrictDecimalIpv4(rawIp.trim().split('.')) ?: return false
+        return ipv4[0] == 192 && ipv4[1] == 0 && ipv4[2] == 0 && (ipv4[3] == 170 || ipv4[3] == 171)
     }
 
     /**
@@ -103,6 +152,7 @@ object RemoteMediaPolicy {
     fun clearNat64Prefixes() {
         manualNat64Prefixes = emptyList()
         detectedNat64Prefixes = emptyList()
+        nat64DiscoveryAuthoritativeIpv4Only = false
     }
 
     /** Parses an RFC 6052 NAT64 prefix in CIDR notation (e.g. `2001:67c:2b0:db32::/96`), or `null` if invalid. */
@@ -122,27 +172,24 @@ object RemoteMediaPolicy {
      * Extracts RFC 6052 NAT64 prefixes from IPv6 addresses returned by RFC 7050 resolution of
      * `ipv4only.arpa` (well-known IPv4 addresses `192.0.0.170` and `192.0.0.171`).
      *
-     * Handles RFC 7050 §3.1 duplicate-WKA ambiguity: when a single IPv6 answer contains a
-     * well-known IPv4 address at multiple RFC 6052 prefix offsets (for example
-     * `2001:67d:c000:aa:0:0:c000:aa` matching both `/96` and `/32`), uses the companion WKA
-     * (`192.0.0.170` vs `192.0.0.171`) to disambiguate the true prefix length, and fails safe
-     * by emitting all matching candidate prefixes if no companion WKA is present.
+     * Enforces RFC 6052 §2.2 / RFC 7050 §3 zero-suffix validation on all sub-`/96` prefix lengths
+     * (`u` byte 8 and trailing suffix bytes after the embedded 32-bit IPv4 address MUST be zero in
+     * DNS64-synthesized `ipv4only.arpa` answers). Because `192.0.0.{170,171}` ends in non-zero
+     * octet `0xaa` / `0xab`, a longer `/96` prefix whose upper bits happen to contain `c000:00aa`
+     * has non-zero bytes `12..15` and therefore never falsely matches or over-blocks shorter `/32`
+     * – `/64` prefixes, while distinct multi-prefix AAAA records (e.g. a `/96` record plus a
+     * zero-suffixed `/32` record) are all retained.
      */
     fun detectNat64PrefixesFromIpv4OnlyArpa(resolvedIpv6Addresses: Collection<String>): List<Nat64Prefix> {
         val lengths = listOf(96, 64, 56, 48, 40, 32)
         val detected = linkedSetOf<Nat64Prefix>()
 
-        // Retain every matching RFC 6052 candidate prefix across all legal lengths for each
-        // returned ipv4only.arpa AAAA record. A multi-prefix NAT64 network can return records
-        // where one prefix is confirmed by both WKAs (170 & 171) while another valid shorter
-        // prefix (e.g. /32) shares WKA-like octets in a single address; retaining all matching
-        // candidates fails closed and prevents loopback/private-destination bypasses (M4).
         for (raw in resolvedIpv6Addresses) {
             val cleaned = raw.trim().removePrefix("[").removeSuffix("]")
             val hextets = parseIpv6Hextets(cleaned) ?: continue
             val bytes = hextetsToBytes(hextets)
             for (len in lengths) {
-                if (len != 96 && (bytes[8].toInt() and 0xff) != 0) continue
+                if (!hasZeroRfc6052ReservedAndSuffix(bytes, len)) continue
                 val ipv4 = extractRfc6052Ipv4(bytes, len)
                 if (ipv4[0] == 192 && ipv4[1] == 0 && ipv4[2] == 0 && (ipv4[3] == 170 || ipv4[3] == 171)) {
                     detected += Nat64Prefix(bytes.copyOfRange(0, len / 8), len)
@@ -150,6 +197,27 @@ object RemoteMediaPolicy {
             }
         }
         return detected.toList()
+    }
+
+    /**
+     * Verifies RFC 6052 §2.2 `u` octet (`bytes[8] == 0`) and zero trailing suffix octets after
+     * the embedded IPv4 address for sub-`/96` DNS64-synthesized `ipv4only.arpa` records.
+     */
+    private fun hasZeroRfc6052ReservedAndSuffix(bytes: ByteArray, prefixLengthBits: Int): Boolean {
+        if (prefixLengthBits == 96) return true
+        if ((bytes[8].toInt() and 0xff) != 0) return false
+        val suffixStartByte = when (prefixLengthBits) {
+            64 -> 13
+            56 -> 12
+            48 -> 11
+            40 -> 10
+            32 -> 9
+            else -> return false
+        }
+        for (i in suffixStartByte..15) {
+            if ((bytes[i].toInt() and 0xff) != 0) return false
+        }
+        return true
     }
 
     private fun hextetsToBytes(h: IntArray): ByteArray {
@@ -246,7 +314,7 @@ object RemoteMediaPolicy {
         if (parsed.user != null || parsed.password != null) return null
         if (parsed.port !in 1..65535) return null
         val host = parsed.host.trim()
-        if (host.isEmpty() || isDisallowedLocalOrPrivateHost(host)) return null
+        if (host.isEmpty() || isDisallowedLocalOrPrivateHost(host) || isUnverifiedNat64RiskHost(host)) return null
         return trimmed
     }
 

@@ -8,7 +8,6 @@ import android.os.Build
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.cio.CIO
 import io.ktor.client.plugins.HttpTimeout
-import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.Proxy
 import java.net.ProxySelector
@@ -46,7 +45,11 @@ private var dnsDetectedNat64Prefixes: List<RemoteMediaPolicy.Nat64Prefix> = empt
 private var androidConnectivityManager: ConnectivityManager? = null
 
 internal actual fun resolvePublicRemoteMediaIps(host: String): List<String> {
-    if (RemoteMediaPolicy.isDisallowedLocalOrPrivateHost(host)) return emptyList()
+    if (RemoteMediaPolicy.isDisallowedLocalOrPrivateHost(host) ||
+        RemoteMediaPolicy.isUnverifiedNat64RiskHost(host)
+    ) {
+        return emptyList()
+    }
     val addresses = try {
         InetAddress.getAllByName(host)
     } catch (_: Exception) {
@@ -62,7 +65,8 @@ internal actual fun resolvePublicRemoteMediaIps(host: String): List<String> {
             addr.isLinkLocalAddress ||
             addr.isSiteLocalAddress ||
             addr.isMulticastAddress ||
-            RemoteMediaPolicy.isDisallowedLocalOrPrivateHost(rawIp)
+            RemoteMediaPolicy.isDisallowedLocalOrPrivateHost(rawIp) ||
+            RemoteMediaPolicy.isUnverifiedNat64RiskHost(rawIp)
         ) {
             return emptyList()
         }
@@ -83,11 +87,19 @@ internal actual fun createPlatformSafeRemoteMediaClient(
     engine {
         proxy = null
         dnsResolver = { host ->
-            if (RemoteMediaPolicy.isDisallowedLocalOrPrivateHost(host)) {
+            if (RemoteMediaPolicy.isDisallowedLocalOrPrivateHost(host) ||
+                RemoteMediaPolicy.isUnverifiedNat64RiskHost(host)
+            ) {
                 throw IllegalArgumentException("Blocked remote media host: disallowed local or private address")
             }
             val ips = resolvePublicIps(host)
-            if (ips.isEmpty() || ips.any { RemoteMediaPolicy.isDisallowedLocalOrPrivateHost(it) }) {
+            if (
+                ips.isEmpty() ||
+                ips.any {
+                    RemoteMediaPolicy.isDisallowedLocalOrPrivateHost(it) ||
+                        RemoteMediaPolicy.isUnverifiedNat64RiskHost(it)
+                }
+            ) {
                 throw IllegalArgumentException("Blocked remote media host resolving to private or local address")
             }
             ips
@@ -123,12 +135,12 @@ private fun extractOsNat64Prefix(linkProperties: LinkProperties?): RemoteMediaPo
     return RemoteMediaPolicy.parseNat64PrefixOrNull("$host/${ipPrefix.prefixLength}")
 }
 
-private suspend fun resolveIpv4OnlyArpaIpv6(): List<String>? =
+private suspend fun resolveIpv4OnlyArpaAll(): List<String>? =
     withTimeoutOrNull(NAT64_DNS_TIMEOUT_MS) {
         withContext(Dispatchers.IO) {
             try {
                 InetAddress.getAllByName(IPV4_ONLY_ARPA_HOST).mapNotNull { addr ->
-                    if (addr is Inet6Address) addr.hostAddress?.substringBefore('%') else null
+                    addr.hostAddress?.substringBefore('%')
                 }
             } catch (_: Exception) {
                 null
@@ -154,24 +166,43 @@ private suspend fun applyLinkPropertiesAndFallback(
         if (generation != nat64Generation.get()) return
         if (hasOsField) {
             osDetectedNat64Prefix = osPrefix
+            if (osPrefix != null) {
+                RemoteMediaPolicy.markNat64DiscoveryAuthoritativeIpv4Only(false)
+            }
             publishMergedDetectedPrefixesLocked()
         }
     }
 
-    val dnsIpv6 = resolveIpv4OnlyArpaIpv6()
+    val dnsAll = resolveIpv4OnlyArpaAll()
     synchronized(nat64StateLock) {
         // Discard stale results from an older network callback without touching prefixes or TTL.
         if (generation != nat64Generation.get()) return
-        if (dnsIpv6 != null) {
-            dnsDetectedNat64Prefixes = RemoteMediaPolicy.detectNat64PrefixesFromIpv4OnlyArpa(dnsIpv6)
-            publishMergedDetectedPrefixesLocked()
-            lastNat64RefreshMs.set(System.currentTimeMillis())
+        if (dnsAll != null) {
+            val dnsIpv6 = dnsAll.filter { ':' in it }
+            val hasAuthoritativeIpv4Wka = dnsAll.any {
+                ':' !in it && RemoteMediaPolicy.isIpv4OnlyArpaWellKnownIpv4(it)
+            }
+            if (dnsIpv6.isNotEmpty()) {
+                val detected = RemoteMediaPolicy.detectNat64PrefixesFromIpv4OnlyArpa(dnsIpv6)
+                if (detected.isNotEmpty()) {
+                    dnsDetectedNat64Prefixes = detected
+                    RemoteMediaPolicy.markNat64DiscoveryAuthoritativeIpv4Only(false)
+                    publishMergedDetectedPrefixesLocked()
+                    lastNat64RefreshMs.set(System.currentTimeMillis())
+                }
+            } else if (hasAuthoritativeIpv4Wka) {
+                dnsDetectedNat64Prefixes = emptyList()
+                RemoteMediaPolicy.markNat64DiscoveryAuthoritativeIpv4Only(osDetectedNat64Prefix == null)
+                publishMergedDetectedPrefixesLocked()
+                lastNat64RefreshMs.set(System.currentTimeMillis())
+            }
         } else if (osPrefix != null) {
             // DNS failed/timed out: keep prior dnsDetectedNat64Prefixes intact while ensuring OS prefix is live.
             publishMergedDetectedPrefixesLocked()
         }
-        // When dnsIpv6 == null and osPrefix == null, retain prior dnsDetectedNat64Prefixes and
-        // leave lastNat64RefreshMs unchanged so the next request retries instead of caching failure.
+        // When dnsAll == null/empty-AAAA and osPrefix == null, retain prior dnsDetectedNat64Prefixes
+        // and leave lastNat64RefreshMs unchanged; if no prefixes exist, isNat64ProtectionVerified()
+        // stays false so non-64:ff9b::/96 IPv6 destinations fail closed.
     }
 }
 
@@ -216,6 +247,7 @@ actual fun startPlatformNat64PrefixMonitoring(platformContext: PlatformContext) 
                     synchronized(nat64StateLock) {
                         if (generation == nat64Generation.get()) {
                             osDetectedNat64Prefix = null
+                            RemoteMediaPolicy.markNat64DiscoveryAuthoritativeIpv4Only(false)
                             lastNat64RefreshMs.set(0L)
                             publishMergedDetectedPrefixesLocked()
                         }

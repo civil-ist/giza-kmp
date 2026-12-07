@@ -41,6 +41,7 @@ import mobi.giza.compose.database.dao.ConnectionDao
 import mobi.giza.compose.database.dao.DatabaseStateEpochDao
 import mobi.giza.compose.database.dao.DkgSessionDao
 import mobi.giza.compose.database.dao.FrostSigningSessionDao
+import mobi.giza.compose.database.dao.FrostSigningSessionLedgerDao
 import mobi.giza.compose.database.dao.GiftWrapMessageDao
 import mobi.giza.compose.database.dao.GiftWrapPayloadDao
 import mobi.giza.compose.database.dao.GiftWrapSealDao
@@ -115,6 +116,7 @@ import mobi.giza.compose.database.model.ConfederationInvitee
 import mobi.giza.compose.database.model.ConfederationSigning
 import mobi.giza.compose.database.model.Connection
 import mobi.giza.compose.database.model.DatabaseStateEpoch
+import mobi.giza.compose.database.model.FrostSigningSessionLedger
 import mobi.giza.compose.database.model.GiftWrapMessage
 import mobi.giza.compose.database.model.GiftWrapPayload
 import mobi.giza.compose.database.model.GiftWrapSeal
@@ -205,6 +207,7 @@ val GENESIS_AT = Instant.fromEpochMilliseconds(1231006505000L)
         FrostSignerMessage::class,
         FrostSigningItem::class,
         FrostSigningSession::class,
+        FrostSigningSessionLedger::class,
         GiftWrapMessage::class,
         GiftWrapSeal::class,
         GiftWrapPayload::class,
@@ -261,7 +264,7 @@ val GENESIS_AT = Instant.fromEpochMilliseconds(1231006505000L)
         UnsignedNostrEvent::class,
         Zap::class
     ],
-    version = 59,
+    version = 60,
     autoMigrations = [
         // v2 only adds the DkgSession/DkgParticipantMessage tables, so Room can
         // generate the migration itself — nothing existing changes shape.
@@ -605,18 +608,34 @@ val GENESIS_AT = Instant.fromEpochMilliseconds(1231006505000L)
         // relays in scope can still recover its pending MLS state if a relay later echoes the
         // exact signed commit event (M9). Encrypted at rest under the database DEK.
         AutoMigration(from = 58, to = 59),
+        // v60 adds `FrostSigningSessionLedger` whose SHA-256 table digest is bound into v2
+        // `DatabaseStateEpoch.stateMac`, binding FROST signing session state to the platform
+        // monotonic state epoch against pre-signing row snapshot replay (H2 residual).
+        AutoMigration(from = 59, to = 60),
     ]
 )
+@OptIn(kotlin.concurrent.atomics.ExperimentalAtomicApi::class)
 @ConstructedBy(GizaDatabaseConstructor::class)
 @ColumnTypeConverters(GizaConverters::class)
 abstract class GizaDatabase: RoomDatabase() {
+    private val marmotEngineRef = kotlin.concurrent.atomics.AtomicReference<MarmotEngine?>(null)
+
     /**
      * The Marmot engine for this database's current-profile rooms, made on first use
-     * and living as long as the database does. Owned here rather than registered
+     * and living until [wipeData] resets in-memory MLS state. Owned here rather than registered
      * elsewhere because the DAOs that need it are made by Room from this instance and
      * can be handed nothing else. See [MarmotEngine].
      */
-    val marmotEngine: MarmotEngine by lazy { MarmotEngine(this) }
+    val marmotEngine: MarmotEngine
+        get() = marmotEngineRef.load() ?: run {
+            val created = MarmotEngine(this)
+            if (marmotEngineRef.compareAndSet(null, created)) {
+                created
+            } else {
+                created.cancelForWipe()
+                marmotEngineRef.load()!!
+            }
+        }
 
     internal lateinit var secretCipherHolder: DatabaseSecretCipherHolder
         private set
@@ -782,6 +801,7 @@ abstract class GizaDatabase: RoomDatabase() {
 
 
     internal abstract fun databaseStateEpochDao(): DatabaseStateEpochDao
+    internal abstract fun frostSigningSessionLedgerDao(): FrostSigningSessionLedgerDao
 
     internal abstract fun rawMarmotCommitResultDao(): MarmotCommitResultDao
     fun marmotCommitResultDao(): MarmotCommitResultDao = encryptedMarmotCommitResultDao
@@ -916,16 +936,52 @@ abstract class GizaDatabase: RoomDatabase() {
         return false
     }
 
+    /**
+     * Atomically deletes all user/protocol rows across every application table while advancing
+     * `DatabaseStateEpoch` monotonically (so pre-wipe database snapshots cannot be replayed
+     * against platform key storage), clears in-memory MLS group/engine caches, compacts freed
+     * pages via `VACUUM`, and verifies `PRAGMA wal_checkpoint(TRUNCATE)` completion (failing
+     * closed if active readers leave un-truncated WAL frames on disk, M13).
+     */
     suspend fun wipeData() {
-        useWriterConnection { transactor ->
-            transactor.immediateTransaction {
-                // TODO: Actually delete the data...
-                //
-                // When this does: MemberWallet holds the only copy of keys that
-                // coins may sit behind (docs/member-guarded-wallets.md, D6). A
-                // caller wiping a profile that holds an open member wallet has to
-                // say so first and offer the key's export, before anything goes.
+        marmotEngineRef.exchange(null)?.cancelForWipe()
+        mobi.giza.compose.managers.MlsGroupCache.clear()
+        withMonotonicStateAdvance {
+            useWriterConnection { transactor ->
+                transactor.usePrepared("PRAGMA defer_foreign_keys = ON") { it.step() }
+                val tables = buildList {
+                    transactor.usePrepared(
+                        "SELECT `name` FROM `sqlite_master` " +
+                            "WHERE `type` = 'table' " +
+                            "AND `name` NOT LIKE 'sqlite_%' " +
+                            "AND `name` NOT LIKE 'room_%' " +
+                            "AND `name` != 'DatabaseStateEpoch'",
+                    ) { stmt ->
+                        while (stmt.step()) {
+                            add(stmt.getText(0))
+                        }
+                    }
+                }
+                for (table in tables) {
+                    val escaped = table.replace("`", "``")
+                    transactor.usePrepared("DELETE FROM `$escaped`") { it.step() }
+                }
             }
+        }
+        marmotEngineRef.exchange(null)?.cancelForWipe()
+        mobi.giza.compose.managers.MlsGroupCache.clear()
+        if (!scrubFreedPagesVerified()) {
+            throw mobi.giza.compose.security.DatabaseSecretKeyException(
+                "Unable to guarantee WAL scrub during wipeData: wal_checkpoint(TRUNCATE) remained busy before VACUUM",
+            )
+        }
+        useWriterConnection { transactor ->
+            transactor.usePrepared("VACUUM") { it.step() }
+        }
+        if (!scrubFreedPagesVerified()) {
+            throw mobi.giza.compose.security.DatabaseSecretKeyException(
+                "Unable to guarantee WAL scrub during wipeData: wal_checkpoint(TRUNCATE) remained busy after VACUUM",
+            )
         }
     }
 }

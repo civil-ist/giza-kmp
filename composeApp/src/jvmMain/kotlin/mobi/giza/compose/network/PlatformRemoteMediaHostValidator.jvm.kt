@@ -3,7 +3,6 @@ package mobi.giza.compose.network
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.cio.CIO
 import io.ktor.client.plugins.HttpTimeout
-import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.Proxy
 import java.net.ProxySelector
@@ -44,7 +43,11 @@ internal fun resetNat64RefreshStateForTest() {
 }
 
 internal actual fun resolvePublicRemoteMediaIps(host: String): List<String> {
-    if (RemoteMediaPolicy.isDisallowedLocalOrPrivateHost(host)) return emptyList()
+    if (RemoteMediaPolicy.isDisallowedLocalOrPrivateHost(host) ||
+        RemoteMediaPolicy.isUnverifiedNat64RiskHost(host)
+    ) {
+        return emptyList()
+    }
     val addresses = try {
         InetAddress.getAllByName(host)
     } catch (_: Exception) {
@@ -60,7 +63,8 @@ internal actual fun resolvePublicRemoteMediaIps(host: String): List<String> {
             addr.isLinkLocalAddress ||
             addr.isSiteLocalAddress ||
             addr.isMulticastAddress ||
-            RemoteMediaPolicy.isDisallowedLocalOrPrivateHost(rawIp)
+            RemoteMediaPolicy.isDisallowedLocalOrPrivateHost(rawIp) ||
+            RemoteMediaPolicy.isUnverifiedNat64RiskHost(rawIp)
         ) {
             return emptyList()
         }
@@ -81,11 +85,19 @@ internal actual fun createPlatformSafeRemoteMediaClient(
     engine {
         proxy = null
         dnsResolver = { host ->
-            if (RemoteMediaPolicy.isDisallowedLocalOrPrivateHost(host)) {
+            if (RemoteMediaPolicy.isDisallowedLocalOrPrivateHost(host) ||
+                RemoteMediaPolicy.isUnverifiedNat64RiskHost(host)
+            ) {
                 throw IllegalArgumentException("Blocked remote media host: disallowed local or private address")
             }
             val ips = resolvePublicIps(host)
-            if (ips.isEmpty() || ips.any { RemoteMediaPolicy.isDisallowedLocalOrPrivateHost(it) }) {
+            if (
+                ips.isEmpty() ||
+                ips.any {
+                    RemoteMediaPolicy.isDisallowedLocalOrPrivateHost(it) ||
+                        RemoteMediaPolicy.isUnverifiedNat64RiskHost(it)
+                }
+            ) {
                 throw IllegalArgumentException("Blocked remote media host resolving to private or local address")
             }
             ips
@@ -124,7 +136,7 @@ internal actual suspend fun refreshPlatformNat64PrefixesIfStale(force: Boolean) 
     }
 
     val testOverride = resolveIpv4OnlyArpaForTest
-    val resolvedIpv6: List<String>? = if (testOverride != null) {
+    val resolvedAll: List<String>? = if (testOverride != null) {
         runCatching { withTimeoutOrNull(NAT64_DNS_TIMEOUT_MS) { testOverride() } }.getOrNull()
     } else {
         withTimeoutOrNull(NAT64_DNS_TIMEOUT_MS) {
@@ -132,7 +144,7 @@ internal actual suspend fun refreshPlatformNat64PrefixesIfStale(force: Boolean) 
                 try {
                     val addresses = InetAddress.getAllByName(IPV4_ONLY_ARPA_HOST)
                     addresses.mapNotNull { addr ->
-                        if (addr is Inet6Address) addr.hostAddress?.substringBefore('%') else null
+                        addr.hostAddress?.substringBefore('%')
                     }
                 } catch (_: Exception) {
                     null
@@ -140,12 +152,30 @@ internal actual suspend fun refreshPlatformNat64PrefixesIfStale(force: Boolean) 
             }
         }
     }
-    if (resolvedIpv6 != null) {
+    if (resolvedAll != null) {
+        val ipv6Answers = resolvedAll.filter { ':' in it }
+        val hasAuthoritativeIpv4Wka = resolvedAll.any {
+            ':' !in it && RemoteMediaPolicy.isIpv4OnlyArpaWellKnownIpv4(it)
+        }
         synchronized(nat64StateLock) {
             if (generation != nat64Generation) return
-            val detected = RemoteMediaPolicy.detectNat64PrefixesFromIpv4OnlyArpa(resolvedIpv6)
-            RemoteMediaPolicy.setDetectedNat64Prefixes(detected)
-            lastNat64RefreshMs = System.currentTimeMillis()
+            if (ipv6Answers.isNotEmpty()) {
+                val detected = RemoteMediaPolicy.detectNat64PrefixesFromIpv4OnlyArpa(ipv6Answers)
+                if (detected.isNotEmpty()) {
+                    RemoteMediaPolicy.setDetectedNat64Prefixes(detected)
+                    RemoteMediaPolicy.markNat64DiscoveryAuthoritativeIpv4Only(false)
+                    lastNat64RefreshMs = System.currentTimeMillis()
+                }
+                // Non-WKA bogus AAAA answers neither overwrite active prefixes nor cache TTL.
+            } else if (hasAuthoritativeIpv4Wka) {
+                // Definitive RFC 7050 IPv4-only answer (192.0.0.170 / 192.0.0.171 with zero AAAA):
+                // clears stale DNS64 prefixes and marks non-NAT64 discovery verified.
+                RemoteMediaPolicy.setDetectedNat64Prefixes(emptyList())
+                RemoteMediaPolicy.markNat64DiscoveryAuthoritativeIpv4Only(true)
+                lastNat64RefreshMs = System.currentTimeMillis()
+            }
+            // An empty AAAA answer without authoritative 192.0.0.170/171 IPv4 proof is inconclusive:
+            // NEVER clear previously detected NAT64 prefixes and do not mark NAT64 discovery verified.
         }
     }
 }

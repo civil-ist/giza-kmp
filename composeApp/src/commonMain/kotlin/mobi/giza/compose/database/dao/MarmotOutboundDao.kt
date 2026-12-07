@@ -117,16 +117,18 @@ abstract class MarmotOutboundDao(
             profile = profile,
             signer = signer,
         )
-        return persistCreatedMlsDirectMessageChatRoom(
-            nostrGroupId = nostrGroupId,
-            userPublicKey = userPublicKey,
-            created = created,
-            name = name,
-            description = description,
-            peerPublicKey = peerPublicKey,
-            peerKeyPackage = peerKeyPackage,
-            relays = relays,
-        )
+        return runWithGateRollbackOnFailure {
+            persistCreatedMlsDirectMessageChatRoom(
+                nostrGroupId = nostrGroupId,
+                userPublicKey = userPublicKey,
+                created = created,
+                name = name,
+                description = description,
+                peerPublicKey = peerPublicKey,
+                peerKeyPackage = peerKeyPackage,
+                relays = relays,
+            )
+        }
     }
 
     @Transaction
@@ -171,12 +173,14 @@ abstract class MarmotOutboundDao(
                 Participant(
                     participantPublicKey = userPublicKey,
                     chatRoomId = chatRoom.id,
-                    relayHint = relays.first()
+                    relayHint = relays.first(),
+                    joinedEpoch = mlsGroup.epoch,
                 ),
                 Participant(
                     participantPublicKey = peerPublicKey,
                     chatRoomId = chatRoom.id,
-                    relayHint = relays.first()
+                    relayHint = relays.first(),
+                    joinedEpoch = mlsGroup.epoch + 1L,
                 )
             )
         )
@@ -234,6 +238,11 @@ abstract class MarmotOutboundDao(
                 runCatching { database.marmotEngine.reconcileGateWithStore() }
             }
             throw t
+        } finally {
+            withContext(NonCancellable) {
+                database.flushPendingStateEpochCommit()
+                database.flushPendingWalScrubIfNeeded()
+            }
         }
 
     suspend fun inviteMemberToChatRoom(
@@ -382,7 +391,8 @@ abstract class MarmotOutboundDao(
                 Participant(
                     participantPublicKey = peerPublicKey,
                     chatRoomId = localChatRoom.chatRoom.id,
-                    relayHint = relays.first()
+                    relayHint = relays.first(),
+                    joinedEpoch = mlsGroup.epoch + 1L,
                 )
             }
         )
@@ -1479,7 +1489,6 @@ abstract class MarmotOutboundDao(
         }
     }
 
-    @Transaction
     open suspend fun encryptAndSendMarmotInnerEvent(
         localChatRoom: LocalChatRoom,
         mlsGroup: MlsGroup,
@@ -1505,8 +1514,24 @@ abstract class MarmotOutboundDao(
         )
     }
 
-    @Transaction
     open suspend fun encryptAndSendMarmotInnerEvent(
+        localChatRoom: LocalChatRoom,
+        mlsGroup: MlsGroup,
+        marmotInnerEvent: MarmotInnerEvent,
+        senderPublicKey: HexKey,
+        preWrappedDirectMessage: GiftWrapEvent? = null,
+    ): GroupEvent = runWithGateRollbackOnFailure {
+        encryptAndSendMarmotInnerEventTx(
+            localChatRoom = localChatRoom,
+            mlsGroup = mlsGroup,
+            marmotInnerEvent = marmotInnerEvent,
+            senderPublicKey = senderPublicKey,
+            preWrappedDirectMessage = preWrappedDirectMessage,
+        )
+    }
+
+    @Transaction
+    open suspend fun encryptAndSendMarmotInnerEventTx(
         localChatRoom: LocalChatRoom,
         mlsGroup: MlsGroup,
         marmotInnerEvent: MarmotInnerEvent,

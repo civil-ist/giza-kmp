@@ -204,15 +204,26 @@ internal object SafeRemoteMediaHttpClient {
                 val rawUrl = currentRequest.url.buildString()
                 val validatedUrl = RemoteMediaPolicy.validateRemoteMediaUrlOrNull(rawUrl)
                     ?: throw IllegalArgumentException("Blocked unsafe remote media URL")
+                val validatedHost = Url(validatedUrl).host
+                if (RemoteMediaPolicy.isUnverifiedNat64RiskHost(validatedHost)) {
+                    throw IllegalArgumentException(
+                        "Blocked IPv6 remote media destination while NAT64 prefix discovery is unverified",
+                    )
+                }
                 if (hasDisallowedSystemProxy(validatedUrl)) {
                     throw IllegalArgumentException(
                         "Blocked remote media fetch while a non-DIRECT system proxy is configured",
                     )
                 }
                 if (preConnectResolveCheck) {
-                    val host = Url(validatedUrl).host
-                    val ips = resolvePublicIps(host)
-                    if (ips.isEmpty() || ips.any { RemoteMediaPolicy.isDisallowedLocalOrPrivateHost(it) }) {
+                    val ips = resolvePublicIps(validatedHost)
+                    if (
+                        ips.isEmpty() ||
+                        ips.any {
+                            RemoteMediaPolicy.isDisallowedLocalOrPrivateHost(it) ||
+                                RemoteMediaPolicy.isUnverifiedNat64RiskHost(it)
+                        }
+                    ) {
                         throw IllegalArgumentException("Blocked remote media host resolving to private or local address")
                     }
                 }

@@ -1165,4 +1165,316 @@ class BridgeValidationRemediationTest {
             dir.toFile().deleteRecursively()
         }
     }
+
+    @Test
+    fun m5ResidualExpiredUndeliveredInboundChatIsPurgedBeforeIpcReplayAndAcrossRestartWhileKeepingDedupe() = runBlocking {
+        val dir = Files.createTempDirectory("giza-m5-residual-inbound-expiry-test")
+        try {
+            val agentKey = KeyPair()
+            val senderKey = KeyPair()
+            val agentHex = agentKey.pubKey.toHexKey()
+            val senderHex = senderKey.pubKey.toHexKey()
+            val roomId = "44".repeat(32)
+            val now = TimeUtils.now()
+            val expiredText = "UNDELIVERED_DISAPPEARING_INBOUND_SECRET_77777"
+            val liveText = "LIVE_DISAPPEARING_INBOUND_MESSAGE_88888"
+            val expiredEventId = "e1".repeat(32)
+            val liveEventId = "e2".repeat(32)
+
+            val delivered = CopyOnWriteArrayList<BridgeInboundMessage>()
+            var subscriberOnline = false
+            val engine = BridgeProfileEngine(
+                config = BridgeProfileConfig(
+                    name = "agent-inbound-expiry",
+                    privateKeyHex = agentKey.privKey!!.toHexKey(),
+                    relays = listOf("wss://relay.example.com"),
+                    allowedUsersHex = setOf(senderHex),
+                    allowedGroupsHex = emptySet(),
+                    stateDir = dir,
+                ),
+                transport = NoopTransport(),
+                onInboundMessage = { msg ->
+                    if (!subscriberOnline) {
+                        false
+                    } else {
+                        delivered += msg
+                        true
+                    }
+                },
+            )
+
+            // 1. Persist an already-expired undelivered chat delivery + a still-live chat delivery
+            //    while no IPC subscriber is connected (simulating offline IPC client during TTL expiry).
+            val expiredDelivery = BridgeInboundMessage(
+                profile = "agent-inbound-expiry",
+                roomId = roomId,
+                routingId = roomId,
+                isDm = false,
+                eventId = expiredEventId,
+                senderPubkey = senderHex,
+                createdAt = now - 30L,
+                text = expiredText,
+                expiresAt = now - 1L,
+            )
+            val liveDelivery = BridgeInboundMessage(
+                profile = "agent-inbound-expiry",
+                roomId = roomId,
+                routingId = roomId,
+                isDm = false,
+                eventId = liveEventId,
+                senderPubkey = senderHex,
+                createdAt = now - 5L,
+                text = liveText,
+                expiresAt = now + 600L,
+            )
+            assertFalse(
+                expiredDelivery.toString().contains(expiredText),
+                "BridgeInboundMessage.toString() must redact chat plaintext",
+            )
+            // Record at `now - 10` (while still unexpired) so expiredText is genuinely persisted on disk first,
+            // then expires at `now - 1` before any IPC subscriber connects!
+            engine.stateStore.recordInboundDelivery(expiredEventId, expiredDelivery, nowEpochSec = now - 10L)
+            engine.stateStore.recordInboundDelivery(liveEventId, liveDelivery, nowEpochSec = now - 10L)
+            assertTrue(
+                Files.readString(dir.resolve("inbound-delivery-state.json")).contains(expiredText),
+                "Precondition: disappearing inbound plaintext is persisted while unexpired",
+            )
+
+            // 2. When IPC subscriber reconnects at `now` and drains pending deliveries, expired plaintext is
+            //    purged from disk WITHOUT delivering over IPC, while processedEventIds retains dedupe!
+            subscriberOnline = true
+            val count = engine.flushPendingInboundDeliveries()
+            assertEquals(1, count, "Only non-expired inbound chat message may be delivered over IPC")
+            assertEquals(listOf(liveEventId), delivered.map { it.eventId })
+            assertTrue(delivered.none { it.text == expiredText })
+            assertTrue(
+                engine.stateStore.hasProcessedEvent(expiredEventId),
+                "Purging expired inbound delivery must preserve processedEventIds deduplication",
+            )
+            assertFalse(
+                Files.readString(dir.resolve("inbound-delivery-state.json")).contains(expiredText),
+                "Expired inbound plaintext must be purged from inbound-delivery-state.json on disk",
+            )
+
+            // 3. Also verify cold-restart startup purge before any IPC subscriber connects.
+            val restartExpiredId = "e3".repeat(32)
+            val restartExpiredText = "COLD_RESTART_EXPIRED_INBOUND_SECRET_99999"
+            engine.stateStore.recordInboundDelivery(
+                restartExpiredId,
+                expiredDelivery.copy(eventId = restartExpiredId, text = restartExpiredText, expiresAt = now - 5L),
+                nowEpochSec = now - 20L,
+            )
+            assertTrue(
+                Files.readString(dir.resolve("inbound-delivery-state.json")).contains(restartExpiredText),
+                "Precondition: second disappearing inbound plaintext is on disk prior to cold restart",
+            )
+            engine.stop()
+
+            val restartedDelivered = CopyOnWriteArrayList<BridgeInboundMessage>()
+            val restarted = BridgeProfileEngine(
+                config = BridgeProfileConfig(
+                    name = "agent-inbound-expiry",
+                    privateKeyHex = agentKey.privKey!!.toHexKey(),
+                    relays = listOf("wss://relay.example.com"),
+                    allowedUsersHex = setOf(senderHex),
+                    allowedGroupsHex = emptySet(),
+                    stateDir = dir,
+                ),
+                transport = NoopTransport(),
+                onInboundMessage = { msg ->
+                    restartedDelivered += msg
+                    true
+                },
+            )
+            restarted.prepareStart()
+            assertEquals(0, restarted.flushPendingInboundDeliveries())
+            assertTrue(restartedDelivered.isEmpty())
+            assertTrue(restarted.stateStore.hasProcessedEvent(restartExpiredId))
+            assertFalse(
+                Files.readString(dir.resolve("inbound-delivery-state.json")).contains(restartExpiredText),
+                "Cold restart must purge expired inbound plaintext from disk immediately",
+            )
+            restarted.stop()
+        } finally {
+            dir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun historyStoreThrottlesExpiryCompactionUnderRapidShortTtlFloodAndFlushesCleanlyOnStop() {
+        val dir = Files.createTempDirectory("giza-history-expiry-dos-test")
+        try {
+            val owner = "aa".repeat(32)
+            val sender = "bb".repeat(32)
+            val roomId = "cc".repeat(32)
+            val store = BridgeMessageHistoryStore(
+                stateDir = dir,
+                maxRooms = 16,
+                maxMessagesPerRoom = 500,
+                ownerPubkey = owner,
+                expiryCompactionCooldownSeconds = 60L,
+            )
+
+            val t0 = 1_700_000_000L
+            // Seed 150 permanent messages so a full-shard rewrite would be expensive if triggered per message.
+            for (i in 0 until 150) {
+                assertTrue(
+                    store.record(
+                        BridgeStoredMessage(
+                            roomId = roomId,
+                            routingId = roomId,
+                            isDm = false,
+                            eventId = "10${i.toString(16).padStart(4, '0')}".padEnd(64, '0'),
+                            senderPubkey = sender,
+                            createdAt = t0 + i,
+                            text = "permanent-$i-" + "x".repeat(512),
+                        ),
+                        nowEpochSec = t0 + 200L,
+                    ),
+                )
+            }
+            val baseCompactions = store.compactionCountForTest
+
+            // Now flood 40 rapid 1-second-TTL disappearing messages 1 second apart (within the 60s cooldown):
+            // each arriving message sees the previous 1s-TTL message expired!
+            val expiredCanaryPrefix = "EPHEMERAL_FLOOD_SECRET_"
+            for (k in 0 until 40) {
+                val now = t0 + 300L + k
+                assertTrue(
+                    store.record(
+                        BridgeStoredMessage(
+                            roomId = roomId,
+                            routingId = roomId,
+                            isDm = false,
+                            eventId = "20${k.toString(16).padStart(4, '0')}".padEnd(64, '0'),
+                            senderPubkey = sender,
+                            createdAt = now,
+                            text = "$expiredCanaryPrefix$k",
+                            expiresAt = now + 1L,
+                        ),
+                        nowEpochSec = now,
+                    ),
+                )
+            }
+
+            // First expiry compacted once; the remaining ~38 expiries inside the 60s window MUST NOT
+            // rewrite and fsync the whole shard on every single message!
+            val compactionsDuringFlood = store.compactionCountForTest - baseCompactions
+            assertTrue(
+                compactionsDuringFlood <= 1,
+                "Expiry compaction must be throttled during cooldown window (expected <= 1, got $compactionsDuringFlood)",
+            )
+
+            // Queries immediately hide all expired entries in memory even while disk compaction is deferred.
+            val afterFloodNow = t0 + 400L
+            val visible = store.query(roomId = roomId, limit = 500, nowEpochSec = afterFloodNow).messages
+            assertEquals(150, visible.size)
+            assertTrue(visible.none { it.text.startsWith(expiredCanaryPrefix) })
+
+            // Shutdown / explicit flushPendingCompactions scrubs all deferred expired entries from the .jsonl shard!
+            store.flushPendingCompactions(nowEpochSec = afterFloodNow)
+            val shardFiles = Files.list(dir.resolve(BridgeMessageHistoryStore.HISTORY_DIR_NAME)).use { stream ->
+                stream.filter { it.fileName.toString().endsWith(".jsonl") }.toList()
+            }
+            assertEquals(1, shardFiles.size)
+            val shardDiskText = Files.readString(shardFiles.single())
+            assertFalse(
+                shardDiskText.contains(expiredCanaryPrefix),
+                "flushPendingCompactions must scrub all expired disappearing entries from the room shard on disk",
+            )
+        } finally {
+            dir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun lowApprovalTombstonesNeverUseLongMaxValueAndPruneAfterBoundedRetention() {
+        val dir = Files.createTempDirectory("giza-bounded-tombstone-test")
+        try {
+            val owner = "12".repeat(32)
+            val roomId = "34".repeat(32)
+            val promptId = "56".repeat(32)
+            val legacyMaxPromptId = "78".repeat(32)
+            val now = 1_700_000_000L
+
+            // Pre-seed inbound-delivery-state.json with:
+            // 1. An evicted-prompt settled approval delivery (no prompt row -> backfills tombstone on load)
+            // 2. A legacy Long.MAX_VALUE tombstone from a pre-fix version
+            val seededJson = buildJsonObject {
+                put("version", 1)
+                put("owner_pubkey", owner)
+                put(
+                    "pendingInboundDeliveries",
+                    buildJsonArray {
+                        add(
+                            buildJsonObject {
+                                put("profile", "agent")
+                                put("room_id", roomId)
+                                put("routing_id", roomId)
+                                put("is_dm", false)
+                                put("event_id", "9a".repeat(32))
+                                put("sender_pubkey", owner)
+                                put("created_at", now - 10L)
+                                put("text", "APPROVE")
+                                put(
+                                    "approval_reply",
+                                    buildJsonObject {
+                                        put("request_id", "req-0")
+                                        put("choice", "once")
+                                        put("target_pubkey", owner)
+                                        put("prompt_event_id", promptId)
+                                    },
+                                )
+                            },
+                        )
+                    },
+                )
+                put(
+                    "settled_approval_tombstones",
+                    buildJsonObject {
+                        put(legacyMaxPromptId, Long.MAX_VALUE)
+                    },
+                )
+            }
+            Files.writeString(dir.resolve("inbound-delivery-state.json"), seededJson.toString())
+
+            val store = BridgeMlsStateStore(stateDir = dir, ownerPubkey = owner)
+            val tombstones = store.settledApprovalTombstones()
+            val backfilledExpiry = assertNotNull(tombstones[promptId])
+            val clampedLegacyExpiry = assertNotNull(tombstones[legacyMaxPromptId])
+
+            val maxHorizon = TimeUtils.now() + BridgeMlsStateStore.MAX_SETTLED_TOMBSTONE_RETENTION_SECONDS + 60L
+            assertTrue(
+                backfilledExpiry < Long.MAX_VALUE && backfilledExpiry <= maxHorizon,
+                "Backfilled tombstone expiry must be bounded (<= 30d), got $backfilledExpiry",
+            )
+            assertTrue(
+                clampedLegacyExpiry < Long.MAX_VALUE && clampedLegacyExpiry <= maxHorizon,
+                "Pre-existing Long.MAX_VALUE tombstone must be clamped to bounded retention, got $clampedLegacyExpiry",
+            )
+
+            // Once the pending delivery is acknowledged and time advances past the bounded retention window,
+            // saving a new prompt prunes both unreferenced expired tombstones cleanly.
+            store.removePendingInboundDelivery("9a".repeat(32))
+            val farFuture = maxHorizon + 3_600L
+            store.saveApprovalPrompt(
+                StoredApprovalPrompt(
+                    roomId = roomId,
+                    agentPubkey = owner,
+                    requestId = "req-1",
+                    promptEventId = "bc".repeat(32),
+                    commandHash = "cd".repeat(32),
+                    choices = listOf("APPROVE", "DECLINE"),
+                    createdAt = farFuture,
+                    expiresAt = farFuture + 600L,
+                ),
+                nowEpochSec = farFuture,
+            )
+            val pruned = store.settledApprovalTombstones()
+            assertFalse(promptId in pruned, "Unreferenced tombstone must prune after bounded retention")
+            assertFalse(legacyMaxPromptId in pruned, "Clamped legacy tombstone must prune after bounded retention")
+        } finally {
+            dir.toFile().deleteRecursively()
+        }
+    }
 }

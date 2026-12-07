@@ -110,7 +110,13 @@ data class BridgeInboundMessage(
     @SerialName("notice_kind") val noticeKind: String? = null,
     @SerialName("is_mentioned") val isMentioned: Boolean = false,
     @SerialName("approval_reply") val approvalReply: BridgeApprovalReply? = null,
-)
+    @SerialName("expires_at") val expiresAt: Long? = null,
+) {
+    override fun toString(): String =
+        "BridgeInboundMessage(profile=$profile, roomId=${roomId.take(8)}…, eventId=${eventId.take(8)}…, " +
+            "sender=${senderPubkey.take(8)}…, createdAt=$createdAt, expiresAt=$expiresAt, " +
+            "hasApproval=${approvalReply != null}, text=<redacted len=${text.length}>)"
+}
 
 @Serializable
 data class BridgeJoinedRoomStatus(
@@ -350,7 +356,7 @@ class BridgeProfileEngine(
 
     suspend fun stop() {
         val newlyStopped = mutex.withLock {
-            synchronized(sideEffectLock) {
+            val stoppingNow = synchronized(sideEffectLock) {
                 if (stopped) {
                     false
                 } else {
@@ -360,6 +366,10 @@ class BridgeProfileEngine(
                     true
                 }
             }
+            if (stoppingNow) {
+                runCatching { historyStore.flushPendingCompactions() }
+            }
+            stoppingNow
         }
         if (!newlyStopped) return
         // Cancel and join every in-flight publish / delivery side effect completely before returning
@@ -400,6 +410,7 @@ class BridgeProfileEngine(
         inboundFlushMutex.withLock {
             val persisted = mutex.withLock {
                 if (stopped) return@withLock emptyList()
+                stateStore.purgeExpiredInboundDeliveries(TimeUtils.now())
                 stateStore.pendingInboundDeliveries()
             }
             var deliveredCount = 0
@@ -414,6 +425,18 @@ class BridgeProfileEngine(
             }
             for (delivery in persisted) {
                 if (stopped) break
+                // Re-check disappearing-message expiry right before IPC emission so an entry
+                // that expired while waiting on earlier subscriber ACKs is purged and never replayed (M5).
+                if (delivery.approvalReply == null &&
+                    delivery.expiresAt != null &&
+                    delivery.expiresAt <= TimeUtils.now()
+                ) {
+                    deliveredBatch += delivery.eventId
+                    if (deliveredBatch.size >= OUTBOX_COMMIT_BATCH_SIZE) {
+                        commitDeliveredBatch()
+                    }
+                    continue
+                }
                 val accepted = onInboundMessage(delivery)
                 if (!accepted) {
                     logger.d(
@@ -1365,6 +1388,7 @@ class BridgeProfileEngine(
                             noticeKind = noticeKind,
                             isMentioned = mentioned,
                             approvalReply = approvalReply,
+                            expiresAt = if (approvalReply == null) effectiveExpiresAt else null,
                         )
                     when {
                         hasApprovalReplyTag(innerEvent.tags) -> {

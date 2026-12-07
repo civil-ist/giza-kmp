@@ -18,6 +18,7 @@
 const WORKFLOW_FILE = 'civilist-pr-quorum.yml';
 const WORKFLOW_PATH = `.github/workflows/${WORKFLOW_FILE}`;
 const RERUNNABLE_CONCLUSIONS = new Set(['failure', 'cancelled', 'timed_out']);
+const TRANSIENT_RERUN_CONFLICT_STATUSES = new Set([409]);
 const HEX_40_RE = /^[0-9a-f]{40}$/;
 
 function normalizeHeadSha(raw) {
@@ -36,7 +37,10 @@ function parsePrNumber(raw) {
   return num;
 }
 
-function matchesPullRequestRun(run, { prNumber, headSha, workflowPath = WORKFLOW_PATH }) {
+function matchesPullRequestRun(
+  run,
+  { prNumber, headSha, headBranch = null, headRepoFullName = null, workflowPath = WORKFLOW_PATH }
+) {
   if (!run || typeof run !== 'object') return false;
   if (!Number.isSafeInteger(run.id) || run.id <= 0) return false;
   if (run.event !== 'pull_request_target') return false;
@@ -45,12 +49,23 @@ function matchesPullRequestRun(run, { prNumber, headSha, workflowPath = WORKFLOW
     return false;
   }
   if (Array.isArray(run.pull_requests) && run.pull_requests.length > 0) {
-    const matchesPr = run.pull_requests.some(
-      (pr) => pr && Number(pr.number) === prNumber
-    );
-    if (!matchesPr) return false;
+    return run.pull_requests.some((pr) => pr && Number(pr.number) === prNumber);
   }
-  return true;
+  // When GitHub omits `pull_requests` (e.g. fork PRs), require explicit head branch AND head
+  // repository full_name match against the verified live PR so a same-SHA run belonging to
+  // another PR/branch/fork can never be selected.
+  const expectedBranch = typeof headBranch === 'string' ? headBranch.trim() : '';
+  const expectedRepo =
+    typeof headRepoFullName === 'string' ? headRepoFullName.trim().toLowerCase() : '';
+  if (!expectedBranch || !expectedRepo) {
+    return false;
+  }
+  const runBranch = typeof run.head_branch === 'string' ? run.head_branch.trim() : '';
+  const runRepo =
+    run.head_repository && typeof run.head_repository.full_name === 'string'
+      ? run.head_repository.full_name.trim().toLowerCase()
+      : '';
+  return runBranch === expectedBranch && runRepo === expectedRepo;
 }
 
 function compareRunsNewestFirst(a, b) {
@@ -71,11 +86,20 @@ function explicitlyMatchesPr(run, prNumber) {
  * Pure decision function selecting whether a `pull_request_target` run for `(prNumber, headSha)`
  * should be re-run to refresh the PR's CheckRun status.
  */
-function selectPrCheckRunToRerun(runs, { prNumber, headSha, workflowPath = WORKFLOW_PATH }) {
+function selectPrCheckRunToRerun(
+  runs,
+  { prNumber, headSha, headBranch = null, headRepoFullName = null, workflowPath = WORKFLOW_PATH }
+) {
   const normSha = normalizeHeadSha(headSha);
   const normPr = parsePrNumber(prNumber);
   const matching = (Array.isArray(runs) ? runs : []).filter((r) =>
-    matchesPullRequestRun(r, { prNumber: normPr, headSha: normSha, workflowPath })
+    matchesPullRequestRun(r, {
+      prNumber: normPr,
+      headSha: normSha,
+      headBranch,
+      headRepoFullName,
+      workflowPath,
+    })
   );
 
   if (matching.length === 0) {
@@ -148,6 +172,12 @@ async function syncPrCheckRun({
     return { action: 'skip', reason: 'pr_changed' };
   }
 
+  const headBranch = typeof livePr.head.ref === 'string' ? livePr.head.ref.trim() : null;
+  const headRepoFullName =
+    livePr.head.repo && typeof livePr.head.repo.full_name === 'string'
+      ? livePr.head.repo.full_name.trim()
+      : null;
+
   const { data } = await github.rest.actions.listWorkflowRuns({
     owner,
     repo,
@@ -160,6 +190,8 @@ async function syncPrCheckRun({
   const decision = selectPrCheckRunToRerun(data && data.workflow_runs, {
     prNumber: normPr,
     headSha: normSha,
+    headBranch,
+    headRepoFullName,
     workflowPath,
   });
 
@@ -193,12 +225,15 @@ async function syncPrCheckRun({
     );
     return decision;
   } catch (err) {
-    const status = err && (err.status || (err.response && err.response.status));
-    core.warning(
-      `Could not rerun pull_request_target run ${decision.runId} for ${owner}/${repo}#${normPr}@${normSha} ` +
-        `(status=${status || 'unknown'}): ${err && err.message ? err.message : String(err)}`
-    );
-    return { action: 'warn', reason: 'rerun_api_error', runId: decision.runId, status: status || null };
+    const status = Number(err && (err.status || (err.response && err.response.status))) || null;
+    if (status !== null && TRANSIENT_RERUN_CONFLICT_STATUSES.has(status)) {
+      core.warning(
+        `Could not rerun pull_request_target run ${decision.runId} for ${owner}/${repo}#${normPr}@${normSha} ` +
+          `(status=${status}): ${err && err.message ? err.message : String(err)}`
+      );
+      return { action: 'warn', reason: 'rerun_api_error', runId: decision.runId, status };
+    }
+    throw err;
   }
 }
 

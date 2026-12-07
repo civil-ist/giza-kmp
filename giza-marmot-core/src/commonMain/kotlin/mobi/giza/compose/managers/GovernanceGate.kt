@@ -103,6 +103,52 @@ object GovernanceGate {
     }.getOrNull()
 
     /**
+     * Verifies that [framedCommitBytes] is a structurally valid TLS-encoded MLS Commit message
+     * (`PublicMessage` or `PrivateMessage` with `ContentType.COMMIT`) and is NEVER a contaminated
+     * legacy `preCommitExporterSecret` blob (H5 conditional).
+     */
+    fun isValidFramedCommit(
+        priorState: MlsGroupState?,
+        framedCommitBytes: ByteArray,
+        preCommitExporterSecret: ByteArray = ByteArray(0),
+    ): Boolean {
+        if (framedCommitBytes.isEmpty()) return false
+        if (preCommitExporterSecret.isNotEmpty() && framedCommitBytes.contentEquals(preCommitExporterSecret)) {
+            return false
+        }
+        return runCatching {
+            val topReader = TlsReader(framedCommitBytes)
+            val message = MlsMessage.decodeTls(topReader)
+            if (topReader.hasRemaining) return@runCatching false
+            when (message.wireFormat) {
+                WireFormat.PUBLIC_MESSAGE -> {
+                    val pubReader = TlsReader(message.payload)
+                    val pub = PublicMessage.decodeTls(pubReader)
+                    if (pubReader.hasRemaining || pub.contentType != ContentType.COMMIT) return@runCatching false
+                    val commitReader = TlsReader(pub.content)
+                    Commit.decodeTls(commitReader)
+                    !commitReader.hasRemaining
+                }
+                WireFormat.PRIVATE_MESSAGE -> {
+                    val privReader = TlsReader(message.payload)
+                    val priv = PrivateMessage.decodeTls(privReader)
+                    if (privReader.hasRemaining || priv.contentType != ContentType.COMMIT) return@runCatching false
+                    if (priorState != null) {
+                        val beforeGroup = MlsGroup.restore(priorState)
+                        val senderData = PrivateMessageCodec.openSenderData(priv, priorState.epochSecrets.senderDataSecret)
+                        val secretTree = SecretTree(priorState.encryptionSecret, beforeGroup.view().leafCount)
+                        val keyNonce = secretTree.handshakeKeyNonceForGeneration(senderData.leafIndex, senderData.generation)
+                        val opened = PrivateMessageCodec.openContent(priv, senderData, keyNonce)
+                        opened.content.commit()
+                    }
+                    true
+                }
+                else -> false
+            }
+        }.getOrDefault(false)
+    }
+
+    /**
      * Decodes [framedCommitBytes] against [priorState] (supporting both remote inbound commits and
      * locally authored commits where `MlsGroup.processFramedCommit` refuses `ownLeafIndex`) and
      * returns the lowercase hex identities of every member touched by a [Proposal.Remove],
