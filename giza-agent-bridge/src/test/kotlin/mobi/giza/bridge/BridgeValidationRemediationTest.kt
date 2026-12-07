@@ -2374,6 +2374,54 @@ class BridgeValidationRemediationTest {
                         "Outbox recovery copy must remain retained until cold-restarted duplicate shard barriers succeed",
                     )
 
+                    // GPT-P1 / Kimi-P1 #1 (Round 6): enqueue a SECOND non-duplicate message targeting
+                    // the SAME already-existing room while the startup historyDir barrier is STILL failed.
+                    // The regular append MUST honor the pending startup barrier instead of deleting its outbox row!
+                    val groupEv2 = NostrSignerInternal(KeyPair()).sign(
+                        EventTemplate<Event>(
+                            createdAt = now + 1,
+                            kind = GroupEvent.KIND,
+                            tags = arrayOf(arrayOf("h", roomId)),
+                            content = "cold-restart-barrier-second-append",
+                        ),
+                    )
+                    val historyMsg2 = BridgeStoredMessage(
+                        roomId = roomId,
+                        routingId = roomId,
+                        isDm = false,
+                        eventId = "9a".padEnd(64, 'a'),
+                        senderPubkey = sender,
+                        createdAt = now + 1,
+                        text = "cold-restart-second-non-duplicate",
+                    )
+                    engine2.stateStore.enqueuePendingPublish(
+                        StoredOutboundPublish(
+                            eventId = groupEv2.id,
+                            eventJson = groupEv2.toJson(),
+                            relays = listOf("wss://relay.example.com"),
+                            isProtocolEvent = false,
+                            outboundSchemaVersion = StoredOutboundPublish.OUTBOUND_SCHEMA_VERSION_CLASSIFIED,
+                            historyMessage = historyMsg2,
+                        ),
+                    )
+                    assertEquals(
+                        0,
+                        engine2.flushPendingPublishes(),
+                        "Non-duplicate append after startup barrier failure MUST also fail closed",
+                    )
+                    assertEquals(
+                        2,
+                        engine2.stateStore.pendingPublishes().size,
+                        "Both outbox rows must stay retained until pending startup historyDir barrier succeeds",
+                    )
+                    assertEquals(2, Files.readAllLines(shardPath).size)
+
+                    // Re-run while historyDir fsync STILL fails: second message already forced its line,
+                    // so retry MUST still fail closed WITHOUT appending a duplicate 3rd line!
+                    assertEquals(0, engine2.flushPendingPublishes())
+                    assertEquals(2, engine2.stateStore.pendingPublishes().size)
+                    assertEquals(2, Files.readAllLines(shardPath).size)
+
                     // Clear fsync fault and verify forced shard + historyDir + stateDir fsync BEFORE outbox removal.
                     failHistoryDirAfterMeta = false
                     val events = CopyOnWriteArrayList<String>()
@@ -2393,9 +2441,9 @@ class BridgeValidationRemediationTest {
                     }
 
                     val accepted = engine2.flushPendingPublishes()
-                    assertEquals(1, accepted)
-                    assertTrue(engine2.stateStore.pendingPublishes().isEmpty(), "Outbox row should clear after barrier succeeds")
-                    assertEquals(1, Files.readAllLines(shardPath).size, "Cold-restarted duplicate must not append duplicate line")
+                    assertEquals(2, accepted)
+                    assertTrue(engine2.stateStore.pendingPublishes().isEmpty(), "Outbox rows should clear after barrier succeeds")
+                    assertEquals(2, Files.readAllLines(shardPath).size, "Cold-restarted replay must not append duplicate lines")
 
                     val forcedIdx = events.indexOf("shard-forced")
                     val histSyncIdx = events.lastIndexOf("history-dir-fsync")
@@ -2506,6 +2554,139 @@ class BridgeValidationRemediationTest {
         } finally {
             BridgeDurableFiles.directoryFsyncImplForTest = previousImpl
             BridgeDurableFiles.onDirectoryFsyncedForTest = previousHook
+            dir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `Kimi-P1 2 - startup deletes crash-orphaned temp shards with strict fsync and fail-closed retry`() {
+        val dir = Files.createTempDirectory("giza-bridge-orphan-temp-cleanup-remediation")
+        val previousDirImpl = BridgeDurableFiles.directoryFsyncImplForTest
+        val previousDirHook = BridgeDurableFiles.onDirectoryFsyncedForTest
+        val previousDeleteImpl = BridgeMessageHistoryStore.deleteOrphanTempFileImplForTest
+        try {
+            val owner = KeyPair().pubKey.toHexKey()
+            val sender = KeyPair().pubKey.toHexKey()
+            val roomId = "92".padEnd(64, 'c')
+            val t0 = 1_970_000_000L
+            val historyDir = dir.resolve(BridgeMessageHistoryStore.HISTORY_DIR_NAME).normalize()
+
+            // Seed a durable control message in roomId's live shard.
+            val seedStore = BridgeMessageHistoryStore(
+                stateDir = dir,
+                ownerPubkey = owner,
+                nowSeconds = { t0 },
+            )
+            try {
+                assertTrue(
+                    seedStore.record(
+                        BridgeStoredMessage(
+                            roomId = roomId,
+                            routingId = roomId,
+                            isDm = false,
+                            eventId = "93".padEnd(64, 'd'),
+                            senderPubkey = sender,
+                            createdAt = t0,
+                            text = "unexpired-control-plaintext",
+                        ),
+                        nowEpochSec = t0,
+                    ),
+                )
+            } finally {
+                seedStore.close()
+            }
+
+            // Simulate crash-orphaned plaintext temp files left behind by atomicWriteDurable.
+            val orphanRoomTmp = historyDir.resolve(".room-$roomId.12345.tmp")
+            val orphanMetaTmp = historyDir.resolve(".meta.12345.tmp")
+            Files.writeString(
+                orphanRoomTmp,
+                """{"room_id":"$roomId","routing_id":"$roomId","is_dm":false,"event_id":"${"94".padEnd(64, 'e')}","sender_pubkey":"$sender","created_at":$t0,"text":"EXPIRED-CANARY-SECRET-PLAINTEXT","expires_at":${t0 + 1}}""" + "\n",
+            )
+            Files.writeString(orphanMetaTmp, """{"version":2,"owner_pubkey":"$owner"}""")
+
+            // Part A: Fault-injection retry & fail-closed behavior (unlink failure -> dir fsync failure -> recovery).
+            var failOrphanDelete = true
+            var failHistoryDirFsync = false
+            BridgeMessageHistoryStore.deleteOrphanTempFileImplForTest = { path ->
+                if (failOrphanDelete) {
+                    throw java.io.IOException("simulated-orphan-unlink-failure:${path.fileName}")
+                }
+                Files.deleteIfExists(path)
+            }
+            BridgeDurableFiles.directoryFsyncImplForTest = { targetDir ->
+                if (failHistoryDirFsync && targetDir.normalize() == historyDir) {
+                    throw java.io.IOException("simulated-orphan-dir-fsync-failure")
+                }
+            }
+
+            val store1 = BridgeMessageHistoryStore(
+                stateDir = dir,
+                ownerPubkey = owner,
+                nowSeconds = { t0 + 10L },
+            )
+            try {
+                assertTrue(Files.exists(orphanRoomTmp), "Simulated unlink failure leaves orphan temp shard on disk")
+                assertFailsWith<java.io.IOException>("close() must fail closed while orphan temp shard remains pending deletion") {
+                    store1.close()
+                }
+
+                // Clear unlink fault, keep historyDir fsync failing: files unlink, yet barrier & close() still fail closed!
+                failOrphanDelete = false
+                failHistoryDirFsync = true
+                assertFailsWith<java.io.IOException> {
+                    store1.flushPendingCompactions(nowEpochSec = t0 + 10L)
+                }
+                assertFalse(Files.exists(orphanRoomTmp))
+                assertFalse(Files.exists(orphanMetaTmp))
+                assertFailsWith<java.io.IOException>("close() must still fail closed while orphan delete historyDir fsync fails") {
+                    store1.close()
+                }
+
+                // Clear fsync fault: retry strictly fsyncs historyDir, close() succeeds, expired canary is gone, control survives!
+                val syncedDirs = CopyOnWriteArrayList<Path>()
+                BridgeDurableFiles.onDirectoryFsyncedForTest = { d -> syncedDirs.add(d.normalize()) }
+                failHistoryDirFsync = false
+                store1.flushPendingCompactions(nowEpochSec = t0 + 10L)
+                assertTrue(historyDir in syncedDirs, "Recovery must strictly fsync historyDir: $syncedDirs")
+                store1.close()
+            } finally {
+                failOrphanDelete = false
+                failHistoryDirFsync = false
+                BridgeMessageHistoryStore.deleteOrphanTempFileImplForTest = previousDeleteImpl
+                runCatching { store1.close() }
+            }
+
+            // Part B: Clean cold restart immediately purges any newly orphaned temp shard with strict historyDir fsync.
+            val orphanRoomTmp2 = historyDir.resolve(".room-$roomId.99999.tmp")
+            Files.writeString(orphanRoomTmp2, "EXPIRED-CANARY-CLEAN-RESTART\n")
+            val startupSyncedDirs = CopyOnWriteArrayList<Path>()
+            BridgeDurableFiles.onDirectoryFsyncedForTest = { d -> startupSyncedDirs.add(d.normalize()) }
+
+            val store2 = BridgeMessageHistoryStore(
+                stateDir = dir,
+                ownerPubkey = owner,
+                nowSeconds = { t0 + 10L },
+            )
+            try {
+                assertFalse(Files.exists(orphanRoomTmp2), "Startup must delete orphaned temp shard")
+                assertTrue(historyDir in startupSyncedDirs, "Startup orphan cleanup must strictly fsync historyDir")
+                val filesAfter = Files.list(historyDir).use { it.toList() }
+                assertTrue(filesAfter.none { it.fileName.toString().endsWith(".tmp") })
+                val allText = filesAfter.filter { Files.isRegularFile(it) }.joinToString("\n") { Files.readString(it) }
+                assertFalse("EXPIRED-CANARY-SECRET-PLAINTEXT" in allText)
+                assertFalse("EXPIRED-CANARY-CLEAN-RESTART" in allText)
+                assertTrue("unexpired-control-plaintext" in allText)
+                val queried = store2.query(roomId = roomId, nowEpochSec = t0 + 10L)
+                assertEquals(listOf("unexpired-control-plaintext"), queried.messages.map { it.text })
+                store2.close()
+            } finally {
+                runCatching { store2.close() }
+            }
+        } finally {
+            BridgeMessageHistoryStore.deleteOrphanTempFileImplForTest = previousDeleteImpl
+            BridgeDurableFiles.directoryFsyncImplForTest = previousDirImpl
+            BridgeDurableFiles.onDirectoryFsyncedForTest = previousDirHook
             dir.toFile().deleteRecursively()
         }
     }
