@@ -1516,4 +1516,64 @@ class AppRelaySecurityJvmTest {
         )
         client2.close()
     }
+
+    @Test
+    fun `M3 - ordinary close unblocks a sendMESSAGE genuinely suspended on a full SUSPEND-bounded outgoing channel`(): Unit = runBlocking {
+        // Bounded outgoing channel with capacity = 0 (rendezvous / SUSPEND) so sendMESSAGE
+        // genuinely suspends inside sendMutex waiting for the relay writer to drain.
+        val blockedOutgoing = Channel<Frame>(capacity = Channel.RENDEZVOUS)
+        val incomingCh = Channel<Frame>(Channel.UNLIMITED)
+        val job = Job()
+        val saturatedSession = object : WebSocketSession {
+            override val coroutineContext: CoroutineContext = job + Dispatchers.Unconfined
+            override val incoming: ReceiveChannel<Frame> = incomingCh
+            override val outgoing: SendChannel<Frame> = blockedOutgoing
+            override val extensions: List<WebSocketExtension<*>> = emptyList()
+            override var masking: Boolean = false
+            override var maxFrameSize: Long = Long.MAX_VALUE
+            override suspend fun flush() = Unit
+
+            @Deprecated(
+                "Use cancel() instead.",
+                ReplaceWith("cancel()", "kotlinx.coroutines.cancel"),
+                level = DeprecationLevel.ERROR,
+            )
+            override fun terminate() {
+                job.cancel()
+                incomingCh.close()
+                blockedOutgoing.close()
+            }
+        }
+
+        val client = NostrSocketClientImpl(
+            wssUrl = "wss://saturated-close.example.com",
+            httpClient = HttpClient { install(WebSockets) },
+            incomingCompressionEnabled = false,
+        ).apply {
+            sessionOpenerForTest = { saturatedSession }
+        }
+
+        client.ensureSocketConnectionOrThrow()
+        val sendStarted = CompletableDeferred<Unit>()
+        val wedgedSend = async(Dispatchers.Default) {
+            sendStarted.complete(Unit)
+            runCatching {
+                client.sendMESSAGE("""["EVENT",{"id":"stuck"}]""", ensureSessionBeforeSend = false)
+            }
+        }
+        withTimeout(1_000) { sendStarted.await() }
+        // Give sendMESSAGE time to acquire sendMutex and park on blockedOutgoing.send(...).
+        delay(50)
+        assertFalse(wedgedSend.isCompleted, "sendMESSAGE should be genuinely suspended on full outgoing channel")
+
+        // Ordinary close() (as called by RelayPool.reconnectAll()) MUST NOT wedge behind sendMutex:
+        // after CLOSE_SEND_BARRIER_TIMEOUT_MS it force-cancels the saturated session, unblocking both
+        // wedgedSend and close() promptly.
+        withTimeout(3_000) {
+            client.close()
+        }
+        val sendOutcome = withTimeout(1_000) { wedgedSend.await() }
+        assertTrue(sendOutcome.isFailure, "Suspended sendMESSAGE must abort when close() force-cancels the saturated session")
+        assertFalse(client.isSessionActiveForTest())
+    }
 }

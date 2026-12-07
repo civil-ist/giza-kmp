@@ -451,8 +451,8 @@ class MarmotEngine(
             .getOrNull()
             ?: return
 
-        withStateTransitionLock {
-            val group = groupFor(obligation.groupId) ?: return@withStateTransitionLock
+        val matchesLivePending = withStateTransitionLock {
+            val group = groupFor(obligation.groupId) ?: return@withStateTransitionLock false
             val liveContextBytes = group.saveState().groupContext.toTlsBytes()
             val pendingContextBytes = obligation.pendingState.groupContext.toTlsBytes()
             if (liveContextBytes.contentEquals(pendingContextBytes)) {
@@ -462,10 +462,15 @@ class MarmotEngine(
                     sourceEpoch = obligation.priorState.groupContext.epoch,
                     preState = obligation.priorState,
                 )
+                true
+            } else {
+                false
             }
         }
 
-        applyConfirmedCommitSideEffects(obligation)
+        // Only consume the group-keyed in-memory follow-up when live state still matches this
+        // commit's pendingState so a stale replay cannot steal a newer commit's follow-up.
+        applyConfirmedCommitSideEffects(obligation, consumeFollowUp = matchesLivePending)
     }
 
     /**
@@ -569,7 +574,10 @@ class MarmotEngine(
         return outcome
     }
 
-    private suspend fun applyConfirmedCommitSideEffects(obligation: MarmotPublishObligation) {
+    private suspend fun applyConfirmedCommitSideEffects(
+        obligation: MarmotPublishObligation,
+        consumeFollowUp: Boolean = true,
+    ) {
         // The room follows the state it just gained -- a member removed, a group
         // disbanded -- without a caption for what this device asked for itself,
         // which was written when it asked. A disband that has a step left takes it.
@@ -593,8 +601,10 @@ class MarmotEngine(
             commitMembershipDelta = commitMembershipDelta,
         )
         database.marmotOutboundDao().continueDisband(localChatRoom)
-        takeFollowUp(obligation.groupId)?.let { step ->
-            runCatching { step() }.onFailure { logger.w("The step after ${obligation.groupId.take(8)}…'s commit failed: ${it.message}") }
+        if (consumeFollowUp) {
+            takeFollowUp(obligation.groupId)?.let { step ->
+                runCatching { step() }.onFailure { logger.w("The step after ${obligation.groupId.take(8)}…'s commit failed: ${it.message}") }
+            }
         }
     }
 

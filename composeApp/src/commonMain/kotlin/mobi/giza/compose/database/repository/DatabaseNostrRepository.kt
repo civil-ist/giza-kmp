@@ -834,10 +834,16 @@ class DatabaseNostrRepository(
             return CommitInstallState.INSTALLED to marmotCommitResult
         }
 
-        // 2. Always check and resolve a still-pending gate obligation BEFORE consulting a legacy
-        //    accepted receipt or `viewedAt`. Schema 58 wrote accepted receipts before calling
-        //    `confirmPublished`, so a crash in that window can leave BOTH an accepted receipt
-        //    AND a pending obligation while live MLS state is still at `priorState`.
+        // 2. Permanent supersession (`deletedAt != null`) MUST be checked BEFORE any legacy
+        //    receipt fallback so a schema-58 crash that left an accepted receipt without
+        //    installation can never resurrect an already-superseded commit on a later echo.
+        if (marmotCommitResult.deletedAt != null) {
+            markCommitSupersededLocked(marmotCommitResult, announceIfNewlySuperseded = false)
+            return CommitInstallState.SUPERSEDED to marmotCommitResult
+        }
+
+        // 3. Always check and resolve a still-pending gate obligation BEFORE consulting
+        //    retained-snapshot recovery or legacy receipt evidence.
         val obligationId = marmotCommitResult.obligationId
         if (obligationId != null) {
             val pendingBytes = database.marmotEngine.pendingObligationBytes(obligationId)
@@ -863,48 +869,41 @@ class DatabaseNostrRepository(
                     ?: marmotCommitResult
                 return CommitInstallState.INSTALLED to refreshed
             }
+
+            // 4. Retained-snapshot recovery (`rejectedObligationBytes != null` with
+            //    `confirmedAt == null`) MUST run BEFORE receipt-only legacy evidence so a
+            //    superseded or rejected commit with a stale legacy receipt still checks live
+            //    GroupContext instead of bypassing installation.
+            if (marmotCommitResult.rejectedObligationBytes != null) {
+                val outcome = database.marmotEngine.recoverRejectedCommit(
+                    marmotCommitResult.rejectedObligationBytes
+                )
+                if (outcome == mobi.giza.compose.managers.MarmotEngine.CommitApplyOutcome.NOT_APPLICABLE) {
+                    val refreshed = database.marmotCommitResultDao().getMarmotCommitRequestById(nostrEventId)
+                        ?: marmotCommitResult
+                    markCommitSupersededLocked(refreshed, announceIfNewlySuperseded = true)
+                    return CommitInstallState.SUPERSEDED to refreshed
+                }
+                val refreshed = database.marmotCommitResultDao().getMarmotCommitRequestById(nostrEventId)
+                    ?: marmotCommitResult
+                return CommitInstallState.INSTALLED to refreshed
+            }
         }
 
-        // 3. No pending obligation remains: check legacy durable confirmation evidence (`viewedAt`
-        //    or accepted receipt) BEFORE `rejectedObligationBytes` / `deletedAt` so a Welcome
-        //    retry for an already-accepted commit never gets misclassified as superseded after a
-        //    subsequent commit validly advances the group epoch (M9/M10).
+        // 5. Receipt-only legacy fallback: only reachable for a genuinely pre-upgrade (schema 58)
+        //    commit that already resolved and cleared its gate obligation prior to upgrade (no
+        //    confirmedAt, no deletedAt, no pending obligation, no retained snapshot).
         val alreadyConfirmedLegacy = marmotCommitResult.viewedAt != null ||
             database.broadcastNostrEventReceiptDao().hasAcceptedReceiptForEvent(nostrEventId)
         if (alreadyConfirmedLegacy) {
-            if (marmotCommitResult.rejectedObligationBytes != null) {
-                database.marmotEngine.replayConfirmedSideEffects(
-                    marmotCommitResult.rejectedObligationBytes
-                )
-            }
             return CommitInstallState.INSTALLED to marmotCommitResult
         }
 
-        // 4. If previously marked superseded, re-run superseded follow-through idempotently
-        //    (without duplicating the room announcement) so a crash mid-markCommitSupersededLocked
-        //    still finishes flipping remaining broadcast rows to REJECTED and scrubbing snapshots.
-        if (marmotCommitResult.deletedAt != null) {
-            markCommitSupersededLocked(marmotCommitResult, announceIfNewlySuperseded = false)
-            return CommitInstallState.SUPERSEDED to marmotCommitResult
-        }
-
-        // 5. No pending obligation and not confirmed: attempt exact-echo recovery from
-        //    `rejectedObligationBytes`, or mark permanently superseded on `NOT_APPLICABLE`.
+        // 6. No confirmation marker, no pending obligation, no snapshot, and no legacy receipt:
+        //    mark permanently superseded if this commit was gated by an obligation.
         if (obligationId != null) {
-            val outcome = if (marmotCommitResult.rejectedObligationBytes != null) {
-                database.marmotEngine.recoverRejectedCommit(marmotCommitResult.rejectedObligationBytes)
-            } else {
-                mobi.giza.compose.managers.MarmotEngine.CommitApplyOutcome.NOT_APPLICABLE
-            }
-            if (outcome == mobi.giza.compose.managers.MarmotEngine.CommitApplyOutcome.NOT_APPLICABLE) {
-                val refreshed = database.marmotCommitResultDao().getMarmotCommitRequestById(nostrEventId)
-                    ?: marmotCommitResult
-                markCommitSupersededLocked(refreshed, announceIfNewlySuperseded = true)
-                return CommitInstallState.SUPERSEDED to refreshed
-            }
-            val refreshed = database.marmotCommitResultDao().getMarmotCommitRequestById(nostrEventId)
-                ?: marmotCommitResult
-            return CommitInstallState.INSTALLED to refreshed
+            markCommitSupersededLocked(marmotCommitResult, announceIfNewlySuperseded = true)
+            return CommitInstallState.SUPERSEDED to marmotCommitResult
         }
         return CommitInstallState.INSTALLED to marmotCommitResult
     }

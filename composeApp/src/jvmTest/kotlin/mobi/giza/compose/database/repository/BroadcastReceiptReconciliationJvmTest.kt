@@ -1314,4 +1314,120 @@ class BroadcastReceiptReconciliationJvmTest {
         assertNull(database.marmotCommitResultDao().getMarmotCommitRequestById(commitA.id)?.rejectedObligationBytes)
         assertNotNull(database.marmotCommitResultDao().getMarmotCommitRequestById(commitA.id)?.viewedAt)
     }
+
+    @Test
+    fun `M9 - legacy schema-58 receipt never resurrects a superseded commit on later echo and stale replay preserves newer follow-up`(): Unit = runBlocking {
+        val chatRepository = DatabaseChatRepository(database, CoroutineScope(Dispatchers.Default))
+        val alice = KeyPair()
+        val alicePub = alice.pubKey.toHexKey()
+        val mlsRoomId = SharedKeyDerivation.marmotGroupId("02" + KeyPair().pubKey.toHexKey())
+
+        suspend fun seedMemberProfile(pub: String) {
+            val evId = pub.take(32).padEnd(64, 'c')
+            database.nostrEventDao().upsert(
+                NostrEvent(id = evId, pubKey = pub, kind = 0, tags = emptyArray(), content = "{}", sig = "0".repeat(128))
+            )
+            database.profileDao().upsert(Profile(publicKey = pub, userName = pub.take(8), nostrEventId = evId))
+        }
+        suspend fun makePeerPackage(peer: KeyPair): MarmotKeyPackage {
+            val pub = peer.pubKey.toHexKey()
+            seedMemberProfile(pub)
+            val kp = CurrentProfileGroupFactory.createKeyPackage(NostrSignerInternal(peer)).keyPackage
+            return MarmotKeyPackage(
+                id = pub,
+                publicKey = pub,
+                tlsEncodedMarmotKeyPackage = kp.toTlsBytes(),
+                profile = MarmotProfile.CURRENT.wireName,
+            )
+        }
+
+        seedMemberProfile(alicePub)
+        assertIs<MarmotGroupCreation.Outcome.Created>(
+            MarmotGroupCreation.create(
+                database = database,
+                chatRepository = chatRepository,
+                groupId = mlsRoomId,
+                name = "m9-no-resurrect-room",
+                purpose = "Test Round 4 P1 #2 and follow-up preservation",
+                adminPublicKeys = setOf(alicePub),
+                minimumAdmins = null,
+                userPublicKey = alicePub,
+                keyPair = alice,
+                profile = MarmotProfile.CURRENT,
+            )
+        )
+        val bob = KeyPair()
+        chatRepository.inviteMember(database.chatRoomDao().findChatRoomById(mlsRoomId)!!, bob.pubKey.toHexKey(), makePeerPackage(bob))
+        val routingId = database.marmotRoutingDao().activeRoutingIdFor(mlsRoomId)
+
+        // 1. Stage commit A (invites Charlie, epoch 1 -> 2) and seed a legacy schema-58 accepted
+        //    receipt without installation (confirmedAt == null, live group still at epoch 1).
+        val charlie = KeyPair()
+        val charliePub = charlie.pubKey.toHexKey()
+        chatRepository.inviteMember(database.chatRoomDao().findChatRoomById(mlsRoomId)!!, charliePub, makePeerPackage(charlie))
+        val commitA = database.nostrEventDao()
+            .getMLSGroupEvents(since = Instant.fromEpochSeconds(0), limit = 20)
+            .filter { it.kind == GroupEvent.KIND }
+            .single { ev ->
+                database.marmotCommitResultDao().getMarmotCommitRequestById(ev.id)?.peerKeyPackageEventId == charliePub
+            }
+        val reqA = database.broadcastNostrEventRequestDao().getBroadcastNostrEventRequestsByNostrEventId(commitA.id).first()
+        database.broadcastNostrEventReceiptDao().upsert(
+            BroadcastNostrEventReceipt(
+                nostrEventId = commitA.id,
+                unsignedNostrEventId = reqA.unsignedNostrEventId,
+                isAccepted = true,
+                relayURL = reqA.relayURL,
+            )
+        )
+
+        // Advance live state onto another branch B (invites Dave) BEFORE A's upgraded OK arrives.
+        val dave = KeyPair()
+        val davePub = dave.pubKey.toHexKey()
+        val stagedB = database.marmotEngine.groupManager.stageAddMember(routingId, makePeerPackage(dave).tlsEncodedMarmotKeyPackage)
+        database.marmotEngine.groupManager.installState(routingId, stagedB.pendingState)
+        assertTrue(davePub in database.marmotEngine.groupManager.getGroup(routingId)!!.currentMemberIdentities())
+
+        // First upgraded OK for A: resolves pending obligation -> NOT_APPLICABLE -> marks A superseded (deletedAt != null).
+        val welcomesBefore = database.giftWrapPayloadDao().getAllGiftWrapUnsigned().count { it.chatRoomId == mlsRoomId && it.kind == 444 }
+        repository.broadcastProcessed(reqA, BroadcastStatus.PUBLISHED)
+        assertEquals(BroadcastStatus.REJECTED, database.broadcastNostrEventRequestDao().getBroadcastNostrEventRequestById(reqA.id)?.status)
+        assertNotNull(database.marmotCommitResultDao().getMarmotCommitRequestById(commitA.id)?.deletedAt)
+
+        // Subsequent exact relay echo of A MUST hit deletedAt BEFORE the legacy accepted receipt
+        // and stay REJECTED with no Welcome delivered!
+        repository.saveNostrEvent(
+            nostrEvent = commitA,
+            relayURL = reqA.relayURL,
+            synchronizationRelayURLs = listOf(reqA.relayURL),
+            level = 0,
+            activeKeyPair = alice,
+        )
+        assertEquals(
+            BroadcastStatus.REJECTED,
+            database.broadcastNostrEventRequestDao().getBroadcastNostrEventRequestById(reqA.id)?.status,
+            "Legacy accepted receipt must NEVER resurrect an already-superseded commit on exact echo",
+        )
+        assertEquals(
+            welcomesBefore,
+            database.giftWrapPayloadDao().getAllGiftWrapUnsigned().count { it.chatRoomId == mlsRoomId && it.kind == 444 },
+            "Superseded commit A must NOT queue Charlie's Welcome on later echo",
+        )
+
+        // 2. Verify stale confirmed side-effect replay does NOT consume a newer commit's follow-up.
+        var newerFollowUpRan = false
+        database.marmotEngine.afterConfirmed(routingId) { newerFollowUpRan = true }
+        val staleObligationBytes = database.marmotEngine.gate.prepare(
+            groupId = routingId,
+            staged = stagedB,
+            outboundBytes = stagedB.result.framedCommitBytes,
+            recipientScope = listOf(reqA.relayURL),
+        ).encodeTls()
+        // Advance group one more epoch so liveState != stagedB.pendingState.
+        val erin = KeyPair()
+        val stagedC = database.marmotEngine.groupManager.stageAddMember(routingId, makePeerPackage(erin).tlsEncodedMarmotKeyPackage)
+        database.marmotEngine.groupManager.installState(routingId, stagedC.pendingState)
+        database.marmotEngine.replayConfirmedSideEffects(staleObligationBytes)
+        assertFalse(newerFollowUpRan, "Stale confirmed replay at an older epoch must NOT consume a newer commit's follow-up")
+    }
 }

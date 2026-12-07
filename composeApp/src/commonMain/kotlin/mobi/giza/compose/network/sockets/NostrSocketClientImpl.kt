@@ -17,6 +17,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -26,6 +27,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
 import mobi.giza.compose.nostr.RelayUrlSecurity
 import okio.Buffer
@@ -81,6 +83,13 @@ internal class NostrSocketClientImpl(
 
         /** Above this character length, log a compact summary rather than allocating chunked log strings. */
         private const val MAX_LOGGED_FRAME_CHARS: Int = 64_000
+
+        /**
+         * Maximum time [close] waits for an in-flight [sendMESSAGE] holding [sendMutex] (or a
+         * graceful WebSocket close handshake) before force-cancelling the captured session's
+         * outgoing channel to unblock teardown and [RelayPool.reconnectAll].
+         */
+        private const val CLOSE_SEND_BARRIER_TIMEOUT_MS: Long = 250L
     }
 
     /** Outcome of a connect attempt, so the caller can tell a first connect from a repair. */
@@ -111,6 +120,8 @@ internal class NostrSocketClientImpl(
     private val lifecycleMutex = Mutex()
     private val wsMutex = Mutex()
     private val sendMutex = Mutex()
+    @Volatile
+    private var activeSendJob: Job? = null
     @Volatile
     private var wsSession: WebSocketSession? = null
     private var wsReceiverJob: Job? = null
@@ -149,10 +160,11 @@ internal class NostrSocketClientImpl(
         retiredByPool = true
         closedByClient = true
         autoReconnect = false
-        // Synchronously close outgoing and cancel any live session / reconnect so an in-flight
-        // send cannot enqueue or emit a frame to a removed relay even before async close() runs.
+        // Synchronously abort any in-flight send, close outgoing, and cancel any live session /
+        // reconnect so a removed relay cannot enqueue or emit a frame even before async close() runs.
         val cause = CancellationException("Relay $socketUrl was removed from pool")
         reconnectJob?.cancel()
+        activeSendJob?.cancel(cause)
         wsSession?.let { session ->
             runCatching { session.outgoing.close(cause) }
             session.cancel(cause)
@@ -629,10 +641,26 @@ internal class NostrSocketClientImpl(
             captured.reconnectJob?.cancel()
             captured.receiverJob?.cancel()
             captured.dispatcherJob?.cancel()
-            // Barrier against any sendMESSAGE currently holding sendMutex on the old session
-            // without preempting the graceful CloseReason frame sent in finally below.
+            // Bounded barrier against any in-flight sendMESSAGE holding sendMutex.
+            // If an active send is parked on a full SUSPEND-bounded outgoing channel, close
+            // outgoing and cancel the captured session on timeout so close() and
+            // RelayPool.reconnectAll() can never deadlock, then finish acquiring the barrier.
+            var sessionForceCancelled = false
             withContext(NonCancellable) {
-                sendMutex.withLock {}
+                val acquiredQuickly = withTimeoutOrNull(CLOSE_SEND_BARRIER_TIMEOUT_MS) {
+                    sendMutex.withLock {}
+                    true
+                } != null
+                if (!acquiredQuickly) {
+                    sessionForceCancelled = true
+                    val cause = CancellationException("Closed by client while send queue was saturated.")
+                    activeSendJob?.cancel(cause)
+                    captured.session?.let { session ->
+                        runCatching { session.outgoing.close(cause) }
+                        session.cancel(cause)
+                    }
+                    sendMutex.withLock {}
+                }
             }
 
             withContext(NonCancellable) {
@@ -649,13 +677,25 @@ internal class NostrSocketClientImpl(
                 captured.dispatcherJob?.join()
             } finally {
                 withContext(NonCancellable) {
-                    runCatching {
-                        captured.session?.close(
-                            reason = CloseReason(
-                                code = CloseReason.Codes.NORMAL,
-                                message = "Closed by client.",
-                            ),
-                        )
+                    if (!sessionForceCancelled) {
+                        captured.session?.let { session ->
+                            val closedGracefully = withTimeoutOrNull(CLOSE_SEND_BARRIER_TIMEOUT_MS) {
+                                runCatching {
+                                    session.close(
+                                        reason = CloseReason(
+                                            code = CloseReason.Codes.NORMAL,
+                                            message = "Closed by client.",
+                                        ),
+                                    )
+                                }
+                                true
+                            } != null
+                            if (!closedGracefully) {
+                                val cause = CancellationException("Closed by client (graceful close timed out).")
+                                runCatching { session.outgoing.close(cause) }
+                                session.cancel(cause)
+                            }
+                        }
                     }
                 }
             }
@@ -763,19 +803,28 @@ internal class NostrSocketClientImpl(
                 logger.w { "Dropping a send to $socketUrl: no session" }
                 return
             }
+            val childSendJob = Job(currentCoroutineContext()[Job])
+            activeSendJob = childSendJob
             try {
-                session.send(Frame.Text(text = text))
+                withContext(childSendJob) {
+                    session.send(Frame.Text(text = text))
+                }
             } catch (t: Throwable) {
-                if (retiredByPool) {
-                    if (ensureSessionBeforeSend) {
-                        throw mobi.giza.compose.exceptions.NetworkException(
-                            message = "Relay $socketUrl was removed from pool",
-                            cause = t,
-                        )
-                    }
-                    return
+                if (t is CancellationException && !currentCoroutineContext().isActive) {
+                    throw t
+                }
+                if (retiredByPool || closedByClient) {
+                    throw mobi.giza.compose.exceptions.NetworkException(
+                        message = "Relay $socketUrl was closed while sending",
+                        cause = t,
+                    )
                 }
                 throw t
+            } finally {
+                if (activeSendJob === childSendJob) {
+                    activeSendJob = null
+                }
+                childSendJob.cancel()
             }
         }
     }
