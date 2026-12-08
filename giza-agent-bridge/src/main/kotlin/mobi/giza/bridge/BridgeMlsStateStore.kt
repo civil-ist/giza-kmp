@@ -288,8 +288,14 @@ class BridgeMlsStateStore(
             }.values.toList()
 
             val mergedPrompts = LinkedHashMap<String, StoredApprovalPrompt>().apply {
-                for (p in state.approvalPrompts) put(p.promptEventId.lowercase(), p)
-                for (p in deliveryState.approvalPrompts) put(p.promptEventId.lowercase(), p)
+                for (p in state.approvalPrompts) {
+                    val clamped = clampPromptExpiry(p)
+                    put(clamped.promptEventId.lowercase(), clamped)
+                }
+                for (p in deliveryState.approvalPrompts) {
+                    val clamped = clampPromptExpiry(p)
+                    put(clamped.promptEventId.lowercase(), clamped)
+                }
             }.values.toList()
 
             val embeddedExpiryByPromptId = state.pendingPublishes
@@ -336,6 +342,10 @@ class BridgeMlsStateStore(
             if (hasLegacyOutbox) {
                 runCatching { Files.deleteIfExists(legacyOutboxFile) }
             }
+        }
+        val clampedExisting = deliveryState.approvalPrompts.map(::clampPromptExpiry)
+        if (clampedExisting != deliveryState.approvalPrompts) {
+            commitDeliveryState(deliveryState.copy(approvalPrompts = clampedExisting))
         }
         backfillSettledApprovalTombstones()
         reconcilePendingOutboundApprovalPrompts()
@@ -464,6 +474,15 @@ class BridgeMlsStateStore(
         }
     }
 
+    private fun clampPromptExpiry(prompt: StoredApprovalPrompt): StoredApprovalPrompt {
+        val maxExpiry = if (prompt.createdAt >= Long.MAX_VALUE - MAX_SETTLED_TOMBSTONE_RETENTION_SECONDS) {
+            Long.MAX_VALUE - 1L
+        } else {
+            prompt.createdAt + MAX_SETTLED_TOMBSTONE_RETENTION_SECONDS
+        }
+        return if (prompt.expiresAt > maxExpiry) prompt.copy(expiresAt = maxExpiry) else prompt
+    }
+
     private fun boundedTombstoneExpiry(
         candidateExpiry: Long?,
         fallbackBaseSec: Long,
@@ -533,7 +552,7 @@ class BridgeMlsStateStore(
         val existingIds = deliveryState.approvalPrompts.mapTo(HashSet()) { it.promptEventId.lowercase() }
         val missing = rowsWithPrompts
             .filter { it.outboundSchemaVersion >= StoredOutboundPublish.OUTBOUND_SCHEMA_VERSION_CLASSIFIED }
-            .mapNotNull { it.approvalPrompt }
+            .mapNotNull { it.approvalPrompt?.let(::clampPromptExpiry) }
             .filter { prompt ->
                 val id = prompt.promptEventId.lowercase()
                 id !in settledIds && id !in legacyUnclassifiedPromptIds && id !in existingIds && now < prompt.expiresAt
@@ -1066,18 +1085,19 @@ class BridgeMlsStateStore(
     }
 
     fun saveApprovalPrompt(prompt: StoredApprovalPrompt, nowEpochSec: Long = TimeUtils.now()) {
-        if (!prompt.settled && isApprovalPromptSettled(prompt.promptEventId)) {
-            logger.w("Refusing to reopen already-settled approval prompt ${prompt.promptEventId.take(8)}…")
+        val clampedPrompt = clampPromptExpiry(prompt)
+        if (!clampedPrompt.settled && isApprovalPromptSettled(clampedPrompt.promptEventId)) {
+            logger.w("Refusing to reopen already-settled approval prompt ${clampedPrompt.promptEventId.take(8)}…")
             return
         }
         val withoutDup = deliveryState.approvalPrompts.filterNot {
-            it.promptEventId.equals(prompt.promptEventId, ignoreCase = true)
-        } + prompt
+            it.promptEventId.equals(clampedPrompt.promptEventId, ignoreCase = true)
+        } + clampedPrompt
         val trimmed = trimApprovalPrompts(withoutDup, nowEpochSec)
-        val nextTombstones = if (prompt.settled) {
-            val boundedExp = boundedTombstoneExpiry(prompt.expiresAt, prompt.createdAt, nowEpochSec)
+        val nextTombstones = if (clampedPrompt.settled) {
+            val boundedExp = boundedTombstoneExpiry(clampedPrompt.expiresAt, clampedPrompt.createdAt, nowEpochSec)
             pruneSettledApprovalTombstones(
-                deliveryState.settledApprovalTombstones + (prompt.promptEventId.lowercase() to boundedExp),
+                deliveryState.settledApprovalTombstones + (clampedPrompt.promptEventId.lowercase() to boundedExp),
                 nowEpochSec,
             )
         } else {
@@ -1103,7 +1123,8 @@ class BridgeMlsStateStore(
         prompt: StoredApprovalPrompt,
         nowEpochSec: Long = TimeUtils.now(),
     ) {
-        val idLower = prompt.promptEventId.lowercase()
+        val clampedPrompt = clampPromptExpiry(prompt)
+        val idLower = clampedPrompt.promptEventId.lowercase()
         if (isApprovalPromptSettled(idLower)) {
             clearPendingOutboundApprovalPrompts(setOf(idLower))
             return
@@ -1111,10 +1132,10 @@ class BridgeMlsStateStore(
         if (deliveryState.approvalPrompts.any { it.promptEventId.equals(idLower, ignoreCase = true) }) {
             return
         }
-        if (nowEpochSec >= prompt.expiresAt) {
+        if (nowEpochSec >= clampedPrompt.expiresAt) {
             return
         }
-        saveApprovalPrompt(prompt, nowEpochSec = nowEpochSec)
+        saveApprovalPrompt(clampedPrompt, nowEpochSec = nowEpochSec)
     }
 
     fun approvalPrompts(): List<StoredApprovalPrompt> = deliveryState.approvalPrompts

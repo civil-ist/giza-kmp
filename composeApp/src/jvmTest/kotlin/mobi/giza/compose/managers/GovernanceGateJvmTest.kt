@@ -2588,4 +2588,86 @@ class GovernanceGateJvmTest {
                 "Carrier with spoofed inner MarmotAppEvent.pubKey != MLS sender leaf must fail extractAuthenticatedCommitBytes",
             )
         }
+
+    @Test
+    fun `Low-1 - sole legacy obligation whose outboundBytes validate cleanly is preserved when NostrEvent is missing`(): Unit =
+        runBlocking<Unit> {
+            governedRoom()
+            appIsAdmin()
+            val priorState = appGroup().saveState()
+            val preCommitExporterSecret = com.vitorpamplona.mls.group.MlsGroup.restore(
+                priorState,
+                com.vitorpamplona.marmot.groups.MarmotGroupPolicy,
+            ).exporterSecret()
+            val legacyId = com.vitorpamplona.marmot.protocolCore.MarmotPublishObligation.idFor(
+                preCommitExporterSecret,
+            )
+
+            val (proposal, signed) = appProposes { copy ->
+                copy.proposeAppDataUpdate(AdminPolicyV1.COMPONENT_ID, AdminPolicyV1.ofHex(listOf(userHex)).encode())
+            }
+            GovernanceManager.publish(db, proposal, signed)
+            val pending = assertNotNull(db.marmotEngine.gate.allPending().singleOrNull())
+            val commitRow = assertNotNull(db.marmotCommitResultDao().getMarmotCommitRequestById(proposal.commitEventId))
+            val validFramedBytes = commitRow.framedCommitBytes
+            assertTrue(validFramedBytes.isNotEmpty())
+            assertTrue(db.marmotEngine.discardRejected(pending.obligationId))
+
+            // Seed a sole legacy obligationId = idFor(preCommitExporterSecret) whose obligation.outboundBytes
+            // already contains VALID framedCommitBytes, while NostrEvent(commitRow.id) has been deleted/evicted.
+            val legacyValidObligation = com.vitorpamplona.marmot.protocolCore.MarmotPublishObligation(
+                obligationId = legacyId,
+                groupId = pending.groupId,
+                outboundBytes = validFramedBytes,
+                recipientScope = pending.recipientScope,
+                priorState = priorState,
+                pendingState = pending.pendingState,
+            )
+            val encodedSnapshot = legacyValidObligation.encodeTls()
+            db.marmotPublishObligationDao().upsert(
+                mobi.giza.compose.database.model.MarmotPublishObligation(
+                    obligationId = legacyId,
+                    bytes = encodedSnapshot,
+                ),
+            )
+            db.marmotCommitResultDao().upsert(
+                commitRow.copy(
+                    obligationId = legacyId,
+                    framedCommitBytes = ByteArray(0),
+                    rejectedObligationBytes = encodedSnapshot,
+                    confirmedAt = null,
+                    deletedAt = null,
+                ),
+            )
+            db.governanceProposalDao().upsert(
+                proposal.copy(stage = mobi.giza.compose.database.model.GovernanceProposalStage.PUBLISHED),
+            )
+            db.useWriterConnection { conn ->
+                conn.usePrepared("DELETE FROM NostrEvent WHERE id = ?") { stmt ->
+                    stmt.bindText(1, commitRow.id)
+                    stmt.step()
+                }
+            }
+
+            var followUpRan = false
+            db.marmotEngine.registerFollowUp(legacyId) { followUpRan = true }
+
+            // Cannot prove ownership without NostrEvent(commitRow.id), and must NOT fall through to
+            // destructive cleanup when outboundBytes already validate cleanly.
+            val sanitized = db.marmotEngine.sanitizeObligationForTest(
+                obligation = legacyValidObligation,
+                commitEventId = commitRow.id,
+                resolveFromGateOnUnrecoverable = true,
+            )
+            kotlin.test.assertNull(sanitized)
+            assertFalse(followUpRan)
+            val preservedRow = assertNotNull(db.marmotCommitResultDao().getMarmotCommitRequestById(commitRow.id))
+            kotlin.test.assertNull(preservedRow.deletedAt, "Preserved sole legacy row must not be marked deleted")
+            val preservedSnapshot = assertNotNull(preservedRow.rejectedObligationBytes)
+            assertTrue(preservedSnapshot.contentEquals(encodedSnapshot))
+            assertEquals(
+                mobi.giza.compose.database.model.GovernanceProposalStage.PUBLISHED,
+                db.governanceProposalDao().getById(proposal.id)?.stage,
+            )
+        }
 }

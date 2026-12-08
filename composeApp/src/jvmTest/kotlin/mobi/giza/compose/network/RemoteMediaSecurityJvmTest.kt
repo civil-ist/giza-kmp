@@ -913,4 +913,59 @@ class RemoteMediaSecurityJvmTest {
             RemoteMediaPolicy.clearNat64Prefixes()
         }
     }
+
+    @Test
+    fun `Low-2 - concurrent NAT64 snapshot transitions never expose torn prefix vs verified state`(): Unit = runBlocking {
+        try {
+            RemoteMediaPolicy.clearNat64Prefixes()
+            resetNat64RefreshStateForTest()
+
+            val prefixA = assertNotNull(RemoteMediaPolicy.parseNat64PrefixOrNull("2001:67c:2b0:aaaa::/96"))
+            val embeddedLoopbackA = "2001:67c:2b0:aaaa::127.0.0.1"
+            val done = java.util.concurrent.atomic.AtomicBoolean(false)
+            val failure = AtomicReference<Throwable?>(null)
+
+            val writer = launch(Dispatchers.IO) {
+                try {
+                    repeat(5_000) {
+                        RemoteMediaPolicy.setDetectedNat64Prefixes(listOf(prefixA), verifiedForCurrentNetwork = true)
+                        RemoteMediaPolicy.invalidateDetectedNat64Verification()
+                        RemoteMediaPolicy.clearNat64Prefixes()
+                    }
+                } catch (t: Throwable) {
+                    failure.compareAndSet(null, t)
+                } finally {
+                    done.set(true)
+                }
+            }
+
+            val readers = List(4) {
+                launch(Dispatchers.Default) {
+                    try {
+                        while (!done.get()) {
+                            // Under single-snapshot publication, whether prefixA is verified or cleared/invalidated,
+                            // an IPv6 literal with embedded loopback under prefixA must ALWAYS fail closed.
+                            assertTrue(
+                                RemoteMediaPolicy.isDisallowedOrUnverifiedRemoteMediaHost(embeddedLoopbackA),
+                                "Torn (prefixes, verified) state allowed NAT64-embedded loopback IPv6 literal",
+                            )
+                            assertNull(
+                                RemoteMediaPolicy.validateRemoteMediaUrlOrNull("https://[$embeddedLoopbackA]/img.png"),
+                                "validateRemoteMediaUrlOrNull allowed NAT64-embedded loopback during transition",
+                            )
+                        }
+                    } catch (t: Throwable) {
+                        failure.compareAndSet(null, t)
+                    }
+                }
+            }
+
+            writer.join()
+            readers.forEach { it.join() }
+            failure.get()?.let { throw it }
+        } finally {
+            resetNat64RefreshStateForTest()
+            RemoteMediaPolicy.clearNat64Prefixes()
+        }
+    }
 }

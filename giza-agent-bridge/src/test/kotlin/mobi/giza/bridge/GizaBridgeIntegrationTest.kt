@@ -1008,12 +1008,13 @@ class GizaBridgeIntegrationTest {
             assertNotNull(agentB.handleGiftWrap(buildGiftWrappedWelcome(kemal, agentB.pubkeyHex, addBoth.welcomeBytes!!, kp2.id, listOf("wss://relay.twentyone.ist"))))
 
             val threadRoot = "c".repeat(64)
+            val promptExpiry = TimeUtils.now() + 600L
             val prompt = BridgeApprovalPrompt(
                 requestId = "req-a7c3-9901",
                 command = "python3 -c \"print('ok')\"",
                 reason = "script execution via -e/-c flag",
                 choices = listOf("once", "session", "deny"),
-                expiresAt = 1_900_000_000L,
+                expiresAt = promptExpiry,
             )
             val receipt = agentA.sendMessageWithReceipt(
                 roomId = panelRoomId,
@@ -1026,7 +1027,7 @@ class GizaBridgeIntegrationTest {
             assertTrue(appEvent.tags.any { it.size >= 2 && it[0] == "giza-approval" && it[1] == "req-a7c3-9901" })
             assertTrue(appEvent.tags.any { it.size >= 2 && it[0] == "giza-approval-choices" && it[1] == "once,session,deny" })
             assertTrue(appEvent.tags.any { it.size >= 2 && it[0] == "giza-approval-command" && it[1] == "python3 -c \"print('ok')\"" })
-            assertTrue(appEvent.tags.any { it.size >= 2 && it[0] == "giza-approval-expires" && it[1] == "1900000000" })
+            assertTrue(appEvent.tags.any { it.size >= 2 && it[0] == "giza-approval-expires" && it[1] == promptExpiry.toString() })
 
             // Reject mutually exclusive notice_kind + approval and choices missing deny.
             assertFailsWith<IllegalArgumentException> {

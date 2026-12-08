@@ -2020,10 +2020,12 @@ class BridgeProfileEngine(
             val now = TimeUtils.now()
             val normalizedApproval = approval?.let { validateApprovalPrompt(it) }
             val effectiveApprovalExpiry = normalizedApproval?.let { req ->
-                val exp = req.expiresAt ?: (now + DEFAULT_APPROVAL_TTL_SECONDS)
+                val exp = req.expiresAt ?: safeAddEpochSeconds(now, DEFAULT_APPROVAL_TTL_SECONDS)
                 if (exp <= now) {
                     throw IllegalArgumentException("approval.expires_at must be in the future")
                 }
+                val maxExp = safeAddEpochSeconds(now, MAX_APPROVAL_TTL_SECONDS).coerceAtMost(Long.MAX_VALUE - 1L)
+                val clampedExp = exp.coerceAtMost(maxExp)
                 val pendingApprovals = stateStore.pendingApprovalDeliveryCount()
                 val activePrompts = stateStore.activeApprovalPromptCount(now)
                 if (pendingApprovals + activePrompts >= maxPendingApprovalDeliveries) {
@@ -2033,7 +2035,7 @@ class BridgeProfileEngine(
                             "limit=$maxPendingApprovalDeliveries); drain pending approvals before requesting new ones",
                     )
                 }
-                exp
+                clampedExp
             }
             val targetRelays = BridgeRelayUrlPolicy.resolveAllowedRelaysOrDefault(
                 requestedRelays = mapping.relays,
@@ -2260,6 +2262,7 @@ class BridgeProfileEngine(
         private const val MAX_APPROVAL_COMMAND_CHARS = 16_384
         private const val MAX_APPROVAL_REASON_CHARS = 512
         internal const val DEFAULT_APPROVAL_TTL_SECONDS = 300L
+        internal const val MAX_APPROVAL_TTL_SECONDS = BridgeMlsStateStore.MAX_SETTLED_TOMBSTONE_RETENTION_SECONDS
         private const val OUTBOX_COMMIT_BATCH_SIZE = 32
 
         internal const val EXPIRATION_TAG_NAME = "expiration"

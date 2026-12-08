@@ -241,4 +241,44 @@ class PromotionOffersJvmTest {
         db.chatRoomDao().updateMlsGroupState(roomId, restored)
         assertEquals(listOf("a".repeat(64)), PromotionManager.acceptedOffers(db, alice).map { it.first.id })
     }
+
+    @Test
+    fun `propose validates offer and acceptance invariants and acceptedOffers rejects cross-room acceptance`() = runBlocking {
+        room(withMlsState = true, erinJoinedEpoch = 1L)
+        said('a', alice, PromotionEvents.OFFER, validOfferTags(), 20)
+        said('b', erin, PromotionEvents.ACCEPT, validAcceptTags(), 21)
+
+        val localRoom = assertNotNull(db.chatRoomDao().findChatRoomById(roomId))
+        val offer = assertNotNull(db.marmotInnerEventDao().getById("a".repeat(64)))
+        val accept = assertNotNull(db.marmotInnerEventDao().getById("b".repeat(64)))
+
+        assertFailsWith<IllegalStateException> {
+            PromotionManager.propose(db, localRoom, alice, offer.copy(kind = PromotionEvents.ACCEPT), accept)
+        }
+        assertFailsWith<IllegalStateException> {
+            PromotionManager.propose(db, localRoom, alice, offer.copy(chatRoomId = "other-room"), accept)
+        }
+        assertFailsWith<IllegalStateException> {
+            PromotionManager.propose(db, localRoom, alice, offer.copy(publicKey = erin), accept)
+        }
+        assertFailsWith<IllegalStateException> {
+            PromotionManager.propose(db, localRoom, alice, offer, accept.copy(kind = PromotionEvents.OFFER))
+        }
+        assertFailsWith<IllegalStateException> {
+            PromotionManager.propose(db, localRoom, alice, offer, accept.copy(chatRoomId = "other-room"))
+        }
+        assertFailsWith<IllegalStateException> {
+            PromotionManager.propose(db, localRoom, alice, offer, accept.copy(publicKey = alice))
+        }
+        assertFailsWith<IllegalStateException> {
+            PromotionManager.propose(db, localRoom, alice, offer, accept.copy(tags = validAcceptTags(offerId = "f".repeat(64))))
+        }
+
+        // Cross-room ACCEPT must also be excluded by acceptedOffers.
+        db.marmotInnerEventDao().upsert(accept.copy(chatRoomId = "other-room"))
+        assertTrue(
+            PromotionManager.acceptedOffers(db, alice).isEmpty(),
+            "acceptedOffers must ignore an ACCEPT recorded under a different chatRoomId",
+        )
+    }
 }
