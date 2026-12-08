@@ -13,6 +13,7 @@ import okio.SYSTEM
 import platform.CoreFoundation.CFAutorelease
 import platform.CoreFoundation.CFDictionaryAddValue
 import platform.CoreFoundation.CFDictionaryCreateMutable
+import platform.CoreFoundation.CFRelease
 import platform.Foundation.CFBridgingRelease
 import platform.Foundation.CFBridgingRetain
 import platform.Foundation.NSData
@@ -23,10 +24,14 @@ import platform.Foundation.NSURL
 import platform.Foundation.NSURLIsExcludedFromBackupKey
 import platform.Foundation.create
 import platform.Security.SecItemDelete
+import platform.Security.kSecAttrAccessible
+import platform.Security.kSecAttrAccessibleAfterFirstUnlock
+import platform.Security.kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
 import platform.Security.kSecAttrAccount
 import platform.Security.kSecAttrService
 import platform.Security.kSecClass
 import platform.Security.kSecClassGenericPassword
+import platform.Security.kSecValueData
 import platform.posix.symlink
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
@@ -294,6 +299,70 @@ class IosStorageAndKeyStoreTest {
             } finally {
                 accountsToClean.forEach(::deleteTestKeychainItem)
             }
+        }
+    }
+
+    @Test
+    fun parseKeychainItemDictionaryExtractsBytesAndVerifiesThisDeviceOnlyAccessibility() {
+        val secretBytes = RandomInstance.bytes(32)
+        val nonEmptyData = memScoped {
+            NSData.create(bytes = allocArrayOf(secretBytes), length = secretBytes.size.convert())
+        }
+        val emptyData = memScoped {
+            NSData.create(bytes = allocArrayOf(ByteArray(0)), length = 0.convert())
+        }
+        val dataRef = CFBridgingRetain(nonEmptyData)
+        val emptyDataRef = CFBridgingRetain(emptyData)
+        try {
+            val deviceOnlyDict = CFDictionaryCreateMutable(null, 2, null, null)!!
+            try {
+                CFDictionaryAddValue(deviceOnlyDict, kSecValueData, dataRef)
+                CFDictionaryAddValue(deviceOnlyDict, kSecAttrAccessible, kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly)
+                val parsed = IosStorageHardening.parseKeychainItemDictionary(deviceOnlyDict)
+                assertContentEquals(secretBytes, parsed.data)
+                assertTrue(parsed.isAfterFirstUnlockThisDeviceOnly)
+            } finally {
+                CFRelease(deviceOnlyDict)
+            }
+
+            val migratableDict = CFDictionaryCreateMutable(null, 2, null, null)!!
+            try {
+                CFDictionaryAddValue(migratableDict, kSecValueData, dataRef)
+                CFDictionaryAddValue(migratableDict, kSecAttrAccessible, kSecAttrAccessibleAfterFirstUnlock)
+                val parsed = IosStorageHardening.parseKeychainItemDictionary(migratableDict)
+                assertContentEquals(secretBytes, parsed.data)
+                assertFalse(parsed.isAfterFirstUnlockThisDeviceOnly)
+            } finally {
+                CFRelease(migratableDict)
+            }
+
+            val missingDataDict = CFDictionaryCreateMutable(null, 1, null, null)!!
+            try {
+                CFDictionaryAddValue(missingDataDict, kSecAttrAccessible, kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly)
+                assertFailsWith<DatabaseSecretKeyException> {
+                    IosStorageHardening.parseKeychainItemDictionary(missingDataDict)
+                }
+            } finally {
+                CFRelease(missingDataDict)
+            }
+
+            val emptyDataDict = CFDictionaryCreateMutable(null, 2, null, null)!!
+            try {
+                CFDictionaryAddValue(emptyDataDict, kSecValueData, emptyDataRef)
+                CFDictionaryAddValue(emptyDataDict, kSecAttrAccessible, kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly)
+                assertFailsWith<DatabaseSecretKeyException> {
+                    IosStorageHardening.parseKeychainItemDictionary(emptyDataDict)
+                }
+            } finally {
+                CFRelease(emptyDataDict)
+            }
+
+            assertFailsWith<DatabaseSecretKeyException> {
+                IosStorageHardening.parseKeychainItemDictionary(dataRef!!)
+            }
+        } finally {
+            CFBridgingRelease(emptyDataRef)
+            CFBridgingRelease(dataRef)
         }
     }
 }
