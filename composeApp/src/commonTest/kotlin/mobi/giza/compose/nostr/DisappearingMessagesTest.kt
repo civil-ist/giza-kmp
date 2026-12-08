@@ -46,21 +46,21 @@ class DisappearingMessagesTest {
     }
 
     @Test
-    fun `a kind nobody classified still expires, after a week`() {
+    fun `a kind nobody classified still expires after a week`() {
         val expiryClass = DisappearingMessages.classOf(99_999)
         assertEquals(ExpiryClass.Protocol(DisappearingMessages.UNCLASSIFIED_FLOOR, classified = false), expiryClass)
         assertEquals(createdAt + 7 * DAY, DisappearingMessages.expiryFor(99_999, createdAt, OFF, emptyArray()))
     }
 
     @Test
-    fun `what a person writes follows the policy, and Off means no expiry`() {
+    fun `what a person writes follows the policy and Off means no expiry`() {
         assertEquals(createdAt + DAY, DisappearingMessages.expiryFor(chat, createdAt, DAY, emptyArray()))
         assertEquals(createdAt + HOUR, DisappearingMessages.expiryFor(chat, createdAt, HOUR, emptyArray()))
         assertNull(DisappearingMessages.expiryFor(chat, createdAt, OFF, emptyArray()))
     }
 
     @Test
-    fun `a protocol message expires even with the policy Off, at its floor`() {
+    fun `a protocol message expires even with the policy Off at its floor`() {
         val nonce = FrostSigningEvents.NONCE
         assertEquals(createdAt + DisappearingMessages.SIGNING_FLOOR, DisappearingMessages.expiryFor(nonce, createdAt, OFF, emptyArray()))
         assertEquals(createdAt + DisappearingMessages.SIGNING_FLOOR, DisappearingMessages.expiryFor(nonce, createdAt, HOUR, emptyArray()))
@@ -84,7 +84,7 @@ class DisappearingMessagesTest {
     }
 
     @Test
-    fun `stamping appends one tag, after the others`() {
+    fun `stamping appends one tag after the others`() {
         val tags = arrayOf(arrayOf("p", "b".repeat(64)))
         val stamped = DisappearingMessages.stamp(chat, createdAt, DAY, tags)
         assertEquals(2, stamped.size)
@@ -94,7 +94,7 @@ class DisappearingMessagesTest {
     }
 
     @Test
-    fun `the wrap expires later than the rumor by at most two days, never earlier`() {
+    fun `the wrap expires later than the rumor by at most two days never earlier`() {
         val rumorExpiry = createdAt + DAY
         // A wrap dated anywhere in the two days before the rumor, as quartz's randomization does.
         listOf(0L, 1L, HOUR, DAY, 2 * DAY - 1, 2 * DAY).forEach { pushedBack ->
@@ -132,14 +132,14 @@ class DisappearingMessagesTest {
     }
 
     @Test
-    fun `the override wins over the default, and null follows it`() {
+    fun `the override wins over the default and null follows it`() {
         assertEquals(DAY, DisappearingMessages.policyFor(null, DAY))
         assertEquals(OFF, DisappearingMessages.policyFor(OFF, DAY))
         assertEquals(HOUR, DisappearingMessages.policyFor(HOUR, DAY))
     }
 
     @Test
-    fun `a signer accepts no expiry or a choosable one, and nothing else`() {
+    fun `a signer accepts no expiry or a choosable one and nothing else`() {
         assertTrue(DisappearingMessages.isAcceptableExpiry(emptyArray(), createdAt))
         assertTrue(DisappearingMessages.isAcceptableExpiry(arrayOf(arrayOf("expiration", (createdAt + DAY).toString())), createdAt))
         assertFalse(DisappearingMessages.isAcceptableExpiry(arrayOf(arrayOf("expiration", (createdAt + 1).toString())), createdAt))

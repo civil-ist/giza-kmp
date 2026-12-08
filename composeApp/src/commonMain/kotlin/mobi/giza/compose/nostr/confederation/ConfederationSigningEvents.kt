@@ -128,7 +128,7 @@ object ConfederationSigningEvents {
     /** The proposer's selection, by group id, and the D_sign it encodes. */
     data class Session(val selection: Map<UInt, Set<UInt>>, val dSign: String) {
         fun encode(): String = buildJsonObject {
-            put("selection", JsonObject(selection.toSortedMap().entries.associate { (g, admins) ->
+            put("selection", JsonObject(selection.entries.sortedBy { it.key }.associate { (g, admins) ->
                 g.toString() to JsonArray(admins.sorted().map { JsonPrimitive(it.toInt()) })
             }))
             put("dSign", dSign)

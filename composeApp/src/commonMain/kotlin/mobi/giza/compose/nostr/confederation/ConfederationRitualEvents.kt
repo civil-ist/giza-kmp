@@ -129,10 +129,10 @@ object ConfederationRitualEvents {
         val statements: Map<HexKey, HexKey>,
     ) {
         fun encode(): String = buildJsonObject {
-            put("keys", JsonObject(keys.toSortedMap().mapValues { JsonPrimitive(it.value) }))
+            put("keys", JsonObject(keys.entries.sortedBy { it.key }.associate { (k, v) -> k to JsonPrimitive(v) }))
             put("seed", seed)
             put("attestation", attestation)
-            put("statements", JsonObject(statements.toSortedMap().mapValues { JsonPrimitive(it.value) }))
+            put("statements", JsonObject(statements.entries.sortedBy { it.key }.associate { (k, v) -> k to JsonPrimitive(v) }))
         }.toString()
 
         companion object {
@@ -155,7 +155,7 @@ object ConfederationRitualEvents {
      */
     data class Authorizations(val values: Map<HexKey, String>, val broadcast: HexKey) {
         fun encode(): String = buildJsonObject {
-            put("authorizations", JsonObject(values.toSortedMap().mapValues { JsonPrimitive(it.value) }))
+            put("authorizations", JsonObject(values.entries.sortedBy { it.key }.associate { (k, v) -> k to JsonPrimitive(v) }))
             put("broadcast", broadcast)
         }.toString()
 
@@ -173,7 +173,7 @@ object ConfederationRitualEvents {
 
     /** One value per role, keyed by the role's group: an acknowledgment, or a recovery package. */
     fun encodeByGroup(values: Map<HexKey, String>): String =
-        JsonObject(values.toSortedMap().mapValues { JsonPrimitive(it.value) }).toString()
+        JsonObject(values.entries.sortedBy { it.key }.associate { (k, v) -> k to JsonPrimitive(v) }).toString()
 
     fun decodeByGroup(content: String): Map<HexKey, String>? = runCatching {
         (json.parseToJsonElement(content) as JsonObject).mapValues { (it.value as JsonPrimitive).content }
@@ -183,8 +183,8 @@ object ConfederationRitualEvents {
     data class Dealing(val record: String, val ciphertexts: String)
 
     fun encodeDealings(values: Map<HexKey, Dealing>): String = JsonObject(
-        values.toSortedMap().mapValues { (_, d) ->
-            buildJsonObject {
+        values.entries.sortedBy { it.key }.associate { (k, d) ->
+            k to buildJsonObject {
                 put("record", d.record)
                 put("ciphertexts", d.ciphertexts)
             }

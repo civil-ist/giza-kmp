@@ -37,7 +37,7 @@ class QuorumTest {
     }
 
     @Test
-    fun `a group needs three people, its creator included`() {
+    fun `a group needs three people its creator included`() {
         assertFalse(Quorum.isPossible(1))
         assertFalse(Quorum.isPossible(2))
         assertTrue(Quorum.isPossible(3))

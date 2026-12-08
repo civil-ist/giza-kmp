@@ -59,7 +59,7 @@ class RecoveryCodeTest {
     }
 
     @Test
-    fun `one wrong symbol is a suggestion, not a code`() {
+    fun `one wrong symbol is a suggestion not a code`() {
         val typo = assertIs<RecoveryCode.Parse.Typo>(RecoveryCode.parse("LBTP-WJRN-FXBT-U8KT-ZP5P-AQN9-XK3J-K3CV-2TB5"))
         assertEquals(17, typo.position)
         assertEquals(5, typo.block)

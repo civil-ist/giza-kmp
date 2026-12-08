@@ -62,7 +62,7 @@ object GovernanceStatementEvent {
             change.adds.sortedBy { it.account }.map { arrayOf(ADD_TAG, it.account, it.keyPackageRef) } +
             change.removes.sorted().map { arrayOf(REMOVE_TAG, it) } +
             listOfNotNull(change.admins?.let { arrayOf(ADMINS_TAG, *it.sorted().toTypedArray()) }) +
-            change.components.toSortedMap().map { (id, digest) -> arrayOf(COMPONENT_TAG, id.toString(), digest) } +
+            change.components.entries.sortedBy { it.key }.map { (id, digest) -> arrayOf(COMPONENT_TAG, id.toString(), digest) } +
             arrayOf(arrayOf(PROPOSER_TAG, proposer))
 
     /** A statement as its tags say it, or null when they do not make one. */

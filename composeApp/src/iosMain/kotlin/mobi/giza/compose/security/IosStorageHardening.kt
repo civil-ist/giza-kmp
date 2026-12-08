@@ -5,6 +5,7 @@ import com.vitorpamplona.crypto.random.RandomInstance
 import fr.acinq.phoenix.compose.AppVersion
 import fr.acinq.phoenix.security.KeyStoreNames
 import mobi.giza.compose.database.builder.DatabaseDirectoryMigration
+import kotlinx.cinterop.BetaInteropApi
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.alloc
@@ -70,7 +71,7 @@ import platform.posix.memcpy
  *
  * Note: Real-device iCloud/iTunes backup and restore verification is still required on iOS.
  */
-@OptIn(ExperimentalForeignApi::class)
+@OptIn(ExperimentalForeignApi::class, BetaInteropApi::class)
 object IosStorageHardening {
     private val logger = Logger.withTag("IosStorageHardening")
 
@@ -183,7 +184,7 @@ object IosStorageHardening {
             }
         }
         excludeFromBackupAndProtect(nodeDataPath)
-        val entries = fm.contentsOfDirectoryAtPath(nodeDataPath, error = null) as? List<*> ?: return
+        val entries = fm.contentsOfDirectoryAtPath(nodeDataPath, error = null) ?: return
         for (entry in entries) {
             val name = entry as? String ?: continue
             excludeFromBackupAndProtect("$nodeDataPath/$name")

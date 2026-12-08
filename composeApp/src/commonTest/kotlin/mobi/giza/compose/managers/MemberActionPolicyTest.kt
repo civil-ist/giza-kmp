@@ -50,7 +50,7 @@ class MemberActionPolicyTest {
         requireNotNull(option(member, action)) { "$action was not offered on $member's row" }.blockers
 
     @Test
-    fun `a member is offered make admin and removal, an admin removal as admin and removal, in that order`() {
+    fun `a member is offered make admin and removal an admin removal as admin and removal in that order`() {
         val options = MemberActionPolicy.options(convenient(admins = setOf(me, carol)), listOf(bob, carol))
 
         assertEquals(listOf(MemberAction.MAKE_ADMIN, MemberAction.REMOVE_FROM_GROUP), options.getValue(bob).map { it.action })
@@ -59,7 +59,7 @@ class MemberActionPolicyTest {
     }
 
     @Test
-    fun `your own row lists step down when it is open, and nothing otherwise`() {
+    fun `your own row lists step down when it is open and nothing otherwise`() {
         val twoAdmins = MemberActionPolicy.options(convenient(admins = setOf(me, bob)), listOf(me))
         assertEquals(listOf(MemberActionOption(MemberAction.STEP_DOWN)), twoAdmins[me])
 
@@ -73,7 +73,7 @@ class MemberActionPolicyTest {
      * admin to ask, in a room whose changes the group signs.
      */
     @Test
-    fun `an admin of a keyed room asks to step down, above the floor and with someone to ask`() {
+    fun `an admin of a keyed room asks to step down above the floor and with someone to ask`() {
         assertEquals(listOf(MemberActionOption(MemberAction.STEP_DOWN)), MemberActionPolicy.options(keyed(), listOf(me))[me])
 
         val atFloor = keyed(admins = setOf(me, bob, carol))
@@ -87,7 +87,7 @@ class MemberActionPolicyTest {
     }
 
     @Test
-    fun `a NIP-17 room explains that it has no admins, and nothing else`() {
+    fun `a NIP-17 room explains that it has no admins and nothing else`() {
         val context = MemberActionContext(room = MemberActionRoom.NIP17, me = me, admins = emptySet(), members = emptySet())
 
         val options = MemberActionPolicy.options(context, listOf(me, bob)).getValue(bob)
@@ -98,7 +98,7 @@ class MemberActionPolicyTest {
     }
 
     @Test
-    fun `a legacy room says so, and reads the role from the participants`() {
+    fun `a legacy room says so and reads the role from the participants`() {
         val context = MemberActionContext(room = MemberActionRoom.LEGACY, me = me, admins = setOf(bob), members = emptySet())
 
         val options = MemberActionPolicy.options(context, listOf(bob)).getValue(bob)
@@ -108,13 +108,13 @@ class MemberActionPolicyTest {
     }
 
     @Test
-    fun `a disbanded room, and a room you left, lead with that`() {
+    fun `a disbanded room and a room you left lead with that`() {
         assertEquals(MemberActionBlocker.Disbanded, convenient().copy(isDisbanded = true).blockers(bob, MemberAction.MAKE_ADMIN).first())
         assertEquals(MemberActionBlocker.YouLeft, convenient().copy(hasLeft = true).blockers(bob, MemberAction.REMOVE_FROM_GROUP).first())
     }
 
     @Test
-    fun `a member who is not an admin is told who to ask, on every item`() {
+    fun `a member who is not an admin is told who to ask on every item`() {
         val context = convenient(admins = setOf(carol))
 
         assertEquals(listOf(MemberActionBlocker.NotAnAdmin(setOf(carol))), context.blockers(bob, MemberAction.MAKE_ADMIN))
@@ -167,7 +167,7 @@ class MemberActionPolicyTest {
     }
 
     @Test
-    fun `the floor holds on demotion and removal, and is only spoken of below it`() {
+    fun `the floor holds on demotion and removal and is only spoken of below it`() {
         val atFloor = keyed(admins = setOf(me, bob, carol), members = setOf(me, bob, carol, dana))
 
         assertEquals(listOf(MemberActionBlocker.BelowFloor(3)), atFloor.blockers(bob, MemberAction.REMOVE_AS_ADMIN))
@@ -195,7 +195,7 @@ class MemberActionPolicyTest {
     // docs/admin-change-rotation.md, Phase 3
 
     @Test
-    fun `a rotation under way holds every change of role, and the removal of a share holder only`() {
+    fun `a rotation under way holds every change of role and the removal of a share holder only`() {
         val rotating = MemberActionBlocker.RotationPending(waitingOn = setOf(carol))
         val context = keyed(
             admins = setOf(me, bob, carol, dana),

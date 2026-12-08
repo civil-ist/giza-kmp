@@ -99,7 +99,7 @@ class SelectChatRoomMembersViewModel(
             knownProfilesByKey[key]?.let { byKey[key] = it }
         }
         loadedProfiles.forEach { profile ->
-            byKey.putIfAbsent(profile.publicKey, profile)
+            if (profile.publicKey !in byKey) byKey[profile.publicKey] = profile
         }
         return byKey.values.toList()
     }
@@ -135,7 +135,7 @@ class SelectChatRoomMembersViewModel(
                 .mapNotNull { it.profile }
                 .filterNot { it.publicKey.equals(activeUserPublicKey, ignoreCase = true) }
                 .forEach { profile ->
-                    found.putIfAbsent(profile.publicKey, profile)
+                    if (profile.publicKey !in found) found[profile.publicKey] = profile
                     knownProfilesByKey[profile.publicKey] = profile
                 }
 
@@ -151,7 +151,7 @@ class SelectChatRoomMembersViewModel(
                         )
                 }
                 .forEach { profile ->
-                    found.putIfAbsent(profile.publicKey, profile)
+                    if (profile.publicKey !in found) found[profile.publicKey] = profile
                     knownProfilesByKey[profile.publicKey] = profile
                 }
 

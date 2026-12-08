@@ -43,6 +43,21 @@ kotlin {
                 baseName = "ComposeApp"
                 isStatic = true
             }
+            if (iosTarget.name == "iosSimulatorArm64") {
+                val xcodeDevDir = runCatching {
+                    ProcessBuilder("xcode-select", "-p")
+                        .redirectErrorStream(true)
+                        .start()
+                        .let { proc ->
+                            val out = proc.inputStream.bufferedReader().readText().trim()
+                            if (proc.waitFor() == 0 && out.isNotEmpty()) out else null
+                        }
+                }.getOrNull() ?: System.getenv("DEVELOPER_DIR") ?: "/Applications/Xcode.app/Contents/Developer"
+                val swiftSimLibDir = file("$xcodeDevDir/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphonesimulator")
+                if (swiftSimLibDir.isDirectory) {
+                    iosTarget.binaries.getTest("DEBUG").linkerOpts("-L${swiftSimLibDir.absolutePath}")
+                }
+            }
         }
     }
     

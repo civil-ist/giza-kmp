@@ -54,7 +54,7 @@ class ForkCompatibilityTest {
     // not move, and must not: a different npub is a different person, and a different id loses
     // the profile's preference files without a word.
     @Test
-    fun `a recovery phrase's npub, profile id and host key`() {
+    fun `a recovery phrase's npub profile id and host key`() {
         val words = PHRASE.split(" ")
         val secret = StoredIdentity.nostrPrivateKeyOf(words)
         assertEquals(PINNED_PHRASE_SECRET, secret.value.toHex())

@@ -37,7 +37,7 @@ class SatsTest {
     }
 
     @Test
-    fun `grouping that groups nothing, and letters, are unreadable`() {
+    fun `grouping that groups nothing and letters are unreadable`() {
         assertEquals(SatsInput.Unreadable, parseSats("40,0000"))
         assertEquals(SatsInput.Unreadable, parseSats("4 0"))
         assertEquals(SatsInput.Unreadable, parseSats("1234,567"))
@@ -49,7 +49,7 @@ class SatsTest {
     }
 
     @Test
-    fun `nothing typed is empty, not zero`() {
+    fun `nothing typed is empty not zero`() {
         assertEquals(SatsInput.Empty, parseSats(""))
         assertEquals(SatsInput.Empty, parseSats("   "))
     }
@@ -69,7 +69,7 @@ class SatsTest {
     }
 
     @Test
-    fun `the field shows plain digits grouped, and anything else as it was typed`() {
+    fun `the field shows plain digits grouped and anything else as it was typed`() {
         assertEquals("400", shown("400"))
         assertEquals("4,000", shown("4000"))
         assertEquals("40,000", shown("40000"))

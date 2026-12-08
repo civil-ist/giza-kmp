@@ -22,7 +22,7 @@ class AppLifecycleTest {
 
     /** The bug Phase 0, check 1 found: minimising the desktop window closed its subscriptions. */
     @Test
-    fun `a minimised desktop is not visible, and stays connected`() {
+    fun `a minimised desktop is not visible and stays connected`() {
         AppLifecycle.keepConnected(AppLifecycle.KEEP_DESKTOP)
         AppLifecycle.enteredBackground()
         assertFalse(AppLifecycle.isVisible.value)

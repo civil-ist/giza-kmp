@@ -121,6 +121,46 @@ internal actual fun <T> withDatabaseKeyDirectoryLock(dir: Path, block: () -> T):
     }
 }
 
+internal fun sealDatabaseDekWithKek(
+    kek: ByteArray,
+    aad: ByteArray,
+    plaintext: ByteArray,
+): ByteArray {
+    val nonce = RandomInstance.bytes(IOS_XCHACHA_NONCE_BYTES)
+    val ciphertext = XChaCha20Poly1305.encrypt(
+        plaintext = plaintext,
+        ad = aad,
+        nonce = nonce,
+        key = kek,
+    )
+    val out = ByteArray(nonce.size + ciphertext.size)
+    nonce.copyInto(out, destinationOffset = 0)
+    ciphertext.copyInto(out, destinationOffset = nonce.size)
+    return out
+}
+
+internal fun openDatabaseDekWithKek(
+    kek: ByteArray,
+    aad: ByteArray,
+    sealed: ByteArray,
+): ByteArray {
+    if (sealed.size < IOS_XCHACHA_NONCE_BYTES + IOS_XCHACHA_TAG_BYTES + 1) {
+        throw DatabaseSecretKeyException("Database key file authentication failed")
+    }
+    val nonce = sealed.copyOfRange(0, IOS_XCHACHA_NONCE_BYTES)
+    val ciphertext = sealed.copyOfRange(IOS_XCHACHA_NONCE_BYTES, sealed.size)
+    return try {
+        XChaCha20Poly1305.decrypt(
+            ciphertextWithTag = ciphertext,
+            ad = aad,
+            nonce = nonce,
+            key = kek,
+        )
+    } catch (_: Exception) {
+        throw DatabaseSecretKeyException("Database key file authentication failed")
+    }
+}
+
 internal actual fun sealDatabaseDekAead(
     keyName: String,
     dir: Path,
@@ -128,18 +168,8 @@ internal actual fun sealDatabaseDekAead(
     plaintext: ByteArray,
 ): ByteArray {
     val kek = IosStorageHardening.getOrCreateDeviceOnlyKek(IOS_AEAD_KEK_ACCOUNT_PREFIX + keyName)
-    try {
-        val nonce = RandomInstance.bytes(IOS_XCHACHA_NONCE_BYTES)
-        val ciphertext = XChaCha20Poly1305.encrypt(
-            plaintext = plaintext,
-            ad = aad,
-            nonce = nonce,
-            key = kek,
-        )
-        val out = ByteArray(nonce.size + ciphertext.size)
-        nonce.copyInto(out, destinationOffset = 0)
-        ciphertext.copyInto(out, destinationOffset = nonce.size)
-        return out
+    return try {
+        sealDatabaseDekWithKek(kek = kek, aad = aad, plaintext = plaintext)
     } finally {
         kek.fill(0)
     }
@@ -151,24 +181,10 @@ internal actual fun openDatabaseDekAead(
     aad: ByteArray,
     sealed: ByteArray,
 ): ByteArray {
-    if (sealed.size < IOS_XCHACHA_NONCE_BYTES + IOS_XCHACHA_TAG_BYTES + 1) {
-        throw DatabaseSecretKeyException("Database key file authentication failed")
-    }
     val kek = IosStorageHardening.loadDeviceOnlyKekOrNull(IOS_AEAD_KEK_ACCOUNT_PREFIX + keyName)
         ?: throw DatabaseSecretKeyException("iOS Keychain AEAD database wrapping key is missing")
-    try {
-        val nonce = sealed.copyOfRange(0, IOS_XCHACHA_NONCE_BYTES)
-        val ciphertext = sealed.copyOfRange(IOS_XCHACHA_NONCE_BYTES, sealed.size)
-        return try {
-            XChaCha20Poly1305.decrypt(
-                ciphertext = ciphertext,
-                ad = aad,
-                nonce = nonce,
-                key = kek,
-            )
-        } catch (_: Exception) {
-            throw DatabaseSecretKeyException("Database key file authentication failed")
-        }
+    return try {
+        openDatabaseDekWithKek(kek = kek, aad = aad, sealed = sealed)
     } finally {
         kek.fill(0)
     }
