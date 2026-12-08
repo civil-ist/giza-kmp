@@ -791,11 +791,9 @@ class MarmotEngine(
                 return obligation
             }
             logger.w(
-                "Refusing legacy obligation ${obligation.obligationId.take(8)}… lacking row-owned cryptographic pendingState proof",
+                "Refusing legacy obligation ${obligation.obligationId.take(8)}… lacking row-owned cryptographic pendingState proof; preserving state",
             )
-            if (preserveStateOnUnrecoverable || commitRow?.confirmedAt != null) {
-                return null
-            }
+            return null
         }
 
         val chatRoomId = commitRow?.chatRoomId
@@ -960,6 +958,18 @@ class MarmotEngine(
                 "for ${obligation.groupId.take(8)}…; discarded obligation and scrubbed commit bytes",
         )
         return null
+    }
+
+    internal suspend fun sanitizeObligationForTest(
+        obligation: MarmotPublishObligation,
+        commitEventId: HexKey? = null,
+        resolveFromGateOnUnrecoverable: Boolean = true,
+    ): MarmotPublishObligation? = withStateTransitionLockContext {
+        sanitizeOrFailObligationLocked(
+            obligation = obligation,
+            commitEventId = commitEventId,
+            resolveFromGateOnUnrecoverable = resolveFromGateOnUnrecoverable,
+        )
     }
 
     /**

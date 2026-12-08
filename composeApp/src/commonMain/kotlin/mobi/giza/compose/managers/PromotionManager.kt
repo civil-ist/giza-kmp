@@ -507,7 +507,9 @@ object PromotionManager {
             val offerEpoch = PromotionEvents.value(offer.tags, PromotionEvents.OFFER_EPOCH_TAG)?.toLongOrNull()
                 ?: return@mapNotNull null
             val acceptance = events.lastOrNull { accept ->
-                if (accept.kind != PromotionEvents.ACCEPT || accept.publicKey != target) return@lastOrNull false
+                if (accept.kind != PromotionEvents.ACCEPT || accept.chatRoomId != offer.chatRoomId || accept.publicKey != target) {
+                    return@lastOrNull false
+                }
                 if (PromotionEvents.value(accept.tags, PromotionEvents.OFFER_TAG) != offer.id) return@lastOrNull false
                 val acceptIncarnation = PromotionEvents.value(accept.tags, PromotionEvents.MEMBER_INCARNATION_TAG)
                 if (!matchesCurrentIncarnation(group, target, joinedEpoch, acceptIncarnation)) {
@@ -532,7 +534,20 @@ object PromotionManager {
         offer: MarmotInnerEvent,
         acceptance: MarmotInnerEvent,
     ): String {
-        val target = requireNotNull(PromotionEvents.value(offer.tags, PromotionEvents.TARGET_TAG))
+        check(offer.kind == PromotionEvents.OFFER) { "Expected a promotion offer event" }
+        check(offer.chatRoomId == localChatRoom.chatRoom.id) { "Promotion offer ${offer.id} does not belong to this room" }
+        check(offer.publicKey == me) { "Only the admin who issued the promotion offer can propose it" }
+        val target = checkNotNull(PromotionEvents.value(offer.tags, PromotionEvents.TARGET_TAG)) {
+            "Promotion offer ${offer.id} names no target"
+        }
+        check(acceptance.kind == PromotionEvents.ACCEPT) { "Expected a promotion acceptance event" }
+        check(acceptance.chatRoomId == localChatRoom.chatRoom.id) {
+            "Promotion acceptance ${acceptance.id} does not belong to this room"
+        }
+        check(acceptance.publicKey == target) { "Promotion acceptance author does not match the offered target" }
+        check(PromotionEvents.value(acceptance.tags, PromotionEvents.OFFER_TAG) == offer.id) {
+            "Promotion acceptance does not reference this offer"
+        }
         val host = requireNotNull(PromotionEvents.value(acceptance.tags, PromotionEvents.HOST_KEY_TAG)?.lowercase()?.takeIf { it.length == 66 }) {
             "The acceptance names no host key"
         }

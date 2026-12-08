@@ -59,50 +59,84 @@ object RemoteMediaPolicy {
 
     private val VALID_NAT64_PREFIX_LENGTHS = setOf(32, 40, 48, 56, 64, 96)
 
+    private data class DetectedNat64Snapshot(
+        val prefixes: List<Nat64Prefix> = emptyList(),
+        val verifiedForCurrentNetwork: Boolean = false,
+    )
+
+    private data class EffectiveNat64State(
+        val prefixes: List<Nat64Prefix>,
+        val verified: Boolean,
+    )
+
     @Volatile
     private var manualNat64Prefixes: List<Nat64Prefix> = emptyList()
 
     @Volatile
-    private var detectedNat64Prefixes: List<Nat64Prefix> = emptyList()
+    private var detectedNat64Snapshot: DetectedNat64Snapshot = DetectedNat64Snapshot()
 
-    @Volatile
-    private var detectedNat64PrefixVerifiedForCurrentNetwork: Boolean = false
+    private fun mergePrefixes(manual: List<Nat64Prefix>, detected: List<Nat64Prefix>): List<Nat64Prefix> {
+        if (manual.isEmpty()) return detected
+        if (detected.isEmpty()) return manual
+        return (manual + detected).distinct()
+    }
+
+    private fun currentEffectiveNat64State(): EffectiveNat64State {
+        val manual = manualNat64Prefixes
+        val detected = detectedNat64Snapshot
+        return EffectiveNat64State(
+            prefixes = mergePrefixes(manual, detected.prefixes),
+            verified = manual.isNotEmpty() || (detected.verifiedForCurrentNetwork && detected.prefixes.isNotEmpty()),
+        )
+    }
 
     /**
      * Returns the merged set of manually configured and automatically detected RFC 6052
      * network-specific NAT64 prefixes currently enforced by [isDisallowedLocalOrPrivateHost].
      */
-    fun currentNat64Prefixes(): List<Nat64Prefix> {
-        val manual = manualNat64Prefixes
-        val detected = detectedNat64Prefixes
-        if (manual.isEmpty()) return detected
-        if (detected.isEmpty()) return manual
-        return (manual + detected).distinct()
-    }
+    fun currentNat64Prefixes(): List<Nat64Prefix> = currentEffectiveNat64State().prefixes
 
     /**
      * `true` ONLY when either:
      * - at least one manual NAT64 prefix is configured (`manualNat64Prefixes`), OR
      * - the **current** network discovery generation positively verified an active OS
      *   (`LinkProperties.nat64Prefix`) or DNS64 (`ipv4only.arpa` AAAA) prefix
-     *   (`detectedNat64PrefixVerifiedForCurrentNetwork && detectedNat64Prefixes.isNotEmpty()`).
+     *   (`detectedNat64Snapshot.verifiedForCurrentNetwork && detectedNat64Snapshot.prefixes.isNotEmpty()`).
      *
-     * Stale cached `detectedNat64Prefixes` are STILL retained in [currentNat64Prefixes] across
-     * network changes or transient DNS errors/empty-AAAA answers so known past NAT64 prefixes stay
-     * blocked, while [isNat64ProtectionVerified] becomes `false` on any network transition or
-     * unverified probe so an unknown new NAT64 NSP cannot bypass filtering via literal IPv6 URLs
-     * or attacker-controlled AAAA records (Kimi-P1 #5 / M4).
+     * Stale cached prefixes are STILL retained in [currentNat64Prefixes] across network changes or
+     * transient DNS errors/empty-AAAA answers so known past NAT64 prefixes stay blocked, while
+     * [isNat64ProtectionVerified] becomes `false` atomically via [detectedNat64Snapshot] on any
+     * network transition or unverified probe so an unknown new NAT64 NSP cannot bypass filtering via
+     * literal IPv6 URLs or attacker-controlled AAAA records (Kimi-P1 #5 / M4).
      */
-    fun isNat64ProtectionVerified(): Boolean =
-        manualNat64Prefixes.isNotEmpty() ||
-            (detectedNat64PrefixVerifiedForCurrentNetwork && detectedNat64Prefixes.isNotEmpty())
+    fun isNat64ProtectionVerified(): Boolean = currentEffectiveNat64State().verified
+
+    /**
+     * Atomically evaluates both [isDisallowedLocalOrPrivateHost] and [isUnverifiedNat64RiskHost]
+     * against a single immutable NAT64 snapshot read so concurrent prefix/verification transitions
+     * can never observe a torn `(prefixes, verified)` pair.
+     */
+    fun isDisallowedOrUnverifiedRemoteMediaHost(rawHost: String): Boolean {
+        val state = currentEffectiveNat64State()
+        return isDisallowedLocalOrPrivateHost(rawHost, state.prefixes) ||
+            isUnverifiedNat64RiskHost(rawHost, state.verified, state.prefixes)
+    }
 
     /**
      * Returns `true` when [rawHost] is an IPv6 literal outside the already-validated well-known
      * `64:ff9b::/96` prefix while [isNat64ProtectionVerified] is `false`.
      */
     fun isUnverifiedNat64RiskHost(rawHost: String): Boolean {
-        if (isNat64ProtectionVerified()) return false
+        val state = currentEffectiveNat64State()
+        return isUnverifiedNat64RiskHost(rawHost, state.verified, state.prefixes)
+    }
+
+    private fun isUnverifiedNat64RiskHost(
+        rawHost: String,
+        verified: Boolean,
+        nat64Prefixes: List<Nat64Prefix>,
+    ): Boolean {
+        if (verified) return false
         val normalized = rawHost.trim().lowercase().trimEnd('.')
         val unbracketed = if (normalized.startsWith("[") && normalized.endsWith("]")) {
             normalized.substring(1, normalized.length - 1)
@@ -113,7 +147,7 @@ object RemoteMediaPolicy {
         val h = parseIpv6Hextets(unbracketed) ?: return true
         // Well-known 64:ff9b::/96 has its embedded IPv4 validated directly by isDisallowedIpv6.
         if (h[0] == 0x0064 && h[1] == 0xff9b && h[2] == 0 && h[3] == 0 && h[4] == 0 && h[5] == 0) {
-            return isDisallowedIpv6(h)
+            return isDisallowedIpv6(h, nat64Prefixes)
         }
         return true
     }
@@ -150,24 +184,25 @@ object RemoteMediaPolicy {
         verifiedForCurrentNetwork: Boolean = prefixes.isNotEmpty(),
     ) {
         val distinct = prefixes.distinct()
-        detectedNat64Prefixes = distinct
-        detectedNat64PrefixVerifiedForCurrentNetwork = verifiedForCurrentNetwork && distinct.isNotEmpty()
+        detectedNat64Snapshot = DetectedNat64Snapshot(
+            prefixes = distinct,
+            verifiedForCurrentNetwork = verifiedForCurrentNetwork && distinct.isNotEmpty(),
+        )
     }
 
     /**
      * Invalidates positive NAT64 verification for the current network (e.g., on network change or
      * when starting a fresh discovery generation) while keeping previously detected prefixes in
-     * [detectedNat64Prefixes] so they remain enforced as a conservative blocklist.
+     * [detectedNat64Snapshot] so they remain enforced as a conservative blocklist.
      */
     fun invalidateDetectedNat64Verification() {
-        detectedNat64PrefixVerifiedForCurrentNetwork = false
+        detectedNat64Snapshot = detectedNat64Snapshot.copy(verifiedForCurrentNetwork = false)
     }
 
     /** Clears all configured and auto-detected network-specific NAT64 prefixes. */
     fun clearNat64Prefixes() {
         manualNat64Prefixes = emptyList()
-        detectedNat64Prefixes = emptyList()
-        detectedNat64PrefixVerifiedForCurrentNetwork = false
+        detectedNat64Snapshot = DetectedNat64Snapshot()
     }
 
     /** Parses an RFC 6052 NAT64 prefix in CIDR notation (e.g. `2001:67c:2b0:db32::/96`), or `null` if invalid. */
@@ -329,7 +364,7 @@ object RemoteMediaPolicy {
         if (parsed.user != null || parsed.password != null) return null
         if (parsed.port !in 1..65535) return null
         val host = parsed.host.trim()
-        if (host.isEmpty() || isDisallowedLocalOrPrivateHost(host) || isUnverifiedNat64RiskHost(host)) return null
+        if (host.isEmpty() || isDisallowedOrUnverifiedRemoteMediaHost(host)) return null
         return trimmed
     }
 
@@ -344,7 +379,13 @@ object RemoteMediaPolicy {
     fun isResponseContentLengthWithinLimit(contentLength: Long?): Boolean =
         contentLength == null || contentLength in 0L..MAX_IMAGE_RESPONSE_BYTES
 
-    fun isDisallowedLocalOrPrivateHost(rawHost: String): Boolean {
+    fun isDisallowedLocalOrPrivateHost(rawHost: String): Boolean =
+        isDisallowedLocalOrPrivateHost(rawHost, currentNat64Prefixes())
+
+    private fun isDisallowedLocalOrPrivateHost(
+        rawHost: String,
+        nat64Prefixes: List<Nat64Prefix>,
+    ): Boolean {
         val normalized = rawHost.trim().lowercase().trimEnd('.')
         if (normalized.isEmpty()) return true
         val unbracketed = if (normalized.startsWith("[") && normalized.endsWith("]")) {
@@ -367,7 +408,7 @@ object RemoteMediaPolicy {
         // IPv6 literal
         if (':' in unbracketed) {
             val hextets = parseIpv6Hextets(unbracketed) ?: return true
-            return isDisallowedIpv6(hextets)
+            return isDisallowedIpv6(hextets, nat64Prefixes)
         }
 
         // Numeric / obfuscated IPv4 check (e.g., 127.0.0.1, 127.1, 0177.0.0.1, 2130706433, 0x7f000001)
@@ -464,7 +505,10 @@ object RemoteMediaPolicy {
         return result
     }
 
-    private fun isDisallowedIpv6(h: IntArray): Boolean {
+    private fun isDisallowedIpv6(
+        h: IntArray,
+        nat64Prefixes: List<Nat64Prefix>,
+    ): Boolean {
         val allZeroPrefix5 = h[0] == 0 && h[1] == 0 && h[2] == 0 && h[3] == 0 && h[4] == 0
         // Unspecified ::
         if (allZeroPrefix5 && h[5] == 0 && h[6] == 0 && h[7] == 0) return true
@@ -516,7 +560,6 @@ object RemoteMediaPolicy {
         // Documentation 2001:db8::/32
         if (h[0] == 0x2001 && h[1] == 0x0db8) return true
         // Configured and auto-detected RFC 6052 network-specific NAT64 prefixes
-        val nat64Prefixes = currentNat64Prefixes()
         if (nat64Prefixes.isNotEmpty()) {
             val bytes = hextetsToBytes(h)
             for (prefix in nat64Prefixes) {

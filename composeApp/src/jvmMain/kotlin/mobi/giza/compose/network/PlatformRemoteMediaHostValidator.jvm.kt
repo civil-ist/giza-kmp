@@ -43,9 +43,7 @@ internal fun resetNat64RefreshStateForTest() {
 }
 
 internal actual fun resolvePublicRemoteMediaIps(host: String): List<String> {
-    if (RemoteMediaPolicy.isDisallowedLocalOrPrivateHost(host) ||
-        RemoteMediaPolicy.isUnverifiedNat64RiskHost(host)
-    ) {
+    if (RemoteMediaPolicy.isDisallowedOrUnverifiedRemoteMediaHost(host)) {
         return emptyList()
     }
     val addresses = try {
@@ -63,8 +61,7 @@ internal actual fun resolvePublicRemoteMediaIps(host: String): List<String> {
             addr.isLinkLocalAddress ||
             addr.isSiteLocalAddress ||
             addr.isMulticastAddress ||
-            RemoteMediaPolicy.isDisallowedLocalOrPrivateHost(rawIp) ||
-            RemoteMediaPolicy.isUnverifiedNat64RiskHost(rawIp)
+            RemoteMediaPolicy.isDisallowedOrUnverifiedRemoteMediaHost(rawIp)
         ) {
             return emptyList()
         }
@@ -85,18 +82,13 @@ internal actual fun createPlatformSafeRemoteMediaClient(
     engine {
         proxy = null
         dnsResolver = { host ->
-            if (RemoteMediaPolicy.isDisallowedLocalOrPrivateHost(host) ||
-                RemoteMediaPolicy.isUnverifiedNat64RiskHost(host)
-            ) {
+            if (RemoteMediaPolicy.isDisallowedOrUnverifiedRemoteMediaHost(host)) {
                 throw IllegalArgumentException("Blocked remote media host: disallowed local or private address")
             }
             val ips = resolvePublicIps(host)
             if (
                 ips.isEmpty() ||
-                ips.any {
-                    RemoteMediaPolicy.isDisallowedLocalOrPrivateHost(it) ||
-                        RemoteMediaPolicy.isUnverifiedNat64RiskHost(it)
-                }
+                ips.any { RemoteMediaPolicy.isDisallowedOrUnverifiedRemoteMediaHost(it) }
             ) {
                 throw IllegalArgumentException("Blocked remote media host resolving to private or local address")
             }

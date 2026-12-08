@@ -54,9 +54,12 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import mobi.giza.compose.extensions.exporterSecret
 import mobi.giza.compose.managers.roomId
 import mobi.giza.compose.managers.routingId
@@ -2274,6 +2277,171 @@ class BridgeSecurityHardeningTest {
             runCatching { serverSocket.close() }
             scope.cancel()
             BridgeRelayUrlPolicy.allowLoopbackCleartextOverride = prevLoopbackOverride
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `Low-5 - approval prompt expiry is clamped to tombstone retention across send, store, and reload`() = runBlocking {
+        val tempDir = Files.createTempDirectory("giza-bridge-expiry-clamp-")
+        try {
+            val transport = RecordingTransport()
+            val kemal = NostrSignerInternal(KeyPair())
+            val kemalHex = kemal.pubKey.lowercase()
+            val relay = "wss://relay.twentyone.ist"
+            val group = CurrentProfileGroupFactory.createGroup(
+                signer = kemal,
+                nostrGroupId = RandomInstance.bytes(32),
+                relays = listOf(relay),
+                profile = GroupProfileV1(name = "Clamp Room", description = ""),
+            )
+            val roomId = group.roomId().lowercase()
+            val agentKey = KeyPair()
+            val stateDir = tempDir.resolve("state")
+            val cfg = BridgeProfileConfig(
+                name = "hermes-clamp",
+                privateKeyHex = agentKey.privKey!!.toHexKey(),
+                relays = listOf(relay),
+                allowedUsersHex = setOf(kemalHex),
+                allowedGroupsHex = setOf(roomId),
+                requireMention = true,
+                stateDir = stateDir,
+            )
+            val engine = BridgeProfileEngine(cfg, transport, onInboundMessage = { true })
+            engine.start()
+            val kpEvent = transport.published.filterIsInstance<KeyPackageEvent>().last()
+            val kpBytes = KeyPackageUtils.decodeKeyPackage(Base64.decode(kpEvent.content)).toTlsBytes()
+            val addRes = group.addMember(kpBytes)
+            assertNotNull(engine.handleGiftWrap(buildWelcomeWrap(kemal, engine.pubkeyHex, addRes.welcomeBytes!!, kpEvent.id, relay)))
+
+            // 1. Far-future expires_at requested via sendMessageWithReceipt must be clamped to tombstone retention.
+            val before = TimeUtils.now()
+            val farFutureRequested = before + 365L * 24L * 3600L
+            val sent = engine.sendMessageWithReceipt(
+                roomId = roomId,
+                text = "Approve long-lived request?",
+                approval = BridgeApprovalPrompt(
+                    requestId = "req-clamp-1",
+                    command = "echo hi",
+                    reason = "test",
+                    choices = listOf("once", "deny"),
+                    expiresAt = farFutureRequested,
+                ),
+            )
+            val after = TimeUtils.now()
+            val maxAllowedExpiry = after + BridgeProfileEngine.MAX_APPROVAL_TTL_SECONDS
+            val decrypted = requireNotNull(
+                MarmotAppEvent.decodeOrNull(
+                    group.decrypt(GroupEventEncryption.decrypt(sent.groupEvent.encryptedContent(), group.exporterSecret())).content.decodeToString(),
+                ),
+            )
+            val wireExpiry = decrypted.tags.firstOrNull {
+                it.size >= 2 && it[0] == BridgeProfileEngine.APPROVAL_EXPIRES_TAG_NAME
+            }?.get(1)?.toLongOrNull()
+            assertNotNull(wireExpiry)
+            assertTrue(
+                wireExpiry in (before + BridgeProfileEngine.MAX_APPROVAL_TTL_SECONDS)..maxAllowedExpiry,
+                "Wire prompt expiry must clamp to MAX_APPROVAL_TTL_SECONDS ($wireExpiry vs max $maxAllowedExpiry)",
+            )
+            val storedPrompt = engine.stateStore.approvalPrompts().single { it.promptEventId == sent.rumorId.lowercase() }
+            assertEquals(wireExpiry, storedPrompt.expiresAt)
+
+            // 2. Direct saveApprovalPrompt also clamps expiresAt <= createdAt + MAX_SETTLED_TOMBSTONE_RETENTION_SECONDS.
+            val customCreatedAt = 1_750_000_000L
+            val customPromptId = "e1".repeat(32)
+            engine.stateStore.saveApprovalPrompt(
+                StoredApprovalPrompt(
+                    roomId = roomId,
+                    agentPubkey = engine.pubkeyHex,
+                    requestId = "req-clamp-direct",
+                    promptEventId = customPromptId,
+                    commandHash = "f1".repeat(32),
+                    choices = listOf("once", "deny"),
+                    createdAt = customCreatedAt,
+                    expiresAt = customCreatedAt + 400L * 24L * 3600L,
+                ),
+                nowEpochSec = customCreatedAt,
+            )
+            val savedDirect = engine.stateStore.approvalPrompts().single { it.promptEventId == customPromptId }
+            assertEquals(
+                customCreatedAt + BridgeMlsStateStore.MAX_SETTLED_TOMBSTONE_RETENTION_SECONDS,
+                savedDirect.expiresAt,
+            )
+
+            // 3. Settling the clamped prompt produces a tombstone expiry >= storedPrompt.expiresAt (never outlived).
+            val settleNow = before + 10L
+            val settled = engine.stateStore.trySettleAndRecordApprovalDelivery(
+                roomId = roomId,
+                agentPubkey = engine.pubkeyHex,
+                requestId = "req-clamp-1",
+                promptEventId = sent.rumorId,
+                choice = "once",
+                deciderPubkey = kemalHex,
+                replyEventId = "d2".repeat(32),
+                nowEpochSec = settleNow,
+                replyCreatedAt = settleNow,
+            ) { prompt ->
+                BridgeInboundMessage(
+                    profile = cfg.name,
+                    roomId = roomId,
+                    routingId = roomId,
+                    isDm = false,
+                    senderPubkey = kemalHex,
+                    eventId = "d2".repeat(32),
+                    createdAt = settleNow,
+                    text = "once",
+                    approvalReply = BridgeApprovalReply(
+                        requestId = prompt.requestId,
+                        choice = "once",
+                        targetPubkey = kemalHex,
+                        promptEventId = prompt.promptEventId,
+                        commandHash = prompt.commandHash,
+                    ),
+                )
+            }
+            assertNotNull(settled)
+            val tombstoneExpiry = assertNotNull(
+                engine.stateStore.settledApprovalTombstones()[sent.rumorId.lowercase()],
+            )
+            assertTrue(
+                tombstoneExpiry >= storedPrompt.expiresAt,
+                "Tombstone expiry ($tombstoneExpiry) must cover clamped prompt expiry (${storedPrompt.expiresAt})",
+            )
+            engine.stop()
+
+            // 4. Reloading pre-existing unclamped prompt in inbound-delivery-state.json clamps it on init.
+            val legacyUnclampedId = "c3".repeat(32)
+            val seeded = buildJsonObject {
+                put("version", 1)
+                put("owner_pubkey", engine.pubkeyHex)
+                put(
+                    "approvalPrompts",
+                    buildJsonArray {
+                        add(
+                            buildJsonObject {
+                                put("room_id", roomId)
+                                put("agent_pubkey", engine.pubkeyHex)
+                                put("request_id", "req-legacy-unclamped")
+                                put("prompt_event_id", legacyUnclampedId)
+                                put("command_hash", "a4".repeat(32))
+                                put("choices", buildJsonArray { add(kotlinx.serialization.json.JsonPrimitive("once")) })
+                                put("created_at", customCreatedAt)
+                                put("expires_at", Long.MAX_VALUE)
+                                put("settled", false)
+                            },
+                        )
+                    },
+                )
+                put("settled_approval_tombstones", buildJsonObject {})
+            }
+            Files.writeString(stateDir.resolve("inbound-delivery-state.json"), seeded.toString())
+            val reloadedStore = BridgeMlsStateStore(stateDir = stateDir, ownerPubkey = engine.pubkeyHex)
+            val clampedOnReload = reloadedStore.approvalPrompts().single { it.promptEventId == legacyUnclampedId }
+            assertEquals(
+                customCreatedAt + BridgeMlsStateStore.MAX_SETTLED_TOMBSTONE_RETENTION_SECONDS,
+                clampedOnReload.expiresAt,
+            )
+        } finally {
             tempDir.toFile().deleteRecursively()
         }
     }

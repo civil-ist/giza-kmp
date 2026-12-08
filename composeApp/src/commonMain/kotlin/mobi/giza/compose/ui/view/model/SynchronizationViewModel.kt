@@ -16,6 +16,7 @@ import mobi.giza.compose.network.relays.RelaysSocketManager
 import mobi.giza.compose.network.relays.isRelayBackPressure
 import mobi.giza.compose.network.sockets.NostrIncomingMessage
 import mobi.giza.compose.network.sockets.DefaultNostrSocketClientFactory
+import mobi.giza.compose.network.sockets.NostrSocketClientFactory
 import mobi.giza.compose.repository.CachingImportRepository
 import mobi.giza.compose.repository.ChatRepository
 import mobi.giza.compose.repository.NostrRepository
@@ -80,11 +81,13 @@ class SynchronizationViewModel(
     val confederationRepository: ConfederationRepository? = null,
     val groupDmRepository: mobi.giza.compose.repository.GroupDmRepository? = null,
     val groupInboxRepository: GroupInboxRepository? = null,
+    nostrSocketClientFactory: NostrSocketClientFactory = DefaultNostrSocketClientFactory,
+    internal val failedBroadcastRetryTracker: FailedBroadcastRetryTracker = FailedBroadcastRetryTracker(),
 ): ViewModel() {
 
     val relaysSocketManager = RelaysSocketManager(
         activeIdentityStateFlow = activeIdentityStateFlow,
-        nostrSocketClientFactory = DefaultNostrSocketClientFactory,
+        nostrSocketClientFactory = nostrSocketClientFactory,
         cachingImportRepository = CachingImportRepository.NO_OP_CACHING_IMPORT_REPOSITORY,
         relayRepository = relayRepository,
     )
@@ -199,8 +202,7 @@ class SynchronizationViewModel(
     /** Caps how many publishes may be in flight while the queue drains a backlog. */
     private val publishSlots = Semaphore(MAX_CONCURRENT_PUBLISHES)
 
-    /** Per-session bounded backoff state for in-session retries of `failed` broadcasts. */
-    private val failedBroadcastRetryTracker = FailedBroadcastRetryTracker()
+    /** Mutex serializing periodic/reconnect retry sweeps for [failedBroadcastRetryTracker]. */
     private val failedBroadcastRetryMutex = Mutex()
 
     /**
@@ -1034,6 +1036,9 @@ class SynchronizationViewModel(
             }
         }
     }
+
+    internal suspend fun sweepFailedBroadcastsForTest(reconnectedRelays: Set<String> = emptySet()) =
+        sweepFailedBroadcasts(reconnectedRelays)
 
     private suspend fun sweepFailedBroadcasts(reconnectedRelays: Set<String>) {
         guardPump("failed broadcast retry sweep") {
