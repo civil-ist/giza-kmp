@@ -120,10 +120,13 @@ class ChatRoomListViewModel(
             val chatRooms = chatRepository.getChatRoomListByPublicKey(publicKey)
             // The addresses the rooms' traffic travels under, not their ids: a relay
             // indexes the `h` tag, and on the current profile that is the routing id.
-            val relayChatRoomMaps = dmRelays.map { dmRelay ->
-                dmRelay.url to chatRooms.flatMap { localChatRoom ->
-                    localChatRoom.routingIds
-                }
+            val allRoutingIds = chatRooms.flatMap { localChatRoom -> localChatRoom.routingIds }.distinct()
+            val relayChatRoomMaps = if (allRoutingIds.isEmpty()) {
+                emptyList()
+            } else {
+                mobi.giza.compose.managers.LiveSubscriptionManager
+                    .groupRelaysFrom(chatRooms, dmRelays)
+                    .map { relayUrl -> relayUrl to allRoutingIds }
             }
 
             val negentropySyncRequests = relayChatRoomMaps.map { relayChatRoomMap ->

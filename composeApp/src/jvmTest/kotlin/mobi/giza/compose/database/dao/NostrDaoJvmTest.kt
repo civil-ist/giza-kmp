@@ -16,7 +16,10 @@ import com.vitorpamplona.quartz.nip59Giftwrap.rumors.RumorAssembler
 import com.vitorpamplona.quartz.nip59Giftwrap.seals.SealEvent
 import com.vitorpamplona.quartz.nip59Giftwrap.wraps.GiftWrapEvent
 import kotlin.io.encoding.Base64
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.take
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.builder.getRoomDatabase
@@ -472,6 +475,76 @@ class NostrDaoJvmTest {
         assertEquals(
             (Relays.DefaultDMRelayList.map { it.url } + "wss://newer.example/").distinct(),
             repo.getDmRelaysForPublicKey(peerHex).map { it.url },
+        )
+    }
+
+    @Test
+    fun `observeDmRelaysForPublicKey ignores unrelated events and sees updates past 5 rows`() = runBlocking {
+        val peer = KeyPair()
+        val peerHex = peer.pubKey.toHexKey()
+        val peerSigner = NostrSignerSync(peer)
+        val initial = peerSigner.signNormal<Event>(
+            createdAt = 1_000L,
+            kind = DmRelayListEvent.KIND,
+            tags = arrayOf(arrayOf("relay", "wss://initial-obs.example")),
+            content = "",
+        )
+        db.nostrEventDao().upsert(
+            NostrEvent(
+                id = initial.id,
+                pubKey = initial.pubKey,
+                kind = initial.kind,
+                tags = initial.tags,
+                content = initial.content,
+                sig = initial.sig,
+                createdAt = Instant.fromEpochSeconds(initial.createdAt),
+            )
+        )
+
+        val repo = DatabaseChatRepository(db, this)
+        val collected = async {
+            repo.observeDmRelaysForPublicKey(peerHex)
+                .take(2)
+                .toList()
+        }
+        // Let the first emission settle.
+        kotlinx.coroutines.delay(50)
+
+        // Insert >5 unrelated/other-kind events: must NOT emit a duplicate list or push valid 10050 out.
+        repeat(6) { idx ->
+            db.nostrEventDao().upsert(
+                event("u$idx", Instant.fromEpochSeconds(1_500L + idx), kind = 1, pubKey = peerHex)
+            )
+        }
+        kotlinx.coroutines.delay(50)
+
+        val updated = peerSigner.signNormal<Event>(
+            createdAt = 2_000L,
+            kind = DmRelayListEvent.KIND,
+            tags = arrayOf(arrayOf("relay", "wss://updated-obs.example")),
+            content = "",
+        )
+        db.nostrEventDao().upsert(
+            NostrEvent(
+                id = updated.id,
+                pubKey = updated.pubKey,
+                kind = updated.kind,
+                tags = updated.tags,
+                content = updated.content,
+                sig = updated.sig,
+                createdAt = Instant.fromEpochSeconds(updated.createdAt),
+            )
+        )
+
+        val emissions = collected.await()
+        assertEquals(2, emissions.size)
+        assertEquals(
+            (Relays.DefaultDMRelayList.map { it.url } + "wss://initial-obs.example/").distinct(),
+            emissions[0].map { it.url },
+        )
+        assertEquals(
+            (Relays.DefaultDMRelayList.map { it.url } + "wss://updated-obs.example/").distinct(),
+            emissions[1].map { it.url },
         )
     }
 

@@ -1,9 +1,14 @@
 package mobi.giza.compose.managers
 
+import com.vitorpamplona.quartz.nip01Core.core.toHexKey
+import com.vitorpamplona.quartz.nip01Core.core.hexToByteArray
 import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
 import com.vitorpamplona.quartz.nip01Core.relay.commands.toRelay.ReqCmd
 import com.vitorpamplona.quartz.nip01Core.relay.normalizer.NormalizedRelayUrl
 import com.vitorpamplona.quartz.nip01Core.relay.normalizer.RelayUrlNormalizer
+import com.vitorpamplona.marmot.groups.MarmotGroupPolicy
+import com.vitorpamplona.marmot.mip01Groups.MarmotGroupData
+import com.vitorpamplona.mls.group.MlsGroup
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.Flow
@@ -407,6 +412,96 @@ class LiveSubscriptionReconcileTest {
         assertEquals(
             setOf(GIFT_WRAP_SUB_ID, groupSubId(0)),
             transport.closed.filter { it.relayUrl == relayTwo.url }.map { it.subId }.toSet(),
+        )
+
+        running.cancelAndJoin()
+    }
+
+    @Test
+    fun `group subscriptions and catch-up sync include room-announced relays and respect extra cap`() = runTest {
+        val dmRelay = RelayUrlNormalizer.normalize("wss://dm-base.example")
+        val extraRelays = (1..(LiveSubscriptionManager.MAX_EXTRA_ROOM_RELAYS + 4))
+            .map { "wss://room-$it.example/" }
+        val creator = KeyPair()
+        val roomStateHex = MlsGroup.create(
+            identity = creator.pubKey.toHexKey().hexToByteArray(),
+            initialExtensions = listOf(
+                MarmotGroupData(
+                    nostrGroupId = "c".repeat(64),
+                    name = "room-relays-test",
+                    description = "",
+                    adminPubkeys = listOf(creator.pubKey.toHexKey()),
+                    relays = extraRelays,
+                ).toExtension()
+            ),
+            policy = MarmotGroupPolicy,
+        ).saveState().encodeTls().toHexString()
+
+        // groupRelaysFrom caps extra room relays at MAX_EXTRA_ROOM_RELAYS while keeping base DM relays first.
+        val resolved = LiveSubscriptionManager.groupRelaysFrom(
+            rooms = listOf(room("group-room-relays", mlsGroupState = roomStateHex)),
+            dmRelays = listOf(dmRelay),
+        )
+        // Each MarmotGroupData room can contribute up to DmRelayRouting.MAX_ANNOUNCED_DM_RELAYS (= 5);
+        // create 3 rooms with distinct relays to verify MAX_EXTRA_ROOM_RELAYS (= 10) across rooms.
+        val threeRooms = (0 until 3).map { batch ->
+            val batchRelays = (1..5).map { idx -> "wss://batch-$batch-$idx.example/" }
+            val stateHex = MlsGroup.create(
+                identity = creator.pubKey.toHexKey().hexToByteArray(),
+                initialExtensions = listOf(
+                    MarmotGroupData(
+                        nostrGroupId = "${batch}".repeat(64),
+                        name = "room-$batch",
+                        description = "",
+                        adminPubkeys = listOf(creator.pubKey.toHexKey()),
+                        relays = batchRelays,
+                    ).toExtension()
+                ),
+                policy = MarmotGroupPolicy,
+            ).saveState().encodeTls().toHexString()
+            room("group-batch-$batch", mlsGroupState = stateHex)
+        }
+        val capped = LiveSubscriptionManager.groupRelaysFrom(threeRooms, listOf(dmRelay))
+        assertEquals(1 + LiveSubscriptionManager.MAX_EXTRA_ROOM_RELAYS, capped.size)
+        assertEquals(dmRelay.url, capped.first())
+        assertTrue(resolved.containsAll(listOf(dmRelay.url, "wss://room-1.example/")))
+
+        // End-to-end: live group sub + mlsMessages catch-up include room-announced relay, while gift wraps stay on dmRelay.
+        val singleRoom = threeRooms.first()
+        val singleStateHex = MlsGroup.create(
+            identity = creator.pubKey.toHexKey().hexToByteArray(),
+            initialExtensions = listOf(
+                MarmotGroupData(
+                    nostrGroupId = "d".repeat(64),
+                    name = "single-extra-room",
+                    description = "",
+                    adminPubkeys = listOf(creator.pubKey.toHexKey()),
+                    relays = listOf("wss://room-only.example/"),
+                ).toExtension()
+            ),
+            policy = MarmotGroupPolicy,
+        ).saveState().encodeTls().toHexString()
+        val transport = FakeTransport()
+        val nostr = RecordingNostrRepository()
+        val running = start(
+            transport = transport,
+            rooms = MutableStateFlow(listOf(room(singleRoom.chatRoom.id, mlsGroupState = singleStateHex))),
+            nostr = nostr,
+            dmRelays = MutableStateFlow(listOf(dmRelay)),
+        )
+        settle()
+
+        assertEquals(
+            setOf(dmRelay.url),
+            transport.opened.filter { it.reqCommand.subId == GIFT_WRAP_SUB_ID }.map { it.relayUrl }.toSet(),
+        )
+        assertEquals(
+            setOf(dmRelay.url, "wss://room-only.example/"),
+            transport.opened.filter { it.reqCommand.subId == groupSubId(0) }.map { it.relayUrl }.toSet(),
+        )
+        assertEquals(
+            setOf(dmRelay.url, "wss://room-only.example/"),
+            nostr.queued.filter { it.purpose == "mlsMessages" }.map { it.relayURL }.toSet(),
         )
 
         running.cancelAndJoin()

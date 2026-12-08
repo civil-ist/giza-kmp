@@ -531,6 +531,7 @@ class DatabaseChatRepository(
                 publicKey = publicKey.lowercase(),
                 kind = DmRelayListEvent.KIND,
             )
+            .distinctUntilChanged()
             .map { candidates ->
                 DmRelayRouting.unionWithDefaults(
                     DmRelayRouting.extractVerifiedAnnouncedRelays(candidates, publicKey)
