@@ -272,6 +272,7 @@ class BridgeResidualHardeningTest {
                 sentPrompt.rumorId.lowercase() in engine1.stateStore.settledApprovalTombstones(),
                 "Unexpired settlement tombstone must survive prompt-window eviction",
             )
+            engine1.releaseStateLockForCrashTest()
 
             // 4. Cold-restart engine: startup reconciliation MUST NOT resurrect the settled prompt
             //    (and must strip the stale embedded copy).

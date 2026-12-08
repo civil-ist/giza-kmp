@@ -62,11 +62,17 @@ class BridgeIpcServer(
     private val pendingCleanupEngines = LinkedHashSet<BridgeProfileEngine>()
     private val profileLifecycleMutex = Mutex()
     private val subscribers = CopyOnWriteArrayList<SubscriberSink>()
+    private val serverLifecycleLock = Any()
     private var serverChannel: ServerSocketChannel? = null
+    private var socketLock: BridgeProcessLock? = null
+    private var socketNeedsUnlink: Boolean = false
     private var acceptJob: Job? = null
     @Volatile
     private var pendingCleanupCountForTest: Int = 0
     internal var unlinkSocketImplForTest: ((Path) -> Unit)? = null
+
+    private fun socketLockPath(): Path =
+        socketPath.resolveSibling("${socketPath.fileName}.lock")
 
     private class QueuedSubscriberLine(
         val line: String,
@@ -320,19 +326,52 @@ class BridgeIpcServer(
     }
 
     fun startServer() {
-        socketPath.parent?.let { Files.createDirectories(it) }
-        Files.deleteIfExists(socketPath)
-        val channel = ServerSocketChannel.open(StandardProtocolFamily.UNIX)
-        channel.bind(UnixDomainSocketAddress.of(socketPath))
-        runCatching {
-            Files.setPosixFilePermissions(socketPath, PosixFilePermissions.fromString("rw-------"))
-        }
-        serverChannel = channel
-        logger.i("Listening on Unix socket $socketPath")
-        acceptJob = scope.launch(Dispatchers.IO) {
-            while (isActive && channel.isOpen) {
-                val client = runCatching { channel.accept() }.getOrNull() ?: break
-                launch(Dispatchers.IO) { handleClient(client) }
+        synchronized(serverLifecycleLock) {
+            if (serverChannel?.isOpen == true || socketLock != null) {
+                throw BridgeProcessLockException("Bridge IPC server already started for $socketPath")
+            }
+            if (Files.isSymbolicLink(socketPath)) {
+                throw SecurityException("Refusing to bind symlinked IPC socket: $socketPath")
+            }
+            val lock = BridgeProcessLock.tryAcquire(
+                lockPath = socketLockPath(),
+                ownerLabel = "Bridge IPC socket",
+                rejectSymlinkParent = false,
+            )
+            var channel: ServerSocketChannel? = null
+            var bound = false
+            try {
+                if (Files.isSymbolicLink(socketPath)) {
+                    throw SecurityException("Refusing to bind symlinked IPC socket: $socketPath")
+                }
+                socketPath.parent?.let { Files.createDirectories(it) }
+                Files.deleteIfExists(socketPath)
+                channel = ServerSocketChannel.open(StandardProtocolFamily.UNIX)
+                channel.bind(UnixDomainSocketAddress.of(socketPath))
+                bound = true
+                runCatching {
+                    Files.setPosixFilePermissions(socketPath, PosixFilePermissions.fromString("rw-------"))
+                }
+                socketLock = lock
+                socketNeedsUnlink = true
+                serverChannel = channel
+                logger.i("Listening on Unix socket $socketPath")
+                acceptJob = scope.launch(Dispatchers.IO) {
+                    while (isActive && channel.isOpen) {
+                        val client = runCatching { channel.accept() }.getOrNull() ?: break
+                        launch(Dispatchers.IO) { handleClient(client) }
+                    }
+                }
+            } catch (t: Throwable) {
+                runCatching { channel?.close() }
+                if (bound) {
+                    runCatching { Files.deleteIfExists(socketPath) }
+                }
+                socketLock = null
+                socketNeedsUnlink = false
+                serverChannel = null
+                runCatching { lock.close() }
+                throw t
             }
         }
     }
@@ -363,25 +402,40 @@ class BridgeIpcServer(
                 pendingCleanupCountForTest = pendingCleanupEngines.size
             }
         } finally {
-            try {
-                serverChannel?.close()
-            } catch (t: Throwable) {
-                if (t is CancellationException) throw t
-                logger.e("Error closing IPC server channel during shutdown: ${t.message}", t)
-                stopFailures += t
-            }
-            serverChannel = null
-            try {
-                val testUnlink = unlinkSocketImplForTest
-                if (testUnlink != null) {
-                    testUnlink.invoke(socketPath)
-                } else {
-                    Files.deleteIfExists(socketPath)
+            synchronized(serverLifecycleLock) {
+                try {
+                    serverChannel?.close()
+                } catch (t: Throwable) {
+                    if (t is CancellationException) throw t
+                    logger.e("Error closing IPC server channel during shutdown: ${t.message}", t)
+                    stopFailures += t
                 }
-            } catch (t: Throwable) {
-                if (t is CancellationException) throw t
-                logger.e("Error removing IPC socket $socketPath during shutdown: ${t.message}", t)
-                stopFailures += t
+                serverChannel = null
+                if (socketNeedsUnlink) {
+                    try {
+                        val testUnlink = unlinkSocketImplForTest
+                        if (testUnlink != null) {
+                            testUnlink.invoke(socketPath)
+                        } else {
+                            Files.deleteIfExists(socketPath)
+                        }
+                        socketNeedsUnlink = false
+                    } catch (t: Throwable) {
+                        if (t is CancellationException) throw t
+                        logger.e("Error removing IPC socket $socketPath during shutdown: ${t.message}", t)
+                        stopFailures += t
+                    }
+                }
+                if (!socketNeedsUnlink && pendingCleanupCountForTest == 0) {
+                    try {
+                        socketLock?.close()
+                        socketLock = null
+                    } catch (t: Throwable) {
+                        if (t is CancellationException) throw t
+                        logger.e("Error releasing IPC lock during shutdown: ${t.message}", t)
+                        stopFailures += t
+                    }
+                }
             }
         }
         if (stopFailures.isNotEmpty()) {

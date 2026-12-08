@@ -375,6 +375,7 @@ class BridgeOutboxAndBoundsTest {
             assertFailsWith<SimulatedProcessCrash> {
                 engine.sendMessageWithReceipt(roomId, "crash-atomic message")
             }
+            engine.releaseStateLockForCrashTest()
 
             // Reconstruct a brand-new engine from disk (cold restart) and flush the outbox.
             val recoveredTransport = RecordingOutcomeTransport()
@@ -983,6 +984,7 @@ class BridgeOutboxAndBoundsTest {
                 engine.stateStore.approvalPrompts().none { it.requestId == "req-crash-heal" },
                 "Pre-restart in-memory delivery state should not have received saveApprovalPrompt yet",
             )
+            engine.releaseStateLockForCrashTest()
 
             // Cold restart reconciles the embedded prompt from bridge-state.json into inbound-delivery-state.json.
             val recoveredTransport = RecordingOutcomeTransport()
@@ -1658,6 +1660,7 @@ class BridgeOutboxAndBoundsTest {
                 ),
             )
             assertTrue(engine1.stateStore.pendingPublishes().isEmpty())
+            engine1.stop()
 
             val restartTransport = RecordingOutcomeTransport()
             val restartedEngine = BridgeProfileEngine(
@@ -1767,6 +1770,7 @@ class BridgeOutboxAndBoundsTest {
                 preCrashEngine1.proposeDkg(BridgeFrostTransportKind.NIP17, "crash-room", 2, setOf(pub2))
             }
             preCrashEngine1.stateStore.onBridgeStateDirSynced = null
+            preCrashEngine1.releaseStateLockForCrashTest()
 
             // Cold restart coordinator from disk: session (with round randomness) AND queued proposal BOTH survive!
             val transport1 = RecordingOutcomeTransport()
@@ -1818,6 +1822,7 @@ class BridgeOutboxAndBoundsTest {
                 )
             }
             engine1.stateStore.onBridgeStateDirSynced = null
+            engine1.releaseStateLockForCrashTest()
 
             // Cold restart coordinator from disk: FROST session (with nonceRandom) AND queued proposal BOTH survive!
             val transport1b = RecordingOutcomeTransport()
@@ -1963,6 +1968,7 @@ class BridgeOutboxAndBoundsTest {
                 }
             }
             engines[idx2].stateStore.onBridgeStateDirSynced = null
+            engines[idx2].releaseStateLockForCrashTest()
 
             // Cold-restart coordinator(idx2) from disk!
             val restartedCoordTransport = RecordingOutcomeTransport()
