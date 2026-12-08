@@ -219,10 +219,7 @@ internal object SafeRemoteMediaHttpClient {
                     val ips = resolvePublicIps(validatedHost)
                     if (
                         ips.isEmpty() ||
-                        ips.any {
-                            RemoteMediaPolicy.isDisallowedLocalOrPrivateHost(it) ||
-                                RemoteMediaPolicy.isUnverifiedNat64RiskHost(it)
-                        }
+                        ips.any { RemoteMediaPolicy.isDisallowedOrUnverifiedRemoteMediaHost(it) }
                     ) {
                         throw IllegalArgumentException("Blocked remote media host resolving to private or local address")
                     }

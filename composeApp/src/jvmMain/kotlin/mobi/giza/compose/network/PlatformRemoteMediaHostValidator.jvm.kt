@@ -166,7 +166,7 @@ internal actual suspend fun refreshPlatformNat64PrefixesIfStale(force: Boolean) 
                 lastNat64RefreshMs = System.currentTimeMillis()
             }
             // An empty AAAA answer or DNS failure retains prior detected prefixes in the blocklist
-            // while leaving detectedNat64PrefixVerifiedForCurrentNetwork = false so unknown NSPs
+            // while leaving detectedNat64Snapshot.verifiedForCurrentNetwork = false so unknown NSPs
             // fail closed on the current network (Kimi-P1 #5).
         }
     }

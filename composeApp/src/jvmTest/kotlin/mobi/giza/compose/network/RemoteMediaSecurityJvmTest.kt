@@ -968,4 +968,42 @@ class RemoteMediaSecurityJvmTest {
             RemoteMediaPolicy.clearNat64Prefixes()
         }
     }
+
+    @Test
+    fun `NAT64 snapshot defensively copies prefixBytes on publish and read`() {
+        try {
+            RemoteMediaPolicy.clearNat64Prefixes()
+
+            // 1. Mutating caller-supplied prefixBytes after setDetectedNat64Prefixes must not affect snapshot.
+            val detectedSource = assertNotNull(RemoteMediaPolicy.parseNat64PrefixOrNull("2001:67c:2b0:aaaa::/96"))
+            val expectedDetectedBytes = detectedSource.prefixBytes.copyOf()
+            RemoteMediaPolicy.setDetectedNat64Prefixes(listOf(detectedSource), verifiedForCurrentNetwork = true)
+            detectedSource.prefixBytes.fill(0)
+
+            assertTrue(RemoteMediaPolicy.isDisallowedOrUnverifiedRemoteMediaHost("2001:67c:2b0:aaaa::127.0.0.1"))
+            assertNull(RemoteMediaPolicy.validateRemoteMediaUrlOrNull("https://[2001:67c:2b0:aaaa::127.0.0.1]/img.png"))
+
+            // 2. Mutating caller-supplied prefixBytes after setNat64Prefixes(List) must not affect manual list.
+            val manualSource = assertNotNull(RemoteMediaPolicy.parseNat64PrefixOrNull("2001:db8:1::/96"))
+            val expectedManualBytes = manualSource.prefixBytes.copyOf()
+            RemoteMediaPolicy.setNat64Prefixes(listOf(manualSource))
+            manualSource.prefixBytes.fill(0x55)
+
+            assertTrue(RemoteMediaPolicy.isDisallowedOrUnverifiedRemoteMediaHost("2001:db8:1::127.0.0.1"))
+
+            // 3. Mutating ByteArray elements returned by currentNat64Prefixes() must not alter internal state.
+            val readFirst = RemoteMediaPolicy.currentNat64Prefixes()
+            assertEquals(2, readFirst.size)
+            readFirst.forEach { it.prefixBytes.fill(0x7f.toByte()) }
+
+            val readSecond = RemoteMediaPolicy.currentNat64Prefixes()
+            assertEquals(2, readSecond.size)
+            assertContentEquals(expectedManualBytes, readSecond[0].prefixBytes)
+            assertContentEquals(expectedDetectedBytes, readSecond[1].prefixBytes)
+            assertTrue(RemoteMediaPolicy.isDisallowedOrUnverifiedRemoteMediaHost("2001:67c:2b0:aaaa::127.0.0.1"))
+            assertTrue(RemoteMediaPolicy.isDisallowedOrUnverifiedRemoteMediaHost("2001:db8:1::127.0.0.1"))
+        } finally {
+            RemoteMediaPolicy.clearNat64Prefixes()
+        }
+    }
 }
