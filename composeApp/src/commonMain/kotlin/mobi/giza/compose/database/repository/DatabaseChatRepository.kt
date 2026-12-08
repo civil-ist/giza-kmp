@@ -52,7 +52,9 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import mobi.giza.compose.nostr.DmRelayRouting
 import mobi.giza.compose.database.GENESIS_AT
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.model.ChatMessage
@@ -507,31 +509,43 @@ class DatabaseChatRepository(
     }
 
     override suspend fun getChatMessageRelayForPublicKey(publicKey: HexKey): DmRelayListEvent? {
-        // TODO: Implement a UserChatMessageRelayList model
-        return database.nostrEventDao().getAuthoredNostrEvents(
-            kinds = arrayOf(
-                DmRelayListEvent.KIND
-            ),
-            authors = arrayOf(
-                publicKey
-            ),
-            since = GENESIS_AT,
-            limit = 5
-        ).firstOrNull()?.let { nostrEvent ->
-            if (nostrEvent.kind != DmRelayListEvent.KIND) {
-                logger.e("getAuthoredNostrEvents returned invalid DmRelayListEvent for ${publicKey}: $nostrEvent")
-                null
-            } else {
-                DmRelayListEvent(
-                    id = nostrEvent.id,
-                    tags = nostrEvent.tags,
-                    pubKey = nostrEvent.pubKey,
-                    content = nostrEvent.content,
-                    createdAt = nostrEvent.createdAt.epochSeconds,
-                    sig = nostrEvent.sig
+        val candidates = database.nostrEventDao().getNostrEventsByPublicKeyAndKind(
+            publicKey = publicKey.lowercase(),
+            kind = DmRelayListEvent.KIND,
+        )
+        return DmRelayRouting.extractVerifiedEvent(candidates, publicKey)?.let { nostrEvent ->
+            DmRelayListEvent(
+                id = nostrEvent.id,
+                tags = nostrEvent.tags,
+                pubKey = nostrEvent.pubKey,
+                content = nostrEvent.content,
+                createdAt = nostrEvent.createdAt.epochSeconds,
+                sig = nostrEvent.sig,
+            )
+        }
+    }
+
+    override fun observeDmRelaysForPublicKey(publicKey: HexKey): Flow<List<NormalizedRelayUrl>> =
+        database.nostrEventDao()
+            .observeNostrEventsByPublicKeyAndKind(
+                publicKey = publicKey.lowercase(),
+                kind = DmRelayListEvent.KIND,
+            )
+            .map { candidates ->
+                DmRelayRouting.unionWithDefaults(
+                    DmRelayRouting.extractVerifiedAnnouncedRelays(candidates, publicKey)
                 )
             }
-        }
+            .distinctUntilChanged()
+
+    override suspend fun getDmRelaysForPublicKey(publicKey: HexKey): List<NormalizedRelayUrl> {
+        val candidates = database.nostrEventDao().getNostrEventsByPublicKeyAndKind(
+            publicKey = publicKey.lowercase(),
+            kind = DmRelayListEvent.KIND,
+        )
+        return DmRelayRouting.unionWithDefaults(
+            DmRelayRouting.extractVerifiedAnnouncedRelays(candidates, publicKey)
+        )
     }
 
     override suspend fun getMarmotKeyPackageForPublicKey(publicKey: HexKey, roomProfile: MarmotProfile): MarmotKeyPackage? =

@@ -2,6 +2,8 @@ package mobi.giza.compose.managers
 
 import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
 import com.vitorpamplona.quartz.nip01Core.relay.commands.toRelay.ReqCmd
+import com.vitorpamplona.quartz.nip01Core.relay.normalizer.NormalizedRelayUrl
+import com.vitorpamplona.quartz.nip01Core.relay.normalizer.RelayUrlNormalizer
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.Flow
@@ -316,6 +318,97 @@ class LiveSubscriptionReconcileTest {
             "subscription should reopen after 2m backoff",
         )
 
+        // Third -> 4m, fourth -> 5m (capped), fifth -> still 5m.
+        transport.opened.last { it.reqCommand.subId == GIFT_WRAP_SUB_ID }.messages.emit(
+            NostrIncomingMessage.ClosedMessage(
+                subscriptionId = GIFT_WRAP_SUB_ID,
+                message = "rate-limited: REQ budget exhausted",
+            )
+        )
+        settle(239.seconds)
+        assertEquals(3, transport.opened.count { it.reqCommand.subId == GIFT_WRAP_SUB_ID })
+        settle(2.seconds)
+        assertEquals(4, transport.opened.count { it.reqCommand.subId == GIFT_WRAP_SUB_ID })
+
+        transport.opened.last { it.reqCommand.subId == GIFT_WRAP_SUB_ID }.messages.emit(
+            NostrIncomingMessage.ClosedMessage(
+                subscriptionId = GIFT_WRAP_SUB_ID,
+                message = "rate-limited: REQ budget exhausted",
+            )
+        )
+        settle(299.seconds)
+        assertEquals(4, transport.opened.count { it.reqCommand.subId == GIFT_WRAP_SUB_ID })
+        settle(2.seconds)
+        assertEquals(5, transport.opened.count { it.reqCommand.subId == GIFT_WRAP_SUB_ID })
+
+        transport.opened.last { it.reqCommand.subId == GIFT_WRAP_SUB_ID }.messages.emit(
+            NostrIncomingMessage.ClosedMessage(
+                subscriptionId = GIFT_WRAP_SUB_ID,
+                message = "rate-limited: REQ budget exhausted",
+            )
+        )
+        settle(299.seconds)
+        assertEquals(5, transport.opened.count { it.reqCommand.subId == GIFT_WRAP_SUB_ID })
+        settle(2.seconds)
+        assertEquals(6, transport.opened.count { it.reqCommand.subId == GIFT_WRAP_SUB_ID })
+
+        running.cancelAndJoin()
+    }
+
+    @Test
+    fun `unions announced DM relays for live subs, catch-up sync, and dynamic relay updates`() = runTest {
+        val transport = FakeTransport()
+        val nostr = RecordingNostrRepository()
+        val relayOne = RelayUrlNormalizer.normalize("wss://dm-one.example")
+        val relayTwo = RelayUrlNormalizer.normalize("wss://dm-two.example")
+        val relayThree = RelayUrlNormalizer.normalize("wss://dm-three.example")
+        val dmRelays = MutableStateFlow(listOf(relayOne, relayTwo))
+        val running = start(
+            transport = transport,
+            rooms = MutableStateFlow(listOf(room("group-a"))),
+            nostr = nostr,
+            dmRelays = dmRelays,
+        )
+        settle()
+
+        assertEquals(
+            setOf(relayOne.url, relayTwo.url),
+            transport.opened.filter { it.reqCommand.subId == GIFT_WRAP_SUB_ID }.map { it.relayUrl }.toSet(),
+        )
+        assertEquals(
+            setOf(relayOne.url, relayTwo.url),
+            transport.opened.filter { it.reqCommand.subId == groupSubId(0) }.map { it.relayUrl }.toSet(),
+        )
+        assertEquals(
+            setOf(relayOne.url, relayTwo.url),
+            nostr.queued.filter { it.purpose == "chat" }.map { it.relayURL }.toSet(),
+        )
+        assertEquals(
+            setOf(relayOne.url, relayTwo.url),
+            nostr.queued.filter { it.purpose == "mlsMessages" }.map { it.relayURL }.toSet(),
+        )
+
+        val relayOneOpensBefore = transport.opened.count { it.relayUrl == relayOne.url }
+
+        // Adding a new kind:10050 relay opens it without reopening existing relayOne subscriptions,
+        // and removing relayTwo closes relayTwo's gift-wrap and group subscriptions.
+        dmRelays.value = listOf(relayOne, relayThree)
+        settle()
+
+        assertEquals(
+            relayOneOpensBefore,
+            transport.opened.count { it.relayUrl == relayOne.url },
+            "existing DM relay subscriptions must remain open without re-opening",
+        )
+        assertEquals(
+            setOf(GIFT_WRAP_SUB_ID, groupSubId(0)),
+            transport.opened.filter { it.relayUrl == relayThree.url }.map { it.reqCommand.subId }.toSet(),
+        )
+        assertEquals(
+            setOf(GIFT_WRAP_SUB_ID, groupSubId(0)),
+            transport.closed.filter { it.relayUrl == relayTwo.url }.map { it.subId }.toSet(),
+        )
+
         running.cancelAndJoin()
     }
 
@@ -383,11 +476,12 @@ class LiveSubscriptionReconcileTest {
         rooms: MutableStateFlow<List<LocalChatRoom>>,
         nostr: RecordingNostrRepository = RecordingNostrRepository(),
         holdConnections: MutableStateFlow<Boolean> = MutableStateFlow(true),
+        dmRelays: StateFlow<List<NormalizedRelayUrl>> = MutableStateFlow(mobi.giza.compose.nostr.Relays.DefaultDMRelayList),
     ) = launch {
         LiveSubscriptionManager(
             relaysSocketManager = transport,
             nostrRepository = nostr,
-            chatRepository = FakeChatRepository(rooms),
+            chatRepository = FakeChatRepository(rooms, dmRelays),
             holdConnections = holdConnections,
         ).observe(keyPair)
     }
@@ -448,11 +542,16 @@ private class FakeTransport : LiveSubscriptionTransport {
 
 private class FakeChatRepository(
     private val rooms: StateFlow<List<LocalChatRoom>>,
+    private val dmRelays: StateFlow<List<NormalizedRelayUrl>>,
 ) : ChatRepository by ChatRepository.NO_OP_CHAT_REPOSITORY {
 
     override suspend fun observeChatRoomListByPublicKey(publicKey: String): Flow<List<LocalChatRoom>> = rooms
 
     override suspend fun getChatRoomListByPublicKey(publicKey: String): List<LocalChatRoom> = rooms.value
+
+    override fun observeDmRelaysForPublicKey(publicKey: String): Flow<List<NormalizedRelayUrl>> = dmRelays
+
+    override suspend fun getDmRelaysForPublicKey(publicKey: String): List<NormalizedRelayUrl> = dmRelays.value
 }
 
 private class RecordingNostrRepository : NostrRepository by NostrRepository.NO_OP_NOSTR_REPOSITORY {

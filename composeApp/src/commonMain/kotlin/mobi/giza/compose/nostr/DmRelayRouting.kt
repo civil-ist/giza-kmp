@@ -1,0 +1,90 @@
+package mobi.giza.compose.nostr
+
+import com.vitorpamplona.quartz.nip01Core.core.HexKey
+import com.vitorpamplona.quartz.nip01Core.crypto.verify
+import com.vitorpamplona.quartz.nip01Core.relay.normalizer.NormalizedRelayUrl
+import com.vitorpamplona.quartz.nip01Core.relay.normalizer.isLocalHost
+import com.vitorpamplona.quartz.nip17Dm.settings.DmRelayListEvent
+import com.vitorpamplona.quartz.nip17Dm.settings.tags.RelayTag
+import mobi.giza.compose.database.model.NostrEvent
+
+/**
+ * Validated, bounded DM (`kind:10050`) and Marmot room relay routing helpers.
+ *
+ * Keeps [Relays.DefaultDMRelayList] (including `GIZA_DM_RELAYS`) as the guaranteed fallback floor
+ * while incorporating verified user/recipient `kind:10050` announcements and Marmot room relays.
+ */
+object DmRelayRouting {
+    const val MAX_ANNOUNCED_DM_RELAYS = 5
+
+    private fun sanitizePublicRelays(rawUrls: Sequence<String>): List<NormalizedRelayUrl> =
+        rawUrls
+            .mapNotNull { raw ->
+                RelayUrlSecurity
+                    .normalizeAllowedRelayUrlOrNull(raw, allowLoopbackCleartext = false)
+                    ?.takeUnless { it.isLocalHost() }
+            }
+            .distinct()
+            .take(MAX_ANNOUNCED_DM_RELAYS)
+            .toList()
+
+    /**
+     * Parses `["relay", "<url>"]` tags from a `kind:10050` event, keeping only public `wss://`
+     * (or upgraded `https://`) relays and bounding the result to [MAX_ANNOUNCED_DM_RELAYS].
+     */
+    fun parseAnnouncedRelays(tags: Array<Array<String>>): List<NormalizedRelayUrl> =
+        sanitizePublicRelays(
+            tags.asSequence()
+                .filter { tag -> tag.size >= 2 && tag[0] == RelayTag.TAG_NAME }
+                .map { tag -> tag[1] },
+        )
+
+    /** Validates and bounds raw room relay strings using the same strict public-`wss://` rules. */
+    fun parseRoomRelays(rawRelays: List<String>): List<NormalizedRelayUrl> =
+        sanitizePublicRelays(rawRelays.asSequence())
+
+    /**
+     * Selects the newest replaceable `kind:10050` candidate for [expectedAuthor] whose signature
+     * verifies, skipping invalid or forged newer rows.
+     */
+    fun extractVerifiedEvent(
+        candidates: List<NostrEvent>,
+        expectedAuthor: HexKey,
+    ): NostrEvent? =
+        candidates
+            .sortedWith(compareByDescending<NostrEvent> { it.createdAt.epochSeconds }.thenByDescending { it.id })
+            .firstOrNull { candidate ->
+                candidate.kind == DmRelayListEvent.KIND &&
+                    candidate.pubKey.equals(expectedAuthor, ignoreCase = true) &&
+                    candidate.sig.length == 128 &&
+                    runCatching { candidate.toEvent().verify() }.getOrDefault(false)
+            }
+
+    /**
+     * Extracts validated relays from the newest verified `kind:10050` candidate for
+     * [expectedAuthor]. A newer verified empty list returns `emptyList()` without falling back
+     * to older superseded events.
+     */
+    fun extractVerifiedAnnouncedRelays(
+        candidates: List<NostrEvent>,
+        expectedAuthor: HexKey,
+    ): List<NormalizedRelayUrl> =
+        extractVerifiedEvent(candidates, expectedAuthor)
+            ?.let { parseAnnouncedRelays(it.tags) }
+            .orEmpty()
+
+    /** Unions [defaults] (first, preserved intact) with up to [MAX_ANNOUNCED_DM_RELAYS] announced relays. */
+    fun unionWithDefaults(
+        announced: List<NormalizedRelayUrl>,
+        defaults: List<NormalizedRelayUrl> = Relays.DefaultDMRelayList,
+    ): List<NormalizedRelayUrl> =
+        (defaults + announced.take(MAX_ANNOUNCED_DM_RELAYS)).distinct()
+
+    /** Unions [defaults], validated [roomRelays], and [userDmRelays] for outbound Marmot room traffic. */
+    fun unionRoomRelays(
+        roomRelays: List<String>,
+        userDmRelays: List<NormalizedRelayUrl> = Relays.DefaultDMRelayList,
+        defaults: List<NormalizedRelayUrl> = Relays.DefaultDMRelayList,
+    ): List<NormalizedRelayUrl> =
+        (defaults + parseRoomRelays(roomRelays) + userDmRelays).distinct()
+}

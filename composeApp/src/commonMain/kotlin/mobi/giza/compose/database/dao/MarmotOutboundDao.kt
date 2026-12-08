@@ -34,6 +34,7 @@ import com.vitorpamplona.quartz.nip01Core.signers.EventTemplate
 import com.vitorpamplona.quartz.nip01Core.signers.NostrSigner
 import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerInternal
 import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerSync
+import com.vitorpamplona.quartz.nip17Dm.settings.DmRelayListEvent
 import com.vitorpamplona.quartz.nip40Expiration.expiration
 import com.vitorpamplona.quartz.nip59Giftwrap.rumors.RumorAssembler
 import com.vitorpamplona.quartz.nip59Giftwrap.wraps.GiftWrapEvent
@@ -79,6 +80,8 @@ import mobi.giza.compose.managers.ChronicleManager
 import mobi.giza.compose.managers.MarmotGroupFactory
 import mobi.giza.compose.managers.MarmotInboundManager
 import mobi.giza.compose.managers.MarmotInboundManager.EPOCH_RETENTION_WINDOW
+import mobi.giza.compose.managers.roomRelays
+import mobi.giza.compose.nostr.DmRelayRouting
 import mobi.giza.compose.nostr.MarmotDelivery
 import mobi.giza.compose.nostr.MarmotDirectMessage
 import mobi.giza.compose.nostr.MarmotProfile
@@ -224,6 +227,25 @@ abstract class MarmotOutboundDao(
      * back: every manager operation persists itself, and a state saved from a
      * second instance would be a stale one. See MarmotEngine.
      */
+    private suspend fun dmRelaysForUser(userPublicKey: HexKey): List<NormalizedRelayUrl> {
+        val candidates = database.nostrEventDao().getNostrEventsByPublicKeyAndKind(
+            publicKey = userPublicKey.lowercase(),
+            kind = DmRelayListEvent.KIND,
+        )
+        return DmRelayRouting.unionWithDefaults(
+            DmRelayRouting.extractVerifiedAnnouncedRelays(candidates, userPublicKey)
+        )
+    }
+
+    private suspend fun deliveryRelaysForRoom(
+        localChatRoom: LocalChatRoom,
+        mlsGroup: MlsGroup?,
+    ): List<NormalizedRelayUrl> =
+        DmRelayRouting.unionRoomRelays(
+            roomRelays = mlsGroup?.roomRelays().orEmpty(),
+            userDmRelays = dmRelaysForUser(localChatRoom.chatRoom.userPublicKey),
+        )
+
     private suspend fun liveGroupFor(localChatRoom: LocalChatRoom): MlsGroup? =
         when (localChatRoom.chatRoom.marmotProfile()) {
             MarmotProfile.LEGACY -> localChatRoom.chatRoom.toMlsGroup()
@@ -267,7 +289,7 @@ abstract class MarmotOutboundDao(
                 "No MLS group state for chat room ${localChatRoom.chatRoom.id}; cannot invite $peerPublicKey"
             )
 
-        val relays = Relays.DefaultDMRelayList.map { it.url }
+        val relays = deliveryRelaysForRoom(localChatRoom, mlsGroup).map { it.url }
 
         // The invitee needs a Participant row before the Welcome is sealed: sealGiftWrapPayload
         // walks the participants of the room to decide who to wrap for, so without this the
@@ -381,7 +403,7 @@ abstract class MarmotOutboundDao(
             return notAdded
         }
 
-        val relays = Relays.DefaultDMRelayList.map { it.url }
+        val relays = deliveryRelaysForRoom(localChatRoom, mlsGroup).map { it.url }
 
         // Participant rows must exist before any Welcome is sealed:
         // sealGiftWrapPayload walks the room's participants to decide who to wrap
@@ -911,24 +933,25 @@ abstract class MarmotOutboundDao(
      */
     private suspend fun publishGatedCommit(
         localChatRoom: LocalChatRoom,
-        relays: List<String> = Relays.DefaultDMRelayList.map { it.url },
+        relays: List<String>? = null,
         onConfirmed: (suspend () -> Unit)? = null,
         stage: suspend (MlsGroupManager, HexKey) -> MlsGroupManager.StagedCommit,
     ): GroupEvent {
         val engine = database.marmotEngine
         val routingId = localChatRoom.routingId
-        engine.groupFor(routingId)
+        val liveGroup = engine.groupFor(routingId)
             ?: throw MarmotMissingChatGroupException("No live group for ${localChatRoom.chatRoom.id}")
         if (!engine.canPrepareLocalCommit(routingId)) {
             throw MarmotCommitPendingException(
                 "An earlier change to this room is still waiting for a relay to accept it; try again in a moment"
             )
         }
+        val targetRelays = relays ?: deliveryRelaysForRoom(localChatRoom, liveGroup).map { it.url }
         engine.awaitSettled(routingId)
         var published: GroupEvent? = null
         engine.prepareGatedCommit(
             routingId = routingId,
-            relays = relays,
+            relays = targetRelays,
             onConfirmed = onConfirmed,
             persistInTransaction = { commitResult, preparedObligationId ->
                 published = publishCommit(
@@ -938,7 +961,7 @@ abstract class MarmotOutboundDao(
                     commitResult = commitResult,
                     peerKeyPackageEventId = MarmotCommitResult.NO_INVITEE,
                     obligationId = preparedObligationId,
-                    relays = relays,
+                    relays = targetRelays,
                 )
             },
             stage = stage,
@@ -1306,11 +1329,11 @@ abstract class MarmotOutboundDao(
      * canonical. A legacy room has no such proposal to send: its leave is the
      * local flag and the line it always was.
      */
-    suspend fun leave(localChatRoom: LocalChatRoom, relays: List<String> = Relays.DefaultDMRelayList.map { it.url }) =
+    suspend fun leave(localChatRoom: LocalChatRoom, relays: List<String>? = null) =
         runWithGateRollbackOnFailure { leaveTx(localChatRoom, relays) }
 
     @Transaction
-    open suspend fun leaveTx(localChatRoom: LocalChatRoom, relays: List<String> = Relays.DefaultDMRelayList.map { it.url }) {
+    open suspend fun leaveTx(localChatRoom: LocalChatRoom, relays: List<String>? = null) {
         require(localChatRoom.chatRoom.marmotProfile() == MarmotProfile.CURRENT) { "Only a current-profile room leaves by proposal" }
         val engine = database.marmotEngine
         val routingId = localChatRoom.routingId
@@ -1326,6 +1349,8 @@ abstract class MarmotOutboundDao(
                 else "The only admin cannot leave; make another member an admin, or disband the group"
             )
         }
+
+        val targetRelays = relays ?: deliveryRelaysForRoom(localChatRoom, group).map { it.url }
 
         engine.awaitSettled(routingId)
         engine.gate.raiseGate(routingId, LocalOutboundGate.LEAVING)
@@ -1348,7 +1373,7 @@ abstract class MarmotOutboundDao(
             )
         )
         database.broadcastNostrEventRequestDao().insert(
-            relays.map { BroadcastNostrEventRequest(nostrEventId = proposalEvent.id, relayURL = it) }
+            targetRelays.map { BroadcastNostrEventRequest(nostrEventId = proposalEvent.id, relayURL = it) }
         )
 
         announceMembership(
@@ -1697,9 +1722,15 @@ abstract class MarmotOutboundDao(
 
         logger.d("chatMessageOrNull: id=${chatMessageOrNull?.id}")
 
+        val activeGroup = if (isCurrentProfileRoom) {
+            database.marmotEngine.groupFor(localChatRoom.routingId)
+        } else {
+            mlsGroup
+        }
+        val deliveryRelays = deliveryRelaysForRoom(localChatRoom, activeGroup)
         val delivery = MarmotDelivery.plan(
             groupEventId = groupEvent.id,
-            relays = Relays.DefaultDMRelayList, // TODO: Get these from localChatRoom...
+            relays = deliveryRelays,
             chatMessage = chatMessageOrNull,
         )
 

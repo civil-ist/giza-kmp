@@ -98,10 +98,11 @@ class ChatRoomListViewModel(
     fun scheduleSynchronization() {
         logger.d("scheduleSynchronization")
         viewModelScope.launch(Dispatchers.IO) {
+            val dmRelays = chatRepository.getDmRelaysForPublicKey(publicKey)
             // Sync Notifications... might want to also run this in the background
             val chatRequestFilter = Nip17Filters.inbox(publicKey)
             nostrRepository.queueNegentropySynchronizeRequest(
-                Relays.DefaultDMRelayList.shuffled().map { normalizedRelayUrl ->
+                dmRelays.shuffled().map { normalizedRelayUrl ->
                     NegentropySynchronizeRequest(
                         id = NegentropySynchronizeRequest.computeId(
                             relayURL = normalizedRelayUrl.url,
@@ -119,7 +120,7 @@ class ChatRoomListViewModel(
             val chatRooms = chatRepository.getChatRoomListByPublicKey(publicKey)
             // The addresses the rooms' traffic travels under, not their ids: a relay
             // indexes the `h` tag, and on the current profile that is the routing id.
-            val relayChatRoomMaps = Relays.DefaultDMRelayList.map { dmRelay ->
+            val relayChatRoomMaps = dmRelays.map { dmRelay ->
                 dmRelay.url to chatRooms.flatMap { localChatRoom ->
                     localChatRoom.routingIds
                 }
