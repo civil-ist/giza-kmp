@@ -2351,7 +2351,7 @@ class BridgeValidationRemediationTest {
                     // Clear fault briefly if needed only after engine2 cold-starts; engine1 closes cleanly
                     // once we let stop() close without deleting history. Wait: engine1 still holds pendingDirFsyncShards,
                     // so we test engine2 cold restart WITHOUT running flush on engine1 first.
-                    runCatching { engine1.historyStore.close() }
+                    engine1.releaseStateLockForCrashTest()
                 }
 
                 // Cold restart engine2 against the SAME stateDir while historyDir fsync STILL fails!

@@ -160,35 +160,60 @@ class BridgeProfileEngine(
     private val hostPublicKeyHex: HexKey =
         BridgeFrostProtocol.deriveHostPublicKey(config.privateKeyHex.hexToByteArray()).value.toByteArray().toHexKey()
 
+    val stateStore: BridgeMlsStateStore
+    val frostStore: BridgeFrostStore
+    val historyStore: BridgeMessageHistoryStore
+    val groupManager: MlsGroupManager
+    val inbound: MarmotInboundProcessor
+    val outbound: MarmotOutboundProcessor
+    private val stateDirLock: BridgeProcessLock
+
     init {
         QuartzLogRedaction.install()
+        val acquiredLock = BridgeProcessLock.tryAcquire(
+            lockPath = config.stateDir.resolve(STATE_LOCK_FILE_NAME),
+            ownerLabel = "Bridge profile '${config.name}' state",
+            rejectSymlinkParent = true,
+        )
+        var openedHistory: BridgeMessageHistoryStore? = null
+        try {
+            val initializedStateStore = BridgeMlsStateStore(
+                stateDir = config.stateDir,
+                ownerPubkey = pubkeyHex,
+                quarantineSiblingStateFiles = listOf(
+                    config.stateDir.resolve("frost-state.json"),
+                    config.stateDir.resolve(BridgeMessageHistoryStore.LEGACY_HISTORY_FILE_NAME),
+                    config.stateDir.resolve(BridgeMessageHistoryStore.HISTORY_DIR_NAME),
+                ),
+            )
+            val initializedFrostStore = BridgeFrostStore(
+                stateDir = config.stateDir,
+                ownerPubkey = pubkeyHex,
+                ownerHostPubkey = hostPublicKeyHex,
+                quarantineSiblingStateFiles = listOf(
+                    config.stateDir.resolve(BridgeMessageHistoryStore.LEGACY_HISTORY_FILE_NAME),
+                    config.stateDir.resolve(BridgeMessageHistoryStore.HISTORY_DIR_NAME),
+                ),
+            )
+            val initializedHistoryStore = BridgeMessageHistoryStore(
+                stateDir = config.stateDir,
+                ownerPubkey = pubkeyHex,
+            )
+            openedHistory = initializedHistoryStore
+            val initializedGroupManager = MlsGroupManager(initializedStateStore)
+            stateDirLock = acquiredLock
+            stateStore = initializedStateStore
+            frostStore = initializedFrostStore
+            historyStore = initializedHistoryStore
+            groupManager = initializedGroupManager
+            inbound = MarmotInboundProcessor(initializedGroupManager, KeyPackageRotationManager())
+            outbound = MarmotOutboundProcessor(initializedGroupManager)
+        } catch (t: Throwable) {
+            runCatching { openedHistory?.close() }
+            runCatching { acquiredLock.close() }
+            throw t
+        }
     }
-
-    val stateStore = BridgeMlsStateStore(
-        stateDir = config.stateDir,
-        ownerPubkey = pubkeyHex,
-        quarantineSiblingStateFiles = listOf(
-            config.stateDir.resolve("frost-state.json"),
-            config.stateDir.resolve(BridgeMessageHistoryStore.LEGACY_HISTORY_FILE_NAME),
-            config.stateDir.resolve(BridgeMessageHistoryStore.HISTORY_DIR_NAME),
-        ),
-    )
-    val frostStore = BridgeFrostStore(
-        stateDir = config.stateDir,
-        ownerPubkey = pubkeyHex,
-        ownerHostPubkey = hostPublicKeyHex,
-        quarantineSiblingStateFiles = listOf(
-            config.stateDir.resolve(BridgeMessageHistoryStore.LEGACY_HISTORY_FILE_NAME),
-            config.stateDir.resolve(BridgeMessageHistoryStore.HISTORY_DIR_NAME),
-        ),
-    )
-    val historyStore = BridgeMessageHistoryStore(
-        stateDir = config.stateDir,
-        ownerPubkey = pubkeyHex,
-    )
-    val groupManager = MlsGroupManager(stateStore)
-    val inbound = MarmotInboundProcessor(groupManager, KeyPackageRotationManager())
-    val outbound = MarmotOutboundProcessor(groupManager)
 
     internal var afterSendCommitBeforePublishForTest: (suspend () -> Unit)? = null
 
@@ -393,7 +418,20 @@ class BridgeProfileEngine(
             transport.removeSubscription(groupsSubscriptionId)
             logger.i("Stopped profile engine ${config.name} (#$engineInstanceId)")
         }
+        if (historyStoreClosed && synchronized(sideEffectLock) { activeSideEffects.isEmpty() }) {
+            stateDirLock.close()
+        }
         closeFailure?.let { throw it }
+    }
+
+    internal fun releaseStateLockForCrashTest() {
+        runCatching {
+            if (!historyStoreClosed) {
+                historyStore.close()
+                historyStoreClosed = true
+            }
+        }
+        runCatching { stateDirLock.close() }
     }
 
     suspend fun publishEvents(events: List<Event>) {
@@ -2200,6 +2238,7 @@ class BridgeProfileEngine(
     }
 
     companion object {
+        internal const val STATE_LOCK_FILE_NAME: String = ".bridge-state.lock"
         private val ENGINE_INSTANCE_COUNTER = AtomicLong(0L)
         internal fun resolveRemainingRetryRelays(
             attemptedRelays: List<String>,

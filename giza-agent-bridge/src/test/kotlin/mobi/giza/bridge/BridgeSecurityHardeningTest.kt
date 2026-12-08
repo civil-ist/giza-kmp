@@ -232,6 +232,7 @@ class BridgeSecurityHardeningTest {
             // 7. Replaying a second decision for the already-settled prompt must be dropped (even after restart!).
             sendReplyFromHuman("req-live-1", "deny", promptEventId = receipt.rumorId, createdAt = now + 10L)
             assertEquals(1, delivered.size)
+            engine.stop()
 
             val restartedDelivered = mutableListOf<BridgeInboundMessage>()
             val restarted = BridgeProfileEngine(cfg, transport, onInboundMessage = { restartedDelivered += it; true })
