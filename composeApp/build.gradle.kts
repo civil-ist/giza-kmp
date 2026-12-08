@@ -204,6 +204,12 @@ kotlin {
                 implementation(libs.ktor.client.darwin)
             }
         }
+        androidInstrumentedTest.dependencies {
+            implementation(libs.kotlin.test)
+            implementation(libs.kotlin.testJunit)
+            implementation(libs.androidx.test.runner)
+            implementation(libs.androidx.test.ext.junit)
+        }
     }
 }
 
@@ -248,6 +254,7 @@ android {
         // applicationId has no versions in the store to stay above; Bennu's ran to 9, 0.1.5.
         versionCode = 1
         versionName = "0.1.0"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     // The upload key, from outside the repository: gradle properties (~/.gradle/gradle.properties,
     // or -P on the command line) or the environment, under the names below. Without them a
