@@ -211,7 +211,7 @@ interface NostrEventDao {
     @Query("SELECT * FROM NostrEvent WHERE id = :id")
     suspend fun getNostrEventById(id: String): NostrEvent?
 
-    @Query("SELECT * FROM NostrEvent WHERE pubKey = :publicKey AND kind = :kind ORDER BY createdAt DESC, id DESC")
+    @Query("SELECT * FROM NostrEvent WHERE pubKey = :publicKey AND kind = :kind ORDER BY createdAt DESC, id ASC")
     suspend fun getNostrEventByPublicKeyAndKind(publicKey: HexKey, kind: Kind): NostrEvent?
 
     /** Every candidate, newest first (NIP-01 tie-break: lowest id), so callers can skip an invalid newest replaceable event. */

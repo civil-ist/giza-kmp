@@ -11,6 +11,7 @@ import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.nio.file.StandardOpenOption
 import java.nio.file.attribute.PosixFilePermissions
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
 class BridgeProcessLockException(
@@ -28,26 +29,27 @@ class BridgeProcessLockException(
  * inode is still unlinking on POSIX.
  */
 internal class BridgeProcessLock private constructor(
-    private val canonicalPath: Path,
+    internal val canonicalLockPath: Path,
     private val channel: FileChannel,
     private val fileLock: FileLock,
 ) : Closeable {
+    internal val canonicalParentDir: Path
+        get() = checkNotNull(canonicalLockPath.parent) { "Lock path has no parent: $canonicalLockPath" }
+
     private val closed = AtomicBoolean(false)
 
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
-        synchronized(heldLocks) {
-            try {
-                runCatching { fileLock.release() }
-                runCatching { channel.close() }
-            } finally {
-                heldLocks.remove(canonicalPath)
-            }
+        try {
+            runCatching { fileLock.release() }
+            runCatching { channel.close() }
+        } finally {
+            heldLocks.remove(canonicalLockPath)
         }
     }
 
     companion object {
-        private val heldLocks = HashSet<Path>()
+        private val heldLocks = ConcurrentHashMap.newKeySet<Path>()
 
         internal fun tryAcquire(
             lockPath: Path,
@@ -84,12 +86,14 @@ internal class BridgeProcessLock private constructor(
             }
 
             val canonicalKey = parent.toRealPath().resolve(absLock.fileName)
-            synchronized(heldLocks) {
-                if (canonicalKey in heldLocks) {
-                    throw BridgeProcessLockException(
-                        "$ownerLabel lock already held in this process: $canonicalKey",
-                    )
-                }
+            if (!heldLocks.add(canonicalKey)) {
+                throw BridgeProcessLockException(
+                    "$ownerLabel lock already held in this process: $canonicalKey",
+                )
+            }
+            var channel: FileChannel? = null
+            var acquiredLock: FileLock? = null
+            try {
                 if (Files.isSymbolicLink(canonicalKey)) {
                     throw SecurityException("Refusing to use symlinked $ownerLabel lock file: $canonicalKey")
                 }
@@ -99,53 +103,55 @@ internal class BridgeProcessLock private constructor(
                     throw SecurityException("$ownerLabel lock path is not a regular file: $canonicalKey")
                 }
 
-                val channel = FileChannel.open(
+                val openedChannel = FileChannel.open(
                     canonicalKey,
                     StandardOpenOption.CREATE,
                     StandardOpenOption.WRITE,
                     LinkOption.NOFOLLOW_LINKS,
                 )
-                var acquiredLock: FileLock? = null
-                try {
-                    if (Files.isSymbolicLink(canonicalKey) ||
-                        !Files.isRegularFile(canonicalKey, LinkOption.NOFOLLOW_LINKS)
-                    ) {
-                        throw SecurityException("$ownerLabel lock path is not a regular file: $canonicalKey")
-                    }
-                    runCatching {
-                        Files.setPosixFilePermissions(canonicalKey, PosixFilePermissions.fromString("rw-------"))
-                    }
-                    acquiredLock = try {
-                        channel.tryLock()
-                    } catch (_: OverlappingFileLockException) {
-                        null
-                    }
-                    if (acquiredLock == null) {
-                        throw BridgeProcessLockException(
-                            "$ownerLabel lock already held by another process: $canonicalKey",
-                        )
-                    }
-                    runCatching {
-                        val pidBytes = "${ProcessHandle.current().pid()}\n".toByteArray(StandardCharsets.UTF_8)
-                        channel.truncate(0)
-                        channel.position(0)
-                        val buf = ByteBuffer.wrap(pidBytes)
-                        while (buf.hasRemaining()) {
-                            channel.write(buf)
-                        }
-                        channel.force(false)
-                    }
-                    heldLocks.add(canonicalKey)
-                    return BridgeProcessLock(
-                        canonicalPath = canonicalKey,
-                        channel = channel,
-                        fileLock = acquiredLock,
-                    )
-                } catch (t: Throwable) {
-                    runCatching { acquiredLock?.release() }
-                    runCatching { channel.close() }
-                    throw t
+                channel = openedChannel
+                if (Files.isSymbolicLink(canonicalKey) ||
+                    !Files.isRegularFile(canonicalKey, LinkOption.NOFOLLOW_LINKS)
+                ) {
+                    throw SecurityException("$ownerLabel lock path is not a regular file: $canonicalKey")
                 }
+                runCatching {
+                    Files.setPosixFilePermissions(canonicalKey, PosixFilePermissions.fromString("rw-------"))
+                }
+                val fileLock = try {
+                    openedChannel.tryLock()
+                } catch (_: OverlappingFileLockException) {
+                    null
+                }
+                if (fileLock == null) {
+                    throw BridgeProcessLockException(
+                        "$ownerLabel lock already held by another process: $canonicalKey",
+                    )
+                }
+                acquiredLock = fileLock
+                runCatching {
+                    val pidBytes = "${ProcessHandle.current().pid()}\n".toByteArray(StandardCharsets.UTF_8)
+                    openedChannel.truncate(0)
+                    openedChannel.position(0)
+                    val buf = ByteBuffer.wrap(pidBytes)
+                    while (buf.hasRemaining()) {
+                        openedChannel.write(buf)
+                    }
+                    openedChannel.force(false)
+                }
+                return BridgeProcessLock(
+                    canonicalLockPath = canonicalKey,
+                    channel = openedChannel,
+                    fileLock = fileLock,
+                )
+            } catch (t: Throwable) {
+                try {
+                    runCatching { acquiredLock?.release() }
+                    runCatching { channel?.close() }
+                } finally {
+                    heldLocks.remove(canonicalKey)
+                }
+                throw t
             }
         }
     }

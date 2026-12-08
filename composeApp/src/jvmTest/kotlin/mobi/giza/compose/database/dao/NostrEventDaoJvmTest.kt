@@ -243,6 +243,19 @@ class NostrEventDaoJvmTest {
         assertEquals("new", found.content)
     }
 
+    @Test
+    fun `equal timestamps break ties by lowest event id`() = runBlocking {
+        val tiedAt = Instant.fromEpochSeconds(3_000)
+        storeEvent("f".repeat(64), kind = 0, createdAt = tiedAt, content = "higher-id")
+        storeEvent("a".repeat(64), kind = 0, createdAt = tiedAt, content = "lower-id")
+
+        val found = db.nostrEventDao().getNostrEventByPublicKeyAndKind(alice, 0)
+
+        assertNotNull(found)
+        assertEquals("a".repeat(64), found.id)
+        assertEquals("lower-id", found.content)
+    }
+
     /**
      * The two write paths differ and the difference matters: a nostr event is immutable under
      * its id, so `insert` with IGNORE is the right call when re-receiving an event from a

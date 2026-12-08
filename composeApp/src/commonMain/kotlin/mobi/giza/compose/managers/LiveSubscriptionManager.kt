@@ -254,6 +254,7 @@ class LiveSubscriptionManager(
                 .map { it.url }
                 .filter { it !in baseSet }
                 .distinct()
+                .sorted()
                 .take(MAX_EXTRA_ROOM_RELAYS)
                 .toList()
             return base + extra
