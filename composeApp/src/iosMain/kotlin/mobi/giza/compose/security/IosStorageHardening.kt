@@ -13,17 +13,29 @@ import kotlinx.cinterop.allocArrayOf
 import kotlinx.cinterop.convert
 import kotlinx.cinterop.memScoped
 import kotlinx.cinterop.ptr
+import kotlinx.cinterop.reinterpret
 import kotlinx.cinterop.usePinned
 import kotlinx.cinterop.value
 import platform.CoreFoundation.CFAutorelease
+import platform.CoreFoundation.CFDataGetBytePtr
+import platform.CoreFoundation.CFDataGetLength
+import platform.CoreFoundation.CFDataGetTypeID
+import platform.CoreFoundation.CFDataRef
 import platform.CoreFoundation.CFDictionaryAddValue
 import platform.CoreFoundation.CFDictionaryCreateMutable
+import platform.CoreFoundation.CFDictionaryGetTypeID
+import platform.CoreFoundation.CFDictionaryGetValue
 import platform.CoreFoundation.CFDictionaryRef
+import platform.CoreFoundation.CFGetTypeID
+import platform.CoreFoundation.CFRelease
+import platform.CoreFoundation.CFStringCompare
+import platform.CoreFoundation.CFStringGetTypeID
 import platform.CoreFoundation.CFStringRef
 import platform.CoreFoundation.CFTypeRef
 import platform.CoreFoundation.CFTypeRefVar
 import platform.CoreFoundation.kCFBooleanFalse
 import platform.CoreFoundation.kCFBooleanTrue
+import platform.CoreFoundation.kCFCompareEqualTo
 import platform.Foundation.CFBridgingRelease
 import platform.Foundation.CFBridgingRetain
 import platform.Foundation.NSData
@@ -360,12 +372,41 @@ object IosStorageHardening {
         }
     }
 
-    private data class KeychainItemWithAttr(
+    internal data class KeychainItemWithAttr(
         val data: ByteArray,
         val isAfterFirstUnlockThisDeviceOnly: Boolean,
     )
 
-    private fun readKeychainItemWithAccessibility(account: String): KeychainItemWithAttr? =
+    internal fun parseKeychainItemDictionary(dictRef: CFTypeRef): KeychainItemWithAttr {
+        if (CFGetTypeID(dictRef) != CFDictionaryGetTypeID()) {
+            throw DatabaseSecretKeyException("iOS Keychain returned unexpected result type")
+        }
+        val cfDict: CFDictionaryRef = dictRef.reinterpret()
+        val dataPtr = kSecValueData?.let { CFDictionaryGetValue(cfDict, it) }
+        if (dataPtr == null || CFGetTypeID(dataPtr) != CFDataGetTypeID()) {
+            throw DatabaseSecretKeyException("iOS Keychain key data is empty")
+        }
+        val cfData: CFDataRef = dataPtr.reinterpret()
+        val length = CFDataGetLength(cfData)
+        if (length <= 0L || length > Int.MAX_VALUE.toLong()) {
+            throw DatabaseSecretKeyException("iOS Keychain key data is empty")
+        }
+        val bytePtr = CFDataGetBytePtr(cfData)
+            ?: throw DatabaseSecretKeyException("iOS Keychain key data is empty")
+        val bytes = ByteArray(length.toInt())
+        bytes.usePinned { pinned ->
+            memcpy(pinned.addressOf(0), bytePtr, length.convert())
+        }
+        val attrPtr = kSecAttrAccessible?.let { CFDictionaryGetValue(cfDict, it) }
+        val expectedAttr = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        val isDeviceOnly = attrPtr != null &&
+            expectedAttr != null &&
+            CFGetTypeID(attrPtr) == CFStringGetTypeID() &&
+            CFStringCompare(attrPtr.reinterpret(), expectedAttr, 0.convert()) == kCFCompareEqualTo
+        return KeychainItemWithAttr(data = bytes, isAfterFirstUnlockThisDeviceOnly = isDeviceOnly)
+    }
+
+    internal fun readKeychainItemWithAccessibility(account: String): KeychainItemWithAttr? =
         withKeychainContext(account) { accountRef ->
             val query = buildDictionary(
                 kSecClass to kSecClassGenericPassword,
@@ -384,24 +425,11 @@ object IosStorageHardening {
                 }
                 val dictRef = result.value
                     ?: throw DatabaseSecretKeyException("iOS Keychain returned empty result")
-                val dict = CFBridgingRelease(dictRef) as? Map<*, *>
-                    ?: throw DatabaseSecretKeyException("iOS Keychain returned unexpected result type")
-                val dataKey = kSecValueData?.let { CFBridgingRelease(CFBridgingRetain(it)) }
-                val attrKey = kSecAttrAccessible?.let { CFBridgingRelease(CFBridgingRetain(it)) }
-                val expectedAttr = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly?.let {
-                    CFBridgingRelease(CFBridgingRetain(it)) as? String
+                try {
+                    parseKeychainItemDictionary(dictRef)
+                } finally {
+                    CFRelease(dictRef)
                 }
-                val nsData = if (dataKey != null) dict[dataKey] as? NSData else null
-                if (nsData == null || nsData.length.toLong() <= 0L) {
-                    throw DatabaseSecretKeyException("iOS Keychain key data is empty")
-                }
-                val bytes = ByteArray(nsData.length.toInt())
-                bytes.usePinned { pinned ->
-                    memcpy(pinned.addressOf(0), nsData.bytes, nsData.length.convert())
-                }
-                val actualAttr = if (attrKey != null) dict[attrKey] as? String else null
-                val isDeviceOnly = expectedAttr != null && actualAttr == expectedAttr
-                KeychainItemWithAttr(data = bytes, isAfterFirstUnlockThisDeviceOnly = isDeviceOnly)
             }
         }
 

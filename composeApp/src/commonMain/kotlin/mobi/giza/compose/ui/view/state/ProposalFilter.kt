@@ -1,5 +1,7 @@
 package mobi.giza.compose.ui.view.state
 
+import kotlinx.serialization.Serializable
+
 /**
  * Which proposals the reader has asked to see.
  *
@@ -12,6 +14,7 @@ package mobi.giza.compose.ui.view.state
  * asked of the reader first, because the reason to come here with a filter in
  * mind is almost always [NEEDS_YOU].
  */
+@Serializable
 enum class ProposalFilter(val state: ProposalState?) {
     ALL(null),
     NEEDS_YOU(ProposalState.NEEDS_YOU),
