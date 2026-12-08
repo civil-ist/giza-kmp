@@ -75,6 +75,9 @@ object RemoteMediaPolicy {
     @Volatile
     private var detectedNat64Snapshot: DetectedNat64Snapshot = DetectedNat64Snapshot()
 
+    private fun copyPrefix(prefix: Nat64Prefix): Nat64Prefix =
+        prefix.copy(prefixBytes = prefix.prefixBytes.copyOf())
+
     private fun mergePrefixes(manual: List<Nat64Prefix>, detected: List<Nat64Prefix>): List<Nat64Prefix> {
         if (manual.isEmpty()) return detected
         if (detected.isEmpty()) return manual
@@ -94,7 +97,7 @@ object RemoteMediaPolicy {
      * Returns the merged set of manually configured and automatically detected RFC 6052
      * network-specific NAT64 prefixes currently enforced by [isDisallowedLocalOrPrivateHost].
      */
-    fun currentNat64Prefixes(): List<Nat64Prefix> = currentEffectiveNat64State().prefixes
+    fun currentNat64Prefixes(): List<Nat64Prefix> = currentEffectiveNat64State().prefixes.map(::copyPrefix)
 
     /**
      * `true` ONLY when either:
@@ -169,7 +172,7 @@ object RemoteMediaPolicy {
 
     /** Configures additional RFC 6052 network-specific NAT64 prefixes directly without CIDR round-tripping. */
     fun setNat64Prefixes(prefixes: List<Nat64Prefix>) {
-        manualNat64Prefixes = prefixes.distinct()
+        manualNat64Prefixes = prefixes.map(::copyPrefix).distinct()
     }
 
     /**
@@ -183,7 +186,7 @@ object RemoteMediaPolicy {
         prefixes: List<Nat64Prefix>,
         verifiedForCurrentNetwork: Boolean = prefixes.isNotEmpty(),
     ) {
-        val distinct = prefixes.distinct()
+        val distinct = prefixes.map(::copyPrefix).distinct()
         detectedNat64Snapshot = DetectedNat64Snapshot(
             prefixes = distinct,
             verifiedForCurrentNetwork = verifiedForCurrentNetwork && distinct.isNotEmpty(),
