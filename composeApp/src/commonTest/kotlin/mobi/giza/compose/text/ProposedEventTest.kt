@@ -37,7 +37,7 @@ class ProposedEventTest {
      * where the rest of the app would show `&Translation` (D5).
      */
     @Test
-    fun `a birth certificate says who and what, and nothing of a wallet`() {
+    fun `a birth certificate says who and what and nothing of a wallet`() {
         val parent = "1".repeat(64)
         val child = "2".repeat(64)
         val key = PrivateKey(ByteVector32("01".repeat(32))).publicKey().toHex()
@@ -60,7 +60,7 @@ class ProposedEventTest {
 
     /** docs/member-admin-promotion.md, Phase 3: a member approves names, not a hash. */
     @Test
-    fun `a change to the group says who, in names`() {
+    fun `a change to the group says who in names`() {
         val bob = "b".repeat(64)
         val carol = "c".repeat(64)
         val tags = GovernanceStatementEvent.assembleTags(
@@ -78,7 +78,7 @@ class ProposedEventTest {
     }
 
     @Test
-    fun `a wallet's kind is said as one, not as a number`() {
+    fun `a wallet's kind is said as one not as a number`() {
         listOf(30331, 30334, 30337, 30355, 30363).forEach { kind ->
             assertEquals(ProposedEvent.WALLET, ProposedEvent.summarize(event(kind, tags = arrayOf())))
         }
@@ -121,7 +121,7 @@ class ProposedEventTest {
      * (Phase 5), and a seal as the sealed reply it is (Phase 8).
      */
     @Test
-    fun `an inbox key, its relays and a sealed reply are named`() {
+    fun `an inbox key its relays and a sealed reply are named`() {
         val key = "e".repeat(64)
         val announcement = ProposedEvent.summarize(event(10044, tags = arrayOf(arrayOf("n", key))))
         assertEquals("The group's inbox key", announcement.label)

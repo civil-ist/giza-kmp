@@ -42,7 +42,7 @@ class ConfederationStatusTest {
     private fun status(vararg statements: Event, now: Long = createdAt + 100) = ConfederationStatus.of(proposal, statements.toList(), now)
 
     @Test
-    fun `nobody has answered, and the proposer has accepted by proposing`() {
+    fun `nobody has answered and the proposer has accepted by proposing`() {
         val status = status()
         assertEquals(ConfederationProposalState.OPEN, status.state)
         assertEquals(ConfederationAnswer.ACCEPTED, status.answerOf(agora))
@@ -51,7 +51,7 @@ class ConfederationStatusTest {
     }
 
     @Test
-    fun `every group accepted, each with its admins`() {
+    fun `every group accepted each with its admins`() {
         val polisAccepts = accept(polis)
         val status = status(polisAccepts, accept(ekklesia))
         assertEquals(ConfederationProposalState.ACCEPTED, status.state)
@@ -108,7 +108,7 @@ class ConfederationStatusTest {
     }
 
     @Test
-    fun `the proposing group withdraws, and nobody else can`() {
+    fun `the proposing group withdraws and nobody else can`() {
         assertEquals(ConfederationProposalState.WITHDRAWN, status(ConfederationStatements.withdrawal(agora, proposal, "", createdAt + 20)).state)
         val notTheirs = ConfederationStatements.withdrawal(polis, proposal, "", createdAt + 20)
         assertEquals(ConfederationProposalState.OPEN, status(notTheirs).state)

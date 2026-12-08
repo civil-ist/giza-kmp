@@ -80,7 +80,7 @@ class GovernanceStatementEventTest {
     }
 
     @Test
-    fun `a removal names the account, not the leaf`() {
+    fun `a removal names the account not the leaf`() {
         val change = assertNotNull(GovernanceChange.of(group, listOf(pending(Proposal.Remove(2)), pending(adminsUpdate(alice, bob)))))
 
         assertEquals(GovernanceChange(removes = setOf(carol), admins = setOf(alice, bob)), change)
@@ -132,7 +132,7 @@ class GovernanceStatementEventTest {
     }
 
     @Test
-    fun `a member's own leave needs no signature, and rides along with one that does`() {
+    fun `a member's own leave needs no signature and rides along with one that does`() {
         val leave = pending(Proposal.SelfRemove(), from = 1)
 
         assertTrue(GovernanceChange.isExempt(group, listOf(leave)))

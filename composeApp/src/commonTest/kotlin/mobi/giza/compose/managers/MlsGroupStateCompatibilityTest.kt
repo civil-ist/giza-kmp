@@ -46,7 +46,7 @@ class MlsGroupStateCompatibilityTest {
      * testing nothing.
      */
     @Test
-    fun `the fixture is a blob the old engine wrote, at its state version`() {
+    fun `the fixture is a blob the old engine wrote at its state version`() {
         val bytes = OldEngineBlob.HEX.hexToByteArray()
         assertEquals(
             OldEngineBlob.STATE_VERSION,

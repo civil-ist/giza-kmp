@@ -43,7 +43,7 @@ class DatabaseGroupInboxRepository(
 
     override fun observeRoutes(userPublicKey: HexKey): Flow<List<GroupInboxRepository.Route>> =
         database.inboxKeyDao().observeHeldKeys(userPublicKey)
-            .map { keys -> keys.groupBy({ it.chatRoomId }, { it.publicKey }).toSortedMap() }
+            .map { keys -> keys.groupBy({ it.chatRoomId }, { it.publicKey }).entries.sortedBy { it.key }.associate { it.key to it.value } }
             .distinctUntilChanged()
             .map { byRoom -> byRoom.map { (room, keys) -> GroupInboxRepository.Route(room, keys, InboxAnnouncements.relaysOf(database, room)) } }
 

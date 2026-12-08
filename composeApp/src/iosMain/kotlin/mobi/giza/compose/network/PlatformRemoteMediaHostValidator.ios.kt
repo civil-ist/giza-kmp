@@ -32,7 +32,7 @@ import platform.posix.INET6_ADDRSTRLEN
 import platform.posix.addrinfo
 import platform.posix.freeaddrinfo
 import platform.posix.getaddrinfo
-import platform.posix.inet_ntop
+import platform.darwin.inet_ntop
 import platform.posix.memset
 import platform.posix.sockaddr_in6
 import kotlin.time.Clock

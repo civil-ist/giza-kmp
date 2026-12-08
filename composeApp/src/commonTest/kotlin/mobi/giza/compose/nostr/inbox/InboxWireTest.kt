@@ -48,7 +48,7 @@ class InboxWireTest {
     // ---- the ceremony's tags
 
     @Test
-    fun `a proposal's tags carry the session, the generation, threshold 1 and the admins`() {
+    fun `a proposal's tags carry the session the generation threshold 1 and the admins`() {
         val session = "ab".repeat(32)
         val admins = listOf("c".repeat(64), "b".repeat(64), "c".repeat(64))
         val tags = InboxKeyRitualEvents.assembleTags(session, generation = 2, participants = admins)
@@ -63,7 +63,7 @@ class InboxWireTest {
     // ---- the announcement
 
     @Test
-    fun `the group's 10044 names its key alone, and quartz reads it`() {
+    fun `the group's 10044 names its key alone and quartz reads it`() {
         val template = InboxAnnouncement.keyTemplate(inboxKey, 1_700_000_000L)
         val signed = NostrSignerSync(group).sign(template)
 
@@ -74,7 +74,7 @@ class InboxWireTest {
     }
 
     @Test
-    fun `a 10044 with a second key, a nonce or content is not one the group would sign`() {
+    fun `a 10044 with a second key a nonce or content is not one the group would sign`() {
         val other = "d".repeat(64)
         assertNull(InboxAnnouncement.groupKeyOf(10044, arrayOf(arrayOf("n", inboxKey), arrayOf("n", other)), ""))
         assertNull(InboxAnnouncement.groupKeyOf(10044, arrayOf(arrayOf("n", inboxKey, "ab".repeat(16))), ""))
@@ -140,7 +140,7 @@ class InboxWireTest {
     }
 
     @Test
-    fun `a seal from a sender who decoupled opens by its n tag, or by their 10044 without one`() {
+    fun `a seal from a sender who decoupled opens by its n tag or by their 10044 without one`() {
         val message = rumor(alice.hex(), listOf(group.hex()), "From my other key")
         val content = InboxWire.encrypt(InboxSeal.rumorJson(message), InboxWire.conversationKey(aliceEncryptionSecret, inboxKey))
 
@@ -187,7 +187,7 @@ class InboxWireTest {
     }
 
     @Test
-    fun `a wrap built here is still a NIP-59 wrap to quartz, when the keys are the same`() = runTest {
+    fun `a wrap built here is still a NIP-59 wrap to quartz when the keys are the same`() = runTest {
         val message = rumor(group.hex(), listOf(alice.hex()), "Plain NIP-17")
         val content = InboxWire.encrypt(InboxSeal.rumorJson(message), InboxWire.conversationKey(assertNotNull(group.privKey), alice.hex()))
         val seal = NostrSignerSync(group).sign<Event>(1L, 13, emptyArray(), content)
@@ -233,7 +233,7 @@ class InboxWireTest {
     }
 
     @Test
-    fun `a manifest with a stray field, a missing one or a copy out of range is none`() {
+    fun `a manifest with a stray field a missing one or a copy out of range is none`() {
         val encoded = manifest.encode()
         assertEquals(manifest, InboxReplyManifest.decode(encoded))
         assertNull(InboxReplyManifest.decode(encoded.replaceFirst("{\"v\":1", "{\"v\":1,\"extra\":true")))
@@ -245,7 +245,7 @@ class InboxWireTest {
     // ---- the conversation
 
     @Test
-    fun `a message and its reply are one conversation, whatever the order of its people`() {
+    fun `a message and its reply are one conversation whatever the order of its people`() {
         val bob = KeyPair(secret("bob")).hex()
         val incoming = rumor(alice.hex(), listOf(group.hex(), bob), "To the group and Bob")
         val reply = rumor(group.hex(), listOf(bob, alice.hex()), "To both")

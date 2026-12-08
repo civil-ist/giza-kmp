@@ -40,7 +40,7 @@ class ConfederationChangeStatementsTest {
     // ---- the wire -------------------------------------------------------------------------------
 
     @Test
-    fun `a change carries the kind 0 the confederation would sign, dated and named before anyone answers`() {
+    fun `a change carries the kind 0 the confederation would sign dated and named before anyone answers`() {
         val rumor = changeRumor()
         val parsed = assertNotNull(ConfederationChangeStatements.parseChange(rumor))
         assertEquals(listOf(agora, polis, ekklesia), parsed.groups)
@@ -56,7 +56,7 @@ class ConfederationChangeStatementsTest {
     }
 
     @Test
-    fun `a post or a charter goes the same way, with no base, and nothing else does`() {
+    fun `a post or a charter goes the same way with no base and nothing else does`() {
         val post = ConfederationChangeStatements.change(agora, listOf(polis, ekklesia), atlas, 2, null, emptyArray(), "Three groups, one voice", now, now + 1000, kind = 1)
         assertEquals(1, ConfederationChangeStatements.parseChange(post)?.kind)
         assertEquals("Three groups, one voice", ConfederationChangeStatements.parseChange(post)?.event?.content)
@@ -105,7 +105,7 @@ class ConfederationChangeStatementsTest {
     }
 
     @Test
-    fun `answers name the change and its kind 0, and go to every other group`() {
+    fun `answers name the change and its kind 0 and go to every other group`() {
         val endorsement = ConfederationChangeStatements.endorsement(polis, change, now + 5)
         val parsed = assertNotNull(ConfederationChangeStatements.parseAnswer(endorsement))
         assertTrue(parsed.isEndorsement)
@@ -126,7 +126,7 @@ class ConfederationChangeStatementsTest {
     }
 
     @Test
-    fun `a voucher names the change, its kind 0 and its expiry, and nothing else`() {
+    fun `a voucher names the change its kind 0 and its expiry and nothing else`() {
         val template = ConfederationChangeStatements.voucherTemplate(change, now + 5)
         val voucher = Event(EventHasher.hashId(polis, template.createdAt, template.kind, template.tags, template.content), polis, template.createdAt, template.kind, template.tags, template.content, "")
         val parsed = assertNotNull(ConfederationChangeStatements.parseVoucher(voucher))
@@ -160,7 +160,7 @@ class ConfederationChangeStatementsTest {
     private fun objectTo(by: HexKey, at: Long = now + 5) = ConfederationChangeStatements.objection(by, change, "", at)
 
     @Test
-    fun `the proposer is the first endorsement, and the threshold's worth of groups endorses it`() {
+    fun `the proposer is the first endorsement and the threshold's worth of groups endorses it`() {
         assertEquals(ConfederationChangeState.OPEN, statusOf().state)
         val endorsed = statusOf(endorse(polis))
         assertEquals(ConfederationChangeState.ENDORSED, endorsed.state)
@@ -169,21 +169,21 @@ class ConfederationChangeStatementsTest {
     }
 
     @Test
-    fun `an objection is counted, but blocks only when the threshold is out of reach`() {
+    fun `an objection is counted but blocks only when the threshold is out of reach`() {
         assertEquals(ConfederationChangeState.OPEN, statusOf(objectTo(polis)).state, "Ekklesia can still make it two")
         assertEquals(ConfederationChangeState.ENDORSED, statusOf(objectTo(polis), endorse(ekklesia)).state, "two of three is the rule")
         assertEquals(ConfederationChangeState.DECLINED, statusOf(objectTo(polis), objectTo(ekklesia)).state)
     }
 
     @Test
-    fun `a group's first answer is its answer, and only one dated by the expiry counts`() {
+    fun `a group's first answer is its answer and only one dated by the expiry counts`() {
         val status = statusOf(objectTo(polis, now + 5), endorse(polis, now + 9))
         assertEquals(ConfederationChangeAnswer.OBJECTED, status.answerOf(polis))
         assertEquals(ConfederationChangeState.OPEN, statusOf(endorse(polis, expiry + 1), at = now + 60).state, "too late to count")
     }
 
     @Test
-    fun `withdrawn, published, superseded and expired`() {
+    fun `withdrawn published superseded and expired`() {
         assertEquals(ConfederationChangeState.WITHDRAWN, statusOf(objectTo(agora)).state)
         assertEquals(ConfederationChangeState.PUBLISHED, statusOf(endorse(polis), published = true).state)
         assertEquals(ConfederationChangeState.SUPERSEDED, statusOf(endorse(polis), newest = (now + 1) to "ff".repeat(32)).state)

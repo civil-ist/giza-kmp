@@ -76,7 +76,7 @@ class FailedBroadcastRetryTrackerTest {
     }
 
     @Test
-    fun `applies exponential backoff, preserves attempt count while in flight, and caps at maxAttempts`() {
+    fun `applies exponential backoff preserves attempt count while in flight and caps at maxAttempts`() {
         val tracker = FailedBroadcastRetryTracker(maxAttempts = 6)
         val connected = setOf("wss://relay.twentyone.ist")
         val expectedDelays = listOf(30L, 60L, 120L, 240L, 480L, 600L)

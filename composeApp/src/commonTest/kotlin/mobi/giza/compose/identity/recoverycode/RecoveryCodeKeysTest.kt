@@ -59,7 +59,7 @@ class RecoveryCodeKeysTest {
     private fun code(text: String): RecoveryCode = assertIs<RecoveryCode.Parse.Valid>(RecoveryCode.parse(text)).code
 
     @Test
-    fun `a code's words, npub and profile id`() {
+    fun `a code's words npub and profile id`() {
         pinned.forEach { p ->
             val code = code(p.code)
             assertEquals(p.rootKey, code.rootKey().toHex(), p.code)

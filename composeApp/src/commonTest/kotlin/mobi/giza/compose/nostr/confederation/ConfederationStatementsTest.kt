@@ -40,7 +40,7 @@ class ConfederationStatementsTest {
     }
 
     @Test
-    fun `a proposal round-trips, its proposer first and its own admins bound to it`() {
+    fun `a proposal round-trips its proposer first and its own admins bound to it`() {
         val rumor = proposalRumor()
         assertEquals("", rumor.sig, "a rumor is unsigned")
         val parsed = assertNotNull(ConfederationStatements.parseProposal(rumor))
@@ -54,7 +54,7 @@ class ConfederationStatementsTest {
     }
 
     @Test
-    fun `a proposer's own list has no proposal in it, and one that does is refused`() {
+    fun `a proposer's own list has no proposal in it and one that does is refused`() {
         val rumor = proposalRumor()
         assertTrue(!rumor.content.contains("\"proposal\""), rumor.content)
         val bound = ConfederationAdminList.ofV2("cd".repeat(32), agora, 2, admins)!!.encode()
@@ -77,7 +77,7 @@ class ConfederationStatementsTest {
     }
 
     @Test
-    fun `an acceptance names its proposal and every other group, and carries its group's admins`() {
+    fun `an acceptance names its proposal and every other group and carries its group's admins`() {
         val proposal = proposal()
         val list = ConfederationAdminList.ofV2(proposal.id, polis, 2, admins)!!
         val rumor = ConfederationStatements.acceptance(polis, proposal, list, createdAt + 10)
@@ -91,7 +91,7 @@ class ConfederationStatementsTest {
     }
 
     @Test
-    fun `an acceptance whose list is not its own, or not for this proposal, is no acceptance`() {
+    fun `an acceptance whose list is not its own or not for this proposal is no acceptance`() {
         val proposal = proposal()
         val rumor = ConfederationStatements.acceptance(polis, proposal, ConfederationAdminList.ofV2(proposal.id, polis, 2, admins)!!, createdAt + 10)
         assertNull(ConfederationStatements.parseAnswer(rewritten(rumor, content = ConfederationAdminList.ofV2(proposal.id, ekklesia, 2, admins)!!.encode())))
@@ -111,7 +111,7 @@ class ConfederationStatementsTest {
     }
 
     @Test
-    fun `a withdrawal is the proposer's, to everybody`() {
+    fun `a withdrawal is the proposer's to everybody`() {
         val proposal = proposal()
         val answer = assertNotNull(ConfederationStatements.parseAnswer(ConfederationStatements.withdrawal(agora, proposal, "", createdAt + 20)))
         assertEquals(agora, answer.group)
@@ -139,7 +139,7 @@ class ConfederationStatementsTest {
     }
 
     @Test
-    fun `the ceremony's id and seed change with the attempt, and the seed with any contribution`() {
+    fun `the ceremony's id and seed change with the attempt and the seed with any contribution`() {
         val ref = ConfederationAttestation.attestationRef("aa".repeat(32), listOf("11".repeat(32)))
         assertNotEquals(ConfederationAttestation.ceremonyId("aa".repeat(32), 1), ConfederationAttestation.ceremonyId("aa".repeat(32), 2))
         assertEquals(ConfederationAttestation.ceremonyId("aa".repeat(32), 1), ConfederationAttestation.ceremonyId("aa".repeat(32), 1))

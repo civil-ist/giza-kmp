@@ -6,15 +6,15 @@ private const val IOS_STATE_EPOCH_ACCOUNT_PREFIX = "giza_db_state_epoch_"
 private const val IOS_STATE_EPOCH_FORMAT_PREFIX = "v1:"
 private val IOS_ANCHOR_ID_REGEX = Regex("^[0-9a-f]{32}$")
 
-private fun iosEpochAccountFor(anchorId: String): String {
+internal fun iosEpochAccountFor(anchorId: String): String {
     require(IOS_ANCHOR_ID_REGEX.matches(anchorId)) { "Invalid state epoch anchor id format" }
     return IOS_STATE_EPOCH_ACCOUNT_PREFIX + anchorId
 }
 
-private fun encodeIosStateEpoch(snapshot: PlatformStateEpochSnapshot): String =
+internal fun encodeIosStateEpoch(snapshot: PlatformStateEpochSnapshot): String =
     "${IOS_STATE_EPOCH_FORMAT_PREFIX}${snapshot.committedEpoch}:${snapshot.pendingEpoch ?: ""}"
 
-private fun decodeIosStateEpoch(raw: String): PlatformStateEpochSnapshot {
+internal fun decodeIosStateEpoch(raw: String): PlatformStateEpochSnapshot {
     if (!raw.startsWith(IOS_STATE_EPOCH_FORMAT_PREFIX)) {
         throw DatabaseStateRollbackException("Unsupported iOS Keychain monotonic state epoch format")
     }

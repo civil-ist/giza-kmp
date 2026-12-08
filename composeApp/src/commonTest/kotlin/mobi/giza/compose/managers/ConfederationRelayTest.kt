@@ -59,7 +59,7 @@ class ConfederationRelayTest {
     }
 
     @Test
-    fun `a known confederation adds one filter for its own profile, by its key`() {
+    fun `a known confederation adds one filter for its own profile by its key`() {
         val atlas = "ab".repeat(32)
         val filters = LiveSubscriptionManager.confederationFilters(listOf("room-a"), listOf(atlas))
         assertEquals(2, filters.size)
@@ -70,7 +70,7 @@ class ConfederationRelayTest {
     // --- the subscription
 
     @Test
-    fun `it asks every public relay for the charters that name our rooms, and nothing else`() = runTest {
+    fun `it asks every public relay for the charters that name our rooms and nothing else`() = runTest {
         ExperimentalFeatures.confederationOverride = true
         val transport = ConfederationLiveTransport()
         val repository = FakeConfederationRepository()
@@ -113,7 +113,7 @@ class ConfederationRelayTest {
     }
 
     @Test
-    fun `what arrives is filed as the confederation's, never as a nostr event`() = runTest {
+    fun `what arrives is filed as the confederation's never as a nostr event`() = runTest {
         ExperimentalFeatures.confederationOverride = true
         val transport = ConfederationLiveTransport()
         val repository = FakeConfederationRepository()
@@ -148,7 +148,7 @@ class ConfederationRelayTest {
     // --- the publisher
 
     @Test
-    fun `an owed charter goes to the publish set, and is marked once a relay takes it`() = runTest {
+    fun `an owed charter goes to the publish set and is marked once a relay takes it`() = runTest {
         val repository = FakeConfederationRepository()
         repository.owed.value = listOf(owed("ev-1"))
         val transport = ConfederationFakePublisher(accept = true)
@@ -164,7 +164,7 @@ class ConfederationRelayTest {
     }
 
     @Test
-    fun `an event no relay takes is tried again, later`() = runTest {
+    fun `an event no relay takes is tried again later`() = runTest {
         val repository = FakeConfederationRepository()
         repository.owed.value = listOf(owed("ev-1"))
         val transport = ConfederationFakePublisher(accept = false)
