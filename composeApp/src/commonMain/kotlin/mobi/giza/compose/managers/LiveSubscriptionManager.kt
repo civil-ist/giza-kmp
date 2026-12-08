@@ -331,16 +331,7 @@ class LiveSubscriptionManager(
         // not. Neither subsumes the other.
         launch { queueCatchUpSynchronization(publicKey) }
 
-        Relays.DefaultDMRelayList.forEach { relay ->
-            launch {
-                runLiveSubscription(
-                    subId = GIFT_WRAP_SUB_ID,
-                    relayUrl = relay.url,
-                    filters = { listOf(giftWrapFilter(publicKey)) },
-                    keyPair = keyPair,
-                )
-            }
-        }
+        launch { followGiftWrapRelays(publicKey = publicKey, keyPair = keyPair) }
 
         launch { followGroupMembership(publicKey = publicKey, keyPair = keyPair) }
 
@@ -468,12 +459,13 @@ class LiveSubscriptionManager(
     private suspend fun queueCatchUpSynchronization(publicKey: HexKey) {
         val rooms = chatRepository.getChatRoomListByPublicKey(publicKey)
         val groupIds = groupIdsFrom(rooms)
+        val dmRelays = chatRepository.getDmRelaysForPublicKey(publicKey)
 
         val giftWrapFilter = Nip17Filters.inbox(publicKey)
 
         val requests = mutableListOf<NegentropySynchronizeRequest>()
 
-        Relays.DefaultDMRelayList.forEach { relay ->
+        dmRelays.forEach { relay ->
             requests += NegentropySynchronizeRequest(
                 id = NegentropySynchronizeRequest.computeId(
                     relayURL = relay.url,
@@ -518,6 +510,57 @@ class LiveSubscriptionManager(
     }
 
     /**
+     * Keeps `live-giftwrap` open on every relay in [ChatRepository.observeDmRelaysForPublicKey],
+     * opening newly added relays and closing removed ones without disturbing active sockets.
+     */
+    private suspend fun followGiftWrapRelays(publicKey: HexKey, keyPair: KeyPair): Unit = coroutineScope {
+        val subscriptions = mutableMapOf<String, Job>()
+
+        chatRepository.observeDmRelaysForPublicKey(publicKey)
+            .map { relays -> relays.map { it.url }.distinct() }
+            .distinctUntilChanged()
+            .collect { relayUrls ->
+                reconcileGiftWrapRelays(
+                    relayUrls = relayUrls,
+                    subscriptions = subscriptions,
+                    publicKey = publicKey,
+                    keyPair = keyPair,
+                    scope = this,
+                )
+            }
+    }
+
+    private suspend fun reconcileGiftWrapRelays(
+        relayUrls: List<String>,
+        subscriptions: MutableMap<String, Job>,
+        publicKey: HexKey,
+        keyPair: KeyPair,
+        scope: CoroutineScope,
+    ) {
+        val desired = relayUrls.toSet()
+
+        subscriptions.keys
+            .filter { it !in desired }
+            .forEach { removedRelay ->
+                logger.i("Closing $GIFT_WRAP_SUB_ID on $removedRelay: removed from DM relay list")
+                subscriptions.remove(removedRelay)?.cancelAndJoin()
+            }
+
+        relayUrls.forEach { relayUrl ->
+            if (subscriptions[relayUrl]?.isActive != true) {
+                subscriptions[relayUrl] = scope.launch {
+                    runLiveSubscription(
+                        subId = GIFT_WRAP_SUB_ID,
+                        relayUrl = relayUrl,
+                        filters = { listOf(giftWrapFilter(publicKey)) },
+                        keyPair = keyPair,
+                    )
+                }
+            }
+        }
+    }
+
+    /**
      * Keeps the group subscriptions matching the groups we are actually in.
      *
      * Derived from the room list rather than wired into the places a group is joined, because
@@ -534,13 +577,16 @@ class LiveSubscriptionManager(
     private suspend fun followGroupMembership(publicKey: HexKey, keyPair: KeyPair): Unit = coroutineScope {
         val subscriptions = mutableMapOf<String, Job>()
 
-        chatRepository.observeChatRoomListByPublicKey(publicKey)
-            .map { rooms -> groupIdsFrom(rooms) }
+        combine(
+            chatRepository.observeChatRoomListByPublicKey(publicKey).map(::groupIdsFrom).distinctUntilChanged(),
+            chatRepository.observeDmRelaysForPublicKey(publicKey).map { relays -> relays.map { it.url }.distinct() }.distinctUntilChanged(),
+        ) { groupIds, relayUrls -> groupIds to relayUrls }
             .distinctUntilChanged()
             .debounce(GROUP_CHANGE_DEBOUNCE)
-            .collect { groupIds ->
+            .collect { (groupIds, relayUrls) ->
                 reconcileGroupSubscriptions(
                     groupIds = groupIds,
+                    relayUrls = relayUrls,
                     subscriptions = subscriptions,
                     keyPair = keyPair,
                     scope = this,
@@ -549,7 +595,7 @@ class LiveSubscriptionManager(
     }
 
     /**
-     * Brings the open group subscriptions in line with [groupIds].
+     * Brings the open group subscriptions in line with [groupIds] across [relayUrls].
      *
      * A chunk that already has a subscription is updated in place — the relay replaces that
      * subscription's filter and the collector never notices — so a new group does not
@@ -558,6 +604,7 @@ class LiveSubscriptionManager(
      */
     private suspend fun reconcileGroupSubscriptions(
         groupIds: List<HexKey>,
+        relayUrls: List<String>,
         subscriptions: MutableMap<String, Job>,
         keyPair: KeyPair,
         scope: CoroutineScope,
@@ -565,10 +612,17 @@ class LiveSubscriptionManager(
         val chunks = groupChunks(groupIds)
         groupIdChunks = chunks
 
-        logger.i("Live group membership: ${groupIds.size} group(s) over ${chunks.size} subscription(s)")
+        logger.i("Live group membership: ${groupIds.size} group(s) over ${chunks.size} subscription(s) on ${relayUrls.size} relay(s)")
 
-        Relays.DefaultDMRelayList.forEach { relay ->
-            val relayUrl = relay.url
+        val desiredRelays = relayUrls.toSet()
+        subscriptions.keys
+            .filter { it.substringBefore('|') !in desiredRelays }
+            .forEach { key ->
+                logger.i("Closing $key: relay removed from DM relay list")
+                subscriptions.remove(key)?.cancelAndJoin()
+            }
+
+        relayUrls.forEach { relayUrl ->
 
             chunks.forEachIndexed { index, chunk ->
                 val subId = groupSubId(index)

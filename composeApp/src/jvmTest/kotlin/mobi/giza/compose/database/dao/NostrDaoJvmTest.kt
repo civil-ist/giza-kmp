@@ -1,16 +1,34 @@
 package mobi.giza.compose.database.dao
 
 import androidx.room3.Room
+import com.vitorpamplona.crypto.random.RandomInstance
+import com.vitorpamplona.marmot.appComponents.CurrentProfileGroupFactory
+import com.vitorpamplona.marmot.appComponents.GroupProfileV1
+import com.vitorpamplona.quartz.marmot.mip02Welcome.WelcomeEvent
+import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.toHexKey
 import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
+import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerInternal
+import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerSync
+import com.vitorpamplona.quartz.nip01Core.tags.people.PTag
+import com.vitorpamplona.quartz.nip17Dm.settings.DmRelayListEvent
+import com.vitorpamplona.quartz.nip59Giftwrap.rumors.RumorAssembler
+import com.vitorpamplona.quartz.nip59Giftwrap.seals.SealEvent
+import com.vitorpamplona.quartz.nip59Giftwrap.wraps.GiftWrapEvent
+import kotlin.io.encoding.Base64
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.builder.getRoomDatabase
 import mobi.giza.compose.database.model.BroadcastNostrEventRequest
 import mobi.giza.compose.database.model.ChatRoom
+import mobi.giza.compose.database.model.GiftWrapPayload
+import mobi.giza.compose.database.model.MarmotKeyPackageBundle
 import mobi.giza.compose.database.model.NostrEvent
 import mobi.giza.compose.database.model.Profile
 import mobi.giza.compose.database.model.UnsignedNostrEvent
+import mobi.giza.compose.database.repository.DatabaseChatRepository
+import mobi.giza.compose.nostr.Relays
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -289,6 +307,171 @@ class NostrDaoJvmTest {
         assertTrue(
             syncRequests.none { ephemeralPubKey in (it.synchronizationFilter.authors ?: emptyArray()) },
             "kind:445 ephemeral pubkey must not trigger profile/keypackage Negentropy sync: $syncRequests",
+        )
+    }
+
+    @Test
+    fun `foreign-device welcome is kept sealed without failing transaction or looping reopenInbox`() = runBlocking {
+        // One local bundle on this device, and a separate foreign bundle for another device.
+        val localBundle = CurrentProfileGroupFactory.createKeyPackage(NostrSignerInternal(keyPair))
+        val foreignBundle = CurrentProfileGroupFactory.createKeyPackage(NostrSignerInternal(keyPair))
+        db.marmotKeyPackageBundleDao().upsert(
+            MarmotKeyPackageBundle(
+                id = "k".repeat(64),
+                publicKey = author,
+                tlsEncodedMarmotKeyPackage = localBundle.keyPackage.toTlsBytes(),
+                ncryptsecInitPrivateKey = localBundle.initPrivateKey.toHexKey(),
+                ncryptsecEncryptionPrivateKey = localBundle.encryptionPrivateKey.toHexKey(),
+                ncryptsecSignaturePrivateKey = localBundle.signaturePrivateKey.toHexKey(),
+            )
+        )
+
+        val inviter = KeyPair()
+        val inviterHex = inviter.pubKey.toHexKey()
+        val routingId = RandomInstance.bytes(32)
+        val group = CurrentProfileGroupFactory.createGroup(
+            signer = NostrSignerInternal(inviter),
+            nostrGroupId = routingId,
+            relays = Relays.DefaultDMRelayList.map { it.url },
+            profile = GroupProfileV1(name = "other device group", description = ""),
+        )
+        val welcomeBytes = assertNotNull(group.addMember(foreignBundle.keyPackage.toTlsBytes()).welcomeBytes)
+
+        val inviterSigner = NostrSignerSync(inviter)
+        val welcomeTemplate = WelcomeEvent.build(
+            welcomeBase64 = Base64.encode(welcomeBytes),
+            keyPackageEventId = "f".repeat(64),
+            relays = Relays.DefaultDMRelayList,
+            nostrGroupId = routingId.toHexKey(),
+        )
+        val rumor = RumorAssembler.assembleRumor<WelcomeEvent>(pubKey = inviterHex, ev = welcomeTemplate)
+        val seal = inviterSigner.signNormal<SealEvent>(
+            createdAt = rumor.createdAt,
+            kind = SealEvent.KIND,
+            tags = emptyArray(),
+            content = inviterSigner.nip44Encrypt(rumor.toJson(), author),
+        )
+        val wrap = GiftWrapEvent.create(event = seal, recipientPubKey = author, createdAt = rumor.createdAt)
+        val wrapEvent = NostrEvent(
+            id = wrap.id,
+            pubKey = wrap.pubKey,
+            kind = wrap.kind,
+            tags = wrap.tags,
+            content = wrap.content,
+            sig = wrap.sig,
+            createdAt = Instant.fromEpochSeconds(wrap.createdAt),
+        )
+
+        store(wrapEvent)
+        store(wrapEvent)
+
+        assertTrue(db.chatRoomDao().getChatRoomListByUserPublicKey(author).isEmpty())
+        assertNotNull(db.nostrEventDao().getNostrEventById(wrapEvent.id))
+        assertTrue(db.giftWrapMessageDao().getUnopenedAddressedTo(author).isEmpty())
+        assertEquals(1, db.giftWrapSealDao().getAllGiftWrapSeals().size)
+        assertTrue(db.giftWrapPayloadDao().observeUnsealedGiftWrapPayloads(author).first().isEmpty())
+        assertEquals(0, db.nostrDao().reopenInbox(keyPair))
+    }
+
+    @Test
+    fun `persistAndBroadcastGiftWrap unions defaults with verified recipient kind 10050`() = runBlocking {
+        val recipient = KeyPair()
+        val recipientHex = recipient.pubKey.toHexKey()
+        val recipientSigner = NostrSignerSync(recipient)
+        val relayList = recipientSigner.signNormal<Event>(
+            createdAt = 1_000L,
+            kind = DmRelayListEvent.KIND,
+            tags = arrayOf(
+                arrayOf("relay", "wss://inbox.example"),
+                arrayOf("relay", "ws://cleartext.example"),
+                arrayOf("relay", "wss://localhost"),
+            ),
+            content = "",
+        )
+        db.nostrEventDao().upsert(
+            NostrEvent(
+                id = relayList.id,
+                pubKey = relayList.pubKey,
+                kind = relayList.kind,
+                tags = relayList.tags,
+                content = relayList.content,
+                sig = relayList.sig,
+                createdAt = Instant.fromEpochSeconds(relayList.createdAt),
+            )
+        )
+
+        val payload = GiftWrapPayload(
+            id = "p".repeat(64),
+            chatRoomId = "r".repeat(64),
+            publicKey = author,
+            kind = 14,
+            tags = emptyArray(),
+            content = "hi",
+            createdAt = Instant.fromEpochSeconds(1_700_000_000L),
+        )
+        db.giftWrapPayloadDao().upsert(payload)
+        val senderSigner = NostrSignerSync(keyPair)
+        val seal = senderSigner.signNormal<SealEvent>(
+            createdAt = 1_700_000_000L,
+            kind = SealEvent.KIND,
+            tags = emptyArray(),
+            content = senderSigner.nip44Encrypt("""{"kind":14,"content":"hi"}""", recipientHex),
+        )
+        val giftWrap = GiftWrapEvent.create(event = seal, recipientPubKey = recipientHex, createdAt = 1_700_000_100L)
+
+        db.nostrNip17Dao().persistAndBroadcastGiftWrap(
+            giftWrapPayload = payload,
+            sealedRumorEvent = seal,
+            giftWrapEvent = giftWrap,
+            receiverPublicKey = PTag(recipientHex, null),
+        )
+
+        val queuedRelays = db.broadcastNostrEventRequestDao().getAllBroadcastNostrEventRequests()
+            .filter { it.nostrEventId == giftWrap.id }
+            .map { it.relayURL }
+            .toSet()
+        assertEquals(
+            (Relays.DefaultDMRelayList.map { it.url } + "wss://inbox.example/").toSet(),
+            queuedRelays,
+        )
+    }
+
+    @Test
+    fun `DatabaseChatRepository returns newest verified kind 10050 unioned with defaults`() = runBlocking {
+        val peer = KeyPair()
+        val peerHex = peer.pubKey.toHexKey()
+        val peerSigner = NostrSignerSync(peer)
+        val older = peerSigner.signNormal<Event>(
+            createdAt = 1_000L,
+            kind = DmRelayListEvent.KIND,
+            tags = arrayOf(arrayOf("relay", "wss://older.example")),
+            content = "",
+        )
+        val newer = peerSigner.signNormal<Event>(
+            createdAt = 2_000L,
+            kind = DmRelayListEvent.KIND,
+            tags = arrayOf(arrayOf("relay", "wss://newer.example")),
+            content = "",
+        )
+        listOf(older, newer).forEach { ev ->
+            db.nostrEventDao().upsert(
+                NostrEvent(
+                    id = ev.id,
+                    pubKey = ev.pubKey,
+                    kind = ev.kind,
+                    tags = ev.tags,
+                    content = ev.content,
+                    sig = ev.sig,
+                    createdAt = Instant.fromEpochSeconds(ev.createdAt),
+                )
+            )
+        }
+
+        val repo = DatabaseChatRepository(db, this)
+        assertEquals(newer.id, repo.getChatMessageRelayForPublicKey(peerHex)?.id)
+        assertEquals(
+            (Relays.DefaultDMRelayList.map { it.url } + "wss://newer.example/").distinct(),
+            repo.getDmRelaysForPublicKey(peerHex).map { it.url },
         )
     }
 

@@ -75,7 +75,6 @@ import mobi.giza.compose.exceptions.GiftWrapImpersonationException
 import mobi.giza.compose.exceptions.GiftWrapSealDecryptionException
 import mobi.giza.compose.exceptions.GiftWrapUnsealException
 import mobi.giza.compose.exceptions.MarmotMissingChatGroupException
-import mobi.giza.compose.exceptions.MarmotMissingKeyPackageBundleException
 import mobi.giza.compose.exceptions.MarmotMissingNostrGroupDataExtension
 import mobi.giza.compose.exceptions.MarmotNotMemberOfChatGroupException
 import mobi.giza.compose.extensions.toHex
@@ -96,6 +95,7 @@ import mobi.giza.compose.managers.roomDescription
 import mobi.giza.compose.managers.roomId
 import mobi.giza.compose.managers.roomName
 import mobi.giza.compose.managers.routingId
+import mobi.giza.compose.nostr.DmRelayRouting
 import mobi.giza.compose.nostr.MarmotDirectMessage
 import mobi.giza.compose.nostr.MarmotProfile
 import mobi.giza.compose.extensions.exporterSecret
@@ -391,6 +391,27 @@ abstract class NostrDao(
         )
     }
 
+    private suspend fun queueMissingDmRelayListSync(
+        participants: List<Participant>,
+        userPublicKey: HexKey,
+        relayURL: String,
+        profilePublicKeysToSync: MutableMap<String, MutableSet<String>>,
+    ) {
+        participants
+            .filter { !it.participantPublicKey.equals(userPublicKey, ignoreCase = true) }
+            .forEach { participant ->
+                val publicKey = participant.participantPublicKey
+                val candidates = database.nostrEventDao().getNostrEventsByPublicKeyAndKind(
+                    publicKey = publicKey.lowercase(),
+                    kind = DmRelayListEvent.KIND,
+                )
+                if (DmRelayRouting.extractVerifiedEvent(candidates, publicKey) == null) {
+                    logger.w("We don't have a chatMessageRelayListEvent for the pubkey $publicKey")
+                    profilePublicKeysToSync.getOrPut(relayURL) { mutableSetOf() }.add(publicKey)
+                }
+            }
+    }
+
     private suspend fun indexNostrEvent(
         nostrEvent: NostrEvent,
         relayURL: String,
@@ -431,8 +452,8 @@ abstract class NostrDao(
                 }
                 profilePublicKeysToSync[relayURL]?.add(nostrEvent.pubKey)
             }
-        } else {
-            logger.w("We somehow have an unsignedNostrEvent/giftwrap event: id=${nostrEvent.id.take(8)}… kind=${nostrEvent.kind}")
+        } else if (nostrEvent.kind != GiftWrapEvent.KIND && nostrEvent.kind != GroupEvent.KIND) {
+            logger.w("We somehow have an unsignedNostrEvent: id=${nostrEvent.id.take(8)}… kind=${nostrEvent.kind}")
         }
 
         // Index reposts first because they have the contained posts...
@@ -804,67 +825,12 @@ abstract class NostrDao(
                                         participants
                                     )
 
-                                    participants.filter { it.participantPublicKey != userPublicKey }
-                                        .forEach { participant ->
-                                            val publicKey = participant.participantPublicKey
-
-                                            val chatMessageRelayListEvent =
-                                                database.nostrEventDao()
-                                                    .getAuthoredNostrEvents(
-                                                        kinds = arrayOf(
-                                                            DmRelayListEvent.KIND
-                                                        ),
-                                                        authors = arrayOf(
-                                                            publicKey
-                                                        ),
-                                                        since = GENESIS_AT,
-                                                        limit = 5
-                                                    ).firstOrNull()?.let { nostrEvent ->
-                                                        if (nostrEvent.kind != DmRelayListEvent.KIND) {
-                                                            logger.e("getAuthoredNostrEvents returned invalid DmRelayListEvent for ${publicKey}: $nostrEvent")
-                                                            null
-                                                        } else {
-                                                            DmRelayListEvent(
-                                                                id = nostrEvent.id,
-                                                                tags = nostrEvent.tags,
-                                                                pubKey = nostrEvent.pubKey,
-                                                                content = nostrEvent.content,
-                                                                createdAt = nostrEvent.createdAt.epochSeconds,
-                                                                sig = nostrEvent.sig
-                                                            )
-                                                        }
-                                                    }
-
-                                            // Nothing to sync when we do have the relay list: a gift
-                                            // wrap is authored by a throwaway key, so authors=us matched
-                                            // nothing and this request was always empty. Our own inbox is
-                                            // synced by p-tag instead — by the live gift wrap
-                                            // subscription, which also picks up the copy we wrap to
-                                            // ourselves (createNip17ChatRoom puts us in our own
-                                            // participant list), on every device.
-                                            if (chatMessageRelayListEvent == null) {
-                                                logger.w("We don't have a chatMessageRelayListEvent for the pubkey $publicKey")
-
-                                                // Sync DmRelayListEvent publicKey...
-                                                // TODO: Get relayHint form participant...
-                                                // Inverted test: this created the set only when
-                                                // one already existed (wiping it), and left the
-                                                // key absent otherwise — so the `?.add` below was
-                                                // a no-op and the participant whose DM relay list
-                                                // we are missing never got queued for sync.
-                                                if (
-                                                    !profilePublicKeysToSync.containsKey(
-                                                        relayURL
-                                                    )
-                                                ) {
-                                                    profilePublicKeysToSync[relayURL] =
-                                                        mutableSetOf()
-                                                }
-                                                profilePublicKeysToSync[relayURL]?.add(
-                                                    participant.participantPublicKey
-                                                )
-                                            }
-                                        }
+                                    queueMissingDmRelayListSync(
+                                        participants = participants,
+                                        userPublicKey = userPublicKey,
+                                        relayURL = relayURL,
+                                        profilePublicKeysToSync = profilePublicKeysToSync,
+                                    )
                                 } else {
                                     decryptedGiftWrapPayload.parseSubject()?.let { subject ->
                                         logger.d("Updated room subject (len=${subject.length})")
@@ -918,225 +884,194 @@ abstract class NostrDao(
                                 ) ?: keyPackageEventId?.let { eventId ->
                                     logger.d("keyPackageEventId: $eventId")
                                     database.marmotKeyPackageBundleDao().getMarmotKeyPackageBundleById(eventId)
-                                } ?: throw MarmotMissingKeyPackageBundleException(
-                                    "Couldn't find marmotKeyPackageBundle for welcome ${welcomeEvent.id}"
-                                )
-                                logger.d("marmotKeyPackageBundle: id=${marmotKeyPackageBundle.id.take(8)}… profile=${marmotKeyPackageBundle.profileOrLegacy.wireName}")
-
-                                val initPrivateKey = marmotKeyPackageBundle.ncryptsecInitPrivateKey.hexToByteArray()
-                                val signaturePrivateKey = marmotKeyPackageBundle.ncryptsecSignaturePrivateKey.hexToByteArray()
-                                val encryptionPrivateKey = marmotKeyPackageBundle.ncryptsecEncryptionPrivateKey.hexToByteArray()
-
-                                val group = MlsGroup.processWelcome(
-                                    welcomeBytes,
-                                    bundle = KeyPackageBundle(
-                                        keyPackage = KeyPackageUtils.decodeKeyPackage(
-                                            marmotKeyPackageBundle.tlsEncodedMarmotKeyPackage
-                                        ),
-                                        initPrivateKey = initPrivateKey,
-                                        signaturePrivateKey = signaturePrivateKey,
-                                        encryptionPrivateKey = encryptionPrivateKey
-                                    ),
-                                    policy = MarmotGroupPolicy,
-                                )
-                                logger.d("Group: epoch=${group.epoch}")
-
-                                // The room's address, from whichever profile the group
-                                // is on: the routing component for a current-profile
-                                // group, the 0xF2EE extension for a legacy one. A group
-                                // with neither is not a Marmot group and there is no
-                                // room to make of it. The room's *id* is what the group
-                                // says it is -- the address, unless its description names
-                                // the room, as a current-profile room this app created
-                                // does. See MarmotRoomIdentity and MarmotRouting.
-                                val routingId = group.routingId().takeIf { group.currentNostrGroupId() != null }
-                                    ?: throw MarmotMissingNostrGroupDataExtension("Didn't find group data for epoch ${group.epoch}")
-                                val nostrGroupId = group.roomId()
-
-                                logger.d("nostrGroupId: $nostrGroupId")
-
-                                val localChatRoom = database.chatRoomDao().findChatRoomById(
-                                    nostrGroupId
-                                )
-
-                                // A confederation has no room of its own (docs/confederation-room-removal.md,
-                                // D11): a welcome under its id, from a build that still makes one, is
-                                // refused and never joined. Runs with the flag off, as every refusal does.
-                                val confederationsId = ConfederationFormation.isConfederation(database, nostrGroupId)
-                                if (confederationsId) {
-                                    logger.w("Refusing a welcome to ${nostrGroupId.take(12)}: it is a confederation's id, and a confederation has no room")
+                                        ?.takeIf { it.publicKey.equals(userPublicKeyHex, ignoreCase = true) }
                                 }
+                                if (marmotKeyPackageBundle == null) {
+                                    // A Welcome encrypted to another device's KeyPackage (or to a
+                                    // wiped install) is legitimately unreadable here; return cleanly
+                                    // so the wrap/seal commit stays intact and reconnect never loops.
+                                    logger.w("Ignoring Welcome ${welcomeEvent.id.take(8)}…: no local MarmotKeyPackageBundle matches (likely addressed to another device)")
+                                } else {
+                                    logger.d("marmotKeyPackageBundle: id=${marmotKeyPackageBundle.id.take(8)}… profile=${marmotKeyPackageBundle.profileOrLegacy.wireName}")
 
-                                // A room this device holds already ignores a welcome.
-                                if (localChatRoom == null && !confederationsId) {
-                                    logger.d("processWelcome: welcomeBytes=${welcomeBytes.size}B profile=${if (group.currentGroupState() != null) "current" else "legacy"} epoch=${group.epoch}")
+                                    val initPrivateKey = marmotKeyPackageBundle.ncryptsecInitPrivateKey.hexToByteArray()
+                                    val signaturePrivateKey = marmotKeyPackageBundle.ncryptsecSignaturePrivateKey.hexToByteArray()
+                                    val encryptionPrivateKey = marmotKeyPackageBundle.ncryptsecEncryptionPrivateKey.hexToByteArray()
+
+                                    val group = MlsGroup.processWelcome(
+                                        welcomeBytes,
+                                        bundle = KeyPackageBundle(
+                                            keyPackage = KeyPackageUtils.decodeKeyPackage(
+                                                marmotKeyPackageBundle.tlsEncodedMarmotKeyPackage
+                                            ),
+                                            initPrivateKey = initPrivateKey,
+                                            signaturePrivateKey = signaturePrivateKey,
+                                            encryptionPrivateKey = encryptionPrivateKey
+                                        ),
+                                        policy = MarmotGroupPolicy,
+                                    )
+                                    logger.d("Group: epoch=${group.epoch}")
+
+                                    // The room's address, from whichever profile the group
+                                    // is on: the routing component for a current-profile
+                                    // group, the 0xF2EE extension for a legacy one. A group
+                                    // with neither is not a Marmot group and there is no
+                                    // room to make of it. The room's *id* is what the group
+                                    // says it is -- the address, unless its description names
+                                    // the room, as a current-profile room this app created
+                                    // does. See MarmotRoomIdentity and MarmotRouting.
+                                    val routingId = group.routingId().takeIf { group.currentNostrGroupId() != null }
+                                        ?: throw MarmotMissingNostrGroupDataExtension("Didn't find group data for epoch ${group.epoch}")
+                                    val nostrGroupId = group.roomId()
+
+                                    logger.d("nostrGroupId: $nostrGroupId")
+
+                                    val localChatRoom = database.chatRoomDao().findChatRoomById(
+                                        nostrGroupId
+                                    )
+
+                                    // A confederation has no room of its own (docs/confederation-room-removal.md,
+                                    // D11): a welcome under its id, from a build that still makes one, is
+                                    // refused and never joined. Runs with the flag off, as every refusal does.
+                                    val confederationsId = ConfederationFormation.isConfederation(database, nostrGroupId)
+                                    if (confederationsId) {
+                                        logger.w("Refusing a welcome to ${nostrGroupId.take(12)}: it is a confederation's id, and a confederation has no room")
+                                    }
+
+                                    // A room this device holds already ignores a welcome.
+                                    if (localChatRoom == null && !confederationsId) {
+                                        logger.d("processWelcome: welcomeBytes=${welcomeBytes.size}B profile=${if (group.currentGroupState() != null) "current" else "legacy"} epoch=${group.epoch}")
 
 
-                                    // TODO: Save the chat room We can now s
-                                    val userPublicKey = activeKeyPair.pubKey.toHex()
-                                    database.chatRoomDao().upsert(
-                                        ChatRoom(
-                                            id = nostrGroupId,
-                                            userPublicKey = userPublicKey,
-                                            // Bare, as a room this device makes is, whoever
-                                            // made this one: an older Giza wrote `&name`, a
-                                            // Bennu peer `#name`, another client a bare name.
-                                            // The braces are drawn, never stored, and the
-                                            // group's own state keeps what its creator wrote.
-                                            // docs/group-name-braces.md, D4.
-                                            subject = group.roomName()?.let(MarmotGroupName::bare),
-                                            description = group.roomDescription(),
-                                            initialGiftWrapPayloadId = decryptedGiftWrapPayload.id,
-                                            createdAt = decryptedGiftWrapPayload.createdAt,
-                                            // The Welcome's own `created_at`, which the
-                                            // inviter stamps as it mints the Welcome out of
-                                            // the Add commit that made us a member. That
-                                            // commit is what created the epoch we are joining
-                                            // at, so it is the group's clock on when this
-                                            // room's history stops being ours to read. See
-                                            // ChatRoom.predatesMembership.
-                                            joinedGroupAt = decryptedGiftWrapPayload.createdAt,
-                                            mlsGroupState = group.saveState().encodeTls().toHex(),
+                                        // TODO: Save the chat room We can now s
+                                        val userPublicKey = activeKeyPair.pubKey.toHex()
+                                        database.chatRoomDao().upsert(
+                                            ChatRoom(
+                                                id = nostrGroupId,
+                                                userPublicKey = userPublicKey,
+                                                // Bare, as a room this device makes is, whoever
+                                                // made this one: an older Giza wrote `&name`, a
+                                                // Bennu peer `#name`, another client a bare name.
+                                                // The braces are drawn, never stored, and the
+                                                // group's own state keeps what its creator wrote.
+                                                // docs/group-name-braces.md, D4.
+                                                subject = group.roomName()?.let(MarmotGroupName::bare),
+                                                description = group.roomDescription(),
+                                                initialGiftWrapPayloadId = decryptedGiftWrapPayload.id,
+                                                createdAt = decryptedGiftWrapPayload.createdAt,
+                                                // The Welcome's own `created_at`, which the
+                                                // inviter stamps as it mints the Welcome out of
+                                                // the Add commit that made us a member. That
+                                                // commit is what created the epoch we are joining
+                                                // at, so it is the group's clock on when this
+                                                // room's history stops being ours to read. See
+                                                // ChatRoom.predatesMembership.
+                                                joinedGroupAt = decryptedGiftWrapPayload.createdAt,
+                                                mlsGroupState = group.saveState().encodeTls().toHex(),
+                                            )
                                         )
-                                    )
 
-                                    database.marmotRoutingDao().upsert(
-                                        MarmotRouting(routingId = routingId, chatRoomId = nostrGroupId)
-                                    )
-
-                                    database.marmotKeyPackageBundleDao().upsert(
-                                        marmotKeyPackageBundle.copy(
-                                            consumed = true
+                                        database.marmotRoutingDao().upsert(
+                                            MarmotRouting(routingId = routingId, chatRoomId = nostrGroupId)
                                         )
-                                    )
 
-                                    val normalizedRelayUrl = NormalizedRelayUrl(relayURL)
+                                        database.marmotKeyPackageBundleDao().upsert(
+                                            marmotKeyPackageBundle.copy(
+                                                consumed = true
+                                            )
+                                        )
 
-                                    val participants = Participant.fromMlsGroup(
-                                        mlsGroup = group,
-                                        nostrGroupId = nostrGroupId,
-                                        relayHint = normalizedRelayUrl.url
-                                    )
+                                        val normalizedRelayUrl = NormalizedRelayUrl(relayURL)
 
-                                    logger.d("Participants: $participants")
-                                    // Sync missing participant profiles...
-                                    participants.forEach { participant ->
-                                        val giftWrapParticipantProfile = database.profileDao().getProfileByPublicKey(participant.participantPublicKey)
+                                        val participants = Participant.fromMlsGroup(
+                                            mlsGroup = group,
+                                            nostrGroupId = nostrGroupId,
+                                            relayHint = normalizedRelayUrl.url
+                                        )
 
-                                        // A placeholder row is not a profile -- it is the
-                                        // "LOADING..." name waiting on a kind:0 -- so a member we
-                                        // already have one for (seen in another room, say) needs
-                                        // asking about just as much as one we have never seen.
-                                        // Only a resolved profile takes this member off the list.
-                                        if (giftWrapParticipantProfile == null || giftWrapParticipantProfile.createdAt == GENESIS_AT) {
-                                            if (giftWrapParticipantProfile == null) {
-                                                // Save a placeholder
-                                                database.profileDao().insertPlaceholderProfile(
-                                                    Profile(
-                                                        displayName = "LOADING...",
-                                                        publicKey = participant.participantPublicKey,
-                                                        createdAt = GENESIS_AT,
-                                                        nostrEventId = nostrEvent.id,  // Will get overwriting by sync,
+                                        logger.d("Participants: $participants")
+                                        // Sync missing participant profiles...
+                                        participants.forEach { participant ->
+                                            val giftWrapParticipantProfile = database.profileDao().getProfileByPublicKey(participant.participantPublicKey)
+
+                                            // A placeholder row is not a profile -- it is the
+                                            // "LOADING..." name waiting on a kind:0 -- so a member we
+                                            // already have one for (seen in another room, say) needs
+                                            // asking about just as much as one we have never seen.
+                                            // Only a resolved profile takes this member off the list.
+                                            if (giftWrapParticipantProfile == null || giftWrapParticipantProfile.createdAt == GENESIS_AT) {
+                                                if (giftWrapParticipantProfile == null) {
+                                                    // Save a placeholder
+                                                    database.profileDao().insertPlaceholderProfile(
+                                                        Profile(
+                                                            displayName = "LOADING...",
+                                                            publicKey = participant.participantPublicKey,
+                                                            createdAt = GENESIS_AT,
+                                                            nostrEventId = nostrEvent.id,  // Will get overwriting by sync,
+                                                        )
                                                     )
-                                                )
-                                            }
-
-                                            val recommendRelayUrl = giftWrapMessage.receiverRelayHit
-
-                                            if (recommendRelayUrl != null) {
-                                                if (profilePublicKeysToSync[recommendRelayUrl] == null) {
-                                                    profilePublicKeysToSync[recommendRelayUrl] = mutableSetOf()
                                                 }
-                                                profilePublicKeysToSync[recommendRelayUrl]?.add(participant.participantPublicKey)
-                                            } else {
-                                                if (profilePublicKeysToSync[relayURL] == null) {
-                                                    profilePublicKeysToSync[relayURL] = mutableSetOf()
+
+                                                val recommendRelayUrl = giftWrapMessage.receiverRelayHit
+
+                                                if (recommendRelayUrl != null) {
+                                                    if (profilePublicKeysToSync[recommendRelayUrl] == null) {
+                                                        profilePublicKeysToSync[recommendRelayUrl] = mutableSetOf()
+                                                    }
+                                                    profilePublicKeysToSync[recommendRelayUrl]?.add(participant.participantPublicKey)
+                                                } else {
+                                                    if (profilePublicKeysToSync[relayURL] == null) {
+                                                        profilePublicKeysToSync[relayURL] = mutableSetOf()
+                                                    }
+                                                    profilePublicKeysToSync[relayURL]?.add(
+                                                        participant.participantPublicKey
+                                                    )
                                                 }
-                                                profilePublicKeysToSync[relayURL]?.add(
-                                                    participant.participantPublicKey
-                                                )
-                                            }
-                                        }
-                                    }
-
-                                    database.participantDao().upsert(
-                                        participants
-                                    )
-
-                                    // The admins, from the group context this device
-                                    // was welcomed into. Without it a joiner's rows
-                                    // flagged nobody until some later commit arrived,
-                                    // which in a robust group's admin room may be
-                                    // never -- docs/robust-group-admins.md, Phase 2.
-                                    AdminFlags.reconcile(
-                                        database = database,
-                                        chatRoomId = nostrGroupId,
-                                        mlsGroup = group,
-                                    )
-
-                                    // Save ChatRoom Relays...
-                                    participants.filter { it.participantPublicKey != userPublicKey }.forEach { participant ->
-                                        val publicKey = participant.participantPublicKey
-
-                                        val chatMessageRelayListEvent = database.nostrEventDao().getAuthoredNostrEvents(
-                                            kinds = arrayOf(
-                                                DmRelayListEvent.KIND
-                                            ),
-                                            authors = arrayOf(
-                                                publicKey
-                                            ),
-                                            since = GENESIS_AT,
-                                            limit = 5
-                                        ).firstOrNull()?.let { nostrEvent ->
-                                            if (nostrEvent.kind != DmRelayListEvent.KIND) {
-                                                logger.e("getAuthoredNostrEvents returned invalid DmRelayListEvent for ${publicKey}: $nostrEvent")
-                                                null
-                                            } else {
-                                                DmRelayListEvent(
-                                                    id = nostrEvent.id,
-                                                    tags = nostrEvent.tags,
-                                                    pubKey = nostrEvent.pubKey,
-                                                    content = nostrEvent.content,
-                                                    createdAt = nostrEvent.createdAt.epochSeconds,
-                                                    sig = nostrEvent.sig
-                                                )
                                             }
                                         }
 
-                                        // See the identical block above: authors=us never matches a
-                                        // gift wrap, so only the missing-relay-list case has work to do.
-                                        if (chatMessageRelayListEvent == null) {
-                                            logger.w("We don't have a chatMessageRelayListEvent for the pubkey $publicKey")
+                                        database.participantDao().upsert(
+                                            participants
+                                        )
 
-                                            // Sync DmRelayListEvent publicKey...
-                                            // TODO: Get relayHint form participant...
-                                            // Inverted test — see the identical block above.
-                                            if (!profilePublicKeysToSync.containsKey(relayURL)) {
-                                                profilePublicKeysToSync[relayURL] = mutableSetOf()
-                                            }
-                                            profilePublicKeysToSync[relayURL]?.add(participant.participantPublicKey)
-                                        }
-                                    }
+                                        // The admins, from the group context this device
+                                        // was welcomed into. Without it a joiner's rows
+                                        // flagged nobody until some later commit arrived,
+                                        // which in a robust group's admin room may be
+                                        // never -- docs/robust-group-admins.md, Phase 2.
+                                        AdminFlags.reconcile(
+                                            database = database,
+                                            chatRoomId = nostrGroupId,
+                                            mlsGroup = group,
+                                        )
 
-                                    // The room arrives already knowing what it
-                                    // signs with, if this device was in the
-                                    // ceremony. The state was signed in the NIP-17
-                                    // room the ceremony ran in, before this room
-                                    // existed to hold it, so joining is the first
-                                    // moment there is a row to file it against --
-                                    // see `GroupKeyStateManager.adopt`.
-                                    //
-                                    // Nothing for a member who was not in the
-                                    // ceremony: they hold no signed state and no
-                                    // share either, so there is nothing for them to
-                                    // pick the wrong one of.
-                                    GroupKeyStateManager.adopt(
-                                        database = database,
-                                        chatRoomId = nostrGroupId
-                                    )
+                                        // Save ChatRoom Relays...
+                                        queueMissingDmRelayListSync(
+                                            participants = participants,
+                                            userPublicKey = userPublicKey,
+                                            relayURL = relayURL,
+                                            profilePublicKeysToSync = profilePublicKeysToSync,
+                                        )
 
-                                    // Where is the decoded welcome message...
-                                    // TODO: Sync GroupEvents/Messages...
+                                        // The room arrives already knowing what it
+                                        // signs with, if this device was in the
+                                        // ceremony. The state was signed in the NIP-17
+                                        // room the ceremony ran in, before this room
+                                        // existed to hold it, so joining is the first
+                                        // moment there is a row to file it against --
+                                        // see `GroupKeyStateManager.adopt`.
+                                        //
+                                        // Nothing for a member who was not in the
+                                        // ceremony: they hold no signed state and no
+                                        // share either, so there is nothing for them to
+                                        // pick the wrong one of.
+                                        GroupKeyStateManager.adopt(
+                                            database = database,
+                                            chatRoomId = nostrGroupId
+                                        )
+
+                                        // Where is the decoded welcome message...
+                                        // TODO: Sync GroupEvents/Messages...
 //                                    database.chatMessageDao().upsert(
 //                                        ChatMessage(
 //                                            giftWrapPayloadId = decryptedGiftWrapPayload.id,
@@ -1147,8 +1082,9 @@ abstract class NostrDao(
 //                                            content = "Coming soon.", // TODO: Figure out what to do here...
 //                                        )
 //                                    )
-                                } else {
-                                    logger.w("Chat Room already exists for $nostrGroupId")
+                                    } else {
+                                        logger.w("Chat Room already exists for $nostrGroupId")
+                                    }
                                 }
                                 // TODO: Check encoding...
                             } else if (DkgRitualEvents.isDkgRitualKind(decryptedGiftWrapPayload.kind)) {

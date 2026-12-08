@@ -218,6 +218,10 @@ interface NostrEventDao {
     @Query("SELECT * FROM NostrEvent WHERE pubKey = :publicKey AND kind = :kind ORDER BY createdAt DESC, id DESC")
     suspend fun getNostrEventsByPublicKeyAndKind(publicKey: HexKey, kind: Kind): List<NostrEvent>
 
+    /** Observes the newest replaceable candidates for [publicKey] + [kind], newest first. */
+    @Query("SELECT * FROM NostrEvent WHERE pubKey = :publicKey AND kind = :kind ORDER BY createdAt DESC, id DESC LIMIT 5")
+    fun observeNostrEventsByPublicKeyAndKind(publicKey: HexKey, kind: Kind): Flow<List<NostrEvent>>
+
     @Upsert
     suspend fun upsert(nostrEvent: NostrEvent)
 

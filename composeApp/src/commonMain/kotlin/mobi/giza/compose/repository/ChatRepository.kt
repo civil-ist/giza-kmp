@@ -3,6 +3,7 @@ package mobi.giza.compose.repository
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.core.Kind
 import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
+import com.vitorpamplona.quartz.nip01Core.relay.normalizer.NormalizedRelayUrl
 import com.vitorpamplona.quartz.nip01Core.signers.NostrSigner
 import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerSync
 import com.vitorpamplona.quartz.nip17Dm.messages.ChatMessageEvent
@@ -223,6 +224,12 @@ interface ChatRepository {
     ): LocalChatRoom?
 
     suspend fun getChatMessageRelayForPublicKey(publicKey: HexKey): DmRelayListEvent?
+
+    fun observeDmRelaysForPublicKey(publicKey: HexKey): Flow<List<NormalizedRelayUrl>> =
+        kotlinx.coroutines.flow.flowOf(mobi.giza.compose.nostr.Relays.DefaultDMRelayList)
+
+    suspend fun getDmRelaysForPublicKey(publicKey: HexKey): List<NormalizedRelayUrl> =
+        mobi.giza.compose.nostr.Relays.DefaultDMRelayList
 
     /**
      * A peer's usable KeyPackage for a room on [roomProfile].

@@ -9,7 +9,6 @@ import com.vitorpamplona.quartz.nip17Dm.settings.DmRelayListEvent
 import com.vitorpamplona.quartz.nip59Giftwrap.seals.SealEvent
 import com.vitorpamplona.quartz.nip59Giftwrap.wraps.GiftWrapEvent
 import kotlin.time.Instant
-import mobi.giza.compose.database.GENESIS_AT
 import mobi.giza.compose.database.model.BroadcastNostrEventRequest
 import mobi.giza.compose.database.model.ChatMessageBroadcastNostrEventRequestRelation
 import mobi.giza.compose.database.model.ChatMessageNostrEventRelation
@@ -20,6 +19,7 @@ import mobi.giza.compose.database.model.GiftWrapSeal
 import mobi.giza.compose.database.model.NostrEvent
 import mobi.giza.compose.database.model.Participant
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
+import mobi.giza.compose.nostr.DmRelayRouting
 import mobi.giza.compose.nostr.Relays
 
 
@@ -168,56 +168,17 @@ abstract class NostrNip17Dao(
             )
         }
 
-        // Get DmRelayListEvent.KIND for receiverPublicKey.pubkey
-        val chatMessageRelayListEvents = database.nostrEventDao().getAuthoredNostrEvents(
-            kinds = arrayOf(DmRelayListEvent.KIND),
-            authors = arrayOf(
-                receiverPublicKey.pubKey
-            ),
-            since = GENESIS_AT,
-            limit = 5
+        // Broadcast to union(DefaultDMRelayList, verified recipient kind:10050).
+        val chatMessageRelayListEvents = database.nostrEventDao().getNostrEventsByPublicKeyAndKind(
+            publicKey = receiverPublicKey.pubKey.lowercase(),
+            kind = DmRelayListEvent.KIND,
         )
-        logger.d("Found messageRelayLists: $chatMessageRelayListEvents")
+        val targetRelays = DmRelayRouting.unionWithDefaults(
+            DmRelayRouting.extractVerifiedAnnouncedRelays(chatMessageRelayListEvents, receiverPublicKey.pubKey)
+        )
+        logger.d("Broadcast gift wrap ${nostrEvent.id.take(8)}… to ${targetRelays.map { it.url }}")
 
-//        chatMessageRelayListEvents.firstOrNull()?.let { chatMessageRelayListNostrEvent ->
-//            val chatMessageRelayListEvent = DmRelayListEvent(
-//                id = chatMessageRelayListNostrEvent.id,
-//                pubKey = chatMessageRelayListNostrEvent.pubKey,
-//                tags = chatMessageRelayListNostrEvent.tags,
-//                content = chatMessageRelayListNostrEvent.content,
-//                sig = chatMessageRelayListNostrEvent.sig,
-//                createdAt = chatMessageRelayListNostrEvent.createdAt.epochSeconds,
-//            )
-//
-//            logger.d("Broadcast to ${chatMessageRelayListEvent.relays()}")
-//
-//            // Only broadcasting to the first 3 relays...
-//            chatMessageRelayListEvent.relays().take(3).forEach { relayUrl ->
-//                logger.d("Submit BroadcastNostrEventRequest to $relayUrl")
-//                val broadcastNostrEventRequestIds = database.broadcastNostrEventRequestDao().insert(
-//                    listOf(
-//                        BroadcastNostrEventRequest(
-//                            nostrEventId = nostrEvent.id,
-//                            relayURL = relayUrl.url
-//                        )
-//                    )
-//                )
-//
-//                chatMessage?.let {
-//                    broadcastNostrEventRequestIds.forEach {
-//                        database.chatMessageBroadcastNostrEventRequestRelationDao().upsert(
-//                            ChatMessageBroadcastNostrEventRequestRelation(
-//                                chatMessageId = chatMessage.id,
-//                                broadcastNostrEventRequestId = it
-//                            )
-//                        )
-//                    }
-//                }
-//
-//            }
-//        }
-
-        Relays.DefaultDMRelayList.forEach { relayUrl ->
+        targetRelays.forEach { relayUrl ->
             logger.d("Submit BroadcastNostrEventRequest to $relayUrl")
             val broadcastNostrEventRequestIds = database.broadcastNostrEventRequestDao().insert(
                 listOf(
