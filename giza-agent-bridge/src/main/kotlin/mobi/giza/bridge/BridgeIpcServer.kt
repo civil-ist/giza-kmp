@@ -65,14 +65,19 @@ class BridgeIpcServer(
     private val serverLifecycleLock = Any()
     private var serverChannel: ServerSocketChannel? = null
     private var socketLock: BridgeProcessLock? = null
+    private var boundSocketPath: Path? = null
     private var socketNeedsUnlink: Boolean = false
     private var acceptJob: Job? = null
     @Volatile
-    private var pendingCleanupCountForTest: Int = 0
+    private var pendingCleanupCount: Int = 0
     internal var unlinkSocketImplForTest: ((Path) -> Unit)? = null
 
-    private fun socketLockPath(): Path =
-        socketPath.resolveSibling("${socketPath.fileName}.lock")
+    private fun normalizedSocketPath(): Path = socketPath.toAbsolutePath().normalize()
+
+    private fun socketLockPath(): Path {
+        val absSocket = normalizedSocketPath()
+        return absSocket.resolveSibling("${absSocket.fileName}.lock")
+    }
 
     private class QueuedSubscriberLine(
         val line: String,
@@ -195,7 +200,7 @@ class BridgeIpcServer(
     internal fun isSocketListeningForTest(): Boolean =
         serverChannel?.isOpen == true
 
-    internal fun pendingCleanupEngineCountForTest(): Int = pendingCleanupCountForTest
+    internal fun pendingCleanupEngineCountForTest(): Int = pendingCleanupCount
 
     private suspend fun drainPendingCleanupLocked(
         canonicalName: String,
@@ -212,17 +217,20 @@ class BridgeIpcServer(
         }
         if (matching.isEmpty()) return
         val failures = mutableListOf<Throwable>()
-        for (stranded in matching) {
-            try {
-                stranded.stop()
-                pendingCleanupEngines.remove(stranded)
-            } catch (t: Throwable) {
-                if (t is CancellationException) throw t
-                logger.e("Pending cleanup failed for profile ${stranded.config.name}: ${t.message}", t)
-                failures += t
+        try {
+            for (stranded in matching) {
+                try {
+                    stranded.stop()
+                    pendingCleanupEngines.remove(stranded)
+                } catch (t: Throwable) {
+                    if (t is CancellationException) throw t
+                    logger.e("Pending cleanup failed for profile ${stranded.config.name}: ${t.message}", t)
+                    failures += t
+                }
             }
+        } finally {
+            pendingCleanupCount = pendingCleanupEngines.size
         }
-        pendingCleanupCountForTest = pendingCleanupEngines.size
         if (failures.isNotEmpty()) {
             val primary = failures.first()
             for (extra in failures.drop(1)) {
@@ -253,19 +261,23 @@ class BridgeIpcServer(
                 toStop += stranded
             }
         }
+        pendingCleanupEngines.addAll(toStop)
+        pendingCleanupCount = pendingCleanupEngines.size
         val stopFailures = mutableListOf<Throwable>()
-        for (engine in toStop) {
-            try {
-                engine.stop()
-                pendingCleanupEngines.remove(engine)
-            } catch (t: Throwable) {
-                if (t is CancellationException) throw t
-                logger.e("Error stopping replaced profile ${engine.config.name}: ${t.message}", t)
-                pendingCleanupEngines.add(engine)
-                stopFailures += t
+        try {
+            for (engine in toStop) {
+                try {
+                    engine.stop()
+                    pendingCleanupEngines.remove(engine)
+                } catch (t: Throwable) {
+                    if (t is CancellationException) throw t
+                    logger.e("Error stopping replaced profile ${engine.config.name}: ${t.message}", t)
+                    stopFailures += t
+                }
             }
+        } finally {
+            pendingCleanupCount = pendingCleanupEngines.size
         }
-        pendingCleanupCountForTest = pendingCleanupEngines.size
         if (stopFailures.isNotEmpty()) {
             val primary = stopFailures.first()
             for (extra in stopFailures.drop(1)) {
@@ -330,32 +342,34 @@ class BridgeIpcServer(
             if (serverChannel?.isOpen == true || socketLock != null) {
                 throw BridgeProcessLockException("Bridge IPC server already started for $socketPath")
             }
-            if (Files.isSymbolicLink(socketPath)) {
-                throw SecurityException("Refusing to bind symlinked IPC socket: $socketPath")
+            val absSocket = normalizedSocketPath()
+            if (Files.isSymbolicLink(absSocket)) {
+                throw SecurityException("Refusing to bind symlinked IPC socket: $absSocket")
             }
             val lock = BridgeProcessLock.tryAcquire(
                 lockPath = socketLockPath(),
                 ownerLabel = "Bridge IPC socket",
                 rejectSymlinkParent = false,
             )
+            val resolvedSocketPath = lock.canonicalParentDir.resolve(absSocket.fileName)
             var channel: ServerSocketChannel? = null
             var bound = false
             try {
-                if (Files.isSymbolicLink(socketPath)) {
-                    throw SecurityException("Refusing to bind symlinked IPC socket: $socketPath")
+                if (Files.isSymbolicLink(resolvedSocketPath)) {
+                    throw SecurityException("Refusing to bind symlinked IPC socket: $resolvedSocketPath")
                 }
-                socketPath.parent?.let { Files.createDirectories(it) }
-                Files.deleteIfExists(socketPath)
+                Files.deleteIfExists(resolvedSocketPath)
                 channel = ServerSocketChannel.open(StandardProtocolFamily.UNIX)
-                channel.bind(UnixDomainSocketAddress.of(socketPath))
+                channel.bind(UnixDomainSocketAddress.of(resolvedSocketPath))
                 bound = true
                 runCatching {
-                    Files.setPosixFilePermissions(socketPath, PosixFilePermissions.fromString("rw-------"))
+                    Files.setPosixFilePermissions(resolvedSocketPath, PosixFilePermissions.fromString("rw-------"))
                 }
+                boundSocketPath = resolvedSocketPath
                 socketLock = lock
                 socketNeedsUnlink = true
                 serverChannel = channel
-                logger.i("Listening on Unix socket $socketPath")
+                logger.i("Listening on Unix socket $resolvedSocketPath")
                 acceptJob = scope.launch(Dispatchers.IO) {
                     while (isActive && channel.isOpen) {
                         val client = runCatching { channel.accept() }.getOrNull() ?: break
@@ -365,8 +379,9 @@ class BridgeIpcServer(
             } catch (t: Throwable) {
                 runCatching { channel?.close() }
                 if (bound) {
-                    runCatching { Files.deleteIfExists(socketPath) }
+                    runCatching { Files.deleteIfExists(resolvedSocketPath) }
                 }
+                boundSocketPath = null
                 socketLock = null
                 socketNeedsUnlink = false
                 serverChannel = null
@@ -385,21 +400,26 @@ class BridgeIpcServer(
             }
             subscribers.clear()
             profileLifecycleMutex.withLock {
-                val all = (engines.values + enginesByCanonicalDir.values + pendingCleanupEngines).distinct()
+                pendingCleanupEngines.addAll(engines.values)
+                pendingCleanupEngines.addAll(enginesByCanonicalDir.values)
                 engines.clear()
                 enginesByCanonicalDir.clear()
-                pendingCleanupEngines.clear()
-                for (engine in all) {
-                    try {
-                        engine.stop()
-                    } catch (t: Throwable) {
-                        if (t is CancellationException) throw t
-                        logger.e("Error stopping profile ${engine.config.name} during IPC shutdown", t)
-                        pendingCleanupEngines.add(engine)
-                        stopFailures += t
+                pendingCleanupCount = pendingCleanupEngines.size
+                val all = pendingCleanupEngines.toList()
+                try {
+                    for (engine in all) {
+                        try {
+                            engine.stop()
+                            pendingCleanupEngines.remove(engine)
+                        } catch (t: Throwable) {
+                            if (t is CancellationException) throw t
+                            logger.e("Error stopping profile ${engine.config.name} during IPC shutdown", t)
+                            stopFailures += t
+                        }
                     }
+                } finally {
+                    pendingCleanupCount = pendingCleanupEngines.size
                 }
-                pendingCleanupCountForTest = pendingCleanupEngines.size
             }
         } finally {
             synchronized(serverLifecycleLock) {
@@ -411,22 +431,28 @@ class BridgeIpcServer(
                     stopFailures += t
                 }
                 serverChannel = null
+                val targetSocketPath = boundSocketPath ?: normalizedSocketPath()
                 if (socketNeedsUnlink) {
                     try {
                         val testUnlink = unlinkSocketImplForTest
                         if (testUnlink != null) {
-                            testUnlink.invoke(socketPath)
+                            testUnlink.invoke(targetSocketPath)
                         } else {
-                            Files.deleteIfExists(socketPath)
+                            Files.deleteIfExists(targetSocketPath)
                         }
                         socketNeedsUnlink = false
+                        boundSocketPath = null
                     } catch (t: Throwable) {
                         if (t is CancellationException) throw t
-                        logger.e("Error removing IPC socket $socketPath during shutdown: ${t.message}", t)
+                        logger.e("Error removing IPC socket $targetSocketPath during shutdown: ${t.message}", t)
                         stopFailures += t
                     }
                 }
-                if (!socketNeedsUnlink && pendingCleanupCountForTest == 0) {
+                if (!socketNeedsUnlink &&
+                    pendingCleanupCount == 0 &&
+                    engines.isEmpty() &&
+                    enginesByCanonicalDir.isEmpty()
+                ) {
                     try {
                         socketLock?.close()
                         socketLock = null

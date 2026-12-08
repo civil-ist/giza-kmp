@@ -175,28 +175,29 @@ class BridgeProfileEngine(
             ownerLabel = "Bridge profile '${config.name}' state",
             rejectSymlinkParent = true,
         )
+        val canonicalStateDir = acquiredLock.canonicalParentDir
         var openedHistory: BridgeMessageHistoryStore? = null
         try {
             val initializedStateStore = BridgeMlsStateStore(
-                stateDir = config.stateDir,
+                stateDir = canonicalStateDir,
                 ownerPubkey = pubkeyHex,
                 quarantineSiblingStateFiles = listOf(
-                    config.stateDir.resolve("frost-state.json"),
-                    config.stateDir.resolve(BridgeMessageHistoryStore.LEGACY_HISTORY_FILE_NAME),
-                    config.stateDir.resolve(BridgeMessageHistoryStore.HISTORY_DIR_NAME),
+                    canonicalStateDir.resolve("frost-state.json"),
+                    canonicalStateDir.resolve(BridgeMessageHistoryStore.LEGACY_HISTORY_FILE_NAME),
+                    canonicalStateDir.resolve(BridgeMessageHistoryStore.HISTORY_DIR_NAME),
                 ),
             )
             val initializedFrostStore = BridgeFrostStore(
-                stateDir = config.stateDir,
+                stateDir = canonicalStateDir,
                 ownerPubkey = pubkeyHex,
                 ownerHostPubkey = hostPublicKeyHex,
                 quarantineSiblingStateFiles = listOf(
-                    config.stateDir.resolve(BridgeMessageHistoryStore.LEGACY_HISTORY_FILE_NAME),
-                    config.stateDir.resolve(BridgeMessageHistoryStore.HISTORY_DIR_NAME),
+                    canonicalStateDir.resolve(BridgeMessageHistoryStore.LEGACY_HISTORY_FILE_NAME),
+                    canonicalStateDir.resolve(BridgeMessageHistoryStore.HISTORY_DIR_NAME),
                 ),
             )
             val initializedHistoryStore = BridgeMessageHistoryStore(
-                stateDir = config.stateDir,
+                stateDir = canonicalStateDir,
                 ownerPubkey = pubkeyHex,
             )
             openedHistory = initializedHistoryStore
@@ -379,6 +380,7 @@ class BridgeProfileEngine(
         }
     }
 
+    @Volatile
     private var historyStoreClosed: Boolean = false
 
     suspend fun stop() {

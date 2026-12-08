@@ -462,8 +462,11 @@ class LiveSubscriptionReconcileTest {
             room("group-batch-$batch", mlsGroupState = stateHex)
         }
         val capped = LiveSubscriptionManager.groupRelaysFrom(threeRooms, listOf(dmRelay))
+        val cappedReversed = LiveSubscriptionManager.groupRelaysFrom(threeRooms.reversed(), listOf(dmRelay))
         assertEquals(1 + LiveSubscriptionManager.MAX_EXTRA_ROOM_RELAYS, capped.size)
         assertEquals(dmRelay.url, capped.first())
+        assertEquals(capped, cappedReversed, "Extra room relays must not depend on active room list order")
+        assertEquals(capped.drop(1).sorted(), capped.drop(1), "Extra room relays must be deterministically sorted")
         assertTrue(resolved.containsAll(listOf(dmRelay.url, "wss://room-1.example/")))
 
         // End-to-end: live group sub + mlsMessages catch-up include room-announced relay, while gift wraps stay on dmRelay.

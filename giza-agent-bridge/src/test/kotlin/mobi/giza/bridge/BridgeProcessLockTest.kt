@@ -16,8 +16,13 @@ import java.nio.channels.SocketChannel
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.attribute.BasicFileAttributes
 import java.nio.file.attribute.PosixFilePermissions
+import java.util.Collections
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -145,14 +150,42 @@ class BridgeProcessLockTest {
         val javaBin = File(System.getProperty("java.home"), "bin/java").absolutePath
         val classpath = System.getProperty("java.class.path")
 
-        fun awaitReady(process: Process, label: String) {
-            val reader = process.inputStream.bufferedReader()
-            val lines = mutableListOf<String>()
-            while (true) {
-                val line = reader.readLine()
-                    ?: throw AssertionError("$label exited before READY; output:\n${lines.joinToString("\n")}")
-                lines += line
-                if (line == "READY") return
+        fun awaitReady(process: Process, label: String, timeoutSeconds: Long = 30) {
+            val lines = Collections.synchronizedList(mutableListOf<String>())
+            val readyFuture = CompletableFuture<Unit>()
+            val readerThread = Thread({
+                try {
+                    val reader = process.inputStream.bufferedReader()
+                    while (true) {
+                        val line = reader.readLine()
+                        if (line == null) {
+                            readyFuture.completeExceptionally(
+                                AssertionError("$label exited before READY; output:\n${lines.joinToString("\n")}"),
+                            )
+                            break
+                        }
+                        lines += line
+                        if (line == "READY") {
+                            readyFuture.complete(Unit)
+                            break
+                        }
+                    }
+                } catch (t: Throwable) {
+                    readyFuture.completeExceptionally(t)
+                }
+            }, "await-ready-$label").apply {
+                isDaemon = true
+                start()
+            }
+            try {
+                readyFuture.get(timeoutSeconds, TimeUnit.SECONDS)
+            } catch (_: TimeoutException) {
+                readerThread.interrupt()
+                throw AssertionError(
+                    "$label did not emit READY within ${timeoutSeconds}s; output:\n${lines.joinToString("\n")}",
+                )
+            } catch (e: ExecutionException) {
+                throw (e.cause ?: e)
             }
         }
 
@@ -250,6 +283,11 @@ class BridgeProcessLockTest {
                 childD.outputStream.close()
                 assertTrue(childD.waitFor(30, TimeUnit.SECONDS))
                 assertEquals(0, childD.exitValue())
+                assertTrue(Files.exists(socketLockPath), "socket lockfile must never be unlinked on close")
+                assertTrue(
+                    Files.exists(stateDir.resolve(BridgeProfileEngine.STATE_LOCK_FILE_NAME)),
+                    "state lockfile must never be unlinked on close",
+                )
             } finally {
                 if (childD.isAlive) childD.destroyForcibly()
             }
@@ -263,10 +301,13 @@ class BridgeProcessLockTest {
         val root = newDir("giza-bridge-intrajvm-lock-")
         val profilesRoot = root.resolve("root")
         val socketPath = root.resolve("bridge.sock")
+        val socketLockPath = root.resolve("bridge.sock.lock")
         val cfg = seedProfile(profilesRoot, "agent-1")
+        val stateLockPath = cfg.stateDir.resolve(BridgeProfileEngine.STATE_LOCK_FILE_NAME)
 
         // Engine lock contention in same JVM
         val engine1 = BridgeProfileEngine(cfg, DummyTransport(), onInboundMessage = { true })
+        val stateLockKey = Files.readAttributes(stateLockPath, BasicFileAttributes::class.java).fileKey()
         try {
             assertFailsWith<BridgeProcessLockException> {
                 BridgeProfileEngine(cfg, DummyTransport(), onInboundMessage = { true })
@@ -274,16 +315,20 @@ class BridgeProcessLockTest {
         } finally {
             engine1.stop()
         }
+        assertTrue(Files.exists(stateLockPath), "state lockfile must persist after engine stop")
 
-        // Re-acquiring after stop() succeeds cleanly
+        // Re-acquiring after stop() succeeds cleanly on the exact same lockfile inode
         val engine2 = BridgeProfileEngine(cfg, DummyTransport(), onInboundMessage = { true })
+        assertEquals(stateLockKey, Files.readAttributes(stateLockPath, BasicFileAttributes::class.java).fileKey())
         engine2.stop()
 
         // IPC server double-start & concurrent same-JVM server exclusion
         val scope1 = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val server1 = BridgeIpcServer(socketPath, profilesRoot, DummyTransport(), scope1)
+        var socketLockKey: Any? = null
         try {
             server1.startServer()
+            socketLockKey = Files.readAttributes(socketLockPath, BasicFileAttributes::class.java).fileKey()
             assertFailsWith<BridgeProcessLockException> {
                 server1.startServer()
             }
@@ -304,13 +349,15 @@ class BridgeProcessLockTest {
             runCatching { server1.stop() }
             scope1.cancel()
         }
+        assertTrue(Files.exists(socketLockPath), "socket lockfile must persist after server stop")
 
-        // After server1.stop(), a fresh server acquires the lock cleanly
+        // After server1.stop(), a fresh server acquires the lock cleanly on the same lockfile inode
         val scope3 = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val server3 = BridgeIpcServer(socketPath, profilesRoot, DummyTransport(), scope3)
         try {
             server3.startServer()
             assertTrue(server3.isSocketListeningForTest())
+            assertEquals(socketLockKey, Files.readAttributes(socketLockPath, BasicFileAttributes::class.java).fileKey())
         } finally {
             runCatching { server3.stop() }
             scope3.cancel()
@@ -427,6 +474,70 @@ class BridgeProcessLockTest {
             runCatching { serverAfter.stop() }
             scopeAfter.cancel()
         }
+    }
+
+    @Test
+    fun `reloadProfileHandoffPreservesStateLockAndReleasesOnStop`(): Unit = runBlocking {
+        val root = newDir("giza-bridge-reload-lock-")
+        val profilesRoot = root.resolve("root")
+        val socketPath = root.resolve("bridge.sock")
+        val cfg = seedProfile(profilesRoot, "agent-1")
+
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val server = BridgeIpcServer(socketPath, profilesRoot, DummyTransport(), scope)
+        try {
+            server.startServer()
+            server.loadExistingProfiles()
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+            while (server.loadedEngineForTest("agent-1") == null) {
+                assertTrue(System.nanoTime() < deadline, "Timed out waiting for agent-1 load")
+                kotlinx.coroutines.delay(20)
+            }
+            val firstEngine = requireNotNull(server.loadedEngineForTest("agent-1"))
+            assertTrue(firstEngine.config.requireMention)
+
+            assertFailsWith<BridgeProcessLockException> {
+                BridgeProfileEngine(cfg, DummyTransport(), onInboundMessage = { true })
+            }
+
+            // Mutate profile.json to trigger a live reload replacement under the IPC server.
+            val profileJsonPath = profilesRoot.resolve("profiles").resolve("agent-1").resolve("profile.json")
+            val updatedMeta = ProfileJsonMetadata(
+                name = "agent-1",
+                pubkey = firstEngine.pubkeyHex,
+                platform = "giza",
+                relays = cfg.relays,
+                allowedUsers = cfg.allowedUsersHex.toList(),
+                allowedGroups = emptyList(),
+                requireMention = false,
+            )
+            Files.writeString(profileJsonPath, testJson.encodeToString(updatedMeta))
+
+            val reloadResp = sendIpcRequest(
+                socketPath,
+                """{"id":"reload-1","op":"reload_profile","profile":"agent-1"}""",
+            )
+            assertTrue(
+                Json.parseToJsonElement(reloadResp).jsonObject["ok"]!!.jsonPrimitive.boolean,
+                "reload_profile failed: $reloadResp",
+            )
+
+            val reloadedEngine = requireNotNull(server.loadedEngineForTest("agent-1"))
+            assertTrue(reloadedEngine !== firstEngine, "Expected live reload to replace the active engine")
+            assertFalse(reloadedEngine.config.requireMention)
+
+            // Replaced engine must still hold .bridge-state.lock exclusively.
+            assertFailsWith<BridgeProcessLockException> {
+                BridgeProfileEngine(reloadedEngine.config, DummyTransport(), onInboundMessage = { true })
+            }
+        } finally {
+            runCatching { server.stop() }
+            scope.cancel()
+        }
+
+        // Stopping the IPC server releases both locks cleanly while keeping lockfiles intact.
+        val reacquired = BridgeProfileEngine(cfg, DummyTransport(), onInboundMessage = { true })
+        reacquired.stop()
     }
 }
 
