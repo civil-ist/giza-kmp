@@ -10,6 +10,7 @@ import java.nio.file.LinkOption
 import java.nio.file.NoSuchFileException
 import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
+import java.nio.file.attribute.PosixFileAttributeView
 import java.nio.file.attribute.PosixFilePermissions
 import java.security.KeyStore
 import javax.crypto.Cipher
@@ -333,7 +334,10 @@ internal actual fun isMigrationCompleteAnchored(anchorId: String, dir: Path, key
     }
 
 private fun applyPosixPermissionsIfSupported(path: java.nio.file.Path, mode: String) {
-    if (Files.getFileStore(path).supportsFileAttributeView("posix")) {
-        Files.setPosixFilePermissions(path, PosixFilePermissions.fromString(mode))
-    }
+    val posixView = Files.getFileAttributeView(
+        path,
+        PosixFileAttributeView::class.java,
+        LinkOption.NOFOLLOW_LINKS,
+    ) ?: return
+    posixView.setPermissions(PosixFilePermissions.fromString(mode))
 }
