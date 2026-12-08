@@ -8,6 +8,7 @@ import com.vitorpamplona.quartz.nip01Core.core.toHexKey
 import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
 import com.vitorpamplona.quartz.nip01Core.relay.commands.toRelay.ReqCmd
 import com.vitorpamplona.quartz.nip01Core.relay.filters.Filter
+import com.vitorpamplona.quartz.nip01Core.relay.normalizer.NormalizedRelayUrl
 import com.vitorpamplona.quartz.nip59Giftwrap.wraps.GiftWrapEvent
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -35,6 +36,7 @@ import mobi.giza.compose.network.relays.LiveSubscriptionTransport
 import mobi.giza.compose.network.relays.isRelayBackPressure
 import mobi.giza.compose.network.sockets.NostrIncomingMessage
 import mobi.giza.compose.network.sockets.endsLiveSubscription
+import mobi.giza.compose.nostr.DmRelayRouting
 import mobi.giza.compose.nostr.MemberProfileSync
 import mobi.giza.compose.nostr.Nip17Filters
 import mobi.giza.compose.nostr.Relays
@@ -145,6 +147,9 @@ class LiveSubscriptionManager(
         /** Ids per tag array in the confederation filter, for the reason [MAX_GROUPS_PER_SUBSCRIPTION] gives. */
         private const val MAX_CONFEDERATION_IDS = 100
 
+        /** Upper bound on additional per-room Marmot relays beyond the user's DM relay union. */
+        internal const val MAX_EXTRA_ROOM_RELAYS = 10
+
         /**
          * Group ids per `#h` filter. One subscription per group would be simpler, but every
          * Marmot group here lives on the same DM relay set, so carrying many ids in one
@@ -230,6 +235,29 @@ class LiveSubscriptionManager(
                 .flatMap { it.routingIds }
                 .distinct()
                 .sorted()
+
+        /**
+         * All relays `live-groups-*` and `mlsMessages` catch-up sync should watch: the user's
+         * DM relay union plus up to [MAX_EXTRA_ROOM_RELAYS] distinct validated relays announced
+         * in active Marmot rooms' `GroupContext`.
+         */
+        internal fun groupRelaysFrom(
+            rooms: List<LocalChatRoom>,
+            dmRelays: List<NormalizedRelayUrl>,
+        ): List<String> {
+            val base = dmRelays.map { it.url }.distinct()
+            val baseSet = base.toSet()
+            val extra = rooms.asSequence()
+                .filter { it.chatRoom.mlsGroupState != null }
+                .filter { it.chatRoom.leftGroupAt == null && it.chatRoom.deletedAt == null }
+                .flatMap { DmRelayRouting.parseRoomRelays(it.chatRoom.announcedRoomRelays()).asSequence() }
+                .map { it.url }
+                .filter { it !in baseSet }
+                .distinct()
+                .take(MAX_EXTRA_ROOM_RELAYS)
+                .toList()
+            return base + extra
+        }
 
         /**
          * What the confederation subscription asks for: every charter that names one of our keyed
@@ -476,23 +504,25 @@ class LiveSubscriptionManager(
                 relayURL = relay.url,
                 level = 0,
             )
+        }
 
-            if (groupIds.isEmpty()) return@forEach
-
+        if (groupIds.isNotEmpty()) {
             val groupSynchronizationFilter = SynchronizationFilter(
                 kinds = arrayOf(GroupEvent.KIND),
                 tags = mapOf("h" to groupIds),
             )
-            requests += NegentropySynchronizeRequest(
-                id = NegentropySynchronizeRequest.computeId(
-                    relayURL = relay.url,
+            groupRelaysFrom(rooms, dmRelays).forEach { relayUrl ->
+                requests += NegentropySynchronizeRequest(
+                    id = NegentropySynchronizeRequest.computeId(
+                        relayURL = relayUrl,
+                        synchronizationFilter = groupSynchronizationFilter,
+                    ),
+                    purpose = "mlsMessages",
                     synchronizationFilter = groupSynchronizationFilter,
-                ),
-                purpose = "mlsMessages",
-                synchronizationFilter = groupSynchronizationFilter,
-                relayURL = relay.url,
-                level = 0,
-            )
+                    relayURL = relayUrl,
+                    level = 0,
+                )
+            }
         }
 
         // The members none of our rooms can name yet. Asked for here, where every room
@@ -578,9 +608,11 @@ class LiveSubscriptionManager(
         val subscriptions = mutableMapOf<String, Job>()
 
         combine(
-            chatRepository.observeChatRoomListByPublicKey(publicKey).map(::groupIdsFrom).distinctUntilChanged(),
-            chatRepository.observeDmRelaysForPublicKey(publicKey).map { relays -> relays.map { it.url }.distinct() }.distinctUntilChanged(),
-        ) { groupIds, relayUrls -> groupIds to relayUrls }
+            chatRepository.observeChatRoomListByPublicKey(publicKey),
+            chatRepository.observeDmRelaysForPublicKey(publicKey),
+        ) { rooms, dmRelays ->
+            groupIdsFrom(rooms) to groupRelaysFrom(rooms, dmRelays)
+        }
             .distinctUntilChanged()
             .debounce(GROUP_CHANGE_DEBOUNCE)
             .collect { (groupIds, relayUrls) ->

@@ -72,6 +72,9 @@ import mobi.giza.compose.resources.thread_reply_placeholder
 import mobi.giza.compose.resources.thread_title
 import mobi.giza.compose.resources.you
 import mobi.giza.compose.ui.composable.ChatMessageComposer
+import mobi.giza.compose.ui.composable.dismissKeyboardOnDragConnection
+import mobi.giza.compose.ui.composable.dismissKeyboardOnTapAndDrag
+import mobi.giza.compose.ui.composable.rememberDismissKeyboard
 import mobi.giza.compose.ui.composable.widgets.Decorative
 import mobi.giza.compose.ui.composable.widgets.LocalSnackbarHostState
 import mobi.giza.compose.ui.composable.widgets.VerticalLazyListScrollbar
@@ -142,6 +145,10 @@ fun ChatThreadPanel(
     }
     val expandedNoticeRuns = remember(rootEventId) { mutableStateMapOf<Long, Boolean>() }
     val copiedMessageNotice = stringResource(Res.string.message_copied)
+    val dismissKeyboard = rememberDismissKeyboard()
+    val dismissKeyboardOnDrag = remember(dismissKeyboard) {
+        dismissKeyboardOnDragConnection(dismissKeyboard)
+    }
 
     LaunchedEffect(rootEventId, thread.replies.size, collapsedReplies.size) {
         if (collapsedReplies.isNotEmpty()) {
@@ -179,7 +186,10 @@ fun ChatThreadPanel(
                 horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.space75),
             ) {
                 if (compactMode) {
-                    IconButton(onClick = onClose) {
+                    IconButton(onClick = {
+                        dismissKeyboard()
+                        onClose()
+                    }) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = stringResource(Res.string.close_thread),
@@ -208,7 +218,10 @@ fun ChatThreadPanel(
                     }
                 }
                 if (!compactMode) {
-                    IconButton(onClick = onClose) {
+                    IconButton(onClick = {
+                        dismissKeyboard()
+                        onClose()
+                    }) {
                         Icon(
                             imageVector = Icons.Default.Close,
                             contentDescription = stringResource(Res.string.close_thread),
@@ -223,7 +236,11 @@ fun ChatThreadPanel(
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .fillMaxWidth(),
+                    .fillMaxWidth()
+                    .dismissKeyboardOnTapAndDrag(
+                        dismissKeyboard = dismissKeyboard,
+                        nestedScrollConnection = dismissKeyboardOnDrag,
+                    ),
             ) {
                 LazyColumn(
                     state = listState,

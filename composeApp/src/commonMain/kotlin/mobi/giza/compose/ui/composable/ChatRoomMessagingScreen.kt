@@ -6,17 +6,20 @@ import mobi.giza.compose.database.repository.DisappearingSettingsStore
 import mobi.giza.compose.ui.composable.navigation.routes.DisappearingMessagesRoute
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -77,7 +80,14 @@ import mobi.giza.compose.notifications.MarkReadWhileVisible
 import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import mobi.giza.compose.nostr.ChatMentions
@@ -196,6 +206,10 @@ fun ChatRoomMessagingScreen(
             }
             is ChatRoomMessagingUIState.Loaded -> {
                 val textFieldState = rememberTextFieldState()
+                val dismissKeyboard = rememberDismissKeyboard()
+                val dismissKeyboardOnDrag = remember(dismissKeyboard) {
+                    dismissKeyboardOnDragConnection(dismissKeyboard)
+                }
 
                 val chatMessageListViewModel: mobi.giza.compose.ui.view.model.ChatMessageListViewModel = viewModel(
                     factory = mobi.giza.compose.ui.view.model.ChatMessageListViewModel.factory(
@@ -208,6 +222,7 @@ fun ChatRoomMessagingScreen(
                 )
 
                 Scaffold(
+                    modifier = Modifier.imePadding(),
                     snackbarHost = { SnackbarHost(LocalSnackbarHostState.current) },
                     topBar = {
                         TopAppBar(
@@ -215,17 +230,24 @@ fun ChatRoomMessagingScreen(
                                 chatRoomDetailUIState.localChatRoom.RenderChatRoomTitleText()
                             },
                             navigationIcon = {
-                                if (onNavigateBack != null) NavigateBackButton(onNavigateBack)
+                                if (onNavigateBack != null) {
+                                    NavigateBackButton {
+                                        dismissKeyboard()
+                                        onNavigateBack()
+                                    }
+                                }
                             },
                             actions = {
                                 // A NIP-17 conversation's timer: an MLS room follows the group's own retention.
                                 if (disappearingSettings != null && chatRoomDetailUIState.localChatRoom.chatRoom.mlsGroupState == null) {
                                     DisappearingTimerAction(chatRoomId, activeUserPublicKey, disappearingSettings) {
+                                        dismissKeyboard()
                                         onNavigateToRoute.invoke(DisappearingMessagesRoute(activeUserPublicKey, chatRoomId))
                                     }
                                 }
                                 IconButton(
                                     onClick = {
+                                        dismissKeyboard()
                                         // Navigate to the invite user screen...
                                         onNavigateToRoute.invoke(
                                             ChatRoomDetailRoute(
@@ -269,7 +291,13 @@ fun ChatRoomMessagingScreen(
                                 }
                             }
                             Column(
-                                modifier = Modifier.weight(1f).fillMaxWidth()
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth()
+                                    .dismissKeyboardOnTapAndDrag(
+                                        dismissKeyboard = dismissKeyboard,
+                                        nestedScrollConnection = dismissKeyboardOnDrag,
+                                    ),
                             ) {
                                 key(true) {
                                     ChatTranscript(
@@ -389,7 +417,10 @@ fun ChatRoomMessagingScreen(
                     }
 
                     BoxWithConstraints(
-                        modifier = Modifier.padding(innerPadding).fillMaxSize()
+                        modifier = Modifier
+                            .padding(innerPadding)
+                            .consumeWindowInsets(innerPadding)
+                            .fillMaxSize()
                     ) {
                         when {
                             activeThread == null -> {
@@ -1003,4 +1034,39 @@ internal fun handleMentionPickerKeyEvent(
     }
     return true
 }
+
+/** Returns an action that clears composer focus and hides the software keyboard. */
+@Composable
+internal fun rememberDismissKeyboard(): () -> Unit {
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    return remember(focusManager, keyboardController) {
+        {
+            focusManager.clearFocus(force = true)
+            keyboardController?.hide()
+        }
+    }
+}
+
+/** Collapses the software keyboard when the user actively drags the transcript vertically. */
+internal fun dismissKeyboardOnDragConnection(dismissKeyboard: () -> Unit): NestedScrollConnection =
+    object : NestedScrollConnection {
+        override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+            if (source == NestedScrollSource.UserInput && available.y != 0f) {
+                dismissKeyboard()
+            }
+            return Offset.Zero
+        }
+    }
+
+/** Dismisses the keyboard on tapping blank/non-interactive transcript space or dragging. */
+internal fun Modifier.dismissKeyboardOnTapAndDrag(
+    dismissKeyboard: () -> Unit,
+    nestedScrollConnection: NestedScrollConnection,
+): Modifier =
+    this
+        .pointerInput(dismissKeyboard) {
+            detectTapGestures(onTap = { dismissKeyboard() })
+        }
+        .nestedScroll(nestedScrollConnection)
 

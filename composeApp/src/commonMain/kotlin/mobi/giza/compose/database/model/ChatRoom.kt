@@ -8,6 +8,7 @@ import androidx.room3.PrimaryKey
 import co.touchlab.kermit.Logger
 import com.vitorpamplona.marmot.appComponents.MarmotGroupState
 import com.vitorpamplona.marmot.groups.MarmotGroupPolicy
+import com.vitorpamplona.marmot.mip01Groups.MarmotGroupData
 import com.vitorpamplona.mls.group.MlsGroup
 import com.vitorpamplona.mls.group.MlsGroupState
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
@@ -285,6 +286,21 @@ data class ChatRoom(
             val extensions = MlsGroupState.decodeTls(state.hexToByteArray()).groupContext.extensions
             if (MarmotGroupState.fromExtensions(extensions).isCurrentProfile) MarmotProfile.CURRENT else MarmotProfile.LEGACY
         }.getOrDefault(MarmotProfile.LEGACY)
+    }
+
+    /**
+     * The relays named in this room's MLS group state (current profile `0x8004` routing component
+     * or legacy `0xF2EE` `MarmotGroupData`), read directly off the stored `GroupContext` extensions
+     * without rebuilding the MLS key schedule or secret tree.
+     */
+    fun announcedRoomRelays(): List<String> {
+        val state = mlsGroupState ?: return emptyList()
+        return runCatching {
+            val extensions = MlsGroupState.decodeTls(state.hexToByteArray()).groupContext.extensions
+            MarmotGroupState.fromExtensions(extensions).routing?.relays
+                ?: MarmotGroupData.fromExtensions(extensions)?.relays
+                ?: emptyList()
+        }.getOrDefault(emptyList())
     }
 
     override fun toString(): String =

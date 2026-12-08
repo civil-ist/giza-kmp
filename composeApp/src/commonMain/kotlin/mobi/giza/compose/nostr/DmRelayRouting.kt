@@ -3,6 +3,7 @@ package mobi.giza.compose.nostr
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.crypto.verify
 import com.vitorpamplona.quartz.nip01Core.relay.normalizer.NormalizedRelayUrl
+import com.vitorpamplona.quartz.nip01Core.relay.normalizer.isDialableFromOthers
 import com.vitorpamplona.quartz.nip01Core.relay.normalizer.isLocalHost
 import com.vitorpamplona.quartz.nip17Dm.settings.DmRelayListEvent
 import com.vitorpamplona.quartz.nip17Dm.settings.tags.RelayTag
@@ -22,7 +23,7 @@ object DmRelayRouting {
             .mapNotNull { raw ->
                 RelayUrlSecurity
                     .normalizeAllowedRelayUrlOrNull(raw, allowLoopbackCleartext = false)
-                    ?.takeUnless { it.isLocalHost() }
+                    ?.takeIf { !it.isLocalHost() && it.isDialableFromOthers() }
             }
             .distinct()
             .take(MAX_ANNOUNCED_DM_RELAYS)
@@ -52,7 +53,7 @@ object DmRelayRouting {
         expectedAuthor: HexKey,
     ): NostrEvent? =
         candidates
-            .sortedWith(compareByDescending<NostrEvent> { it.createdAt.epochSeconds }.thenByDescending { it.id })
+            .sortedWith(compareByDescending<NostrEvent> { it.createdAt.epochSeconds }.thenBy { it.id })
             .firstOrNull { candidate ->
                 candidate.kind == DmRelayListEvent.KIND &&
                     candidate.pubKey.equals(expectedAuthor, ignoreCase = true) &&

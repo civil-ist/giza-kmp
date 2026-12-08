@@ -153,4 +153,36 @@ class DmRelayRoutingTest {
             roomUnion.map { it.url },
         )
     }
+
+    @Test
+    fun `extractVerifiedAnnouncedRelays uses NIP-01 lower event id tie-break on equal createdAt`() = runTest {
+        val alice = KeyPair()
+        val aliceHex = alice.pubKey.toHexKey()
+
+        val evA = signedDmRelayList(alice, 5_000L, listOf("wss://tie-alpha.example"))
+        val evB = signedDmRelayList(alice, 5_000L, listOf("wss://tie-beta.example"))
+        val (lower, higher) = if (evA.id < evB.id) evA to evB else evB to evA
+
+        val extracted = DmRelayRouting.extractVerifiedAnnouncedRelays(
+            candidates = listOf(higher, lower),
+            expectedAuthor = aliceHex,
+        )
+
+        assertEquals(DmRelayRouting.parseAnnouncedRelays(lower.tags), extracted)
+    }
+
+    @Test
+    fun `parseAnnouncedRelays rejects non-dialable reserved and multicast IP literals via isDialableFromOthers`() {
+        val tags = arrayOf(
+            arrayOf("relay", "wss://0.0.0.0"),
+            arrayOf("relay", "wss://192.0.2.1"),
+            arrayOf("relay", "wss://224.0.0.1"),
+            arrayOf("relay", "wss://[2001:db8::1]"),
+            arrayOf("relay", "wss://valid.twentyone.ist"),
+        )
+
+        val parsed = DmRelayRouting.parseAnnouncedRelays(tags)
+
+        assertEquals(listOf("wss://valid.twentyone.ist/"), parsed.map { it.url })
+    }
 }
