@@ -16,5 +16,7 @@
 		<string>mobi.giza.refresh</string>
 		<string>mobi.giza.sync</string>
 	</array>
+	<key>GIZA_DM_RELAYS</key>
+	<string>$(GIZA_DM_RELAYS)</string>
 </dict>
 </plist>

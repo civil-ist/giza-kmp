@@ -405,7 +405,10 @@ abstract class NostrDao(
         val profilePublicKeysToSync = mutableMapOf<String, MutableSet<String>>()
         val eventIdsToSync = mutableMapOf<String, MutableSet<String>>()
 
-        if (nostrEvent.unsignedNostrEventId == null && nostrEvent.kind != GiftWrapEvent.KIND) {
+        // Gift wraps (kind:1059) and Marmot group events (kind:445) are signed by one-time random
+        // ephemeral pubkeys, never by real user identities — skip placeholder Profile rows and
+        // author profile/keypackage sync requests for them.
+        if (nostrEvent.unsignedNostrEventId == null && nostrEvent.kind != GiftWrapEvent.KIND && nostrEvent.kind != GroupEvent.KIND) {
             // Find or create profile with the pubKey... if not found submit a sync request...
             val profile = database.profileDao().getProfileByPublicKey(nostrEvent.pubKey)
 

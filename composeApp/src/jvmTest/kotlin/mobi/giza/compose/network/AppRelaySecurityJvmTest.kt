@@ -17,6 +17,7 @@ import io.ktor.websocket.ChannelOverflow
 import io.ktor.websocket.Frame
 import io.ktor.websocket.WebSocketExtension
 import io.ktor.websocket.WebSocketSession
+import io.ktor.websocket.readText
 import java.io.ByteArrayOutputStream
 import java.util.zip.Deflater
 import kotlin.coroutines.CoroutineContext
@@ -43,10 +44,13 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.channels.SendChannel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.onSubscription
@@ -62,14 +66,18 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.builder.getRoomDatabase
+import mobi.giza.compose.database.model.ChatRoom
 import mobi.giza.compose.database.model.GroupInboxPublication
 import mobi.giza.compose.database.model.NostrEvent
+import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
 import mobi.giza.compose.database.repository.DatabaseGroupInboxRepository
 import mobi.giza.compose.exceptions.NetworkException
 import mobi.giza.compose.identity.remote.KtorWebsocketBuilder
 import mobi.giza.compose.managers.GroupInboxPublisher
+import mobi.giza.compose.managers.LiveSubscriptionManager
 import mobi.giza.compose.network.dto.RelayDTO
 import mobi.giza.compose.network.relays.EventPublishTransport
+import mobi.giza.compose.network.relays.LiveSubscriptionTransport
 import mobi.giza.compose.network.relays.NostrPublishResult
 import mobi.giza.compose.network.relays.RelayPool
 import mobi.giza.compose.network.sockets.MAX_WEBSOCKET_INCOMING_QUEUE
@@ -87,6 +95,8 @@ import mobi.giza.compose.network.sockets.defaultSocketsHttpClient
 import mobi.giza.compose.nostr.RelayUrlSecurity
 import mobi.giza.compose.nostr.Relays
 import mobi.giza.compose.repository.CachingImportRepository
+import mobi.giza.compose.repository.ChatRepository
+import mobi.giza.compose.repository.NostrRepository
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class AppRelaySecurityJvmTest {
@@ -1819,6 +1829,283 @@ class AppRelaySecurityJvmTest {
             }
         } finally {
             socket.close()
+        }
+    }
+
+    @OptIn(FlowPreview::class)
+    @Test
+    fun `sendMESSAGE and ensureSocketConnectionOrThrow inside Flow debounce do not cancel FlowCoroutine`(): Unit = runBlocking {
+        val fakeSession = FakeWebSocketSession()
+        val socket = NostrSocketClientImpl(
+            wssUrl = "wss://flow-debounce-send.example.com",
+            httpClient = HttpClient { install(WebSockets) },
+            incomingCompressionEnabled = false,
+        ).apply {
+            sessionOpenerForTest = { fakeSession }
+        }
+        val triggers = MutableStateFlow(0)
+        val processed = CompletableDeferred<Unit>()
+        val collected = mutableListOf<Int>()
+        val collectorJob = launch(Dispatchers.Default) {
+            triggers
+                .debounce(10.milliseconds)
+                .collect { value ->
+                    if (value == 0) return@collect
+                    socket.ensureSocketConnectionOrThrow()
+                    socket.sendMESSAGE("""["REQ","sub-$value",{}]""")
+                    synchronized(collected) {
+                        collected += value
+                        if (collected.size >= 3) processed.complete(Unit)
+                    }
+                }
+        }
+        try {
+            // Wait past initial debounced value=0 before emitting 1, 2, 3 cleanly.
+            delay(40)
+            for (v in 1..3) {
+                triggers.value = v
+                withTimeout(1_000) {
+                    while (synchronized(collected) { v !in collected }) {
+                        delay(10)
+                    }
+                }
+            }
+            withTimeout(1_000) { processed.await() }
+            assertTrue(collectorJob.isActive, "Flow.debounce collector must remain active after connect & send")
+            assertEquals(listOf(1, 2, 3), synchronized(collected) { collected.toList() })
+            val sentFrames = buildList {
+                while (true) {
+                    val frame = fakeSession.outgoingChannel.tryReceive().getOrNull() ?: break
+                    add((frame as Frame.Text).readText())
+                }
+            }
+            assertEquals(
+                listOf(
+                    """["REQ","sub-1",{}]""",
+                    """["REQ","sub-2",{}]""",
+                    """["REQ","sub-3",{}]""",
+                ),
+                sentFrames,
+            )
+        } finally {
+            collectorJob.cancel()
+            socket.close()
+        }
+    }
+
+    @OptIn(FlowPreview::class)
+    @Test
+    fun `close during suspended sendMESSAGE inside Flow debounce throws NetworkException without cancelling FlowCoroutine`(): Unit = runBlocking {
+        val sendEntered = CompletableDeferred<Unit>()
+        val blockingSession = object : WebSocketSession {
+            private val job = Job()
+            override val coroutineContext: CoroutineContext = job + Dispatchers.Unconfined
+            val incomingChannel = Channel<Frame>(Channel.UNLIMITED)
+            override val incoming: ReceiveChannel<Frame> = incomingChannel
+            val rendezvousOutgoing = Channel<Frame>(Channel.RENDEZVOUS)
+            override val outgoing: SendChannel<Frame> = object : SendChannel<Frame> by rendezvousOutgoing {
+                override suspend fun send(element: Frame) {
+                    if (element is Frame.Text) {
+                        sendEntered.complete(Unit)
+                    }
+                    rendezvousOutgoing.send(element)
+                }
+            }
+            override val extensions: List<WebSocketExtension<*>> = emptyList()
+            override var masking: Boolean = false
+            override var maxFrameSize: Long = Long.MAX_VALUE
+            override suspend fun flush() = Unit
+
+            @Deprecated(
+                "Use cancel() instead.",
+                ReplaceWith("cancel()", "kotlinx.coroutines.cancel"),
+                level = DeprecationLevel.ERROR,
+            )
+            override fun terminate() {
+                job.cancel()
+                incomingChannel.close()
+                rendezvousOutgoing.close()
+            }
+        }
+        val readySession = FakeWebSocketSession()
+        var openerCount = 0
+        val socket = NostrSocketClientImpl(
+            wssUrl = "wss://flow-debounce-close-send.example.com",
+            httpClient = HttpClient { install(WebSockets) },
+            incomingCompressionEnabled = false,
+        ).apply {
+            sessionOpenerForTest = {
+                openerCount += 1
+                if (openerCount == 1) blockingSession else readySession
+            }
+        }
+        val triggers = MutableStateFlow(0)
+        val firstOutcome = CompletableDeferred<Result<Unit>>()
+        val secondReached = CompletableDeferred<Int>()
+        val collectorJob = launch(Dispatchers.Default) {
+            triggers
+                .debounce(10.milliseconds)
+                .collect { value ->
+                    if (value == 0) return@collect
+                    if (value == 1) {
+                        val res = runCatching { socket.sendMESSAGE("""["REQ","blocked",{}]""") }
+                        firstOutcome.complete(res)
+                    } else {
+                        secondReached.complete(value)
+                    }
+                }
+        }
+        try {
+            socket.ensureSocketConnectionOrThrow()
+            delay(40)
+            triggers.value = 1
+            withTimeout(1_000) { sendEntered.await() }
+            socket.close()
+            val caught = withTimeout(3_000) { firstOutcome.await() }.exceptionOrNull()
+            assertTrue(
+                caught is NetworkException,
+                "Expected NetworkException from aborted sendMESSAGE, got $caught",
+            )
+            assertTrue(collectorJob.isActive, "FlowCoroutine must survive sendMESSAGE abort triggered by close()")
+            triggers.value = 2
+            assertEquals(2, withTimeout(1_000) { secondReached.await() })
+        } finally {
+            collectorJob.cancel()
+            socket.close()
+        }
+    }
+
+    @Test
+    fun `LiveSubscriptionManager widening live-groups-0 through real RelayPool and NostrSocketClientImpl stays alive and never sends CLOSE`(): Unit = runBlocking {
+        val dmRelayUrl = Relays.DefaultDMRelayList.first().url
+        val fakeSession = FakeWebSocketSession()
+        val socket = NostrSocketClientImpl(
+            wssUrl = dmRelayUrl,
+            httpClient = HttpClient { install(WebSockets) },
+            incomingCompressionEnabled = false,
+        ).apply {
+            sessionOpenerForTest = { fakeSession }
+        }
+        val factory = object : NostrSocketClientFactory {
+            override fun create(
+                wssUrl: String,
+                incomingCompressionEnabled: Boolean,
+                onSocketConnectionOpened: SocketConnectionOpenedCallback?,
+                onSocketConnectionClosed: SocketConnectionClosedCallback?,
+                onSocketConnectionReopened: SocketConnectionReopenedCallback?,
+            ): NostrSocketClient {
+                return if (wssUrl.trimEnd('/') == dmRelayUrl.trimEnd('/')) {
+                    socket
+                } else {
+                    NostrSocketClientImpl(
+                        wssUrl = wssUrl,
+                        httpClient = HttpClient { install(WebSockets) },
+                        incomingCompressionEnabled = false,
+                    ).apply { sessionOpenerForTest = { FakeWebSocketSession() } }
+                }
+            }
+        }
+        val pool = RelayPool(
+            nostrSocketClientFactory = factory,
+            cachingImportRepository = CachingImportRepository.NO_OP_CACHING_IMPORT_REPOSITORY,
+        )
+        val transport = object : LiveSubscriptionTransport {
+            override suspend fun openLiveSubscription(reqCommand: ReqCmd, relayUrl: String): Flow<NostrIncomingMessage> =
+                pool.openLiveSubscription(reqCommand, relayUrl)
+
+            override suspend fun updateLiveSubscription(reqCommand: ReqCmd, relayUrl: String) =
+                pool.updateLiveSubscription(reqCommand, relayUrl)
+
+            override suspend fun closeLiveSubscription(subId: String, relayUrl: String) =
+                pool.closeLiveSubscription(subId, relayUrl)
+
+            override suspend fun reconnectAll() = pool.reconnectAll()
+        }
+        val kp = KeyPair()
+        val me = kp.pubKey.toHexString()
+        fun mkRoom(id: String) = LocalChatRoom(
+            chatRoom = ChatRoom(
+                id = id,
+                userPublicKey = me,
+                subject = null,
+                description = null,
+                mlsGroupState = "state",
+            )
+        )
+        val g1 = "1".repeat(64)
+        val g2 = "2".repeat(64)
+        val g3 = "3".repeat(64)
+        val roomsFlow = MutableStateFlow(listOf(mkRoom(g1)))
+        val chatRepo = object : ChatRepository by ChatRepository.NO_OP_CHAT_REPOSITORY {
+            override suspend fun observeChatRoomListByPublicKey(publicKey: String): Flow<List<LocalChatRoom>> = roomsFlow
+            override suspend fun getChatRoomListByPublicKey(publicKey: String): List<LocalChatRoom> = roomsFlow.value
+        }
+        val sentFrames = mutableListOf<String>()
+        val drainJob = launch(Dispatchers.Default) {
+            for (frame in fakeSession.outgoingChannel) {
+                if (frame is Frame.Text) {
+                    val text = frame.readText()
+                    synchronized(sentFrames) { sentFrames += text }
+                }
+            }
+        }
+        val nostrRepo = object : NostrRepository by NostrRepository.NO_OP_NOSTR_REPOSITORY {
+            override suspend fun saveNostrEvent(
+                nostrEvent: NostrEvent,
+                relayURL: String,
+                synchronizationRelayURLs: List<String>,
+                level: Int,
+                activeKeyPair: KeyPair,
+            ) = Unit
+
+            override suspend fun queueNegentropySynchronizeRequest(
+                negentropySynchronizeRequests: List<mobi.giza.compose.database.model.NegentropySynchronizeRequest>,
+            ) = Unit
+        }
+        val manager = LiveSubscriptionManager(
+            relaysSocketManager = transport,
+            nostrRepository = nostrRepo,
+            chatRepository = chatRepo,
+            holdConnections = MutableStateFlow(true),
+        )
+        val observeJob = launch(Dispatchers.Default) {
+            manager.observe(kp)
+        }
+        try {
+            suspend fun awaitLiveGroupsReq(expectedGroup: String) {
+                withTimeout(5_000) {
+                    while (true) {
+                        val match = synchronized(sentFrames) {
+                            sentFrames.any {
+                                it.startsWith("""["REQ","live-groups-0"""") && it.contains(expectedGroup)
+                            }
+                        }
+                        if (match) break
+                        delay(20)
+                    }
+                }
+            }
+
+            awaitLiveGroupsReq(g1)
+
+            roomsFlow.value = listOf(mkRoom(g1), mkRoom(g2))
+            awaitLiveGroupsReq(g2)
+
+            roomsFlow.value = listOf(mkRoom(g1), mkRoom(g2), mkRoom(g3))
+            awaitLiveGroupsReq(g3)
+
+            // Wait briefly after the final widening update to be certain no stray CLOSE was emitted.
+            delay(100)
+
+            val allFrames = synchronized(sentFrames) { sentFrames.toList() }
+            val closes = allFrames.filter { it.startsWith("""["CLOSE","live-groups-0"""") }
+            assertTrue(closes.isEmpty(), "Widening live-groups-0 must never emit CLOSE, saw: $closes")
+            val lastReq = allFrames.last { it.startsWith("""["REQ","live-groups-0"""") }
+            assertTrue(lastReq.contains(g1) && lastReq.contains(g2) && lastReq.contains(g3), "Expected all 3 groups in $lastReq")
+        } finally {
+            observeJob.cancel()
+            drainJob.cancel()
+            pool.closePool()
         }
     }
 }

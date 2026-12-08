@@ -269,6 +269,29 @@ class NostrDaoJvmTest {
         )
     }
 
+    @Test
+    fun `ephemeral kind 445 group event does not create placeholder profile or sync request`() = runBlocking {
+        val ephemeralPubKey = KeyPair().pubKey.toHexKey()
+        val groupEvent = event(
+            id = "e".repeat(64),
+            createdAt = Instant.fromEpochSeconds(1_000),
+            kind = com.vitorpamplona.quartz.marmot.mip03GroupMessages.GroupEvent.KIND,
+            pubKey = ephemeralPubKey,
+        )
+
+        store(groupEvent)
+
+        assertNull(
+            db.profileDao().getProfileByPublicKey(ephemeralPubKey),
+            "kind:445 ephemeral pubkey must not create a placeholder Profile",
+        )
+        val syncRequests = db.negentropySynchronizeRequestDao().getAll()
+        assertTrue(
+            syncRequests.none { ephemeralPubKey in (it.synchronizationFilter.authors ?: emptyArray()) },
+            "kind:445 ephemeral pubkey must not trigger profile/keypackage Negentropy sync: $syncRequests",
+        )
+    }
+
     private suspend fun seedRoomWithChatLine(marmotGroupEventId: String) {
         val profileEventId = "c".repeat(64)
         db.nostrEventDao().upsert(

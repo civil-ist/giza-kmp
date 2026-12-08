@@ -17,6 +17,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -328,77 +329,83 @@ internal class NostrSocketClientImpl(
                     }
                     ConnectOutcome.ALREADY_CONNECTED
                 } else {
-                    val childConnectJob = SupervisorJob(currentCoroutineContext()[Job])
-                    activeConnectJob = childConnectJob
-                    try {
-                        // Dekker fence: close() increments pendingCloseCount (and markRetired()
-                        // sets retiredByPool/closedByClient) BEFORE reading activeConnectJob; we
-                        // publish activeConnectJob BEFORE rechecking pendingCloseCount,
-                        // retiredByPool, and closedByClient. Because pendingCloseCount is never
-                        // cleared by connectInternal() and stays > 0 until close() exits
-                        // lifecycleMutex, a concurrent close() can never miss activeConnectJob
-                        // and wedge behind a stalled openSession().
-                        if (pendingCloseCount.load() > 0 || retiredByPool || closedByClient) {
-                            if (isReconnect) {
-                                return@withLock ConnectOutcome.ABORTED_CLOSED
+                    coroutineScope {
+                        // Isolate childConnectJob under coroutineScope and complete() rather than
+                        // cancel() it in finally: FlowCoroutine.childCancelled (used by debounce)
+                        // cancels the outer flow on any non-ChildCancelledException, including
+                        // JobCancellationException from a child SupervisorJob.cancel().
+                        val childConnectJob = SupervisorJob(coroutineContext[Job])
+                        activeConnectJob = childConnectJob
+                        try {
+                            // Dekker fence: close() increments pendingCloseCount (and markRetired()
+                            // sets retiredByPool/closedByClient) BEFORE reading activeConnectJob; we
+                            // publish activeConnectJob BEFORE rechecking pendingCloseCount,
+                            // retiredByPool, and closedByClient. Because pendingCloseCount is never
+                            // cleared by connectInternal() and stays > 0 until close() exits
+                            // lifecycleMutex, a concurrent close() can never miss activeConnectJob
+                            // and wedge behind a stalled openSession().
+                            if (pendingCloseCount.load() > 0 || retiredByPool || closedByClient) {
+                                if (isReconnect) {
+                                    return@coroutineScope ConnectOutcome.ABORTED_CLOSED
+                                }
+                                throw mobi.giza.compose.exceptions.NetworkException("Relay $socketUrl closed while connecting")
                             }
-                            throw mobi.giza.compose.exceptions.NetworkException("Relay $socketUrl closed while connecting")
-                        }
-                        withContext(childConnectJob) {
-                            val openedSession = openSession(isReconnect = isReconnect)
-                                ?: return@withContext ConnectOutcome.ABORTED_CLOSED
-                            wsSession = openedSession
-                            // Assigned BEFORE the post-connect handshake below, because sendMESSAGE
-                            // writes to `wsSession` rather than to the session it was handed — the
-                            // compression REQ used to go to the previous (usually null) session and
-                            // was silently dropped.
-                            if (incomingCompressionEnabled) {
-                                val id = Uuid.generateV4().toHexDashString()
-                                sendMESSAGE(
-                                    text = """["REQ","$id",{"cache":["set_primal_protocol",{"compression":"zlib"}]}]""",
-                                    ensureSessionBeforeSend = false,
+                            withContext(childConnectJob) {
+                                val openedSession = openSession(isReconnect = isReconnect)
+                                    ?: return@withContext ConnectOutcome.ABORTED_CLOSED
+                                wsSession = openedSession
+                                // Assigned BEFORE the post-connect handshake below, because sendMESSAGE
+                                // writes to `wsSession` rather than to the session it was handed — the
+                                // compression REQ used to go to the previous (usually null) session and
+                                // was silently dropped.
+                                if (incomingCompressionEnabled) {
+                                    val id = Uuid.generateV4().toHexDashString()
+                                    sendMESSAGE(
+                                        text = """["REQ","$id",{"cache":["set_primal_protocol",{"compression":"zlib"}]}]""",
+                                        ensureSessionBeforeSend = false,
+                                    )
+                                }
+
+                                if (isReconnect) {
+                                    reconnectJob = null
+                                } else {
+                                    reconnectJob?.cancel()
+                                    reconnectJob = null
+                                }
+
+                                val reopened = hasConnected
+                                hasConnected = true
+                                reconnectAttempts = 0
+                                if (reopened) ConnectOutcome.REOPENED else ConnectOutcome.OPENED
+                            }
+                        } catch (e: CancellationException) {
+                            if (!coroutineContext.isActive) {
+                                throw e
+                            }
+                            // activeConnectJob was cancelled by close() or markRetired() while holding
+                            // lifecycleMutex; release the lock cleanly without cancelling caller's scope.
+                            wsSession?.let { session ->
+                                wsSession = null
+                                wsReceiverJob?.cancel()
+                                wsReceiverJob = null
+                                withContext(NonCancellable) {
+                                    closeSessionBounded(session, "Closed while connecting.")
+                                }
+                            }
+                            if (isReconnect) {
+                                ConnectOutcome.ABORTED_CLOSED
+                            } else {
+                                throw mobi.giza.compose.exceptions.NetworkException(
+                                    message = "Relay $socketUrl closed while connecting",
+                                    cause = e,
                                 )
                             }
-
-                            if (isReconnect) {
-                                reconnectJob = null
-                            } else {
-                                reconnectJob?.cancel()
-                                reconnectJob = null
+                        } finally {
+                            if (activeConnectJob === childConnectJob) {
+                                activeConnectJob = null
                             }
-
-                            val reopened = hasConnected
-                            hasConnected = true
-                            reconnectAttempts = 0
-                            if (reopened) ConnectOutcome.REOPENED else ConnectOutcome.OPENED
+                            childConnectJob.complete()
                         }
-                    } catch (e: CancellationException) {
-                        if (!currentCoroutineContext().isActive) {
-                            throw e
-                        }
-                        // activeConnectJob was cancelled by close() or markRetired() while holding
-                        // lifecycleMutex; release the lock cleanly without cancelling caller's scope.
-                        wsSession?.let { session ->
-                            wsSession = null
-                            wsReceiverJob?.cancel()
-                            wsReceiverJob = null
-                            withContext(NonCancellable) {
-                                closeSessionBounded(session, "Closed while connecting.")
-                            }
-                        }
-                        if (isReconnect) {
-                            ConnectOutcome.ABORTED_CLOSED
-                        } else {
-                            throw mobi.giza.compose.exceptions.NetworkException(
-                                message = "Relay $socketUrl closed while connecting",
-                                cause = e,
-                            )
-                        }
-                    } finally {
-                        if (activeConnectJob === childConnectJob) {
-                            activeConnectJob = null
-                        }
-                        childConnectJob.cancel()
                     }
                 }
             }
@@ -925,33 +932,36 @@ internal class NostrSocketClientImpl(
             // SupervisorJob isolates non-cancellation session.send failures from the caller's
             // parent scope (e.g. sibling relay publishes in RelayPool.publishEvent) while still
             // propagating parent cancellation and allowing close()/markRetired() to abort a
-            // suspended send cleanly.
-            val childSendJob = SupervisorJob(currentCoroutineContext()[Job])
-            activeSendJob = childSendJob
-            try {
-                // Dekker fence matching markRetired()/close() against activeSendJob publication.
-                if (pendingCloseCount.load() > 0 || retiredByPool || closedByClient) {
-                    throw mobi.giza.compose.exceptions.NetworkException("Relay $socketUrl was closed while sending")
-                }
-                withContext(childSendJob) {
-                    session.send(Frame.Text(text = text))
-                }
-            } catch (t: Throwable) {
-                if (t is CancellationException && !currentCoroutineContext().isActive) {
+            // suspended send cleanly. Isolate under coroutineScope + complete() so a normal exit
+            // or close()-driven abort does not cancel an enclosing FlowCoroutine (e.g. debounce).
+            coroutineScope {
+                val childSendJob = SupervisorJob(coroutineContext[Job])
+                activeSendJob = childSendJob
+                try {
+                    // Dekker fence matching markRetired()/close() against activeSendJob publication.
+                    if (pendingCloseCount.load() > 0 || retiredByPool || closedByClient) {
+                        throw mobi.giza.compose.exceptions.NetworkException("Relay $socketUrl was closed while sending")
+                    }
+                    withContext(childSendJob) {
+                        session.send(Frame.Text(text = text))
+                    }
+                } catch (t: Throwable) {
+                    if (t is CancellationException && !coroutineContext.isActive) {
+                        throw t
+                    }
+                    if (retiredByPool || closedByClient) {
+                        throw mobi.giza.compose.exceptions.NetworkException(
+                            message = "Relay $socketUrl was closed while sending",
+                            cause = t,
+                        )
+                    }
                     throw t
+                } finally {
+                    if (activeSendJob === childSendJob) {
+                        activeSendJob = null
+                    }
+                    childSendJob.complete()
                 }
-                if (retiredByPool || closedByClient) {
-                    throw mobi.giza.compose.exceptions.NetworkException(
-                        message = "Relay $socketUrl was closed while sending",
-                        cause = t,
-                    )
-                }
-                throw t
-            } finally {
-                if (activeSendJob === childSendJob) {
-                    activeSendJob = null
-                }
-                childSendJob.cancel()
             }
         }
     }
