@@ -269,6 +269,56 @@ class LiveSubscriptionReconcileTest {
         running.cancelAndJoin()
     }
 
+    @Test
+    fun `a rate-limited close backs off 60s first and doubles to 2m on repeat`() = runTest {
+        val transport = FakeTransport()
+        val running = start(transport, MutableStateFlow(emptyList()))
+        settle()
+
+        transport.opened[0].messages.emit(
+            NostrIncomingMessage.ClosedMessage(
+                subscriptionId = GIFT_WRAP_SUB_ID,
+                message = "rate-limited: REQ budget exhausted",
+            )
+        )
+        settle(59.seconds)
+        assertEquals(
+            1,
+            transport.opened.count { it.reqCommand.subId == GIFT_WRAP_SUB_ID },
+            "must stay backed off before 60s",
+        )
+
+        settle(2.seconds)
+        assertEquals(
+            2,
+            transport.opened.count { it.reqCommand.subId == GIFT_WRAP_SUB_ID },
+            "first rate-limited reopen should run after 60s",
+        )
+
+        // Second consecutive rate-limited close (never reached EOSE) doubles 60s -> 2m.
+        transport.opened.last { it.reqCommand.subId == GIFT_WRAP_SUB_ID }.messages.emit(
+            NostrIncomingMessage.ClosedMessage(
+                subscriptionId = GIFT_WRAP_SUB_ID,
+                message = "rate-limited: REQ budget exhausted",
+            )
+        )
+        settle(119.seconds)
+        assertEquals(
+            2,
+            transport.opened.count { it.reqCommand.subId == GIFT_WRAP_SUB_ID },
+            "second consecutive rate-limited close must wait 2m",
+        )
+
+        settle(2.seconds)
+        assertEquals(
+            3,
+            transport.opened.count { it.reqCommand.subId == GIFT_WRAP_SUB_ID },
+            "subscription should reopen after 2m backoff",
+        )
+
+        running.cancelAndJoin()
+    }
+
     // --- lifecycle -----------------------------------------------------------------------
 
     @Test

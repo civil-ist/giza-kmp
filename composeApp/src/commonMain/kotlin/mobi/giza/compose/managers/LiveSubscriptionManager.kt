@@ -179,6 +179,8 @@ class LiveSubscriptionManager(
 
         private val INITIAL_REOPEN_DELAY = 5.seconds
 
+        private val INITIAL_RATE_LIMITED_REOPEN_DELAY = 60.seconds
+
         private val MAX_REOPEN_DELAY = 5.minutes
 
 /**
@@ -659,9 +661,14 @@ class LiveSubscriptionManager(
 
                 reopenDelay = if (isRelayBackPressure(end.reason)) {
                     // Answering "you have too many subscriptions" by opening another one
-                    // promptly is how one refusal becomes a flood of them.
-                    logger.w("$relayUrl is rate limiting $subId; backing off to the maximum")
-                    MAX_REOPEN_DELAY
+                    // promptly is how one refusal becomes a flood of them; start well past
+                    // a plain failure's delay and double up to the ceiling if it persists.
+                    logger.w("$relayUrl is rate limiting $subId; backing off")
+                    if (reopenDelay < INITIAL_RATE_LIMITED_REOPEN_DELAY) {
+                        INITIAL_RATE_LIMITED_REOPEN_DELAY
+                    } else {
+                        minOf(reopenDelay * 2, MAX_REOPEN_DELAY)
+                    }
                 } else {
                     minOf(reopenDelay * 2, MAX_REOPEN_DELAY)
                 }
