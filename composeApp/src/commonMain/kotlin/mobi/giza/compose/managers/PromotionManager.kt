@@ -736,6 +736,34 @@ object PromotionManager {
         ShareRepairManager.requestRepair(database, localChatRoom, me, nostrPrivateKey, key, targetId = newId, nParticipants = newId)
     }
 
+    /**
+     * Defense-in-depth catch-up for existing admins: a [PromotionEvents.HANDOVER] carries
+     * the group-signed [GroupKeyStateEvent] (`keyState`). If this device missed or dropped
+     * the pre-commit `30324` signature for that key state, verify and record it from the
+     * handover so this device's public-share table and roster include the newly enrolled id
+     * and can answer their repair request.
+     */
+    suspend fun applyPeerHandoverKeyStates(database: GizaDatabase, me: HexKey) {
+        database.marmotInnerEventDao().getByKinds(listOf(PromotionEvents.HANDOVER)).forEach { handover ->
+            if (handover.publicKey == me) return@forEach
+            if (PromotionEvents.value(handover.tags, PromotionEvents.TARGET_TAG) == me) return@forEach
+            val keyStateJson = runCatching {
+                Json.parseToJsonElement(handover.content).jsonObject["keyState"]?.jsonPrimitive?.content
+            }.getOrNull() ?: return@forEach
+            val keyStateEvent = Event.fromJsonOrNull(keyStateJson) ?: return@forEach
+            val candidate = GroupKeyStateManager.stateFrom(handover.chatRoomId, keyStateEvent) ?: return@forEach
+            val known = database.groupKeyStateDao().getByChatRoomId(handover.chatRoomId)
+            if (known != null) {
+                val knownGen = known.generation ?: 0
+                val newGen = candidate.generation ?: 0
+                if (knownGen > newGen || (knownGen == newGen && known.announcedAt >= candidate.announcedAt)) {
+                    return@forEach
+                }
+            }
+            GroupKeyStateManager.record(database, handover.chatRoomId, keyStateEvent)
+        }
+    }
+
     // ---- plumbing ----------------------------------------------------------------------------------------------------
 
     /** Puts an inner event on the outbound queue, as every manager's messages go. Returns its id. */

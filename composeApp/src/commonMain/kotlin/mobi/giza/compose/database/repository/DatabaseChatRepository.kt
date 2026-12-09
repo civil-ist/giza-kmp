@@ -10,6 +10,7 @@ import com.vitorpamplona.quartz.nip10Notes.TextNoteEvent
 import com.vitorpamplona.quartz.nip01Core.metadata.MetadataEvent
 import mobi.giza.compose.database.model.ShareRefreshSession
 import mobi.giza.compose.nostr.frost.GroupKeyStateEvent
+import mobi.giza.compose.nostr.frost.PromotionEvents
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import co.touchlab.kermit.Logger
 import com.vitorpamplona.quartz.marmot.mip02Welcome.WelcomeEvent
@@ -1231,6 +1232,12 @@ class DatabaseChatRepository(
         val room = database.chatRoomDao().findChatRoomById(chatRoomId) ?: return null
         return PromotionManager.pendingOffer(database, chatRoomId, room.chatRoom.userPublicKey)
     }
+
+    override fun observePendingPromotion(chatRoomId: String): Flow<PromotionManager.Offer?> =
+        database.marmotInnerEventDao()
+            .observeCountByKinds(listOf(PromotionEvents.OFFER, PromotionEvents.ACCEPT))
+            .map { pendingPromotion(chatRoomId) }
+            .distinctUntilChanged()
 
     override suspend fun acceptPromotion(localChatRoom: LocalChatRoom, offerId: HexKey): String? {
         val identity = activeIdentity.value ?: return "No identity is signed in"

@@ -75,6 +75,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import mobi.giza.compose.notifications.MarkReadWhileVisible
 import androidx.compose.runtime.key
@@ -137,10 +138,12 @@ import mobi.giza.compose.resources.direct_message_functionality_will_be_here
 import mobi.giza.compose.resources.say_what_now
 import mobi.giza.compose.resources.private_message_to
 import mobi.giza.compose.resources.private_to
+import mobi.giza.compose.resources.promotion_accepted
 import mobi.giza.compose.resources.remove_mention
 import androidx.compose.material3.SnackbarHost
 import mobi.giza.compose.ui.composable.widgets.LocalSnackbarHostState
 import mobi.giza.compose.ui.composable.widgets.NavigateBackButton
+import mobi.giza.compose.ui.composable.widgets.rememberNotifier
 import mobi.giza.compose.ui.theme.readableContent
 import mobi.giza.compose.ui.composable.widgets.ScreenStateTransition
 import mobi.giza.compose.ui.theme.ConformancePreviews
@@ -283,12 +286,34 @@ fun ChatRoomMessagingScreen(
                         }
                     }
 
+                    val notify = rememberNotifier(rememberCoroutineScope())
+                    val promotionAccepted = stringResource(Res.string.promotion_accepted)
                     val renderMainChannel: @Composable (Modifier) -> Unit = { paneModifier ->
                         Column(modifier = paneModifier) {
                             if (disappearingSettings != null && chatRoomDetailUIState.localChatRoom.chatRoom.mlsGroupState == null) {
                                 DisappearingNotice(chatRoomId, activeUserPublicKey, disappearingSettings) {
                                     onNavigateToRoute.invoke(DisappearingMessagesRoute(activeUserPublicKey, chatRoomId))
                                 }
+                            }
+                            chatRoomDetailUIState.promotionOffer?.let { (offerId, from) ->
+                                val fromName = chatRoomDetailUIState.localChatRoom.localParticipants
+                                    .firstOrNull { it.participant.participantPublicKey == from }
+                                    ?.profile?.humanReadableNameOrPubkey()
+                                    ?: from.take(8)
+                                Surface(
+                                    color = MaterialTheme.colorScheme.secondaryContainer,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    PromotionOfferCard(fromName = fromName) {
+                                        chatRoomMessagingViewModel.acceptPromotion(
+                                            localChatRoom = chatRoomDetailUIState.localChatRoom,
+                                            offerId = offerId,
+                                        ) { failure ->
+                                            notify(failure ?: promotionAccepted)
+                                        }
+                                    }
+                                }
+                                HorizontalDivider()
                             }
                             Column(
                                 modifier = Modifier

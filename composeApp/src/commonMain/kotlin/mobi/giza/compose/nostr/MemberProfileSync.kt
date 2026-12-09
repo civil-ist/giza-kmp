@@ -3,6 +3,7 @@ package mobi.giza.compose.nostr
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.metadata.MetadataEvent
 import mobi.giza.compose.database.model.NegentropySynchronizeRequest
+import mobi.giza.compose.database.model.SynchronizeNostrEventRequest
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
 import mobi.giza.compose.database.model.types.SynchronizationFilter
 
@@ -84,6 +85,27 @@ object MemberProfileSync {
                     ),
                     purpose = PURPOSE,
                     synchronizationFilter = synchronizationFilter,
+                    relayURL = relay.url,
+                    level = 0,
+                )
+            }
+        }
+
+    /**
+     * One `kind:0` REQ per bootstrap/indexer relay per chunk of [publicKeys], at `level = 0`.
+     * Complements [requests] when a group member's metadata lives on indexers rather than DM relays.
+     */
+    fun profileRequests(publicKeys: List<HexKey>): List<SynchronizeNostrEventRequest> =
+        publicKeys.chunked(MAX_AUTHORS_PER_REQUEST).flatMap { chunk ->
+            val synchronizationFilter = SynchronizationFilter(
+                kinds = arrayOf(MetadataEvent.KIND),
+                authors = chunk.toTypedArray(),
+            )
+
+            SignInSync.bootstrapRelays.map { relay ->
+                SynchronizeNostrEventRequest(
+                    purpose = PURPOSE,
+                    synchronizationFilters = arrayOf(synchronizationFilter),
                     relayURL = relay.url,
                     level = 0,
                 )

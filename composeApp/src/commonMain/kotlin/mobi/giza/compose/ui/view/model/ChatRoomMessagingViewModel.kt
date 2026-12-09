@@ -24,6 +24,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
 import kotlin.time.Duration.Companion.seconds
 
 class ChatRoomMessagingViewModel(
@@ -54,7 +56,32 @@ class ChatRoomMessagingViewModel(
                 // Initiate new chat... and navigate to new chat...
                 ChatRoomMessagingUIState.InitiatingNewChat
             } else {
-                ChatRoomMessagingUIState.Loaded(localChatRoom = localChatRoom)
+                val initialOffer = runCatching { chatRepository.pendingPromotion(localChatRoom.chatRoom.id) }.getOrNull()
+                ChatRoomMessagingUIState.Loaded(
+                    localChatRoom = localChatRoom,
+                    promotionOffer = initialOffer,
+                )
+            }
+            if (localChatRoom != null) {
+                chatRepository.observePendingPromotion(localChatRoom.chatRoom.id).collect { offer ->
+                    val current = chatRoomMessagingUIState
+                    if (current is ChatRoomMessagingUIState.Loaded) {
+                        chatRoomMessagingUIState = current.copy(promotionOffer = offer)
+                    }
+                }
+            }
+        }
+    }
+
+    fun acceptPromotion(localChatRoom: LocalChatRoom, offerId: HexKey, onDone: (String?) -> Unit) {
+        if (isActionPending.value) return
+        isActionPending.value = true
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = runCatching { chatRepository.acceptPromotion(localChatRoom, offerId) }
+                .fold(onSuccess = { it }, onFailure = { it.message ?: it::class.simpleName ?: "Unknown error" })
+            withContext(Dispatchers.Main) {
+                isActionPending.value = false
+                onDone(result)
             }
         }
     }
