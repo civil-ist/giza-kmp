@@ -1530,6 +1530,13 @@ object ChillDkgRitualManager {
         localChatRoom: LocalChatRoom,
         session: DkgSession
     ) {
+        runCatching {
+            database.marmotKeyPackageBundleDao().retireSupersededBundles(session.userPublicKey)
+        }.onFailure { e ->
+            if (e is CancellationException) throw e
+            logger.w("Failed to retire superseded KeyPackage bundles for ceremony ${session.id}", e)
+        }
+
         val activeBundle = runCatching {
             database.marmotKeyPackageBundleDao()
                 .getAllMarmotKeyPackageBundles(session.userPublicKey)

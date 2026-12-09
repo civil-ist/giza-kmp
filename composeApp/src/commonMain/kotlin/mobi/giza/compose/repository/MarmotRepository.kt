@@ -62,6 +62,13 @@ interface MarmotRepository {
         targetRelays: List<String>,
     ): Int = 0
 
+    /**
+     * Marks any unrotated `kind:30443` bundle that has already been superseded by a newer
+     * bundle in the same `(publicKey, dTag)` addressable slot as `rotated = true`, returning
+     * the number of rows retired.
+     */
+    suspend fun retireSupersededKeyPackageBundles(publicKey: HexKey): Int = 0
+
     companion object {
         val NO_OP_MARMOT_KEY_PACKAGE_BUNDLE = object: MarmotRepository {
             override suspend fun publishMarmotKeyPackageBundle(

@@ -112,6 +112,17 @@ class NotaryViewModel(
                     val keyPair = identity.toKeyPair()
                     logger.d("Notary observing (${identity.kind}): ${identity.nostrPublicKey}")
 
+                    try {
+                        val retired = marmotRepository.retireSupersededKeyPackageBundles(signer.pubKey)
+                        if (retired > 0) {
+                            logger.i { "Retired $retired superseded KeyPackage bundle(s) for ${signer.pubKey.take(8)}…" }
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        logger.w(e) { "Failed to retire superseded KeyPackage bundles for ${signer.pubKey.take(8)}…" }
+                    }
+
                     // The observers run as children of collectLatest: when the active
                     // identity changes they are cancelled, so they never process events for
                     // a stale profile and never run in duplicate.

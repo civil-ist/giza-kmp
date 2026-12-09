@@ -29,14 +29,17 @@ import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import kotlin.time.Instant
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.builder.getRoomDatabase
+import mobi.giza.compose.database.model.MarmotKeyPackageBundle
 import mobi.giza.compose.database.model.NostrEvent
 import mobi.giza.compose.database.model.Profile
 import mobi.giza.compose.nostr.MarmotProfile
@@ -224,5 +227,84 @@ class CurrentProfileKeyPackageJvmTest {
 
         val participants = db.participantDao().findParticipantsByChatRoomId(routingId.toHexKey())
         assertEquals(setOf(inviterHex, userHex), participants.map { it.participantPublicKey }.toSet())
+    }
+
+    @Test
+    fun `republishing into the same slot retires the prior bundle and advances createdAt`() = runBlocking {
+        marmotRepository.publishMarmotKeyPackageBundle(user)
+        val first = db.marmotKeyPackageBundleDao().getAllMarmotKeyPackageBundles(userHex).single()
+        assertFalse(first.rotated)
+
+        // Even within the same wall-clock second, the replacement must get a strictly newer createdAt
+        // and mark the prior bundle in that dTag slot rotated so it cannot linger as a zombie.
+        marmotRepository.publishMarmotKeyPackageBundle(user)
+        val bundles = db.marmotKeyPackageBundleDao().getAllMarmotKeyPackageBundles(userHex)
+            .associateBy { it.id }
+        assertEquals(2, bundles.size)
+        val secondId = (bundles.keys - first.id).single()
+        val firstAfter = assertNotNull(bundles[first.id])
+        val second = assertNotNull(bundles[secondId])
+
+        assertTrue(firstAfter.rotated, "prior bundle in the reused dTag slot must be marked rotated")
+        assertFalse(second.rotated, "new bundle must remain unrotated")
+        assertTrue(
+            second.createdAt > firstAfter.createdAt,
+            "replacement createdAt (${second.createdAt}) must be strictly greater than prior (${firstAfter.createdAt})"
+        )
+
+        val active = marmotRepository.observeActiveMarmotKeyPackageBundles(userHex).first()
+        assertEquals(listOf(second.id), active.map { it.id })
+    }
+
+    @Test
+    fun `retireSupersededKeyPackageBundles heals zombie unrotated bundle while preserving legacy and other slots`() = runBlocking {
+        marmotRepository.publishMarmotKeyPackageBundle(user)
+        val first = db.marmotKeyPackageBundleDao().getAllMarmotKeyPackageBundles(userHex).single()
+
+        marmotRepository.publishMarmotKeyPackageBundle(user)
+        val second = db.marmotKeyPackageBundleDao().getAllMarmotKeyPackageBundles(userHex)
+            .single { it.id != first.id }
+
+        // Simulate pre-fix corrupted DB state: older bundle unrotated + unconsumed, newer bundle consumed + unrotated.
+        db.marmotKeyPackageBundleDao().upsert(first.copy(rotated = false, consumed = false))
+        db.marmotKeyPackageBundleDao().upsert(second.copy(rotated = false, consumed = true))
+
+        // Add a legacy bundle (dTag = null) and an unrelated account's active bundle that must not be retired.
+        db.marmotKeyPackageBundleDao().upsert(
+            first.copy(
+                id = "1".repeat(64),
+                dTag = null,
+                profile = MarmotProfile.LEGACY.wireName,
+                rotated = false,
+                consumed = false,
+                createdAt = Instant.fromEpochSeconds(first.createdAt.epochSeconds - 10),
+            )
+        )
+        val otherUser = KeyPair().pubKey.toHexKey()
+        db.marmotKeyPackageBundleDao().upsert(
+            first.copy(
+                id = "2".repeat(64),
+                publicKey = otherUser,
+                rotated = false,
+                consumed = false,
+            )
+        )
+
+        val retiredCount = marmotRepository.retireSupersededKeyPackageBundles(userHex)
+        assertEquals(1, retiredCount)
+
+        val healedFirst = assertNotNull(db.marmotKeyPackageBundleDao().getMarmotKeyPackageBundleById(first.id))
+        assertTrue(healedFirst.rotated, "superseded bundle must be healed to rotated=true")
+        val healedSecond = assertNotNull(db.marmotKeyPackageBundleDao().getMarmotKeyPackageBundleById(second.id))
+        assertFalse(healedSecond.rotated, "newest bundle in the slot must stay rotated=false")
+
+        val activePublished = marmotRepository.observeActiveMarmotKeyPackageBundles(userHex).first()
+            .filter { it.profileOrLegacy in MarmotProfile.PUBLISHED }
+        assertTrue(activePublished.isEmpty(), "after healing, CURRENT has no zombie active bundle so Notary can mint a fresh one")
+
+        val untouchedLegacy = assertNotNull(db.marmotKeyPackageBundleDao().getMarmotKeyPackageBundleById("1".repeat(64)))
+        assertFalse(untouchedLegacy.rotated)
+        val untouchedOther = assertNotNull(db.marmotKeyPackageBundleDao().getMarmotKeyPackageBundleById("2".repeat(64)))
+        assertFalse(untouchedOther.rotated)
     }
 }

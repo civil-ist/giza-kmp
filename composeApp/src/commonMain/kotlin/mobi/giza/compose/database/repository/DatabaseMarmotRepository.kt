@@ -80,24 +80,24 @@ class DatabaseMarmotRepository(
 
         if (MarmotProfile.CURRENT in profiles) {
             val bundle = CurrentProfileGroupFactory.createKeyPackage(signer)
-            val dTag = slotDTagFor(publicKey, MarmotProfile.CURRENT)
+            val existingForProfile = database.marmotKeyPackageBundleDao()
+                .getAllMarmotKeyPackageBundles(publicKey)
+                .filter { it.profileOrLegacy == MarmotProfile.CURRENT }
+            val dTag = existingForProfile.firstOrNull { it.dTag != null }?.dTag
+                ?: KeyPackageUtils.generateRandomDTag()
+            val latestSlotCreatedAt = existingForProfile
+                .filter { it.dTag == dTag }
+                .maxOfOrNull { it.createdAt.epochSeconds }
+            val createdAt = latestSlotCreatedAt?.let { maxOf(now, it + 1L) } ?: now
             val template = KeyPackageEvent.buildCurrentProfileFrom(
                 keyPackage = bundle.keyPackage,
                 dTagSlot = dTag,
                 clientName = CLIENT_NAME,
-                createdAt = now,
+                createdAt = createdAt,
             )
             queueKeyPackage(publicKey, template, bundle, MarmotProfile.CURRENT, dTag)
         }
     }
-
-    /** The slot [profile]'s packages are published under: the one already in use, or a fresh one. */
-    private suspend fun slotDTagFor(publicKey: HexKey, profile: MarmotProfile): String =
-        database.marmotKeyPackageBundleDao()
-            .getAllMarmotKeyPackageBundles(publicKey)
-            .firstOrNull { it.profileOrLegacy == profile && it.dTag != null }
-            ?.dTag
-            ?: KeyPackageUtils.generateRandomDTag()
 
     /**
      * Hands the notary the kind:30443 to sign and keeps the private half.
@@ -148,7 +148,13 @@ class DatabaseMarmotRepository(
                 ncryptsecSignaturePrivateKey = bundle.signaturePrivateKey.toHex(),
                 profile = profile.wireName,
                 dTag = dTag,
+                createdAt = Instant.fromEpochSeconds(template.createdAt),
             )
+        )
+        database.marmotKeyPackageBundleDao().retireBundlesInSlot(
+            publicKey = publicKey,
+            dTag = dTag,
+            keepId = id,
         )
     }
 
@@ -229,10 +235,14 @@ class DatabaseMarmotRepository(
         )
     }
 
+    override suspend fun retireSupersededKeyPackageBundles(publicKey: HexKey): Int =
+        database.marmotKeyPackageBundleDao().retireSupersededBundles(publicKey)
+
     override suspend fun ensureActiveKeyPackageBroadcasts(
         publicKey: HexKey,
         targetRelays: List<String>,
     ): Int {
+        retireSupersededKeyPackageBundles(publicKey)
         if (targetRelays.isEmpty()) return 0
 
         val activeBundles = database.marmotKeyPackageBundleDao()
