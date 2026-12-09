@@ -37,10 +37,14 @@
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
+        <!-- enableEdgeToEdge() + Compose Modifier.imePadding() require adjustResize so Android
+             dispatches IME insets instead of panning the window (adjustPan) and double-shifting
+             chat screens. -->
         <activity
             android:exported="true"
             android:launchMode="singleTop"
-            android:name="mobi.giza.android.MainActivity">
+            android:name="mobi.giza.android.MainActivity"
+            android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
 
