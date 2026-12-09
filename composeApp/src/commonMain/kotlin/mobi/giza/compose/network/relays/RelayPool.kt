@@ -210,6 +210,23 @@ class RelayPool(
         this.relays.removeAll { normalizedRelayComparisonKey(it.url) in relayKeys }
     }
 
+    /**
+     * Removes only those relays in [relays] that currently have no retained live or one-shot
+     * subscriptions, so updating user relays never retires a socket serving active DM/room traffic.
+     */
+    suspend fun removeUnpinnedRelays(relays: Set<mobi.giza.compose.network.dto.RelayDTO>) {
+        if (relays.isEmpty()) return
+        relayMutex.withLock {
+            val pinnedKeys = retainedRequestsMutex.withLock { retainedRequests.keys.toSet() }
+            val removable = relays.filterTo(HashSet()) {
+                normalizedRelayComparisonKey(it.url) !in pinnedKeys
+            }
+            if (removable.isNotEmpty()) {
+                removeRelays(removable)
+            }
+        }
+    }
+
     suspend fun addRelaysIfMissing(relays: Set<mobi.giza.compose.network.dto.RelayDTO>) {
         if (relays.isEmpty()) return
         relayMutex.withLock {
@@ -324,16 +341,14 @@ class RelayPool(
     fun hasRelays() = relays.isNotEmpty()
 
     /**
-     * Tears every socket down and immediately builds it again.
+     * Tears every socket down concurrently (Phase 1) and asynchronously reopens relays that still
+     * carry retained subscriptions (Phase 2).
      *
-     * For coming back from the background, where trusting the connection is the mistake: a
-     * socket that was open when the OS suspended the process reports itself connected on the
-     * way back while being functionally dead, and the relay has long since dropped the
-     * subscriptions it was carrying.
-     *
-     * Re-opening here rather than leaving it to the next send is deliberate — it is what makes
-     * this a RE-connection, so the retained subscriptions are replayed and any collector still
-     * attached from before the gap starts receiving again.
+     * For coming back from the background, where trusting an old connection is the mistake: a
+     * socket that was open when the OS suspended the process may appear connected while dead.
+     * Phase 1 clears those stale sessions concurrently so one unreachable relay never stalls
+     * callers (such as [mobi.giza.compose.managers.LiveSubscriptionManager]) before they open or
+     * resume subscriptions on healthy relays.
      */
     suspend fun reconnectAll() {
         val clients = socketClients.toList()

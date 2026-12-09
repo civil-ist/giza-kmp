@@ -17,13 +17,16 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import okio.Path.Companion.toPath
 import org.junit.Rule
 import org.junit.rules.TemporaryFolder
+import mobi.giza.compose.database.model.NostrEvent
 import mobi.giza.compose.database.model.Relay
 import mobi.giza.compose.identity.Identity
 import mobi.giza.compose.identity.IdentityKind
@@ -183,13 +186,68 @@ class RelaysSocketManagerSwitchJvmTest {
         emit(keyA, "wss://a-one.example", "wss://a-two.example")
         manager.awaitRelays(setOf("wss://a-one.example", "wss://a-two.example", dmRelay))
 
-        // Removing a-one keeps a-two and dmRelay intact.
+        // Removing a-one keeps a-two and dmRelay intact, even if dmRelay is also removed from user relays.
+        emit(keyA, "wss://a-one.example", "wss://a-two.example", dmRelay)
+        manager.awaitRelays(setOf("wss://a-one.example", "wss://a-two.example", dmRelay))
         emit(keyA, "wss://a-two.example")
         manager.awaitRelays(setOf("wss://a-two.example", dmRelay))
         assertTrue(factory.created[dmRelay]?.closed == false, "live DM relay socket must stay open")
 
         liveJob.cancel()
         manager.closeLiveSubscription("live-dm", dmRelay)
+    }
+
+    @Test
+    fun `publishEvent snapshots userRelays immutably before collection so concurrent relay updates do not fan out or throw`() = runBlocking<Unit> {
+        val activeIdentity = MutableStateFlow<Identity?>(null)
+        emit(keyA, "wss://a-one.example")
+        val factory = SwitchFakeSocketClientFactory()
+        val manager = RelaysSocketManager(
+            activeIdentityStateFlow = activeIdentity,
+            nostrSocketClientFactory = factory,
+            cachingImportRepository = CachingImportRepository.NO_OP_CACHING_IMPORT_REPOSITORY,
+            relayRepository = relayRepository,
+            scope = scope,
+        )
+        activeIdentity.value = identity(keyA)
+        manager.awaitRelays(setOf("wss://a-one.example"))
+
+        // Ensure an unrelated socket is present in the pool (which an empty targetRelays would fan out to).
+        val unrelatedRelay = "wss://unrelated-room.example"
+        val liveFlow = manager.openLiveSubscription(
+            ReqCmd(subId = "live-unrelated", filters = emptyList()),
+            unrelatedRelay,
+        )
+        val liveJob = launch(Dispatchers.Default) { liveFlow.collect {} }
+        manager.awaitRelays(setOf("wss://a-one.example", unrelatedRelay))
+
+        val event = NostrEvent(
+            id = "ab".repeat(32),
+            pubKey = keyA.nostrPublicKeyHex(),
+            kind = 1,
+            tags = emptyArray(),
+            content = "snapshot test",
+            sig = "cd".repeat(64),
+        )
+
+        // Build the cold publish flow BEFORE a concurrent relay update replaces userRelays.
+        val publishFlow = manager.publishEvent(event)
+        emit(keyA, "wss://a-two.example")
+        manager.awaitRelays(setOf("wss://a-two.example", unrelatedRelay))
+
+        val results = withTimeout(2_000) { publishFlow.toList() }
+        assertEquals(listOf("wss://a-one.example"), results.map { it.relayUrl })
+        assertTrue(
+            factory.created[unrelatedRelay]?.sentEvents?.isEmpty() == true,
+            "cold publish flow must never fan out to unrelated pool sockets",
+        )
+        assertTrue(
+            factory.created["wss://a-two.example"]?.sentEvents?.isEmpty() == true,
+            "cold publish flow must target the pre-update snapshot, not later relay mutations",
+        )
+
+        liveJob.cancel()
+        manager.closeLiveSubscription("live-unrelated", unrelatedRelay)
     }
 }
 
@@ -207,6 +265,7 @@ private class SwitchFakeSocketClientFactory : NostrSocketClientFactory {
 
 private class SwitchFakeNostrSocketClient(override val socketUrl: String) : NostrSocketClient {
     var closed = false
+    val sentEvents = mutableListOf<JsonObject>()
     private val _incomingMessages = MutableSharedFlow<NostrIncomingMessage>(extraBufferCapacity = 8)
     override val incomingMessages: SharedFlow<NostrIncomingMessage> = _incomingMessages.asSharedFlow()
     override var autoReconnect: Boolean = false
@@ -216,6 +275,10 @@ private class SwitchFakeNostrSocketClient(override val socketUrl: String) : Nost
     override suspend fun sendAUTH(signedEvent: JsonObject) = Unit
     override suspend fun sendCLOSE(subscriptionId: String) = Unit
     override suspend fun sendCOUNT(data: JsonObject): String = "unused"
-    override suspend fun sendEVENT(signedEvent: JsonObject) = Unit
+    override suspend fun sendEVENT(signedEvent: JsonObject) {
+        sentEvents += signedEvent
+        val id = signedEvent["id"]?.jsonPrimitive?.content ?: return
+        _incomingMessages.emit(NostrIncomingMessage.OkMessage(eventId = id, success = true, message = ""))
+    }
     override suspend fun sendREQ(subscriptionId: String, data: JsonObject) = Unit
 }
