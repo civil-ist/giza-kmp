@@ -130,6 +130,13 @@ object GovernanceFollowThrough {
             if (it is CancellationException) throw it
             logger.w("Couldn't apply peer handover key states: ${it.message}")
         }
+
+        // Replay any share-repair REQUEST/SHARE/SIGMA/DONE events that arrived before the
+        // group's extended key-share table or before the REQUEST itself.
+        runCatching { ShareRepairManager.replayPending(database, me, privateKey) }.onFailure {
+            if (it is CancellationException) throw it
+            logger.w("Couldn't replay pending share repairs: ${it.message}")
+        }
     }
 
     /** Offers and handovers that failed once in this process: not retried on every pass. */
