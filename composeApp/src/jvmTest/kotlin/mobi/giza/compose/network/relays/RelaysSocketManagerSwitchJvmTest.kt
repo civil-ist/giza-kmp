@@ -6,6 +6,7 @@ import fr.acinq.bitcoin.PrivateKey
 import fr.acinq.phoenix.managers.nostrPublicKeyHex
 import fr.acinq.phoenix.utils.preferences.InternalPrefs
 import fr.acinq.phoenix.utils.preferences.UserPrefs
+import com.vitorpamplona.quartz.nip01Core.relay.commands.toRelay.ReqCmd
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -16,6 +17,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonObject
@@ -37,6 +39,7 @@ import mobi.giza.compose.repository.RelayRepository
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 
 /**
  * The relay observer follows the identity that is open, and stops following the one
@@ -151,23 +154,63 @@ class RelaysSocketManagerSwitchJvmTest {
         emit(keyB, "wss://b.example")
         manager.awaitRelays(setOf("wss://b.example"))
     }
+
+    @Test
+    fun `updating user relays preserves DM relays added for live subscriptions`() = runBlocking<Unit> {
+        val activeIdentity = MutableStateFlow<Identity?>(null)
+        emit(keyA, "wss://a-one.example")
+        val factory = SwitchFakeSocketClientFactory()
+        val manager = RelaysSocketManager(
+            activeIdentityStateFlow = activeIdentity,
+            nostrSocketClientFactory = factory,
+            cachingImportRepository = CachingImportRepository.NO_OP_CACHING_IMPORT_REPOSITORY,
+            relayRepository = relayRepository,
+            scope = scope,
+        )
+        activeIdentity.value = identity(keyA)
+        manager.awaitRelays(setOf("wss://a-one.example"))
+
+        val dmRelay = "wss://dm.twentyone.example"
+        val liveFlow = manager.openLiveSubscription(
+            ReqCmd(subId = "live-dm", filters = emptyList()),
+            dmRelay,
+        )
+        val liveJob = launch(Dispatchers.Default) { liveFlow.collect {} }
+        manager.awaitRelays(setOf("wss://a-one.example", dmRelay))
+
+        // Updating user relays (e.g. from kind:10002 / Relay table re-emission or edit) must
+        // NOT evict dmRelay that carries an active live subscription.
+        emit(keyA, "wss://a-one.example", "wss://a-two.example")
+        manager.awaitRelays(setOf("wss://a-one.example", "wss://a-two.example", dmRelay))
+
+        // Removing a-one keeps a-two and dmRelay intact.
+        emit(keyA, "wss://a-two.example")
+        manager.awaitRelays(setOf("wss://a-two.example", dmRelay))
+        assertTrue(factory.created[dmRelay]?.closed == false, "live DM relay socket must stay open")
+
+        liveJob.cancel()
+        manager.closeLiveSubscription("live-dm", dmRelay)
+    }
 }
 
 private class SwitchFakeSocketClientFactory : NostrSocketClientFactory {
+    val created = mutableMapOf<String, SwitchFakeNostrSocketClient>()
+
     override fun create(
         wssUrl: String,
         incomingCompressionEnabled: Boolean,
         onSocketConnectionOpened: SocketConnectionOpenedCallback?,
         onSocketConnectionClosed: SocketConnectionClosedCallback?,
         onSocketConnectionReopened: SocketConnectionReopenedCallback?,
-    ): NostrSocketClient = SwitchFakeNostrSocketClient(wssUrl)
+    ): NostrSocketClient = SwitchFakeNostrSocketClient(wssUrl).also { created[wssUrl] = it }
 }
 
 private class SwitchFakeNostrSocketClient(override val socketUrl: String) : NostrSocketClient {
+    var closed = false
     private val _incomingMessages = MutableSharedFlow<NostrIncomingMessage>(extraBufferCapacity = 8)
     override val incomingMessages: SharedFlow<NostrIncomingMessage> = _incomingMessages.asSharedFlow()
     override var autoReconnect: Boolean = false
-    override suspend fun close() = Unit
+    override suspend fun close() { closed = true }
     override suspend fun ensureSocketConnectionOrThrow() = Unit
     override suspend fun sendMESSAGE(text: String, ensureSessionBeforeSend: Boolean) = Unit
     override suspend fun sendAUTH(signedEvent: JsonObject) = Unit

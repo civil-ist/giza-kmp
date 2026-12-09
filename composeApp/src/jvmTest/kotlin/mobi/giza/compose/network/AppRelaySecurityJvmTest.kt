@@ -2108,4 +2108,59 @@ class AppRelaySecurityJvmTest {
             pool.closePool()
         }
     }
+
+    @Test
+    fun `NostrSocketClientImpl connect timeout aborts hung opener cleanly and triggers reconnect`(): Unit = runBlocking {
+        var attempts = 0
+        var closedErrors = 0
+        val reopened = CompletableDeferred<Unit>()
+        val okJob = Job()
+        val okSession = object : WebSocketSession {
+            override val coroutineContext: CoroutineContext = okJob + Dispatchers.Unconfined
+            override val incoming: ReceiveChannel<Frame> = Channel(Channel.UNLIMITED)
+            override val outgoing: SendChannel<Frame> = Channel(Channel.UNLIMITED)
+            override val extensions: List<WebSocketExtension<*>> = emptyList()
+            override var masking: Boolean = false
+            override var maxFrameSize: Long = Long.MAX_VALUE
+            override suspend fun flush() = Unit
+            @Deprecated("Use cancel() instead.", ReplaceWith("cancel()", "kotlinx.coroutines.cancel"), level = DeprecationLevel.ERROR)
+            override fun terminate() { okJob.cancel() }
+        }
+        val client = NostrSocketClientImpl(
+            wssUrl = "wss://hung-connect.example.com",
+            httpClient = HttpClient { install(WebSockets) },
+            incomingCompressionEnabled = false,
+            onSocketConnectionOpened = {
+                if (attempts >= 2) reopened.complete(Unit)
+            },
+            onSocketConnectionClosed = { _, err ->
+                if (err != null) closedErrors++
+            },
+            connectTimeout = 80.milliseconds,
+        ).apply {
+            autoReconnect = true
+            reconnectDelayOverrideForTest = 10.milliseconds
+            sessionOpenerForTest = {
+                attempts++
+                if (attempts == 1) {
+                    awaitCancellation()
+                } else {
+                    okSession
+                }
+            }
+        }
+
+        try {
+            assertFailsWith<mobi.giza.compose.exceptions.NetworkException> {
+                withTimeout(2_000) {
+                    client.ensureSocketConnectionOrThrow()
+                }
+            }
+            assertEquals(1, closedErrors, "connect timeout should invoke onSocketConnectionClosed with NetworkException")
+            withTimeout(2_000) { reopened.await() }
+            assertTrue(attempts >= 2 && client.isSessionActiveForTest(), "scheduled reconnect should recover once opener responds")
+        } finally {
+            client.close()
+        }
+    }
 }

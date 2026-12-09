@@ -123,12 +123,11 @@ class RelayPool(
 
     private val _relayPoolStatus = MutableStateFlow(mapOf<String, Boolean>())
     val relayPoolStatus = _relayPoolStatus.asStateFlow()
-    private fun updateRelayStatus(url: String, connected: Boolean) =
-        scope.launch {
-            _relayPoolStatus.getAndUpdate {
-                it.toMutableMap().apply { this[url] = connected }
-            }
+    private fun updateRelayStatus(url: String, connected: Boolean) {
+        _relayPoolStatus.getAndUpdate {
+            it.toMutableMap().apply { this[url] = connected }
         }
+    }
 
     private val onSocketConnectionOpenedCallback: mobi.giza.compose.network.sockets.SocketConnectionOpenedCallback = { url ->
         updateRelayStatus(url = url, connected = true)
@@ -337,11 +336,30 @@ class RelayPool(
      * attached from before the gap starts receiving again.
      */
     suspend fun reconnectAll() {
-        socketClients.forEach { client ->
-            updateRelayStatus(url = client.socketUrl, connected = false)
-            runCatching { client.close() }
-            runCatching { client.ensureSocketConnectionOrThrow() }
-                .onFailure { logger.w(throwable = it) { "Could not re-open ${client.socketUrl}" } }
+        val clients = socketClients.toList()
+        if (clients.isEmpty()) return
+
+        // Phase 1: Tear down all existing sessions concurrently so zombie sockets from OS
+        // suspension close cleanly without waiting sequentially on dead or slow relays.
+        coroutineScope {
+            clients.forEach { client ->
+                launch {
+                    updateRelayStatus(url = client.socketUrl, connected = false)
+                    runCatching { client.close() }
+                }
+            }
+        }
+
+        // Phase 2: Re-open only relays currently carrying retained subscriptions, concurrently on
+        // the pool scope so a dead or blackholed relay never blocks callers or healthy relays.
+        val retainedKeys = retainedRequestsMutex.withLock { retainedRequests.keys.toSet() }
+        clients.forEach { client ->
+            if (normalizedRelayComparisonKey(client.socketUrl) in retainedKeys) {
+                scope.launch {
+                    runCatching { client.ensureSocketConnectionOrThrow() }
+                        .onFailure { logger.w(throwable = it) { "Could not re-open ${client.socketUrl}" } }
+                }
+            }
         }
     }
 
@@ -612,6 +630,7 @@ class RelayPool(
      * so it survives a drop: the socket reconnects, [replayRetainedRequests] re-sends this
      * REQ, and the same collector starts receiving again without anything being rebuilt.
      */
+    @OptIn(FlowPreview::class)
     suspend fun openLiveSubscription(reqCommand: ReqCmd, relayUrl: String): Flow<mobi.giza.compose.network.sockets.NostrIncomingMessage> {
         val filterRequest = OptimizedJsonMapper.toJson(reqCommand)
         val nostrSocketClient = relayMutex.withLock {
@@ -625,13 +644,27 @@ class RelayPool(
             }
         } ?: throw mobi.giza.compose.exceptions.NetworkException("$relayUrl is not connected")
 
-        // Attached before the send: the socket's message flow is buffered but not replayed,
-        // so a collector subscribing after the first events arrived would miss them.
-        val eventFlow = nostrSocketClient.incomingMessages.filterBySubscriptionId(id = reqCommand.subId)
-
-        nostrSocketClient.sendMESSAGE(filterRequest)
-
-        return eventFlow
+        // Attach the collector to the rendezvous SharedFlow BEFORE sending the REQ frame so fast
+        // initial EVENT/EOSE/CLOSED responses are never dropped before collection starts.
+        return channelFlow {
+            val subscribed = CompletableDeferred<Unit>()
+            val collectorJob = launch {
+                nostrSocketClient.incomingMessages
+                    .onSubscription { subscribed.complete(Unit) }
+                    .filterBySubscriptionId(id = reqCommand.subId)
+                    .collect { message ->
+                        send(message)
+                    }
+            }
+            try {
+                subscribed.await()
+                nostrSocketClient.sendMESSAGE(filterRequest)
+                collectorJob.join()
+            } catch (t: Throwable) {
+                collectorJob.cancel()
+                throw t
+            }
+        }
     }
 
     /**

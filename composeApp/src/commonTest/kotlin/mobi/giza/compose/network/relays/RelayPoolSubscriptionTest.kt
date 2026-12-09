@@ -9,8 +9,10 @@ import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerInternal
 import com.vitorpamplona.quartz.nip77Negentropy.NegOpenCmd
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -334,7 +336,10 @@ class RelayPoolSubscriptionTest {
         val factory = FakeSocketClientFactory()
         val pool = pool(factory, activeSignerProvider = { signer })
 
-        pool.openLiveSubscription(req("live-giftwrap", kind = 1059), relayUrl)
+        val flow = pool.openLiveSubscription(req("live-giftwrap", kind = 1059), relayUrl)
+        val collecting = launch(UnconfinedTestDispatcher(testScheduler)) {
+            flow.collect {}
+        }
         val socket = factory.only()
         assertEquals(1, socket.sent.size)
         socket.sent.clear()
@@ -353,6 +358,7 @@ class RelayPoolSubscriptionTest {
 
         assertEquals(1, socket.sent.size, "retained subscription should replay after AUTH OK")
         assertTrue(socket.sent.single().contains("live-giftwrap"))
+        collecting.cancel()
     }
 
     @Test
@@ -424,6 +430,79 @@ class RelayPoolSubscriptionTest {
         assertTrue(ok != null && ok.success && ok.eventId == eventId)
     }
 
+    @Test
+    fun `openLiveSubscription captures fast EVENT emitted synchronously during sendMESSAGE`() = runTest {
+        val factory = FakeSocketClientFactory()
+        val pool = pool(factory)
+        pool.changeRelays(listOf(RelayDTO(url = relayUrl, read = true, write = true)))
+        val socket = factory.forUrl(relayUrl)
+        socket.onSendMessage = { _ ->
+            socket.deliver(
+                NostrIncomingMessage.EventMessage(
+                    subscriptionId = "live-fast",
+                    nostrEvent = NostrEvent(
+                        id = "f".repeat(64),
+                        pubKey = "a".repeat(64),
+                        kind = 445,
+                        tags = emptyArray(),
+                        content = "sync event",
+                        sig = "b".repeat(128),
+                    ),
+                )
+            )
+            socket.deliver(NostrIncomingMessage.EoseMessage(subscriptionId = "live-fast"))
+        }
+
+        val received = mutableListOf<NostrIncomingMessage>()
+        val flow = pool.openLiveSubscription(req("live-fast", kind = 445), relayUrl)
+        val collecting = launch(UnconfinedTestDispatcher(testScheduler)) {
+            flow.collect { received += it }
+        }
+
+        assertEquals(2, received.size, "synchronous EVENT + EOSE during sendMESSAGE must not be dropped")
+        assertTrue(received[0] is NostrIncomingMessage.EventMessage)
+        assertTrue(received[1] is NostrIncomingMessage.EoseMessage)
+        collecting.cancel()
+    }
+
+    @Test
+    fun `reconnectAll closes sockets in parallel without blocking on a hung dead relay and skips idle sockets`() = runTest {
+        val factory = FakeSocketClientFactory()
+        val pool = pool(factory)
+        val deadRelayUrl = "wss://dead.example.com"
+        val idleRelayUrl = "wss://idle.example.com"
+
+        val collectingLive = launch(UnconfinedTestDispatcher(testScheduler)) {
+            pool.openLiveSubscription(req("live-1", kind = 445), relayUrl).collect {}
+        }
+        val collectingDead = launch(UnconfinedTestDispatcher(testScheduler)) {
+            pool.openLiveSubscription(req("live-dead", kind = 445), deadRelayUrl).collect {}
+        }
+        pool.addRelaysIfMissing(setOf(RelayDTO(url = idleRelayUrl, read = true, write = true)))
+
+        val healthySocket = factory.forUrl(relayUrl)
+        val deadSocket = factory.forUrl(deadRelayUrl)
+        val idleSocket = factory.forUrl(idleRelayUrl)
+        healthySocket.connectCalls = 0
+        deadSocket.connectCalls = 0
+        idleSocket.connectCalls = 0
+        val hangConnect = CompletableDeferred<Unit>()
+        deadSocket.onConnect = { hangConnect.await() }
+
+        // Must return immediately without waiting on deadSocket's hung connect!
+        pool.reconnectAll()
+
+        assertEquals(1, healthySocket.closeCalls)
+        assertEquals(1, deadSocket.closeCalls)
+        assertEquals(1, idleSocket.closeCalls)
+        assertEquals(1, healthySocket.connectCalls, "healthy retained relay should reopen concurrently")
+        assertEquals(0, idleSocket.connectCalls, "idle relay without retained subscriptions must not reopen")
+
+        hangConnect.complete(Unit)
+        collectingLive.cancel()
+        collectingDead.cancel()
+    }
+
     private fun kotlinx.coroutines.test.TestScope.pool(
         factory: FakeSocketClientFactory,
         activeSignerProvider: () -> NostrSigner? = { null },
@@ -474,20 +553,30 @@ private class FakeNostrSocketClient(override val socketUrl: String) : NostrSocke
     val sent = mutableListOf<String>()
     val authEvents = mutableListOf<JsonObject>()
     var failSends = false
+    var closeCalls = 0
+    var connectCalls = 0
+    var onConnect: (suspend () -> Unit)? = null
     var onSendEvent: (suspend (JsonObject) -> Unit)? = null
+    var onSendMessage: (suspend (String) -> Unit)? = null
 
     private val _incomingMessages = MutableSharedFlow<NostrIncomingMessage>(extraBufferCapacity = 64)
     override val incomingMessages: SharedFlow<NostrIncomingMessage> = _incomingMessages.asSharedFlow()
 
     override var autoReconnect: Boolean = false
 
-    override suspend fun close() = Unit
+    override suspend fun close() {
+        closeCalls++
+    }
 
-    override suspend fun ensureSocketConnectionOrThrow() = Unit
+    override suspend fun ensureSocketConnectionOrThrow() {
+        connectCalls++
+        onConnect?.invoke()
+    }
 
     override suspend fun sendMESSAGE(text: String, ensureSessionBeforeSend: Boolean) {
         if (failSends) throw IllegalStateException("socket is down")
         sent += text
+        onSendMessage?.invoke(text)
     }
 
     override suspend fun sendAUTH(signedEvent: JsonObject) {

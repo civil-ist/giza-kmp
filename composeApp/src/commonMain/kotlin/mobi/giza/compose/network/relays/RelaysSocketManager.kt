@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import mobi.giza.compose.nostr.normalizedRelayComparisonKey
 
 
 /**
@@ -92,10 +93,30 @@ class RelaysSocketManager(
 
     private suspend fun updateRelayPools(regularRelays: List<mobi.giza.compose.network.dto.RelayDTO>?) {
         relayPoolsMutex.withLock {
-            val userRelaysChanged = relayPool.relays != regularRelays
-            if (userRelaysChanged && !regularRelays.isNullOrEmpty()) {
-                relayPool.changeRelays(relays = regularRelays)
+            if (regularRelays.isNullOrEmpty()) return
+
+            val nextUserRelays = regularRelays
+                .filter { normalizedRelayComparisonKey(it.url).isNotEmpty() }
+                .distinctBy { normalizedRelayComparisonKey(it.url) }
+            if (nextUserRelays.isEmpty()) return
+
+            val nextKeys = nextUserRelays.mapTo(HashSet(nextUserRelays.size)) {
+                normalizedRelayComparisonKey(it.url)
             }
+            val currentKeys = userRelays.mapTo(HashSet(userRelays.size)) {
+                normalizedRelayComparisonKey(it.url)
+            }
+            if (nextKeys == currentKeys) return
+
+            val removedUserRelays = userRelays.filterTo(HashSet()) {
+                normalizedRelayComparisonKey(it.url) !in nextKeys
+            }
+            if (removedUserRelays.isNotEmpty()) {
+                relayPool.removeRelays(removedUserRelays)
+            }
+            relayPool.addRelaysIfMissing(nextUserRelays.toSet())
+            userRelays.clear()
+            userRelays.addAll(nextUserRelays)
         }
     }
 
