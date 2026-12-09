@@ -48,7 +48,8 @@ class FrostGroupNostrSigner(
     private val loadSignedEvent: suspend (sessionId: String) -> Event?,
     private val signingTimeout: Duration = 5.minutes,
     private val maxConcurrentSessions: Int = DEFAULT_MAX_CONCURRENT_SESSIONS,
-    private val isStillAuthorized: suspend () -> Boolean = { true },
+    private val resolveRequester: (suspend (createdAt: Long, kind: Int, tags: Array<Array<String>>, content: String) -> HexKey?)? = null,
+    private val isStillAuthorized: suspend (requesterPubKey: HexKey?) -> Boolean = { true },
     private val nowEpochSeconds: () -> Long = { Clock.System.now().epochSeconds },
     private val onSessionCreated: ((sessionId: String, kind: Int) -> Unit)? = null,
     private val onSessionFinished: ((sessionId: String, succeeded: Boolean) -> Unit)? = null,
@@ -69,7 +70,11 @@ class FrostGroupNostrSigner(
         tags: Array<Array<String>>,
         content: String,
     ): T {
-        if (!isStillAuthorized()) {
+        val requesterPubKey = resolveRequester?.invoke(createdAt, kind, tags, content)
+        if (resolveRequester != null && requesterPubKey == null) {
+            throw SigningRejectedException("Could not identify authorized NIP-46 requester for signing request")
+        }
+        if (!isStillAuthorized(requesterPubKey)) {
             throw SigningRejectedException("Group bunker is no longer authorized to sign")
         }
 
@@ -127,10 +132,10 @@ class FrostGroupNostrSigner(
                 throw SigningRejectedException(terminal.failureReason ?: "Group declined signing request")
             }
 
-            // Re-check authorization after the multi-minute quorum await: if clients were
-            // revoked or the bunker was stopped while admins were deciding, do not release
-            // the signed event back over NIP-46.
-            if (!isStillAuthorized()) {
+            // Re-check authorization after the multi-minute quorum await: if the requesting
+            // client was revoked or the bunker was stopped while admins were deciding, do not
+            // release the signed event back over NIP-46.
+            if (!isStillAuthorized(requesterPubKey)) {
                 onSessionFinished?.invoke(session.id, false)
                 throw SigningRejectedException("Group bunker authorization was revoked during signing")
             }

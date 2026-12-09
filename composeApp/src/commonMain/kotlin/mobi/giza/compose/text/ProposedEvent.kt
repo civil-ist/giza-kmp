@@ -139,15 +139,15 @@ object ProposedEvent {
                 event.id, event.pubKey, event.createdAt, event.tags, event.content, event.sig
             ).contactMetaData()?.let { metadata ->
                 listOfNotNull(
-                    metadata.anyName()?.takeIf { it.isNotBlank() },
-                    metadata.about?.takeIf { it.isNotBlank() }
+                    safeExternal(metadata.anyName(), 96),
+                    safeExternal(metadata.about, 240),
                 ).joinToString(" · ").ifEmpty { "An empty profile" }
             } ?: "Unreadable profile"
         )
 
         // A post in the group's name. The words are what is being decided, so
         // they are the detail rather than a count of them.
-        TextNoteEvent.KIND -> Summary(label = "Post", detail = event.content)
+        TextNoteEvent.KIND -> Summary(label = "Post", detail = safeExternal(event.content, 240).orEmpty())
 
         // The confederation's (docs/confederation.md): what the group would be joining,
         // with whom and on what terms, rather than a number. Giza says these to the other
@@ -279,7 +279,10 @@ object ProposedEvent {
             ).orEmpty(),
         )
 
-        else -> Summary(label = "Event of kind ${event.kind}", detail = event.content)
+        else -> Summary(
+            label = "Event of kind ${event.kind}",
+            detail = safeExternal(event.content, 240).orEmpty(),
+        )
     }
 
     private fun safeExternal(value: String?, maxChars: Int): String? =

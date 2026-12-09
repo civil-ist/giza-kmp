@@ -14,6 +14,7 @@ import com.vitorpamplona.quartz.nip46RemoteSigner.server.BunkerRequestProcessor
 import com.vitorpamplona.quartz.nip46RemoteSigner.server.NostrConnectSignerService
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.Job
@@ -21,10 +22,13 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
 import mobi.giza.compose.extensions.toHex
 import mobi.giza.compose.identity.remote.KtorWebsocketBuilder
+import mobi.giza.compose.network.RemoteMediaPolicy
 import mobi.giza.compose.nostr.Relays
 import mobi.giza.compose.repository.ChatRepository
 import mobi.giza.compose.repository.FrostSigningRepository
@@ -82,8 +86,13 @@ class GroupBunkerManager(
         clientFactory().also { it.connect() }
     }
 
-    private val jobs = mutableMapOf<String, Job>()
-    private val authorizers = mutableMapOf<String, GroupBunkerAuthorizer>()
+    private data class RunningBunker(
+        val job: Job,
+        val authorizer: GroupBunkerAuthorizer,
+        val active: ActiveGroupBunker,
+    )
+
+    private val runningBunkers = MutableStateFlow<Map<String, RunningBunker>>(emptyMap())
     private val _activeBunkers = MutableStateFlow<Map<String, ActiveGroupBunker>>(emptyMap())
     val activeBunkers: StateFlow<Map<String, ActiveGroupBunker>> = _activeBunkers.asStateFlow()
 
@@ -95,8 +104,8 @@ class GroupBunkerManager(
         chatRoomId: String,
         relayUrls: List<String> = DEFAULT_BUNKER_RELAYS,
     ): Result<ActiveGroupBunker> {
-        _activeBunkers.value[chatRoomId]?.let { existing ->
-            return Result.success(existing)
+        runningBunkers.value[chatRoomId]?.let { existing ->
+            return Result.success(existing.active)
         }
 
         val userPublicKey = activeUserPublicKeyProvider()
@@ -122,7 +131,8 @@ class GroupBunkerManager(
             secret = initialSecret,
         )
 
-        val authorizer = GroupBunkerAuthorizer(
+        lateinit var authorizer: GroupBunkerAuthorizer
+        authorizer = GroupBunkerAuthorizer(
             initialSecret = initialSecret,
             onSecretRotated = { freshSecret ->
                 val rotatedUri = buildBunkerUri(
@@ -130,7 +140,7 @@ class GroupBunkerManager(
                     relays = relayUrlStrings,
                     secret = freshSecret,
                 )
-                updateBunker(chatRoomId) { current ->
+                updateBunker(chatRoomId, authorizer) { current ->
                     current.copy(bunkerUri = rotatedUri)
                 }
             },
@@ -154,13 +164,22 @@ class GroupBunkerManager(
                 val items = frostSigningRepository.getItems(sessionId)
                 frostSigningRepository.signedEvents(items).firstOrNull()
             },
-            isStillAuthorized = {
-                _activeBunkers.value.containsKey(chatRoomId) &&
-                    authorizer.hasPairedClients() &&
-                    activeUserPublicKeyProvider() == userPublicKey
+            resolveRequester = { createdAt, kind, tags, content ->
+                authorizer.consumePendingSignClient(
+                    createdAt = createdAt,
+                    kind = kind,
+                    tags = tags,
+                    content = content,
+                )
+            },
+            isStillAuthorized = { requesterPubKey ->
+                runningBunkers.value[chatRoomId]?.authorizer === authorizer &&
+                    activeUserPublicKeyProvider() == userPublicKey &&
+                    requesterPubKey != null &&
+                    authorizer.isPaired(requesterPubKey)
             },
             onSessionCreated = { sessionId, kind ->
-                updateBunker(chatRoomId) { current ->
+                updateBunker(chatRoomId, authorizer) { current ->
                     current.copy(
                         pendingSessionIds = current.pendingSessionIds + sessionId,
                         lastStatus = "Awaiting quorum approval for kind $kind",
@@ -168,7 +187,7 @@ class GroupBunkerManager(
                 }
             },
             onSessionFinished = { sessionId, succeeded ->
-                updateBunker(chatRoomId) { current ->
+                updateBunker(chatRoomId, authorizer) { current ->
                     current.copy(
                         pendingSessionIds = current.pendingSessionIds - sessionId,
                         lastStatus = if (succeeded) "Signed and returned via NIP-46" else "Request declined or timed out",
@@ -194,7 +213,7 @@ class GroupBunkerManager(
                 val safeMethod = BunkerSanitizer.cleanBound(request.method, 32).ifEmpty { "request" }
                 val safeClient = BunkerSanitizer.cleanBound(clientPubKey, 12)
                 logger.i("Group bunker serviced '$safeMethod' from $safeClient for room ${chatRoomId.take(12)}")
-                updateBunker(chatRoomId) { current ->
+                updateBunker(chatRoomId, authorizer) { current ->
                     current.copy(lastStatus = "Handled $safeMethod from ${safeClient.take(8)}…")
                 }
             },
@@ -203,7 +222,7 @@ class GroupBunkerManager(
             },
             onListening = { activeRelays ->
                 logger.i("Group bunker listening on ${activeRelays.joinToString { it.url }}")
-                updateBunker(chatRoomId) { current ->
+                updateBunker(chatRoomId, authorizer) { current ->
                     current.copy(lastStatus = "Listening on ${activeRelays.size} relay(s)")
                 }
             },
@@ -217,13 +236,11 @@ class GroupBunkerManager(
             relays = relayUrlStrings,
             lastStatus = "Listening for NIP-46 clients",
         )
-        authorizers[chatRoomId] = authorizer
-        _activeBunkers.update { it + (chatRoomId to initial) }
 
-        val job = scope.launch {
+        val job = scope.launch(start = CoroutineStart.LAZY) {
             val pairedJob = launch {
                 authorizer.pairedClients.collect { paired ->
-                    updateBunker(chatRoomId) { current ->
+                    updateBunker(chatRoomId, authorizer) { current ->
                         current.copy(pairedClientCount = paired.size)
                     }
                 }
@@ -234,45 +251,71 @@ class GroupBunkerManager(
                 throw e
             } catch (e: Throwable) {
                 logger.e("Group bunker for ${chatRoomId.take(12)} stopped with error: ${e.message}", e)
-                updateBunker(chatRoomId) { it.copy(lastStatus = "Stopped: ${e.message ?: "error"}") }
+                updateBunker(chatRoomId, authorizer) { it.copy(lastStatus = "Stopped: ${e.message ?: "error"}") }
             } finally {
                 pairedJob.cancel()
-                jobs.remove(chatRoomId)
-                authorizers.remove(chatRoomId)
-                _activeBunkers.update { it - chatRoomId }
+                val afterCleanup = runningBunkers.updateAndGet { map ->
+                    if (map[chatRoomId]?.authorizer === authorizer) map - chatRoomId else map
+                }
+                _activeBunkers.value = afterCleanup.mapValues { it.value.active }
             }
         }
-        jobs[chatRoomId] = job
+        val candidate = RunningBunker(job = job, authorizer = authorizer, active = initial)
+        val afterInsert = runningBunkers.updateAndGet { map ->
+            if (chatRoomId in map) map else map + (chatRoomId to candidate)
+        }
+        val winner = afterInsert[chatRoomId]
+        if (winner?.authorizer !== authorizer) {
+            job.cancel()
+            return Result.success(winner?.active ?: initial)
+        }
+        _activeBunkers.value = afterInsert.mapValues { it.value.active }
+        job.start()
         logger.i("Started group NIP-46 bunker for room ${chatRoomId.take(12)} on ${normalizedRelays.size} relay(s)")
         return Result.success(initial)
     }
 
     suspend fun revokeAllClients(chatRoomId: String) {
-        authorizers[chatRoomId]?.revokeAll()
-        updateBunker(chatRoomId) { current ->
+        val entry = runningBunkers.value[chatRoomId] ?: return
+        entry.authorizer.revokeAll()
+        updateBunker(chatRoomId, entry.authorizer) { current ->
             current.copy(lastStatus = "Revoked all connected clients")
         }
     }
 
     fun stopBunker(chatRoomId: String) {
-        jobs.remove(chatRoomId)?.cancel()
-        authorizers.remove(chatRoomId)
-        _activeBunkers.update { it - chatRoomId }
-        logger.i("Stopped group NIP-46 bunker for room ${chatRoomId.take(12)}")
+        var removed: RunningBunker? = null
+        val after = runningBunkers.updateAndGet { map ->
+            removed = map[chatRoomId]
+            if (removed == null) map else map - chatRoomId
+        }
+        _activeBunkers.value = after.mapValues { it.value.active }
+        removed?.job?.cancel()
+        if (removed != null) {
+            logger.i("Stopped group NIP-46 bunker for room ${chatRoomId.take(12)}")
+        }
     }
 
     fun stopAll() {
-        jobs.values.forEach { it.cancel() }
-        jobs.clear()
-        authorizers.clear()
+        val previous = runningBunkers.getAndUpdate { emptyMap() }
         _activeBunkers.value = emptyMap()
+        previous.values.forEach { it.job.cancel() }
     }
 
-    private fun updateBunker(chatRoomId: String, transform: (ActiveGroupBunker) -> ActiveGroupBunker) {
-        _activeBunkers.update { map ->
-            val current = map[chatRoomId] ?: return@update map
-            map + (chatRoomId to transform(current))
+    private fun updateBunker(
+        chatRoomId: String,
+        expectedAuthorizer: GroupBunkerAuthorizer,
+        transform: (ActiveGroupBunker) -> ActiveGroupBunker,
+    ) {
+        val after = runningBunkers.updateAndGet { map ->
+            val current = map[chatRoomId]
+            if (current == null || current.authorizer !== expectedAuthorizer) {
+                map
+            } else {
+                map + (chatRoomId to current.copy(active = transform(current.active)))
+            }
         }
+        _activeBunkers.value = after.mapValues { it.value.active }
     }
 
     companion object {
@@ -360,88 +403,8 @@ class GroupBunkerManager(
             }
         }
 
-        internal fun isPublicRelayHost(rawHost: String): Boolean {
-            val host = rawHost.trim().trimEnd('.').lowercase()
-            if (host.isEmpty()) return false
-            if (host == "localhost" || host.endsWith(".localhost") || host.endsWith(".local")) {
-                return false
-            }
-            if (':' in host) {
-                return isPublicIpv6(host)
-            }
-            parseIpv4(host)?.let { octets ->
-                return isPublicIpv4(octets)
-            }
-            return true
-        }
-
-        private fun parseIpv4(host: String): IntArray? {
-            val parts = host.split('.')
-            if (parts.size != 4) return null
-            val octets = IntArray(4)
-            for (i in 0 until 4) {
-                val part = parts[i]
-                if (part.isEmpty() || part.length > 3 || !part.all { it in '0'..'9' }) return null
-                val value = part.toIntOrNull() ?: return null
-                if (value !in 0..255) return null
-                octets[i] = value
-            }
-            return octets
-        }
-
-        private fun isPublicIpv4(o: IntArray): Boolean {
-            val a = o[0]
-            val b = o[1]
-            val c = o[2]
-            if (a == 0) return false // 0.0.0.0/8
-            if (a == 10) return false // 10.0.0.0/8
-            if (a == 100 && b in 64..127) return false // 100.64.0.0/10 CGNAT
-            if (a == 127) return false // 127.0.0.0/8 loopback
-            if (a == 169 && b == 254) return false // 169.254.0.0/16 link-local
-            if (a == 172 && b in 16..31) return false // 172.16.0.0/12 private
-            if (a == 192 && b == 0 && c == 0) return false // 192.0.0.0/24 IETF
-            if (a == 192 && b == 0 && c == 2) return false // TEST-NET-1
-            if (a == 192 && b == 168) return false // 192.168.0.0/16 private
-            if (a == 198 && (b == 18 || b == 19)) return false // 198.18.0.0/15 benchmark
-            if (a == 198 && b == 51 && c == 100) return false // TEST-NET-2
-            if (a == 203 && b == 0 && c == 113) return false // TEST-NET-3
-            if (a >= 224) return false // multicast, reserved, broadcast
-            return true
-        }
-
-        /**
-         * Allow-lists globally routable IPv6 (`2000::/3` excluding special/documentation/6to4
-         * ranges) and evaluates IPv4-mapped `::ffff:a.b.c.d` via [isPublicIpv4], matching
-         * Regent's `store::icons::is_public` policy.
-         */
-        private fun isPublicIpv6(host: String): Boolean {
-            val zoneStripped = host.substringBefore('%')
-            if (zoneStripped.startsWith("::ffff:", ignoreCase = true)) {
-                val tail = zoneStripped.substring(7)
-                parseIpv4(tail)?.let { return isPublicIpv4(it) }
-                // Hex form `::ffff:xxxx:yyyy`
-                val hexParts = tail.split(':')
-                if (hexParts.size == 2) {
-                    val hi = hexParts[0].toIntOrNull(16) ?: return false
-                    val lo = hexParts[1].toIntOrNull(16) ?: return false
-                    if (hi in 0..0xFFFF && lo in 0..0xFFFF) {
-                        return isPublicIpv4(intArrayOf(hi ushr 8, hi and 0xFF, lo ushr 8, lo and 0xFF))
-                    }
-                }
-                return false
-            }
-            if (zoneStripped.startsWith("::")) return false // ::, ::1, IPv4-compat
-            val firstSegment = zoneStripped.substringBefore(':')
-            val first = firstSegment.toIntOrNull(16) ?: return false
-            if (first !in 0x2000..0x3FFF) return false // Outside 2000::/3 global unicast
-            if (first == 0x2002) return false // 6to4
-            val rest = zoneStripped.substringAfter(':', missingDelimiterValue = "")
-            val second = rest.substringBefore(':').ifEmpty { "0" }.toIntOrNull(16) ?: return false
-            if (first == 0x2001 && second in 0x0000..0x01FF) return false // 2001::/23 IETF protocol
-            if (first == 0x2001 && second == 0x0DB8) return false // 2001:db8::/32 documentation
-            if (first == 0x3FFF && second in 0x0000..0x0FFF) return false // 3fff::/20 documentation
-            return true
-        }
+        internal fun isPublicRelayHost(rawHost: String): Boolean =
+            !RemoteMediaPolicy.isDisallowedLocalOrPrivateHost(rawHost)
 
         fun buildBunkerUri(
             transportPubKey: HexKey,

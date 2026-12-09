@@ -10,6 +10,7 @@ import com.vitorpamplona.quartz.nip01Core.signers.EventTemplate
 import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerInternal
 import com.vitorpamplona.quartz.nip46RemoteSigner.BunkerRequestConnect
 import com.vitorpamplona.quartz.nip46RemoteSigner.BunkerRequestGetPublicKey
+import com.vitorpamplona.quartz.nip46RemoteSigner.BunkerRequestLogout
 import com.vitorpamplona.quartz.nip46RemoteSigner.BunkerRequestNip04Decrypt
 import com.vitorpamplona.quartz.nip46RemoteSigner.BunkerRequestNip04Encrypt
 import com.vitorpamplona.quartz.nip46RemoteSigner.BunkerRequestNip44Decrypt
@@ -44,6 +45,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.builder.getRoomDatabase
 import mobi.giza.compose.database.model.ChatRoom
@@ -671,6 +673,13 @@ class GroupBunkerJvmTest {
             listOf("wss://[fc00::1]"),
             listOf("wss://[fe80::1]"),
             listOf("wss://[::ffff:127.0.0.1]"),
+            listOf("wss://127.1"),
+            listOf("wss://2130706433"),
+            listOf("wss://0x7f.0.0.1"),
+            listOf("wss://0177.0.0.1"),
+            listOf("wss://nas"),
+            listOf("wss://host.docker.internal"),
+            listOf("wss://metadata.google.internal"),
             listOf("wss://user@relay.twentyone.ist"),
             listOf("wss://a.example", "wss://b.example", "wss://c.example", "wss://d.example", "wss://e.example", "wss://f.example"),
         )
@@ -714,6 +723,59 @@ class GroupBunkerJvmTest {
         assertFalse(summary.detail.contains('\n'))
         assertTrue(summary.detail.contains("civilist-evilline2"))
 
+        // Unhandled fallback kinds (e.g. kind:30023), kind:1 posts, and kind:0 profiles must
+        // also sanitize and bound client-supplied content before reaching approval prompts.
+        val longHostile = "prefix\u202E-\u001B\n" + "x".repeat(300)
+        val fallbackSummary = ProposedEvent.summarize(
+            Event(
+                id = "1".repeat(64),
+                pubKey = "2".repeat(64),
+                createdAt = 1_765_000_000L,
+                kind = 30023,
+                tags = emptyArray(),
+                content = longHostile,
+                sig = "0".repeat(128),
+            ),
+        )
+        assertEquals("Event of kind 30023", fallbackSummary.label)
+        assertFalse(fallbackSummary.detail.contains('\u202E'))
+        assertFalse(fallbackSummary.detail.contains('\u001B'))
+        assertFalse(fallbackSummary.detail.contains('\n'))
+        assertTrue(fallbackSummary.detail.length <= 240)
+        assertTrue(fallbackSummary.detail.startsWith("prefix-"))
+
+        val postSummary = ProposedEvent.summarize(
+            Event(
+                id = "1".repeat(64),
+                pubKey = "2".repeat(64),
+                createdAt = 1_765_000_000L,
+                kind = 1,
+                tags = emptyArray(),
+                content = longHostile,
+                sig = "0".repeat(128),
+            ),
+        )
+        assertEquals("Post", postSummary.label)
+        assertFalse(postSummary.detail.contains('\u202E'))
+        assertFalse(postSummary.detail.contains('\n'))
+        assertTrue(postSummary.detail.length <= 240)
+
+        val profileSummary = ProposedEvent.summarize(
+            Event(
+                id = "1".repeat(64),
+                pubKey = "2".repeat(64),
+                createdAt = 1_765_000_000L,
+                kind = 0,
+                tags = emptyArray(),
+                content = """{"name":"org\u202E-bad\nname","about":"bio\u001B[2J"}""",
+                sig = "0".repeat(128),
+            ),
+        )
+        assertEquals("Nostr profile", profileSummary.label)
+        assertFalse(profileSummary.detail.contains('\u202E'))
+        assertFalse(profileSummary.detail.contains('\u001B'))
+        assertFalse(profileSummary.detail.contains('\n'))
+
         // ActiveGroupBunker.toString() must redact the pairing secret (H3 secret-logging hygiene).
         val secretCanary = "top-secret-pairing-token-999"
         val active = ActiveGroupBunker(
@@ -728,5 +790,93 @@ class GroupBunkerJvmTest {
             relays = listOf("wss://relay.twentyone.ist"),
         )
         assertFalse(active.toString().contains(secretCanary))
+    }
+
+    @Test
+    fun `revoking one paired client mid-quorum rejects its signature even when another client stays paired`() = runBlocking {
+        val aliceDev = createDevice(alice)
+        val bobDev = createDevice(bob)
+        val frostRepo = DatabaseFrostSigningRepository(aliceDev.db, this)
+        val sessionCreated = CompletableDeferred<String>()
+
+        val authorizer = GroupBunkerAuthorizer(initialSecret = "s", rotateSecretOnPair = false)
+        val groupSigner = FrostGroupNostrSigner(
+            groupSigningPubKey = groupSigningPubKey,
+            proposeExternalSigning = { createdAt, kind, tags, content ->
+                frostRepo.proposeExternalSigning(aliceDev.room, alice, kind, tags, content, createdAt)
+            },
+            observeSession = { id -> frostRepo.observeSessionById(id) },
+            loadSignedEvent = { id -> frostRepo.signedEvents(frostRepo.getItems(id)).firstOrNull() },
+            signingTimeout = 30.seconds,
+            resolveRequester = { createdAt, kind, tags, content ->
+                authorizer.consumePendingSignClient(
+                    createdAt = createdAt,
+                    kind = kind,
+                    tags = tags,
+                    content = content,
+                )
+            },
+            isStillAuthorized = { requester ->
+                requester != null && authorizer.isPaired(requester)
+            },
+            onSessionCreated = { id, _ -> sessionCreated.complete(id) },
+        )
+        val processor = BunkerRequestProcessor(signer = groupSigner, relays = { emptySet() }, authorizer = authorizer)
+
+        val clientA = KeyPair().pubKey.toHexKey()
+        val clientB = KeyPair().pubKey.toHexKey()
+        assertEquals(
+            BunkerRequestProcessor.ACK,
+            processor.process(clientA, BunkerRequestConnect(id = "cA", remoteKey = groupSigningPubKey, secret = "s")).result,
+        )
+        assertEquals(
+            BunkerRequestProcessor.ACK,
+            processor.process(clientB, BunkerRequestConnect(id = "cB", remoteKey = groupSigningPubKey, secret = "s")).result,
+        )
+
+        val deferredA = async(Dispatchers.IO) {
+            processor.process(
+                clientA,
+                BunkerRequestSign(
+                    id = "sign-a",
+                    event = EventTemplate<Event>(
+                        createdAt = Clock.System.now().epochSeconds,
+                        kind = 30023,
+                        tags = emptyArray(),
+                        content = "client A request",
+                    ),
+                ),
+            )
+        }
+        val sessionId = withTimeout(10.seconds) {
+            kotlinx.coroutines.selects.select {
+                sessionCreated.onAwait { it }
+                deferredA.onAwait { early ->
+                    throw AssertionError("Signing returned early before session creation: ${(early as? BunkerResponseError)?.error ?: early}")
+                }
+            }
+        }
+
+        // Client A logs out mid-quorum while client B remains paired (`hasPairedClients()` is still true).
+        processor.process(clientA, BunkerRequestLogout(id = "logout-a"))
+        assertFalse(authorizer.isPaired(clientA))
+        assertTrue(authorizer.isPaired(clientB))
+        assertTrue(authorizer.hasPairedClients())
+
+        // Quorum approves and completes; client A must NOT receive the signed event.
+        pumpFrostPayloads(aliceDev, bobDev)
+        FrostSigningManager.approve(aliceDev.db, aliceDev.room, sessionId)
+        FrostSigningManager.approve(bobDev.db, bobDev.room, sessionId)
+        pumpFrostPayloads(aliceDev, bobDev)
+
+        val respA = assertIs<BunkerResponseError>(deferredA.await())
+        assertTrue(respA.error?.contains("revoked", ignoreCase = true) == true)
+
+        // Client B stays paired and functional.
+        assertIs<BunkerResponsePong>(processor.process(clientB, BunkerRequestPing(id = "ping-b")))
+        val pkB = assertIs<BunkerResponsePublicKey>(
+            processor.process(clientB, BunkerRequestGetPublicKey(id = "pk-b")),
+        )
+        assertEquals(groupSigningPubKey, pkB.pubkey)
     }
 }
