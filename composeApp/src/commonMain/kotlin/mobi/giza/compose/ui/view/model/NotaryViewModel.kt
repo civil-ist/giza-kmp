@@ -161,6 +161,7 @@ class NotaryViewModel(
 
     private enum class NotarizationOutcome {
         SUCCEEDED,
+        DEFERRED,
         TRANSIENT_FAILURE,
         REJECTED,
     }
@@ -179,10 +180,12 @@ class NotaryViewModel(
     // Keeps one failing item from killing the collector for the rest of the session, and
     // classifies the failure so transient timeouts/errors retry with backoff while explicit
     // user/policy rejections do not spam the remote signer.
-    private suspend inline fun guardNotarization(what: String, block: () -> Unit): NotarizationOutcome =
+    private suspend inline fun guardNotarizationOutcome(
+        what: String,
+        block: () -> NotarizationOutcome,
+    ): NotarizationOutcome =
         try {
             block()
-            NotarizationOutcome.SUCCEEDED
         } catch (e: CancellationException) {
             throw e
         } catch (e: SignerExceptions.TimedOutException) {
@@ -197,6 +200,12 @@ class NotaryViewModel(
         } catch (e: Throwable) {
             logger.e("Notarization failed: $what", e)
             NotarizationOutcome.TRANSIENT_FAILURE
+        }
+
+    private suspend inline fun guardNotarization(what: String, block: () -> Unit): NotarizationOutcome =
+        guardNotarizationOutcome(what) {
+            block()
+            NotarizationOutcome.SUCCEEDED
         }
 
     /**
@@ -267,6 +276,12 @@ class NotaryViewModel(
                             nextRetryAt.remove(key)
                             rejectedRows.remove(key)
                             succeededAtGeneration[key] = latestSnapshot.value?.generation ?: lastProcessedGeneration
+                        }
+                        NotarizationOutcome.DEFERRED -> {
+                            attemptsByRow.remove(key)
+                            nextRetryAt.remove(key)
+                            rejectedRows.remove(key)
+                            succeededAtGeneration.remove(key)
                         }
                         NotarizationOutcome.REJECTED -> {
                             attemptsByRow.remove(key)
@@ -394,13 +409,14 @@ class NotaryViewModel(
             source = chatRepository.observeUnsealedGiftWrapPayloads(publicKey = signer.pubKey),
             rowKey = { it.id },
         ) { giftWrapPayload ->
-            guardNotarization("gift wrap payload ${giftWrapPayload.id}") {
+            guardNotarizationOutcome("gift wrap payload ${giftWrapPayload.id}") {
                 logger.d("seal and deliver giftWrapPayload: id=${giftWrapPayload.id.take(8)}… kind=${giftWrapPayload.kind}")
 
-                chatRepository.sealGiftWrapPayload(
-                    giftWrapPayload,
-                    signer = signer,
-                )
+                if (chatRepository.sealGiftWrapPayload(giftWrapPayload, signer = signer)) {
+                    NotarizationOutcome.SUCCEEDED
+                } else {
+                    NotarizationOutcome.DEFERRED
+                }
             }
         }
     }

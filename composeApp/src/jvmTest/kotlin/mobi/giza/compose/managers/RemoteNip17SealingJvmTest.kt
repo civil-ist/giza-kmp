@@ -1,6 +1,7 @@
 package mobi.giza.compose.managers
 
 import androidx.room3.Room
+import com.vitorpamplona.quartz.marmot.mip02Welcome.WelcomeEvent
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.core.toHexKey
@@ -15,6 +16,7 @@ import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -180,7 +182,7 @@ class RemoteNip17SealingJvmTest {
             override fun hasForegroundSupport(): Boolean = true
         }
 
-        repository.sealGiftWrapPayload(payload, concurrentSigner)
+        assertTrue(repository.sealGiftWrapPayload(payload, concurrentSigner))
 
         assertTrue(maxInFlight.get() in 2..3, "expected bounded parallel sealing (2..3), observed ${maxInFlight.get()}")
         assertEquals(4, db.giftWrapMessageDao().getAllGiftWrapMessages().size)
@@ -188,5 +190,32 @@ class RemoteNip17SealingJvmTest {
             setOf(userHex, aliceHex, bobHex, carolHex),
             db.giftWrapMessageDao().getAllGiftWrapMessages().map { it.receiverPublicKey }.toSet(),
         )
+    }
+
+    @Test
+    fun `welcome payload without matching key package returns false so caller treats it as deferred`() = runBlocking {
+        val userHex = user.pubKey.toHexKey()
+        val aliceHex = alice.pubKey.toHexKey()
+        MarmotStandIn.seedProfile(db, userHex)
+        MarmotStandIn.seedProfile(db, aliceHex)
+        val room = assertNotNull(db.nostrNip17Dao().createNip17ChatRoom(userHex, listOf(aliceHex)))
+        val payload = GiftWrapPayload(
+            id = "d".repeat(64),
+            publicKey = userHex,
+            kind = WelcomeEvent.KIND,
+            tags = arrayOf(arrayOf("e", "f".repeat(64))),
+            content = "encrypted-welcome",
+            chatRoomId = room.chatRoom.id,
+            createdAt = Clock.System.now(),
+        )
+        db.giftWrapPayloadDao().upsert(payload)
+        val signer = RemoteSigner(NostrSignerInternal(user))
+
+        val outcome = repository.sealGiftWrapPayload(payload, signer)
+
+        assertFalse(outcome, "deferred Welcome without KeyPackage must return false")
+        assertEquals(0, signer.encryptions)
+        assertNull(db.giftWrapPayloadDao().getById(payload.id)?.giftWrapSealId)
+        assertEquals(emptyList(), db.giftWrapMessageDao().getAllGiftWrapMessages())
     }
 }

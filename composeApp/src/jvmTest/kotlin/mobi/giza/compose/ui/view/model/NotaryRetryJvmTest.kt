@@ -231,12 +231,13 @@ class NotaryRetryJvmTest {
         }
         val chatRepo = object : ChatRepository by ChatRepository.NO_OP_CHAT_REPOSITORY {
             override suspend fun observeUnsealedGiftWrapPayloads(publicKey: HexKey): Flow<List<GiftWrapPayload>> = giftWrapQueue
-            override suspend fun sealGiftWrapPayload(giftWrapPayload: GiftWrapPayload, signer: NostrSigner) {
+            override suspend fun sealGiftWrapPayload(giftWrapPayload: GiftWrapPayload, signer: NostrSigner): Boolean {
                 if (giftWrapAttempts.incrementAndGet() == 1) {
                     throw SignerExceptions.TimedOutException("gift wrap timeout")
                 }
                 completed += "gift-wrap"
                 giftWrapQueue.value = emptyList()
+                return true
             }
         }
         val marmotRepo = object : MarmotRepository by MarmotRepository.NO_OP_MARMOT_KEY_PACKAGE_BUNDLE {
@@ -468,7 +469,7 @@ class NotaryRetryJvmTest {
         }
         val chatRepo = object : ChatRepository by ChatRepository.NO_OP_CHAT_REPOSITORY {
             override suspend fun observeUnsealedGiftWrapPayloads(publicKey: HexKey): Flow<List<GiftWrapPayload>> = queue
-            override suspend fun sealGiftWrapPayload(giftWrapPayload: GiftWrapPayload, signer: NostrSigner) {
+            override suspend fun sealGiftWrapPayload(giftWrapPayload: GiftWrapPayload, signer: NostrSigner): Boolean {
                 sealCounts[giftWrapPayload.id] = (sealCounts[giftWrapPayload.id] ?: 0) + 1
                 if (giftWrapPayload.id == p1.id) {
                     p1Started.complete(Unit)
@@ -477,6 +478,7 @@ class NotaryRetryJvmTest {
                 } else if (giftWrapPayload.id == p2.id) {
                     queue.tryEmit(emptyList())
                 }
+                return true
             }
         }
         val marmotRepo = object : MarmotRepository by MarmotRepository.NO_OP_MARMOT_KEY_PACKAGE_BUNDLE {
@@ -512,10 +514,12 @@ class NotaryRetryJvmTest {
     }
 
     @Test
-    fun `deferred row that stays in queue is retried on a subsequent snapshot after completion`() = runTest {
+    fun `deferred row that stays in queue is retried even when a newer snapshot arrives while processing is in flight`() = runTest {
         val signer = ScriptedSigner(NostrSignerInternal(keyPair))
-        val attempts = AtomicInteger(0)
-        val deferredRow = GiftWrapPayload(
+        val w1Started = CompletableDeferred<Unit>()
+        val releaseW1 = CompletableDeferred<Unit>()
+        val sealCounts = mutableMapOf<String, Int>()
+        val w1 = GiftWrapPayload(
             id = "gw-deferred-welcome",
             publicKey = pubKey,
             chatRoomId = "room-1",
@@ -524,16 +528,39 @@ class NotaryRetryJvmTest {
             content = "waiting-for-kp",
             createdAt = Instant.fromEpochSeconds(1_700_000_000),
         )
+        val p2 = w1.copy(
+            id = "gw-concurrent-message",
+            content = "arrived-while-w1-in-flight",
+            createdAt = Instant.fromEpochSeconds(1_700_000_001),
+        )
         val queue = MutableSharedFlow<List<GiftWrapPayload>>(replay = 1, extraBufferCapacity = 16)
-        queue.tryEmit(listOf(deferredRow))
+        queue.tryEmit(listOf(w1))
 
         val nostrRepo = object : NostrRepository by NostrRepository.NO_OP_NOSTR_REPOSITORY {
             override suspend fun observeUnsignedNostrEvents(publicKey: HexKey): Flow<List<UnsignedNostrEvent>> = emptyFlow()
         }
         val chatRepo = object : ChatRepository by ChatRepository.NO_OP_CHAT_REPOSITORY {
             override suspend fun observeUnsealedGiftWrapPayloads(publicKey: HexKey): Flow<List<GiftWrapPayload>> = queue
-            override suspend fun sealGiftWrapPayload(giftWrapPayload: GiftWrapPayload, signer: NostrSigner) {
-                attempts.incrementAndGet()
+            override suspend fun sealGiftWrapPayload(giftWrapPayload: GiftWrapPayload, signer: NostrSigner): Boolean {
+                val count = (sealCounts[giftWrapPayload.id] ?: 0) + 1
+                sealCounts[giftWrapPayload.id] = count
+                return when {
+                    giftWrapPayload.id == w1.id && count == 1 -> {
+                        w1Started.complete(Unit)
+                        releaseW1.await()
+                        // Intentionally deferred on first pass while gen 2 is already buffered.
+                        false
+                    }
+                    giftWrapPayload.id == w1.id -> {
+                        // Second evaluation against the newer snapshot succeeds and removes W1.
+                        queue.tryEmit(listOf(p2))
+                        true
+                    }
+                    else -> {
+                        queue.tryEmit(emptyList())
+                        true
+                    }
+                }
             }
         }
         val marmotRepo = object : MarmotRepository by MarmotRepository.NO_OP_MARMOT_KEY_PACKAGE_BUNDLE {
@@ -553,13 +580,16 @@ class NotaryRetryJvmTest {
                 elapsedMillis = { testScheduler.currentTime },
             )
 
+            w1Started.await()
+            // Emit gen 2 while W1's first (deferred) evaluation is still in flight.
+            queue.tryEmit(listOf(w1, p2))
             runCurrent()
-            assertEquals(1, attempts.get())
 
-            // A brand-new snapshot emitted after the row's completion must re-evaluate it.
-            queue.tryEmit(listOf(deferredRow))
+            releaseW1.complete(Unit)
             runCurrent()
-            assertEquals(2, attempts.get())
+
+            assertEquals(2, sealCounts[w1.id], "gen 2 arriving while W1 was in flight must immediately re-evaluate deferred W1")
+            assertEquals(1, sealCounts[p2.id], "P2 in gen 2 must also be sealed once")
         } finally {
             notaryScope.cancel()
         }

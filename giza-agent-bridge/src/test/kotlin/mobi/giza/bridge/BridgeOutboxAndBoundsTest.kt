@@ -692,6 +692,7 @@ class BridgeOutboxAndBoundsTest {
         assertEquals(BridgeRelayPublishStatus.REJECTED, KtorBridgeNostrTransport.classifyOkResponse(false, "blocked: banned pubkey"))
         assertEquals(BridgeRelayPublishStatus.REJECTED, KtorBridgeNostrTransport.classifyOkResponse(false, "invalid: bad signature"))
         assertEquals(BridgeRelayPublishStatus.REJECTED, KtorBridgeNostrTransport.classifyOkResponse(false, "pow: difficulty 20 required"))
+        assertEquals(BridgeRelayPublishStatus.REJECTED, KtorBridgeNostrTransport.classifyOkResponse(false, "replaced: have newer event"))
         assertEquals(BridgeRelayPublishStatus.REJECTED, KtorBridgeNostrTransport.classifyOkResponse(false, "restricted: read-only"))
 
         // Real-socket loopback test: relay returns `rate-limited:` on attempt 1, then accepts same event ID on retry.

@@ -415,8 +415,13 @@ interface ChatRepository {
 
     suspend fun sealGiftWrapPayload(giftWrapPayload: GiftWrapPayload, nostrSignerSync: NostrSignerSync)
 
-    /** Suspending [NostrSigner] variant supporting both local keys and NIP-46 remote signers. */
-    suspend fun sealGiftWrapPayload(giftWrapPayload: GiftWrapPayload, signer: NostrSigner): Unit =
+    /**
+     * Suspending [NostrSigner] variant supporting both local keys and NIP-46 remote signers.
+     * Returns `true` when the payload was sealed (or is already sealed / permanently skipped)
+     * and `false` when it was intentionally deferred without sealing (for example, a Welcome
+     * whose invitee has not yet published a matching KeyPackage).
+     */
+    suspend fun sealGiftWrapPayload(giftWrapPayload: GiftWrapPayload, signer: NostrSigner): Boolean =
         throw UnsupportedOperationException("sealGiftWrapPayload(NostrSigner) not implemented")
 
     suspend fun leaveChatRoom(

@@ -934,11 +934,11 @@ class DatabaseChatRepository(
     override suspend fun sealGiftWrapPayload(
         giftWrapPayload: GiftWrapPayload,
         signer: NostrSigner
-    ) {
+    ): Boolean {
         val current = database.giftWrapPayloadDao().getById(giftWrapPayload.id)
         if (current == null || current.giftWrapSealId != null) {
             logger.d("Skipping payload ${giftWrapPayload.id}: already sealed or removed")
-            return
+            return true
         }
 
         if (current.kind != WelcomeEvent.KIND) {
@@ -948,14 +948,14 @@ class DatabaseChatRepository(
                     "Refusing to seal payload ${current.id}: ${current.chatRoomId} is an MLS room, " +
                         "and sealing would broadcast it to relays"
                 )
-                return
+                return true
             }
         }
 
         val rumorExpiry = DisappearingMessages.expirationOf(current.tags, current.createdAt.epochSeconds)
         if (rumorExpiry != null && DisappearingMessages.isExpired(rumorExpiry, Clock.System.now().epochSeconds)) {
             logger.w("Not sealing payload ${current.id}: it expired before it could be sent")
-            return
+            return true
         }
 
         val eligibleParticipants = database.participantDao().findParticipantsByChatRoomId(current.chatRoomId).filter { participant ->
@@ -986,7 +986,7 @@ class DatabaseChatRepository(
             shouldBeGiftWrapped
         }
 
-        if (eligibleParticipants.isEmpty()) return
+        if (eligibleParticipants.isEmpty()) return false
 
         // Finish every remote operation before persisting any recipient's wrap. A failure or
         // crash halfway through must leave the payload wholly queued, not sealed to only a
@@ -1078,6 +1078,7 @@ class DatabaseChatRepository(
                 }
             }
         }
+        return true
     }
 
     override suspend fun leaveChatRoom(
