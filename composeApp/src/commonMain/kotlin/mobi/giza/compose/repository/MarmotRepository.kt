@@ -52,6 +52,16 @@ interface MarmotRepository {
     suspend fun encryptAndSendMarmotInnerEvent(marmotInnerEvent: MarmotInnerEvent, signer: NostrSigner): Unit =
         throw UnsupportedOperationException("encryptAndSendMarmotInnerEvent(NostrSigner) not implemented")
 
+    /**
+     * Ensures every active, already-signed KeyPackage for [publicKey] has a broadcast request
+     * targeting each relay in [targetRelays] (matched by normalized URL). Returns the number
+     * of missing broadcast requests enqueued.
+     */
+    suspend fun ensureActiveKeyPackageBroadcasts(
+        publicKey: HexKey,
+        targetRelays: List<String>,
+    ): Int = 0
+
     companion object {
         val NO_OP_MARMOT_KEY_PACKAGE_BUNDLE = object: MarmotRepository {
             override suspend fun publishMarmotKeyPackageBundle(

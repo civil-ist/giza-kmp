@@ -36,6 +36,7 @@ import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerInternal
 import mobi.giza.compose.managers.ConfederationActor
 import com.vitorpamplona.quartz.nip01Core.metadata.MetadataEvent
 import com.vitorpamplona.quartz.nip01Core.relay.normalizer.NormalizedRelayUrl
+import com.vitorpamplona.quartz.nip01Core.relay.normalizer.RelayUrlNormalizer
 import com.vitorpamplona.quartz.nip01Core.tags.events.taggedEvents
 import com.vitorpamplona.quartz.nip01Core.tags.people.taggedUsers
 import com.vitorpamplona.quartz.nip02FollowList.ContactListEvent
@@ -98,6 +99,7 @@ import mobi.giza.compose.managers.routingId
 import mobi.giza.compose.nostr.DmRelayRouting
 import mobi.giza.compose.nostr.MarmotDirectMessage
 import mobi.giza.compose.nostr.MarmotProfile
+import mobi.giza.compose.nostr.RelayUrlSecurity
 import mobi.giza.compose.extensions.exporterSecret
 import mobi.giza.compose.nostr.Relays
 import mobi.giza.compose.nostr.dkg.DkgRitualEvents
@@ -192,6 +194,42 @@ abstract class NostrDao(
                 )
             )
         }
+    }
+
+    /**
+     * Ensures [nostrEventId] has a `BroadcastNostrEventRequest` row for every valid, normalized
+     * relay in [targetRelays] that is not already tracked for this event (in any status).
+     * Returns the number of newly inserted pending requests.
+     */
+    @Transaction
+    open suspend fun enqueueMissingBroadcastRequests(
+        nostrEventId: String,
+        unsignedNostrEventId: Long?,
+        targetRelays: List<String>,
+    ): Int {
+        val normalizedTargets = targetRelays
+            .mapNotNull { RelayUrlSecurity.normalizeAllowedRelayUrlOrNull(it)?.url }
+            .distinct()
+        if (normalizedTargets.isEmpty()) return 0
+
+        val existingRelays = database.broadcastNostrEventRequestDao()
+            .getBroadcastNostrEventRequestsByNostrEventId(nostrEventId)
+            .map { RelayUrlNormalizer.normalizeOrNull(it.relayURL)?.url ?: it.relayURL.trim() }
+            .toSet()
+
+        val missing = normalizedTargets.filterNot { it in existingRelays }
+        if (missing.isEmpty()) return 0
+
+        database.broadcastNostrEventRequestDao().insert(
+            missing.map { relayUrl ->
+                BroadcastNostrEventRequest(
+                    nostrEventId = nostrEventId,
+                    unsignedNostrEventId = unsignedNostrEventId,
+                    relayURL = relayUrl,
+                )
+            }
+        )
+        return missing.size
     }
 
     /**
@@ -618,6 +656,11 @@ abstract class NostrDao(
             val keyPackageBytes = KeyPackageUtils.decodeKeyPackage(
                 Base64.decode(source = keyPackageEvent.keyPackageBase64())
             ).toTlsBytes()
+
+            if (database.profileDao().getProfileByPublicKey(keyPackageEvent.pubKey) == null) {
+                logger.d("Skipping KeyPackage index for ${keyPackageEvent.pubKey.take(8)}…: Profile not yet created")
+                return@let
+            }
 
             database.marmotKeyPackageDao().upsert(
                 MarmotKeyPackage(

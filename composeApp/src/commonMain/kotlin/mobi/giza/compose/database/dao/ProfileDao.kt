@@ -2,6 +2,7 @@ package mobi.giza.compose.database.dao
 
 import androidx.room3.Dao
 import androidx.room3.Insert
+import androidx.room3.OnConflictStrategy
 import androidx.room3.Query
 import androidx.room3.Upsert
 import mobi.giza.compose.database.GENESIS_AT
@@ -40,7 +41,7 @@ interface ProfileDao {
     @Query("SELECT * FROM NostrEvent WHERE kind = 0 AND pubKey = :publicKey")
     fun observeProfileWithFollowingByPublicKey(publicKey: String): Flow<mobi.giza.compose.database.model.intermdiate.LocalProfileWithFollowing?>
 
-    @Insert
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertPlaceholderProfile(profile: Profile)
 
     @Upsert
