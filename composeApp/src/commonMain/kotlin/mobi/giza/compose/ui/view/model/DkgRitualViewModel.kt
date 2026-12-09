@@ -47,9 +47,12 @@ import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapLatest
 import mobi.giza.compose.database.model.DkgSession
+import mobi.giza.compose.database.model.FrostSignerMessage
 import mobi.giza.compose.database.model.FrostSigningSession
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
 import mobi.giza.compose.database.model.intermdiate.LocalFrostSigningSession
+import mobi.giza.compose.nostr.frost.FrostSigningEvents
+import mobi.giza.compose.ui.view.state.KeyStateSigningProgress
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlin.time.Instant
@@ -150,6 +153,17 @@ class DkgRitualViewModel(
                 }
             }
 
+        val keyStateMessages = keyStateSession
+            .map { it?.id }
+            .distinctUntilChanged()
+            .flatMapLatest { id ->
+                id?.let { dkgRepository.observeSigningMessages(it) } ?: flowOf(emptyList())
+            }
+
+        val keyState = combine(keyStateSession, keyStateMessages) { signingSession, signingMessages ->
+            signingSession to signingMessages.filter { it.sessionId == signingSession?.id }
+        }
+
         // Everything about one ceremony, re-pointed when the ceremony, its
         // purpose or its key changes -- which for a member arriving cold is at
         // most twice, the key arriving as the ceremony finishes -- and not on
@@ -170,11 +184,11 @@ class DkgRitualViewModel(
         return combine(
             sessions,
             parts,
-            keyStateSession,
+            keyState,
             adminGroupBlockedOn,
             roomIds,
-        ) { session, ceremony, keyState, blockedOn, rooms ->
-            Snapshot(session, ceremony, keyState, blockedOn, rooms)
+        ) { session, ceremony, (signingSession, signingMessages), blockedOn, rooms ->
+            Snapshot(session, ceremony, signingSession, signingMessages, blockedOn, rooms)
         }
             // The parts lag the session by one emission when the ceremony changes;
             // a state that drew one ceremony's counts under another's name is the
@@ -200,6 +214,21 @@ class DkgRitualViewModel(
                     emptyList()
                 }
 
+                val shareHolders = ChillDkgRitualManager.participantsOf(session, localChatRoom)
+                val keyStateSigningProgress = snapshot.keyStateSession?.let { signingSession ->
+                    KeyStateSigningProgress(
+                        offeredNonce = snapshot.keyStateMessages
+                            .filter { it.kind == FrostSigningEvents.NONCE && it.signerPublicKey in shareHolders }
+                            .map { it.signerPublicKey }
+                            .toSet(),
+                        signed = snapshot.keyStateMessages
+                            .filter { it.kind == FrostSigningEvents.PARTIAL_SIGNATURE && it.signerPublicKey in shareHolders }
+                            .map { it.signerPublicKey }
+                            .toSet(),
+                        waitingOn = dkgRepository.signingMembersOwing(signingSession),
+                    )
+                }
+
                 DkgRitualUIState.Loaded(
                     localChatRoom = localChatRoom,
                     session = session,
@@ -211,6 +240,7 @@ class DkgRitualViewModel(
                     pendingApproval = dkgRepository.pendingApproval(session),
                     adminGroupBlockedOn = snapshot.adminGroupBlockedOn,
                     keyStateSession = snapshot.keyStateSession,
+                    keyStateSigningProgress = keyStateSigningProgress,
                     isKeyStateSigned = ceremony.isKeyStateSigned,
                     parentChatRoomId = session.parentChatRoomId,
                     isCertified = ceremony.isCertified,
@@ -323,6 +353,7 @@ class DkgRitualViewModel(
         val session: DkgSession?,
         val ceremony: CeremonyParts,
         val keyStateSession: FrostSigningSession?,
+        val keyStateMessages: List<FrostSignerMessage>,
         val adminGroupBlockedOn: List<String>,
         val roomIds: Set<String>,
     )

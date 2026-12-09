@@ -14,6 +14,16 @@ import kotlin.time.Duration
 import kotlin.time.Duration.Companion.days
 import kotlin.time.Instant
 
+/**
+ * Live progress of the group's signing-key agreement session, filtered to valid
+ * ceremony share holders so stray messages never inflate counts.
+ */
+data class KeyStateSigningProgress(
+    val offeredNonce: Set<HexKey> = emptySet(),
+    val signed: Set<HexKey> = emptySet(),
+    val waitingOn: Set<HexKey> = emptySet(),
+)
+
 sealed interface DkgRitualUIState {
     data class Loaded(
         val localChatRoom: LocalChatRoom,
@@ -62,6 +72,8 @@ sealed interface DkgRitualUIState {
          * the group can see how far the signing has got.
          */
         val keyStateSession: FrostSigningSession? = null,
+        /** Live nonce, partial-signature, and waiting-member progress for [keyStateSession]. */
+        val keyStateSigningProgress: KeyStateSigningProgress? = null,
         /**
          * Whether the group has finished signing that statement.
          *

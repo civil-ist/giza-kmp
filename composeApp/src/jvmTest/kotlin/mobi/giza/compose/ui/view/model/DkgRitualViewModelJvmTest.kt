@@ -18,6 +18,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -30,6 +31,7 @@ import org.junit.rules.TemporaryFolder
 import mobi.giza.compose.database.model.ChatRoom
 import mobi.giza.compose.database.model.DkgParticipantMessage
 import mobi.giza.compose.database.model.DkgSession
+import mobi.giza.compose.database.model.FrostSignerMessage
 import mobi.giza.compose.database.model.FrostSigningItem
 import mobi.giza.compose.database.model.FrostSigningSession
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
@@ -41,6 +43,7 @@ import mobi.giza.compose.identity.Identity
 import mobi.giza.compose.identity.IdentityKind
 import mobi.giza.compose.identity.toWalletId
 import mobi.giza.compose.nostr.dkg.DkgRitualEvents
+import mobi.giza.compose.nostr.frost.FrostSigningEvents
 import mobi.giza.compose.nostr.frost.GroupKeyStateEvent
 import mobi.giza.compose.nostr.subgroup.SubgroupBirthCertificateEvent
 import mobi.giza.compose.repository.ChatRepository
@@ -123,6 +126,8 @@ class DkgRitualViewModelJvmTest {
     private val sessionRow = MutableStateFlow<DkgSession?>(session())
     private val messages = MutableStateFlow<List<DkgParticipantMessage>>(emptyList())
     private val signingSessions = MutableStateFlow<List<LocalFrostSigningSession>>(emptyList())
+    private val signingMessages = MutableStateFlow<List<FrostSignerMessage>>(emptyList())
+    private var signingOwing: Set<HexKey> = emptySet()
 
     /** The room's own groups, as the repository reports them. */
     private var roomGroups: List<DkgSession> = emptyList()
@@ -145,6 +150,12 @@ class DkgRitualViewModelJvmTest {
 
         override fun observeSigningSessions(chatRoomId: String): Flow<List<LocalFrostSigningSession>> =
             signingSessions
+
+        override fun observeSigningMessages(sessionId: String): Flow<List<FrostSignerMessage>> =
+            signingMessages.map { list -> list.filter { it.sessionId == sessionId } }
+
+        override suspend fun signingMembersOwing(session: FrostSigningSession): Set<HexKey> =
+            signingOwing
 
         // A deliberately slow answer, so a read-modify-write around it would have
         // the widest possible window to lose somebody else's write in. Shaped like
@@ -467,5 +478,107 @@ class DkgRitualViewModelJvmTest {
             "second-certificate",
             viewModel.awaitLoaded { it.certificateSession != null }.certificateSession?.id,
         )
+    }
+
+    @Test
+    fun `active key state session surfaces live nonce and partial signature counts filtered to share holders plus waiting members`(): Unit = runBlocking {
+        val carol = "c".repeat(64)
+        val stranger = "d".repeat(64)
+        val signingId = "key-state-1"
+        val thresholdKey = "02" + "33".repeat(32)
+        val participants = setOf(ada, bob, carol)
+
+        sessionRow.value = session(DkgRitualStage.COMPLETE).copy(
+            threshold = 3,
+            participantCount = 3,
+            participantPublicKeys = DkgSession.formatParticipants(participants),
+            thresholdPublicKey = thresholdKey,
+        )
+        signingOwing = setOf(carol)
+        signingSessions.value = listOf(
+            signing(
+                id = signingId,
+                kind = GroupKeyStateEvent.KIND,
+                tags = GroupKeyStateEvent.assembleTags(chatRoomId = chatRoomId, dkgSessionId = sessionId),
+                content = thresholdKey,
+                stage = FrostSigningStage.COLLECTING_NONCES,
+            ).let { it.copy(session = it.session.copy(threshold = 3, participantCount = 3)) }
+        )
+        signingMessages.value = listOf(
+            FrostSignerMessage(sessionId = signingId, signerPublicKey = ada, kind = FrostSigningEvents.NONCE, payload = "01"),
+            FrostSignerMessage(sessionId = signingId, signerPublicKey = bob, kind = FrostSigningEvents.NONCE, payload = "02"),
+            FrostSignerMessage(sessionId = signingId, signerPublicKey = stranger, kind = FrostSigningEvents.NONCE, payload = "03"),
+        )
+
+        val viewModel = viewModel()
+        viewModel.initiate()
+
+        val collectingNonces = viewModel.awaitLoaded { it.keyStateSigningProgress?.offeredNonce?.size == 2 }
+        val noncesProgress = kotlin.test.assertNotNull(collectingNonces.keyStateSigningProgress)
+        assertEquals(setOf(ada, bob), noncesProgress.offeredNonce, "non-share-holder nonce must be excluded")
+        assertEquals(emptySet(), noncesProgress.signed)
+        assertEquals(setOf(carol), noncesProgress.waitingOn)
+
+        signingOwing = setOf(carol)
+        signingSessions.value = signingSessions.value.map {
+            it.copy(session = it.session.copy(stage = FrostSigningStage.COLLECTING_PARTIAL_SIGNATURES))
+        }
+        signingMessages.value = signingMessages.value + listOf(
+            FrostSignerMessage(sessionId = signingId, signerPublicKey = ada, kind = FrostSigningEvents.PARTIAL_SIGNATURE, payload = "11"),
+            FrostSignerMessage(sessionId = signingId, signerPublicKey = bob, kind = FrostSigningEvents.PARTIAL_SIGNATURE, payload = "12"),
+            FrostSignerMessage(sessionId = signingId, signerPublicKey = stranger, kind = FrostSigningEvents.PARTIAL_SIGNATURE, payload = "13"),
+        )
+
+        val collectingSignatures = viewModel.awaitLoaded {
+            it.keyStateSession?.stage == FrostSigningStage.COLLECTING_PARTIAL_SIGNATURES &&
+                it.keyStateSigningProgress?.signed?.size == 2
+        }
+        val sigProgress = kotlin.test.assertNotNull(collectingSignatures.keyStateSigningProgress)
+        assertEquals(setOf(ada, bob), sigProgress.signed, "non-share-holder partial signature must be excluded")
+        assertEquals(setOf(carol), sigProgress.waitingOn)
+    }
+
+    @Test
+    fun `retrying a failed key state session ignores messages from the superseded session`(): Unit = runBlocking {
+        val carol = "c".repeat(64)
+        val oldSessionId = "key-state-failed"
+        val newSessionId = "key-state-retry"
+        val thresholdKey = "02" + "44".repeat(32)
+
+        sessionRow.value = session(DkgRitualStage.COMPLETE).copy(
+            threshold = 3,
+            participantCount = 3,
+            participantPublicKeys = DkgSession.formatParticipants(setOf(ada, bob, carol)),
+            thresholdPublicKey = thresholdKey,
+        )
+        signingOwing = setOf(bob, carol)
+        signingSessions.value = listOf(
+            signing(
+                id = newSessionId,
+                kind = GroupKeyStateEvent.KIND,
+                tags = GroupKeyStateEvent.assembleTags(chatRoomId = chatRoomId, dkgSessionId = sessionId),
+                content = thresholdKey,
+                stage = FrostSigningStage.COLLECTING_NONCES,
+            ).let { it.copy(session = it.session.copy(threshold = 3, participantCount = 3)) },
+            signing(
+                id = oldSessionId,
+                kind = GroupKeyStateEvent.KIND,
+                tags = GroupKeyStateEvent.assembleTags(chatRoomId = chatRoomId, dkgSessionId = sessionId),
+                content = thresholdKey,
+                stage = FrostSigningStage.FAILED,
+            ).let { it.copy(session = it.session.copy(threshold = 3, participantCount = 3)) },
+        )
+        signingMessages.value = listOf(
+            FrostSignerMessage(sessionId = oldSessionId, signerPublicKey = bob, kind = FrostSigningEvents.NONCE, payload = "aa"),
+            FrostSignerMessage(sessionId = newSessionId, signerPublicKey = ada, kind = FrostSigningEvents.NONCE, payload = "bb"),
+        )
+
+        val viewModel = viewModel()
+        viewModel.initiate()
+
+        val state = viewModel.awaitLoaded { it.keyStateSession?.id == newSessionId }
+        val progress = kotlin.test.assertNotNull(state.keyStateSigningProgress)
+        assertEquals(setOf(ada), progress.offeredNonce, "messages from failed session must not leak into retry progress")
+        assertEquals(setOf(bob, carol), progress.waitingOn)
     }
 }

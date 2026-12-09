@@ -4,6 +4,7 @@ import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.model.ChatRoom
 import mobi.giza.compose.database.model.DkgParticipantMessage
 import mobi.giza.compose.database.model.DkgSession
+import mobi.giza.compose.database.model.FrostSignerMessage
 import mobi.giza.compose.database.model.types.DkgRitualStage
 import mobi.giza.compose.database.model.FrostSigningSession
 import mobi.giza.compose.database.model.GroupKeyState
@@ -12,6 +13,7 @@ import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
 import mobi.giza.compose.database.model.intermdiate.LocalFrostSigningSession
 import mobi.giza.compose.database.model.types.DkgApprovalStep
 import mobi.giza.compose.managers.ChillDkgRitualManager
+import mobi.giza.compose.managers.FrostSigningManager
 import mobi.giza.compose.managers.GroupKeyStateManager
 import mobi.giza.compose.managers.SubgroupManager
 import mobi.giza.compose.managers.SharedKeyDerivation
@@ -20,6 +22,7 @@ import mobi.giza.compose.nostr.subgroup.SubgroupBirthCertificateEvent
 import mobi.giza.compose.repository.DkgRepository
 import co.touchlab.kermit.Logger
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -117,6 +120,18 @@ class DatabaseDkgRepository(
         chatRoomId: String
     ): Flow<List<LocalFrostSigningSession>> =
         database.frostSigningSessionDao().observeSessionsForChatRoom(chatRoomId)
+
+    override fun observeSigningMessages(sessionId: String): Flow<List<FrostSignerMessage>> =
+        database.frostSigningSessionDao().observeMessages(sessionId)
+
+    override suspend fun signingMembersOwing(session: FrostSigningSession): Set<HexKey> = try {
+        FrostSigningManager.membersOwing(database = database, session = session)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Throwable) {
+        logger.e("Error reading who signing session ${session.id} is waiting on", e)
+        emptySet()
+    }
 
     override fun observeSignedGroupKeyState(dkgSessionId: String): Flow<GroupKeyState?> =
         database.groupSignedEventDao()
