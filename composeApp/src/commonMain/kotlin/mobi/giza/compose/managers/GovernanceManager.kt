@@ -262,17 +262,29 @@ object GovernanceManager {
      * The group signed [signedEvents]: for each that is a statement this device
      * proposed, publish it. Called on every device that completes a signing session;
      * only the proposer's holds a [GovernanceProposal] for it.
+     *
+     * Returns `true` if at least one proposal's commit was queued for publishing
+     * (so [onCommitConfirmed] will fire when the relay accepts it).
      */
-    suspend fun onSigned(database: GizaDatabase, signedEvents: List<Event>) {
+    suspend fun onSigned(
+        database: GizaDatabase,
+        signedEvents: List<Event>,
+        onCommitConfirmed: (suspend () -> Unit)? = null,
+    ): Boolean {
+        var published = false
         signedEvents.filter { it.kind == GovernanceStatementEvent.KIND }.forEach { signed ->
             val proposal = database.governanceProposalDao().getById(signed.id) ?: return@forEach
             if (proposal.stage != GovernanceProposalStage.SIGNING) return@forEach
-            runCatching { publish(database, proposal, signed) }
-                .onFailure {
-                    if (it is CancellationException) throw it
-                    logger.e("Signed ${signed.id.take(8)}… but could not publish it", it)
+            runCatching {
+                if (publish(database, proposal, signed, onCommitConfirmed = onCommitConfirmed)) {
+                    published = true
                 }
+            }.onFailure {
+                if (it is CancellationException) throw it
+                logger.e("Signed ${signed.id.take(8)}… but could not publish it", it)
+            }
         }
+        return published
     }
 
     /**
@@ -285,11 +297,22 @@ object GovernanceManager {
             .filter { it.stage == GovernanceProposalStage.SIGNING }
             .forEach { proposal ->
                 val signed = database.groupSignedEventDao().getById(proposal.id)?.toEvent() ?: return@forEach
-                runCatching { publish(database, proposal, signed) }
-                    .onFailure {
-                        if (it is CancellationException) throw it
-                        logger.w("Retrying publish for signed proposal ${proposal.id.take(8)}… failed: ${it.message}")
-                    }
+                runCatching {
+                    publish(
+                        database = database,
+                        proposal = proposal,
+                        signed = signed,
+                        onCommitConfirmed = {
+                            FrostSigningManager.broadcastCompletedSignatureIfMissing(
+                                database = database,
+                                sessionId = proposal.frostSigningSessionId,
+                            )
+                        },
+                    )
+                }.onFailure {
+                    if (it is CancellationException) throw it
+                    logger.w("Retrying publish for signed proposal ${proposal.id.take(8)}… failed: ${it.message}")
+                }
             }
     }
 
@@ -303,15 +326,16 @@ object GovernanceManager {
         proposal: GovernanceProposal,
         signed: Event,
         relays: List<String> = Relays.DefaultDMRelayList.map { it.url },
-    ) {
+        onCommitConfirmed: (suspend () -> Unit)? = null,
+    ): Boolean {
         val engine = database.marmotEngine
         val routingId = proposal.routingId
-        val currentProposal = database.governanceProposalDao().getById(proposal.id) ?: return
-        if (currentProposal.stage != GovernanceProposalStage.SIGNING) return
-        val room = database.chatRoomDao().findChatRoomById(currentProposal.chatRoomId) ?: return
+        val currentProposal = database.governanceProposalDao().getById(proposal.id) ?: return false
+        if (currentProposal.stage != GovernanceProposalStage.SIGNING) return false
+        val room = database.chatRoomDao().findChatRoomById(currentProposal.chatRoomId) ?: return false
         val me = room.chatRoom.userPublicKey
         engine.awaitSettled(routingId)
-        val live = engine.groupFor(routingId) ?: return
+        val live = engine.groupFor(routingId) ?: return false
         val priorState = MlsGroupState.decodeTls(currentProposal.priorStateHex.hexToByteArray())
         val liveContextMatchesPrior = live.saveState().groupContext.toTlsBytes()
             .contentEquals(priorState.groupContext.toTlsBytes())
@@ -325,7 +349,7 @@ object GovernanceManager {
             if (markedStale) {
                 announce(database, currentProposal.chatRoomId, me, "A change the group signed was overtaken by another before it could be sent. Propose it again")
             }
-            return
+            return false
         }
 
         val commitRow = checkNotNull(database.marmotCommitResultDao().getMarmotCommitRequestById(currentProposal.commitEventId)) {
@@ -385,7 +409,7 @@ object GovernanceManager {
                         "A legacy proposed change had corrupted commit bytes and was discarded. Propose it again",
                     )
                 }
-                return
+                return false
             }
             database.marmotCommitResultDao().upsert(
                 commitRow.copy(
@@ -424,6 +448,7 @@ object GovernanceManager {
                     database.governanceProposalDao().upsert(current.copy(stage = GovernanceProposalStage.APPLIED, updatedAt = Clock.System.now()))
                 }
             }
+            onCommitConfirmed?.invoke()
         }
         sendEnvelope(
             database = database,
@@ -448,6 +473,7 @@ object GovernanceManager {
                 )
             },
         )
+        return true
     }
 
     /**

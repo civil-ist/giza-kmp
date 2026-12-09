@@ -42,6 +42,7 @@ import mobi.giza.compose.database.model.FrostSignerMessage
 import mobi.giza.compose.database.model.FrostSigningItem
 import mobi.giza.compose.database.model.FrostSigningSession
 import mobi.giza.compose.database.model.GiftWrapPayload
+import mobi.giza.compose.database.model.GovernanceProposalStage
 import mobi.giza.compose.database.model.GroupKeyState
 import mobi.giza.compose.database.model.GroupSignedEvent
 import mobi.giza.compose.database.model.MarmotInnerEvent
@@ -1539,6 +1540,7 @@ object FrostSigningManager {
                 }
             }
 
+            var pendingSignatureBroadcast: (suspend () -> Unit)? = null
             if (aggregating) {
                 val partials = orderedPartialSignatures(database, session, signerIds, aggregated.size)
                     ?: return
@@ -1553,17 +1555,25 @@ object FrostSigningManager {
                 if (!applySignatures(database, session, signatures)) return
                 session = current(database, session)
 
-                broadcast(
-                    database = database,
-                    localChatRoom = localChatRoom,
-                    session = session,
-                    kind = FrostSigningEvents.SIGNATURE,
-                    content = joinPayload(signatures)
-                )
-                announceStep(database, session, FrostSigningEvents.SIGNATURE, session.userPublicKey)
+                val sendSignature: suspend () -> Unit = {
+                    broadcast(
+                        database = database,
+                        localChatRoom = localChatRoom,
+                        session = session,
+                        kind = FrostSigningEvents.SIGNATURE,
+                        content = joinPayload(signatures)
+                    )
+                    announceStep(database, session, FrostSigningEvents.SIGNATURE, session.userPublicKey)
+                }
+
+                if (hasOwnPendingGovernanceProposal(database, session.id)) {
+                    pendingSignatureBroadcast = sendSignature
+                } else {
+                    sendSignature()
+                }
             }
 
-            complete(database, session)
+            complete(database, session, pendingSignatureBroadcast)
         } catch (e: CancellationException) {
             // The sync was torn down mid-step, which says nothing about the session.
             throw e
@@ -1599,7 +1609,50 @@ object FrostSigningManager {
      * on a settled one -- so the milestone is written once by construction,
      * like every other line in the transcript.
      */
-    private suspend fun complete(database: GizaDatabase, session: FrostSigningSession) {
+    private suspend fun hasOwnPendingGovernanceProposal(
+        database: GizaDatabase,
+        sessionId: String,
+    ): Boolean = database.frostSigningSessionDao().getItems(sessionId).any { item ->
+        database.governanceProposalDao().getById(item.eventId)?.stage == GovernanceProposalStage.SIGNING
+    }
+
+    /**
+     * Broadcasts the completed FROST [FrostSigningEvents.SIGNATURE] for [sessionId] if this
+     * device coordinated it, all items are signed, and no outbound `SIGNATURE` inner event
+     * has been queued yet (e.g. after a crash between governance commit confirmation and the
+     * deferred signature broadcast).
+     */
+    suspend fun broadcastCompletedSignatureIfMissing(
+        database: GizaDatabase,
+        sessionId: String,
+    ) {
+        val session = database.frostSigningSessionDao().getSessionById(sessionId) ?: return
+        if (session.stage != FrostSigningStage.COMPLETE || !session.isCoordinator()) return
+        val items = database.frostSigningSessionDao().getItems(sessionId).sortedBy { it.itemIndex }
+        if (items.isEmpty() || items.any { !it.isSigned() }) return
+        val alreadySent = database.marmotInnerEventDao()
+            .getByChatRoomAndKinds(session.chatRoomId, listOf(FrostSigningEvents.SIGNATURE))
+            .any {
+                it.publicKey == session.userPublicKey &&
+                    FrostSigningEvents.parseSessionId(it.tags) == sessionId
+            }
+        if (alreadySent) return
+        val localChatRoom = database.chatRoomDao().findChatRoomById(session.chatRoomId) ?: return
+        broadcast(
+            database = database,
+            localChatRoom = localChatRoom,
+            session = session,
+            kind = FrostSigningEvents.SIGNATURE,
+            content = joinPayload(items.map { it.signature!! }),
+        )
+        announceStep(database, session, FrostSigningEvents.SIGNATURE, session.userPublicKey)
+    }
+
+    private suspend fun complete(
+        database: GizaDatabase,
+        session: FrostSigningSession,
+        deferredSignatureBroadcast: (suspend () -> Unit)? = null,
+    ) {
         val items = database.frostSigningSessionDao().getItems(session.id)
         if (items.isEmpty() || items.any { !it.isSigned() }) return
 
@@ -1647,10 +1700,26 @@ object FrostSigningManager {
 
         // A change to a governed room this device proposed: now it can be sent.
         // Swallowed like the rest -- the signature is made either way.
+        // When the session held an own governance proposal, the coordinator defers
+        // broadcasting 30324 until the governance commit confirms in the new epoch so
+        // peers do not advance epochs first and drop the pre-commit 30324 message.
+        var signatureBroadcastDeferred = false
         try {
-            GovernanceManager.onSigned(database, signedEvents)
+            signatureBroadcastDeferred = GovernanceManager.onSigned(
+                database = database,
+                signedEvents = signedEvents,
+                onCommitConfirmed = deferredSignatureBroadcast,
+            )
         } catch (e: Throwable) {
             logger.e("Signed session ${session.id} but could not publish its change", e)
+        }
+        if (!signatureBroadcastDeferred && deferredSignatureBroadcast != null) {
+            try {
+                deferredSignatureBroadcast()
+            } catch (e: Throwable) {
+                if (e is CancellationException) throw e
+                logger.e("Signed session ${session.id} but could not broadcast fallback signature", e)
+            }
         }
 
         // The group's inbox announced: its key's state moves, and the device that

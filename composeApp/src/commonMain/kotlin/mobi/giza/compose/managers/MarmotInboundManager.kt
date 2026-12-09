@@ -223,6 +223,9 @@ object MarmotInboundManager {
                     )
                 }
             )
+            database.synchronizeNostrEventRequestDao().insert(
+                mobi.giza.compose.nostr.MemberProfileSync.profileRequests(listOf(newParticipant.participantPublicKey))
+            )
         }
         // Handle membership changes...
         database.participantDao().delete(excludedParticipants)

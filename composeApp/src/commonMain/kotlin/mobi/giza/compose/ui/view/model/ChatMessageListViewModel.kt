@@ -460,6 +460,9 @@ class ChatMessageListViewModel(
                 nostrRepository.queueNegentropySynchronizeRequest(
                     MemberProfileSync.requests(unnamedMembers)
                 )
+                nostrRepository.queueSynchronizeNostrEvent(
+                    MemberProfileSync.profileRequests(unnamedMembers)
+                )
             }
 
             if (localChatRoom.chatRoom.mlsGroupState == null) {

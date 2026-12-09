@@ -61,6 +61,21 @@ object GovernanceFollowThrough {
     suspend fun pass(database: GizaDatabase, keyPair: KeyPair, hostKeySeed: ByteArray? = keyPair.privKey) = mutex.withLock {
         // Retry any signed governance proposal whose initial publish failed after FROST completion.
         GovernanceManager.retryPendingSigned(database)
+        // Crash recovery: if a governance commit confirmed but the deferred 30324 signature was
+        // interrupted before queueing, broadcast it now in the post-commit epoch.
+        database.governanceProposalDao().getAll().filter { proposal ->
+            proposal.stage == GovernanceProposalStage.APPLIED ||
+                proposal.stage == GovernanceProposalStage.DONE ||
+                (proposal.stage == GovernanceProposalStage.PUBLISHED &&
+                    (database.marmotEngine.groupFor(proposal.routingId)?.epoch ?: 0) > proposal.epoch)
+        }.forEach { proposal ->
+            runCatching {
+                FrostSigningManager.broadcastCompletedSignatureIfMissing(database, proposal.frostSigningSessionId)
+            }.onFailure {
+                if (it is CancellationException) throw it
+                logger.w("Couldn't backfill signature for ${proposal.frostSigningSessionId.take(8)}…: ${it.message}")
+            }
+        }
         rotationsOwed(database).forEach { proposal -> rotateAway(database, keyPair, proposal, hostKeySeed) }
         // The group's inbox key, made over admins the room no longer has (docs/group-inbox.md,
         // D14). After the share rotation above, which its refusal waits on.
@@ -107,6 +122,13 @@ object GovernanceFollowThrough {
                 failedHandovers += handover.id
                 logger.w("Couldn't take the handover ${handover.id.take(8)}…: ${it.message}")
             }
+        }
+
+        // Defense-in-depth: peers who missed 30324 still see HANDOVER in the room and can
+        // verify & apply its group-signed keyState so their share table includes the new admin.
+        runCatching { PromotionManager.applyPeerHandoverKeyStates(database, me) }.onFailure {
+            if (it is CancellationException) throw it
+            logger.w("Couldn't apply peer handover key states: ${it.message}")
         }
     }
 

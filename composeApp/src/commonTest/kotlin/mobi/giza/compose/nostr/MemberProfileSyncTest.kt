@@ -109,6 +109,24 @@ class MemberProfileSyncTest {
         assertEquals(listOf(100, 100, 50), chunkSizes)
     }
 
+    @Test
+    fun `profileRequests queries bootstrap relays for kind zero at level zero`() {
+        val requests = MemberProfileSync.profileRequests(listOf(alice, bob))
+
+        assertEquals(SignInSync.bootstrapRelays.size, requests.size)
+        assertEquals(
+            SignInSync.bootstrapRelays.map { it.url }.sorted(),
+            requests.map { it.relayURL }.sorted(),
+        )
+        requests.forEach { request ->
+            assertEquals(MemberProfileSync.PURPOSE, request.purpose)
+            assertEquals(0, request.level)
+            assertEquals(1, request.synchronizationFilters.size)
+            assertEquals(listOf(MetadataEvent.KIND), request.synchronizationFilters.first().kinds?.toList())
+            assertEquals(listOf(alice, bob), request.synchronizationFilters.first().authors?.toList())
+        }
+    }
+
     // --- fixtures -----------------------------------------------------------------------
 
     private fun room(

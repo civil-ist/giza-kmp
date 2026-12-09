@@ -513,6 +513,9 @@ interface ChatRepository {
      */
     suspend fun pendingPromotion(chatRoomId: String): PromotionManager.Offer?
 
+    /** Observes [pendingPromotion] for [chatRoomId] as promotion offers/acceptances arrive. */
+    fun observePendingPromotion(chatRoomId: String): Flow<PromotionManager.Offer?> = emptyFlow()
+
     /** Accepts [offerId]. Returns null when the acceptance went out, or why it could not. */
     suspend fun acceptPromotion(localChatRoom: LocalChatRoom, offerId: HexKey): String?
 

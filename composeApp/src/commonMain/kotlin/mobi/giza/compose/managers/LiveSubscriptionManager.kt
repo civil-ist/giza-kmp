@@ -539,6 +539,11 @@ class LiveSubscriptionManager(
         // see [MemberProfileSync].
         val unnamedMembers = MemberProfileSync.unresolvedMemberPublicKeys(rooms, publicKey)
         requests += MemberProfileSync.requests(unnamedMembers)
+        if (unnamedMembers.isNotEmpty()) {
+            nostrRepository.queueSynchronizeNostrEvent(
+                MemberProfileSync.profileRequests(unnamedMembers)
+            )
+        }
 
         logger.i(
             "Queueing ${requests.size} catch-up reconciliation(s) over ${groupIds.size} group(s)" +
