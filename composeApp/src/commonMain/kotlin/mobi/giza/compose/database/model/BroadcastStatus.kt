@@ -9,7 +9,7 @@ import mobi.giza.compose.exceptions.NostrPublishException
  * Four of these were string literals scattered over the sync pump, the
  * navigation gate and the DAO's requeue; the fifth is new. [REJECTED] is a
  * relay's `["OK", id, false, reason]` with a reason that will not change on a
- * retry -- `blocked:`, `invalid:`, `pow:`, `restricted:` -- and is the one
+ * retry -- `blocked:`, `invalid:`, `pow:`, `replaced:`, `restricted:` -- and is the one
  * terminal status the requeue on launch leaves alone: the same bytes sent to
  * the same relay get the same answer. A `rate-limited:` or `error:` refusal is
  * [FAILED] like a timeout, because those do change. A `duplicate:` refusal is
@@ -29,7 +29,7 @@ object BroadcastStatus {
     const val REJECTED = "rejected"
 
     /** NIP-01 `OK` prefixes a relay will keep answering with. */
-    private val TERMINAL_PREFIXES = listOf("blocked:", "invalid:", "pow:", "restricted:")
+    private val TERMINAL_PREFIXES = listOf("blocked:", "invalid:", "pow:", "replaced:", "restricted:")
 
     /** The status a publish attempt ends in, from what it threw or was answered. */
     fun of(error: Throwable?): String = when {

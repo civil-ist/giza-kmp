@@ -24,16 +24,16 @@ import kotlin.time.TimeSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
 import mobi.giza.compose.database.model.NostrEvent
 import mobi.giza.compose.identity.Identity
@@ -165,10 +165,7 @@ class NotaryViewModel(
         REJECTED,
     }
 
-    private sealed interface QueueSignal<out T> {
-        data class Snapshot<T>(val rows: List<T>) : QueueSignal<T>
-        data object Retry : QueueSignal<Nothing>
-    }
+    private class SnapshotBox<T>(val generation: Long, val rows: List<T>)
 
     private fun backoffForAttempt(attempt: Int): Duration {
         val shift = (attempt - 1).coerceIn(0, 10)
@@ -206,40 +203,54 @@ class NotaryViewModel(
      * Processes each queue emission serially while retrying rows that fail transiently with
      * per-row exponential backoff — so a lone timed-out item recovers without waiting for
      * unrelated Room activity or an app restart, without cancelling an in-flight publish on
-     * Room writes, and without auto-retrying rows explicitly rejected by the signer.
+     * Room writes, without auto-retrying rows explicitly rejected by the signer, and without
+     * re-processing a backlog of stale Room snapshots buffered during slow remote-signer calls.
      */
     private suspend fun <T> collectQueueWithRetry(
         source: Flow<List<T>>,
         rowKey: (T) -> Any,
         processRow: suspend (T) -> NotarizationOutcome,
     ) = coroutineScope {
-        val retryTriggers = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+        val latestSnapshot = MutableStateFlow<SnapshotBox<T>?>(null)
+        val wakeups = Channel<Unit>(Channel.CONFLATED)
+        val sourceJob = launch {
+            var generation = 0L
+            source.collect { rows ->
+                latestSnapshot.value = SnapshotBox(++generation, rows)
+                wakeups.trySend(Unit)
+            }
+        }
+
+        var lastProcessedGeneration = 0L
         var latestRows: List<T> = emptyList()
         var scheduledRetry: Job? = null
         val attemptsByRow = mutableMapOf<Any, Int>()
         val nextRetryAt = mutableMapOf<Any, Long>()
         val rejectedRows = mutableSetOf<Any>()
+        val succeededAtGeneration = mutableMapOf<Any, Long>()
 
-        merge(
-            source.map { QueueSignal.Snapshot(it) },
-            retryTriggers.map { QueueSignal.Retry },
-        ).collect { signal ->
-            val now = elapsedMillis()
-            val rowsToProcess = when (signal) {
-                is QueueSignal.Snapshot -> {
-                    latestRows = signal.rows
+        try {
+            for (ignored in wakeups) {
+                val box = latestSnapshot.value ?: continue
+                val isNewSnapshot = box.generation != lastProcessedGeneration
+                val now = elapsedMillis()
+                val rowsToProcess = if (isNewSnapshot) {
+                    lastProcessedGeneration = box.generation
+                    latestRows = box.rows
                     val activeKeys = latestRows.map(rowKey).toSet()
                     attemptsByRow.keys.retainAll(activeKeys)
                     nextRetryAt.keys.retainAll(activeKeys)
                     rejectedRows.retainAll(activeKeys)
+                    succeededAtGeneration.keys.retainAll(activeKeys)
                     latestRows.filter { row ->
                         val key = rowKey(row)
                         if (key in rejectedRows) return@filter false
+                        val completedGen = succeededAtGeneration[key]
+                        if (completedGen != null && box.generation <= completedGen) return@filter false
                         val dueAt = nextRetryAt[key]
                         dueAt == null || now >= dueAt
                     }
-                }
-                QueueSignal.Retry -> {
+                } else {
                     latestRows.filter { row ->
                         val key = rowKey(row)
                         if (key in rejectedRows) return@filter false
@@ -247,44 +258,50 @@ class NotaryViewModel(
                         now >= dueAt
                     }
                 }
-            }
 
-            for (row in rowsToProcess) {
-                val key = rowKey(row)
-                when (processRow(row)) {
-                    NotarizationOutcome.SUCCEEDED -> {
-                        attemptsByRow.remove(key)
-                        nextRetryAt.remove(key)
-                        rejectedRows.remove(key)
-                    }
-                    NotarizationOutcome.REJECTED -> {
-                        attemptsByRow.remove(key)
-                        nextRetryAt.remove(key)
-                        rejectedRows.add(key)
-                    }
-                    NotarizationOutcome.TRANSIENT_FAILURE -> {
-                        val attempt = (attemptsByRow[key] ?: 0) + 1
-                        attemptsByRow[key] = attempt
-                        if (attempt <= maxTransientRetries) {
-                            nextRetryAt[key] = elapsedMillis() + backoffForAttempt(attempt).inWholeMilliseconds
-                        } else {
+                for (row in rowsToProcess) {
+                    val key = rowKey(row)
+                    when (processRow(row)) {
+                        NotarizationOutcome.SUCCEEDED -> {
+                            attemptsByRow.remove(key)
                             nextRetryAt.remove(key)
-                            logger.w("Exhausted $maxTransientRetries automatic retries for row $key")
+                            rejectedRows.remove(key)
+                            succeededAtGeneration[key] = latestSnapshot.value?.generation ?: lastProcessedGeneration
+                        }
+                        NotarizationOutcome.REJECTED -> {
+                            attemptsByRow.remove(key)
+                            nextRetryAt.remove(key)
+                            succeededAtGeneration.remove(key)
+                            rejectedRows.add(key)
+                        }
+                        NotarizationOutcome.TRANSIENT_FAILURE -> {
+                            succeededAtGeneration.remove(key)
+                            val attempt = (attemptsByRow[key] ?: 0) + 1
+                            attemptsByRow[key] = attempt
+                            if (attempt <= maxTransientRetries) {
+                                nextRetryAt[key] = elapsedMillis() + backoffForAttempt(attempt).inWholeMilliseconds
+                            } else {
+                                nextRetryAt.remove(key)
+                                logger.w("Exhausted $maxTransientRetries automatic retries for row $key")
+                            }
                         }
                     }
                 }
-            }
 
-            scheduledRetry?.cancel()
-            scheduledRetry = null
-            val earliestDueAt = nextRetryAt.values.minOrNull()
-            if (earliestDueAt != null) {
-                val waitMs = (earliestDueAt - elapsedMillis()).coerceAtLeast(0L)
-                scheduledRetry = launch {
-                    delay(waitMs.milliseconds)
-                    retryTriggers.tryEmit(Unit)
+                scheduledRetry?.cancel()
+                scheduledRetry = null
+                val earliestDueAt = nextRetryAt.values.minOrNull()
+                if (earliestDueAt != null) {
+                    val waitMs = (earliestDueAt - elapsedMillis()).coerceAtLeast(0L)
+                    scheduledRetry = launch {
+                        delay(waitMs.milliseconds)
+                        wakeups.trySend(Unit)
+                    }
                 }
             }
+        } finally {
+            scheduledRetry?.cancel()
+            sourceJob.cancel()
         }
     }
 
