@@ -25,11 +25,13 @@ import kotlin.test.assertFailsWith
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.test.advanceTimeBy
@@ -229,12 +231,13 @@ class NotaryRetryJvmTest {
         }
         val chatRepo = object : ChatRepository by ChatRepository.NO_OP_CHAT_REPOSITORY {
             override suspend fun observeUnsealedGiftWrapPayloads(publicKey: HexKey): Flow<List<GiftWrapPayload>> = giftWrapQueue
-            override suspend fun sealGiftWrapPayload(giftWrapPayload: GiftWrapPayload, signer: NostrSigner) {
+            override suspend fun sealGiftWrapPayload(giftWrapPayload: GiftWrapPayload, signer: NostrSigner): Boolean {
                 if (giftWrapAttempts.incrementAndGet() == 1) {
                     throw SignerExceptions.TimedOutException("gift wrap timeout")
                 }
                 completed += "gift-wrap"
                 giftWrapQueue.value = emptyList()
+                return true
             }
         }
         val marmotRepo = object : MarmotRepository by MarmotRepository.NO_OP_MARMOT_KEY_PACKAGE_BUNDLE {
@@ -432,6 +435,161 @@ class NotaryRetryJvmTest {
                 mobi.giza.compose.nostr.Relays.DefaultDMRelayList.map { it.url },
                 backfillCalls.single().second,
             )
+        } finally {
+            notaryScope.cancel()
+        }
+    }
+
+    @Test
+    fun `stale snapshots emitted while sealing is in flight do not re-seal the same payload`() = runTest {
+        val signer = ScriptedSigner(NostrSignerInternal(keyPair))
+        val p1Started = CompletableDeferred<Unit>()
+        val releaseP1 = CompletableDeferred<Unit>()
+        val sealCounts = mutableMapOf<String, Int>()
+
+        val p1 = GiftWrapPayload(
+            id = "gw-p1",
+            publicKey = pubKey,
+            chatRoomId = "room-1",
+            kind = ChatMessageEvent.KIND,
+            tags = emptyArray(),
+            content = "first",
+            createdAt = Instant.fromEpochSeconds(1_700_000_000),
+        )
+        val p2 = p1.copy(
+            id = "gw-p2",
+            content = "second",
+            createdAt = Instant.fromEpochSeconds(1_700_000_001),
+        )
+        val queue = MutableSharedFlow<List<GiftWrapPayload>>(replay = 1, extraBufferCapacity = 32)
+        queue.tryEmit(listOf(p1))
+
+        val nostrRepo = object : NostrRepository by NostrRepository.NO_OP_NOSTR_REPOSITORY {
+            override suspend fun observeUnsignedNostrEvents(publicKey: HexKey): Flow<List<UnsignedNostrEvent>> = emptyFlow()
+        }
+        val chatRepo = object : ChatRepository by ChatRepository.NO_OP_CHAT_REPOSITORY {
+            override suspend fun observeUnsealedGiftWrapPayloads(publicKey: HexKey): Flow<List<GiftWrapPayload>> = queue
+            override suspend fun sealGiftWrapPayload(giftWrapPayload: GiftWrapPayload, signer: NostrSigner): Boolean {
+                sealCounts[giftWrapPayload.id] = (sealCounts[giftWrapPayload.id] ?: 0) + 1
+                if (giftWrapPayload.id == p1.id) {
+                    p1Started.complete(Unit)
+                    releaseP1.await()
+                    queue.tryEmit(listOf(p2))
+                } else if (giftWrapPayload.id == p2.id) {
+                    queue.tryEmit(emptyList())
+                }
+                return true
+            }
+        }
+        val marmotRepo = object : MarmotRepository by MarmotRepository.NO_OP_MARMOT_KEY_PACKAGE_BUNDLE {
+            override suspend fun observeUnprocessedMarmotInnerEvents(publicKey: HexKey): Flow<List<MarmotInnerEvent>> = emptyFlow()
+            override suspend fun observeActiveMarmotKeyPackageBundles(publicKey: HexKey): Flow<List<MarmotKeyPackageBundle>> = emptyFlow()
+        }
+
+        val notaryScope = CoroutineScope(coroutineContext + Job())
+        try {
+            NotaryViewModel(
+                activeIdentityStateFlow = MutableStateFlow(remoteIdentity(signer)),
+                nostrRepository = nostrRepo,
+                chatRepository = chatRepo,
+                marmotRepository = marmotRepo,
+                scope = notaryScope,
+                initialKeyPackageDelay = Duration.ZERO,
+                elapsedMillis = { testScheduler.currentTime },
+            )
+
+            p1Started.await()
+            repeat(5) { queue.tryEmit(listOf(p1)) }
+            repeat(5) { queue.tryEmit(listOf(p1, p2)) }
+            runCurrent()
+
+            releaseP1.complete(Unit)
+            runCurrent()
+
+            assertEquals(1, sealCounts[p1.id], "stale snapshots buffered while P1 was sealing must not re-seal P1")
+            assertEquals(1, sealCounts[p2.id], "P2 queued during P1 must still be sealed once")
+        } finally {
+            notaryScope.cancel()
+        }
+    }
+
+    @Test
+    fun `deferred row that stays in queue is retried even when a newer snapshot arrives while processing is in flight`() = runTest {
+        val signer = ScriptedSigner(NostrSignerInternal(keyPair))
+        val w1Started = CompletableDeferred<Unit>()
+        val releaseW1 = CompletableDeferred<Unit>()
+        val sealCounts = mutableMapOf<String, Int>()
+        val w1 = GiftWrapPayload(
+            id = "gw-deferred-welcome",
+            publicKey = pubKey,
+            chatRoomId = "room-1",
+            kind = ChatMessageEvent.KIND,
+            tags = emptyArray(),
+            content = "waiting-for-kp",
+            createdAt = Instant.fromEpochSeconds(1_700_000_000),
+        )
+        val p2 = w1.copy(
+            id = "gw-concurrent-message",
+            content = "arrived-while-w1-in-flight",
+            createdAt = Instant.fromEpochSeconds(1_700_000_001),
+        )
+        val queue = MutableSharedFlow<List<GiftWrapPayload>>(replay = 1, extraBufferCapacity = 16)
+        queue.tryEmit(listOf(w1))
+
+        val nostrRepo = object : NostrRepository by NostrRepository.NO_OP_NOSTR_REPOSITORY {
+            override suspend fun observeUnsignedNostrEvents(publicKey: HexKey): Flow<List<UnsignedNostrEvent>> = emptyFlow()
+        }
+        val chatRepo = object : ChatRepository by ChatRepository.NO_OP_CHAT_REPOSITORY {
+            override suspend fun observeUnsealedGiftWrapPayloads(publicKey: HexKey): Flow<List<GiftWrapPayload>> = queue
+            override suspend fun sealGiftWrapPayload(giftWrapPayload: GiftWrapPayload, signer: NostrSigner): Boolean {
+                val count = (sealCounts[giftWrapPayload.id] ?: 0) + 1
+                sealCounts[giftWrapPayload.id] = count
+                return when {
+                    giftWrapPayload.id == w1.id && count == 1 -> {
+                        w1Started.complete(Unit)
+                        releaseW1.await()
+                        // Intentionally deferred on first pass while gen 2 is already buffered.
+                        false
+                    }
+                    giftWrapPayload.id == w1.id -> {
+                        // Second evaluation against the newer snapshot succeeds and removes W1.
+                        queue.tryEmit(listOf(p2))
+                        true
+                    }
+                    else -> {
+                        queue.tryEmit(emptyList())
+                        true
+                    }
+                }
+            }
+        }
+        val marmotRepo = object : MarmotRepository by MarmotRepository.NO_OP_MARMOT_KEY_PACKAGE_BUNDLE {
+            override suspend fun observeUnprocessedMarmotInnerEvents(publicKey: HexKey): Flow<List<MarmotInnerEvent>> = emptyFlow()
+            override suspend fun observeActiveMarmotKeyPackageBundles(publicKey: HexKey): Flow<List<MarmotKeyPackageBundle>> = emptyFlow()
+        }
+
+        val notaryScope = CoroutineScope(coroutineContext + Job())
+        try {
+            NotaryViewModel(
+                activeIdentityStateFlow = MutableStateFlow(remoteIdentity(signer)),
+                nostrRepository = nostrRepo,
+                chatRepository = chatRepo,
+                marmotRepository = marmotRepo,
+                scope = notaryScope,
+                initialKeyPackageDelay = Duration.ZERO,
+                elapsedMillis = { testScheduler.currentTime },
+            )
+
+            w1Started.await()
+            // Emit gen 2 while W1's first (deferred) evaluation is still in flight.
+            queue.tryEmit(listOf(w1, p2))
+            runCurrent()
+
+            releaseW1.complete(Unit)
+            runCurrent()
+
+            assertEquals(2, sealCounts[w1.id], "gen 2 arriving while W1 was in flight must immediately re-evaluate deferred W1")
+            assertEquals(1, sealCounts[p2.id], "P2 in gen 2 must also be sealed once")
         } finally {
             notaryScope.cancel()
         }

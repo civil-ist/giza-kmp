@@ -1172,6 +1172,7 @@ class KtorBridgeNostrTransport(
             "blocked:",
             "invalid:",
             "pow:",
+            "replaced:",
             "restricted:",
         )
 

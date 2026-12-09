@@ -47,7 +47,12 @@ import com.vitorpamplona.quartz.utils.TimeUtils
 import kotlin.time.Clock
 import kotlin.time.Instant
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -929,124 +934,151 @@ class DatabaseChatRepository(
     override suspend fun sealGiftWrapPayload(
         giftWrapPayload: GiftWrapPayload,
         signer: NostrSigner
-    ) {
-        if (giftWrapPayload.kind != WelcomeEvent.KIND) {
-            val chatRoom = database.chatRoomDao().findChatRoomById(giftWrapPayload.chatRoomId)
+    ): Boolean {
+        val current = database.giftWrapPayloadDao().getById(giftWrapPayload.id)
+        if (current == null || current.giftWrapSealId != null) {
+            logger.d("Skipping payload ${giftWrapPayload.id}: already sealed or removed")
+            return true
+        }
+
+        if (current.kind != WelcomeEvent.KIND) {
+            val chatRoom = database.chatRoomDao().findChatRoomById(current.chatRoomId)
             if (chatRoom?.chatRoom?.mlsGroupState != null) {
                 logger.e(
-                    "Refusing to seal payload ${giftWrapPayload.id}: ${giftWrapPayload.chatRoomId} is an MLS room, " +
+                    "Refusing to seal payload ${current.id}: ${current.chatRoomId} is an MLS room, " +
                         "and sealing would broadcast it to relays"
                 )
-                return
+                return true
             }
         }
 
-        val rumorExpiry = DisappearingMessages.expirationOf(giftWrapPayload.tags, giftWrapPayload.createdAt.epochSeconds)
+        val rumorExpiry = DisappearingMessages.expirationOf(current.tags, current.createdAt.epochSeconds)
         if (rumorExpiry != null && DisappearingMessages.isExpired(rumorExpiry, Clock.System.now().epochSeconds)) {
-            logger.w("Not sealing payload ${giftWrapPayload.id}: it expired before it could be sent")
-            return
+            logger.w("Not sealing payload ${current.id}: it expired before it could be sent")
+            return true
         }
+
+        val eligibleParticipants = database.participantDao().findParticipantsByChatRoomId(current.chatRoomId).filter { participant ->
+            if (current.kind != WelcomeEvent.KIND) return@filter true
+            logger.i("Only giftWrap welcomeEvent payload (${current.id}) to the participant who published the related keyPackage")
+            val welcomeEvent = WelcomeEvent(
+                id = current.id,
+                pubKey = signer.pubKey,
+                tags = current.tags,
+                content = current.content,
+                createdAt = current.createdAt.epochSeconds,
+                sig = ""
+            )
+
+            val shouldBeGiftWrapped: Boolean = welcomeEvent.keyPackageEventId()?.let { keyPackageEventId ->
+                val marmotKeyPackage = database.marmotKeyPackageDao().getMarmotKeyPackageById(
+                    keyPackageEventId
+                )
+
+                logger.i("MarmoteKeyPackage published by ${marmotKeyPackage?.publicKey}")
+
+                marmotKeyPackage?.publicKey == participant.participantPublicKey
+            } ?: false
+
+            if (!shouldBeGiftWrapped) {
+                logger.w("Participant ${participant.participantPublicKey} didn't publish key package for this welcome event")
+            }
+            shouldBeGiftWrapped
+        }
+
+        if (eligibleParticipants.isEmpty()) return false
 
         // Finish every remote operation before persisting any recipient's wrap. A failure or
         // crash halfway through must leave the payload wholly queued, not sealed to only a
-        // prefix of the room and therefore absent from the retry query.
-        val prepared = database.participantDao().findParticipantsByChatRoomId(giftWrapPayload.chatRoomId).mapNotNull { participant ->
-            if (giftWrapPayload.kind == WelcomeEvent.KIND) {
-                logger.i("Only giftWrap welcomeEvent payload (${giftWrapPayload.id}) to the participant who published the related keyPackage")
-                val welcomeEvent = WelcomeEvent(
-                    id = giftWrapPayload.id,
-                    pubKey = signer.pubKey,
-                    tags = giftWrapPayload.tags,
-                    content = giftWrapPayload.content,
-                    createdAt = giftWrapPayload.createdAt.epochSeconds,
-                    sig = ""
-                )
+        // prefix of the room and therefore absent from the retry query. Bound concurrent
+        // recipient sealing to speed up multi-member groups without flooding remote signers.
+        val sealSemaphore = Semaphore(MAX_CONCURRENT_SEAL_RECIPIENTS)
+        val prepared = coroutineScope {
+            eligibleParticipants.map { participant ->
+                async {
+                    sealSemaphore.withPermit {
+                        val wrapperSigner = NostrSignerSync(keyPair = KeyPair())
+                        val giftWrapPayloadRumor = RumorAssembler.assembleRumor(
+                            pubKey = signer.pubKey,
+                            ev = EventTemplate(
+                                createdAt = current.createdAt.epochSeconds,
+                                kind = current.kind,
+                                tags = current.tags,
+                                content = current.content
+                            )
+                        )
+                        logger.d("Seal ${current.id} to ${participant.participantPublicKey}")
+                        val encryptedRumor = signer.nip44Encrypt(
+                            plaintext = giftWrapPayloadRumor.toJson(),
+                            toPublicKey = participant.participantPublicKey,
+                        )
+                        val sealCreatedAt = TimeUtils.randomWithTwoDays()
+                        val sealedRumorEvent: SealEvent = signer.sign(
+                            createdAt = sealCreatedAt,
+                            kind = SealEvent.KIND,
+                            tags = emptyArray(),
+                            content = encryptedRumor,
+                        )
+                        require(
+                            sealedRumorEvent.verify() && sealedRumorEvent.matchesSigningRequest(
+                                requestedPublicKey = signer.pubKey,
+                                requestedCreatedAt = sealCreatedAt,
+                                requestedKind = SealEvent.KIND,
+                                requestedTags = emptyArray(),
+                                requestedContent = encryptedRumor,
+                            )
+                        ) { "Signer returned a seal event that does not match the signing request" }
+                        logger.d("SealEvent: ${sealedRumorEvent.id}")
 
-                val shouldBeGiftWrapped: Boolean = welcomeEvent.keyPackageEventId()?.let { keyPackageEventId ->
-                    val marmotKeyPackage = database.marmotKeyPackageDao().getMarmotKeyPackageById(
-                        keyPackageEventId
-                    )
+                        val wrapCreatedAt = TimeUtils.randomWithTwoDays()
+                        val wrapExpiry = DisappearingMessages.wrapExpiration(rumorExpiry, current.createdAt.epochSeconds, wrapCreatedAt)
+                        val giftWrapEvent = wrapperSigner.signNormal<GiftWrapEvent>(
+                            createdAt = wrapCreatedAt,
+                            kind = GiftWrapEvent.KIND,
+                            tags = listOfNotNull(
+                                PTag.assemble(participant.participantPublicKey, participant.relayHint?.let { NormalizedRelayUrl(it) }),
+                                wrapExpiry?.let { arrayOf(DisappearingMessages.TAG, it.toString()) },
+                            ).toTypedArray(),
+                            content = wrapperSigner.nip44Encrypt(
+                                plaintext = sealedRumorEvent.toJson(),
+                                toPublicKey = participant.participantPublicKey
+                            )
+                        )
+                        logger.d("giftWrapEvent: id=${giftWrapEvent.id.take(8)}… kind=${giftWrapEvent.kind}")
 
-                    logger.i("MarmoteKeyPackage published by ${marmotKeyPackage?.publicKey}")
-
-                    marmotKeyPackage?.publicKey == participant.participantPublicKey
-                } ?: false
-
-                if (!shouldBeGiftWrapped) {
-                    logger.w("Participant ${participant.participantPublicKey} didn't publish key package for this welcome event")
-                    return@mapNotNull null
+                        PreparedGiftWrap(
+                            seal = sealedRumorEvent,
+                            wrap = giftWrapEvent,
+                            receiver = PTag(
+                                pubKey = participant.participantPublicKey,
+                                relayHint = participant.relayHint?.let { NormalizedRelayUrl(it) }
+                            ),
+                        )
+                    }
                 }
-            }
-
-            val wrapperSigner = NostrSignerSync(keyPair = KeyPair())
-            val giftWrapPayloadRumor = RumorAssembler.assembleRumor(
-                pubKey = signer.pubKey,
-                ev = EventTemplate(
-                    createdAt = giftWrapPayload.createdAt.epochSeconds,
-                    kind = giftWrapPayload.kind,
-                    tags = giftWrapPayload.tags,
-                    content = giftWrapPayload.content
-                )
-            )
-            logger.d("Seal ${giftWrapPayload.id} to ${participant.participantPublicKey}")
-            val encryptedRumor = signer.nip44Encrypt(
-                plaintext = giftWrapPayloadRumor.toJson(),
-                toPublicKey = participant.participantPublicKey,
-            )
-            val sealCreatedAt = TimeUtils.randomWithTwoDays()
-            val sealedRumorEvent: SealEvent = signer.sign(
-                createdAt = sealCreatedAt,
-                kind = SealEvent.KIND,
-                tags = emptyArray(),
-                content = encryptedRumor,
-            )
-            require(
-                sealedRumorEvent.verify() && sealedRumorEvent.matchesSigningRequest(
-                    requestedPublicKey = signer.pubKey,
-                    requestedCreatedAt = sealCreatedAt,
-                    requestedKind = SealEvent.KIND,
-                    requestedTags = emptyArray(),
-                    requestedContent = encryptedRumor,
-                )
-            ) { "Signer returned a seal event that does not match the signing request" }
-            logger.d("SealEvent: ${sealedRumorEvent.id}")
-
-            val wrapCreatedAt = TimeUtils.randomWithTwoDays()
-            val wrapExpiry = DisappearingMessages.wrapExpiration(rumorExpiry, giftWrapPayload.createdAt.epochSeconds, wrapCreatedAt)
-            val giftWrapEvent = wrapperSigner.signNormal<GiftWrapEvent>(
-                createdAt = wrapCreatedAt,
-                kind = GiftWrapEvent.KIND,
-                tags = listOfNotNull(
-                    PTag.assemble(participant.participantPublicKey, participant.relayHint?.let { NormalizedRelayUrl(it) }),
-                    wrapExpiry?.let { arrayOf(DisappearingMessages.TAG, it.toString()) },
-                ).toTypedArray(),
-                content = wrapperSigner.nip44Encrypt(
-                    plaintext = sealedRumorEvent.toJson(),
-                    toPublicKey = participant.participantPublicKey
-                )
-            )
-            logger.d("giftWrapEvent: id=${giftWrapEvent.id.take(8)}… kind=${giftWrapEvent.kind}")
-
-            PreparedGiftWrap(
-                seal = sealedRumorEvent,
-                wrap = giftWrapEvent,
-                receiver = PTag(
-                    pubKey = participant.participantPublicKey,
-                    relayHint = participant.relayHint?.let { NormalizedRelayUrl(it) }
-                ),
-            )
+            }.awaitAll()
         }
 
         database.withWriteTransaction {
-            prepared.forEach { output ->
-                database.nostrNip17Dao().persistAndBroadcastGiftWrap(
-                    giftWrapPayload = giftWrapPayload,
-                    sealedRumorEvent = output.seal,
-                    giftWrapEvent = output.wrap,
-                    receiverPublicKey = output.receiver,
-                )
+            val latest = database.giftWrapPayloadDao().getById(current.id)
+            if (latest == null || latest.giftWrapSealId != null) {
+                logger.d("Skipping persist for payload ${current.id}: already sealed or removed")
+            } else {
+                var payloadToPersist: GiftWrapPayload = latest
+                prepared.forEach { output ->
+                    database.nostrNip17Dao().persistAndBroadcastGiftWrap(
+                        giftWrapPayload = payloadToPersist,
+                        sealedRumorEvent = output.seal,
+                        giftWrapEvent = output.wrap,
+                        receiverPublicKey = output.receiver,
+                    )
+                    if (payloadToPersist.giftWrapSealId == null) {
+                        payloadToPersist = payloadToPersist.copy(giftWrapSealId = output.seal.id)
+                    }
+                }
             }
         }
+        return true
     }
 
     override suspend fun leaveChatRoom(
@@ -1438,5 +1470,6 @@ class DatabaseChatRepository(
 
     companion object {
         const val TAG = "DatabaseChatRepository"
+        private const val MAX_CONCURRENT_SEAL_RECIPIENTS = 3
     }
 }
