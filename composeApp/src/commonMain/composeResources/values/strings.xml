@@ -54,6 +54,10 @@
     <string name="create_the_admin_room">Create the admin room</string>
     <string name="agree_the_groups_signing_key">Agree the group's signing key</string>
     <string name="the_group_is_agreeing_what_the_admin_room">The group is agreeing what the admin room will sign with. It takes %1$s of %2$s members, and the request is in this chat.</string>
+    <string name="collecting_nonces_of">Collecting nonces: %1$d of %2$d</string>
+    <string name="collecting_signatures_of">Collecting signatures: %1$d of %2$d</string>
+    <string name="finishing_signing_key_agreement">Finishing signing key agreement…</string>
+    <string name="view_signing_request">View signing request</string>
     <string name="the_group_has_agreed_what_the_admin_room">The group has agreed what the admin room will sign with.</string>
     <string name="the_group_could_not_agree_what_the_admin">The group could not agree what the admin room will sign with. Ask again — a fresh request is the only safe way to retry.</string>
     <string name="before_the_room_exists_the_group_signs">Before the room exists, the group signs a statement of which key it will sign with. The room is then created already knowing it.</string>

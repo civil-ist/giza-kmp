@@ -46,6 +46,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -84,11 +85,13 @@ import mobi.giza.compose.ui.composable.widgets.profile.ProfileColor
 import mobi.giza.compose.ui.theme.GizaTheme
 import mobi.giza.compose.database.model.types.DkgApprovalStep
 import mobi.giza.compose.ui.composable.navigation.routes.DkgJoinApprovalRoute
+import mobi.giza.compose.ui.composable.navigation.routes.FrostSigningRoute
 import mobi.giza.compose.ui.composable.navigation.routes.SelectSubgroupAdminsRoute
 import mobi.giza.compose.ui.composable.navigation.routes.CreateSharedKeyRoute
 import mobi.giza.compose.ui.composable.navigation.routes.Route
 import mobi.giza.compose.ui.view.model.DkgRitualViewModel
 import mobi.giza.compose.ui.view.state.DkgRitualUIState
+import mobi.giza.compose.ui.view.state.KeyStateSigningProgress
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import mobi.giza.compose.database.model.FrostSigningSession
 import mobi.giza.compose.identity.Identity
@@ -121,6 +124,11 @@ import mobi.giza.compose.resources.the_group_could_not_agree_what_the_admin
 import mobi.giza.compose.resources.the_group_is_agreeing_what_the_admin_room
 import mobi.giza.compose.resources.agree_the_groups_signing_key
 import mobi.giza.compose.resources.before_the_room_exists_the_group_signs
+import mobi.giza.compose.resources.collecting_nonces_of
+import mobi.giza.compose.resources.collecting_signatures_of
+import mobi.giza.compose.resources.finishing_signing_key_agreement
+import mobi.giza.compose.resources.view_signing_request
+import mobi.giza.compose.resources.waiting_on
 import mobi.giza.compose.resources.try_again
 import mobi.giza.compose.resources.your_share_of_it_is_on_this_device_only_your
 import mobi.giza.compose.resources.of
@@ -308,6 +316,7 @@ fun DkgRitualScreen(
                                 isActionPending = isActionPending,
                                 adminGroupBlockedOn = dkgRitualUIState.adminGroupBlockedOn,
                                 keyStateSession = dkgRitualUIState.keyStateSession,
+                                keyStateSigningProgress = dkgRitualUIState.keyStateSigningProgress,
                                 isKeyStateSigned = dkgRitualUIState.isKeyStateSigned,
                                 isRoomCreated = dkgRitualUIState.isRoomCreated,
                                 parentChatRoomId = dkgRitualUIState.parentChatRoomId,
@@ -315,6 +324,15 @@ fun DkgRitualScreen(
                                 certificateSession = dkgRitualUIState.certificateSession,
                                 onProposeBirthCertificate = dkgRitualViewModel::proposeBirthCertificate,
                                 onProposeKeyState = dkgRitualViewModel::proposeKeyState,
+                                onOpenSigningSession = { signingSession ->
+                                    onNavigateToRoute(
+                                        FrostSigningRoute(
+                                            activeUserPublicKey = activeUserPublicKey,
+                                            chatRoomId = signingSession.chatRoomId,
+                                            sessionId = signingSession.id,
+                                        )
+                                    )
+                                },
                                 onCreateAdminGroup = {
                                     dkgRitualViewModel.createAdminGroup(onNavigateToRoute)
                                 }
@@ -494,6 +512,8 @@ internal fun RitualProgress(
     onProposeBirthCertificate: () -> Unit,
     onProposeKeyState: () -> Unit,
     onCreateAdminGroup: () -> Unit,
+    keyStateSigningProgress: KeyStateSigningProgress? = null,
+    onOpenSigningSession: (FrostSigningSession) -> Unit = {},
 ) {
     val stage = session.stage
     val hostKeyCount = hostKeyParticipants.size
@@ -725,6 +745,7 @@ internal fun RitualProgress(
                 }
 
                 val keyStateFailed = keyStateSession?.stage == FrostSigningStage.FAILED
+                val keyStateActive = keyStateSession != null && !keyStateFailed && !isKeyStateSigned
 
                 when {
                     isKeyStateSigned -> Row(
@@ -744,19 +765,93 @@ internal fun RitualProgress(
                         color = MaterialTheme.colorScheme.error
                     )
 
-                    keyStateSession != null -> Text(
-                        text = stringResource(
-                            Res.string.the_group_is_agreeing_what_the_admin_room,
-                            keyStateSession.threshold,
-                            keyStateSession.participantCount
-                        ),
-                        style = MaterialTheme.typography.labelMedium
-                    )
+                    keyStateSession != null -> Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.space100)
+                    ) {
+                        Text(
+                            text = stringResource(
+                                Res.string.the_group_is_agreeing_what_the_admin_room,
+                                keyStateSession.threshold,
+                                keyStateSession.participantCount
+                            ),
+                            style = MaterialTheme.typography.labelMedium
+                        )
+
+                        when (keyStateSession.stage) {
+                            FrostSigningStage.COLLECTING_NONCES -> {
+                                val count = (keyStateSigningProgress?.offeredNonce?.size ?: 0)
+                                    .coerceAtMost(keyStateSession.threshold)
+                                Text(
+                                    text = stringResource(Res.string.collecting_nonces_of, count, keyStateSession.threshold),
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                                LinearProgressIndicator(
+                                    progress = {
+                                        if (keyStateSession.threshold == 0) 0f else count.toFloat() / keyStateSession.threshold.toFloat()
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+
+                            FrostSigningStage.COLLECTING_PARTIAL_SIGNATURES -> {
+                                val count = (keyStateSigningProgress?.signed?.size ?: 0)
+                                    .coerceAtMost(keyStateSession.threshold)
+                                Text(
+                                    text = stringResource(Res.string.collecting_signatures_of, count, keyStateSession.threshold),
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                                LinearProgressIndicator(
+                                    progress = {
+                                        if (keyStateSession.threshold == 0) 0f else count.toFloat() / keyStateSession.threshold.toFloat()
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+
+                            FrostSigningStage.COMPLETE -> {
+                                Text(
+                                    text = stringResource(Res.string.finishing_signing_key_agreement),
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                            }
+
+                            FrostSigningStage.FAILED -> Unit
+                        }
+
+                        if (
+                            keyStateSigningProgress != null &&
+                            keyStateSigningProgress.waitingOn.isNotEmpty() &&
+                            keyStateSession.stage != FrostSigningStage.COMPLETE
+                        ) {
+                            val pendingNames = keyStateSigningProgress.waitingOn
+                                .sorted()
+                                .map { it.memberName(members, activeUserPublicKey) }
+                            Text(
+                                text = stringResource(Res.string.waiting_on, pendingNames.joinToString(", ")),
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                        }
+                    }
 
                     else -> Text(
                         text = stringResource(Res.string.before_the_room_exists_the_group_signs),
                         style = MaterialTheme.typography.labelMedium
                     )
+                }
+
+                // Every member can inspect or answer an active signing-key agreement session
+                // directly from the ceremony card instead of seeing a dead disabled button.
+                if (!isRoomCreated && keyStateActive && keyStateSession != null) {
+                    OutlinedButton(
+                        onClick = { onOpenSigningSession(keyStateSession) },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Default.Key, contentDescription = Decorative)
+                        Spacer(modifier = Modifier.width(MaterialTheme.spacing.space100))
+                        Text(text = stringResource(Res.string.view_signing_request))
+                    }
                 }
 
                 // The coordinator's device makes the room on its own once the group
@@ -817,13 +912,12 @@ internal fun RitualProgress(
                                 )
                             }
                         }
-                    } else {
-                        // Offered again after a failure, and only then: a
-                        // retry has to be a *new* session, never the same one
-                        // resumed, because that session's nonce seeds have
-                        // already been published against an aggregate.
-                        // `propose` mints a fresh one every time, so tapping
-                        // this is the safe retry by construction.
+                    } else if (!keyStateActive) {
+                        // Offered again after a failure, and only when no active session
+                        // is running: a retry has to be a *new* session, never the same
+                        // one resumed, because that session's nonce seeds have already been
+                        // published against an aggregate. `propose` mints a fresh one
+                        // every time, so tapping this is the safe retry by construction.
                         Button(
                             onClick = { onProposeKeyState() },
                             // A subgroup's key state carries the certificate and

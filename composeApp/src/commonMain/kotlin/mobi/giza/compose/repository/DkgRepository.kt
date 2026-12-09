@@ -2,6 +2,7 @@ package mobi.giza.compose.repository
 
 import mobi.giza.compose.database.model.DkgParticipantMessage
 import mobi.giza.compose.database.model.DkgSession
+import mobi.giza.compose.database.model.FrostSignerMessage
 import mobi.giza.compose.database.model.FrostSigningSession
 import mobi.giza.compose.database.model.GroupKeyState
 import mobi.giza.compose.database.model.GroupSignedEvent
@@ -137,6 +138,12 @@ interface DkgRepository {
      * subgroup's key state is one session among however many the room is running.
      */
     fun observeSigningSessions(chatRoomId: String): Flow<List<LocalFrostSigningSession>>
+
+    /** Live signing messages (`NONCE`, `PARTIAL_SIGNATURE`, `DECLINE`) for one signing session. */
+    fun observeSigningMessages(sessionId: String): Flow<List<FrostSignerMessage>> = flowOf(emptyList())
+
+    /** Share holders [session] is still waiting on at its current stage. */
+    suspend fun signingMembersOwing(session: FrostSigningSession): Set<HexKey> = emptySet()
 
     /**
      * The key state the group has signed for the admin room this room's
