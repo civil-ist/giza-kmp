@@ -255,6 +255,18 @@ android {
         versionCode = 1
         versionName = "0.1.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        val dmRelays = providers.gradleProperty("giza.dmRelays")
+            .orElse(providers.environmentVariable("GIZA_DM_RELAYS"))
+            .orElse("")
+            .get()
+            .trim()
+        val escapedDmRelays = dmRelays
+            .replace("\\", "\\\\")
+            .replace("\"", "\\\"")
+            .replace("\r", "")
+            .replace("\n", "")
+        buildConfigField("String", "GIZA_DM_RELAYS", "\"$escapedDmRelays\"")
     }
     // The upload key, from outside the repository: gradle properties (~/.gradle/gradle.properties,
     // or -P on the command line) or the environment, under the names below. Without them a

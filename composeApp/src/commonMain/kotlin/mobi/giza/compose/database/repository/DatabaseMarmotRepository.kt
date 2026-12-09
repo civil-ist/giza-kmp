@@ -229,6 +229,32 @@ class DatabaseMarmotRepository(
         )
     }
 
+    override suspend fun ensureActiveKeyPackageBroadcasts(
+        publicKey: HexKey,
+        targetRelays: List<String>,
+    ): Int {
+        if (targetRelays.isEmpty()) return 0
+
+        val activeBundles = database.marmotKeyPackageBundleDao()
+            .getAllMarmotKeyPackageBundles(publicKey)
+            .filter { !it.consumed && !it.rotated && it.profileOrLegacy in MarmotProfile.PUBLISHED }
+        if (activeBundles.isEmpty()) return 0
+
+        var totalEnqueued = 0
+        for (bundle in activeBundles) {
+            val signedEvent = database.nostrEventDao().getNostrEventById(bundle.id) ?: continue
+            if (signedEvent.kind != KeyPackageEvent.KIND || !signedEvent.pubKey.equals(publicKey, ignoreCase = true)) {
+                continue
+            }
+            totalEnqueued += database.nostrDao().enqueueMissingBroadcastRequests(
+                nostrEventId = signedEvent.id,
+                unsignedNostrEventId = signedEvent.unsignedNostrEventId,
+                targetRelays = targetRelays,
+            )
+        }
+        return totalEnqueued
+    }
+
     companion object {
         private const val TAG = "DatabaseMarmotRepository"
 

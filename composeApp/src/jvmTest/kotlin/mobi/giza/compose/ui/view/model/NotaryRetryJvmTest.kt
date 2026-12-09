@@ -377,4 +377,63 @@ class NotaryRetryJvmTest {
             )
         }
     }
+
+    @Test
+    fun `active KeyPackage bundle on startup triggers broadcast backfill onto current DM relays`() = runTest {
+        val signer = ScriptedSigner(NostrSignerInternal(keyPair))
+        val activeBundle = MarmotKeyPackageBundle(
+            id = "kp-event-1",
+            publicKey = pubKey,
+            tlsEncodedMarmotKeyPackage = ByteArray(16) { 1 },
+            ncryptsecInitPrivateKey = "01",
+            ncryptsecEncryptionPrivateKey = "02",
+            ncryptsecSignaturePrivateKey = "03",
+            profile = MarmotProfile.CURRENT.wireName,
+            dTag = "slot-1",
+        )
+        val backfillCalls = mutableListOf<Pair<HexKey, List<String>>>()
+
+        val nostrRepo = object : NostrRepository by NostrRepository.NO_OP_NOSTR_REPOSITORY {
+            override suspend fun observeUnsignedNostrEvents(publicKey: HexKey): Flow<List<UnsignedNostrEvent>> = emptyFlow()
+            override suspend fun getNostrEvent(publicKey: HexKey, kind: Int): NostrEvent? = null
+        }
+        val chatRepo = object : ChatRepository by ChatRepository.NO_OP_CHAT_REPOSITORY {
+            override suspend fun observeUnsealedGiftWrapPayloads(publicKey: HexKey): Flow<List<GiftWrapPayload>> = emptyFlow()
+        }
+        val marmotRepo = object : MarmotRepository by MarmotRepository.NO_OP_MARMOT_KEY_PACKAGE_BUNDLE {
+            override suspend fun observeUnprocessedMarmotInnerEvents(publicKey: HexKey): Flow<List<MarmotInnerEvent>> = emptyFlow()
+            override suspend fun observeActiveMarmotKeyPackageBundles(publicKey: HexKey): Flow<List<MarmotKeyPackageBundle>> =
+                MutableStateFlow(listOf(activeBundle))
+            override suspend fun ensureActiveKeyPackageBroadcasts(
+                publicKey: HexKey,
+                targetRelays: List<String>,
+            ): Int {
+                backfillCalls += publicKey to targetRelays
+                return targetRelays.size
+            }
+        }
+
+        val notaryScope = CoroutineScope(coroutineContext + Job())
+        try {
+            NotaryViewModel(
+                activeIdentityStateFlow = MutableStateFlow(remoteIdentity(signer)),
+                nostrRepository = nostrRepo,
+                chatRepository = chatRepo,
+                marmotRepository = marmotRepo,
+                scope = notaryScope,
+                initialKeyPackageDelay = Duration.ZERO,
+                elapsedMillis = { testScheduler.currentTime },
+            )
+
+            runCurrent()
+            assertEquals(1, backfillCalls.size)
+            assertEquals(pubKey, backfillCalls.single().first)
+            assertEquals(
+                mobi.giza.compose.nostr.Relays.DefaultDMRelayList.map { it.url },
+                backfillCalls.single().second,
+            )
+        } finally {
+            notaryScope.cancel()
+        }
+    }
 }

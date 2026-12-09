@@ -8,6 +8,7 @@ import co.touchlab.kermit.Logger
 import com.vitorpamplona.marmot.mip00KeyPackages.KeyPackageFetcher
 import com.vitorpamplona.quartz.marmot.mip00KeyPackages.KeyPackageEvent
 import com.vitorpamplona.quartz.nip01Core.core.Event
+import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.core.toHexKey
 import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
 import com.vitorpamplona.quartz.nip01Core.crypto.verify
@@ -119,6 +120,7 @@ class NotaryViewModel(
                         launch { observeUnsealedGiftWrapPayloads(signer) }
                         launch { observeUnprocessedMarmotInnerEvents(signer) }
                         launch { observeActiveMarmotKeyPackageBundles(signer) }
+                        launch { backfillActiveKeyPackageBroadcasts(signer.pubKey) }
                     }
                 }
         }
@@ -139,10 +141,15 @@ class NotaryViewModel(
      * peer still on the MIP-era path keeps finding us on the relays it always did.
      */
     private suspend fun publishRelaysFor(event: Event): List<String> {
-        val defaults = mobi.giza.compose.nostr.Relays.DefaultDMRelayList
-        if (event.kind != KeyPackageEvent.KIND) return defaults.map { it.url }
+        if (event.kind != KeyPackageEvent.KIND) {
+            return mobi.giza.compose.nostr.Relays.DefaultDMRelayList.map { it.url }
+        }
+        return keyPackagePublishRelaysFor(event.pubKey)
+    }
 
-        val outbox = nostrRepository.getNostrEvent(event.pubKey, AdvertisedRelayListEvent.KIND)
+    private suspend fun keyPackagePublishRelaysFor(publicKey: HexKey): List<String> {
+        val defaults = mobi.giza.compose.nostr.Relays.DefaultDMRelayList
+        val outbox = nostrRepository.getNostrEvent(publicKey, AdvertisedRelayListEvent.KIND)
             ?.let { SignInSync.writeRelaysOf(it.tags, alreadyAsked = emptyList()) }
             .orEmpty()
 
@@ -466,6 +473,36 @@ class NotaryViewModel(
                 )
             }
         }
+    }
+
+    /**
+     * Re-queues already-signed active KeyPackages onto any newly configured default DM or NIP-65
+     * outbox relay that has no prior broadcast request (e.g., when a device upgrades into a new
+     * `GIZA_DM_RELAYS` build with an existing active bundle).
+     */
+    private suspend fun backfillActiveKeyPackageBroadcasts(publicKey: HexKey) {
+        marmotRepository.observeActiveMarmotKeyPackageBundles(publicKey)
+            .map { bundles ->
+                bundles.filter { it.profileOrLegacy in MarmotProfile.PUBLISHED }.map { it.id }.toSet()
+            }
+            .distinctUntilChanged()
+            .collect { activeIds ->
+                if (activeIds.isEmpty()) return@collect
+                try {
+                    val targetRelays = keyPackagePublishRelaysFor(publicKey)
+                    val enqueued = marmotRepository.ensureActiveKeyPackageBroadcasts(
+                        publicKey = publicKey,
+                        targetRelays = targetRelays,
+                    )
+                    if (enqueued > 0) {
+                        logger.i { "Backfilled $enqueued KeyPackage broadcast(s) onto $targetRelays for ${publicKey.take(8)}…" }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    logger.w(e) { "Failed to backfill KeyPackage broadcasts for ${publicKey.take(8)}…" }
+                }
+            }
     }
 
 }
