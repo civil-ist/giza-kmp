@@ -15,6 +15,7 @@ import mobi.giza.compose.database.model.FrostSigningSession
 import mobi.giza.compose.database.model.intermdiate.FrostSignerTally
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
 import mobi.giza.compose.database.model.intermdiate.LocalFrostSigningSession
+import mobi.giza.compose.database.model.types.ShareStanding
 import mobi.giza.compose.managers.ConfederationRefusal
 import mobi.giza.compose.managers.FrostSigningManager
 import mobi.giza.compose.nostr.dkg.DkgRitualEvents
@@ -78,12 +79,21 @@ class DatabaseFrostSigningRepository(
     override fun observeMessages(sessionId: String): Flow<List<FrostSignerMessage>> =
         database.frostSigningSessionDao().observeMessages(sessionId)
 
-    override fun observeShareHolders(dkgSessionId: String): Flow<Set<HexKey>> =
-        database.dkgSessionDao().observeMessages(dkgSessionId).map { messages ->
-            messages
-                .filter { it.kind == DkgRitualEvents.HOST_KEY }
-                .map { it.participantPublicKey }
-                .toSet()
+    override fun observeShareHolders(dkgSessionId: String, generation: Int?): Flow<Set<HexKey>> =
+        if (generation != null && generation > 0) {
+            database.keyShareDao().observeMembers(dkgSessionId, generation).map { members ->
+                members
+                    .filter { it.standing == ShareStanding.LIVE }
+                    .map { it.memberPublicKey }
+                    .toSet()
+            }
+        } else {
+            database.dkgSessionDao().observeMessages(dkgSessionId).map { messages ->
+                messages
+                    .filter { it.kind == DkgRitualEvents.HOST_KEY }
+                    .map { it.participantPublicKey }
+                    .toSet()
+            }
         }
 
     override fun observeItems(sessionId: String): Flow<List<FrostSigningItem>> =
