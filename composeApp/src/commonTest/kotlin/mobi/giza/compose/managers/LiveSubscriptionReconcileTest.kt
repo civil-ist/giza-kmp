@@ -34,6 +34,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 import kotlin.time.Duration
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
@@ -272,6 +273,63 @@ class LiveSubscriptionReconcileTest {
             transport.opened.count { it.reqCommand.subId == GIFT_WRAP_SUB_ID },
             "the subscription should come back once the relay has had its breathing room",
         )
+
+        running.cancelAndJoin()
+    }
+
+    @Test
+    fun `auth-required CLOSED reopens after 500ms first and backs off on repeated auth failures`() = runTest {
+        val transport = FakeTransport()
+        val running = start(transport, MutableStateFlow(emptyList()))
+        settle()
+
+        // 1st auth-required CLOSED -> 500ms retry
+        transport.opened.last { it.reqCommand.subId == GIFT_WRAP_SUB_ID }.messages.emit(
+            NostrIncomingMessage.ClosedMessage(
+                subscriptionId = GIFT_WRAP_SUB_ID,
+                message = "auth-required: authenticate to read kind 1059",
+            )
+        )
+        settle(400.milliseconds)
+        assertEquals(1, transport.opened.count { it.reqCommand.subId == GIFT_WRAP_SUB_ID })
+        settle(200.milliseconds)
+        assertEquals(2, transport.opened.count { it.reqCommand.subId == GIFT_WRAP_SUB_ID })
+
+        // 2nd consecutive auth-required CLOSED -> 2s retry
+        transport.opened.last { it.reqCommand.subId == GIFT_WRAP_SUB_ID }.messages.emit(
+            NostrIncomingMessage.ClosedMessage(
+                subscriptionId = GIFT_WRAP_SUB_ID,
+                message = "auth-required: authenticate to read kind 1059",
+            )
+        )
+        settle(1900.milliseconds)
+        assertEquals(2, transport.opened.count { it.reqCommand.subId == GIFT_WRAP_SUB_ID })
+        settle(200.milliseconds)
+        assertEquals(3, transport.opened.count { it.reqCommand.subId == GIFT_WRAP_SUB_ID })
+
+        // 3rd consecutive auth-required CLOSED -> escalates to 10s exponential backoff
+        transport.opened.last { it.reqCommand.subId == GIFT_WRAP_SUB_ID }.messages.emit(
+            NostrIncomingMessage.ClosedMessage(
+                subscriptionId = GIFT_WRAP_SUB_ID,
+                message = "auth-required: authenticate to read kind 1059",
+            )
+        )
+        settle(9.seconds)
+        assertEquals(3, transport.opened.count { it.reqCommand.subId == GIFT_WRAP_SUB_ID })
+        settle(2.seconds)
+        assertEquals(4, transport.opened.count { it.reqCommand.subId == GIFT_WRAP_SUB_ID })
+
+        // Reaching EOSE resets auth-required fast retry budget back to 500ms.
+        val fourth = transport.opened.last { it.reqCommand.subId == GIFT_WRAP_SUB_ID }
+        fourth.messages.emit(NostrIncomingMessage.EoseMessage(subscriptionId = GIFT_WRAP_SUB_ID))
+        fourth.messages.emit(
+            NostrIncomingMessage.ClosedMessage(
+                subscriptionId = GIFT_WRAP_SUB_ID,
+                message = "auth-required: session expired",
+            )
+        )
+        settle(600.milliseconds)
+        assertEquals(5, transport.opened.count { it.reqCommand.subId == GIFT_WRAP_SUB_ID })
 
         running.cancelAndJoin()
     }

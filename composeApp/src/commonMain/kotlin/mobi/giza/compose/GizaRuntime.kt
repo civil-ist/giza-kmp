@@ -4,15 +4,19 @@ import mobi.giza.compose.managers.DisappearingMessageSweeper
 import mobi.giza.compose.managers.ProtocolRetention
 import co.touchlab.kermit.Logger
 import fr.acinq.phoenix.PhoenixGlobal
+import kotlin.concurrent.atomics.AtomicLong
 import kotlin.concurrent.atomics.AtomicReference
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
+import kotlin.concurrent.atomics.incrementAndFetch
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlin.time.Duration
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
@@ -235,33 +239,18 @@ class GizaRuntime(
         )
     }
 
-    private var graceJob: Job? = null
+    private val backgroundGrace = BackgroundGraceCoordinator(scope = ioScope)
 
     /**
      * The app left the screen. Where the platform grants a moment (iOS), the connections are held
      * for it, inside a background task, so what was queued can still be sent. Phase 8.
      */
     fun enteredBackground() {
-        AppLifecycle.enteredBackground()
-        if (platformBackgroundGrace <= Duration.ZERO) return
-        graceJob?.cancel()
-        graceJob = ioScope.launch {
-            inPlatformBackgroundTask("giza-grace") {
-                AppLifecycle.keepConnected(AppLifecycle.KEEP_GRACE)
-                try {
-                    delay(platformBackgroundGrace)
-                } finally {
-                    AppLifecycle.release(AppLifecycle.KEEP_GRACE)
-                }
-            }
-        }
+        backgroundGrace.enteredBackground()
     }
 
     fun enteredForeground() {
-        graceJob?.cancel()
-        graceJob = null
-        AppLifecycle.release(AppLifecycle.KEEP_GRACE)
-        AppLifecycle.enteredForeground()
+        backgroundGrace.enteredForeground()
     }
 
     companion object {
@@ -275,6 +264,65 @@ class GizaRuntime(
 
         /** The runtime, made by [create] if nothing has made it yet. [create] runs at most once. */
         fun getOrCreate(create: () -> GizaRuntime): GizaRuntime = instance.getOrCreate(create)
+    }
+}
+
+/**
+ * Coordinates [AppLifecycle.KEEP_GRACE] across background/foreground transitions without flaking
+ * [AppLifecycle.holdConnections] to `false` between visibility changes and grace acquisition, and
+ * without allowing an older cancelled grace job to release a newer grace hold.
+ */
+@OptIn(ExperimentalAtomicApi::class)
+internal class BackgroundGraceCoordinator(
+    private val scope: CoroutineScope,
+    private val graceDuration: () -> Duration = { platformBackgroundGrace },
+    private val runInBackgroundTask: suspend (String, suspend () -> Unit) -> Unit = { name, block ->
+        inPlatformBackgroundTask(name, block)
+    },
+    private val keepConnected: (String) -> Unit = AppLifecycle::keepConnected,
+    private val releaseConnected: (String) -> Unit = AppLifecycle::release,
+    private val markBackground: () -> Unit = AppLifecycle::enteredBackground,
+    private val markForeground: () -> Unit = AppLifecycle::enteredForeground,
+) {
+    private val generation = AtomicLong(0L)
+    private var graceJob: Job? = null
+
+    fun enteredBackground() {
+        val grace = graceDuration()
+        if (grace <= Duration.ZERO) {
+            markBackground()
+            return
+        }
+
+        val myGeneration = generation.incrementAndFetch()
+        // Acquire KEEP_GRACE BEFORE dropping visibility so holdConnections stays continuously
+        // true rather than flapping true -> false -> true and cancelling/reopening live subs.
+        keepConnected(AppLifecycle.KEEP_GRACE)
+        markBackground()
+        graceJob?.cancel()
+        graceJob = scope.launch {
+            try {
+                runInBackgroundTask("giza-grace") {
+                    delay(grace)
+                }
+            } finally {
+                withContext(NonCancellable) {
+                    if (generation.load() == myGeneration) {
+                        releaseConnected(AppLifecycle.KEEP_GRACE)
+                    }
+                }
+            }
+        }
+    }
+
+    fun enteredForeground() {
+        generation.incrementAndFetch()
+        // Mark visible BEFORE cancelling graceJob or releasing KEEP_GRACE so returning during
+        // the grace window keeps holdConnections continuously true.
+        markForeground()
+        graceJob?.cancel()
+        graceJob = null
+        releaseConnected(AppLifecycle.KEEP_GRACE)
     }
 }
 

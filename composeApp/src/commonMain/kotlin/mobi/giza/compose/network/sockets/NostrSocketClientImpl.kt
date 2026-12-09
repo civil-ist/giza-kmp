@@ -24,6 +24,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -60,6 +61,7 @@ internal class NostrSocketClientImpl(
     private val inboundByteBudget: RelayInboundByteBudget = RelayInboundByteBudget.shared,
     inboundDispatchContext: CoroutineContext = Dispatchers.IO,
     private val inboundBudgetAcquireTimeout: Duration? = DEFAULT_INBOUND_BUDGET_ACQUIRE_TIMEOUT,
+    private val connectTimeout: Duration = DEFAULT_CONNECT_TIMEOUT,
 ) : NostrSocketClient {
 
     val logger = Logger.withTag("NostrSocketClientImpl")
@@ -85,6 +87,9 @@ internal class NostrSocketClientImpl(
          * this socket's WebSocket read loop (and ping/pong/close handling).
          */
         internal val DEFAULT_INBOUND_BUDGET_ACQUIRE_TIMEOUT: Duration = 5.seconds
+
+        /** Maximum time [openSession] waits for a WebSocket handshake before failing closed. */
+        internal val DEFAULT_CONNECT_TIMEOUT: Duration = 10.seconds
 
         /** Above this character length, log a compact summary rather than allocating chunked log strings. */
         private const val MAX_LOGGED_FRAME_CHARS: Int = 64_000
@@ -441,7 +446,40 @@ internal class NostrSocketClientImpl(
         return try {
             val sessionEpoch = ++connectionEpoch
             val opener = sessionOpenerForTest ?: { url -> httpClient.webSocketSession(urlString = url) }
-            val opened = opener(socketUrl)
+            val openAttemptJob = currentCoroutineContext().job
+            // 0 = connecting, 1 = opener returned, 2 = connect timeout fired
+            val openState = AtomicInt(0)
+            val watchdogJob = scope.launch {
+                delay(connectTimeout)
+                if (openState.compareAndSet(0, 2)) {
+                    openAttemptJob.cancel(
+                        CancellationException("Timed out connecting to $socketUrl after $connectTimeout")
+                    )
+                }
+            }
+            val opened = try {
+                opener(socketUrl)
+            } catch (error: CancellationException) {
+                watchdogJob.cancel()
+                if (openState.load() == 2 && !retiredByPool && !closedByClient) {
+                    throw mobi.giza.compose.exceptions.NetworkException(
+                        message = "Timed out connecting to $socketUrl after $connectTimeout",
+                        cause = error,
+                    )
+                }
+                throw error
+            }
+            val wonOpen = openState.compareAndSet(0, 1)
+            watchdogJob.cancel()
+            if (!wonOpen && !retiredByPool && !closedByClient) {
+                withContext(NonCancellable) {
+                    closeSessionBounded(opened, "Connect timed out.")
+                    opened.cancel(CancellationException("Timed out connecting to $socketUrl after $connectTimeout"))
+                }
+                throw mobi.giza.compose.exceptions.NetworkException(
+                    "Timed out connecting to $socketUrl after $connectTimeout"
+                )
+            }
             // Recheck retirement/closure immediately after the suspending opener returns so a
             // relay removed while connecting can never install a session or fire onOpened (M3).
             if (retiredByPool || closedByClient) {

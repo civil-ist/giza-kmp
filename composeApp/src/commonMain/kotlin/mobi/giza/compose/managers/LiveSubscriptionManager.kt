@@ -182,11 +182,18 @@ class LiveSubscriptionManager(
          */
         private val GROUP_CHANGE_DEBOUNCE = 500.milliseconds
 
+        private val INITIAL_AUTH_REQUIRED_REOPEN_DELAY = 500.milliseconds
+
+        private val SECOND_AUTH_REQUIRED_REOPEN_DELAY = 2.seconds
+
         private val INITIAL_REOPEN_DELAY = 5.seconds
 
         private val INITIAL_RATE_LIMITED_REOPEN_DELAY = 60.seconds
 
         private val MAX_REOPEN_DELAY = 5.minutes
+
+        internal fun isRelayAuthRequired(reason: String?): Boolean =
+            reason?.contains("auth-required", ignoreCase = true) == true
 
 /**
          * Every gift wrap addressed to us: direct messages, and the Marmot Welcome events
@@ -716,6 +723,7 @@ class LiveSubscriptionManager(
         onEvent: (suspend (NostrEvent, String) -> Unit)? = null,
     ) {
         var reopenDelay = INITIAL_REOPEN_DELAY
+        var authRequiredAttempts = 0
 
         try {
             while (currentCoroutineContext().isActive) {
@@ -744,24 +752,38 @@ class LiveSubscriptionManager(
 
                 // A subscription that got as far as EOSE was working. Whatever ended it is a
                 // new problem, not a continuing one, so it does not inherit the old backoff.
-                if (end.reachedEose) reopenDelay = INITIAL_REOPEN_DELAY
+                if (end.reachedEose) {
+                    reopenDelay = INITIAL_REOPEN_DELAY
+                    authRequiredAttempts = 0
+                } else if (!isRelayAuthRequired(end.reason)) {
+                    authRequiredAttempts = 0
+                }
 
-                reopenDelay = if (isRelayBackPressure(end.reason)) {
+                val waitDelay = if (isRelayBackPressure(end.reason)) {
                     // Answering "you have too many subscriptions" by opening another one
                     // promptly is how one refusal becomes a flood of them; start well past
                     // a plain failure's delay and double up to the ceiling if it persists.
                     logger.w("$relayUrl is rate limiting $subId; backing off")
-                    if (reopenDelay < INITIAL_RATE_LIMITED_REOPEN_DELAY) {
+                    reopenDelay = if (reopenDelay < INITIAL_RATE_LIMITED_REOPEN_DELAY) {
                         INITIAL_RATE_LIMITED_REOPEN_DELAY
                     } else {
                         minOf(reopenDelay * 2, MAX_REOPEN_DELAY)
                     }
+                    reopenDelay
+                } else if (isRelayAuthRequired(end.reason) && authRequiredAttempts < 2) {
+                    authRequiredAttempts++
+                    if (authRequiredAttempts == 1) {
+                        INITIAL_AUTH_REQUIRED_REOPEN_DELAY
+                    } else {
+                        SECOND_AUTH_REQUIRED_REOPEN_DELAY
+                    }
                 } else {
-                    minOf(reopenDelay * 2, MAX_REOPEN_DELAY)
+                    reopenDelay = minOf(reopenDelay * 2, MAX_REOPEN_DELAY)
+                    reopenDelay
                 }
 
-                logger.w("Re-opening $subId on $relayUrl in $reopenDelay (ended: ${end.reason})")
-                delay(reopenDelay)
+                logger.w("Re-opening $subId on $relayUrl in $waitDelay (ended: ${end.reason})")
+                delay(waitDelay)
             }
         } finally {
             // NonCancellable so a cancelled manager still releases the retained REQ, which is

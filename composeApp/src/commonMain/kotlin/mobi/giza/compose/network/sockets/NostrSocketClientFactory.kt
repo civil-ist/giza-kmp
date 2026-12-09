@@ -1,6 +1,7 @@
 package mobi.giza.compose.network.sockets
 
 import io.ktor.client.HttpClient
+import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.websocket.WebSockets
 import io.ktor.serialization.kotlinx.KotlinxWebsocketSerializationConverter
 import io.ktor.websocket.ChannelOverflow
@@ -9,6 +10,7 @@ import mobi.giza.compose.network.platformHttpClientEngineFactory
 
 internal const val MAX_WEBSOCKET_INCOMING_QUEUE = 1
 internal const val MAX_WEBSOCKET_OUTGOING_QUEUE = 16
+internal const val WEBSOCKET_CONNECT_TIMEOUT_MS: Long = 10_000L
 
 internal fun configureSocketsWebSockets(config: WebSockets.Config) {
     config.contentConverter = KotlinxWebsocketSerializationConverter(Json {
@@ -31,6 +33,9 @@ internal fun configureSocketsWebSockets(config: WebSockets.Config) {
 
 internal val defaultSocketsHttpClient by lazy {
     HttpClient(platformHttpClientEngineFactory()) {
+        install(HttpTimeout) {
+            connectTimeoutMillis = WEBSOCKET_CONNECT_TIMEOUT_MS
+        }
         install(WebSockets) {
             configureSocketsWebSockets(this)
         }

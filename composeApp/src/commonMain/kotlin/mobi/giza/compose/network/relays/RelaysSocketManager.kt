@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import mobi.giza.compose.nostr.normalizedRelayComparisonKey
 
 
 /**
@@ -46,9 +47,11 @@ class RelaysSocketManager(
     )
 
     /**
-     * Logical relayPool
+     * Active identity's user relays; replaced atomically under [relayPoolsMutex] so cold
+     * publish flows snapshot a consistent immutable set before collection.
      */
-    private val userRelays = mutableSetOf<mobi.giza.compose.network.dto.RelayDTO>()
+    @kotlin.concurrent.Volatile
+    private var userRelays: Set<mobi.giza.compose.network.dto.RelayDTO> = emptySet()
 
     val userRelayPoolStatus = relayPool.relayPoolStatus
 
@@ -92,31 +95,50 @@ class RelaysSocketManager(
 
     private suspend fun updateRelayPools(regularRelays: List<mobi.giza.compose.network.dto.RelayDTO>?) {
         relayPoolsMutex.withLock {
-            val userRelaysChanged = relayPool.relays != regularRelays
-            if (userRelaysChanged && !regularRelays.isNullOrEmpty()) {
-                relayPool.changeRelays(relays = regularRelays)
+            if (regularRelays.isNullOrEmpty()) return
+
+            val nextUserRelays = regularRelays
+                .filter { normalizedRelayComparisonKey(it.url).isNotEmpty() }
+                .distinctBy { normalizedRelayComparisonKey(it.url) }
+            if (nextUserRelays.isEmpty()) return
+
+            val nextSet = nextUserRelays.toSet()
+            val nextKeys = nextUserRelays.mapTo(HashSet(nextUserRelays.size)) {
+                normalizedRelayComparisonKey(it.url)
             }
+            val currentUserRelays = userRelays
+            val currentKeys = currentUserRelays.mapTo(HashSet(currentUserRelays.size)) {
+                normalizedRelayComparisonKey(it.url)
+            }
+            if (nextKeys == currentKeys) {
+                userRelays = nextSet
+                return
+            }
+
+            val removedUserRelays = currentUserRelays.filterTo(HashSet()) {
+                normalizedRelayComparisonKey(it.url) !in nextKeys
+            }
+            if (removedUserRelays.isNotEmpty()) {
+                relayPool.removeUnpinnedRelays(removedUserRelays)
+            }
+            relayPool.addRelaysIfMissing(nextSet)
+            userRelays = nextSet
         }
     }
 
     private suspend fun clearRelayPools() =
         relayPoolsMutex.withLock {
+            userRelays = emptySet()
             relayPool.closePool()
         }
 
     @Throws(mobi.giza.compose.exceptions.NostrPublishException::class, kotlin.coroutines.cancellation.CancellationException::class)
     suspend fun publishEvent(nostrEvent: mobi.giza.compose.database.model.NostrEvent): Flow<NostrPublishResult> {
-        return if (userRelays.isNotEmpty()) {
-            relayPool.publishEvent(
-                nostrEvent = nostrEvent,
-                relays = userRelays
-            )
-        } else {
-            relayPool.publishEvent(
-                nostrEvent = nostrEvent,
-                relays = FALLBACK_RELAYS
-            )
-        }
+        val targetRelays = userRelays.ifEmpty { FALLBACK_RELAYS }
+        return relayPool.publishEvent(
+            nostrEvent = nostrEvent,
+            relays = targetRelays
+        )
     }
 
     @Throws(mobi.giza.compose.exceptions.NostrPublishException::class, kotlin.coroutines.cancellation.CancellationException::class)
