@@ -64,7 +64,7 @@ class KeyPackageManagementViewModel(
                 logger.w("Not publishing a key package: the active identity cannot sign")
                 return@launch
             }
-            // TODO: Rotate all other keys...
+            // Publishing into the profile's existing d-tag slot retires prior bundles automatically.
             marmotRepository.publishMarmotKeyPackageBundle(signer = signer)
             onDone()
         }

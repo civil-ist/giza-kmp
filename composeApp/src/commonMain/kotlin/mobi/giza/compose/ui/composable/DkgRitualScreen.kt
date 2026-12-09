@@ -130,8 +130,6 @@ import mobi.giza.compose.resources.collecting_nonces_of
 import mobi.giza.compose.resources.collecting_signatures_of
 import mobi.giza.compose.resources.finishing_signing_key_agreement
 import mobi.giza.compose.resources.view_signing_request
-import mobi.giza.compose.resources.waiting_for_coordinator_multi_device_hint
-import mobi.giza.compose.resources.waiting_for_coordinator_to_invite_device
 import mobi.giza.compose.resources.waiting_on
 import mobi.giza.compose.resources.try_again
 import mobi.giza.compose.resources.your_share_of_it_is_on_this_device_only_your
@@ -704,10 +702,8 @@ internal fun RitualProgress(
                             )
                         }
 
-                        certificateFailed -> Text(
+                        certificateFailed -> RitualErrorCallout(
                             text = stringResource(Res.string.the_parent_group_could_not_certify_this_subgroup),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.error
                         )
 
                         certificateSession != null -> Text(
@@ -763,10 +759,8 @@ internal fun RitualProgress(
                         )
                     }
 
-                    keyStateFailed -> Text(
+                    keyStateFailed -> RitualErrorCallout(
                         text = stringResource(Res.string.the_group_could_not_agree_what_the_admin),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.error
                     )
 
                     keyStateSession != null -> Column(
@@ -888,7 +882,6 @@ internal fun RitualProgress(
                         Text(
                             text = stringResource(Res.string.waiting_for_coordinator_multi_device_hint, coordinatorName),
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
@@ -902,12 +895,10 @@ internal fun RitualProgress(
                     // Nothing is created until every member's key package is in
                     // hand, so this is the whole reason there is no room yet.
                     if (adminGroupBlockedOn.isNotEmpty()) {
-                        Text(
+                        RitualErrorCallout(
                             text = "Waiting on ${adminGroupBlockedOn.joinToString(", ")} to " +
                                 "open the app, so their device can publish the key it needs " +
                                 "to be added.",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.error
                         )
                     }
 
@@ -963,6 +954,31 @@ internal fun RitualProgress(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun RitualErrorCallout(text: String) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.small,
+        color = MaterialTheme.colorScheme.errorContainer,
+        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+    ) {
+        Row(
+            modifier = Modifier.padding(MaterialTheme.spacing.space125),
+            horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.space100),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = Icons.Default.ErrorOutline,
+                contentDescription = Decorative,
+            )
+            Text(
+                text = text,
+                style = MaterialTheme.typography.labelMedium,
+            )
         }
     }
 }

@@ -129,4 +129,41 @@ class DkgKeyPackagePinningJvmTest {
             )
         }
     }
+
+    @Test
+    fun `publishHostKey heals superseded unrotated bundle instead of pinning relay-rejected id`(): Unit = runBlocking {
+        CeremonyNetwork.nip17(size = 3).use { network ->
+            val participant = network.devices[1]
+            val marmotRepo = DatabaseMarmotRepository(participant.db, CoroutineScope(Dispatchers.Default))
+
+            marmotRepo.publishMarmotKeyPackageBundle(participant.keys)
+            val olderBundle = participant.db.marmotKeyPackageBundleDao()
+                .getAllMarmotKeyPackageBundles(participant.publicKey)
+                .single()
+
+            marmotRepo.publishMarmotKeyPackageBundle(participant.keys)
+            val newerBundle = participant.db.marmotKeyPackageBundleDao()
+                .getAllMarmotKeyPackageBundles(participant.publicKey)
+                .single { it.id != olderBundle.id }
+
+            // Simulate pre-fix state: older bundle in same dTag slot is still rotated=false, newer is consumed.
+            participant.db.marmotKeyPackageBundleDao().upsert(olderBundle.copy(rotated = false, consumed = false))
+            participant.db.marmotKeyPackageBundleDao().upsert(newerBundle.copy(consumed = true))
+
+            val session = network.propose(threshold = 2)
+            network.deliverUntilQuiet()
+
+            network.approve(participant, session.id, DkgApprovalStep.HOST_KEY)
+
+            val hostKeyEvent = network.sent(participant, DkgRitualEvents.HOST_KEY).single()
+            assertNull(
+                DkgRitualEvents.parseKeyPackageEventId(hostKeyEvent.tags),
+                "superseded bundle must be retired before publishHostKey rather than pinned in dkg_kp",
+            )
+            assertEquals(
+                true,
+                participant.db.marmotKeyPackageBundleDao().getMarmotKeyPackageBundleById(olderBundle.id)?.rotated,
+            )
+        }
+    }
 }

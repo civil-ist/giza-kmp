@@ -217,4 +217,59 @@ class KeyPackageBroadcastBackfillJvmTest {
         assertNull(backfilled.unsignedNostrEventId)
         assertEquals(BroadcastStatus.PENDING, backfilled.status)
     }
+
+    @Test
+    fun `ensureActiveKeyPackageBroadcasts retires and skips superseded unrotated bundles`() = runBlocking {
+        val user = KeyPair()
+        val userHex = user.pubKey.toHexKey()
+
+        marmotRepository.publishMarmotKeyPackageBundle(user)
+        val (unsigned1, event1) = signQueuedKeyPackage(user)
+        db.nostrDao().publishNostrEvent(
+            unsignedNostrEvent = unsigned1,
+            nostrEvent = event1,
+            relayURLs = listOf("wss://ephemeral.mantra.press/"),
+            activeKeyPair = user,
+        )
+        db.unsignedNostrEventDao().deleteAllForPublicKey(userHex)
+        db.broadcastNostrEventRequestDao().insert(
+            listOf(
+                mobi.giza.compose.database.model.BroadcastNostrEventRequest(
+                    nostrEventId = event1.id,
+                    unsignedNostrEventId = null,
+                    status = BroadcastStatus.PUBLISHED,
+                    relayURL = "wss://ephemeral.mantra.press/",
+                )
+            )
+        )
+
+        marmotRepository.publishMarmotKeyPackageBundle(user)
+        val (unsigned2, event2) = signQueuedKeyPackage(user)
+        db.nostrDao().publishNostrEvent(
+            unsignedNostrEvent = unsigned2,
+            nostrEvent = event2,
+            relayURLs = listOf("wss://ephemeral.mantra.press/"),
+            activeKeyPair = user,
+        )
+
+        val bundle1 = assertNotNull(db.marmotKeyPackageBundleDao().getMarmotKeyPackageBundleById(event1.id))
+        val bundle2 = assertNotNull(db.marmotKeyPackageBundleDao().getMarmotKeyPackageBundleById(event2.id))
+        // Simulate pre-fix state where superseded bundle1 was still unrotated while bundle2 was consumed.
+        db.marmotKeyPackageBundleDao().upsert(bundle1.copy(rotated = false, consumed = false))
+        db.marmotKeyPackageBundleDao().upsert(bundle2.copy(consumed = true))
+
+        val added = marmotRepository.ensureActiveKeyPackageBroadcasts(
+            publicKey = userHex,
+            targetRelays = listOf("wss://relay.twentyone.ist/"),
+        )
+        assertEquals(0, added)
+        assertEquals(
+            listOf("wss://ephemeral.mantra.press/"),
+            db.broadcastNostrEventRequestDao().getBroadcastNostrEventRequestsByNostrEventId(event1.id).map { it.relayURL },
+        )
+        assertEquals(
+            true,
+            db.marmotKeyPackageBundleDao().getMarmotKeyPackageBundleById(event1.id)?.rotated,
+        )
+    }
 }

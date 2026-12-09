@@ -26,6 +26,46 @@ interface MarmotKeyPackageBundleDao {
     @Query("SELECT * FROM MarmotKeyPackageBundle WHERE id = :id ORDER BY createdAt DESC")
     suspend fun getMarmotKeyPackageBundleById(id: String): MarmotKeyPackageBundle?
 
+    /**
+     * Marks older unrotated bundles in the same NIP-01 addressable [dTag] slot as rotated
+     * when [keepId] replaces them on relays.
+     */
+    @Query(
+        """
+        UPDATE MarmotKeyPackageBundle
+        SET rotated = 1
+        WHERE publicKey = :publicKey
+          AND dTag = :dTag
+          AND id != :keepId
+          AND rotated = 0
+        """
+    )
+    suspend fun retireBundlesInSlot(publicKey: HexKey, dTag: String, keepId: HexKey): Int
+
+    /**
+     * Self-heals existing rows where a newer bundle in the same `(publicKey, dTag)` slot
+     * has already superseded an older unrotated bundle on relays.
+     */
+    @Query(
+        """
+        UPDATE MarmotKeyPackageBundle
+        SET rotated = 1
+        WHERE publicKey = :publicKey
+          AND rotated = 0
+          AND dTag IS NOT NULL
+          AND EXISTS (
+              SELECT 1 FROM MarmotKeyPackageBundle newer
+              WHERE newer.publicKey = MarmotKeyPackageBundle.publicKey
+                AND newer.dTag = MarmotKeyPackageBundle.dTag
+                AND (
+                    newer.createdAt > MarmotKeyPackageBundle.createdAt
+                    OR (newer.createdAt = MarmotKeyPackageBundle.createdAt AND newer.id < MarmotKeyPackageBundle.id)
+                )
+          )
+        """
+    )
+    suspend fun retireSupersededBundles(publicKey: HexKey): Int
+
     @Upsert
     suspend fun upsert(marmotKeyPackageBundle: MarmotKeyPackageBundle)
 }
