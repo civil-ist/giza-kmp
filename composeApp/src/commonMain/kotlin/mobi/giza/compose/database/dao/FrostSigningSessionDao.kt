@@ -66,10 +66,24 @@ interface FrostSigningSessionDao {
                COUNT(DISTINCT m.signerPublicKey) AS members
           FROM FrostSignerMessage m
           JOIN FrostSigningSession s ON s.id = m.sessionId
-          JOIN DkgParticipantMessage d ON d.sessionId = s.dkgSessionId
-                                      AND d.participantPublicKey = m.signerPublicKey
-                                      AND d.kind = :hostKeyKind
-         WHERE s.chatRoomId = :chatRoomId AND m.kind IN (:kinds)
+         WHERE s.chatRoomId = :chatRoomId
+           AND m.kind IN (:kinds)
+           AND (
+               (COALESCE(s.generation, 0) = 0 AND EXISTS (
+                   SELECT 1 FROM DkgParticipantMessage d
+                    WHERE d.sessionId = s.dkgSessionId
+                      AND d.participantPublicKey = m.signerPublicKey
+                      AND d.kind = :hostKeyKind
+               ))
+               OR
+               (COALESCE(s.generation, 0) > 0 AND EXISTS (
+                   SELECT 1 FROM KeyShareMember k
+                    WHERE k.dkgSessionId = s.dkgSessionId
+                      AND k.generation = s.generation
+                      AND k.memberPublicKey = m.signerPublicKey
+                      AND k.standing = 'LIVE'
+               ))
+           )
          GROUP BY m.sessionId, m.kind
         """
     )

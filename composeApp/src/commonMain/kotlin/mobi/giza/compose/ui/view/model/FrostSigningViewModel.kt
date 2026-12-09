@@ -69,7 +69,7 @@ class FrostSigningViewModel(
 
             val sessions = frostSigningRepository.observeSessionById(sessionId)
             val shareHolders = sessions.flatMapLatest { session ->
-                session?.let { frostSigningRepository.observeShareHolders(it.dkgSessionId) }
+                session?.let { frostSigningRepository.observeShareHolders(it.dkgSessionId, it.generation) }
                     ?: flowOf(emptySet())
             }
 

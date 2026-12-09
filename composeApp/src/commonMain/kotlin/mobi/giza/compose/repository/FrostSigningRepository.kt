@@ -63,7 +63,7 @@ interface FrostSigningRepository {
      * room, which holds everybody the subgroup is not. A screen listing the room
      * would show people the session is not waiting on and cannot be answered by.
      */
-    fun observeShareHolders(dkgSessionId: String): Flow<Set<HexKey>>
+    fun observeShareHolders(dkgSessionId: String, generation: Int? = null): Flow<Set<HexKey>>
 
     /**
      * The events a session signs, in the order its proposal fixed.
@@ -246,7 +246,7 @@ interface FrostSigningRepository {
             override fun observeMessages(sessionId: String): Flow<List<FrostSignerMessage>> =
                 flowOf(emptyList())
 
-            override fun observeShareHolders(dkgSessionId: String): Flow<Set<HexKey>> =
+            override fun observeShareHolders(dkgSessionId: String, generation: Int?): Flow<Set<HexKey>> =
                 flowOf(emptySet())
 
             override fun observeItems(sessionId: String): Flow<List<FrostSigningItem>> =
