@@ -131,7 +131,9 @@ object ShareRepairManager {
     ) {
         val sessionId = ShareRepairEvents.parseSessionId(innerEvent.tags) ?: return
         val session = if (innerEvent.kind == ShareRepairEvents.REQUEST) {
-            acceptRequest(database, localChatRoom, innerEvent, sessionId, userPublicKey)
+            acceptRequest(database, localChatRoom, innerEvent, sessionId, userPublicKey)?.also {
+                replayStoredMessages(database, it)
+            }
         } else {
             database.shareRepairDao().getSessionById(sessionId)
         } ?: return
@@ -139,6 +141,65 @@ object ShareRepairManager {
 
         record(database, session, innerEvent)
         advance(database, localChatRoom, session.id, nostrPrivateKey)
+    }
+
+    /**
+     * Replays stored `REQUEST`, `SHARE`, `SIGMA`, and `DONE` repair events whose
+     * prerequisites (such as an extended public-share table or an out-of-order
+     * `REQUEST`) have since arrived.
+     */
+    suspend fun replayPending(
+        database: GizaDatabase,
+        userPublicKey: HexKey,
+        nostrPrivateKey: ByteArray,
+    ) {
+        if (!ExperimentalFeatures.shareRefresh) return
+        database.marmotInnerEventDao().getByKinds(listOf(ShareRepairEvents.REQUEST)).forEach { request ->
+            val sessionId = ShareRepairEvents.parseSessionId(request.tags) ?: return@forEach
+            val existing = database.shareRepairDao().getSessionById(sessionId)
+            if (existing?.stage == ShareRepairStage.COMPLETE || existing?.stage == ShareRepairStage.FAILED) return@forEach
+            val room = database.chatRoomDao().findChatRoomById(request.chatRoomId) ?: return@forEach
+            if (room.chatRoom.userPublicKey != userPublicKey) return@forEach
+            if (existing == null) {
+                val event = Event(
+                    id = request.id,
+                    pubKey = request.publicKey,
+                    createdAt = request.createdAt.epochSeconds,
+                    kind = request.kind,
+                    tags = request.tags,
+                    content = request.content,
+                    sig = "",
+                )
+                processRepairPayload(database, room, event, userPublicKey, nostrPrivateKey)
+            } else if (existing.stage == ShareRepairStage.COLLECTING) {
+                replayStoredMessages(database, existing)
+                advance(database, room, existing.id, nostrPrivateKey)
+            }
+        }
+    }
+
+    private suspend fun replayStoredMessages(database: GizaDatabase, session: ShareRepairSession) {
+        database.marmotInnerEventDao()
+            .getByChatRoomAndKinds(
+                session.chatRoomId,
+                listOf(ShareRepairEvents.SHARE, ShareRepairEvents.SIGMA, ShareRepairEvents.DONE),
+            )
+            .filter { ShareRepairEvents.parseSessionId(it.tags) == session.id }
+            .forEach { stored ->
+                record(
+                    database,
+                    session,
+                    Event(
+                        id = stored.id,
+                        pubKey = stored.publicKey,
+                        createdAt = stored.createdAt.epochSeconds,
+                        kind = stored.kind,
+                        tags = stored.tags,
+                        content = stored.content,
+                        sig = "",
+                    ),
+                )
+            }
     }
 
     private suspend fun acceptRequest(database: GizaDatabase, localChatRoom: LocalChatRoom, event: Event, sessionId: String, userPublicKey: HexKey): ShareRepairSession? {

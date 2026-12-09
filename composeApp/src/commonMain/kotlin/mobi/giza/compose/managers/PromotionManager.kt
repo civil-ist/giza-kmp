@@ -650,12 +650,22 @@ object PromotionManager {
 
     // ---- 5. the new admin's device ----------------------------------------------------------------------------------
 
-    /** Handovers to [me] this device has not acted on: no enrollment of its own for the key yet. */
+    /** Handovers to [me] this device has not acted on: no enrollment of its own for that (key, generation, id) yet. */
     suspend fun handoversToMe(database: GizaDatabase, me: HexKey): List<MarmotInnerEvent> =
         database.marmotInnerEventDao().getByKinds(listOf(PromotionEvents.HANDOVER)).filter { handover ->
             PromotionEvents.value(handover.tags, PromotionEvents.TARGET_TAG) == me && handover.publicKey != me &&
-                runCatching { Json.parseToJsonElement(handover.content).jsonObject["key"]!!.jsonPrimitive.content }.getOrNull()
-                    ?.let { keyId -> database.shareRepairDao().getSessionsForKey(keyId).none { it.targetPublicKey == me } } == true
+                runCatching {
+                    val json = Json.parseToJsonElement(handover.content).jsonObject
+                    val keyId = json["key"]!!.jsonPrimitive.content
+                    val generation = json["generation"]!!.jsonPrimitive.int
+                    val newId = json["publicShares"]!!.jsonArray.size - 1
+                    keyId to (generation to newId)
+                }.getOrNull()?.let { (keyId, genAndId) ->
+                    val (generation, newId) = genAndId
+                    database.shareRepairDao().getSessionsForKey(keyId).none {
+                        it.targetPublicKey == me && it.generation == generation && it.targetId == newId
+                    }
+                } == true
         }
 
     /**
@@ -719,7 +729,8 @@ object PromotionManager {
             round2AuxRandom = "00".repeat(32),
             thresholdPublicKey = thresholdPublicKey,
         ).also { database.dkgSessionDao().upsert(it) }
-        if (database.keyShareDao().getGeneration(keyId, generation) == null) {
+        val existingGen = database.keyShareDao().getGeneration(keyId, generation)
+        if (existingGen == null) {
             database.keyShareDao().upsert(
                 KeyShareGeneration(
                     dkgSessionId = keyId,
@@ -731,6 +742,17 @@ object PromotionManager {
                 )
             )
             database.keyShareDao().upsert(roster)
+        } else {
+            val existingSize = existingGen.publicShares?.split(",")?.count { it.isNotBlank() } ?: 0
+            if (existingSize < table.size) {
+                database.keyShareDao().upsert(
+                    existingGen.copy(
+                        publicShares = table.joinToString(",") { it.value.toHex() },
+                        updatedAt = now,
+                    )
+                )
+                database.keyShareDao().upsert(roster)
+            }
         }
         GroupKeyStateManager.record(database, localChatRoom.chatRoom.id, keyStateEvent)
         ShareRepairManager.requestRepair(database, localChatRoom, me, nostrPrivateKey, key, targetId = newId, nParticipants = newId)
