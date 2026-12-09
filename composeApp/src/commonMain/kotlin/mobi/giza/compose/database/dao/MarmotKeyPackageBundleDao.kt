@@ -59,7 +59,7 @@ interface MarmotKeyPackageBundleDao {
                 AND newer.dTag = MarmotKeyPackageBundle.dTag
                 AND (
                     newer.createdAt > MarmotKeyPackageBundle.createdAt
-                    OR (newer.createdAt = MarmotKeyPackageBundle.createdAt AND newer.id > MarmotKeyPackageBundle.id)
+                    OR (newer.createdAt = MarmotKeyPackageBundle.createdAt AND newer.id < MarmotKeyPackageBundle.id)
                 )
           )
         """

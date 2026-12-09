@@ -39,7 +39,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.builder.getRoomDatabase
-import mobi.giza.compose.database.model.MarmotKeyPackageBundle
 import mobi.giza.compose.database.model.NostrEvent
 import mobi.giza.compose.database.model.Profile
 import mobi.giza.compose.nostr.MarmotProfile
@@ -306,5 +305,33 @@ class CurrentProfileKeyPackageJvmTest {
         assertFalse(untouchedLegacy.rotated)
         val untouchedOther = assertNotNull(db.marmotKeyPackageBundleDao().getMarmotKeyPackageBundleById("2".repeat(64)))
         assertFalse(untouchedOther.rotated)
+    }
+
+    @Test
+    fun `retireSupersededKeyPackageBundles keeps lowest id on equal createdAt per NIP-01`() = runBlocking {
+        marmotRepository.publishMarmotKeyPackageBundle(user)
+        val templateBundle = db.marmotKeyPackageBundleDao().getAllMarmotKeyPackageBundles(userHex).single()
+
+        val sharedTimestamp = Instant.fromEpochSeconds(templateBundle.createdAt.epochSeconds)
+        val lowId = "0".repeat(64)
+        val highId = "f".repeat(64)
+        db.marmotKeyPackageBundleDao().upsert(
+            templateBundle.copy(id = lowId, rotated = false, consumed = false, createdAt = sharedTimestamp)
+        )
+        db.marmotKeyPackageBundleDao().upsert(
+            templateBundle.copy(id = highId, rotated = false, consumed = false, createdAt = sharedTimestamp)
+        )
+        // Mark the original random bundle rotated/older so only the equal-timestamp pair competes.
+        db.marmotKeyPackageBundleDao().upsert(
+            templateBundle.copy(rotated = true, createdAt = Instant.fromEpochSeconds(sharedTimestamp.epochSeconds - 1))
+        )
+
+        val retiredCount = marmotRepository.retireSupersededKeyPackageBundles(userHex)
+        assertEquals(1, retiredCount)
+
+        val lowAfter = assertNotNull(db.marmotKeyPackageBundleDao().getMarmotKeyPackageBundleById(lowId))
+        val highAfter = assertNotNull(db.marmotKeyPackageBundleDao().getMarmotKeyPackageBundleById(highId))
+        assertFalse(lowAfter.rotated, "NIP-01 retains the lowest event ID when created_at ties")
+        assertTrue(highAfter.rotated, "higher event ID at equal created_at must be retired as superseded")
     }
 }
