@@ -27,6 +27,8 @@ import kotlin.time.Instant
 import mobi.giza.compose.extensions.toFormattedTimeAndDateString
 import mobi.giza.compose.resources.the_ceremony_has_stalled
 import mobi.giza.compose.resources.open_the_room
+import mobi.giza.compose.resources.waiting_for_coordinator_multi_device_hint
+import mobi.giza.compose.resources.waiting_for_coordinator_to_invite_device
 import mobi.giza.compose.resources.waiting_on_s_since_s
 import mobi.giza.compose.resources.if_they_have_stopped_answering_any_member_can_abandon
 import androidx.compose.material3.BottomAppBar
@@ -128,6 +130,8 @@ import mobi.giza.compose.resources.collecting_nonces_of
 import mobi.giza.compose.resources.collecting_signatures_of
 import mobi.giza.compose.resources.finishing_signing_key_agreement
 import mobi.giza.compose.resources.view_signing_request
+import mobi.giza.compose.resources.waiting_for_coordinator_multi_device_hint
+import mobi.giza.compose.resources.waiting_for_coordinator_to_invite_device
 import mobi.giza.compose.resources.waiting_on
 import mobi.giza.compose.resources.try_again
 import mobi.giza.compose.resources.your_share_of_it_is_on_this_device_only_your
@@ -867,6 +871,25 @@ internal fun RitualProgress(
                         Icon(Icons.Default.Groups, contentDescription = Decorative)
                         Spacer(modifier = Modifier.width(MaterialTheme.spacing.space100))
                         Text(text = stringResource(Res.string.open_the_room))
+                    }
+                }
+
+                if (!session.isCoordinator() && !isRoomCreated && isKeyStateSigned) {
+                    val coordinatorName = session.coordinatorPublicKey.memberName(members, activeUserPublicKey)
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.space100)
+                    ) {
+                        Text(
+                            text = stringResource(Res.string.waiting_for_coordinator_to_invite_device, coordinatorName),
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        Text(
+                            text = stringResource(Res.string.waiting_for_coordinator_multi_device_hint, coordinatorName),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
 

@@ -249,6 +249,24 @@ interface ChatRepository {
         roomProfile: MarmotProfile = MarmotProfile.LEGACY,
     ): Flow<MarmotKeyPackage?>
 
+    /**
+     * Observes a specific KeyPackage row identified by [keyPackageEventId] and owned by [publicKey],
+     * matching [roomProfile] when [roomProfile] is [MarmotProfile.CURRENT]. Used for ceremony-pinned
+     * KeyPackages so another client's newer `kind:30443` never shadows the share-holding device.
+     */
+    suspend fun observeMarmotKeyPackageById(
+        keyPackageEventId: HexKey,
+        publicKey: HexKey,
+        roomProfile: MarmotProfile = MarmotProfile.CURRENT,
+    ): Flow<MarmotKeyPackage?> = kotlinx.coroutines.flow.flowOf(null)
+
+    /** Schedules a targeted relay fetch for [keyPackageEventId] authored by [authorPublicKey]. */
+    suspend fun scheduleKeyPackageFetchById(
+        keyPackageEventId: HexKey,
+        authorPublicKey: HexKey,
+        ownerPublicKey: HexKey? = null,
+    ) {}
+
     suspend fun getPublicKeysWithMarmotKeyPackage(
         roomProfile: MarmotProfile = MarmotProfile.CURRENT,
     ): Set<HexKey> = emptySet()

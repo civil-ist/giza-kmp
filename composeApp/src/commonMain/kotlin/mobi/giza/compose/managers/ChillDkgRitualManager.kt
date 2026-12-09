@@ -13,6 +13,7 @@ import com.vitorpamplona.quartz.nip01Core.crypto.EventHasher
 import com.vitorpamplona.quartz.nip01Core.relay.normalizer.NormalizedRelayUrl
 import com.vitorpamplona.quartz.nip01Core.tags.people.PTag
 import com.vitorpamplona.quartz.nip01Core.tags.people.taggedUsers
+import com.vitorpamplona.quartz.nip65RelayList.AdvertisedRelayListEvent
 import fr.acinq.bitcoin.ByteVector
 import fr.acinq.bitcoin.ByteVector32
 import fr.acinq.bitcoin.ByteVector64
@@ -34,6 +35,10 @@ import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
 import mobi.giza.compose.database.model.types.DkgApprovalStep
 import mobi.giza.compose.database.model.types.DkgRitualStage
 import mobi.giza.compose.extensions.toHex
+import mobi.giza.compose.nostr.KeyPackageByIdSync
+import mobi.giza.compose.nostr.MarmotProfile
+import mobi.giza.compose.nostr.Relays
+import mobi.giza.compose.nostr.SignInSync
 import mobi.giza.compose.nostr.dkg.DkgRitualEvents
 
 /**
@@ -706,8 +711,13 @@ object ChillDkgRitualManager {
                 // and a replay feeds the whole backlog through here again; the
                 // upsert below absorbs that, but a chat row has no key to absorb it
                 // with.
-                val known = database.dkgSessionDao()
-                    .getMessage(session.id, innerEvent.kind, innerEvent.pubKey) != null
+                val knownRow = database.dkgSessionDao()
+                    .getMessage(session.id, innerEvent.kind, innerEvent.pubKey)
+                val keyPackageEventId = if (innerEvent.kind == DkgRitualEvents.HOST_KEY) {
+                    DkgRitualEvents.parseKeyPackageEventId(innerEvent.tags)
+                } else {
+                    null
+                }
 
                 // Written once, on first arrival. Its `createdAt` is when this
                 // device first heard from that member at that step, and the ritual
@@ -715,17 +725,38 @@ object ChillDkgRitualManager {
                 // on every redelivery would restart that clock each time a relay
                 // repeated itself. A member's message for a step is the same bytes
                 // every time it is sent, so keeping the first loses nothing.
-                if (!known) {
+                if (knownRow == null) {
                     database.dkgSessionDao().upsert(
                         DkgParticipantMessage(
                             sessionId = session.id,
                             participantPublicKey = innerEvent.pubKey,
                             kind = innerEvent.kind,
-                            payload = innerEvent.content
+                            payload = innerEvent.content,
+                            keyPackageEventId = keyPackageEventId,
                         )
                     )
 
                     announceStep(database, session, innerEvent.kind, innerEvent.pubKey)
+                }
+
+                if (
+                    innerEvent.kind == DkgRitualEvents.HOST_KEY &&
+                    keyPackageEventId != null &&
+                    !innerEvent.pubKey.equals(session.userPublicKey, ignoreCase = true)
+                ) {
+                    runCatching {
+                        if (database.marmotKeyPackageDao().getMarmotKeyPackageById(keyPackageEventId) == null) {
+                            KeyPackageByIdSync.enqueueFetchById(
+                                database = database,
+                                keyPackageEventId = keyPackageEventId,
+                                authorPublicKey = innerEvent.pubKey,
+                                ownerPublicKey = session.userPublicKey,
+                            )
+                        }
+                    }.onFailure { e ->
+                        if (e is CancellationException) throw e
+                        logger.w("Failed to enqueue fetch for ceremony KeyPackage $keyPackageEventId", e)
+                    }
                 }
             }
 
@@ -1498,7 +1529,51 @@ object ChillDkgRitualManager {
         database: GizaDatabase,
         localChatRoom: LocalChatRoom,
         session: DkgSession
-    ) = publishOwn(database, localChatRoom, session, DkgRitualEvents.HOST_KEY, session.hostPublicKey)
+    ) {
+        val activeBundle = runCatching {
+            database.marmotKeyPackageBundleDao()
+                .getAllMarmotKeyPackageBundles(session.userPublicKey)
+                .firstOrNull { !it.consumed && !it.rotated && it.profileOrLegacy in MarmotProfile.PUBLISHED }
+        }.onFailure { e ->
+            if (e is CancellationException) throw e
+            logger.w("Could not read active KeyPackage bundle for ceremony ${session.id}", e)
+        }.getOrNull()
+
+        val keyPackageEventId = activeBundle?.id?.lowercase()
+
+        if (activeBundle != null) {
+            runCatching {
+                val signedEvent = database.nostrEventDao().getNostrEventById(activeBundle.id)
+                if (
+                    signedEvent != null &&
+                    signedEvent.pubKey.equals(session.userPublicKey, ignoreCase = true)
+                ) {
+                    val outbox = database.nostrEventDao()
+                        .getNostrEventByPublicKeyAndKind(session.userPublicKey.lowercase(), AdvertisedRelayListEvent.KIND)
+                        ?.let { SignInSync.writeRelaysOf(it.tags, alreadyAsked = emptyList()) }
+                        .orEmpty()
+                    val targetRelays = (Relays.DefaultDMRelayList + outbox).distinct().map { it.url }
+                    database.nostrDao().enqueueMissingBroadcastRequests(
+                        nostrEventId = signedEvent.id,
+                        unsignedNostrEventId = null,
+                        targetRelays = targetRelays,
+                    )
+                }
+            }.onFailure { e ->
+                if (e is CancellationException) throw e
+                logger.w("Failed to backfill KeyPackage broadcast for ceremony ${session.id}", e)
+            }
+        }
+
+        publishOwn(
+            database = database,
+            localChatRoom = localChatRoom,
+            session = session,
+            kind = DkgRitualEvents.HOST_KEY,
+            content = session.hostPublicKey,
+            keyPackageEventId = keyPackageEventId,
+        )
+    }
 
     /**
      * Broadcasts one of this device's own protocol messages AND records it
@@ -1515,9 +1590,17 @@ object ChillDkgRitualManager {
         localChatRoom: LocalChatRoom,
         session: DkgSession,
         kind: Kind,
-        content: String
+        content: String,
+        keyPackageEventId: HexKey? = null,
     ) {
-        broadcast(database, localChatRoom, session, kind, content)
+        broadcast(
+            database = database,
+            localChatRoom = localChatRoom,
+            session = session,
+            kind = kind,
+            content = content,
+            keyPackageEventId = keyPackageEventId,
+        )
 
         // Guarded here rather than trusting the callers: every one of them already
         // checks before publishing, but the chat row is the thing with no key to
@@ -1532,7 +1615,8 @@ object ChillDkgRitualManager {
                     sessionId = session.id,
                     participantPublicKey = session.userPublicKey,
                     kind = kind,
-                    payload = content
+                    payload = content,
+                    keyPackageEventId = keyPackageEventId,
                 )
             )
 
@@ -1572,7 +1656,8 @@ object ChillDkgRitualManager {
         content: String,
         includeThreshold: Boolean = false,
         includeParent: Boolean = false,
-        subject: String? = null
+        subject: String? = null,
+        keyPackageEventId: HexKey? = null,
     ) {
         // Sorted so a receiver comparing two devices' proposals is comparing the
         // same bytes, and the sender is implied rather than tagged -- together
@@ -1595,6 +1680,7 @@ object ChillDkgRitualManager {
             threshold = if (includeThreshold) session.threshold else null,
             parentChatRoomId = if (includeParent) session.parentChatRoomId else null,
             subject = subject,
+            keyPackageEventId = keyPackageEventId,
         )
 
         val createdAt = Clock.System.now().epochSeconds

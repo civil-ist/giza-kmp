@@ -43,5 +43,12 @@ data class DkgParticipantMessage(
     /** Hex of the protocol bytes, or of the host public key for a host-key message. */
     val payload: HexKey,
 
+    /**
+     * Exact `kind:30443` KeyPackage event ID pinned by a `HOST_KEY` message (`dkg_kp` tag),
+     * identifying the device that holds the ceremony's FROST share. Null for other rounds
+     * and ceremonies from before v61 / older clients.
+     */
+    val keyPackageEventId: HexKey? = null,
+
     val createdAt: Instant = Clock.System.now(),
 )

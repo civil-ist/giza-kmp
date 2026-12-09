@@ -1,5 +1,7 @@
 package mobi.giza.compose.nostr.dkg
 
+import com.vitorpamplona.quartz.nip01Core.core.HexKey
+import mobi.giza.compose.nostr.dkg.tags.DkgKeyPackageTag
 import mobi.giza.compose.nostr.dkg.tags.DkgSessionIdTag
 import mobi.giza.compose.nostr.dkg.tags.DkgThresholdTag
 import com.vitorpamplona.quartz.nip01Core.core.Kind
@@ -82,15 +84,24 @@ object DkgRitualEvents {
         threshold: Int? = null,
         parentChatRoomId: String? = null,
         subject: String? = null,
+        keyPackageEventId: HexKey? = null,
     ): Array<Array<String>> = buildList {
         add(DkgSessionIdTag.assemble(sessionId))
         threshold?.let { add(DkgThresholdTag.assemble(it)) }
         parentChatRoomId?.let { add(SubgroupParentTag.assemble(it)) }
         subject?.ifBlank { null }?.let { add(SubjectTag.assemble(it)) }
+        keyPackageEventId?.ifBlank { null }?.let { candidate ->
+            DkgKeyPackageTag.parse(arrayOf(DkgKeyPackageTag.TAG_NAME, candidate))
+                ?.toTagArray()
+                ?.let(::add)
+        }
     }.toTypedArray()
 
     fun parseSessionId(tags: Array<Array<String>>): String? =
         tags.firstNotNullOfOrNull(DkgSessionIdTag::parse)?.sessionId
+
+    fun parseKeyPackageEventId(tags: Array<Array<String>>): HexKey? =
+        tags.firstNotNullOfOrNull(DkgKeyPackageTag::parse)?.keyPackageEventId
 
     fun parseThreshold(tags: Array<Array<String>>): Int? =
         tags.firstNotNullOfOrNull(DkgThresholdTag::parse)?.threshold

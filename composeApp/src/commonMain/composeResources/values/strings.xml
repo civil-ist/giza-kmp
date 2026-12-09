@@ -59,6 +59,8 @@
     <string name="finishing_signing_key_agreement">Finishing signing key agreement…</string>
     <string name="view_signing_request">View signing request</string>
     <string name="the_group_has_agreed_what_the_admin_room">The group has agreed what the admin room will sign with.</string>
+    <string name="waiting_for_coordinator_to_invite_device">Waiting for %1$s to create the room and invite this device…</string>
+    <string name="waiting_for_coordinator_multi_device_hint">If you use this account on another device or client and the room does not appear, check that this device has an active key package and ask %1$s to invite you again.</string>
     <string name="the_group_could_not_agree_what_the_admin">The group could not agree what the admin room will sign with. Ask again — a fresh request is the only safe way to retry.</string>
     <string name="before_the_room_exists_the_group_signs">Before the room exists, the group signs a statement of which key it will sign with. The room is then created already knowing it.</string>
     <string name="creating_new_chat">Creating new chat.</string>

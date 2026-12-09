@@ -251,4 +251,48 @@ class RitualProgressNameJvmTest {
             onNodeWithText("Agree the group's signing key").assertIsEnabled().performClick()
             assertEquals(true, retried)
         }
+
+    @Test
+    fun `non-coordinator with signed key state and no room yet sees explicit waiting state and hint`() =
+        runDesktopComposeUiTest(width = 400, height = 1600) {
+            val alice = "a".repeat(64)
+            val bob = "b".repeat(64)
+
+            setContent {
+                GizaTheme {
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                        RitualProgress(
+                            session = finished("FrostTest2"),
+                            participantCount = 3,
+                            activeUserPublicKey = alice,
+                            members = listOf(
+                                member(bob, "androidtest1"),
+                                member(alice, "El Flaco"),
+                            ),
+                            hostKeyParticipants = emptySet(),
+                            round1Participants = emptySet(),
+                            round2Participants = emptySet(),
+                            isActionPending = false,
+                            adminGroupBlockedOn = emptyList(),
+                            keyStateSession = null,
+                            isKeyStateSigned = true,
+                            isRoomCreated = false,
+                            parentChatRoomId = null,
+                            isCertified = false,
+                            certificateSession = null,
+                            onProposeBirthCertificate = {},
+                            onProposeKeyState = {},
+                            onCreateAdminGroup = {},
+                        )
+                    }
+                }
+            }
+
+            onNodeWithText("Waiting for androidtest1 to create the room and invite this device…").assertExists()
+            onNodeWithText(
+                "If you use this account on another device or client and the room does not appear, check that this device has an active key package and ask androidtest1 to invite you again."
+            ).assertExists()
+            onNodeWithText("Open the room").assertDoesNotExist()
+            onNodeWithText("Create the admin room").assertDoesNotExist()
+        }
 }

@@ -176,4 +176,45 @@ class KeyPackageBroadcastBackfillJvmTest {
         )
         assertEquals(MarmotProfile.CURRENT.wireName, db.marmotKeyPackageDao().getMarmotKeyPackageById(remotePeerEvent.id)?.profile)
     }
+
+    @Test
+    fun `backfill succeeds with null unsignedNostrEventId after UnsignedNostrEvent row is deleted`() = runBlocking {
+        val user = KeyPair()
+        val userHex = user.pubKey.toHexKey()
+
+        marmotRepository.publishMarmotKeyPackageBundle(user)
+        val (unsigned, event) = signQueuedKeyPackage(user)
+
+        db.nostrDao().publishNostrEvent(
+            unsignedNostrEvent = unsigned,
+            nostrEvent = event,
+            relayURLs = listOf("wss://relay.eu.whitenoise.chat/"),
+            activeKeyPair = user,
+        )
+
+        // Simulate deleting UnsignedNostrEvent rows after signing, leaving stale integer ids on NostrEvent.
+        db.unsignedNostrEventDao().deleteAllForPublicKey(userHex)
+        db.broadcastNostrEventRequestDao().insert(
+            listOf(
+                mobi.giza.compose.database.model.BroadcastNostrEventRequest(
+                    nostrEventId = event.id,
+                    unsignedNostrEventId = null,
+                    status = BroadcastStatus.PUBLISHED,
+                    relayURL = "wss://relay.eu.whitenoise.chat/",
+                )
+            )
+        )
+
+        val added = marmotRepository.ensureActiveKeyPackageBroadcasts(
+            publicKey = userHex,
+            targetRelays = listOf("wss://relay.twentyone.ist/"),
+        )
+        assertEquals(1, added)
+
+        val backfilled = db.broadcastNostrEventRequestDao()
+            .getBroadcastNostrEventRequestsByNostrEventId(event.id)
+            .single { it.relayURL == "wss://relay.twentyone.ist/" }
+        assertNull(backfilled.unsignedNostrEventId)
+        assertEquals(BroadcastStatus.PENDING, backfilled.status)
+    }
 }
