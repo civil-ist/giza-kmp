@@ -37,6 +37,12 @@ interface MarmotKeyPackageDao {
     @Query("SELECT * FROM MarmotKeyPackage WHERE id = :id ORDER BY createdAt DESC")
     suspend fun getMarmotKeyPackageById(id: HexKey): MarmotKeyPackage?
 
+    @Query("SELECT * FROM MarmotKeyPackage WHERE id = :id AND publicKey = :publicKey AND profile = :profile LIMIT 1")
+    fun observeMarmotKeyPackageByIdAndProfile(id: HexKey, publicKey: HexKey, profile: String): Flow<MarmotKeyPackage?>
+
+    @Query("SELECT * FROM MarmotKeyPackage WHERE id = :id AND publicKey = :publicKey LIMIT 1")
+    fun observeMarmotKeyPackageById(id: HexKey, publicKey: HexKey): Flow<MarmotKeyPackage?>
+
     @Query("SELECT DISTINCT publicKey FROM MarmotKeyPackage WHERE profile = :profile")
     suspend fun getPublicKeysWithKeyPackageForProfile(profile: String): List<HexKey>
 

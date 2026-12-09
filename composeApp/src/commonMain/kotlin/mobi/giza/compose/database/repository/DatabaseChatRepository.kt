@@ -568,6 +568,36 @@ class DatabaseChatRepository(
                 .observeMarmotKeyPackageForPublicKeyAndProfile(publicKey, MarmotProfile.CURRENT.wireName)
         }
 
+    override suspend fun observeMarmotKeyPackageById(
+        keyPackageEventId: HexKey,
+        publicKey: HexKey,
+        roomProfile: MarmotProfile,
+    ): Flow<MarmotKeyPackage?> {
+        val normalizedId = keyPackageEventId.lowercase()
+        val normalizedPublicKey = publicKey.lowercase()
+        return when (roomProfile) {
+            MarmotProfile.LEGACY -> database.marmotKeyPackageDao().observeMarmotKeyPackageById(normalizedId, normalizedPublicKey)
+            MarmotProfile.CURRENT -> database.marmotKeyPackageDao().observeMarmotKeyPackageByIdAndProfile(
+                id = normalizedId,
+                publicKey = normalizedPublicKey,
+                profile = MarmotProfile.CURRENT.wireName,
+            )
+        }
+    }
+
+    override suspend fun scheduleKeyPackageFetchById(
+        keyPackageEventId: HexKey,
+        authorPublicKey: HexKey,
+        ownerPublicKey: HexKey?,
+    ) {
+        mobi.giza.compose.nostr.KeyPackageByIdSync.enqueueFetchById(
+            database = database,
+            keyPackageEventId = keyPackageEventId,
+            authorPublicKey = authorPublicKey,
+            ownerPublicKey = ownerPublicKey,
+        )
+    }
+
     override suspend fun getPublicKeysWithMarmotKeyPackage(roomProfile: MarmotProfile): Set<HexKey> =
         when (roomProfile) {
             MarmotProfile.LEGACY -> database.marmotKeyPackageDao().getPublicKeysWithKeyPackage()

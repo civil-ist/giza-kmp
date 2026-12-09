@@ -264,7 +264,7 @@ val GENESIS_AT = Instant.fromEpochMilliseconds(1231006505000L)
         UnsignedNostrEvent::class,
         Zap::class
     ],
-    version = 60,
+    version = 61,
     autoMigrations = [
         // v2 only adds the DkgSession/DkgParticipantMessage tables, so Room can
         // generate the migration itself — nothing existing changes shape.
@@ -612,6 +612,10 @@ val GENESIS_AT = Instant.fromEpochMilliseconds(1231006505000L)
         // `DatabaseStateEpoch.stateMac`, binding FROST signing session state to the platform
         // monotonic state epoch against pre-signing row snapshot replay (H2 residual).
         AutoMigration(from = 59, to = 60),
+        // v61 adds the nullable `DkgParticipantMessage.keyPackageEventId` column so a member's
+        // `HOST_KEY` rumor can pin the exact `kind:30443` KeyPackage of the device holding the
+        // ceremony's FROST share. Rows from before v61 read back null and fall back to newest-package lookup.
+        AutoMigration(from = 60, to = 61),
     ]
 )
 @OptIn(kotlin.concurrent.atomics.ExperimentalAtomicApi::class)

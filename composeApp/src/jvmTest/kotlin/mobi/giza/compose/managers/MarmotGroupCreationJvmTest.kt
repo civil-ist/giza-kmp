@@ -427,4 +427,241 @@ class MarmotGroupCreationJvmTest {
         val filed = assertNotNull(db.marmotGroupEventDao().getMarmotGroupEventById(eventId), "the event was not filed")
         assertEquals(groupId, filed.chatRoomId, "filed under the address rather than the room")
     }
+
+    @Test
+    fun `ceremony-pinned KeyPackage wins over a newer package and lets the peer process the Welcome`(): Unit = runBlocking {
+        seedProfile(user)
+        val peerHex = alice.pubKey.toHexKey()
+        seedProfile(peerHex)
+
+        // Device 1 (the ceremony participant holding the pinned KeyPackage bundle)
+        val pinnedBundle = CurrentProfileGroupFactory.createKeyPackage(NostrSignerInternal(alice))
+        val pinnedEventId = "aa".repeat(32)
+        db.marmotKeyPackageDao().upsert(
+            MarmotKeyPackage(
+                id = pinnedEventId,
+                publicKey = peerHex,
+                tlsEncodedMarmotKeyPackage = pinnedBundle.keyPackage.toTlsBytes(),
+                profile = MarmotProfile.CURRENT.wireName,
+                createdAt = kotlin.time.Instant.fromEpochSeconds(1_700_000_000L),
+            )
+        )
+
+        // Device 2 / another client (Amethyst, White Noise, etc.) published a newer KeyPackage later
+        val newerOtherBundle = CurrentProfileGroupFactory.createKeyPackage(NostrSignerInternal(alice))
+        val newerEventId = "bb".repeat(32)
+        db.marmotKeyPackageDao().upsert(
+            MarmotKeyPackage(
+                id = newerEventId,
+                publicKey = peerHex,
+                tlsEncodedMarmotKeyPackage = newerOtherBundle.keyPackage.toTlsBytes(),
+                profile = MarmotProfile.CURRENT.wireName,
+                createdAt = kotlin.time.Instant.fromEpochSeconds(1_800_000_000L),
+            )
+        )
+
+        db.chatRoomDao().upsert(
+            ChatRoom(id = ceremonyRoomId, userPublicKey = user, subject = "PinnedGroup", description = null, mlsGroupState = null)
+        )
+        val session = DkgSession(
+            id = "pinned-ceremony",
+            chatRoomId = ceremonyRoomId,
+            coordinatorPublicKey = user,
+            userPublicKey = user,
+            threshold = 2,
+            participantCount = 2,
+            participantPublicKeys = DkgSession.formatParticipants(setOf(user, peerHex)),
+            subject = "PinnedGroup",
+            stage = DkgRitualStage.COMPLETE,
+            hostPublicKey = user,
+            round1Random = "aa".repeat(32),
+            round2AuxRandom = "bb".repeat(32),
+            thresholdPublicKey = "02" + "ab".repeat(32),
+            secretShare = "cc".repeat(32),
+        )
+        db.dkgSessionDao().upsert(session)
+        db.dkgSessionDao().upsert(
+            mobi.giza.compose.database.model.DkgParticipantMessage(
+                sessionId = session.id,
+                participantPublicKey = peerHex,
+                kind = mobi.giza.compose.nostr.dkg.DkgRitualEvents.HOST_KEY,
+                payload = peerHex,
+                keyPackageEventId = pinnedEventId,
+            )
+        )
+        val ceremonyRoom = assertNotNull(db.chatRoomDao().findChatRoomById(ceremonyRoomId))
+
+        val outcome = MarmotGroupCreation.createFor(
+            database = db,
+            chatRepository = repository,
+            ceremony = session,
+            ceremonyRoom = ceremonyRoom,
+            keyPair = keyPair,
+            keyPackageLookupTimeout = 500L,
+            profile = MarmotProfile.CURRENT,
+        )
+        assertIs<MarmotGroupCreation.Outcome.Created>(outcome)
+
+        // Verify the Welcome emitted by coordinator uses pinnedEventId, not newerEventId.
+        val wraps = db.giftWrapPayloadDao().getByKinds(listOf(com.vitorpamplona.quartz.marmot.mip02Welcome.WelcomeEvent.KIND))
+        val welcomeEvent = wraps.single()
+        val welcomeTagKpId = welcomeEvent.tags.firstOrNull { it.size >= 2 && it[0] == "e" }?.get(1)
+        assertEquals(pinnedEventId, welcomeTagKpId, "Welcome must target the ceremony-pinned KeyPackage, not a newer unpinned one")
+
+        val welcomeBytes = kotlin.io.encoding.Base64.decode(
+            com.vitorpamplona.quartz.marmot.mip02Welcome.WelcomeEvent(
+                id = welcomeEvent.id,
+                pubKey = welcomeEvent.publicKey,
+                createdAt = welcomeEvent.createdAt.epochSeconds,
+                tags = welcomeEvent.tags,
+                content = welcomeEvent.content,
+                sig = "",
+            ).welcomeBase64()
+        )
+        val joined = com.vitorpamplona.mls.group.MlsGroup.processWelcome(
+            welcomeBytes = welcomeBytes,
+            bundle = pinnedBundle,
+            policy = com.vitorpamplona.marmot.groups.MarmotGroupPolicy,
+        )
+        assertEquals(groupId, joined.roomId())
+    }
+
+    @Test
+    fun `missing pinned KeyPackage blocks creation and schedules exact-id sync rather than falling back`(): Unit = runBlocking {
+        seedProfile(user)
+        val peerHex = alice.pubKey.toHexKey()
+        seedProfile(peerHex)
+
+        // Only an unpinned KeyPackage exists in cache (e.g. from Amethyst)
+        val unpinnedBundle = CurrentProfileGroupFactory.createKeyPackage(NostrSignerInternal(alice))
+        db.marmotKeyPackageDao().upsert(
+            MarmotKeyPackage(
+                id = "cc".repeat(32),
+                publicKey = peerHex,
+                tlsEncodedMarmotKeyPackage = unpinnedBundle.keyPackage.toTlsBytes(),
+                profile = MarmotProfile.CURRENT.wireName,
+                createdAt = kotlin.time.Instant.fromEpochSeconds(1_800_000_000L),
+            )
+        )
+
+        val missingPinnedId = "dd".repeat(32)
+        db.chatRoomDao().upsert(
+            ChatRoom(id = ceremonyRoomId, userPublicKey = user, subject = "MissingPinned", description = null, mlsGroupState = null)
+        )
+        val session = DkgSession(
+            id = "missing-pinned-ceremony",
+            chatRoomId = ceremonyRoomId,
+            coordinatorPublicKey = user,
+            userPublicKey = user,
+            threshold = 2,
+            participantCount = 2,
+            participantPublicKeys = DkgSession.formatParticipants(setOf(user, peerHex)),
+            subject = "MissingPinned",
+            stage = DkgRitualStage.COMPLETE,
+            hostPublicKey = user,
+            round1Random = "aa".repeat(32),
+            round2AuxRandom = "bb".repeat(32),
+            thresholdPublicKey = "02" + "ab".repeat(32),
+            secretShare = "cc".repeat(32),
+        )
+        db.dkgSessionDao().upsert(session)
+        db.dkgSessionDao().upsert(
+            mobi.giza.compose.database.model.DkgParticipantMessage(
+                sessionId = session.id,
+                participantPublicKey = peerHex,
+                kind = mobi.giza.compose.nostr.dkg.DkgRitualEvents.HOST_KEY,
+                payload = peerHex,
+                keyPackageEventId = missingPinnedId,
+            )
+        )
+        val ceremonyRoom = assertNotNull(db.chatRoomDao().findChatRoomById(ceremonyRoomId))
+
+        val outcome = MarmotGroupCreation.createFor(
+            database = db,
+            chatRepository = repository,
+            ceremony = session,
+            ceremonyRoom = ceremonyRoom,
+            keyPair = keyPair,
+            keyPackageLookupTimeout = 100L,
+            profile = MarmotProfile.CURRENT,
+        )
+        val blocked = assertIs<MarmotGroupCreation.Outcome.BlockedOn>(outcome)
+        assertEquals(listOf(peerHex), blocked.missing)
+        assertNull(db.chatRoomDao().findChatRoomById(groupId))
+
+        val syncRequests = db.synchronizeNostrEventRequestDao().getAll()
+            .filter { it.purpose == mobi.giza.compose.nostr.KeyPackageByIdSync.PURPOSE }
+        assertTrue(syncRequests.isNotEmpty(), "expected targeted KeyPackage fetch request")
+        assertTrue(
+            syncRequests.all {
+                it.synchronizationFilters.single().ids?.toList() == listOf(missingPinnedId) &&
+                    it.synchronizationFilters.single().authors?.toList() == listOf(peerHex) &&
+                    it.ownerPublicKey == user
+            }
+        )
+    }
+
+    @Test
+    fun `pinned KeyPackage authored by a different pubkey is refused`(): Unit = runBlocking {
+        seedProfile(user)
+        val peerHex = alice.pubKey.toHexKey()
+        val otherHex = bob.pubKey.toHexKey()
+        seedProfile(peerHex)
+        seedProfile(otherHex)
+
+        // Pinned id actually belongs to bob, not alice.
+        val bobBundle = CurrentProfileGroupFactory.createKeyPackage(NostrSignerInternal(bob))
+        val bobKpId = "ee".repeat(32)
+        db.marmotKeyPackageDao().upsert(
+            MarmotKeyPackage(
+                id = bobKpId,
+                publicKey = otherHex,
+                tlsEncodedMarmotKeyPackage = bobBundle.keyPackage.toTlsBytes(),
+                profile = MarmotProfile.CURRENT.wireName,
+            )
+        )
+
+        db.chatRoomDao().upsert(
+            ChatRoom(id = ceremonyRoomId, userPublicKey = user, subject = "Mismatch", description = null, mlsGroupState = null)
+        )
+        val session = DkgSession(
+            id = "mismatched-author-ceremony",
+            chatRoomId = ceremonyRoomId,
+            coordinatorPublicKey = user,
+            userPublicKey = user,
+            threshold = 2,
+            participantCount = 2,
+            participantPublicKeys = DkgSession.formatParticipants(setOf(user, peerHex)),
+            subject = "Mismatch",
+            stage = DkgRitualStage.COMPLETE,
+            hostPublicKey = user,
+            round1Random = "aa".repeat(32),
+            round2AuxRandom = "bb".repeat(32),
+            thresholdPublicKey = "02" + "ab".repeat(32),
+            secretShare = "cc".repeat(32),
+        )
+        db.dkgSessionDao().upsert(session)
+        db.dkgSessionDao().upsert(
+            mobi.giza.compose.database.model.DkgParticipantMessage(
+                sessionId = session.id,
+                participantPublicKey = peerHex,
+                kind = mobi.giza.compose.nostr.dkg.DkgRitualEvents.HOST_KEY,
+                payload = peerHex,
+                keyPackageEventId = bobKpId,
+            )
+        )
+        val ceremonyRoom = assertNotNull(db.chatRoomDao().findChatRoomById(ceremonyRoomId))
+
+        val outcome = MarmotGroupCreation.createFor(
+            database = db,
+            chatRepository = repository,
+            ceremony = session,
+            ceremonyRoom = ceremonyRoom,
+            keyPair = keyPair,
+            keyPackageLookupTimeout = 100L,
+            profile = MarmotProfile.CURRENT,
+        )
+        val blocked = assertIs<MarmotGroupCreation.Outcome.BlockedOn>(outcome)
+        assertEquals(listOf(peerHex), blocked.missing)
+    }
 }

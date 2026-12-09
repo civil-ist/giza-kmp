@@ -19,6 +19,7 @@ import mobi.giza.compose.database.model.MarmotKeyPackage
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
 import mobi.giza.compose.extensions.toHex
 import mobi.giza.compose.nostr.Relays
+import mobi.giza.compose.nostr.dkg.DkgRitualEvents
 import mobi.giza.compose.repository.ChatRepository
 
 /**
@@ -119,6 +120,7 @@ object MarmotGroupCreation {
         keyPackageLookupTimeout: Long = KEY_PACKAGE_LOOKUP_TIMEOUT,
         profile: MarmotProfile = MarmotProfile.DEFAULT_FOR_NEW_ROOMS,
         signer: NostrSigner? = null,
+        pinnedKeyPackageIds: Map<HexKey, HexKey> = emptyMap(),
     ): Outcome {
         chatRepository.getChatRoomByIdentifier(groupId)?.let { return Outcome.Existing(it) }
         // A confederation has no room of its own (docs/confederation-room-removal.md, D11).
@@ -127,7 +129,14 @@ object MarmotGroupCreation {
         val groupName = MarmotGroupName.bare(name)
 
         val peers = adminPublicKeys.filterNot { it == userPublicKey }
-        val keyPackages = keyPackagesFor(chatRepository, peers, keyPackageLookupTimeout, profile)
+        val keyPackages = keyPackagesFor(
+            chatRepository = chatRepository,
+            publicKeys = peers,
+            timeout = keyPackageLookupTimeout,
+            profile = profile,
+            pinnedKeyPackageIds = pinnedKeyPackageIds,
+            ownerPublicKey = userPublicKey,
+        )
 
         val missing = keyPackages.filter { it.second == null }.map { it.first }
         if (missing.isNotEmpty()) {
@@ -285,6 +294,7 @@ object MarmotGroupCreation {
             keyPackageLookupTimeout = keyPackageLookupTimeout,
             profile = profile,
             signer = signer,
+            pinnedKeyPackageIds = pinnedKeyPackageIdsFor(database, ceremony.id),
         )
     }
 
@@ -364,7 +374,14 @@ object MarmotGroupCreation {
         val uninvited = uninvitedFounders(database, room, ceremony, ceremonyRoom)
         if (uninvited.isEmpty()) return FoundingInvite.NothingToDo
 
-        val keyPackages = keyPackagesFor(chatRepository, uninvited.toList(), keyPackageLookupTimeout, room.chatRoom.marmotProfile())
+        val keyPackages = keyPackagesFor(
+            chatRepository = chatRepository,
+            publicKeys = uninvited.toList(),
+            timeout = keyPackageLookupTimeout,
+            profile = room.chatRoom.marmotProfile(),
+            pinnedKeyPackageIds = pinnedKeyPackageIdsFor(database, ceremony.id),
+            ownerPublicKey = ceremony.userPublicKey,
+        )
         val missing = keyPackages.filter { it.second == null }.map { it.first }
         if (missing.isNotEmpty()) {
             logger.w("Not finishing $groupId's founding invite: no key package for $missing")
@@ -419,7 +436,26 @@ object MarmotGroupCreation {
     }
 
     /**
+     * Exact `kind:30443` KeyPackage event IDs pinned on each participant's `HOST_KEY` message
+     * (`dkg_kp` tag) for [ceremonyId], keyed by lowercase participant public key.
+     */
+    suspend fun pinnedKeyPackageIdsFor(database: GizaDatabase, ceremonyId: String): Map<HexKey, HexKey> =
+        database.dkgSessionDao()
+            .getMessagesByKind(ceremonyId, DkgRitualEvents.HOST_KEY)
+            .mapNotNull { message ->
+                message.keyPackageEventId?.lowercase()?.let { kpId ->
+                    message.participantPublicKey.lowercase() to kpId
+                }
+            }
+            .toMap()
+
+    /**
      * Every peer's published key package, or null where there is none.
+     *
+     * When [pinnedKeyPackageIds] names an exact `kind:30443` event ID for a participant,
+     * only that package is accepted (scheduling a targeted relay fetch by ID if not yet local),
+     * never falling back to a newer package that may belong to another client or device without
+     * the ceremony's FROST share.
      *
      * Concurrently, so the whole set costs one relay round trip rather than one
      * each, and with a timeout because a member who has never published one would
@@ -430,14 +466,31 @@ object MarmotGroupCreation {
         publicKeys: List<HexKey>,
         timeout: Long = KEY_PACKAGE_LOOKUP_TIMEOUT,
         profile: MarmotProfile = MarmotProfile.DEFAULT_FOR_NEW_ROOMS,
+        pinnedKeyPackageIds: Map<HexKey, HexKey> = emptyMap(),
+        ownerPublicKey: HexKey? = null,
     ): List<Pair<HexKey, MarmotKeyPackage?>> = coroutineScope {
         publicKeys.map { publicKey ->
             async {
-                publicKey to withTimeoutOrNull(timeout) {
-                    chatRepository.observeMarmotKeyPackageForPublicKey(publicKey, profile)
-                        .filterNotNull()
-                        .first()
+                val pinnedId = pinnedKeyPackageIds[publicKey.lowercase()]
+                val resolved = if (pinnedId != null) {
+                    chatRepository.scheduleKeyPackageFetchById(
+                        keyPackageEventId = pinnedId,
+                        authorPublicKey = publicKey,
+                        ownerPublicKey = ownerPublicKey,
+                    )
+                    withTimeoutOrNull(timeout) {
+                        chatRepository.observeMarmotKeyPackageById(pinnedId, publicKey, profile)
+                            .filterNotNull()
+                            .first()
+                    }
+                } else {
+                    withTimeoutOrNull(timeout) {
+                        chatRepository.observeMarmotKeyPackageForPublicKey(publicKey, profile)
+                            .filterNotNull()
+                            .first()
+                    }
                 }
+                publicKey to resolved
             }
         }.awaitAll()
     }

@@ -248,7 +248,7 @@ class DatabaseMarmotRepository(
             }
             totalEnqueued += database.nostrDao().enqueueMissingBroadcastRequests(
                 nostrEventId = signedEvent.id,
-                unsignedNostrEventId = signedEvent.unsignedNostrEventId,
+                unsignedNostrEventId = null,
                 targetRelays = targetRelays,
             )
         }

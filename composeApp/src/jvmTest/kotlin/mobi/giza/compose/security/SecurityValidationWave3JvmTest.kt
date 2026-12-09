@@ -974,7 +974,9 @@ class SecurityValidationWave3JvmTest {
             }
 
             BundledSQLiteDriver().open(File(appDir, "aux.db").absolutePath).use { raw ->
+                // Strip schema additions introduced after v59 so AutoMigration(59->60->latest) can run cleanly.
                 raw.execSQL("DROP TABLE `FrostSigningSessionLedger`")
+                raw.execSQL("ALTER TABLE `DkgParticipantMessage` DROP COLUMN `keyPackageEventId`")
                 DatabaseStateEpochAuth.writeRow(raw, currentEpoch, legacyV1StateMac)
                 raw.execSQL("PRAGMA user_version = 59")
             }
