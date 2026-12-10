@@ -43,10 +43,13 @@ production/dogfood relay, not a load-test target.
 
 ## Identity pool and allowlisting
 
-Random keys per run would mean a new npub every time, and a real relay must allowlist each
+Random keys per live JVM run would mean a new npub every time, and a real relay must allowlist each
 one before it may write. `TestIdentityPool` derives a fixed set from a constant seed instead,
 so the npubs never change and are allowlisted once. **Test-only keys -- never use them for
-anything holding value.**
+anything holding value.** They are deterministically reproducible, so anyone can impersonate them.
+
+Only the JVM live-relay scenarios use this pool. The mobile MLS facades described below generate
+random identities and do not currently connect to a relay.
 
 | # | hex pubkey | npub |
 |---|---|---|
@@ -79,10 +82,16 @@ DMs must NIP-42 AUTH as itself -- the production transport already does.
   `restart()` (stop, release the state lock, reopen the same directory).
 - **`ScenarioContext`** -- temp state root, human signer, `joinAll(count)`, `deliver(event)`
   (fabric inject or live publish), and `awaitUntil` polling with a descriptive timeout.
-- **`MultiClientScenariosTest`** -- in-memory chat convergence, duplicate-delivery dedup,
-  partition catch-up ordering, durable restart.
-- **`LiveRelayScenariosTest`** -- three-client convergence, thread roots, offline catch-up on
-  restart, and durable room restart over a real relay.
+- **`MultiClientScenariosTest`** -- in-memory chat convergence, member addition,
+  duplicate-delivery dedup, partition catch-up ordering, and durable restart.
+- **`ProtocolMatrixScenariosTest`** -- five-client convergence, a 20-message exactly-once burst,
+  cross-group isolation, dropped-delivery recovery, and relay-reject recovery.
+- **`CeremonyScenariosTest`** -- three-client DKG and 2-of-3 FROST signing.
+- **`GovernedGroupScenariosTest`** -- the in-memory governed-commit boundary: a bare commit is
+  dropped and a room-signed `30373 -> 30370` commit is accepted.
+- **`LiveRelayScenariosTest`** -- three-client convergence, thread roots, offline catch-up,
+  offline commit replay, DKG + FROST, a 10-message burst, group isolation, durable restart,
+  and restart mid-burst over a real relay.
 
 > Relay replay is not chronological: wok sends stored events newest-first. Scenarios must not
 > assume order for non-epoch-bound messages; assert complete, exactly-once delivery instead.
@@ -111,16 +120,64 @@ also run against a real relay; fault-injection scenarios stay on the in-memory b
 
 ## Where devices fit
 
-The desktop fleet covers the combinatorial matrix (many clients, faults, restarts). The one
-Android device and one iPhone are reserved for what only they can prove -- Keystore/Keychain,
-real storage permissions, lifecycle and process death, notifications, touch/keyboard UI.
-Those run as tagged instrumented suites (Android `androidInstrumentedTest`, iOS `iosTest`)
-driven by the same scenario vocabulary. On device, `relay.twentyone.ist` is the relay, which
-is exactly why the identity pool is fixed and allowlisted.
+The desktop fleet covers the combinatorial matrix: many clients, injected faults, durable
+restarts, and real relay transport. Device tests cover platform runtime and UI behavior. They
+do **not** currently replay the headless scenario vocabulary on a phone.
 
-**Current blocker:** the harness drives `BridgeProfileEngine`, which lives in the JVM-only
-`giza-agent-bridge`; the mobile app has no equivalent debug control surface, so the same
-scenarios cannot yet run inside `composeApp` on a phone. The adapter work is therefore: add a
-debug-gated control channel to the app (create identity, join, send, approve, dump state),
-then an `AndroidDriver`/`IosDriver` behind it. The Android device also has to be attached --
-it was not in the session that added this harness.
+### Current mobile coverage
+
+- `AndroidMlsDeviceRoundTripTest` and `IosMlsDeviceRoundTripTest` drive the real MLS runtime on
+  Android and iOS. Each test creates two identities and two MLS groups in one process, then
+  encrypts and decrypts directly between them. The relay URL in the group profile is metadata;
+  these tests perform no publish, subscription, WebSocket, durable-restart, or relay-catch-up
+  operation and do not use `TestIdentityPool`.
+- `AndroidAppUiSmokeTest` launches the real `MainActivity` and checks that its Compose root
+  exists. `iosAppUITests` launches the app-hosted iOS app and checks foreground state plus the
+  presence of UI elements. Both are launch smokes, not assertions about a particular screen or
+  user journey.
+- `AndroidDeviceSecurityValidationTest` separately covers Android Keystore, database, and
+  network-security behavior. It is not part of the two-class e2e smoke command below.
+
+The facades exist only in test source sets. UI automation uses Compose UI test and XCUITest;
+there is no exported, intent-, socket-, or deep-link-based debug control channel in the shipped
+app.
+
+### Android instrumented tests
+
+Connect a device and make it visible with `adb devices`. From the repository root:
+
+```bash
+ANDROID_HOME=/path/to/Android/Sdk ./gradlew :composeApp:connectedDebugAndroidTest \
+  -Pandroid.testInstrumentationRunnerArguments.class=mobi.giza.compose.e2e.AndroidMlsDeviceRoundTripTest,mobi.giza.compose.e2e.AndroidAppUiSmokeTest \
+  -x :lightning-kmp-app:lightning-kmp:bitcoin-kmp:secp256k1-kmp:jni:jvm:linux:copyJniArm64
+```
+
+Omit the `-Pandroid.testInstrumentationRunnerArguments.class=...` argument to run the complete
+instrumented suite, including `AndroidDeviceSecurityValidationTest`.
+
+### iOS simulator tests
+
+On macOS, run the Kotlin/Native MLS test from the repository root:
+
+```bash
+./gradlew :composeApp:iosSimulatorArm64Test \
+  --tests 'mobi.giza.compose.e2e.IosMlsDeviceRoundTripTest'
+```
+
+Run the app-hosted XCUITest against an available simulator (choose a destination shown by
+`xcodebuild -project iosApp/iosApp.xcodeproj -scheme iosAppUITests -showdestinations`):
+
+```bash
+xcodebuild test \
+  -project iosApp/iosApp.xcodeproj \
+  -scheme iosAppUITests \
+  -destination 'platform=iOS Simulator,name=iPhone 17'
+```
+
+The Xcode project invokes `:composeApp:embedAndSignAppleFrameworkForXcode` as part of its build.
+The shared UI-test scheme and target are already checked in; `iosApp/add-ui-test-target.rb` is
+only needed when regenerating that project wiring and requires the `xcodeproj` Ruby gem.
+
+A physical-iPhone XCUITest additionally needs provisioning for the `xctrunner` bundle. That is
+not configured by the simulator run. Device CI, production-relay allowlisting, and physical
+iPhone signing are separate operational decisions, not prerequisites for the tests above.
