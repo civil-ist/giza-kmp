@@ -240,7 +240,6 @@ class LiveRelayScenariosTest {
         var relay: DisposableWokRelay? = null
         var scenario: ScenarioContext? = null
         var loopbackOverride = false
-        var scenarioFailure: Throwable? = null
         try {
             relay = if (externalRelay == null) DisposableWokRelay().also { it.start() } else null
             val relayUrl = externalRelay ?: relay!!.url
@@ -251,10 +250,9 @@ class LiveRelayScenariosTest {
             scenario = activeScenario
             block(activeScenario)
         } catch (failure: Throwable) {
-            scenarioFailure = failure
+            runCatching { relay?.preserveLog() }.onFailure { failure.addSuppressed(it) }
             throw failure
         } finally {
-            if (scenarioFailure != null) relay?.preserveLog()
             withContext(NonCancellable) { scenario?.stopAll() }
             scope.cancel()
             try {
