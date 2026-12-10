@@ -419,7 +419,7 @@ class LiveSubscriptionReconcileTest {
     }
 
     @Test
-    fun `unions announced DM relays for live subs, catch-up sync, and dynamic relay updates`() = runTest {
+    fun `unions announced DM relays for live subs and catch-up sync and dynamic relay updates`() = runTest {
         val transport = FakeTransport()
         val nostr = RecordingNostrRepository()
         val relayOne = RelayUrlNormalizer.normalize("wss://dm-one.example")
