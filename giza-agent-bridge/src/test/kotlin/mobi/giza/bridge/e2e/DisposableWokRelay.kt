@@ -23,6 +23,15 @@ class DisposableWokRelay : AutoCloseable {
     private var process: Process? = null
 
     fun start() {
+        try {
+            startRelay()
+        } catch (failure: Throwable) {
+            close()
+            throw failure
+        }
+    }
+
+    private fun startRelay() {
         val binary = System.getenv("GIZA_E2E_WOK_BIN")
             ?.let { Path.of(it) }
             ?.takeIf { Files.isExecutable(it) }
@@ -81,7 +90,10 @@ class DisposableWokRelay : AutoCloseable {
     override fun close() {
         process?.let { proc ->
             proc.destroy()
-            if (!proc.waitFor(5, TimeUnit.SECONDS)) proc.destroyForcibly()
+            if (!proc.waitFor(5, TimeUnit.SECONDS)) {
+                proc.destroyForcibly()
+                check(proc.waitFor(5, TimeUnit.SECONDS)) { "wok did not terminate after forced shutdown" }
+            }
         }
         process = null
         directory.toFile().deleteRecursively()
