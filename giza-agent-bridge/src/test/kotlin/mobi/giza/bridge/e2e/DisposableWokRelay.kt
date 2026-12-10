@@ -90,6 +90,14 @@ class DisposableWokRelay : AutoCloseable {
         }
     }.getOrDefault(false)
 
+    /** Keeps a failure-artifact copy after [close] removes the original relay directory. */
+    fun preserveLog() {
+        val source = directory.resolve("wok.log")
+        if (!Files.exists(source)) return
+        val preserved = Files.createTempDirectory("giza-e2e-wok-preserved-")
+        Files.copy(source, preserved.resolve("wok.log"))
+    }
+
     override fun close() {
         process?.let { proc ->
             proc.destroy()
