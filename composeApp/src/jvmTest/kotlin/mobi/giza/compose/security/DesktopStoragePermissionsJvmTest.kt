@@ -9,7 +9,12 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import mobi.giza.compose.PlatformContext
 import mobi.giza.compose.database.builder.PlatformDatabaseBuilder
 import mobi.giza.compose.database.builder.getRoomDatabase
@@ -21,6 +26,10 @@ class DesktopStoragePermissionsJvmTest {
 
     private fun newTempRoot(): File =
         Files.createTempDirectory("giza-storage-perms-test").toFile().also { createdRoots += it }
+
+    private fun runBoundedTest(block: suspend CoroutineScope.() -> Unit) = runBlocking {
+        withTimeout(30_000, block)
+    }
 
     @AfterTest
     fun cleanup() {
@@ -225,11 +234,17 @@ class DesktopStoragePermissionsJvmTest {
     }
 
     @Test
-    fun `R13 - post-open SQLite write propagates permission failure and still hardens sidecars on SQL error`() = runBlocking {
+    fun `R13 - post-open SQLite write propagates permission failure and still hardens sidecars on SQL error`() = runBoundedTest {
         val root = newTempRoot()
         val appDir = File(root, "giza-post-open")
         val db = getRoomDatabase(PlatformDatabaseBuilder.getDatabaseBuilder(PlatformContext(appDir)))
         try {
+            // Room's asynchronous invalidation refresh also uses the sole writer connection.
+            // Observe its completion before enabling the fault so the refresh cannot fail and
+            // strand the writer permit while the DAO write is waiting for it.
+            val invalidation = async(start = CoroutineStart.UNDISPATCHED) {
+                db.invalidationTracker.createFlow("NostrEvent", emitInitialState = false).first()
+            }
             // 1. Seed initial write so aux.db-wal and aux.db-shm exist.
             db.nostrEventDao().upsert(
                 NostrEvent(
@@ -241,6 +256,7 @@ class DesktopStoragePermissionsJvmTest {
                     sig = "c".repeat(128),
                 )
             )
+            invalidation.await()
             val walFile = File(appDir, "aux.db-wal")
             val shmFile = File(appDir, "aux.db-shm")
             assertTrue(walFile.exists(), "aux.db-wal must exist after initial write")
