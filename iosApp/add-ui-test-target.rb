@@ -4,6 +4,13 @@ project_path = File.expand_path('iosApp/iosApp.xcodeproj', Dir.pwd)
 project = Xcodeproj::Project.open(project_path)
 
 app_target = project.targets.find { |t| t.name == 'iosApp' } or abort('iosApp target not found')
+app_config = app_target.build_configurations.first
+
+# Team and bundle id live in Config.xcconfig, not in the target's build settings.
+xcconfig_path = File.expand_path('iosApp/Configuration/Config.xcconfig', Dir.pwd)
+xcconfig = Xcodeproj::Config.new(xcconfig_path)
+team_id = xcconfig.attributes['TEAM_ID'] or abort('TEAM_ID missing from Config.xcconfig')
+app_bundle_id = xcconfig.attributes['PRODUCT_BUNDLE_IDENTIFIER'] or abort('PRODUCT_BUNDLE_IDENTIFIER missing')
 
 test_target = project.targets.find { |t| t.name == 'iosAppUITests' }
 unless test_target
@@ -15,21 +22,33 @@ group = project.main_group.find_subpath('iosAppUITests', true)
 group.path = 'iosAppUITests'
 group.source_tree = '<group>'
 file_ref = group.files.find { |f| f.path == 'iosAppUITests.swift' } || group.new_file('iosAppUITests.swift')
-test_target.source_build_phase.add_file_reference(file_ref) unless test_target.source_build_phase.files_references.include?(file_ref)
+unless test_target.source_build_phase.files_references.include?(file_ref)
+  test_target.source_build_phase.add_file_reference(file_ref)
+end
 
-app_bundle_id = app_target.build_configurations.first.build_settings['PRODUCT_BUNDLE_IDENTIFIER'] || 'ist.civil.giza.dev'
 test_target.build_configurations.each do |config|
-  # The project xcconfig sets PRODUCT_NAME=Giza, which the test target would inherit and
-  # collide with the app's Swift module. Name it for itself.
+  # Inherit the app's xcconfig so $(TEAM_ID) and the rest resolve exactly as they do for the app.
+  config.base_configuration_reference = app_config.base_configuration_reference
+  # The xcconfig sets PRODUCT_NAME=Giza, which this target would inherit and collide with the
+  # app's Swift module. Name it for itself.
   config.build_settings['PRODUCT_NAME'] = 'iosAppUITests'
   config.build_settings['PRODUCT_MODULE_NAME'] = 'iosAppUITests'
   config.build_settings['TEST_TARGET_NAME'] = 'iosApp'
+  config.build_settings['DEVELOPMENT_TEAM'] = '$(TEAM_ID)'
   config.build_settings['PRODUCT_BUNDLE_IDENTIFIER'] = "#{app_bundle_id}.uitests"
-  config.build_settings['DEVELOPMENT_TEAM'] = 'D645592R22'
   config.build_settings['CODE_SIGN_STYLE'] = 'Automatic'
   config.build_settings['SWIFT_VERSION'] = '5.0'
   config.build_settings['IPHONEOS_DEPLOYMENT_TARGET'] = '18.0'
   config.build_settings['GENERATE_INFOPLIST_FILE'] = 'YES'
+end
+
+# Foundation/XCTest autolink; an explicit SDK-pinned framework reference only dangles on
+# other Xcode installs.
+test_target.frameworks_build_phase.files.to_a.each do |build_file|
+  build_file.remove_from_project if build_file.display_name.include?('Foundation')
+end
+project.files.to_a.each do |file|
+  file.remove_from_project if file.path.to_s.include?('Foundation.framework')
 end
 
 project.save
@@ -43,4 +62,4 @@ unless File.exist?(scheme_path)
   scheme.set_launch_target(app_target)
   scheme.save_as(project_path, 'iosAppUITests', true)
 end
-puts "iosAppUITests ready (app bundle #{app_bundle_id})"
+puts "iosAppUITests ready (team #{team_id}, bundle #{app_bundle_id}.uitests)"
