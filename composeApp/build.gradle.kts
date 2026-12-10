@@ -209,6 +209,8 @@ kotlin {
             implementation(libs.kotlin.testJunit)
             implementation(libs.androidx.test.runner)
             implementation(libs.androidx.test.ext.junit)
+            implementation(libs.androidx.test.espresso.core)
+            implementation(libs.compose.uiTestJunit4)
         }
     }
 }
@@ -328,6 +330,7 @@ android {
 
 dependencies {
     debugImplementation(libs.compose.uiTooling)
+    debugImplementation(libs.compose.uiTestManifest)
     add("kspAndroid", libs.androidx.room3.compiler)
     // These configurations only exist when the ios targets are declared, which the kotlin block
     // above does only on a mac.
