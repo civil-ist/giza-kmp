@@ -250,9 +250,12 @@ class LiveRelayScenariosTest {
         } finally {
             scenario?.stopAll()
             scope.cancel()
-            relay?.close()
-            root.toFile().deleteRecursively()
-            if (loopbackOverride) BridgeRelayUrlPolicy.allowLoopbackCleartextOverride = null
+            try {
+                relay?.close()
+            } finally {
+                root.toFile().deleteRecursively()
+                if (loopbackOverride) BridgeRelayUrlPolicy.allowLoopbackCleartextOverride = null
+            }
         }
     }
 }

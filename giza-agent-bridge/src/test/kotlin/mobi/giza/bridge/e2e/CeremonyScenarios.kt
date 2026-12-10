@@ -83,11 +83,13 @@ suspend fun ScenarioContext.runDkgAndFrostCeremony(timeoutMs: Long = 90_000) {
 suspend fun withScenario(block: suspend (ScenarioContext) -> Unit) {
     val root = Files.createTempDirectory("giza-e2e-")
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    val scenario = ScenarioContext(root, scope)
+    var scenario: ScenarioContext? = null
     try {
-        block(scenario)
+        val activeScenario = ScenarioContext(root, scope)
+        scenario = activeScenario
+        block(activeScenario)
     } finally {
-        scenario.stopAll()
+        scenario?.stopAll()
         scope.cancel()
         root.toFile().deleteRecursively()
     }

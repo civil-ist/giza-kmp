@@ -1,13 +1,8 @@
 package mobi.giza.bridge.e2e
 
-import java.nio.file.Files
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 
 /**
@@ -20,10 +15,7 @@ class MultiClientScenariosTest {
 
     @Test
     fun threeClientsConvergeOnGroupChat() = runBlocking {
-        val root = Files.createTempDirectory("giza-e2e-chat-")
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        try {
-            val scenario = ScenarioContext(root, scope)
+        withScenario { scenario ->
             val joined = scenario.joinAll(3)
             val clients = joined.clients
 
@@ -40,18 +32,12 @@ class MultiClientScenariosTest {
                     client.messageTexts().contains("reply from client-0")
                 }
             }
-        } finally {
-            scope.cancel()
-            root.toFile().deleteRecursively()
         }
     }
 
     @Test
     fun addingAMemberAdvancesEveryClient() = runBlocking {
-        val root = Files.createTempDirectory("giza-e2e-add-member-")
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        try {
-            val scenario = ScenarioContext(root, scope)
+        withScenario { scenario ->
             val joined = scenario.joinAll(2)
             val late = scenario.newClients(1, allowedGroups = setOf(joined.roomId)).single()
             val expanded = scenario.addMember(joined, late)
@@ -62,18 +48,12 @@ class MultiClientScenariosTest {
                     client.messageTexts().contains("hello new member")
                 }
             }
-        } finally {
-            scope.cancel()
-            root.toFile().deleteRecursively()
         }
     }
 
     @Test
     fun duplicateRelayDeliveryIsAppliedOnce() = runBlocking {
-        val root = Files.createTempDirectory("giza-e2e-dup-")
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        try {
-            val scenario = ScenarioContext(root, scope)
+        withScenario { scenario ->
             val joined = scenario.joinAll(2)
 
             scenario.bus.fault.duplicateCopies = 3
@@ -89,18 +69,12 @@ class MultiClientScenariosTest {
                     "${client.name} must de-duplicate relay redelivery",
                 )
             }
-        } finally {
-            scope.cancel()
-            root.toFile().deleteRecursively()
         }
     }
 
     @Test
     fun partitionedClientCatchesUpInOrderAfterHealing() = runBlocking {
-        val root = Files.createTempDirectory("giza-e2e-partition-")
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        try {
-            val scenario = ScenarioContext(root, scope)
+        withScenario { scenario ->
             val joined = scenario.joinAll(3)
             val cutOff = joined.clients[2]
 
@@ -130,18 +104,12 @@ class MultiClientScenariosTest {
                 caughtUp,
                 "catch-up must preserve relay order",
             )
-        } finally {
-            scope.cancel()
-            root.toFile().deleteRecursively()
         }
     }
 
     @Test
     fun restartReopensDurableStateAndKeepsReceiving() = runBlocking {
-        val root = Files.createTempDirectory("giza-e2e-restart-")
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        try {
-            val scenario = ScenarioContext(root, scope)
+        withScenario { scenario ->
             val joined = scenario.joinAll(2)
             val restarted = joined.clients[0]
 
@@ -156,9 +124,6 @@ class MultiClientScenariosTest {
             scenario.awaitUntil(description = "restarted client received the message") {
                 restarted.messageTexts().contains("after the restart")
             }
-        } finally {
-            scope.cancel()
-            root.toFile().deleteRecursively()
         }
     }
 }

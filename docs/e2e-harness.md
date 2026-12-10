@@ -93,18 +93,15 @@ DMs must NIP-42 AUTH as itself -- the production transport already does.
 ```kotlin
 @Test
 fun myScenario() = runBlocking {
-    val root = Files.createTempDirectory("giza-e2e-")
-    val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    try {
-        val scenario = ScenarioContext(root, scope)
+    withScenario { scenario ->
         val joined = scenario.joinAll(3)
         // deliver events, drive clients, assert with scenario.awaitUntil { ... }
-    } finally {
-        scope.cancel()
-        root.toFile().deleteRecursively()
     }
 }
 ```
+
+`withScenario` stops clients and transports, cancels their scope, and deletes temporary state in
+`finally`. Use the same helper for new in-memory scenarios rather than duplicating teardown.
 
 Use `scenario.deliver(...)` instead of `scenario.bus.inject(...)` for a scenario that should
 also run against a real relay; fault-injection scenarios stay on the in-memory bus.
