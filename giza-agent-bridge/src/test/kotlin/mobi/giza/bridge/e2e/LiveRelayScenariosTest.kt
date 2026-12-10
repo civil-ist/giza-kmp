@@ -74,7 +74,7 @@ class LiveRelayScenariosTest {
     }
 
     @Test
-    fun offlineClientCatchesUpInOrderOnRestart() = runBlocking {
+    fun offlineClientCatchesUpExactlyOnceOnRestart() = runBlocking {
         withLiveScenario { scenario ->
             val joined = scenario.joinAll(2)
             val online = joined.clients[0]

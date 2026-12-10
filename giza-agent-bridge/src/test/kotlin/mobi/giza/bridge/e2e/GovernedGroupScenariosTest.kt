@@ -35,7 +35,8 @@ import com.vitorpamplona.marmot.foundation.appEvents.MarmotAppEvent
  * a `30373` carrier encrypted at the prior epoch -- must advance every member's epoch.
  *
  * This is the path where a mistake silently hands group control to whoever can publish a
- * kind:445 event, so it is worth running against both the fabric and the real relay.
+ * kind:445 event. This in-memory scenario isolates the governance decision from relay
+ * transport; the live matrix exercises relay delivery separately.
  */
 class GovernedGroupScenariosTest {
 
