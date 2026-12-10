@@ -40,7 +40,7 @@ class DmRelayRoutingTest {
     }
 
     @Test
-    fun `parseAnnouncedRelays keeps public wss and https upgrades, deduplicates, and caps at 5`() {
+    fun `parseAnnouncedRelays keeps public wss and https upgrades and deduplicates and caps at 5`() {
         val tags = arrayOf(
             arrayOf("p", "a".repeat(64)),
             arrayOf("relay", "wss://one.example"),
@@ -67,7 +67,7 @@ class DmRelayRoutingTest {
     }
 
     @Test
-    fun `parseAnnouncedRelays rejects cleartext, credentials, control chars, loopback, LAN, and single-label hosts`() {
+    fun `parseAnnouncedRelays rejects cleartext and credentials and control chars and loopback and LAN and single-label hosts`() {
         val tags = arrayOf(
             arrayOf("relay", "ws://cleartext.example"),
             arrayOf("relay", "http://http.example"),
