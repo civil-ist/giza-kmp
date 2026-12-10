@@ -9,9 +9,9 @@ import fr.acinq.phoenix.utils.preferences.UserPrefs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -54,13 +54,19 @@ class SynchronizationRetryBudgetJvmTest {
     val temporaryFolder = TemporaryFolder()
 
     private val db: GizaDatabase = getRoomDatabase(Room.inMemoryDatabaseBuilder<GizaDatabase>())
-    private val vmScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val repoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val vmJob = SupervisorJob()
+    private val repoJob = SupervisorJob()
+    private val vmScope = CoroutineScope(vmJob + Dispatchers.IO)
+    private val repoScope = CoroutineScope(repoJob + Dispatchers.IO)
 
     @AfterTest
     fun tearDown() {
-        vmScope.cancel()
-        repoScope.cancel()
+        vmJob.cancel()
+        repoJob.cancel()
+        runBlocking {
+            vmJob.join()
+            repoJob.join()
+        }
         db.close()
     }
 
@@ -113,9 +119,13 @@ class SynchronizationRetryBudgetJvmTest {
                 listOf(Relay(publicKey = idB.nostrPublicKey, type = "user", url = relayUrl, read = true, write = true)),
             ),
         )
+        val observations = Channel<String>(Channel.UNLIMITED)
         val relayRepository = object : RelayRepository {
-            override suspend fun observePublicKeyRelays(publicKey: String): Flow<List<Relay>> =
-                relayLists[publicKey] ?: MutableStateFlow(emptyList())
+            override suspend fun observePublicKeyRelays(publicKey: String): Flow<List<Relay>> = flow {
+                emit(relayLists[publicKey]?.value.orEmpty())
+                // emit resumes only after RelaysSocketManager processed this identity's list.
+                observations.send(publicKey)
+            }
         }
 
         val socketFactory = object : NostrSocketClientFactory {
@@ -147,12 +157,12 @@ class SynchronizationRetryBudgetJvmTest {
             failedBroadcastRetryTracker = tracker,
         )
 
-        activeIdentity.value = idA
-        withTimeout(30_000) {
-            while (!vm.relaysSocketManager.userRelayPoolStatus.value.containsKey(relayUrl)) {
-                delay(20)
-            }
+        suspend fun awaitRelayObservation(expected: Identity) = withTimeout(30_000) {
+            assertEquals(expected.nostrPublicKey, observations.receive())
         }
+
+        activeIdentity.value = idA
+        awaitRelayObservation(idA)
 
         // Seed a failed global broadcast row and consume its single retry attempt.
         val past = Clock.System.now() - 60.seconds
@@ -195,19 +205,10 @@ class SynchronizationRetryBudgetJvmTest {
 
         // Switch identities A -> null -> B -> A; M11 requires retry budget NOT to reset across switches.
         activeIdentity.value = null
-        delay(50)
         activeIdentity.value = idB
-        withTimeout(30_000) {
-            while (!vm.relaysSocketManager.userRelayPoolStatus.value.containsKey(relayUrl)) {
-                delay(20)
-            }
-        }
+        awaitRelayObservation(idB)
         activeIdentity.value = idA
-        withTimeout(30_000) {
-            while (!vm.relaysSocketManager.userRelayPoolStatus.value.containsKey(relayUrl)) {
-                delay(20)
-            }
-        }
+        awaitRelayObservation(idA)
 
         assertEquals(1, tracker.attemptCount(req.id), "Identity switch must not reset retry attempt counter")
         vm.sweepFailedBroadcastsForTest(reconnectedRelays = setOf(relayUrl))
