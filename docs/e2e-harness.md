@@ -56,6 +56,7 @@ anything holding value.**
 | 3 | `4c22004a590b643e14a06d195412e21273e6541a9e9e4cd1d4b35fd42cf5b061` | `npub1fs3qqjjepdjru99qd5v4gyhzzfe7v4q6n60ye5w5kd0agt84kpssw02xrg` |
 | 4 | `de3a24b35ac42cb9a6141f0eea130fffd802ddde40333d994a539013e173d913` | `npub1mcazfv66csktnfs5ru8w5yc0llvq9hw7gqenmx222wgp8ctnmyfsw5e39t` |
 | 5 | `29520f8f6798fb57c10e9bd3a44337c3db55682e79d875797bfe846c29ac2e1d` | `npub199fqlrm8nra40sgwn0f6gsehc0d426pw08v827tml6zxc2dv9cwsgxx4f4` |
+| human (1000) | `e802b443a746ecb925cea2d522fd08bd8346ec71e5d4f3ab394b3569204e8637` | `npub1aqptgsa8gmktjfww5t2j9lgghkp5dmr3uh2082eefv6kjgzwscmshd6fcu` |
 
 To allowlist on `relay.twentyone.ist` (owner approval required, hot-reload, no restart):
 

@@ -47,7 +47,7 @@ class ScenarioContext(
     val liveRelayUrl: String? = null,
 ) {
     val bus = RelayBus()
-    val human = NostrSignerInternal(KeyPair())
+    val human = NostrSignerInternal(TestIdentityPool.keys(1, offset = TestIdentityPool.HUMAN_INDEX).single())
     val clients = mutableListOf<TestClient>()
     private var nextClientIndex = 0
 

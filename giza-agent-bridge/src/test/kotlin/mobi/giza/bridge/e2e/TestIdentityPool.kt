@@ -17,6 +17,9 @@ import java.security.MessageDigest
 object TestIdentityPool {
     private const val SEED = "giza-e2e-identity-pool-v1"
 
+    /** Reserved index for the human/inviter identity, kept out of the client range. */
+    const val HUMAN_INDEX: Int = 1000
+
     fun keys(count: Int, offset: Int = 0): List<KeyPair> = (offset until offset + count).map { index ->
         val digest = MessageDigest.getInstance("SHA-256").digest("$SEED/$index".toByteArray())
         KeyPair(privKey = digest)
