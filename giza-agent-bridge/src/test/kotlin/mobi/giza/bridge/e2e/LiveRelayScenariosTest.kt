@@ -249,6 +249,9 @@ class LiveRelayScenariosTest {
             val activeScenario = ScenarioContext(root, scope, liveRelayUrl = relayUrl)
             scenario = activeScenario
             block(activeScenario)
+        } catch (failure: Throwable) {
+            runCatching { relay?.preserveLog() }.onFailure { failure.addSuppressed(it) }
+            throw failure
         } finally {
             withContext(NonCancellable) { scenario?.stopAll() }
             scope.cancel()
