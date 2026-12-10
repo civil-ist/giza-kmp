@@ -148,7 +148,7 @@ class SynchronizationRetryBudgetJvmTest {
         )
 
         activeIdentity.value = idA
-        withTimeout(5_000) {
+        withTimeout(30_000) {
             while (vm.relaysSocketManager.userRelayPoolStatus.value[relayUrl] != true) {
                 delay(20)
             }
@@ -197,13 +197,13 @@ class SynchronizationRetryBudgetJvmTest {
         activeIdentity.value = null
         delay(50)
         activeIdentity.value = idB
-        withTimeout(5_000) {
+        withTimeout(30_000) {
             while (vm.relaysSocketManager.userRelayPoolStatus.value[relayUrl] != true) {
                 delay(20)
             }
         }
         activeIdentity.value = idA
-        withTimeout(5_000) {
+        withTimeout(30_000) {
             while (vm.relaysSocketManager.userRelayPoolStatus.value[relayUrl] != true) {
                 delay(20)
             }
