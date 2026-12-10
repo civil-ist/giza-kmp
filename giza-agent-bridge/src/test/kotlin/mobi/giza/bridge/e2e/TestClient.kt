@@ -60,7 +60,11 @@ class TestClient(
         onFrostNotification = { note -> frostNotes += note },
     )
 
-    suspend fun start(): BridgeProfileStatus = engine.start().also { running = true }
+    suspend fun start(): BridgeProfileStatus {
+        // A partial start still owns resources that teardown must stop.
+        running = true
+        return engine.start()
+    }
 
     /** Stops the engine but keeps the transport connected, so a restart resubscribes. */
     suspend fun goOffline() {
@@ -71,14 +75,17 @@ class TestClient(
     }
 
     suspend fun stop() {
-        goOffline()
-        transport.close()
+        try {
+            goOffline()
+        } finally {
+            transport.close()
+        }
     }
 
     suspend fun restart(): BridgeProfileStatus {
         goOffline()
         engine = buildEngine()
-        return engine.start().also { running = true }
+        return start()
     }
 
     /** Publishes an already-signed event through this client's connection. */

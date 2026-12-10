@@ -7,8 +7,10 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.withContext
 import mobi.giza.bridge.BridgeDkgStage
 import mobi.giza.bridge.BridgeFrostStage
 import mobi.giza.bridge.BridgeFrostTransportKind
@@ -83,9 +85,13 @@ suspend fun ScenarioContext.runDkgAndFrostCeremony(timeoutMs: Long = 90_000) {
 suspend fun withScenario(block: suspend (ScenarioContext) -> Unit) {
     val root = Files.createTempDirectory("giza-e2e-")
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    var scenario: ScenarioContext? = null
     try {
-        block(ScenarioContext(root, scope))
+        val activeScenario = ScenarioContext(root, scope)
+        scenario = activeScenario
+        block(activeScenario)
     } finally {
+        withContext(NonCancellable) { scenario?.stopAll() }
         scope.cancel()
         root.toFile().deleteRecursively()
     }

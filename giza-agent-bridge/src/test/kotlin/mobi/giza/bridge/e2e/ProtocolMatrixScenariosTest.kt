@@ -5,7 +5,6 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 
 /**
@@ -101,8 +100,11 @@ class ProtocolMatrixScenariosTest {
                 }
             }
 
-            delay(500)
+            scenario.deliver(chatEvent(scenario.human, second.group, second.routingId, "only group two"))
             second.clients.forEach { client ->
+                scenario.awaitUntil(description = "${client.name} received the later group-two message") {
+                    client.messageTexts().contains("only group two")
+                }
                 assertTrue(
                     client.messageTexts().none { it == "only group one" },
                     "${client.name} must not receive another group's message",

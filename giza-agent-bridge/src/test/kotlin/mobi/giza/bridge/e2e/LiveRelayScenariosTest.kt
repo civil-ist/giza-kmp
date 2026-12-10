@@ -6,9 +6,11 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import mobi.giza.bridge.BridgeRelayUrlPolicy
 import org.junit.Assume.assumeTrue
 
@@ -170,7 +172,11 @@ class LiveRelayScenariosTest {
                 }
             }
 
+            scenario.deliver(chatEvent(scenario.human, second.group, second.routingId, "only group two live"))
             second.clients.forEach { client ->
+                scenario.awaitUntil(description = "${client.name} received the later group-two message") {
+                    client.messageTexts().contains("only group two live")
+                }
                 assertTrue(
                     client.messageTexts().none { it == "only group one live" },
                     "${client.name} must not receive another group's message",
@@ -229,20 +235,29 @@ class LiveRelayScenariosTest {
             externalRelay != null || wokBinary != null,
         )
 
-        val relay = if (externalRelay == null) DisposableWokRelay().also { it.start() } else null
-        val relayUrl = externalRelay ?: relay!!.url
-        val isLoopback = relayUrl.startsWith("ws://")
-        if (isLoopback) BridgeRelayUrlPolicy.allowLoopbackCleartextOverride = true
-
         val root = Files.createTempDirectory("giza-e2e-live-")
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        var relay: DisposableWokRelay? = null
+        var scenario: ScenarioContext? = null
+        var loopbackOverride = false
         try {
-            block(ScenarioContext(root, scope, liveRelayUrl = relayUrl))
+            relay = if (externalRelay == null) DisposableWokRelay().also { it.start() } else null
+            val relayUrl = externalRelay ?: relay!!.url
+            loopbackOverride = relayUrl.startsWith("ws://")
+            if (loopbackOverride) BridgeRelayUrlPolicy.allowLoopbackCleartextOverride = true
+
+            val activeScenario = ScenarioContext(root, scope, liveRelayUrl = relayUrl)
+            scenario = activeScenario
+            block(activeScenario)
         } finally {
+            withContext(NonCancellable) { scenario?.stopAll() }
             scope.cancel()
-            relay?.close()
-            root.toFile().deleteRecursively()
-            if (isLoopback) BridgeRelayUrlPolicy.allowLoopbackCleartextOverride = null
+            try {
+                relay?.close()
+            } finally {
+                root.toFile().deleteRecursively()
+                if (loopbackOverride) BridgeRelayUrlPolicy.allowLoopbackCleartextOverride = null
+            }
         }
     }
 }

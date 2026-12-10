@@ -23,6 +23,15 @@ class DisposableWokRelay : AutoCloseable {
     private var process: Process? = null
 
     fun start() {
+        try {
+            startRelay()
+        } catch (failure: Throwable) {
+            close()
+            throw failure
+        }
+    }
+
+    private fun startRelay() {
         val binary = System.getenv("GIZA_E2E_WOK_BIN")
             ?.let { Path.of(it) }
             ?.takeIf { Files.isExecutable(it) }
@@ -60,10 +69,12 @@ class DisposableWokRelay : AutoCloseable {
         val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20)
         while (System.nanoTime() < deadline) {
             if (nip11Reachable()) return
-            if (process?.isAlive != true) error("wok exited during startup; see $log")
+            if (process?.isAlive != true) {
+                error("wok exited during startup:\n${log.readText()}")
+            }
             Thread.sleep(100)
         }
-        error("wok did not answer NIP-11 within 20s at $url; see $log")
+        error("wok did not answer NIP-11 within 20s at $url:\n${log.readText()}")
     }
 
     private fun nip11Reachable(): Boolean = runCatching {
@@ -81,7 +92,12 @@ class DisposableWokRelay : AutoCloseable {
     override fun close() {
         process?.let { proc ->
             proc.destroy()
-            if (!proc.waitFor(5, TimeUnit.SECONDS)) proc.destroyForcibly()
+            if (!proc.waitFor(5, TimeUnit.SECONDS)) {
+                proc.destroyForcibly()
+                check(proc.waitFor(5, TimeUnit.SECONDS)) {
+                    "wok did not terminate after forced shutdown; state retained at $directory"
+                }
+            }
         }
         process = null
         directory.toFile().deleteRecursively()
