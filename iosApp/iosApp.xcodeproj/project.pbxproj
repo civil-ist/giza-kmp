@@ -7,7 +7,6 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		2E27E9FA5C9E92393FB97AD3 /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 5D8CF1BB61A9954D1000C978 /* Foundation.framework */; };
 		8D4100281127BF0C68A5D506 /* iosAppUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C87D9010C56A6365952843B4 /* iosAppUITests.swift */; };
 /* End PBXBuildFile section */
 
@@ -23,7 +22,6 @@
 
 /* Begin PBXFileReference section */
 		41CB266BF907B985085BE6EC /* Giza.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Giza.app; sourceTree = BUILT_PRODUCTS_DIR; };
-		5D8CF1BB61A9954D1000C978 /* Foundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Foundation.framework; path = Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS26.0.sdk/System/Library/Frameworks/Foundation.framework; sourceTree = DEVELOPER_DIR; };
 		9926FE5B160A278F7B3DBC45 /* iosAppUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = iosAppUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		C87D9010C56A6365952843B4 /* iosAppUITests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = iosAppUITests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -68,7 +66,6 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				2E27E9FA5C9E92393FB97AD3 /* Foundation.framework in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -86,7 +83,6 @@
 		70550565560E1F4109306935 /* iOS */ = {
 			isa = PBXGroup;
 			children = (
-				5D8CF1BB61A9954D1000C978 /* Foundation.framework */,
 			);
 			name = iOS;
 			sourceTree = "<group>";
@@ -269,10 +265,10 @@
 			buildSettings = {
 				CLANG_ENABLE_OBJC_WEAK = NO;
 				CODE_SIGN_STYLE = Automatic;
-				DEVELOPMENT_TEAM = D645592R22;
+				DEVELOPMENT_TEAM = "$(TEAM_ID)";
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
-				PRODUCT_BUNDLE_IDENTIFIER = ist.civil.giza.dev.uitests;
+				PRODUCT_BUNDLE_IDENTIFIER = mobi.giza.ios.uitests;
 				PRODUCT_MODULE_NAME = iosAppUITests;
 				PRODUCT_NAME = iosAppUITests;
 				SDKROOT = iphoneos;
@@ -372,10 +368,10 @@
 			buildSettings = {
 				CLANG_ENABLE_OBJC_WEAK = NO;
 				CODE_SIGN_STYLE = Automatic;
-				DEVELOPMENT_TEAM = D645592R22;
+				DEVELOPMENT_TEAM = "$(TEAM_ID)";
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
-				PRODUCT_BUNDLE_IDENTIFIER = ist.civil.giza.dev.uitests;
+				PRODUCT_BUNDLE_IDENTIFIER = mobi.giza.ios.uitests;
 				PRODUCT_MODULE_NAME = iosAppUITests;
 				PRODUCT_NAME = iosAppUITests;
 				SDKROOT = iphoneos;
