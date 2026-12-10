@@ -48,8 +48,8 @@ one before it may write. `TestIdentityPool` derives a fixed set from a constant 
 so the npubs never change and are allowlisted once. **Test-only keys -- never use them for
 anything holding value.** They are deterministically reproducible, so anyone can impersonate them.
 
-Only the JVM live-relay scenarios use this pool. The mobile MLS facades described below generate
-random identities and do not currently connect to a relay.
+The JVM scenario harness (in-memory and live) uses this pool. The mobile MLS facades described
+below generate random identities and do not currently connect to a relay.
 
 | # | hex pubkey | npub |
 |---|---|---|
