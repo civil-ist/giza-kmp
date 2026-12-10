@@ -49,6 +49,7 @@ class DisposableWokRelay : AutoCloseable {
             [relay]
             bind = "127.0.0.1"
             port = $port
+            nofiles = 0
 
             [relay.info]
             name = "giza-e2e-disposable"
