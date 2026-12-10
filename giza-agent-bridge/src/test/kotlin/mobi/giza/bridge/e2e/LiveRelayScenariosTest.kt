@@ -3,6 +3,7 @@ package mobi.giza.bridge.e2e
 import java.nio.file.Files
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -133,6 +134,48 @@ class LiveRelayScenariosTest {
     fun dkgAndFrostCeremonyOverTheRelay() = runBlocking {
         withLiveScenario { scenario ->
             scenario.runDkgAndFrostCeremony()
+        }
+    }
+
+    @Test
+    fun burstConvergesOverTheRelay() = runBlocking {
+        withLiveScenario { scenario ->
+            val joined = scenario.joinAll(3)
+            val texts = (1..10).map { "live-burst-$it" }
+            texts.forEach { text ->
+                scenario.deliver(chatEvent(scenario.human, joined.group, joined.routingId, text))
+            }
+
+            joined.clients.forEach { client ->
+                scenario.awaitUntil(timeoutMs = 60_000, description = "${client.name} received the whole live burst") {
+                    client.messageTexts().containsAll(texts)
+                }
+                texts.forEach { text ->
+                    assertEquals(1, client.messageTexts().count { it == text }, "${client.name} applied $text twice")
+                }
+            }
+        }
+    }
+
+    @Test
+    fun groupsStayIsolatedOverTheRelay() = runBlocking {
+        withLiveScenario { scenario ->
+            val first = scenario.joinAll(2)
+            val second = scenario.joinAll(2)
+
+            scenario.deliver(chatEvent(scenario.human, first.group, first.routingId, "only group one live"))
+            first.clients.forEach { client ->
+                scenario.awaitUntil(description = "${client.name} received the group-one message") {
+                    client.messageTexts().contains("only group one live")
+                }
+            }
+
+            second.clients.forEach { client ->
+                assertTrue(
+                    client.messageTexts().none { it == "only group one live" },
+                    "${client.name} must not receive another group's message",
+                )
+            }
         }
     }
 

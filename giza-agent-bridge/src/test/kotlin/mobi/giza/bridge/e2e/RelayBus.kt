@@ -30,6 +30,9 @@ class RelayBus {
 
         /** Return true to silently drop one delivery to [owner]. */
         @Volatile var dropWhen: (owner: String, event: Event) -> Boolean = { _, _ -> false }
+
+        /** Return true to make [owner]'s transport pretend the relay refused a publish. */
+        @Volatile var rejectPublishesWhen: (owner: String, event: Event) -> Boolean = { _, _ -> false }
     }
 
     internal data class Delivery(val event: Event, val onEvent: suspend (Event) -> Unit)
@@ -146,14 +149,19 @@ class ClientTransport(
 
     override suspend fun ensureRelays(relays: Collection<String>) = Unit
 
-    override suspend fun publish(event: Event, relays: Collection<String>, signer: NostrSigner?): Int =
-        bus.inject(event)
+    override suspend fun publish(event: Event, relays: Collection<String>, signer: NostrSigner?): Int {
+        if (bus.fault.rejectPublishesWhen(owner, event)) return 0
+        return bus.inject(event)
+    }
 
     override suspend fun publishWithOutcome(
         event: Event,
         relays: Collection<String>,
         signer: NostrSigner?,
-    ): BridgePublishOutcome = BridgePublishOutcome(acceptedCount = bus.inject(event))
+    ): BridgePublishOutcome {
+        if (bus.fault.rejectPublishesWhen(owner, event)) return BridgePublishOutcome(acceptedCount = 0)
+        return BridgePublishOutcome(acceptedCount = bus.inject(event))
+    }
 
     override suspend fun updateSubscription(
         subscriptionId: String,
