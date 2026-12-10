@@ -6,9 +6,11 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import mobi.giza.bridge.BridgeRelayUrlPolicy
 import org.junit.Assume.assumeTrue
 
@@ -248,7 +250,7 @@ class LiveRelayScenariosTest {
             scenario = activeScenario
             block(activeScenario)
         } finally {
-            scenario?.stopAll()
+            withContext(NonCancellable) { scenario?.stopAll() }
             scope.cancel()
             try {
                 relay?.close()

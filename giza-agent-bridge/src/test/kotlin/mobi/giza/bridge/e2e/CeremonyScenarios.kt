@@ -7,8 +7,10 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.withContext
 import mobi.giza.bridge.BridgeDkgStage
 import mobi.giza.bridge.BridgeFrostStage
 import mobi.giza.bridge.BridgeFrostTransportKind
@@ -89,7 +91,7 @@ suspend fun withScenario(block: suspend (ScenarioContext) -> Unit) {
         scenario = activeScenario
         block(activeScenario)
     } finally {
-        scenario?.stopAll()
+        withContext(NonCancellable) { scenario?.stopAll() }
         scope.cancel()
         root.toFile().deleteRecursively()
     }
