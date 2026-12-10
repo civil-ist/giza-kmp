@@ -180,6 +180,32 @@ class LiveRelayScenariosTest {
     }
 
     @Test
+    fun restartMidBurstCatchesUpExactlyOnce() = runBlocking {
+        withLiveScenario { scenario ->
+            val joined = scenario.joinAll(2)
+            val online = joined.clients[0]
+            val offline = joined.clients[1]
+
+            offline.goOffline()
+            val texts = (1..6).map { "mid-burst-$it" }
+            texts.forEach { text ->
+                scenario.deliver(chatEvent(scenario.human, joined.group, joined.routingId, text))
+            }
+            scenario.awaitUntil(description = "online client received the burst") {
+                online.messageTexts().containsAll(texts)
+            }
+
+            offline.restart()
+            scenario.awaitUntil(timeoutMs = 60_000, description = "restarted client caught up") {
+                offline.messageTexts().containsAll(texts)
+            }
+            texts.forEach { text ->
+                assertEquals(1, offline.messageTexts().count { it == text }, "restart applied $text twice")
+            }
+        }
+    }
+
+    @Test
     fun restartPreservesTheJoinedRoom() = runBlocking {
         withLiveScenario { scenario ->
             val joined = scenario.joinAll(2)
