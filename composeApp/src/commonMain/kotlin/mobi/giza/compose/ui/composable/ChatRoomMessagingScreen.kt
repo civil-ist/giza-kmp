@@ -86,6 +86,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import mobi.giza.compose.nostr.ChatMentions
 import mobi.giza.compose.nostr.ChatThreads
@@ -217,67 +218,77 @@ fun ChatRoomMessagingScreen(
                     )
                 )
 
-                Scaffold(
-                    modifier = Modifier.imePadding(),
-                    snackbarHost = { SnackbarHost(LocalSnackbarHostState.current) },
-                    topBar = {
-                        TopAppBar(
-                            title = {
-                                chatRoomDetailUIState.localChatRoom.RenderChatRoomTitleText()
-                            },
-                            navigationIcon = {
-                                if (onNavigateBack != null) {
-                                    NavigateBackButton {
-                                        dismissKeyboard()
-                                        onNavigateBack()
-                                    }
-                                }
-                            },
-                            actions = {
-                                // A NIP-17 conversation's timer: an MLS room follows the group's own retention.
-                                if (disappearingSettings != null && chatRoomDetailUIState.localChatRoom.chatRoom.mlsGroupState == null) {
-                                    DisappearingTimerAction(chatRoomId, activeUserPublicKey, disappearingSettings) {
-                                        dismissKeyboard()
-                                        onNavigateToRoute.invoke(DisappearingMessagesRoute(activeUserPublicKey, chatRoomId))
-                                    }
-                                }
-                                IconButton(
-                                    onClick = {
-                                        dismissKeyboard()
-                                        // Navigate to the invite user screen...
-                                        onNavigateToRoute.invoke(
-                                            ChatRoomDetailRoute(
-                                                chatRoomId = chatRoomId,
-                                                activeUserPublicKey = activeUserPublicKey,
-                                                relayHint = relayHint
-                                            )
-                                        )
-                                    }
-                                ) {
-                                    Icon(
-                                        Icons.Default.MoreVert,
-                                        contentDescription = "View details..."
-                                    )
-                                }
-                            }
+                LaunchedEffect(chatMessageListViewModel) {
+                    chatMessageListViewModel.initiate()
+                }
+
+                val loadedMessages = (chatMessageListViewModel.chatMessageListUIState as? ChatMessageListUIState.Loaded)
+                    ?.chatMessageList
+                val activeThread = remember(loadedMessages, chatMessageListViewModel.activeThreadRootEventId) {
+                    if (loadedMessages == null || chatMessageListViewModel.activeThreadRootEventId == null) {
+                        null
+                    } else {
+                        chatMessageListViewModel.resolveActiveThread(
+                            ChatThreads.partitionTranscript(loadedMessages)
                         )
                     }
-                ) { innerPadding ->
-                    LaunchedEffect(chatMessageListViewModel) {
-                        chatMessageListViewModel.initiate()
-                    }
+                }
 
-                    val loadedMessages = (chatMessageListViewModel.chatMessageListUIState as? ChatMessageListUIState.Loaded)
-                        ?.chatMessageList
-                    val activeThread = remember(loadedMessages, chatMessageListViewModel.activeThreadRootEventId) {
-                        if (loadedMessages == null || chatMessageListViewModel.activeThreadRootEventId == null) {
-                            null
-                        } else {
-                            chatMessageListViewModel.resolveActiveThread(
-                                ChatThreads.partitionTranscript(loadedMessages)
-                            )
+                BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                    val showSideBySideThread = maxWidth >= SideBySideThreadMinWidth
+                    val showRoomTopBar = shouldShowRoomTopBar(
+                        hasActiveThread = activeThread != null,
+                        availableWidth = maxWidth,
+                    )
+
+                    Scaffold(
+                        modifier = Modifier.imePadding(),
+                        snackbarHost = { SnackbarHost(LocalSnackbarHostState.current) },
+                        topBar = {
+                            if (showRoomTopBar) {
+                                TopAppBar(
+                                    title = {
+                                        chatRoomDetailUIState.localChatRoom.RenderChatRoomTitleText()
+                                    },
+                                    navigationIcon = {
+                                        if (onNavigateBack != null) {
+                                            NavigateBackButton {
+                                                dismissKeyboard()
+                                                onNavigateBack()
+                                            }
+                                        }
+                                    },
+                                    actions = {
+                                        // A NIP-17 conversation's timer: an MLS room follows the group's own retention.
+                                        if (disappearingSettings != null && chatRoomDetailUIState.localChatRoom.chatRoom.mlsGroupState == null) {
+                                            DisappearingTimerAction(chatRoomId, activeUserPublicKey, disappearingSettings) {
+                                                dismissKeyboard()
+                                                onNavigateToRoute.invoke(DisappearingMessagesRoute(activeUserPublicKey, chatRoomId))
+                                            }
+                                        }
+                                        IconButton(
+                                            onClick = {
+                                                dismissKeyboard()
+                                                // Navigate to the invite user screen...
+                                                onNavigateToRoute.invoke(
+                                                    ChatRoomDetailRoute(
+                                                        chatRoomId = chatRoomId,
+                                                        activeUserPublicKey = activeUserPublicKey,
+                                                        relayHint = relayHint
+                                                    )
+                                                )
+                                            }
+                                        ) {
+                                            Icon(
+                                                Icons.Default.MoreVert,
+                                                contentDescription = "View details..."
+                                            )
+                                        }
+                                    }
+                                )
+                            }
                         }
-                    }
+                    ) { innerPadding ->
 
                     val notify = rememberNotifier(rememberCoroutineScope())
                     val promotionAccepted = stringResource(Res.string.promotion_accepted)
@@ -431,7 +442,7 @@ fun ChatRoomMessagingScreen(
                         }
                     }
 
-                    BoxWithConstraints(
+                    Box(
                         modifier = Modifier
                             .padding(innerPadding)
                             .consumeWindowInsets(innerPadding)
@@ -441,7 +452,7 @@ fun ChatRoomMessagingScreen(
                             activeThread == null -> {
                                 renderMainChannel(Modifier.readableContent().fillMaxSize())
                             }
-                            maxWidth >= 760.dp -> {
+                            showSideBySideThread -> {
                                 Row(modifier = Modifier.fillMaxSize()) {
                                     renderMainChannel(Modifier.weight(1f).fillMaxHeight())
                                     VerticalDivider()
@@ -470,6 +481,7 @@ fun ChatRoomMessagingScreen(
                             }
                         }
                     }
+                }
                 }
             }
             ChatRoomMessagingUIState.Loading -> {
@@ -1062,6 +1074,11 @@ internal fun rememberDismissKeyboard(): () -> Unit {
         }
     }
 }
+
+internal val SideBySideThreadMinWidth = 760.dp
+
+internal fun shouldShowRoomTopBar(hasActiveThread: Boolean, availableWidth: Dp): Boolean =
+    !hasActiveThread || availableWidth >= SideBySideThreadMinWidth
 
 /** Dismisses the keyboard on tapping blank/non-interactive transcript space. */
 internal fun Modifier.dismissKeyboardOnTap(
