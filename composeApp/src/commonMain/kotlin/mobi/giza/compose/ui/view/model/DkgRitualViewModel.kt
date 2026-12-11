@@ -553,8 +553,8 @@ class DkgRitualViewModel(
      * it produce the same id instead of two rival rooms -- which is why this returns
      * early to the existing room rather than minting a second one.
      *
-     * Only once the group has signed what the room signs with. That statement is
-     * agreed in the room the ceremony ran in, before there is a room of its own
+     * New rooms are created only once the group has signed what the room signs with.
+     * That statement is agreed in the room the ceremony ran in, before there is a room of its own
      * to hold it -- see `GroupKeyStateManager.propose` -- so by here it is a fact
      * the room is created *knowing*, rather than the first thing it has to go and
      * ask about.
