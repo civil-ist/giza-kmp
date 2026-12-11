@@ -14,13 +14,15 @@ done
     echo "Set GIZA_E2E_WOK_BIN to an executable wok 0.7.x macOS arm64 binary." >&2
     exit 2
 }
+# Live scenarios must use disposable wok, never an inherited external relay.
+unset GIZA_E2E_RELAY
 
 ./gradlew :composeApp:jvmTest --console=plain
 ./gradlew :giza-agent-bridge:cleanTest :giza-agent-bridge:test \
     --tests 'mobi.giza.bridge.e2e.*' --console=plain
 ./gradlew :composeApp:createDistributable :composeApp:packageDmg --console=plain
 
-python3 - <<'PY'
+python3 -E - <<'PY'
 import glob
 import xml.etree.ElementTree as ET
 
@@ -37,7 +39,8 @@ def totals(pattern):
 
 
 jvm = totals("composeApp/build/test-results/jvmTest/TEST-*.xml")
-assert jvm["tests"] > 0 and jvm["failures"] == 0 and jvm["errors"] == 0, jvm
+assert jvm["tests"] > 0 and jvm["skipped"] == 0, jvm
+assert jvm["failures"] == 0 and jvm["errors"] == 0, jvm
 
 e2e = totals("giza-agent-bridge/build/test-results/test/TEST-mobi.giza.bridge.e2e.*.xml")
 assert e2e["tests"] >= 21 and e2e["skipped"] == 0, e2e

@@ -188,9 +188,9 @@ Set `GIZA_E2E_WOK_BIN` to a checksum-verified wok 0.7.x macOS arm64 binary, then
 GIZA_E2E_WOK_BIN=/path/to/wok bash docs/scripts/macos-desktop-smoke.sh
 ```
 
-The script runs the full JVM suite, all 21 bridge scenarios against disposable local wok, and
-`createDistributable`/`packageDmg`. It verifies that the live class executed nine tests with zero
-skips, checks the JUnit totals, and prints the DMG SHA-256.
+The script runs the full JVM suite, all 21 bridge scenarios (12 hermetic and nine live against
+disposable local wok), and `createDistributable`/`packageDmg`. It verifies that the live class
+executed nine tests with zero skips, checks the JUnit totals, and prints the DMG SHA-256.
 
 For an interactive packaged-app smoke, install and open the DMG app in the desktop session.
 Launching the executable directly over plain SSH is headless. To supply the dogfood relay, run
