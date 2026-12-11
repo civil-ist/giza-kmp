@@ -81,11 +81,7 @@ import mobi.giza.compose.notifications.MarkReadWhileVisible
 import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
-import androidx.compose.ui.input.nestedscroll.NestedScrollSource
-import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -210,9 +206,6 @@ fun ChatRoomMessagingScreen(
             is ChatRoomMessagingUIState.Loaded -> {
                 val textFieldState = rememberTextFieldState()
                 val dismissKeyboard = rememberDismissKeyboard()
-                val dismissKeyboardOnDrag = remember(dismissKeyboard) {
-                    dismissKeyboardOnDragConnection(dismissKeyboard)
-                }
 
                 val chatMessageListViewModel: mobi.giza.compose.ui.view.model.ChatMessageListViewModel = viewModel(
                     factory = mobi.giza.compose.ui.view.model.ChatMessageListViewModel.factory(
@@ -319,10 +312,7 @@ fun ChatRoomMessagingScreen(
                                 modifier = Modifier
                                     .weight(1f)
                                     .fillMaxWidth()
-                                    .dismissKeyboardOnTapAndDrag(
-                                        dismissKeyboard = dismissKeyboard,
-                                        nestedScrollConnection = dismissKeyboardOnDrag,
-                                    ),
+                                    .dismissKeyboardOnTap(dismissKeyboard),
                             ) {
                                 key(true) {
                                     ChatTranscript(
@@ -1073,25 +1063,11 @@ internal fun rememberDismissKeyboard(): () -> Unit {
     }
 }
 
-/** Collapses the software keyboard when the user actively drags the transcript vertically. */
-internal fun dismissKeyboardOnDragConnection(dismissKeyboard: () -> Unit): NestedScrollConnection =
-    object : NestedScrollConnection {
-        override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-            if (source == NestedScrollSource.UserInput && available.y != 0f) {
-                dismissKeyboard()
-            }
-            return Offset.Zero
-        }
-    }
-
-/** Dismisses the keyboard on tapping blank/non-interactive transcript space or dragging. */
-internal fun Modifier.dismissKeyboardOnTapAndDrag(
+/** Dismisses the keyboard on tapping blank/non-interactive transcript space. */
+internal fun Modifier.dismissKeyboardOnTap(
     dismissKeyboard: () -> Unit,
-    nestedScrollConnection: NestedScrollConnection,
 ): Modifier =
-    this
-        .pointerInput(dismissKeyboard) {
-            detectTapGestures(onTap = { dismissKeyboard() })
-        }
-        .nestedScroll(nestedScrollConnection)
+    this.pointerInput(dismissKeyboard) {
+        detectTapGestures(onTap = { dismissKeyboard() })
+    }
 

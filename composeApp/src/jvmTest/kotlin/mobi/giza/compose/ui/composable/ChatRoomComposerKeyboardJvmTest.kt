@@ -4,28 +4,40 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
-import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.SoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.runDesktopComposeUiTest
+import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.withKeyDown
+import androidx.compose.ui.unit.dp
 import mobi.giza.compose.ui.composable.widgets.NavigateBackButton
+import mobi.giza.compose.ui.composable.widgets.chat.KeepThreadAnchoredOnViewportShrink
 import mobi.giza.compose.ui.theme.GizaTheme
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -122,10 +134,7 @@ class ChatRoomComposerKeyboardJvmTest {
                                     .weight(1f)
                                     .fillMaxWidth()
                                     .testTag("transcript")
-                                    .dismissKeyboardOnTapAndDrag(
-                                        dismissKeyboard = dismissKeyboard,
-                                        nestedScrollConnection = dismissKeyboardOnDragConnection(dismissKeyboard),
-                                    ),
+                                    .dismissKeyboardOnTap(dismissKeyboard),
                             )
                             OutlinedTextField(
                                 modifier = Modifier
@@ -160,14 +169,138 @@ class ChatRoomComposerKeyboardJvmTest {
         }
 
     @Test
-    fun `drag nested scroll dismisses keyboard on UserInput only`() {
-        var dismissed = 0
-        val connection = dismissKeyboardOnDragConnection { dismissed++ }
+    fun `scrolling transcript keeps keyboard open while tapping dismisses it`() =
+        runDesktopComposeUiTest(600, 400) {
+            val state = TextFieldState()
+            var isFocused = false
+            var hideCalls = 0
+            val fakeKeyboard = object : SoftwareKeyboardController {
+                override fun show() {}
+                override fun hide() {
+                    hideCalls++
+                }
+            }
 
-        assertEquals(Offset.Zero, connection.onPreScroll(Offset(0f, -12f), NestedScrollSource.SideEffect))
-        assertEquals(0, dismissed, "programmatic scroll must not dismiss the keyboard")
+            setContent {
+                GizaTheme {
+                    CompositionLocalProvider(LocalSoftwareKeyboardController provides fakeKeyboard) {
+                        val dismissKeyboard = rememberDismissKeyboard()
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            LazyColumn(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth()
+                                    .testTag("transcript-list")
+                                    .dismissKeyboardOnTap(dismissKeyboard),
+                            ) {
+                                items(30) { idx ->
+                                    Text(
+                                        text = "Message $idx",
+                                        modifier = Modifier.fillMaxWidth().padding(16.dp),
+                                    )
+                                }
+                            }
+                            OutlinedTextField(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("composer")
+                                    .onFocusChanged { isFocused = it.isFocused },
+                                state = state,
+                            )
+                        }
+                    }
+                }
+            }
 
-        assertEquals(Offset.Zero, connection.onPreScroll(Offset(0f, -12f), NestedScrollSource.UserInput))
-        assertEquals(1, dismissed, "user vertical drag must dismiss the keyboard")
-    }
+            onNodeWithTag("composer").performClick()
+            waitForIdle()
+            assertTrue(isFocused)
+
+            onNodeWithTag("transcript-list").performTouchInput {
+                swipeDown()
+            }
+            waitForIdle()
+            assertTrue(isFocused, "scrolling transcript must keep composer focused")
+            assertEquals(0, hideCalls, "scrolling transcript must not hide keyboard")
+
+            onNodeWithTag("transcript-list").performClick()
+            waitForIdle()
+            assertFalse(isFocused, "tapping transcript must clear composer focus")
+            assertEquals(1, hideCalls)
+        }
+
+    @Test
+    fun `shrinking thread viewport keeps latest reply visible when at bottom`() =
+        runDesktopComposeUiTest(600, 600) {
+            var listHeight by mutableStateOf(480.dp)
+
+            setContent {
+                GizaTheme {
+                    val listState = rememberLazyListState(initialFirstVisibleItemIndex = 19)
+                    KeepThreadAnchoredOnViewportShrink(
+                        listState = listState,
+                        resetKey = "thread-root",
+                    )
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(listHeight)
+                            .testTag("thread-list"),
+                    ) {
+                        items(20) { idx ->
+                            Text(
+                                text = "Reply $idx",
+                                modifier = Modifier.fillMaxWidth().height(48.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
+            onNodeWithText("Reply 19").assertIsDisplayed()
+
+            // Simulate software keyboard opening and shrinking the thread viewport.
+            listHeight = 200.dp
+            waitForIdle()
+
+            onNodeWithText("Reply 19").assertIsDisplayed()
+        }
+
+    @Test
+    fun `shrinking thread viewport does not jump to bottom when reading older history`() =
+        runDesktopComposeUiTest(600, 600) {
+            var listHeight by mutableStateOf(480.dp)
+
+            setContent {
+                GizaTheme {
+                    val listState = rememberLazyListState(initialFirstVisibleItemIndex = 0)
+                    KeepThreadAnchoredOnViewportShrink(
+                        listState = listState,
+                        resetKey = "thread-root",
+                    )
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(listHeight)
+                            .testTag("thread-list"),
+                    ) {
+                        items(20) { idx ->
+                            Text(
+                                text = "Reply $idx",
+                                modifier = Modifier.fillMaxWidth().height(48.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
+            onNodeWithText("Reply 0").assertIsDisplayed()
+
+            listHeight = 200.dp
+            waitForIdle()
+
+            onNodeWithText("Reply 0").assertIsDisplayed()
+        }
 }
