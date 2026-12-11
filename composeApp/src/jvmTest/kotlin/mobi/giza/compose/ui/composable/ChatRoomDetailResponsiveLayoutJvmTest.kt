@@ -79,6 +79,40 @@ class ChatRoomDetailResponsiveLayoutJvmTest {
     }
 
     @Test
+    fun `expanded layout keeps both panes scrollable when header and needs attention are tall`() {
+        val base = governedState()
+        val tallState = base.copy(
+            localChatRoom = base.localChatRoom.copy(
+                chatRoom = base.localChatRoom.chatRoom.copy(
+                    description = "Long group description ".repeat(25),
+                ),
+            ),
+            uninvitedFounders = setOf("c".repeat(64)),
+            founderNames = mapOf("c".repeat(64) to "Carol"),
+            shares = base.shares?.copy(
+                pending = List(4) { idx ->
+                    SharesSummary.PendingApproval(
+                        sessionId = "session-$idx",
+                        kind = SharesSummary.PendingApproval.Kind.REFRESH_DEAL,
+                    )
+                },
+            ),
+        )
+        renderDetail(
+            width = 1280,
+            height = 520,
+            uiState = tallState,
+        ) {
+            val hubBounds = onNodeWithTag("detail-hub-pane").getBoundsInRoot()
+            val membersBounds = onNodeWithTag("detail-members-pane").getBoundsInRoot()
+
+            assertTrue(hubBounds.bottom > hubBounds.top, "Expected hub pane to have positive height")
+            assertTrue(membersBounds.bottom > membersBounds.top, "Expected members pane to have positive height")
+            onNodeWithText("Members (2)").assertIsDisplayed()
+        }
+    }
+
+    @Test
     fun `group shares screen displays generation, member standings, and rotation controls`() {
         runDesktopComposeUiTest(width = 1280, height = 900) {
             setContent {

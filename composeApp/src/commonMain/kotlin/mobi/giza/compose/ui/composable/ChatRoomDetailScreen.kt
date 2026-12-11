@@ -590,95 +590,89 @@ fun ChatRoomDetailScreen(
                     }
                 ) { innerPadding ->
                     if (isExpanded) {
-                        Column(
+                        Row(
                             modifier = Modifier
                                 .padding(innerPadding)
                                 .fillMaxSize()
                                 .wrapContentWidth(Alignment.CenterHorizontally)
                                 .widthIn(max = 1280.dp)
-                                .padding(horizontal = MaterialTheme.spacing.space300)
+                                .padding(horizontal = MaterialTheme.spacing.space300),
+                            horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.space300),
                         ) {
-                            GroupHeaderAndStatus(
-                                uiState = chatRoomDetailUIState,
+                            LazyColumn(
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(top = MaterialTheme.spacing.space150),
-                            )
+                                    .weight(1.15f)
+                                    .fillMaxHeight()
+                                    .testTag("detail-hub-pane"),
+                                contentPadding = PaddingValues(vertical = MaterialTheme.spacing.space200),
+                                verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.space150),
+                            ) {
+                                item(key = "header-status") {
+                                    GroupHeaderAndStatus(
+                                        uiState = chatRoomDetailUIState,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                }
 
-                            if (hasNeedsAttention) {
-                                NeedsAttentionBlock(
+                                if (hasNeedsAttention) {
+                                    item(key = "needs-attention") {
+                                        NeedsAttentionBlock(
+                                            uiState = chatRoomDetailUIState,
+                                            actionPending = actionPending,
+                                            nameOf = nameOf,
+                                            onInviteFounders = onInviteFounders,
+                                            onAcceptPromotion = onAcceptPromotion,
+                                            onAbandonRunning = { abandoningRotation = it },
+                                            onAbandonPending = onAbandonPending,
+                                            onApprovePending = onApprovePending,
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
+                                    }
+                                }
+
+                                hubSections(
+                                    activeUserPublicKey = activeUserPublicKey,
+                                    chatRoomId = chatRoomId,
+                                    relayHint = relayHint,
                                     uiState = chatRoomDetailUIState,
-                                    actionPending = actionPending,
-                                    nameOf = nameOf,
-                                    onInviteFounders = onInviteFounders,
-                                    onAcceptPromotion = onAcceptPromotion,
-                                    onAbandonRunning = { abandoningRotation = it },
-                                    onAbandonPending = onAbandonPending,
-                                    onApprovePending = onApprovePending,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(top = MaterialTheme.spacing.space125),
+                                    isMarmot = isMarmot,
+                                    room = room,
+                                    identityCanSign = identityCanSign,
+                                    chatRepository = chatRepository,
+                                    reindexState = chatRoomDetailViewModel.reindexState,
+                                    onReindex = chatRoomDetailViewModel::reindexMarmotGroupEvents,
+                                    onShowSigningKey = { isShowingGroupKeyState = true },
+                                    onNavigateToRoute = onNavigateToRoute,
+                                    onLeaveClicked = onLeaveClicked,
+                                    onDisbandClicked = { pendingDangerAction = DangerAction.DISBAND },
+                                    onDeleteClicked = { pendingDangerAction = DangerAction.DELETE },
                                 )
                             }
 
-                            Row(
+                            LazyColumn(
                                 modifier = Modifier
-                                    .weight(1f)
-                                    .fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.space300),
+                                    .weight(0.85f)
+                                    .fillMaxHeight()
+                                    .testTag("detail-members-pane"),
+                                contentPadding = PaddingValues(vertical = MaterialTheme.spacing.space200),
+                                verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.space125),
                             ) {
-                                LazyColumn(
-                                    modifier = Modifier
-                                        .weight(1.15f)
-                                        .fillMaxHeight()
-                                        .testTag("detail-hub-pane"),
-                                    contentPadding = PaddingValues(vertical = MaterialTheme.spacing.space200),
-                                    verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.space150),
-                                ) {
-                                    hubSections(
-                                        activeUserPublicKey = activeUserPublicKey,
-                                        chatRoomId = chatRoomId,
-                                        relayHint = relayHint,
-                                        uiState = chatRoomDetailUIState,
-                                        isMarmot = isMarmot,
-                                        room = room,
-                                        identityCanSign = identityCanSign,
-                                        chatRepository = chatRepository,
-                                        reindexState = chatRoomDetailViewModel.reindexState,
-                                        onReindex = chatRoomDetailViewModel::reindexMarmotGroupEvents,
-                                        onShowSigningKey = { isShowingGroupKeyState = true },
-                                        onNavigateToRoute = onNavigateToRoute,
-                                        onLeaveClicked = onLeaveClicked,
-                                        onDisbandClicked = { pendingDangerAction = DangerAction.DISBAND },
-                                        onDeleteClicked = { pendingDangerAction = DangerAction.DELETE },
-                                    )
-                                }
-
-                                LazyColumn(
-                                    modifier = Modifier
-                                        .weight(0.85f)
-                                        .fillMaxHeight()
-                                        .testTag("detail-members-pane"),
-                                    contentPadding = PaddingValues(vertical = MaterialTheme.spacing.space200),
-                                    verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.space125),
-                                ) {
-                                    membersSection(
-                                        activeUserPublicKey = activeUserPublicKey,
-                                        chatRoomId = chatRoomId,
-                                        relayHint = relayHint,
-                                        uiState = chatRoomDetailUIState,
-                                        shareStandingByKey = shareStandingByKey,
-                                        adminLabel = adminLabel,
-                                        shareLabel = shareLabel,
-                                        shareBeingRotatedAwayLabel = shareBeingRotatedAwayLabel,
-                                        shareStaleLabel = shareStaleLabel,
-                                        shareRetiredLabel = shareRetiredLabel,
-                                        viewProfile = viewProfile,
-                                        onNavigateToRoute = onNavigateToRoute,
-                                        onMemberClick = onMemberClick,
-                                        onMemberAction = onMemberAction,
-                                    )
-                                }
+                                membersSection(
+                                    activeUserPublicKey = activeUserPublicKey,
+                                    chatRoomId = chatRoomId,
+                                    relayHint = relayHint,
+                                    uiState = chatRoomDetailUIState,
+                                    shareStandingByKey = shareStandingByKey,
+                                    adminLabel = adminLabel,
+                                    shareLabel = shareLabel,
+                                    shareBeingRotatedAwayLabel = shareBeingRotatedAwayLabel,
+                                    shareStaleLabel = shareStaleLabel,
+                                    shareRetiredLabel = shareRetiredLabel,
+                                    viewProfile = viewProfile,
+                                    onNavigateToRoute = onNavigateToRoute,
+                                    onMemberClick = onMemberClick,
+                                    onMemberAction = onMemberAction,
+                                )
                             }
                         }
                     } else {
