@@ -303,4 +303,13 @@ class ChatRoomComposerKeyboardJvmTest {
 
             onNodeWithText("Reply 0").assertIsDisplayed()
         }
+
+    @Test
+    fun `room top bar is hidden only when a full-screen thread is open`() {
+        assertTrue(shouldShowRoomTopBar(hasActiveThread = false, availableWidth = 400.dp))
+        assertTrue(shouldShowRoomTopBar(hasActiveThread = false, availableWidth = 900.dp))
+        assertFalse(shouldShowRoomTopBar(hasActiveThread = true, availableWidth = 400.dp))
+        assertTrue(shouldShowRoomTopBar(hasActiveThread = true, availableWidth = 760.dp))
+        assertTrue(shouldShowRoomTopBar(hasActiveThread = true, availableWidth = 900.dp))
+    }
 }
