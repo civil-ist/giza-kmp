@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.input.TextFieldState
@@ -42,6 +43,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -72,8 +75,7 @@ import mobi.giza.compose.resources.thread_reply_placeholder
 import mobi.giza.compose.resources.thread_title
 import mobi.giza.compose.resources.you
 import mobi.giza.compose.ui.composable.ChatMessageComposer
-import mobi.giza.compose.ui.composable.dismissKeyboardOnDragConnection
-import mobi.giza.compose.ui.composable.dismissKeyboardOnTapAndDrag
+import mobi.giza.compose.ui.composable.dismissKeyboardOnTap
 import mobi.giza.compose.ui.composable.rememberDismissKeyboard
 import mobi.giza.compose.ui.composable.widgets.Decorative
 import mobi.giza.compose.ui.composable.widgets.LocalSnackbarHostState
@@ -146,16 +148,19 @@ fun ChatThreadPanel(
     val expandedNoticeRuns = remember(rootEventId) { mutableStateMapOf<Long, Boolean>() }
     val copiedMessageNotice = stringResource(Res.string.message_copied)
     val dismissKeyboard = rememberDismissKeyboard()
-    val dismissKeyboardOnDrag = remember(dismissKeyboard) {
-        dismissKeyboardOnDragConnection(dismissKeyboard)
-    }
 
     LaunchedEffect(rootEventId, thread.replies.size, collapsedReplies.size) {
         if (collapsedReplies.isNotEmpty()) {
-            // Item 0 is the root message + divider, replies start at index 1.
-            listState.animateScrollToItem(collapsedReplies.size)
+            // Item 0 is the root message + divider, replies start at index 1,
+            // and index collapsedReplies.size + 1 is the bottom spacer.
+            listState.animateScrollToItem(collapsedReplies.size + 1)
         }
     }
+
+    KeepThreadAnchoredOnViewportShrink(
+        listState = listState,
+        resetKey = rootEventId,
+    )
 
     val copyMessage: (LocalChatMessage) -> Unit = { localMsg ->
         val plain = formatChatMessageForClipboard(
@@ -237,10 +242,7 @@ fun ChatThreadPanel(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .dismissKeyboardOnTapAndDrag(
-                        dismissKeyboard = dismissKeyboard,
-                        nestedScrollConnection = dismissKeyboardOnDrag,
-                    ),
+                    .dismissKeyboardOnTap(dismissKeyboard),
             ) {
                 LazyColumn(
                     state = listState,
@@ -554,6 +556,43 @@ private fun ThreadMessageCard(
                     onCopy()
                 },
             )
+        }
+    }
+}
+
+/**
+ * Keeps a top-down thread `LazyColumn` anchored to its latest item when the
+ * viewport shrinks (for example when the software keyboard animates open),
+ * provided the user was already at the bottom rather than reading older replies.
+ */
+@Composable
+internal fun KeepThreadAnchoredOnViewportShrink(
+    listState: LazyListState,
+    resetKey: Any?,
+) {
+    LaunchedEffect(resetKey, listState) {
+        var previousViewportHeight = 0
+        var wasAtBottom = true
+        snapshotFlow {
+            Triple(
+                listState.layoutInfo.viewportSize.height,
+                listState.canScrollForward,
+                listState.layoutInfo.totalItemsCount,
+            )
+        }.collect { (viewportHeight, canScrollForward, totalItems) ->
+            if (viewportHeight > 0 &&
+                previousViewportHeight > 0 &&
+                viewportHeight < previousViewportHeight &&
+                wasAtBottom &&
+                totalItems > 0
+            ) {
+                withFrameNanos { }
+                listState.scrollToItem(totalItems - 1)
+            }
+            previousViewportHeight = viewportHeight
+            if (viewportHeight > 0) {
+                wasAtBottom = !canScrollForward
+            }
         }
     }
 }
