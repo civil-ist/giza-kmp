@@ -175,6 +175,35 @@ The Xcode project invokes `:composeApp:embedAndSignAppleFrameworkForXcode` as pa
 The shared UI-test scheme and target are already checked in; `iosApp/add-ui-test-target.rb` is
 only needed when regenerating that project wiring and requires the `xcodeproj` Ruby gem.
 
+### macOS desktop (JVM)
+
+The desktop app is JVM-based; iOS simulator success does not cover its Darwin JNI library,
+file-backed desktop keystore, AWT window/tray behavior, or jlinked DMG runtime. The current
+automated lane supports macOS arm64 and runs from a configured checkout with JDK 21, CMake,
+and the Android SDK paths described in the README.
+
+Set `GIZA_E2E_WOK_BIN` to a checksum-verified wok 0.7.x macOS arm64 binary, then run:
+
+```bash
+GIZA_E2E_WOK_BIN=/path/to/wok bash docs/scripts/macos-desktop-smoke.sh
+```
+
+The script runs the full JVM suite, all 21 bridge scenarios (12 hermetic and nine live against
+disposable local wok), and `createDistributable`/`packageDmg`. It verifies that the live class
+executed nine tests with zero skips, checks the JUnit totals, and prints the DMG SHA-256.
+
+For an interactive packaged-app smoke, install and open the DMG app in the desktop session.
+Launching the executable directly over plain SSH is headless. To supply the dogfood relay, run
+this inside the desktop `build` tmux session rather than through Finder:
+
+```bash
+GIZA_DM_RELAYS=wss://relay.twentyone.ist \
+  "$HOME/Applications/Giza.app/Contents/MacOS/Giza"
+```
+
+Use only a test-only desktop profile for this lane. Intel macOS, universal app packaging,
+Developer ID signing, and notarization are separate release concerns.
+
 A physical-iPhone XCUITest additionally needs provisioning for the `xctrunner` bundle. That is
 not configured by the simulator run. Device CI, production-relay allowlisting, and physical
 iPhone signing are separate operational decisions, not prerequisites for the tests above.
