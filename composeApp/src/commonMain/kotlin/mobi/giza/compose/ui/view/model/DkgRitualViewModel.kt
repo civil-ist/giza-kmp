@@ -566,8 +566,19 @@ class DkgRitualViewModel(
         val session = loaded.session
         if (session.thresholdPublicKey == null) return
 
-        // The screen offers nothing until the group has signed, so this is a
-        // guard rather than a path anybody takes.
+        if (loaded.isRoomCreated) {
+            onNavigateToRoute(
+                ChatRoomMessagingRoute(
+                    activeUserPublicKey = activeUserPublicKey,
+                    chatRoomId = SharedKeyDerivation.marmotGroupId(session.thresholdPublicKey),
+                    relayHint = null
+                )
+            )
+            return
+        }
+
+        // A Welcome can create the local room before this device observes the
+        // signed key state; only new room creation remains gated on that state.
         if (!loaded.isKeyStateSigned) return
 
         val identity = activeIdentityStateFlow.value?.takeIf { it.canSign }
