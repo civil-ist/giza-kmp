@@ -553,8 +553,8 @@ class DkgRitualViewModel(
      * it produce the same id instead of two rival rooms -- which is why this returns
      * early to the existing room rather than minting a second one.
      *
-     * Only once the group has signed what the room signs with. That statement is
-     * agreed in the room the ceremony ran in, before there is a room of its own
+     * New rooms are created only once the group has signed what the room signs with.
+     * That statement is agreed in the room the ceremony ran in, before there is a room of its own
      * to hold it -- see `GroupKeyStateManager.propose` -- so by here it is a fact
      * the room is created *knowing*, rather than the first thing it has to go and
      * ask about.
@@ -566,8 +566,19 @@ class DkgRitualViewModel(
         val session = loaded.session
         if (session.thresholdPublicKey == null) return
 
-        // The screen offers nothing until the group has signed, so this is a
-        // guard rather than a path anybody takes.
+        if (loaded.isRoomCreated) {
+            onNavigateToRoute(
+                ChatRoomMessagingRoute(
+                    activeUserPublicKey = activeUserPublicKey,
+                    chatRoomId = SharedKeyDerivation.marmotGroupId(session.thresholdPublicKey),
+                    relayHint = null
+                )
+            )
+            return
+        }
+
+        // A Welcome can create the local room before this device observes the
+        // signed key state; only new room creation remains gated on that state.
         if (!loaded.isKeyStateSigned) return
 
         val identity = activeIdentityStateFlow.value?.takeIf { it.canSign }

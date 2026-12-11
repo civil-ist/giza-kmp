@@ -3,6 +3,7 @@ package mobi.giza.compose.ui.view.model
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
+import com.vitorpamplona.quartz.nip01Core.core.toHexKey
 import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
 import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerSync
 import fr.acinq.bitcoin.ByteVector32
@@ -42,13 +43,16 @@ import mobi.giza.compose.database.model.types.FrostSigningStage
 import mobi.giza.compose.identity.Identity
 import mobi.giza.compose.identity.IdentityKind
 import mobi.giza.compose.identity.toWalletId
+import mobi.giza.compose.managers.SharedKeyDerivation
 import mobi.giza.compose.nostr.dkg.DkgRitualEvents
 import mobi.giza.compose.nostr.frost.FrostSigningEvents
 import mobi.giza.compose.nostr.frost.GroupKeyStateEvent
 import mobi.giza.compose.nostr.subgroup.SubgroupBirthCertificateEvent
 import mobi.giza.compose.repository.ChatRepository
 import mobi.giza.compose.repository.DkgRepository
+import mobi.giza.compose.ui.composable.navigation.routes.ChatRoomMessagingRoute
 import mobi.giza.compose.ui.composable.navigation.routes.CreateSharedKeyRoute
+import mobi.giza.compose.ui.composable.navigation.routes.Route
 import mobi.giza.compose.ui.composable.navigation.routes.SelectSubgroupAdminsRoute
 import mobi.giza.compose.ui.composable.retryRoute
 import mobi.giza.compose.ui.view.state.DkgRitualUIState
@@ -125,6 +129,7 @@ class DkgRitualViewModelJvmTest {
 
     private val sessionRow = MutableStateFlow<DkgSession?>(session())
     private val messages = MutableStateFlow<List<DkgParticipantMessage>>(emptyList())
+    private val rooms = MutableStateFlow<List<LocalChatRoom>>(emptyList())
     private val signingSessions = MutableStateFlow<List<LocalFrostSigningSession>>(emptyList())
     private val signingMessages = MutableStateFlow<List<FrostSignerMessage>>(emptyList())
     private var signingOwing: Set<HexKey> = emptySet()
@@ -179,6 +184,8 @@ class DkgRitualViewModelJvmTest {
     }
 
     private val chatRepository = object : ChatRepository by ChatRepository.NO_OP_CHAT_REPOSITORY {
+        override suspend fun observeChatRoomListByPublicKey(publicKey: String): Flow<List<LocalChatRoom>> = rooms
+
         override suspend fun getChatRoomByIdentifier(id: HexKey): LocalChatRoom? =
             localChatRoom.takeIf { id == chatRoomId }
     }
@@ -378,6 +385,26 @@ class DkgRitualViewModelJvmTest {
 
         assertEquals(listOf(DkgApprovalStep.HOST_KEY), approved)
         assertFalse(viewModel.isActionPending.value)
+    }
+
+    @Test
+    fun `an existing room opens before this device's signed key state arrives`(): Unit = runBlocking {
+        val thresholdPublicKey = "02" + KeyPair().pubKey.toHexKey()
+        val roomId = SharedKeyDerivation.marmotGroupId(thresholdPublicKey)
+        sessionRow.value = session(DkgRitualStage.COMPLETE).copy(thresholdPublicKey = thresholdPublicKey)
+        rooms.value = listOf(localChatRoom.copy(chatRoom = localChatRoom.chatRoom.copy(id = roomId)))
+        val viewModel = viewModel()
+        viewModel.initiate()
+        val loaded = viewModel.awaitLoaded { it.isRoomCreated }
+        assertFalse(loaded.isKeyStateSigned)
+
+        var destination: Route? = null
+        viewModel.createAdminGroup { destination = it }
+
+        assertEquals(
+            ChatRoomMessagingRoute(activeUserPublicKey = ada, chatRoomId = roomId, relayHint = null),
+            destination,
+        )
     }
 
     /** A signing session in this room over one event of [kind]. */
