@@ -125,6 +125,26 @@ class DatabaseFrostSigningRepository(
         )
     }
 
+    override suspend fun proposeExternalSigning(
+        localChatRoom: LocalChatRoom,
+        userPublicKey: HexKey,
+        kind: Kind,
+        tags: Array<Array<String>>,
+        content: String,
+        createdAt: Long,
+    ): FrostSigningSession? = proposing(localChatRoom) {
+        FrostSigningManager.proposeSigning(
+            database = database,
+            localChatRoom = localChatRoom,
+            userPublicKey = userPublicKey,
+            kind = kind,
+            tags = tags,
+            content = content,
+            createdAt = createdAt,
+            autoApproveCoordinator = false,
+        )
+    }
+
     override suspend fun proposeSigningBatch(
         localChatRoom: LocalChatRoom,
         userPublicKey: HexKey,

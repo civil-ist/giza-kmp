@@ -1121,4 +1121,12 @@
     <string name="agent_approval_view">Review</string>
     <string name="copy_code">Copy code</string>
     <string name="code_copied">Code copied</string>
+    <!-- Group NIP-46 bunker (org remote signer spike) -->
+    <string name="group_bunker_title">Org remote signer (NIP-46 bunker)</string>
+    <string name="group_bunker_description">Let external Nostr apps sign as this group through a quorum approval in Giza. Signing only; encryption is disabled.</string>
+    <string name="group_bunker_start">Start bunker</string>
+    <string name="group_bunker_stop">Stop bunker</string>
+    <string name="group_bunker_copy_uri">Copy bunker URI</string>
+    <string name="group_bunker_uri_copied">Bunker URI copied</string>
+    <string name="group_bunker_connected_apps">Connected apps: %1$d</string>
 </resources>

@@ -21,6 +21,7 @@ import kotlin.time.Duration
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import mobi.giza.compose.bunker.GroupBunkerManager
 import mobi.giza.compose.identity.DefaultIdentity
 import mobi.giza.compose.identity.remote.RemoteSignerPool
 import mobi.giza.compose.hermes.HermesEndpointStore
@@ -96,6 +97,29 @@ class GizaRuntime(
     /** Dedicated Ktor + NIP-98 client for Hermes profile provisioning, isolated from Giza's relay pool. */
     val hermesClient: HermesProvisioningClient by lazy {
         HermesProvisioningClient(endpointUrlProvider = { hermesEndpointStore.loadEndpointUrl() })
+    }
+
+    /** NIP-46 bunker server hosting keyed groups as org remote signers for external Nostr apps. */
+    val groupBunkerManager: GroupBunkerManager by lazy {
+        val manager = GroupBunkerManager(
+            chatRepository = chatRepository,
+            frostSigningRepository = frostSigningRepository,
+            activeUserPublicKeyProvider = { activeIdentity.value?.nostrPublicKey },
+            scope = ioScope,
+        )
+        // Stop any active group bunkers when the active signing identity switches or signs out
+        // so a previous identity's listeners can never remain active under a different account.
+        ioScope.launch {
+            var lastPubKey = activeIdentity.value?.nostrPublicKey
+            activeIdentity.collect { identity ->
+                val currentPubKey = identity?.nostrPublicKey
+                if (lastPubKey != null && currentPubKey != lastPubKey) {
+                    manager.stopAll()
+                }
+                lastPubKey = currentPubKey
+            }
+        }
+        manager
     }
 
     val auxDatabaseManager: AuxDatabaseManager = AuxDatabaseManager(gizaGlobal)
