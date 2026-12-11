@@ -1121,4 +1121,20 @@
     <string name="agent_approval_view">Review</string>
     <string name="copy_code">Copy code</string>
     <string name="code_copied">Code copied</string>
+    <string name="section_needs_attention">Needs attention</string>
+    <string name="section_public_presence">Public presence</string>
+    <string name="section_governance">Governance &amp; security</string>
+    <string name="section_preferences">Preferences &amp; maintenance</string>
+    <string name="section_danger_zone">Danger zone</string>
+    <string name="shares_summary_live">Generation %1$d · %2$d of %3$d live</string>
+    <string name="shares_summary_action_needed">Action needed</string>
+    <string name="shares_summary_rotating">Rotation in progress</string>
+    <string name="group_shares_title">Key shares</string>
+    <string name="leave_group_confirm_title">Leave group?</string>
+    <string name="disband_group_confirm_title">Disband group?</string>
+    <string name="delete_group_confirm_title">Delete group from this device?</string>
+    <string name="leave_group_explainer">Posts a line to the room saying you left, and lets you delete it from this device afterwards.</string>
+    <string name="delete_group_explainer">Removes the room from this device. The messages stay on the relays and with the other members.</string>
+    <string name="frost_governed_badge">FROST governed · min %1$d admins</string>
+    <string name="members_count">Members (%1$d)</string>
 </resources>

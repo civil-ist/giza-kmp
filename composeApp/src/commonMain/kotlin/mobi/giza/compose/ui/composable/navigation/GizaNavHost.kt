@@ -114,6 +114,8 @@ import mobi.giza.compose.ui.composable.navigation.routes.AddMemberToChatRoomConf
 import mobi.giza.compose.ui.composable.navigation.routes.BlankRoute
 import mobi.giza.compose.ui.composable.navigation.routes.ChatRoomCreationRoute
 import mobi.giza.compose.ui.composable.navigation.routes.ChatRoomDetailRoute
+import mobi.giza.compose.ui.composable.navigation.routes.GroupSharesRoute
+import mobi.giza.compose.ui.composable.GroupSharesScreen
 import mobi.giza.compose.ui.composable.navigation.routes.ChatRoomMessagingRoute
 import mobi.giza.compose.ui.composable.navigation.routes.CreateProfileRoute
 import mobi.giza.compose.ui.composable.navigation.routes.DkgJoinApprovalRoute
@@ -1075,6 +1077,25 @@ fun GizaNavHost(
                         navController.popBackStack(
                             route = popRoute,
                             inclusive = false
+                        )
+                    },
+                    onNavigateBack = {
+                        navController.popBackStack()
+                    }
+                )
+            }
+            composable<GroupSharesRoute> { backStackEntry ->
+                val route = backStackEntry.toRoute<GroupSharesRoute>()
+
+                GroupSharesScreen(
+                    activeUserPublicKey = route.activeUserPublicKey,
+                    chatRoomId = route.chatRoomId,
+                    relayHint = route.relayHint,
+                    nostrRepository = databaseNostrRepository,
+                    chatRepository = databaseChatRepository,
+                    onNavigateToRoute = { actionRoute ->
+                        navController.navigate(
+                            route = actionRoute
                         )
                     },
                     onNavigateBack = {
