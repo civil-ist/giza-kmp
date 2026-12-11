@@ -5,6 +5,7 @@ import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.core.toHexKey
 import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
+import com.vitorpamplona.quartz.nip01Core.metadata.MetadataEvent
 import com.vitorpamplona.quartz.nip01Core.signers.NostrSigner
 import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerInternal
 import com.vitorpamplona.quartz.nip01Core.signers.SignerExceptions
@@ -111,6 +112,62 @@ class NotaryRetryJvmTest {
         override suspend fun deriveKey(nonce: HexKey): HexKey = throw UnsupportedOperationException()
         override suspend fun signPsbt(psbtHex: String): String = delegate.signPsbt(psbtHex)
         override fun hasForegroundSupport(): Boolean = true
+    }
+
+    @Test
+    fun `metadata publishes to the finder relays used by manual rebroadcast`() = runTest {
+        val signer = ScriptedSigner(NostrSignerInternal(keyPair))
+        val unsignedRow = UnsignedNostrEvent(
+            id = 41L,
+            pubKey = pubKey,
+            kind = MetadataEvent.KIND,
+            tags = emptyArray(),
+            content = "{\"name\":\"Bob\"}",
+            createdAt = Instant.fromEpochSeconds(1_700_000_000),
+        )
+        val unsignedQueue = MutableStateFlow(listOf(unsignedRow))
+        var publishedRelays: List<String>? = null
+
+        val nostrRepo = object : NostrRepository by NostrRepository.NO_OP_NOSTR_REPOSITORY {
+            override suspend fun observeUnsignedNostrEvents(publicKey: HexKey): Flow<List<UnsignedNostrEvent>> = unsignedQueue
+            override suspend fun publishNostrEvent(
+                unsignedNostrEvent: UnsignedNostrEvent,
+                nostrEvent: NostrEvent,
+                relayURLs: List<String>,
+                activeKeyPair: KeyPair,
+            ) {
+                publishedRelays = relayURLs
+                unsignedQueue.value = emptyList()
+            }
+        }
+        val chatRepo = object : ChatRepository by ChatRepository.NO_OP_CHAT_REPOSITORY {
+            override suspend fun observeUnsealedGiftWrapPayloads(publicKey: HexKey): Flow<List<GiftWrapPayload>> = emptyFlow()
+        }
+        val marmotRepo = object : MarmotRepository by MarmotRepository.NO_OP_MARMOT_KEY_PACKAGE_BUNDLE {
+            override suspend fun observeUnprocessedMarmotInnerEvents(publicKey: HexKey): Flow<List<MarmotInnerEvent>> = emptyFlow()
+            override suspend fun observeActiveMarmotKeyPackageBundles(publicKey: HexKey): Flow<List<MarmotKeyPackageBundle>> = emptyFlow()
+        }
+
+        val notaryScope = CoroutineScope(coroutineContext + Job())
+        try {
+            NotaryViewModel(
+                activeIdentityStateFlow = MutableStateFlow(remoteIdentity(signer)),
+                nostrRepository = nostrRepo,
+                chatRepository = chatRepo,
+                marmotRepository = marmotRepo,
+                scope = notaryScope,
+                initialKeyPackageDelay = Duration.ZERO,
+                elapsedMillis = { testScheduler.currentTime },
+            )
+            runCurrent()
+
+            assertEquals(
+                mobi.giza.compose.nostr.Relays.eventFinderRelaySet.map { it.url }.toSet(),
+                publishedRelays?.toSet(),
+            )
+        } finally {
+            notaryScope.cancel()
+        }
     }
 
     @Test
