@@ -12,6 +12,7 @@ import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.core.toHexKey
 import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
 import com.vitorpamplona.quartz.nip01Core.crypto.verify
+import com.vitorpamplona.quartz.nip01Core.metadata.MetadataEvent
 import com.vitorpamplona.quartz.nip01Core.signers.NostrSigner
 import com.vitorpamplona.quartz.nip01Core.signers.SignerExceptions
 import com.vitorpamplona.quartz.nip51Lists.encryption.PrivateTagsInContent
@@ -144,18 +145,18 @@ class NotaryViewModel(
     /**
      * Where a signed event goes.
      *
-     * Everything goes to the default DM relays, as it always has. A KeyPackage also
-     * goes to the account's NIP-65 write set, because that is where
-     * `transports/nostr.md` has a conformant peer look for it -- "there is no
-     * dedicated KeyPackage relay list" -- and a package published only where the
+     * Most events go to the default DM relays. Metadata also goes to the finder set,
+     * matching manual profile rebroadcast, so peers with different DM defaults can
+     * resolve it. A KeyPackage also goes to the account's NIP-65 write set, because
+     * that is where `transports/nostr.md` has a conformant peer look for it -- "there
+     * is no dedicated KeyPackage relay list" -- and a package published only where the
      * legacy kind:10051 points is invisible to them. Union rather than replace, so a
      * peer still on the MIP-era path keeps finding us on the relays it always did.
      */
-    private suspend fun publishRelaysFor(event: Event): List<String> {
-        if (event.kind != KeyPackageEvent.KIND) {
-            return mobi.giza.compose.nostr.Relays.DefaultDMRelayList.map { it.url }
-        }
-        return keyPackagePublishRelaysFor(event.pubKey)
+    private suspend fun publishRelaysFor(event: Event): List<String> = when (event.kind) {
+        MetadataEvent.KIND -> mobi.giza.compose.nostr.Relays.eventFinderRelaySet.map { it.url }
+        KeyPackageEvent.KIND -> keyPackagePublishRelaysFor(event.pubKey)
+        else -> mobi.giza.compose.nostr.Relays.DefaultDMRelayList.map { it.url }
     }
 
     private suspend fun keyPackagePublishRelaysFor(publicKey: HexKey): List<String> {
