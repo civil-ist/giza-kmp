@@ -31,6 +31,12 @@ import kotlin.test.assertTrue
 import kotlinx.coroutines.runBlocking
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.builder.getRoomDatabase
+import mobi.giza.compose.database.model.ChatRoom
+import mobi.giza.compose.database.model.MarmotRouting
+import mobi.giza.compose.database.model.NostrEvent
+import mobi.giza.compose.database.model.Profile
+import mobi.giza.compose.extensions.toHex
+import mobi.giza.compose.nostr.MarmotProfile
 import mobi.giza.compose.security.DatabaseSecretCipher
 import mobi.giza.compose.security.DatabaseSecretDecryptionException
 import mobi.giza.compose.security.DatabaseSecretKeySource
@@ -46,7 +52,7 @@ class MarmotDeviceGroupSpikeJvmTest {
     fun closeDatabases() = databases.forEach { it.close() }
 
     private inner class Device(
-        keys: KeyPair,
+        val keys: KeyPair,
         database: GizaDatabase? = null,
     ) {
         val db = (database ?: getRoomDatabase(Room.inMemoryDatabaseBuilder<GizaDatabase>())).also { databases += it }
@@ -55,11 +61,11 @@ class MarmotDeviceGroupSpikeJvmTest {
             private set
         val engine = MarmotEngine(
             database = db,
-            restorePreflight = stores::preflightRecovery,
-            managerFactory = { _, obligations ->
+            deviceStores = stores,
+            managerFactory = { store, obligations ->
             MarmotManager(
                 signer = NostrSignerInternal(keys),
-                store = stores.mls,
+                store = store,
                 messageStore = null,
                 keyPackageStore = stores.keyPackageRotation,
                 publisher = MarmotPublisher { _, _ -> true },
@@ -83,6 +89,35 @@ class MarmotDeviceGroupSpikeJvmTest {
             DatabaseSecretKeySource.PlatformKeyStore(directory.absolutePath.toPath()),
         )
         return Device(keys, database)
+    }
+
+    private suspend fun seedRoom(device: Device, roomId: String, profile: MarmotProfile): String {
+        val owner = device.manager.signer.pubKey
+        device.db.nostrEventDao().upsert(
+            NostrEvent(id = "e".repeat(64), pubKey = owner, kind = 0, tags = emptyArray(), content = "{}", sig = "0".repeat(128)),
+        )
+        device.db.profileDao().upsert(Profile(publicKey = owner, userName = "owner", nostrEventId = "e".repeat(64)))
+        val created = MarmotGroupFactory.create(
+            creator = device.keys,
+            roomId = roomId,
+            name = profile.name,
+            description = null,
+            adminPublicKeys = emptyList(),
+            relays = listOf("wss://relay.invalid"),
+            profile = profile,
+            signer = device.manager.signer,
+        )
+        device.db.chatRoomDao().upsert(
+            ChatRoom(
+                id = roomId,
+                userPublicKey = owner,
+                subject = profile.name,
+                description = null,
+                mlsGroupState = created.group.saveState().encodeTls().toHex(),
+            ),
+        )
+        device.db.marmotRoutingDao().upsert(MarmotRouting(routingId = created.routingId, chatRoomId = roomId))
+        return created.routingId
     }
 
     private data class LinkedDevices(
@@ -170,8 +205,6 @@ class MarmotDeviceGroupSpikeJvmTest {
             val now = 1_800_000_000L
             a.engine.ensureRestored()
             b.engine.ensureRestored()
-            a.groups.start()
-            b.groups.start()
             val linked = linkDevices(a, b, now)
             val groupId = linked.groupId
             val groupBefore = assertNotNull(a.manager.groupManager.getGroup(groupId))
@@ -199,8 +232,6 @@ class MarmotDeviceGroupSpikeJvmTest {
             val reopenedB = persistentDevice(account, directory.resolve("b"))
             reopenedA.engine.ensureRestored()
             reopenedB.engine.ensureRestored()
-            reopenedA.groups.start()
-            reopenedB.groups.start()
 
             assertEquals(linked.aSlot, reopenedA.slot())
             assertEquals(linked.bSlot, reopenedB.slot())
@@ -236,6 +267,56 @@ class MarmotDeviceGroupSpikeJvmTest {
     }
 
     @Test
+    fun currentLegacyAndHiddenGroupsCoexistAcrossColdRestart() = runBlocking {
+        val directory = Files.createTempDirectory("giza-device-composite").toFile()
+        JvmKeyStore.unlock("giza-device-composite".toCharArray(), directory)
+        keyStoreEncryption("PHOENIX_KEY_NO_AUTH", byteArrayOf(0))
+        try {
+            val account = KeyPair()
+            val a = persistentDevice(account, directory.resolve("a"))
+            val b = persistentDevice(account, directory.resolve("b"))
+            val currentId = seedRoom(a, "1".repeat(64), MarmotProfile.CURRENT)
+            val legacyId = seedRoom(a, "2".repeat(64), MarmotProfile.LEGACY)
+            a.engine.ensureRestored()
+            b.engine.ensureRestored()
+            val linked = linkDevices(a, b, 1_800_000_000L)
+            val hiddenId = linked.groupId
+
+            assertSame(a.manager.groupManager, a.engine.groupManager)
+            assertEquals(setOf(currentId, legacyId, hiddenId), a.manager.groupManager.activeGroupIds())
+            assertEquals(setOf(currentId, legacyId), RoomMlsGroupStateStore(a.db).listGroups().toSet())
+            assertEquals(listOf(hiddenId), a.stores.mls.listGroups())
+            assertEquals(2, a.db.chatRoomDao().getChatRoomListByUserPublicKey(account.pubKey.toHexKey()).size)
+            val authenticators = listOf(currentId, legacyId, hiddenId).associateWith {
+                assertNotNull(a.manager.groupManager.getGroup(it)).epochAuthenticator
+            }
+
+            a.db.close()
+            b.db.close()
+            val reopenedA = persistentDevice(account, directory.resolve("a"))
+            val reopenedB = persistentDevice(account, directory.resolve("b"))
+            reopenedA.engine.ensureRestored()
+            reopenedB.engine.ensureRestored()
+
+            assertSame(reopenedA.manager.groupManager, reopenedA.engine.groupManager)
+            assertEquals(setOf(currentId, legacyId, hiddenId), reopenedA.manager.groupManager.activeGroupIds())
+            assertEquals(setOf(currentId, legacyId), RoomMlsGroupStateStore(reopenedA.db).listGroups().toSet())
+            assertEquals(listOf(hiddenId), reopenedA.stores.mls.listGroups())
+            authenticators.forEach { (id, expected) ->
+                assertContentEquals(expected, assertNotNull(reopenedA.manager.groupManager.getGroup(id)).epochAuthenticator)
+            }
+            assertEquals(2, reopenedA.db.chatRoomDao().getChatRoomListByUserPublicKey(account.pubKey.toHexKey()).size)
+            assertNotNull(reopenedA.db.marmotRoutingDao().findByRoutingId(currentId))
+            assertNotNull(reopenedA.db.marmotRoutingDao().findByRoutingId(legacyId))
+            assertEquals(null, reopenedA.db.marmotRoutingDao().findByRoutingId(hiddenId))
+        } finally {
+            databases.forEach { it.close() }
+            JvmKeyStore.lock()
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
     fun corruptRotationSnapshotFailsBeforeStartupCanReplaceIt() = runBlocking {
         val directory = Files.createTempDirectory("giza-device-corrupt-rotation").toFile()
         JvmKeyStore.unlock("giza-device-corrupt-rotation".toCharArray(), directory)
@@ -247,8 +328,6 @@ class MarmotDeviceGroupSpikeJvmTest {
             val now = 1_800_000_000L
             a.engine.ensureRestored()
             b.engine.ensureRestored()
-            a.groups.start()
-            b.groups.start()
             linkDevices(a, b, now)
             val owner = account.pubKey.toHexKey()
             val raw = assertNotNull(a.db.rawMarmotDeviceGroupBlobDao().get(owner, "key_package_rotation"))

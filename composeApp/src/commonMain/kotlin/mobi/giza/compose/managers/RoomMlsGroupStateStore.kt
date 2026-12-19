@@ -35,10 +35,17 @@ import mobi.giza.compose.extensions.toHex
  *
  * See docs/marmot-v2.md, Phase 5.
  */
+interface EngineMlsGroupStateStore : MlsGroupStateStore {
+    suspend fun save(nostrGroupId: String, state: ByteArray, advanceRollbackEpoch: Boolean)
+}
+
 class RoomMlsGroupStateStore(
     private val database: GizaDatabase,
-) : MlsGroupStateStore {
+    private val active: () -> Boolean = { true },
+) : EngineMlsGroupStateStore {
     private val logger = Logger.withTag("RoomMlsGroupStateStore")
+
+    private fun checkActive() = check(active()) { "The profile's Marmot engine has been retired" }
 
     private suspend fun chatRoomIdFor(nostrGroupId: String): String =
         database.marmotRoutingDao().chatRoomIdFor(nostrGroupId)
@@ -55,7 +62,8 @@ class RoomMlsGroupStateStore(
      * fails closed (H3). Inbound `ApplicationMessage` skipped-key cache saves pass `false` so
      * high-volume inbound sync avoids unnecessary hardware key-slot churn.
      */
-    suspend fun save(nostrGroupId: String, state: ByteArray, advanceRollbackEpoch: Boolean) {
+    override suspend fun save(nostrGroupId: String, state: ByteArray, advanceRollbackEpoch: Boolean) {
+        checkActive()
         val chatRoomId = chatRoomIdFor(nostrGroupId)
         if (!database.chatRoomDao().exists(chatRoomId)) {
             logger.w("No room for $nostrGroupId; its state is not saved")
@@ -75,6 +83,7 @@ class RoomMlsGroupStateStore(
         database.chatRoomDao().getMlsGroupState(chatRoomIdFor(nostrGroupId))?.hexToByteArray()
 
     override suspend fun delete(nostrGroupId: String) {
+        checkActive()
         val chatRoomId = chatRoomIdFor(nostrGroupId)
         database.withMonotonicStateAdvance {
             database.chatRoomDao().updateMlsGroupState(chatRoomId, null)
@@ -93,6 +102,7 @@ class RoomMlsGroupStateStore(
         }
 
     override suspend fun saveRetainedEpochs(nostrGroupId: String, retainedSecrets: List<ByteArray>) {
+        checkActive()
         val chatRoomId = chatRoomIdFor(nostrGroupId)
         if (!database.chatRoomDao().exists(chatRoomId)) {
             logger.w("No room for $nostrGroupId; its retained epochs are not saved")
@@ -160,6 +170,7 @@ class RoomMlsGroupStateStore(
      * published, and that is the guarantee this inherits -- no stronger.
      */
     override suspend fun saveSenderRatchet(nostrGroupId: String, state: ByteArray): Boolean {
+        checkActive()
         val chatRoomId = chatRoomIdFor(nostrGroupId)
         if (!database.chatRoomDao().exists(chatRoomId)) {
             logger.w("No room for $nostrGroupId; its sender ratchet is not saved")

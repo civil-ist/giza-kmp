@@ -227,6 +227,7 @@ fun GizaNavHost(
             phoenixGlobal = phoenixGlobal,
             activeIdentityState = runtime.activeIdentity,
             remoteSignerPool = runtime.remoteSignerPool,
+            identityTransition = runtime::transitionActiveIdentity,
         )
     )
 

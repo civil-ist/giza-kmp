@@ -1001,6 +1001,10 @@ abstract class NostrDao(
                                     sig = ""
                                 )
                                 logger.d("welcomeEvent: id=${welcomeEvent.id.take(8)}…")
+                                if (database.marmotEngine.manager?.deviceGroups?.isReservedForLink(welcomeEvent.keyPackageEventId()) == true) {
+                                    logger.w("Refusing to index a reserved device-link Welcome as an ordinary room")
+                                    return StoreNostrEventOutcome()
+                                }
 
                                 val welcomeBytes = Base64.decode(
                                     welcomeEvent.welcomeBase64()

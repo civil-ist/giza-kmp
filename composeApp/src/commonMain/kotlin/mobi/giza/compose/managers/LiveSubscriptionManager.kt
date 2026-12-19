@@ -23,11 +23,13 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.transformWhile
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.model.NegentropySynchronizeRequest
 import mobi.giza.compose.database.model.NostrEvent
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
@@ -95,6 +97,7 @@ class LiveSubscriptionManager(
      * Null, or the feature off, and nothing is asked for.
      */
     private val groupInboxRepository: GroupInboxRepository? = null,
+    private val database: GizaDatabase? = null,
 ) {
     private val logger = Logger.withTag(TAG)
 
@@ -494,7 +497,8 @@ class LiveSubscriptionManager(
      */
     private suspend fun queueCatchUpSynchronization(publicKey: HexKey) {
         val rooms = chatRepository.getChatRoomListByPublicKey(publicKey)
-        val groupIds = groupIdsFrom(rooms)
+        val hiddenGroups = database?.marmotDeviceGroupStateDao()?.listGroups(publicKey).orEmpty()
+        val groupIds = (groupIdsFrom(rooms) + hiddenGroups).distinct().sorted()
         val dmRelays = chatRepository.getDmRelaysForPublicKey(publicKey)
 
         val giftWrapFilter = Nip17Filters.inbox(publicKey)
@@ -623,8 +627,9 @@ class LiveSubscriptionManager(
         combine(
             chatRepository.observeChatRoomListByPublicKey(publicKey),
             chatRepository.observeDmRelaysForPublicKey(publicKey),
-        ) { rooms, dmRelays ->
-            groupIdsFrom(rooms) to groupRelaysFrom(rooms, dmRelays)
+            database?.marmotDeviceGroupStateDao()?.observeGroups(publicKey) ?: flowOf(emptyList()),
+        ) { rooms, dmRelays, hiddenGroups ->
+            (groupIdsFrom(rooms) + hiddenGroups).distinct().sorted() to groupRelaysFrom(rooms, dmRelays)
         }
             .distinctUntilChanged()
             .debounce(GROUP_CHANGE_DEBOUNCE)

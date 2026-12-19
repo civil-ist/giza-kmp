@@ -31,6 +31,7 @@ object DeliveryReceipts {
      */
     suspend fun noteAsk(database: GizaDatabase, chatMessage: ChatMessage, tags: Array<Array<String>>) {
         if (chatMessage.isUserMessage || chatMessage.messageType !in ACKNOWLEDGED_TYPES) return
+        if (!database.chatRoomDao().exists(chatMessage.chatRoomId)) return
         val member = chatMessage.senderPublicKey.lowercase()
         val known = database.deliveryReceiptDao().getAsk(chatMessage.chatRoomId, member)
         if (known != null && known.askedAt > chatMessage.createdAt) return
@@ -61,6 +62,7 @@ object DeliveryReceipts {
         at: Instant = Clock.System.now(),
     ): Boolean {
         if (chatMessage.id == 0L || chatMessage.isUserMessage) return false
+        if (!database.chatRoomDao().exists(chatMessage.chatRoomId)) return false
         // A Marmot line has an inner event id; a NIP-17 one has a rumor id instead (R8).
         val citedEventId = chatMessage.marmotInnerEventId ?: return false
         if (chatMessage.messageType !in ACKNOWLEDGED_TYPES) return false
@@ -93,6 +95,7 @@ object DeliveryReceipts {
      * A member this device has not heard from yet has not asked.
      */
     suspend fun everyoneAsks(database: GizaDatabase, userPublicKey: HexKey, chatRoomId: String): Boolean {
+        if (!database.chatRoomDao().exists(chatRoomId)) return false
         val asks = database.deliveryReceiptDao().getAsks(chatRoomId).associate { it.memberPublicKey to it.asks }
         val others = database.participantDao().findParticipantsByChatRoomId(chatRoomId)
             .map { it.participantPublicKey.lowercase() }

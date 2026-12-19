@@ -1,5 +1,8 @@
 package mobi.giza.compose.nostr
 
+import com.vitorpamplona.marmot.features.deviceGroup.MarmotDeviceGroupKinds
+import com.vitorpamplona.marmot.features.devicePairing.MarmotDevicePairingKinds
+import com.vitorpamplona.quartz.marmot.mip03GroupMessages.GroupEvent
 import com.vitorpamplona.quartz.nip59Giftwrap.rumors.Rumor
 import com.vitorpamplona.quartz.marmot.mip02Welcome.WelcomeEvent
 import com.vitorpamplona.quartz.nip01Core.core.Kind
@@ -91,6 +94,10 @@ object DisappearingMessages {
     /** Confederation statements carry their own expiry, the proposal's; this is only its ceiling. */
     private val STATEMENT_KINDS: Set<Kind> = ConfederationKinds.ALL
 
+    /** Hidden pairing and coordination expires on relays; confirmed-link trust stays in encrypted local storage. */
+    private val DEVICE_PROTOCOL_KINDS: Set<Kind> =
+        (MarmotDevicePairingKinds.ALL + MarmotDeviceGroupKinds.ALL + GroupEvent.KIND + DeliveryReceipt.KIND).toSet()
+
     sealed interface ExpiryClass {
         /** Something a person wrote: it follows their policy, Off included. */
         data object Written : ExpiryClass
@@ -107,6 +114,7 @@ object DisappearingMessages {
         in WRITTEN_KINDS -> ExpiryClass.Written
         in SIGNING_KINDS -> ExpiryClass.Protocol(SIGNING_FLOOR)
         in CEREMONY_KINDS -> ExpiryClass.Protocol(CEREMONY_FLOOR)
+        in DEVICE_PROTOCOL_KINDS -> ExpiryClass.Protocol(DAY)
         in STATEMENT_KINDS -> ExpiryClass.Protocol(ConfederationKinds.MAX_EXPIRY_SECONDS)
         in ConfederationKinds.CHANGE_KINDS -> ExpiryClass.Protocol(ConfederationKinds.MAX_CHANGE_EXPIRY_SECONDS)
         else -> ExpiryClass.Protocol(UNCLASSIFIED_FLOOR, classified = false)

@@ -1,5 +1,6 @@
 package mobi.giza.compose.database.model
 
+import com.vitorpamplona.marmot.features.deviceGroup.MarmotDeviceGroupKinds
 import com.vitorpamplona.quartz.nip10Notes.TextNoteEvent
 import mobi.giza.compose.nostr.GroupNostrProfile
 import mobi.giza.compose.nostr.RetiredKinds
@@ -1223,6 +1224,9 @@ data class ChatMessage(
                                 "leaf=${groupEventResult.senderLeafIndex}, " +
                                 "len=${groupEventResult.innerEventJson.length})"
                         )
+
+                    // Device-group coordination is never an ordinary-room inner row or bubble.
+                    if (MarmotDeviceGroupKinds.isDeviceGroupKind(event.kind)) return null
 
                     // A key ceremony's or a signing session's own message. Decided
                     // first: 30310-30312 were nip30303 document kinds too, and round

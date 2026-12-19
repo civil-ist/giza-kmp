@@ -87,6 +87,12 @@ object ExperimentalFeatures {
      */
     val hermesProfiles: Boolean
         get() = hermesProfilesOverride ?: isDevelopmentBuild()
+
+    /** Set only by internal device-group dogfooding. Off in every build unless explicitly enabled. */
+    var deviceGroupsOverride: Boolean? = null
+
+    val deviceGroups: Boolean
+        get() = deviceGroupsOverride == true
 }
 
 /** Whether this is a debug or development build of the app, rather than a release. */

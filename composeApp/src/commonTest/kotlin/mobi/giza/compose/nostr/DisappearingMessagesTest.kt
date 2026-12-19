@@ -1,6 +1,9 @@
 package mobi.giza.compose.nostr
 
+import com.vitorpamplona.marmot.features.deviceGroup.MarmotDeviceGroupKinds
+import com.vitorpamplona.marmot.features.devicePairing.MarmotDevicePairingKinds
 import com.vitorpamplona.quartz.marmot.mip02Welcome.WelcomeEvent
+import com.vitorpamplona.quartz.marmot.mip03GroupMessages.GroupEvent
 import com.vitorpamplona.quartz.nip17Dm.messages.ChatMessageEvent
 import mobi.giza.compose.nostr.DisappearingMessages.DAY
 import mobi.giza.compose.nostr.DisappearingMessages.ExpiryClass
@@ -36,7 +39,8 @@ class DisappearingMessagesTest {
     private val knownProtocolKinds =
         DkgRitualEvents.ALL + FrostSigningEvents.ALL + ConfederationRitualEvents.ALL + ConfederationSigningEvents.ALL +
             InboxKeyRitualEvents.ALL + ShareRefreshEvents.ALL + ShareRepairEvents.ALL + GroupEcdhEvents.ALL +
-            ConfederationKinds.ALL + ConfederationKinds.CHANGE_KINDS + setOf(WelcomeEvent.KIND) +
+            ConfederationKinds.ALL + ConfederationKinds.CHANGE_KINDS + setOf(WelcomeEvent.KIND, GroupEvent.KIND, DeliveryReceipt.KIND) +
+            MarmotDevicePairingKinds.ALL + MarmotDeviceGroupKinds.ALL +
             mobi.giza.compose.nostr.storedsecret.StoredSecretEvents.MESSAGES
 
     @Test
@@ -77,6 +81,14 @@ class DisappearingMessagesTest {
         assertEquals(createdAt + DisappearingMessages.SIGNING_FLOOR, DisappearingMessages.expiryFor(nonce, createdAt, HOUR, emptyArray()))
         assertEquals(createdAt + 7 * DAY, DisappearingMessages.expiryFor(DkgRitualEvents.ROUND_1, createdAt, DAY, emptyArray()))
         assertEquals(createdAt + 7 * DAY, DisappearingMessages.expiryFor(WelcomeEvent.KIND, createdAt, OFF, emptyArray()))
+    }
+
+    @Test
+    fun `pairing and hidden device coordination always expire`() {
+        (MarmotDevicePairingKinds.ALL + MarmotDeviceGroupKinds.ALL + GroupEvent.KIND + DeliveryReceipt.KIND).forEach { kind ->
+            assertEquals(ExpiryClass.Protocol(DAY), DisappearingMessages.classOf(kind))
+            assertEquals(createdAt + DAY, DisappearingMessages.expiryFor(kind, createdAt, OFF, emptyArray()))
+        }
     }
 
     @Test

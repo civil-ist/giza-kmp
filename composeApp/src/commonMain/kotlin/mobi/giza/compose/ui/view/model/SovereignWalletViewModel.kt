@@ -83,6 +83,7 @@ class SovereignWalletViewModel(
      */
     activeIdentityState: MutableStateFlow<Identity?> = MutableStateFlow(null),
     val remoteSignerPool: RemoteSignerPool = RemoteSignerPool(),
+    private val identityTransition: (Identity?) -> Unit = { activeIdentityState.value = it },
 ): ViewModel() {
     private val log = Logger.withTag("SovereignWalletViewModel")
 
@@ -179,7 +180,7 @@ class SovereignWalletViewModel(
                 newRemote.openSubscription()
             }
         }
-        _activeIdentity.value = next
+        identityTransition(next)
     }
 
     fun setActiveIdentity(identity: Identity) {
@@ -609,12 +610,14 @@ class SovereignWalletViewModel(
             phoenixGlobal: PhoenixGlobal,
             activeIdentityState: MutableStateFlow<Identity?> = MutableStateFlow(null),
             remoteSignerPool: RemoteSignerPool = RemoteSignerPool(),
+            identityTransition: (Identity?) -> Unit = { activeIdentityState.value = it },
         ): ViewModelProvider.Factory = viewModelFactory {
             initializer {
                 SovereignWalletViewModel(
                     phoenixGlobal = phoenixGlobal,
                     activeIdentityState = activeIdentityState,
                     remoteSignerPool = remoteSignerPool,
+                    identityTransition = identityTransition,
                 )
             }
         }

@@ -88,6 +88,7 @@ class SynchronizationViewModel(
     val confederationRepository: ConfederationRepository? = null,
     val groupDmRepository: mobi.giza.compose.repository.GroupDmRepository? = null,
     val groupInboxRepository: GroupInboxRepository? = null,
+    private val database: mobi.giza.compose.database.GizaDatabase? = null,
     nostrSocketClientFactory: NostrSocketClientFactory = DefaultNostrSocketClientFactory,
     internal val failedBroadcastRetryTracker: FailedBroadcastRetryTracker = FailedBroadcastRetryTracker(),
     internal val maxConcurrentPublishes: Int = MAX_CONCURRENT_PUBLISHES,
@@ -116,6 +117,7 @@ class SynchronizationViewModel(
         confederationRepository = confederationRepository,
         groupDmRepository = groupDmRepository,
         groupInboxRepository = groupInboxRepository,
+        database = database,
     )
 
     /** Sends the confederation events this device signed for (docs/confederation.md, D9). */

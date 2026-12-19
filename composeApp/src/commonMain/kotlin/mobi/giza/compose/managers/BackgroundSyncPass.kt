@@ -41,6 +41,7 @@ import mobi.giza.compose.notifications.NotificationDispatcher
  */
 class BackgroundSyncPass(
     private val activeIdentity: MutableStateFlow<Identity?>,
+    private val transitionIdentity: (Identity?) -> Unit = { activeIdentity.value = it },
     private val loadDefaultIdentity: suspend () -> Identity?,
     /** Touches the runtime's lazy engines, so they are running for the identity once it is set. */
     private val startEngines: () -> Unit,
@@ -100,7 +101,7 @@ class BackgroundSyncPass(
 
             val outcome = try {
                 startEngines()
-                if (activatedHere) activeIdentity.value = identity
+                if (activatedHere) transitionIdentity(identity)
                 keepConnected(AppLifecycle.KEEP_BACKGROUND_PASS)
 
                 val settled = withTimeoutOrNull(deadline) {
@@ -119,7 +120,7 @@ class BackgroundSyncPass(
                 release(AppLifecycle.KEEP_BACKGROUND_PASS)
                 // Only what this pass started: a screen that came up meanwhile, or set the identity
                 // before the pass began, keeps it.
-                if (activatedHere && !isVisible.value && activeIdentity.value == identity) activeIdentity.value = null
+                if (activatedHere && !isVisible.value && activeIdentity.value == identity) transitionIdentity(null)
             }
 
             runCatching { ledger.recordBackgroundSync(publicKey, clock(), outcome.wire, kind.wire) }
@@ -151,7 +152,7 @@ class BackgroundSyncPass(
             val activatedHere = running == null
             try {
                 startEngines()
-                if (activatedHere) activeIdentity.value = identity
+                if (activatedHere) transitionIdentity(identity)
                 if (!work()) return false
                 withTimeoutOrNull(deadline) {
                     outboundQueued(userPublicKey)
@@ -166,7 +167,7 @@ class BackgroundSyncPass(
                 }
                 return true
             } finally {
-                if (activatedHere && !isVisible.value && activeIdentity.value == identity) activeIdentity.value = null
+                if (activatedHere && !isVisible.value && activeIdentity.value == identity) transitionIdentity(null)
             }
         } finally {
             mutex.unlock()

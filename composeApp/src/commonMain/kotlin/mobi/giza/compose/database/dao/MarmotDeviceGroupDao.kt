@@ -4,6 +4,7 @@ import androidx.room3.Dao
 import androidx.room3.Insert
 import androidx.room3.OnConflictStrategy
 import androidx.room3.Query
+import kotlinx.coroutines.flow.Flow
 import mobi.giza.compose.database.model.MarmotDeviceGroupBlob
 import mobi.giza.compose.database.model.MarmotDeviceGroupRetainedEpoch
 import mobi.giza.compose.database.model.MarmotDeviceGroupState
@@ -39,6 +40,9 @@ interface MarmotDeviceGroupStateDao {
 
     @Query("SELECT nostrGroupId FROM MarmotDeviceGroupState WHERE ownerPublicKey = :ownerPublicKey")
     suspend fun listGroups(ownerPublicKey: String): List<String>
+
+    @Query("SELECT nostrGroupId FROM MarmotDeviceGroupState WHERE ownerPublicKey = :ownerPublicKey")
+    fun observeGroups(ownerPublicKey: String): Flow<List<String>>
 
     @Query("DELETE FROM MarmotDeviceGroupState WHERE ownerPublicKey = :ownerPublicKey AND nostrGroupId = :nostrGroupId")
     suspend fun delete(ownerPublicKey: String, nostrGroupId: String)
