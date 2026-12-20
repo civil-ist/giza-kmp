@@ -211,9 +211,6 @@ interface NostrEventDao {
     @Query("SELECT * FROM NostrEvent WHERE id = :id")
     suspend fun getNostrEventById(id: String): NostrEvent?
 
-    @Query("SELECT id FROM NostrEvent LIMIT 1")
-    suspend fun getAnyNostrEventId(): String?
-
     @Query("SELECT * FROM NostrEvent WHERE id IN (:ids)")
     suspend fun getNostrEventsByIds(ids: Collection<String>): List<NostrEvent>
 

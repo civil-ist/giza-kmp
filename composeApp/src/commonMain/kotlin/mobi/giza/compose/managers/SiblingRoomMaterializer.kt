@@ -8,6 +8,7 @@ import com.vitorpamplona.mls.group.MlsGroup
 import com.vitorpamplona.mls.group.MlsGroupState
 import com.vitorpamplona.quartz.marmot.mip00KeyPackages.KeyPackageEvent
 import com.vitorpamplona.quartz.marmot.mip00KeyPackages.KeyPackageRelayListEvent
+import com.vitorpamplona.quartz.nip01Core.crypto.EventHasher
 import com.vitorpamplona.quartz.nip01Core.metadata.MetadataEvent
 import com.vitorpamplona.quartz.nip17Dm.settings.DmRelayListEvent
 import com.vitorpamplona.quartz.nip65RelayList.AdvertisedRelayListEvent
@@ -17,6 +18,7 @@ import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.model.ChatRoom
 import mobi.giza.compose.database.model.MarmotRouting
 import mobi.giza.compose.database.model.NegentropySynchronizeRequest
+import mobi.giza.compose.database.model.NostrEvent
 import mobi.giza.compose.database.model.Participant
 import mobi.giza.compose.database.model.Profile
 import mobi.giza.compose.database.model.types.SynchronizationFilter
@@ -32,6 +34,8 @@ import mobi.giza.compose.nostr.Relays
  */
 object SiblingRoomMaterializer {
     private val logger = Logger.withTag("SiblingRoomMaterializer")
+    private const val SYNTHETIC_ANCHOR_KIND = -1
+    private val SYNTHETIC_ANCHOR_PUBKEY = "0".repeat(64)
 
     internal fun isDeviceGroupMlsState(stateBytes: ByteArray): Boolean = runCatching {
         val state = MlsGroupState.decodeTls(stateBytes)
@@ -68,11 +72,13 @@ object SiblingRoomMaterializer {
         }
 
         val ownerProfile = database.profileDao().getProfileByPublicKey(normalizedOwner)
-        val anchorEventId = ownerProfile?.nostrEventId ?: database.nostrEventDao().getAnyNostrEventId()
-        if (anchorEventId == null) {
-            logger.w("Cannot materialize sibling room $roomId without an anchor NostrEvent")
-            return false
-        }
+        val anchorEventId = EventHasher.hashId(
+            pubKey = SYNTHETIC_ANCHOR_PUBKEY,
+            createdAt = GENESIS_AT.epochSeconds,
+            kind = SYNTHETIC_ANCHOR_KIND,
+            tags = emptyArray(),
+            content = "giza:placeholder-profile-anchor:$normalizedOwner",
+        )
 
         val existingRoom = database.chatRoomDao().findChatRoomById(roomId)
         if (existingRoom != null && !existingRoom.chatRoom.userPublicKey.equals(normalizedOwner, ignoreCase = true)) {
@@ -89,9 +95,27 @@ object SiblingRoomMaterializer {
         val deduplicatedParticipants = rawParticipants.distinctBy { it.participantPublicKey.lowercase() }
         val now = Clock.System.now()
         val profileKeysToSync = linkedSetOf<String>()
+        var anchorEnsured = false
+
+        suspend fun ensureSyntheticAnchor() {
+            if (anchorEnsured) return
+            database.nostrEventDao().insert(
+                NostrEvent(
+                    id = anchorEventId,
+                    pubKey = SYNTHETIC_ANCHOR_PUBKEY,
+                    kind = SYNTHETIC_ANCHOR_KIND,
+                    tags = emptyArray(),
+                    content = "{}",
+                    sig = "",
+                    createdAt = GENESIS_AT,
+                ),
+            )
+            anchorEnsured = true
+        }
 
         database.withMonotonicStateAdvance {
             if (ownerProfile == null) {
+                ensureSyntheticAnchor()
                 database.profileDao().insertPlaceholderProfile(
                     Profile(
                         displayName = "LOADING...",
@@ -137,6 +161,7 @@ object SiblingRoomMaterializer {
                 val existingProfile = database.profileDao().getProfileByPublicKey(participant.participantPublicKey)
                 if (existingProfile == null || existingProfile.createdAt == GENESIS_AT) {
                     if (existingProfile == null) {
+                        ensureSyntheticAnchor()
                         database.profileDao().insertPlaceholderProfile(
                             Profile(
                                 displayName = "LOADING...",

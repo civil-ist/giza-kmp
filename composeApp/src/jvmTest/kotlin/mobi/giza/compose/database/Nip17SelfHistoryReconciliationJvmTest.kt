@@ -128,5 +128,24 @@ class Nip17SelfHistoryReconciliationJvmTest {
 
             val secondAfterDup = secondDeviceDb.chatMessageDao().getChatMessagesByChatRoomId(roomId)
             assertEquals(1, secondAfterDup.size)
+
+            // Peer-authored inbound messages must skip own-account dedup and file with isUserMessage = false.
+            val peerPayload = GiftWrapPayload(
+                id = "5".repeat(64),
+                kind = ChatMessageEvent.KIND,
+                tags = arrayOf(arrayOf("p", meHex)),
+                createdAt = createdAt,
+                content = content,
+                chatRoomId = roomId,
+                publicKey = peerHex,
+            )
+            secondDeviceDb.giftWrapPayloadDao().upsert(peerPayload)
+            secondDeviceDb.nostrDao().persistInboundChatMessage(peerPayload, me)
+
+            val afterPeer = secondDeviceDb.chatMessageDao().getChatMessagesByChatRoomId(roomId)
+            assertEquals(2, afterPeer.size)
+            val peerMsg = assertNotNull(secondDeviceDb.chatMessageDao().getChatMessagesByGiftWrapPayloadId("5".repeat(64)))
+            assertEquals(false, peerMsg.isUserMessage)
+            assertEquals(1, secondDeviceDb.notificationDao().unreadCount(roomId))
         }
 }

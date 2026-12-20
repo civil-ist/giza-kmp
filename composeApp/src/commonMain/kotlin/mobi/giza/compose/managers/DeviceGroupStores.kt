@@ -17,6 +17,7 @@ import com.vitorpamplona.mls.group.MlsGroupState
 import com.vitorpamplona.mls.group.OwnSenderRatchet
 import com.vitorpamplona.mls.group.RetainedEpochSecrets
 import com.vitorpamplona.mls.messages.MlsKeyPackage
+import com.vitorpamplona.quartz.marmot.mip03GroupMessages.GroupEvent
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -34,6 +35,12 @@ data class PendingLinkWelcome(
     val eventJson: String,
 )
 
+data class PendingDeviceGroupEvent(
+    val eventId: String,
+    val nostrGroupId: String,
+    val eventJson: String,
+)
+
 /** Encrypted, room-independent stores for one account's hidden device group. */
 class DeviceGroupStores(
     private val database: GizaDatabase,
@@ -43,6 +50,7 @@ class DeviceGroupStores(
     internal val ownerPublicKey: String = ownerPublicKey.lowercase()
     private val owner = this.ownerPublicKey
     private val pendingWelcomeMutex = Mutex()
+    private val pendingOutboxMutex = Mutex()
 
     private fun checkActive() = check(active()) { "The profile's Marmot engine has been retired" }
 
@@ -221,6 +229,53 @@ class DeviceGroupStores(
         }
     }
 
+    suspend fun loadPendingOutboxEvents(): List<PendingDeviceGroupEvent> =
+        loadBlob(PENDING_OUTBOX_EVENTS)?.let(::decodePendingOutboxEvents).orEmpty()
+
+    suspend fun enqueuePendingOutboxEvents(events: List<PendingDeviceGroupEvent>) {
+        if (events.isEmpty()) return
+        checkActive()
+        val normalized = events.map { it.copy(nostrGroupId = it.nostrGroupId.lowercase()) }
+        pendingOutboxMutex.withLock {
+            checkActive()
+            val incomingIds = normalized.mapTo(hashSetOf()) { it.eventId }
+            val merged = (loadPendingOutboxEvents().filterNot { it.eventId in incomingIds } + normalized)
+                .distinctBy { it.eventId }
+                .takeLast(MAX_PENDING_OUTBOX_EVENTS)
+            saveBlob(PENDING_OUTBOX_EVENTS, encodePendingOutboxEvents(merged))
+        }
+    }
+
+    suspend fun removePendingOutboxEvent(eventId: String) {
+        checkActive()
+        pendingOutboxMutex.withLock {
+            checkActive()
+            val current = loadPendingOutboxEvents()
+            val remaining = current.filterNot { it.eventId == eventId }
+            if (remaining.size == current.size) return
+            database.withMonotonicStateAdvance(requireVerifiedScrubBeforeFinalize = true) {
+                val blobDao = database.marmotDeviceGroupBlobDao()
+                if (remaining.isEmpty()) {
+                    blobDao.deleteIgnoringOwnerCase(owner, PENDING_OUTBOX_EVENTS)
+                } else {
+                    blobDao.upsert(
+                        MarmotDeviceGroupBlob(owner, PENDING_OUTBOX_EVENTS, encodePendingOutboxEvents(remaining)),
+                    )
+                }
+            }
+        }
+    }
+
+    suspend fun clearPendingOutboxEvents() {
+        checkActive()
+        pendingOutboxMutex.withLock {
+            checkActive()
+            database.withMonotonicStateAdvance(requireVerifiedScrubBeforeFinalize = true) {
+                database.marmotDeviceGroupBlobDao().deleteIgnoringOwnerCase(owner, PENDING_OUTBOX_EVENTS)
+            }
+        }
+    }
+
     /** Decode every recovery record before startup can replace it with fresh state. */
     suspend fun preflightRecovery(allowCanonicalizationWrite: Boolean = true) {
         val blobDao = database.marmotDeviceGroupBlobDao()
@@ -228,6 +283,7 @@ class DeviceGroupStores(
         val knownValidators: List<Pair<String, (ByteArray) -> Unit>> = listOf(
             KEY_PACKAGE_ROTATION to ::validateRotationSnapshot,
             PENDING_LINK_WELCOMES to { decodePendingLinkWelcomes(it) },
+            PENDING_OUTBOX_EVENTS to { decodePendingOutboxEvents(it) },
             TRUST to { DeviceGroupTrust.decode(it) },
             PRIVATE_KEY_PACKAGES to { PrivateKeyPackages.decode(it) },
             ACCOUNT_SYNC to { bytes ->
@@ -365,12 +421,15 @@ class DeviceGroupStores(
         private const val WORK = "work"
         private const val KEY_PACKAGE_ROTATION = "key_package_rotation"
         private const val PENDING_LINK_WELCOMES = "pending_link_welcomes"
+        private const val PENDING_OUTBOX_EVENTS = "pending_outbox_events"
         private const val RETAINED_EPOCHS_PREFIX = "retained_epochs:"
         private const val RETAINED_EPOCHS_PREFIX_END = "retained_epochs;"
         private const val ROTATION_SNAPSHOT_VERSION = 5
         private const val PENDING_WELCOMES_VERSION = 1
+        private const val PENDING_OUTBOX_VERSION = 1
         private const val RETAINED_EPOCHS_VERSION = 1
         private const val MAX_SNAPSHOT_ITEMS = 4096
+        private const val MAX_PENDING_OUTBOX_EVENTS = 128
         private const val MAX_RETAINED_EPOCHS = 64
         internal const val MAX_SNAPSHOT_BYTES = 4 * 1024 * 1024
 
@@ -484,6 +543,47 @@ class DeviceGroupStores(
                 )
             }
             require(!reader.hasRemaining) { "Trailing data in pending Welcome snapshot" }
+            return entries
+        }
+
+        private fun encodePendingOutboxEvents(entries: List<PendingDeviceGroupEvent>): ByteArray {
+            require(entries.size <= MAX_PENDING_OUTBOX_EVENTS) {
+                "Too many pending device-group outbox events: ${entries.size}"
+            }
+            val writer = TlsWriter()
+            writer.putUint16(PENDING_OUTBOX_VERSION)
+            writer.putUint32(entries.size.toLong())
+            entries.forEach { entry ->
+                writer.putOpaque2(entry.eventId.encodeToByteArray())
+                writer.putOpaque2(entry.nostrGroupId.lowercase().encodeToByteArray())
+                writer.putOpaque4(entry.eventJson.encodeToByteArray())
+            }
+            return writer.toByteArray().also {
+                require(it.size <= MAX_SNAPSHOT_BYTES) { "Pending outbox snapshot exceeds maximum size: ${it.size}" }
+            }
+        }
+
+        private fun decodePendingOutboxEvents(bytes: ByteArray): List<PendingDeviceGroupEvent> {
+            require(bytes.size <= MAX_SNAPSHOT_BYTES) { "Pending outbox snapshot exceeds maximum size: ${bytes.size}" }
+            val reader = TlsReader(bytes)
+            require(reader.readUint16() == PENDING_OUTBOX_VERSION) { "Unsupported pending outbox snapshot" }
+            val count = reader.readUint32().toInt()
+            require(count in 0..MAX_PENDING_OUTBOX_EVENTS) { "Invalid pending outbox count: $count" }
+            val entries = List(count) {
+                val eventId = reader.readOpaque2().decodeToString()
+                val nostrGroupId = reader.readOpaque2().decodeToString().lowercase()
+                val eventJson = reader.readOpaque4().decodeToString()
+                val parsed = Event.fromJson(eventJson)
+                require(parsed is GroupEvent && parsed.id == eventId) {
+                    "Pending outbox event payload mismatch for $eventId"
+                }
+                PendingDeviceGroupEvent(
+                    eventId = eventId,
+                    nostrGroupId = nostrGroupId,
+                    eventJson = eventJson,
+                )
+            }
+            require(!reader.hasRemaining) { "Trailing data in pending outbox snapshot" }
             return entries
         }
 

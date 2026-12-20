@@ -1,6 +1,7 @@
 package mobi.giza.compose.managers
 
 import androidx.room3.Room
+import androidx.room3.useWriterConnection
 import com.vitorpamplona.marmot.GroupEventResult
 import com.vitorpamplona.marmot.appComponents.AccountDevicesV1
 import com.vitorpamplona.marmot.appComponents.CurrentProfileGroupFactory
@@ -34,6 +35,7 @@ import kotlin.test.assertTrue
 import kotlin.time.Instant
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.builder.getRoomDatabase
@@ -86,6 +88,8 @@ class DeviceGroupChatSyncJvmTest {
             private set
         val owner: HexKey = keys.pubKey.toHexKey()
         val acked = mutableListOf<Event>()
+        val attempted = mutableListOf<Event>()
+        var allowAck: Boolean = true
 
         lateinit var stores: DeviceGroupStores
             private set
@@ -137,8 +141,13 @@ class DeviceGroupChatSyncJvmTest {
                                 messageStore = null,
                                 keyPackageStore = createdStores.keyPackageRotation,
                                 publisher = MarmotPublisher { event, _ ->
-                                    acked += event
-                                    true
+                                    attempted += event
+                                    if (!allowAck) {
+                                        false
+                                    } else {
+                                        acked += event
+                                        true
+                                    }
                                 },
                                 publishObligationStore = obligations,
                                 deviceGroupConfig = createdStores.config(listOf("wss://relay.invalid")),
@@ -273,8 +282,9 @@ class DeviceGroupChatSyncJvmTest {
         assertFalse(b.manager.deviceGroups!!.firstCommitDue())
         val firstCommit = b.acked.last { it is GroupEvent } as GroupEvent
         assertTrue(a.router.onGroupEvent(firstCommit))
-        assertEquals(DeviceGroupTrust.Outcome.MADE, a.manager.deviceGroups!!.trust().approvals.single().outcome)
-        return a.manager.deviceGroups!!.trust().approvals.single().slot
+        val latestApproval = a.manager.deviceGroups!!.trust().approvals.last()
+        assertEquals(DeviceGroupTrust.Outcome.MADE, latestApproval.outcome)
+        return latestApproval.slot
     }
 
     private suspend fun exchangeDeviceTraffic(from: DeviceNode, to: DeviceNode, fromAckOffset: Int): Int {
@@ -725,5 +735,294 @@ class DeviceGroupChatSyncJvmTest {
             ),
         )
         assertNull(b.db.chatRoomDao().findChatRoomById(confId))
+    }
+
+    @Test
+    fun threeDeviceRevocationStripsGoneLeafFromRoomOnSurvivingPeer() = runBlocking<Unit> {
+        val account = KeyPair()
+        val a = DeviceNode(account)
+        val b = DeviceNode(account)
+        val c = DeviceNode(account)
+        a.boot()
+        b.boot()
+        c.boot()
+
+        pairAndLink(a, b)
+        val bOffsetAfterLink = b.acked.size
+        b.router.tick()
+        exchangeDeviceTraffic(b, a, bOffsetAfterLink)
+
+        val aBeforeC = a.acked.size
+        val cBeforeLink = c.acked.size
+        val cSlot = pairAndLink(a, c)
+        exchangeDeviceTraffic(a, b, aBeforeC)
+        exchangeDeviceTraffic(c, b, cBeforeLink)
+        val cOffset = c.acked.size
+        c.router.tick()
+        exchangeDeviceTraffic(c, a, cOffset)
+        exchangeDeviceTraffic(c, b, cOffset)
+
+        val aAfterC = a.acked.size
+        a.router.tick()
+        exchangeDeviceTraffic(a, b, aAfterC)
+        exchangeDeviceTraffic(a, c, aAfterC)
+
+        val bBeforeC = b.acked.size
+        b.router.tick()
+        exchangeDeviceTraffic(b, a, bBeforeC)
+        exchangeDeviceTraffic(b, c, bBeforeC)
+
+        val cSecond = c.acked.size
+        c.router.tick()
+        exchangeDeviceTraffic(c, b, cSecond)
+        val bThird = b.acked.size
+        b.router.tick()
+        exchangeDeviceTraffic(b, c, bThird)
+
+        val carol = KeyPair()
+        val carolKp = seedPeerProfileAndKeyPackage(b, carol.pubKey.toHexKey(), currentProfileKeyPackageEventFor(carol))
+        val bBeforeRoom = b.acked.size
+        val roomId = b.db.marmotOutboundDao().createMlsDirectMessageChatRoom(
+            name = "B+C Only Room",
+            creator = account,
+            peerPublicKey = carol.pubKey.toHexKey(),
+            peerKeyPackage = carolKp,
+        )
+        val routingId = b.db.chatRoomDao().findChatRoomById(roomId)!!.routingId
+        assertNotNull(b.engine.groupFor(routingId))
+        b.router.onRoomAdmitted(routingId, founded = true)
+        b.router.tick()
+        b.router.tick()
+        exchangeDeviceTraffic(b, c, bBeforeRoom)
+
+        assertNull(a.engine.groupFor(routingId))
+        val bGroupBefore = assertNotNull(b.engine.groupFor(routingId))
+        assertNotNull(c.engine.groupFor(routingId))
+        assertEquals(
+            2,
+            bGroupBefore.members().count {
+                (it.second.credential as? Credential.Basic)?.identity?.toHexKey().equals(b.owner, ignoreCase = true)
+            },
+        )
+
+        val aBeforeRemove = a.acked.size
+        assertTrue(a.router.removeDevice(cSlot))
+        val bBeforeRevoke = b.acked.size
+        exchangeDeviceTraffic(a, b, aBeforeRemove)
+
+        val bGroupAfter = assertNotNull(b.engine.groupFor(routingId))
+        assertEquals(
+            1,
+            bGroupAfter.members().count {
+                (it.second.credential as? Credential.Basic)?.identity?.toHexKey().equals(b.owner, ignoreCase = true)
+            },
+        )
+        assertTrue(
+            b.acked.drop(bBeforeRevoke).any {
+                it is GroupEvent && it.tags.any { tag -> tag.firstOrNull() == "h" && tag.getOrNull(1) == routingId }
+            },
+        )
+    }
+
+    @Test
+    fun durableOutboxRetainsExactSignedEventAcrossRelayFailureAndColdRestart() = runBlocking<Unit> {
+        val outboxDir = tempFolder.newFolder("outbox-b")
+        JvmKeyStore.lock()
+        JvmKeyStore.unlock("phase3a-test".toCharArray(), outboxDir)
+
+        val account = KeyPair()
+        val a = DeviceNode(account)
+        val b = DeviceNode(account, dbDir = outboxDir)
+        a.boot()
+        b.boot()
+
+        pairAndLink(a, b)
+        b.allowAck = false
+        val ackedBeforeFailure = b.acked.size
+        b.router.tick()
+
+        assertEquals(ackedBeforeFailure, b.acked.size)
+        val pendingIds = b.stores.loadPendingOutboxEvents().map { it.eventId }
+        assertTrue(pendingIds.isNotEmpty(), "Failed relay publishes must persist in durable device-group outbox")
+        assertTrue(pendingIds.none { id -> b.acked.any { it.id == id } })
+
+        b.coldRestart()
+        assertEquals(pendingIds, b.stores.loadPendingOutboxEvents().map { it.eventId })
+
+        b.allowAck = true
+        b.router.tick()
+        assertTrue(pendingIds.all { id -> b.acked.any { it.id == id } })
+        assertTrue(b.stores.loadPendingOutboxEvents().isEmpty())
+    }
+
+    @Test
+    fun materializedRoomSurvivesDisposableNostrEventDeletionAndSyntheticAnchorAvoidsKindZero() = runBlocking<Unit> {
+        val account = KeyPair()
+        val b = DeviceNode(account)
+        b.engine.ensureRestored()
+        b.router.refresh()
+
+        val disposableId = "d".repeat(64)
+        b.db.nostrEventDao().upsert(
+            NostrEvent(
+                id = disposableId,
+                pubKey = account.pubKey.toHexKey(),
+                kind = GiftWrapEvent.KIND,
+                tags = emptyArray(),
+                content = "",
+                sig = "0".repeat(128),
+            ),
+        )
+
+        val carol = KeyPair()
+        val carolHex = carol.pubKey.toHexKey()
+        val anchorRoomId = "f".repeat(64)
+        val roomGroup = MarmotGroupFactory.create(
+            creator = account,
+            roomId = anchorRoomId,
+            name = "Disposable Anchor Guard",
+            description = null,
+            adminPublicKeys = listOf(b.owner),
+            relays = listOf("wss://relay.invalid"),
+            profile = MarmotProfile.CURRENT,
+        )
+        assertTrue(
+            SiblingRoomMaterializer.materialize(
+                database = b.db,
+                ownerPublicKey = b.owner,
+                routingId = roomGroup.routingId,
+                stateBytes = roomGroup.group.saveState().encodeTls(),
+            ),
+        )
+        b.db.chatMessageDao().upsert(
+            ChatMessage(
+                senderPublicKey = carolHex,
+                isUserMessage = false,
+                giftWrapPayloadId = null,
+                marmotGroupEventId = null,
+                marmotInnerEventId = null,
+                chatRoomId = anchorRoomId,
+                content = "survives wrap deletion",
+                createdAt = Instant.fromEpochSeconds(b.now),
+            ),
+        )
+
+        b.db.useWriterConnection { conn ->
+            conn.usePrepared("DELETE FROM NostrEvent WHERE id = '$disposableId'") { it.step() }
+        }
+
+        assertNull(b.db.nostrEventDao().getNostrEventById(disposableId))
+        assertNotNull(b.db.profileDao().getProfileByPublicKey(b.owner))
+        assertNull(b.db.profileDao().observeProfileWithFollowersByPublicKey(b.owner).first())
+        assertNotNull(b.db.chatRoomDao().findChatRoomById(anchorRoomId))
+        assertEquals(1, b.db.chatMessageDao().getChatMessagesByChatRoomId(anchorRoomId).size)
+    }
+
+    @Test
+    fun failedMaterializationEvictsInMemoryGroupAndOnRoomAdmittedAdoptsUnloadedRoom() = runBlocking<Unit> {
+        val account = KeyPair()
+        val b = DeviceNode(account)
+        b.boot()
+
+        val stuckRoomId = "e".repeat(64)
+        val stuckGroup = MarmotGroupFactory.create(
+            creator = account,
+            roomId = stuckRoomId,
+            name = "Unmaterialized",
+            description = null,
+            adminPublicKeys = listOf(b.owner),
+            relays = listOf("wss://relay.invalid"),
+            profile = MarmotProfile.CURRENT,
+        )
+        // Temporarily block materialization so RoutedMlsGroupStateStore.save fails after adopting into memory.
+        b.db.confederationCeremonyDao().upsertConfederation(
+            Confederation(
+                id = stuckRoomId,
+                publicKey = stuckRoomId,
+                proposalId = "0".repeat(64),
+                ceremonyId = "ceremony-stuck",
+                name = "Confederation",
+                roster = "{}",
+                keyState = "00",
+                genesis = "00",
+                configSeq = 0L,
+                rosterHash = "1".repeat(64),
+                keyStateHash = "2".repeat(64),
+                recoveryPackages = "{}",
+            ),
+        )
+        val saveFailure = runCatching {
+            b.manager.groupManager.adoptGroup(stuckGroup.routingId, stuckGroup.group)
+        }.exceptionOrNull()
+        assertNotNull(saveFailure)
+        assertTrue(stuckGroup.routingId in b.manager.groupManager.activeGroupIds())
+        assertNull(b.db.chatRoomDao().findChatRoomById(stuckRoomId))
+
+        b.router.tick()
+        assertFalse(stuckGroup.routingId in b.manager.groupManager.activeGroupIds())
+
+        // Once unblocked, re-adopting succeeds without restart or AlreadyInGroup.
+        b.db.useWriterConnection { conn ->
+            conn.usePrepared("DELETE FROM Confederation WHERE id = '$stuckRoomId'") { it.step() }
+        }
+        b.manager.groupManager.adoptGroup(stuckGroup.routingId, stuckGroup.group)
+        assertTrue(stuckGroup.routingId in b.manager.groupManager.activeGroupIds())
+        assertNotNull(b.db.chatRoomDao().findChatRoomById(stuckRoomId))
+
+        val admitDir = tempFolder.newFolder("admit-a")
+        JvmKeyStore.lock()
+        JvmKeyStore.unlock("phase3a-test".toCharArray(), admitDir)
+        val a = DeviceNode(account, dbDir = admitDir)
+        val peerDevice = DeviceNode(account)
+        a.boot()
+        peerDevice.boot()
+        pairAndLink(a, peerDevice)
+
+        val roomId = KeyPair().pubKey.toHexKey()
+        val unloadedGroup = MarmotGroupFactory.create(
+            creator = account,
+            roomId = roomId,
+            name = "Unloaded Leave Room",
+            description = null,
+            adminPublicKeys = listOf(a.owner),
+            relays = listOf("wss://relay.invalid"),
+            profile = MarmotProfile.CURRENT,
+            supportedComponents = CurrentProfileGroupFactory.SUPPORTED_COMPONENTS,
+        )
+        a.db.chatRoomDao().upsert(
+            ChatRoom(
+                id = roomId,
+                userPublicKey = a.owner,
+                subject = "Unloaded Leave Room",
+                description = null,
+                mlsGroupState = unloadedGroup.group.saveState().encodeTls().toHex(),
+                joinedGroupAt = Instant.fromEpochSeconds(a.now),
+            ),
+        )
+        val routingId = unloadedGroup.routingId
+        a.db.marmotRoutingDao().upsert(MarmotRouting(routingId, roomId))
+        a.db.participantDao().upsert(
+            listOf(
+                Participant(
+                    participantPublicKey = a.owner,
+                    chatRoomId = roomId,
+                    relayHint = null,
+                    adminAt = Instant.fromEpochSeconds(a.now),
+                ),
+            ),
+        )
+
+        assertNull(a.manager.groupManager.getGroup(routingId))
+
+        a.router.onRoomAdmitted(routingId, founded = false)
+        assertNotNull(a.manager.groupManager.getGroup(routingId))
+
+        val ackBeforeLeave = a.acked.size
+        a.router.beforeRoomLeave(routingId)
+        assertTrue(
+            a.acked.drop(ackBeforeLeave).any {
+                it is GroupEvent && it.tags.any { tag -> tag.firstOrNull() == "h" && tag.getOrNull(1) == a.manager.deviceGroups!!.deviceGroupNostrId() }
+            },
+        )
     }
 }
