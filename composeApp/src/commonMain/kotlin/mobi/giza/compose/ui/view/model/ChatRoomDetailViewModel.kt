@@ -34,6 +34,7 @@ import mobi.giza.compose.repository.ChatRepository
 import mobi.giza.compose.repository.NostrRepository
 import mobi.giza.compose.ui.composable.navigation.routes.HomeRoute
 import mobi.giza.compose.ui.composable.navigation.routes.Route
+import mobi.giza.compose.ui.view.state.AccountDevicesStatus
 import mobi.giza.compose.ui.view.state.ChatRoomDetailUIState
 import mobi.giza.compose.ui.view.state.GovernanceStatus
 import mobi.giza.compose.ui.view.state.SharesSummary
@@ -164,6 +165,13 @@ class ChatRoomDetailViewModel(
                     governance = runCatching { chatRepository.governanceStatus(chatRoomId) }
                         .onFailure { if (it is CancellationException) throw it }
                         .getOrNull(),
+                    accountDevicesStatus = if (ExperimentalFeatures.deviceGroupsDogfoodUi) {
+                        runCatching { chatRepository.accountDevicesStatus(localChatRoom) }
+                            .onFailure { if (it is CancellationException) throw it }
+                            .getOrNull()
+                    } else {
+                        null
+                    },
                     promotionOffer = runCatching { chatRepository.pendingPromotion(chatRoomId) }
                         .onFailure { if (it is CancellationException) throw it }
                         .getOrNull()
@@ -408,6 +416,23 @@ class ChatRoomDetailViewModel(
         rotationOffer = null
         viewModelScope.launch(Dispatchers.IO) {
             val failure = chatRepository.rotateSharesWithout(offer.localChatRoom, offer.memberPublicKey)
+            viewModelScope.launch(Dispatchers.Main) { onDone(failure) }
+        }
+    }
+
+    fun activateAccountDevices(localChatRoom: LocalChatRoom, onDone: (String?) -> Unit) {
+        if (isActionPending.value) return
+        isActionPending.value = true
+        viewModelScope.launch(Dispatchers.IO) {
+            val failure = try {
+                runCatching { chatRepository.activateAccountDevices(localChatRoom) }
+                    .onFailure { if (it is CancellationException) throw it }
+                    .exceptionOrNull()
+                    ?.message
+            } finally {
+                initiateChatRoomDetail()
+                viewModelScope.launch(Dispatchers.Main) { isActionPending.value = false }
+            }
             viewModelScope.launch(Dispatchers.Main) { onDone(failure) }
         }
     }

@@ -45,12 +45,14 @@ import androidx.compose.ui.platform.testTag
 import com.vitorpamplona.marmot.appComponents.DeviceRosterV1
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.utils.TimeUtils
+import mobi.giza.compose.managers.DeviceChatSyncSummary
 import mobi.giza.compose.managers.DeviceLinkEndReason
 import mobi.giza.compose.managers.DeviceRosterStatus
 import mobi.giza.compose.managers.IncomingLinkRequestItem
 import mobi.giza.compose.managers.IncomingLinkRequestState
 import mobi.giza.compose.managers.LinkedDeviceItem
 import mobi.giza.compose.managers.NewDevicePairingPhase
+import mobi.giza.compose.managers.UnsyncedChatReason
 import mobi.giza.compose.resources.Res
 import mobi.giza.compose.resources.device_action_failed
 import mobi.giza.compose.resources.device_auth_cancelled
@@ -60,6 +62,18 @@ import mobi.giza.compose.resources.device_auth_remove_subtitle
 import mobi.giza.compose.resources.device_auth_remove_title
 import mobi.giza.compose.resources.device_auth_unavailable
 import mobi.giza.compose.resources.device_group_cancel
+import mobi.giza.compose.resources.device_group_add_to_chats
+import mobi.giza.compose.resources.device_group_add_to_chats_supporting
+import mobi.giza.compose.resources.device_chat_sync_reason_closed
+import mobi.giza.compose.resources.device_chat_sync_reason_legacy
+import mobi.giza.compose.resources.device_chat_sync_reason_nip17
+import mobi.giza.compose.resources.device_chat_sync_reason_not_enabled
+import mobi.giza.compose.resources.device_chat_sync_remaining
+import mobi.giza.compose.resources.device_chat_sync_synced_many
+import mobi.giza.compose.resources.device_chat_sync_synced_one
+import mobi.giza.compose.resources.device_chat_sync_synced_zero
+import mobi.giza.compose.resources.device_chat_sync_title
+import mobi.giza.compose.resources.device_chat_sync_unsynced_header
 import mobi.giza.compose.resources.device_group_client_platform
 import mobi.giza.compose.resources.device_group_close
 import mobi.giza.compose.resources.device_group_complete_local_unlink
@@ -149,6 +163,7 @@ fun DevicesScreen(
         onSelectDevice = { slot -> viewModel.selectDevice(slot) },
         onRenameDevice = { slot, label -> viewModel.launchRenameDevice(slot, label) },
         onSetKeepWhileInactive = { slot, keep -> viewModel.launchSetKeepWhileInactive(slot, keep) },
+        onSetAddToAllChats = { slot, add -> viewModel.launchSetAddToAllChats(slot, add) },
         onRemoveDevice = { slot, title, subtitle ->
             viewModel.launchRemoveDevice(slot, authorizer, title, subtitle)
         },
@@ -171,6 +186,7 @@ fun DevicesScreenContent(
     onSelectDevice: (HexKey?) -> Unit,
     onRenameDevice: (HexKey, String) -> Unit,
     onSetKeepWhileInactive: (HexKey, Boolean) -> Unit,
+    onSetAddToAllChats: (HexKey, Boolean) -> Unit = { _, _ -> },
     onRemoveDevice: (slot: HexKey, authTitle: String, authSubtitle: String) -> Unit,
     onCompleteLocalUnlink: () -> Unit,
     onClearFeedback: () -> Unit,
@@ -367,6 +383,12 @@ fun DevicesScreenContent(
                     }
                 }
 
+                if (snapshot != null && snapshot.isLinked) {
+                    item(key = "chat-sync-summary") {
+                        ChatSyncSummaryCard(summary = snapshot.chatSyncSummary)
+                    }
+                }
+
                 val hasRosterItems = snapshot != null &&
                     (snapshot.thisDevice != null || snapshot.otherDevices.isNotEmpty() || snapshot.beingRemovedDevices.isNotEmpty())
                 if ((snapshot == null || !snapshot.hasLoadedSuccessfully) && snapshot?.readError == null) {
@@ -395,6 +417,7 @@ fun DevicesScreenContent(
             nowSeconds = nowSeconds(),
             onRename = { newLabel -> onRenameDevice(selectedDevice.slot, newLabel) },
             onToggleKeepWhileInactive = { keep -> onSetKeepWhileInactive(selectedDevice.slot, keep) },
+            onToggleAddToAllChats = { add -> onSetAddToAllChats(selectedDevice.slot, add) },
             onRemoveConfirmed = { authTitle, authSubtitle ->
                 onRemoveDevice(selectedDevice.slot, authTitle, authSubtitle)
             },
@@ -761,6 +784,7 @@ private fun DeviceDetailBottomSheet(
     nowSeconds: Long,
     onRename: (String) -> Unit,
     onToggleKeepWhileInactive: (Boolean) -> Unit,
+    onToggleAddToAllChats: (Boolean) -> Unit = {},
     onRemoveConfirmed: (authTitle: String, authSubtitle: String) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -833,6 +857,18 @@ private fun DeviceDetailBottomSheet(
                 )
             }
 
+            Box(modifier = Modifier.testTag(UiTestTags.DEVICE_ADD_TO_CHATS_SWITCH)) {
+                SwitchRow(
+                    headline = stringResource(Res.string.device_group_add_to_chats),
+                    supporting = stringResource(Res.string.device_group_add_to_chats_supporting),
+                    checked = device.addToAllChats,
+                    enabled = !actionInProgress &&
+                        device.status != DeviceRosterStatus.BEING_REMOVED &&
+                        device.status != DeviceRosterStatus.FINISHING_LINK,
+                    onCheckedChange = onToggleAddToAllChats,
+                )
+            }
+
             if (device.canRemove) {
                 OutlinedButton(
                     onClick = { showRemoveConfirmation = true },
@@ -884,6 +920,72 @@ private fun DeviceDetailBottomSheet(
                 }
             },
         )
+    }
+}
+
+@Composable
+private fun ChatSyncSummaryCard(
+    summary: DeviceChatSyncSummary,
+) {
+    Card(
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        ),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(MaterialTheme.spacing.containerPadding),
+            verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.relatedGap),
+        ) {
+            Text(
+                text = stringResource(Res.string.device_chat_sync_title),
+                style = MaterialTheme.typography.titleMedium,
+            )
+            val syncedText = when (summary.syncedChatCount) {
+                0 -> stringResource(Res.string.device_chat_sync_synced_zero)
+                1 -> stringResource(Res.string.device_chat_sync_synced_one)
+                else -> stringResource(Res.string.device_chat_sync_synced_many, summary.syncedChatCount)
+            }
+            Text(
+                text = syncedText,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            val remaining = summary.remainingExpectedChats
+            if (remaining != null && remaining > 0L) {
+                Text(
+                    text = stringResource(
+                        Res.string.device_chat_sync_remaining,
+                        remaining.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (summary.unsyncedChats.isNotEmpty()) {
+                Text(
+                    text = stringResource(Res.string.device_chat_sync_unsynced_header),
+                    style = MaterialTheme.typography.labelLarge,
+                )
+                summary.unsyncedChats.forEach { item ->
+                    val reasonText = when (item.reason) {
+                        UnsyncedChatReason.LEGACY_PROFILE ->
+                            stringResource(Res.string.device_chat_sync_reason_legacy, item.name)
+                        UnsyncedChatReason.ACCOUNT_DEVICES_NOT_ENABLED ->
+                            stringResource(Res.string.device_chat_sync_reason_not_enabled, item.name)
+                        UnsyncedChatReason.CLOSED_OR_LEFT ->
+                            stringResource(Res.string.device_chat_sync_reason_closed, item.name)
+                        UnsyncedChatReason.NON_MLS_NIP17 ->
+                            stringResource(Res.string.device_chat_sync_reason_nip17, item.name)
+                    }
+                    Text(
+                        text = reasonText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
     }
 }
 

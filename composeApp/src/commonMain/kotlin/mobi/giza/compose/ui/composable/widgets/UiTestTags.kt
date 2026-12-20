@@ -51,6 +51,8 @@ object UiTestTags {
     const val DEVICE_RENAME_INPUT = "device-rename-input"
     const val DEVICE_RENAME_SAVE_BUTTON = "device-rename-save-button"
     const val DEVICE_KEEP_INACTIVE_SWITCH = "device-keep-inactive-switch"
+    const val DEVICE_ADD_TO_CHATS_SWITCH = "device-add-to-chats-switch"
     const val DEVICE_REMOVE_BUTTON = "device-remove-button"
     const val DEVICE_REMOVE_CONFIRM_BUTTON = "device-remove-confirm-button"
+    const val CHAT_MULTI_DEVICE_ENABLE_BUTTON = "chat-multi-device-enable-button"
 }

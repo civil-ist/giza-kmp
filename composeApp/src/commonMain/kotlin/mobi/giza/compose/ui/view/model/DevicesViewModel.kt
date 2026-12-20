@@ -227,6 +227,10 @@ class DevicesViewModel(
         viewModelScope.launch { setKeepWhileInactive(slot, keepWhileInactive) }
     }
 
+    fun launchSetAddToAllChats(slot: HexKey, addToAllChats: Boolean) {
+        viewModelScope.launch { setAddToAllChats(slot, addToAllChats) }
+    }
+
     fun launchCompleteLocalUnlink() {
         viewModelScope.launch { completeLocalUnlink() }
     }
@@ -345,6 +349,15 @@ class DevicesViewModel(
     suspend fun setKeepWhileInactive(slot: HexKey, keepWhileInactive: Boolean): Boolean =
         runSingleFlight(requiresOperationalProfile = true) { ops ->
             val ok = ops.setKeepWhileInactive(slot, keepWhileInactive)
+            if (!ok) {
+                feedback.value = DeviceActionFeedback.ACTION_FAILED
+            }
+            ok
+        }
+
+    suspend fun setAddToAllChats(slot: HexKey, addToAllChats: Boolean): Boolean =
+        runSingleFlight(requiresOperationalProfile = true) { ops ->
+            val ok = ops.setAddToAllChats(slot, addToAllChats)
             if (!ok) {
                 feedback.value = DeviceActionFeedback.ACTION_FAILED
             }

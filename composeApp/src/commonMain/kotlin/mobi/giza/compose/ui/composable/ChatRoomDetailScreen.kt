@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.DataObject
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteForever
+import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.Draw
 import androidx.compose.material.icons.filled.HourglassBottom
 import androidx.compose.material.icons.filled.Hub
@@ -267,6 +268,7 @@ import mobi.giza.compose.ui.composable.widgets.LocalSnackbarHostState
 import mobi.giza.compose.ui.composable.widgets.NavigateBackButton
 import mobi.giza.compose.ui.composable.widgets.QrCodeScannerSheet
 import mobi.giza.compose.ui.composable.widgets.ScreenStateTransition
+import mobi.giza.compose.ui.composable.widgets.UiTestTags
 import mobi.giza.compose.ui.composable.widgets.dialogs.ModalBottomSheet
 import mobi.giza.compose.ui.composable.widgets.dialogs.NostrConnectApprovalDialog
 import mobi.giza.compose.ui.composable.widgets.dialogs.PasteNostrConnectDialog
@@ -290,11 +292,20 @@ import mobi.giza.compose.resources.group_bunker_stop
 import mobi.giza.compose.resources.group_bunker_title
 import mobi.giza.compose.resources.group_bunker_unnamed_app
 import mobi.giza.compose.resources.group_bunker_uri_copied
+import mobi.giza.compose.resources.multi_device_sync_confirm_action
+import mobi.giza.compose.resources.multi_device_sync_confirm_body
+import mobi.giza.compose.resources.multi_device_sync_confirm_title
+import mobi.giza.compose.resources.multi_device_sync_enable_supporting
+import mobi.giza.compose.resources.multi_device_sync_enabled
+import mobi.giza.compose.resources.multi_device_sync_proposed
+import mobi.giza.compose.resources.multi_device_sync_requested
+import mobi.giza.compose.resources.multi_device_sync_title
 import mobi.giza.compose.ui.theme.GizaTheme
 import mobi.giza.compose.ui.theme.breakpoint
 import mobi.giza.compose.ui.theme.readableContent
 import mobi.giza.compose.ui.theme.spacing
 import mobi.giza.compose.ui.view.model.ChatRoomDetailViewModel
+import mobi.giza.compose.ui.view.state.AccountDevicesStatus
 import mobi.giza.compose.ui.view.state.AdminLeave
 import mobi.giza.compose.ui.view.state.ChatRoomDetailUIState
 import mobi.giza.compose.ui.view.state.GovernanceStatus
@@ -354,6 +365,8 @@ fun ChatRoomDetailScreen(
     val rotationHeldAfterRemoval = stringResource(Res.string.rotation_held_after_removal)
     val foundersInvited = stringResource(Res.string.founding_members_invited)
     val foundersHaveNoKeyPackage = stringResource(Res.string.founding_members_have_no_key_package)
+    val multiDeviceSyncRequested = stringResource(Res.string.multi_device_sync_requested)
+    val multiDeviceSyncProposed = stringResource(Res.string.multi_device_sync_proposed)
 
     chatRoomDetailViewModel.rotationOffer?.let { offer ->
         AlertDialog(
@@ -432,6 +445,41 @@ fun ChatRoomDetailScreen(
                 var isLeavingAsAdmin by remember { mutableStateOf(false) }
                 var pendingDangerAction by remember { mutableStateOf<DangerAction?>(null) }
                 var isShowingGroupKeyState by rememberSaveable { mutableStateOf(false) }
+                var confirmingMultiDeviceEnable by remember { mutableStateOf(false) }
+
+                if (confirmingMultiDeviceEnable) {
+                    AlertDialog(
+                        onDismissRequest = { confirmingMultiDeviceEnable = false },
+                        title = { Text(stringResource(Res.string.multi_device_sync_confirm_title)) },
+                        text = { Text(stringResource(Res.string.multi_device_sync_confirm_body)) },
+                        confirmButton = {
+                            TextButton(
+                                onClick = {
+                                    confirmingMultiDeviceEnable = false
+                                    val governed = chatRoomDetailUIState.governance is GovernanceStatus.Governed
+                                    chatRoomDetailViewModel.activateAccountDevices(
+                                        chatRoomDetailUIState.localChatRoom,
+                                    ) { failure ->
+                                        notify(
+                                            failure ?: if (governed) {
+                                                multiDeviceSyncProposed
+                                            } else {
+                                                multiDeviceSyncRequested
+                                            },
+                                        )
+                                    }
+                                },
+                            ) {
+                                Text(stringResource(Res.string.multi_device_sync_confirm_action))
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { confirmingMultiDeviceEnable = false }) {
+                                Text(stringResource(Res.string.not_now))
+                            }
+                        },
+                    )
+                }
 
                 val nameOf = { publicKey: HexKey ->
                     chatRoomDetailUIState.localChatRoom.localParticipants
@@ -669,6 +717,7 @@ fun ChatRoomDetailScreen(
                                     reindexState = chatRoomDetailViewModel.reindexState,
                                     onReindex = chatRoomDetailViewModel::reindexMarmotGroupEvents,
                                     onShowSigningKey = { isShowingGroupKeyState = true },
+                                    onEnableMultiDeviceSync = { confirmingMultiDeviceEnable = true },
                                     onNavigateToRoute = onNavigateToRoute,
                                     onLeaveClicked = onLeaveClicked,
                                     onDisbandClicked = { pendingDangerAction = DangerAction.DISBAND },
@@ -753,6 +802,7 @@ fun ChatRoomDetailScreen(
                                     reindexState = chatRoomDetailViewModel.reindexState,
                                     onReindex = chatRoomDetailViewModel::reindexMarmotGroupEvents,
                                     onShowSigningKey = { isShowingGroupKeyState = true },
+                                    onEnableMultiDeviceSync = { confirmingMultiDeviceEnable = true },
                                     onNavigateToRoute = onNavigateToRoute,
                                     onLeaveClicked = onLeaveClicked,
                                     onDisbandClicked = { pendingDangerAction = DangerAction.DISBAND },
@@ -999,6 +1049,7 @@ private fun LazyListScope.hubSections(
     reindexState: ChatRoomDetailViewModel.ReindexState,
     onReindex: () -> Unit,
     onShowSigningKey: () -> Unit,
+    onEnableMultiDeviceSync: () -> Unit = {},
     onNavigateToRoute: (Route) -> Unit,
     onLeaveClicked: () -> Unit,
     onDisbandClicked: () -> Unit,
@@ -1262,6 +1313,34 @@ private fun LazyListScope.hubSections(
                         },
                     )
                     needsDivider = true
+                }
+
+                if (ExperimentalFeatures.deviceGroupsDogfoodUi) {
+                    uiState.accountDevicesStatus?.let { status ->
+                        if (needsDivider) SectionDivider()
+                        when (status) {
+                            AccountDevicesStatus.Enabled -> DetailNavRow(
+                                icon = Icons.Default.Devices,
+                                headline = stringResource(Res.string.multi_device_sync_title),
+                                supporting = stringResource(Res.string.multi_device_sync_enabled),
+                                onClick = null,
+                            )
+                            is AccountDevicesStatus.CanEnable -> DetailNavRow(
+                                icon = Icons.Default.Devices,
+                                headline = stringResource(Res.string.multi_device_sync_title),
+                                supporting = stringResource(Res.string.multi_device_sync_enable_supporting),
+                                modifier = Modifier.testTag(UiTestTags.CHAT_MULTI_DEVICE_ENABLE_BUTTON),
+                                onClick = if (identityCanSign) onEnableMultiDeviceSync else null,
+                            )
+                            is AccountDevicesStatus.Unavailable -> DetailNavRow(
+                                icon = Icons.Default.Devices,
+                                headline = stringResource(Res.string.multi_device_sync_title),
+                                supporting = status.reason,
+                                onClick = null,
+                            )
+                        }
+                        needsDivider = true
+                    }
                 }
 
                 uiState.parentChatRoomId?.let { parentChatRoomId ->
@@ -1751,14 +1830,15 @@ private fun DetailNavRow(
     headline: String,
     supporting: String? = null,
     supportingMonospace: Boolean = false,
+    modifier: Modifier = Modifier,
     onClick: (() -> Unit)?,
 ) {
     ListItem(
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
         modifier = if (onClick != null) {
-            Modifier.minimumInteractiveComponentSize().clickable(onClick = onClick)
+            modifier.minimumInteractiveComponentSize().clickable(onClick = onClick)
         } else {
-            Modifier
+            modifier
         },
         leadingContent = {
             Icon(icon, contentDescription = Decorative)

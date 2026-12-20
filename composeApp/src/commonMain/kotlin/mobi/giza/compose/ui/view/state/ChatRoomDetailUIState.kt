@@ -147,6 +147,8 @@ sealed interface ChatRoomDetailUIState {
         val adminLeave: AdminLeave? = null,
         /** Where a keyed room stands on needing the group's signature; null for any other room. */
         val governance: GovernanceStatus? = null,
+        /** Multi-device `0x800d` sync availability/status for this room, when applicable. */
+        val accountDevicesStatus: AccountDevicesStatus? = null,
         /**
          * An offer to this device's account to become an admin of this keyed room,
          * by public key of the offer and of who made it; null when there is none.
@@ -187,4 +189,12 @@ sealed interface ChatRoomDetailUIState {
         val message: String
     ): ChatRoomDetailUIState
     data object Loading: ChatRoomDetailUIState
+}
+
+sealed interface AccountDevicesStatus {
+    data object Enabled : AccountDevicesStatus
+
+    data class CanEnable(val governed: Boolean) : AccountDevicesStatus
+
+    data class Unavailable(val reason: String) : AccountDevicesStatus
 }

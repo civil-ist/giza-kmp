@@ -1443,4 +1443,26 @@
     <string name="device_auth_context_changed">Account or app state changed during authorization; action stopped for safety.</string>
     <string name="device_auth_failed">Local authorization failed.</string>
     <string name="device_action_failed">Couldn't complete device action. Please retry.</string>
+    <!-- Phase 3a multi-device chat synchronization -->
+    <string name="device_group_add_to_chats">Add to all my chats</string>
+    <string name="device_group_add_to_chats_supporting">Automatically add this device to compatible synced chats</string>
+    <string name="device_chat_sync_title">Chat sync</string>
+    <string name="device_chat_sync_synced_one">1 compatible chat synced across your linked devices</string>
+    <string name="device_chat_sync_synced_many">%1$d compatible chats synced across your linked devices</string>
+    <string name="device_chat_sync_synced_zero">No compatible chats synced yet</string>
+    <string name="device_chat_sync_remaining">Waiting for %1$d more compatible chat(s) from your other device…</string>
+    <string name="device_chat_sync_unsynced_header">Chats not synced across devices:</string>
+    <string name="device_chat_sync_reason_legacy">%1$s — Legacy Marmot profile</string>
+    <string name="device_chat_sync_reason_not_enabled">%1$s — Multi-device sync not enabled by an admin</string>
+    <string name="device_chat_sync_reason_closed">%1$s — Closed or left group</string>
+    <string name="device_chat_sync_reason_nip17">%1$s — NIP-17 chat</string>
+    <string name="multi_device_sync_title">Multi-device sync</string>
+    <string name="multi_device_sync_enabled">Enabled — linked devices can join and remove their own slots</string>
+    <string name="multi_device_sync_enable">Enable multi-device sync</string>
+    <string name="multi_device_sync_enable_supporting">Allow members to add their own linked devices to this group</string>
+    <string name="multi_device_sync_confirm_title">Enable multi-device sync?</string>
+    <string name="multi_device_sync_confirm_body">Turning on multi-device sync for this group is permanent. Members will be able to add their other linked devices without a separate invitation.</string>
+    <string name="multi_device_sync_confirm_action">Enable</string>
+    <string name="multi_device_sync_requested">Multi-device sync update requested</string>
+    <string name="multi_device_sync_proposed">Multi-device sync change proposed for group approval</string>
 </resources>
