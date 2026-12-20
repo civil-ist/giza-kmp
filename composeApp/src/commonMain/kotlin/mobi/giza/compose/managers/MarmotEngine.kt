@@ -107,8 +107,15 @@ class MarmotEngine(
 
     @kotlin.concurrent.Volatile
     private var active = true
+
+    @kotlin.concurrent.Volatile
+    private var drainStorageOpen = true
     private var admittedDeviceGroupPublishes = 0
     private var publishDrainSignal: CompletableDeferred<Unit>? = null
+
+    init {
+        deviceStores?.drainWriteCheck = { drainStorageOpen }
+    }
 
     internal val isActive: Boolean
         get() = active
@@ -360,6 +367,7 @@ class MarmotEngine(
     internal fun cancelForWipe() {
         lifecycleLock.withLock {
             active = false
+            drainStorageOpen = false
         }
         scope.cancel()
     }
@@ -374,13 +382,19 @@ class MarmotEngine(
                 null
             }
         }
-        scope.coroutineContext[Job]?.cancelAndJoin()
-        waitForPublishes?.await()
-        restoreMutex.withLock {}
-        postRestoreMutex.withLock {}
-        sideEffectsMutex.withLock {}
-        stateTransitionMutex.withLock {}
-        initializedRouter?.awaitIdle()
+        try {
+            scope.coroutineContext[Job]?.cancelAndJoin()
+            waitForPublishes?.await()
+            restoreMutex.withLock {}
+            postRestoreMutex.withLock {}
+            sideEffectsMutex.withLock {}
+            stateTransitionMutex.withLock {}
+            initializedRouter?.awaitIdle()
+        } finally {
+            lifecycleLock.withLock {
+                drainStorageOpen = false
+            }
+        }
     }
 
     /**
