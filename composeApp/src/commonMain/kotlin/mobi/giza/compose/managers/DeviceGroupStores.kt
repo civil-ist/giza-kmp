@@ -58,7 +58,7 @@ class DeviceGroupStores(
     private val pendingWelcomeMutex = Mutex()
     private val pendingOutboxMutex = Mutex()
     private val pendingCriticalOutboxMutex = Mutex()
-    private val deferredGroupEventMutex = Mutex()
+    private val pendingCatchupMutex = Mutex()
     private val pendingRoomAdmissionsMutex = Mutex()
 
     internal var maxCriticalOutboxShards: Int = MAX_CRITICAL_OUTBOX_SHARDS
@@ -294,10 +294,10 @@ class DeviceGroupStores(
         }
     }
 
-    suspend fun removePendingOutboxEvent(eventId: String) {
-        checkActive()
+    suspend fun removePendingOutboxEvent(eventId: String, allowDuringDrain: Boolean = false) {
+        checkActive(allowDuringDrain)
         pendingOutboxMutex.withLock {
-            checkActive()
+            checkActive(allowDuringDrain)
             val current = loadPendingOutboxEvents()
             val remaining = current.filterNot { it.eventId == eventId }
             if (remaining.size == current.size) return
@@ -434,69 +434,76 @@ class DeviceGroupStores(
         pendingCriticalOutboxMutex.withLock {
             checkActive(allowDuringDrain)
             val existingShards = loadCriticalShardsLocked()
-            val current = existingShards.flatMap { it.entries }
-            val remaining = current.filterNot { it.eventId == eventId }
-            if (remaining.size == current.size) return
-            val packed = packCriticalShards(remaining)
-            val targetNames = packed.mapTo(hashSetOf()) { it.first }
-            val obsoleteNames = existingShards.map { it.name }.filterNot { it in targetNames }
+            val affectedShards = existingShards.filter { shard ->
+                shard.entries.any { it.eventId == eventId }
+            }
+            if (affectedShards.isEmpty()) return
             database.withMonotonicStateAdvance {
                 val blobDao = database.marmotDeviceGroupBlobDao()
-                obsoleteNames.forEach { oldName -> blobDao.deleteIgnoringOwnerCase(owner, oldName) }
-                packed.forEach { (blobName, bytes) ->
-                    blobDao.upsert(MarmotDeviceGroupBlob(owner, blobName, bytes))
+                affectedShards.forEach { shard ->
+                    val remaining = shard.entries.filterNot { it.eventId == eventId }
+                    if (remaining.isEmpty()) {
+                        blobDao.deleteIgnoringOwnerCase(owner, shard.name)
+                    } else {
+                        blobDao.upsert(
+                            MarmotDeviceGroupBlob(
+                                owner,
+                                shard.name,
+                                encodePendingOutboxEvents(remaining, MAX_CRITICAL_OUTBOX_EVENTS_PER_SHARD),
+                            ),
+                        )
+                    }
                 }
             }
         }
     }
 
-    suspend fun loadDeferredGroupEvents(): List<PendingDeviceGroupEvent> =
-        loadBlob(PENDING_DEFERRED_GROUP_EVENTS)
-            ?.let { decodePendingOutboxEvents(it, MAX_DEFERRED_GROUP_EVENTS) }
+    internal suspend fun loadPendingCatchupSince(): Map<String, Long> =
+        loadBlob(PENDING_CATCHUP_SINCE)
+            ?.let(::decodePendingCatchupSince)
             .orEmpty()
 
-    suspend fun tryEnqueueDeferredGroupEvent(event: PendingDeviceGroupEvent, allowDuringDrain: Boolean = false): Boolean {
+    internal suspend fun recordPendingCatchupSince(
+        groupId: String,
+        sinceEpochSecs: Long,
+        allowDuringDrain: Boolean = false,
+    ) {
         checkActive(allowDuringDrain)
-        val normalized = event.copy(
-            nostrGroupId = event.nostrGroupId.lowercase(),
-            targetRelays = event.targetRelays.distinct(),
-        )
-        return deferredGroupEventMutex.withLock {
+        val normalizedGroupId = groupId.lowercase()
+        val boundedSince = sinceEpochSecs.coerceAtLeast(0L)
+        pendingCatchupMutex.withLock {
             checkActive(allowDuringDrain)
-            val merged = (loadDeferredGroupEvents().filterNot { it.eventId == normalized.eventId } + normalized)
-                .distinctBy { it.eventId }
-            if (merged.size > MAX_DEFERRED_GROUP_EVENTS) return@withLock false
-            val totalBytes = OUTBOX_HEADER_BYTES + merged.sumOf { estimatedEncodedEntryBytes(it) }
-            if (totalBytes > MAX_SNAPSHOT_BYTES) return@withLock false
-            val encoded = encodePendingOutboxEvents(merged, MAX_DEFERRED_GROUP_EVENTS)
-            saveBlob(PENDING_DEFERRED_GROUP_EVENTS, encoded, allowDuringDrain = allowDuringDrain)
-            true
+            val current = loadPendingCatchupSince()
+            val existing = current[normalizedGroupId]
+            val mergedSince = if (existing == null) boundedSince else minOf(existing, boundedSince)
+            if (existing == mergedSince) return
+            val updated = LinkedHashMap(current)
+            updated[normalizedGroupId] = mergedSince
+            check(updated.size <= MAX_PENDING_CATCHUP_GROUPS) {
+                "Pending catch-up watermarks full ($MAX_PENDING_CATCHUP_GROUPS)"
+            }
+            saveBlob(PENDING_CATCHUP_SINCE, encodePendingCatchupSince(updated), allowDuringDrain = allowDuringDrain)
         }
     }
 
-    suspend fun enqueueDeferredGroupEvent(event: PendingDeviceGroupEvent, allowDuringDrain: Boolean = false) {
-        check(tryEnqueueDeferredGroupEvent(event, allowDuringDrain = allowDuringDrain)) {
-            "Deferred device-group event queue is full ($MAX_DEFERRED_GROUP_EVENTS)"
-        }
-    }
-
-    suspend fun removeDeferredGroupEvent(eventId: String, allowDuringDrain: Boolean = false) {
+    internal suspend fun clearPendingCatchupSince(groupId: String, allowDuringDrain: Boolean = false) {
         checkActive(allowDuringDrain)
-        deferredGroupEventMutex.withLock {
+        val normalizedGroupId = groupId.lowercase()
+        pendingCatchupMutex.withLock {
             checkActive(allowDuringDrain)
-            val current = loadDeferredGroupEvents()
-            val remaining = current.filterNot { it.eventId == eventId }
-            if (remaining.size == current.size) return
+            val current = loadPendingCatchupSince()
+            if (normalizedGroupId !in current) return
+            val remaining = LinkedHashMap(current).apply { remove(normalizedGroupId) }
             database.withMonotonicStateAdvance {
                 val blobDao = database.marmotDeviceGroupBlobDao()
                 if (remaining.isEmpty()) {
-                    blobDao.deleteIgnoringOwnerCase(owner, PENDING_DEFERRED_GROUP_EVENTS)
+                    blobDao.deleteIgnoringOwnerCase(owner, PENDING_CATCHUP_SINCE)
                 } else {
                     blobDao.upsert(
                         MarmotDeviceGroupBlob(
                             owner,
-                            PENDING_DEFERRED_GROUP_EVENTS,
-                            encodePendingOutboxEvents(remaining, MAX_DEFERRED_GROUP_EVENTS),
+                            PENDING_CATCHUP_SINCE,
+                            encodePendingCatchupSince(remaining),
                         ),
                     )
                 }
@@ -560,7 +567,7 @@ class DeviceGroupStores(
         checkActive()
         pendingOutboxMutex.withLock {
             pendingCriticalOutboxMutex.withLock {
-                deferredGroupEventMutex.withLock {
+                pendingCatchupMutex.withLock {
                     pendingRoomAdmissionsMutex.withLock {
                         checkActive()
                         database.withMonotonicStateAdvance(requireVerifiedScrubBeforeFinalize = true) {
@@ -574,7 +581,7 @@ class DeviceGroupStores(
                             ).forEach { shard ->
                                 blobDao.deleteIgnoringOwnerCase(owner, shard.name)
                             }
-                            blobDao.deleteIgnoringOwnerCase(owner, PENDING_DEFERRED_GROUP_EVENTS)
+                            blobDao.deleteIgnoringOwnerCase(owner, PENDING_CATCHUP_SINCE)
                             blobDao.deleteIgnoringOwnerCase(owner, PENDING_ROOM_ADMISSIONS)
                         }
                     }
@@ -592,7 +599,7 @@ class DeviceGroupStores(
             PENDING_LINK_WELCOMES to { decodePendingLinkWelcomes(it) },
             PENDING_OUTBOX_EVENTS to { decodePendingOutboxEvents(it, MAX_PENDING_OUTBOX_EVENTS) },
             PENDING_CRITICAL_OUTBOX_EVENTS to { decodePendingOutboxEvents(it, MAX_CRITICAL_OUTBOX_EVENTS_PER_SHARD) },
-            PENDING_DEFERRED_GROUP_EVENTS to { decodePendingOutboxEvents(it, MAX_DEFERRED_GROUP_EVENTS) },
+            PENDING_CATCHUP_SINCE to { decodePendingCatchupSince(it) },
             PENDING_ROOM_ADMISSIONS to { decodePendingRoomAdmissions(it) },
             TRUST to { DeviceGroupTrust.decode(it) },
             PRIVATE_KEY_PACKAGES to { PrivateKeyPackages.decode(it) },
@@ -754,7 +761,7 @@ class DeviceGroupStores(
         private const val PENDING_CRITICAL_OUTBOX_EVENTS = "pending_critical_outbox_events"
         private const val PENDING_CRITICAL_OUTBOX_SHARD_PREFIX = "pending_critical_outbox_events:"
         private const val PENDING_CRITICAL_OUTBOX_SHARD_PREFIX_END = "pending_critical_outbox_events;"
-        private const val PENDING_DEFERRED_GROUP_EVENTS = "pending_deferred_group_events"
+        private const val PENDING_CATCHUP_SINCE = "pending_catchup_since"
         private const val PENDING_ROOM_ADMISSIONS = "pending_room_admissions"
         private const val RETAINED_EPOCHS_PREFIX = "retained_epochs:"
         private const val RETAINED_EPOCHS_PREFIX_END = "retained_epochs;"
@@ -762,6 +769,7 @@ class DeviceGroupStores(
         private const val PENDING_WELCOMES_VERSION = 1
         private const val PENDING_OUTBOX_VERSION_V1 = 1
         private const val PENDING_OUTBOX_VERSION = 2
+        private const val PENDING_CATCHUP_SINCE_VERSION = 1
         private const val PENDING_ROOM_ADMISSIONS_VERSION = 1
         private const val RETAINED_EPOCHS_VERSION = 1
         private const val MAX_SNAPSHOT_ITEMS = 4096
@@ -769,7 +777,7 @@ class DeviceGroupStores(
         internal const val MAX_CRITICAL_OUTBOX_EVENTS_PER_SHARD = 256
         internal const val MAX_CRITICAL_OUTBOX_SHARDS = 16
         internal const val MAX_CRITICAL_OUTBOX_EVENTS = MAX_CRITICAL_OUTBOX_EVENTS_PER_SHARD
-        internal const val MAX_DEFERRED_GROUP_EVENTS = 128
+        internal const val MAX_PENDING_CATCHUP_GROUPS = 16
         internal const val MAX_PENDING_ROOM_ADMISSIONS = 512
         internal const val OUTBOX_HEADER_BYTES = 6
         private const val MAX_RETAINED_EPOCHS = 64
@@ -997,6 +1005,44 @@ class DeviceGroupStores(
             }
             require(!reader.hasRemaining) { "Trailing data in pending room admissions snapshot" }
             return entries
+        }
+
+        private fun encodePendingCatchupSince(entries: Map<String, Long>): ByteArray {
+            require(entries.size <= MAX_PENDING_CATCHUP_GROUPS) {
+                "Too many pending catch-up groups: ${entries.size}"
+            }
+            val writer = TlsWriter()
+            writer.putUint16(PENDING_CATCHUP_SINCE_VERSION)
+            writer.putUint32(entries.size.toLong())
+            entries.forEach { (groupId, sinceEpochSecs) ->
+                val normalized = groupId.lowercase()
+                require(normalized.isNotEmpty()) { "Pending catch-up groupId cannot be empty" }
+                require(sinceEpochSecs >= 0L) { "Negative catch-up since timestamp: $sinceEpochSecs" }
+                writer.putOpaque2(normalized.encodeToByteArray())
+                writer.putUint64(sinceEpochSecs)
+            }
+            return writer.toByteArray().also {
+                check(it.size <= MAX_SNAPSHOT_BYTES) { "Pending catch-up snapshot exceeds maximum size: ${it.size}" }
+            }
+        }
+
+        private fun decodePendingCatchupSince(bytes: ByteArray): Map<String, Long> {
+            require(bytes.size <= MAX_SNAPSHOT_BYTES) { "Pending catch-up snapshot exceeds maximum size: ${bytes.size}" }
+            val reader = TlsReader(bytes)
+            require(reader.readUint16() == PENDING_CATCHUP_SINCE_VERSION) { "Unsupported pending catch-up snapshot" }
+            val count = reader.readUint32().toInt()
+            require(count in 0..MAX_PENDING_CATCHUP_GROUPS) { "Invalid pending catch-up count: $count" }
+            val result = LinkedHashMap<String, Long>(count)
+            repeat(count) {
+                val groupId = reader.readOpaque2().decodeToString().lowercase()
+                require(groupId.isNotEmpty()) { "Pending catch-up groupId cannot be empty" }
+                val sinceEpochSecs = reader.readUint64()
+                require(sinceEpochSecs >= 0L) { "Invalid catch-up timestamp: $sinceEpochSecs" }
+                val existing = result[groupId]
+                result[groupId] = if (existing == null) sinceEpochSecs else minOf(existing, sinceEpochSecs)
+            }
+            require(!reader.hasRemaining) { "Trailing data in pending catch-up snapshot" }
+            return result
         }
 
         internal fun validateRotationSnapshot(bytes: ByteArray) {

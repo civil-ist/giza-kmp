@@ -7,7 +7,9 @@ import com.vitorpamplona.marmot.appComponents.AccountDevicesV1
 import com.vitorpamplona.marmot.appComponents.CurrentProfileGroupFactory
 import com.vitorpamplona.marmot.client.MarmotManager
 import com.vitorpamplona.marmot.client.MarmotPublisher
+import com.vitorpamplona.marmot.features.accountSync.InvitationGeneration
 import com.vitorpamplona.marmot.features.deviceGroup.DeviceGroupTrust
+import com.vitorpamplona.marmot.mip03GroupMessages.GroupEventEncryption
 import com.vitorpamplona.mls.tree.Credential
 import com.vitorpamplona.quartz.marmot.mip00KeyPackages.KeyPackageEvent
 import com.vitorpamplona.quartz.marmot.mip03GroupMessages.GroupEvent
@@ -46,6 +48,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
 import mobi.giza.compose.database.GENESIS_AT
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.builder.getRoomDatabase
@@ -176,7 +179,9 @@ class DeviceGroupChatSyncJvmTest {
                 },
             )
             engine = database.marmotEngine
-            router = checkNotNull(engine.deviceGroupRouter)
+            router = checkNotNull(engine.deviceGroupRouter).also {
+                it.clockForTest = { now }
+            }
             chatRepository = DatabaseChatRepository(database, CoroutineScope(Dispatchers.Default))
             marmotRepository = DatabaseMarmotRepository(database, CoroutineScope(Dispatchers.Default))
             nostrRepository = DatabaseNostrRepository(database, CoroutineScope(Dispatchers.Default))
@@ -1298,25 +1303,45 @@ class DeviceGroupChatSyncJvmTest {
             val declineEvent2 = a.acked.drop(aBeforeLeave2).filterIsInstance<GroupEvent>().first { ev ->
                 ev.tags.any { tag -> tag.firstOrNull() == "h" && tag.getOrNull(1) == deviceGroupId }
             }
-            assertTrue(b.router.onGroupEvent(declineEvent2), "Recognized hidden event must be deferred, never fall through")
+            assertEquals(
+                DeviceGroupRouter.GroupEventIngressResult.RETRY_LATER,
+                b.router.onGroupEventIngress(declineEvent2),
+                "Recognized hidden event under full critical outbox must request retry, never fall through",
+            )
             assertNotNull(b.manager.groupManager.getGroup(room2RoutingId))
-            assertTrue(b.stores.loadDeferredGroupEvents().any { it.eventId == declineEvent2.id })
+            assertTrue(deviceGroupId.lowercase() in b.stores.loadPendingCatchupSince())
 
             // Local MarmotOutboundDao.leave must fail before leaveTx runs when critical outbox cannot reserve capacity.
             val localRoom2 = assertNotNull(b.db.chatRoomDao().findChatRoomById(room2Id))
             assertNotNull(runCatching { b.db.marmotOutboundDao().leave(localRoom2) }.exceptionOrNull())
             assertNotNull(b.manager.groupManager.getGroup(room2RoutingId))
             assertNull(b.db.chatRoomDao().findChatRoomById(room2Id)?.chatRoom?.leftGroupAt)
-            b.router.onRoomAdmitted(room2RoutingId, founded = false)
             assertEquals(criticalEntries.map { it.eventId }, b.stores.loadPendingCriticalOutboxEvents().map { it.eventId })
 
-            // After cold restart and relay recovery, deferred decline replays and leaves room2 cleanly.
+            // After cold restart, pending_catchup_since survives until relays recover and tick() queues catch-up sync.
             b.coldRestart()
-            assertTrue(b.stores.loadDeferredGroupEvents().any { it.eventId == declineEvent2.id })
+            assertTrue(deviceGroupId.lowercase() in b.stores.loadPendingCatchupSince())
             b.allowAck = true
             b.router.tick()
+            assertTrue(b.stores.loadPendingCatchupSince().isEmpty())
+            val catchupReq = b.db.synchronizeNostrEventRequestDao().getAll().firstOrNull { req ->
+                req.purpose == DeviceGroupRouter.DEVICE_GROUP_CATCHUP_PURPOSE &&
+                    req.status == "pending" &&
+                    req.ownerPublicKey.equals(b.owner, ignoreCase = true)
+            }
+            assertNotNull(catchupReq)
+            assertTrue(
+                catchupReq.synchronizationFilters.any { filter ->
+                    filter.tags?.get("h")?.any { it.equals(deviceGroupId, ignoreCase = true) } == true
+                },
+            )
+
+            // Redelivered decline from catch-up leaves room2 cleanly and routes SelfRemove to roomOnlyRelay.
+            assertEquals(
+                DeviceGroupRouter.GroupEventIngressResult.HANDLED,
+                b.router.onGroupEventIngress(declineEvent2),
+            )
             assertNull(b.manager.groupManager.getGroup(room2RoutingId))
-            assertTrue(b.stores.loadDeferredGroupEvents().isEmpty())
             assertTrue(b.stores.loadPendingCriticalOutboxEvents().isEmpty())
             val replayedSelfRemove = b.publishedWithRelays.firstOrNull { (ev, relays) ->
                 ev.tags.any { tag -> tag.firstOrNull() == "h" && tag.getOrNull(1) == room2RoutingId } &&
@@ -1502,7 +1527,7 @@ class DeviceGroupChatSyncJvmTest {
     }
 
     @Test
-    fun unauthenticatedSpamCannotFillDeferredQueueAndFailuresRetainDeferredEntries() = runBlocking<Unit> {
+    fun catchupWatermarkResistsSpamAndSchedulesDurableRetryForBackpressureAndUndecryptable() = runBlocking<Unit> {
         val account = KeyPair()
         val a = DeviceNode(account)
         val b = DeviceNode(account, maxCriticalOutboxShards = 1)
@@ -1521,7 +1546,7 @@ class DeviceGroupChatSyncJvmTest {
         val accountKp = seedPeerProfileAndKeyPackage(carolNode, a.owner, accountKpEvent to accountKpBundle)
         val aBeforeRoom = a.acked.size
         carolNode.db.marmotOutboundDao().createMlsDirectMessageChatRoom(
-            name = "Deferred Auth Room",
+            name = "Catchup Watermark Room",
             creator = carol,
             peerPublicKey = a.owner,
             peerKeyPackage = accountKp,
@@ -1540,7 +1565,7 @@ class DeviceGroupChatSyncJvmTest {
         val deviceGroupId = assertNotNull(b.manager.deviceGroups!!.deviceGroupNostrId())
         val signer = NostrSignerInternal(account)
 
-        // Fill critical outbox on shard 1 so inbound device-group events take the deferral path.
+        // Fill critical outbox on shard 1 so inbound device-group events hit capacity backpressure.
         b.allowAck = false
         val criticalFill = (1..DeviceGroupStores.MAX_CRITICAL_OUTBOX_EVENTS_PER_SHARD).map { idx ->
             val ev = signer.sign<GroupEvent>(
@@ -1553,12 +1578,12 @@ class DeviceGroupChatSyncJvmTest {
         }
         b.stores.enqueuePendingCriticalOutboxEvents(criticalFill)
 
-        // 130 forged events carrying the device group's public h-tag must NOT enter deferred queue,
-        // generic NostrEvent storage, or get marked "processed".
+        // 130 forged events (including epoch=0 backdate) stay O(1) in pending_catchup_since and never
+        // index into NostrEvent or mark SynchronizeNostrEventRequest "processed".
         val spammer = NostrSignerInternal(KeyPair())
         repeat(130) { idx ->
             val forged = spammer.sign<GroupEvent>(
-                createdAt = b.now + 1000L + idx,
+                createdAt = if (idx == 0) 0L else b.now + 1000L + idx,
                 kind = GroupEvent.KIND,
                 tags = arrayOf(arrayOf("h", deviceGroupId)),
                 content = "Zm9yZ2VkLXNwYW0t$idx",
@@ -1597,67 +1622,78 @@ class DeviceGroupChatSyncJvmTest {
                 )
             }
         }
-        assertTrue(b.stores.loadDeferredGroupEvents().isEmpty())
+        val spamWatermarks = b.stores.loadPendingCatchupSince()
+        assertEquals(1, spamWatermarks.size)
+        val recordedSince = assertNotNull(spamWatermarks[deviceGroupId.lowercase()])
+        assertTrue(recordedSince >= b.now - 7 * 24 * 60 * 60L)
+        assertTrue(recordedSince <= b.now)
 
-        // Real authenticated decline arrives under backpressure -> accepted into durable deferred queue.
+        // Recover critical outbox + finish the spam catch-up request before testing standalone UndecryptableOuter.
+        b.allowAck = true
+        b.router.tick()
+        val reqDao = b.db.synchronizeNostrEventRequestDao()
+        reqDao.getAll()
+            .filter { it.purpose == DeviceGroupRouter.DEVICE_GROUP_CATCHUP_PURPOSE }
+            .forEach { reqDao.upsert(it.copy(status = "processed")) }
+
+        // Normal (non-backpressured) UndecryptableOuter also returns RETRY_LATER and schedules durable catch-up.
+        val undecryptable = spammer.sign<GroupEvent>(
+            createdAt = b.now - 120L,
+            kind = GroupEvent.KIND,
+            tags = arrayOf(arrayOf("h", deviceGroupId)),
+            content = "bm90LWtleWVkLWZvci11cw==",
+        )
+        assertEquals(
+            DeviceGroupRouter.GroupEventIngressResult.RETRY_LATER,
+            b.router.onGroupEventIngress(undecryptable),
+        )
+        assertEquals(b.now - 120L, b.stores.loadPendingCatchupSince()[deviceGroupId.lowercase()])
+        b.now += 30L
+        b.router.tick()
+        assertTrue(b.stores.loadPendingCatchupSince().isEmpty())
+        assertTrue(
+            reqDao.getAll().any {
+                it.purpose == DeviceGroupRouter.DEVICE_GROUP_CATCHUP_PURPOSE &&
+                    it.status == "pending" &&
+                    it.synchronizationFilters.any { f -> f.since?.epochSeconds == undecryptable.createdAt - 5L }
+            },
+        )
+
+        // Malformed inner MLS payload (valid outer encryption, non-proposal Failure) is consumed as HANDLED
+        // and does NOT record a permanent retryable catch-up watermark.
+        val outerKey = b.manager.groupManager.exporterSecret(deviceGroupId)
+        val malformedInner = spammer.sign<GroupEvent>(
+            createdAt = b.now,
+            kind = GroupEvent.KIND,
+            tags = arrayOf(arrayOf("h", deviceGroupId)),
+            content = GroupEventEncryption.encrypt("malformed-mls-bytes".encodeToByteArray(), outerKey),
+        )
+        assertEquals(
+            DeviceGroupRouter.GroupEventIngressResult.HANDLED,
+            b.router.onGroupEventIngress(malformedInner),
+        )
+        assertTrue(b.stores.loadPendingCatchupSince().isEmpty())
+
+        // Simulated undurable critical outbox failure on real decline returns RETRY_LATER and records watermark.
         val aBeforeLeave = a.acked.size
         a.router.beforeRoomLeave(routingId)
         val declineEvent = a.acked.drop(aBeforeLeave).filterIsInstance<GroupEvent>().first { ev ->
             ev.tags.any { tag -> tag.firstOrNull() == "h" && tag.getOrNull(1) == deviceGroupId }
         }
-        assertEquals(
-            DeviceGroupRouter.GroupEventIngressResult.HANDLED,
-            b.router.onGroupEventIngress(declineEvent),
-        )
-        assertTrue(b.stores.loadDeferredGroupEvents().any { it.eventId == declineEvent.id })
-
-        // Free space, but simulate critical-outbox persistence failure during replay: deferred record stays intact.
-        b.allowAck = true
         b.router.beforeCriticalOutboxPersistHookForTest = {
             throw IllegalStateException("simulated persist failure")
         }
-        b.router.tick()
-        assertTrue(
-            b.stores.loadDeferredGroupEvents().any { it.eventId == declineEvent.id },
-            "Deferred record must stay intact when critical outbox persistence fails",
-        )
-
-        // Heal persistence and tick: replay completes and clears deferred entry cleanly.
-        b.router.beforeCriticalOutboxPersistHookForTest = null
-        b.router.tick()
-        assertNull(b.manager.groupManager.getGroup(routingId))
-        assertTrue(b.stores.loadDeferredGroupEvents().isEmpty())
-
-        // Deferred queue overflow on authenticated event returns RETRY_LATER cleanly without throwing.
-        b.allowAck = false
-        val reFill = (1..DeviceGroupStores.MAX_CRITICAL_OUTBOX_EVENTS_PER_SHARD).map { idx ->
-            val ev = signer.sign<GroupEvent>(
-                createdAt = b.now + 2000L + idx,
-                kind = GroupEvent.KIND,
-                tags = arrayOf(arrayOf("h", routingId)),
-                content = "crit2-$idx",
-            )
-            PendingDeviceGroupEvent(ev.id, routingId, ev.toJson())
-        }
-        b.stores.enqueuePendingCriticalOutboxEvents(reFill)
-        repeat(DeviceGroupStores.MAX_DEFERRED_GROUP_EVENTS) { idx ->
-            val dummy = signer.sign<GroupEvent>(
-                createdAt = b.now + 3000L + idx,
-                kind = GroupEvent.KIND,
-                tags = arrayOf(arrayOf("h", deviceGroupId)),
-                content = "deferred-slot-$idx",
-            )
-            assertTrue(
-                b.stores.tryEnqueueDeferredGroupEvent(
-                    PendingDeviceGroupEvent(dummy.id, deviceGroupId, dummy.toJson()),
-                ),
-            )
-        }
-        assertEquals(DeviceGroupStores.MAX_DEFERRED_GROUP_EVENTS, b.stores.loadDeferredGroupEvents().size)
         assertEquals(
             DeviceGroupRouter.GroupEventIngressResult.RETRY_LATER,
             b.router.onGroupEventIngress(declineEvent),
         )
+        assertTrue(deviceGroupId.lowercase() in b.stores.loadPendingCatchupSince())
+
+        b.router.beforeCriticalOutboxPersistHookForTest = null
+        b.now += 30L
+        b.router.tick()
+        assertNull(b.manager.groupManager.getGroup(routingId))
+        assertTrue(b.stores.loadPendingCatchupSince().isEmpty())
     }
 
     @Test
@@ -1714,7 +1750,18 @@ class DeviceGroupChatSyncJvmTest {
         b.router.tick()
         assertTrue(b.stores.loadPendingRoomAdmissions().isEmpty())
         val mlsId1 = room1.group.groupId.toHexKey()
-        assertNotNull(b.stores.accountSync.load()?.generations?.get(mlsId1))
+        val gen1 = assertNotNull(b.stores.accountSync.load()?.generations?.get(mlsId1))
+
+        // Advancing GroupContext (e.g. a later Add/Commit) must recompute generation rather than keeping gen1.
+        b.manager.selfUpdate(room1.routingId, listOf(assertNotNull(RelayUrlNormalizer.normalizeOrNull("wss://relay.invalid"))))
+        b.router.onRoomAdmitted(room1.routingId, founded = false)
+        val gen2 = assertNotNull(b.stores.accountSync.load()?.generations?.get(mlsId1))
+        val expectedGen2 = InvitationGeneration.compute(
+            b.keys.pubKey,
+            assertNotNull(b.manager.groupManager.getGroup(room1.routingId)).saveState().groupContext.toTlsBytes(),
+        ).toHexKey()
+        assertEquals(expectedGen2, gen2)
+        assertTrue(gen2 != gen1, "Later GroupContext change must update InvitationGeneration")
 
         val bBeforeLeave1 = b.acked.size
         b.router.beforeRoomLeave(room1.routingId)
@@ -1802,7 +1849,18 @@ class DeviceGroupChatSyncJvmTest {
         b.coldRestart()
         assertEquals(260, b.stores.pendingCriticalOutboxCount())
 
-        // Even with 260 rooms and shard 0 full, inbound device-group decline processes immediately (no 253-room deadlock).
+        // Single-shard ACK removal on shard 0 must leave overflow shard :0001 untouched.
+        val shard1Before = assertNotNull(
+            b.db.marmotDeviceGroupBlobDao().get(b.owner, "pending_critical_outbox_events:0001"),
+        )
+        b.stores.removePendingCriticalOutboxEvent(manyCritical.first().eventId)
+        val shard1After = assertNotNull(
+            b.db.marmotDeviceGroupBlobDao().get(b.owner, "pending_critical_outbox_events:0001"),
+        )
+        assertEquals(shard1Before.bytes.size, shard1After.bytes.size)
+        assertTrue(shard1Before.bytes.contentEquals(shard1After.bytes))
+
+        // Even with 260 rooms and shard 0 holding 255 items, inbound decline processes immediately (no 253-room cliff).
         val deviceGroupId = assertNotNull(b.manager.deviceGroups!!.deviceGroupNostrId())
         val aBeforeLeave = a.acked.size
         a.router.beforeRoomLeave(targetRoutingId)
@@ -1813,7 +1871,7 @@ class DeviceGroupChatSyncJvmTest {
             DeviceGroupRouter.GroupEventIngressResult.HANDLED,
             b.router.onGroupEventIngress(declineEvent),
         )
-        assertTrue(b.stores.loadDeferredGroupEvents().isEmpty())
+        assertTrue(b.stores.loadPendingCatchupSince().isEmpty())
 
         b.allowAck = true
         b.router.tick()
@@ -1887,11 +1945,16 @@ class DeviceGroupChatSyncJvmTest {
         b.db.prepareMarmotEngineForIdentity(deviceGroupOwner = null, identityToken = null, factory = null)
         assertFalse(oldEngine.isActive)
 
-        // First drainRetiredEngines() is canceled while blocked on router.mutex -> retired engine is re-queued
-        // and drainStorageOpen must STAY open.
+        // First drainRetiredEngines() is canceled deterministically once awaitDrained() reaches router.awaitIdle().
+        val drainEnteredRouterIdle = CompletableDeferred<Unit>()
+        oldEngine.beforeAwaitRouterIdleHookForTest = {
+            drainEnteredRouterIdle.complete(Unit)
+        }
         val firstDrain = launch(Dispatchers.Default) { b.db.drainRetiredEngines() }
-        delay(50)
+        drainEnteredRouterIdle.await()
+        yield()
         firstDrain.cancelAndJoin()
+        oldEngine.beforeAwaitRouterIdleHookForTest = null
 
         val secondDrain = launch(Dispatchers.Default) { b.db.drainRetiredEngines() }
         releaseHook.complete(Unit)

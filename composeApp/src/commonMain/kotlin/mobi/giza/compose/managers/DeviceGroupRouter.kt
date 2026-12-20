@@ -3,6 +3,7 @@ package mobi.giza.compose.managers
 import co.touchlab.kermit.Logger
 import com.vitorpamplona.crypto.random.RandomInstance
 import com.vitorpamplona.marmot.OutboundGroupEvent
+import com.vitorpamplona.marmot.MarmotMissingProposalException
 import com.vitorpamplona.marmot.appComponents.AccountDevicesV1
 import com.vitorpamplona.marmot.appComponents.DeviceEntryV1
 import com.vitorpamplona.marmot.appComponents.DeviceRosterUpdateV1
@@ -16,6 +17,7 @@ import com.vitorpamplona.marmot.client.MarmotManager
 import com.vitorpamplona.marmot.client.MarmotPublisher
 import com.vitorpamplona.marmot.client.ingest
 import com.vitorpamplona.marmot.client.ingestWelcome
+import com.vitorpamplona.marmot.features.accountSync.InvitationGeneration
 import com.vitorpamplona.marmot.features.deviceGroup.DeviceGroupTrust
 import com.vitorpamplona.marmot.features.deviceGroup.MarmotDeviceGroupManager
 import com.vitorpamplona.marmot.features.devicePairing.CancelReason
@@ -26,13 +28,7 @@ import com.vitorpamplona.marmot.features.devicePairing.PairingError
 import com.vitorpamplona.marmot.features.devicePairing.PairingException
 import com.vitorpamplona.marmot.features.devicePairing.PairingMessage
 import com.vitorpamplona.marmot.mip00KeyPackages.KeyPackageUtils
-import com.vitorpamplona.marmot.mip03GroupMessages.GroupEventEncryption
 import com.vitorpamplona.marmot.protocolCore.GroupLifecycleState
-import com.vitorpamplona.mls.codec.TlsReader
-import com.vitorpamplona.mls.framing.MlsMessage
-import com.vitorpamplona.mls.framing.PrivateMessage
-import com.vitorpamplona.mls.framing.PublicMessage
-import com.vitorpamplona.mls.framing.WireFormat
 import com.vitorpamplona.mls.group.MlsGroupState
 import com.vitorpamplona.quartz.marmot.mip00KeyPackages.KeyPackageEvent
 import com.vitorpamplona.quartz.marmot.mip03GroupMessages.GroupEvent
@@ -46,6 +42,7 @@ import com.vitorpamplona.quartz.nip59Giftwrap.wraps.GiftWrapEvent
 import com.vitorpamplona.quartz.utils.TimeUtils
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
+import kotlin.time.Instant
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -55,6 +52,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import mobi.giza.compose.database.GizaDatabase
+import mobi.giza.compose.database.model.SynchronizeNostrEventRequest
+import mobi.giza.compose.database.model.types.SynchronizationFilter
 import mobi.giza.compose.getPlatform
 import mobi.giza.compose.nostr.DisappearingMessages
 import mobi.giza.compose.nostr.KeyPackageByIdSync
@@ -68,8 +67,10 @@ class DeviceGroupRouter(
     private val publisher: MarmotPublisher,
     private val deviceStores: DeviceGroupStores? = null,
     private val defaultDeviceLabel: () -> String = { getPlatform().defaultDeviceLabel },
-    private val clock: () -> Long = { TimeUtils.now() },
+    private val baseClock: () -> Long = { TimeUtils.now() },
 ) {
+    internal var clockForTest: (() -> Long)? = null
+    private fun clock(): Long = clockForTest?.invoke() ?: baseClock()
     private val logger = Logger.withTag("DeviceGroupRouter")
     private val manager: MarmotManager = requireNotNull(engine.manager)
     private val groups = requireNotNull(manager.deviceGroups)
@@ -85,9 +86,9 @@ class DeviceGroupRouter(
     private val inFlightInventorySlots = hashMapOf<HexKey, MutableSet<HexKey>>()
     private val unpersistedOutbox = linkedMapOf<HexKey, PendingDeviceGroupEvent>()
     private val unpersistedCriticalOutbox = linkedMapOf<HexKey, PendingDeviceGroupEvent>()
-    private val deferredGroupEventsInMemory = linkedMapOf<HexKey, PendingDeviceGroupEvent>()
+    private val pendingCatchupSinceInMemory = linkedMapOf<HexKey, Long>()
+    private val lastCatchupDispatchedAt = hashMapOf<HexKey, Long>()
     private val pendingRoomAdmissionsInMemory = linkedMapOf<HexKey, PendingRoomAdmission>()
-    private val pendingFutureEpochEvents = linkedMapOf<HexKey, GroupEvent>()
     private val keyPackageRequestedAt = hashMapOf<HexKey, Long>()
     private var initialBroadcastDone = false
     private var lastRetagAt = 0L
@@ -104,8 +105,7 @@ class DeviceGroupRouter(
 
     private data class HiddenIngestOutcome(
         val result: MarmotIngestResult,
-        val terminal: Boolean,
-        val criticalOutputsDurable: Boolean,
+        val retryable: Boolean,
     )
 
     internal var readStateHookForTest: (suspend () -> Unit)? = null
@@ -646,8 +646,8 @@ class DeviceGroupRouter(
         engine.ensureRestored()
         // Pre-load ordinary MLS groups for any pending room admissions outside router.mutex lock order.
         val pendingAdmissionIds = runCatching {
-            deviceStores?.loadPendingRoomAdmissions()?.map { it.routingId }
-                ?: pendingRoomAdmissionsInMemory.keys.toList()
+            ((deviceStores?.loadPendingRoomAdmissions().orEmpty().map { it.routingId }) + pendingRoomAdmissionsInMemory.keys)
+                .distinct()
         }.getOrDefault(emptyList())
         for (routingId in pendingAdmissionIds) {
             runCatching { engine.groupFor(routingId) }
@@ -722,8 +722,8 @@ class DeviceGroupRouter(
             runStepLocked("replayPendingRoomAdmissions") {
                 replayPendingRoomAdmissionsLocked()
             }
-            runStepLocked("replayDeferredGroupEvents") {
-                replayDeferredGroupEventsLocked()
+            runStepLocked("dispatchPendingCatchupSync") {
+                dispatchPendingCatchupSyncLocked(now)
             }
             flushPendingWelcomesLocked()
             completePendingFirstCommitLocked()
@@ -862,7 +862,9 @@ class DeviceGroupRouter(
             inFlightInventorySlots.clear()
             unpersistedOutbox.clear()
             unpersistedCriticalOutbox.clear()
-            deferredGroupEventsInMemory.clear()
+            pendingCatchupSinceInMemory.clear()
+            lastCatchupDispatchedAt.clear()
+            pendingRoomAdmissionsInMemory.clear()
             keyPackageRequestedAt.clear()
             initialBroadcastDone = false
             lastRetagAt = 0L
@@ -1035,8 +1037,8 @@ class DeviceGroupRouter(
 
     /**
      * Routes a hidden kind:445 event, distinguishing non-device-group traffic from processed vs
-     * retry-later hidden events so sync does not fall through to generic indexing or prematurely
-     * mark unpersisted/future-epoch/overflowed arrivals as processed.
+     * retry-later hidden events so sync does not fall through to generic indexing and retryable
+     * arrivals record a durable catch-up watermark instead of local untrusted ciphertext queues.
      */
     suspend fun onGroupEventIngress(event: GroupEvent): GroupEventIngressResult {
         engine.ensureRestored()
@@ -1044,88 +1046,74 @@ class DeviceGroupRouter(
             check(engine.isActive) { "The profile's Marmot engine has been retired" }
             val groupId = event.groupId() ?: return@withLock GroupEventIngressResult.NOT_DEVICE_GROUP
             if (!groups.isOwnDeviceGroup(groupId)) return@withLock GroupEventIngressResult.NOT_DEVICE_GROUP
-            val hasDeferred = (deviceStores?.loadDeferredGroupEvents()?.isNotEmpty() == true) ||
-                deferredGroupEventsInMemory.isNotEmpty()
-            if (hasDeferred) {
-                runStepLocked("replayDeferredGroupEvents") {
-                    replayDeferredGroupEventsLocked()
-                }
-            }
-            val stillDeferred = (deviceStores?.loadDeferredGroupEvents()?.isNotEmpty() == true) ||
-                deferredGroupEventsInMemory.isNotEmpty()
             val (neededSlots, neededBytes) = requiredCriticalBudgetLocked(groupId, event)
-            if (stillDeferred || !ensureCriticalOutboxCapacityLocked(neededSlots, neededBytes)) {
-                val authenticated = verifyOuterDeviceGroupEventLocked(groupId, event)
-                val result = if (authenticated) {
-                    if (tryDeferHiddenGroupEventLocked(event, groupId)) {
-                        GroupEventIngressResult.HANDLED
-                    } else {
-                        GroupEventIngressResult.RETRY_LATER
-                    }
-                } else {
-                    if (stillDeferred) {
-                        parkFutureEpochCandidateLocked(event)
-                    }
-                    GroupEventIngressResult.RETRY_LATER
-                }
+            if (!ensureCriticalOutboxCapacityLocked(neededSlots, neededBytes)) {
+                recordPendingCatchupSinceLocked(groupId, event.createdAt, allowDuringDrain = true)
                 refreshSnapshotLocked()
-                return@withLock result
+                return@withLock GroupEventIngressResult.RETRY_LATER
             }
             val outcome = ingestHiddenGroupEventLocked(event)
-            if (outcome.terminal && outcome.criticalOutputsDurable) {
-                runPostIngestMaintenanceLocked()
-                if (outcome.result is MarmotIngestResult.Commit) {
-                    promoteFutureEpochCandidatesLocked()
-                }
+            if (outcome.retryable) {
+                recordPendingCatchupSinceLocked(groupId, event.createdAt, allowDuringDrain = true)
                 refreshSnapshotLocked()
-                return@withLock GroupEventIngressResult.HANDLED
+                return@withLock GroupEventIngressResult.RETRY_LATER
             }
-            val authenticatedForRetry = verifyOuterDeviceGroupEventLocked(groupId, event)
-            val result = if (authenticatedForRetry && outcome.result is MarmotIngestResult.Failure) {
-                if (tryDeferHiddenGroupEventLocked(event, groupId)) {
-                    GroupEventIngressResult.HANDLED
-                } else {
-                    GroupEventIngressResult.RETRY_LATER
+            runPostIngestMaintenanceLocked()
+            if (outcome.result is MarmotIngestResult.Commit || outcome.result is MarmotIngestResult.ProposalStaged) {
+                runStepLocked("dispatchPendingCatchupSync") {
+                    dispatchPendingCatchupSyncLocked(clock(), forceImmediate = true)
                 }
-            } else {
-                GroupEventIngressResult.RETRY_LATER
             }
             refreshSnapshotLocked()
-            result
+            GroupEventIngressResult.HANDLED
         }
     }
 
-    private suspend fun verifyOuterDeviceGroupEventLocked(groupId: HexKey, event: GroupEvent): Boolean {
-        if (!manager.groupManager.isMember(groupId)) return false
-        val expectedMlsGroupId = manager.groupManager.getGroup(groupId)?.groupId ?: return false
-        val candidateKeys = buildList {
-            runCatching { manager.groupManager.exporterSecret(groupId) }.getOrNull()?.let(::add)
-            addAll(manager.groupManager.retainedExporterSecrets(groupId))
-        }
-        for (key in candidateKeys) {
-            val mlsBytes = runCatching { GroupEventEncryption.decrypt(event.encryptedContent(), key) }.getOrNull() ?: continue
-            val mlsMsg = runCatching { MlsMessage.decodeTls(TlsReader(mlsBytes)) }.getOrNull() ?: continue
-            val mlsGroupId = when (mlsMsg.wireFormat) {
-                WireFormat.PRIVATE_MESSAGE -> runCatching {
-                    PrivateMessage.decodeTls(TlsReader(mlsMsg.payload)).groupId
-                }.getOrNull()
-                WireFormat.PUBLIC_MESSAGE -> runCatching {
-                    PublicMessage.decodeTls(TlsReader(mlsMsg.payload)).groupId
-                }.getOrNull()
-                else -> null
+    private fun clampCatchupSince(eventCreatedAt: Long, now: Long): Long {
+        val floor = (now - MAX_CATCHUP_LOOKBACK_SECS).coerceAtLeast(0L)
+        return eventCreatedAt.coerceIn(floor, now.coerceAtLeast(floor))
+    }
+
+    private suspend fun recordPendingCatchupSinceLocked(
+        groupId: HexKey,
+        eventCreatedAt: Long,
+        allowDuringDrain: Boolean = false,
+    ) {
+        val normalized = groupId.lowercase()
+        val clamped = clampCatchupSince(eventCreatedAt, clock())
+        withContext(NonCancellable) {
+            val stores = deviceStores
+            if (stores != null) {
+                runCatching {
+                    stores.recordPendingCatchupSince(normalized, clamped, allowDuringDrain = allowDuringDrain)
+                }.onFailure {
+                    logger.w("Failed to persist pending catch-up watermark for $normalized: ${it.message}", it)
+                    val existing = pendingCatchupSinceInMemory[normalized]
+                    pendingCatchupSinceInMemory[normalized] = if (existing == null) clamped else minOf(existing, clamped)
+                }
+            } else {
+                val existing = pendingCatchupSinceInMemory[normalized]
+                pendingCatchupSinceInMemory[normalized] = if (existing == null) clamped else minOf(existing, clamped)
             }
-            if (mlsGroupId != null && mlsGroupId.contentEquals(expectedMlsGroupId)) return true
         }
-        return false
     }
 
-    private fun parkFutureEpochCandidateLocked(event: GroupEvent) {
-        if (event.id in pendingFutureEpochEvents) return
-        if (pendingFutureEpochEvents.size >= MAX_FUTURE_EPOCH_CANDIDATES) {
-            val oldestKey = pendingFutureEpochEvents.entries.firstOrNull()?.key
-            if (oldestKey != null) pendingFutureEpochEvents.remove(oldestKey)
+    private suspend fun clearPendingCatchupSinceLocked(
+        groupId: HexKey,
+        allowDuringDrain: Boolean = false,
+    ) {
+        val normalized = groupId.lowercase()
+        pendingCatchupSinceInMemory.remove(normalized)
+        withContext(NonCancellable) {
+            val stores = deviceStores
+            if (stores != null) {
+                runCatching {
+                    stores.clearPendingCatchupSince(normalized, allowDuringDrain = allowDuringDrain)
+                }.onFailure {
+                    logger.w("Failed to clear pending catch-up watermark for $normalized: ${it.message}", it)
+                }
+            }
         }
-        pendingFutureEpochEvents[event.id] = event
     }
 
     private fun requiredCriticalBudgetLocked(deviceGroupId: HexKey, event: GroupEvent): Pair<Int, Int> {
@@ -1140,37 +1128,6 @@ class DeviceGroupRouter(
             .coerceAtMost(maxBytes.toLong())
             .toInt()
         return neededSlots to neededBytes
-    }
-
-    private suspend fun tryDeferHiddenGroupEventLocked(event: GroupEvent, groupId: HexKey): Boolean {
-        val entry = PendingDeviceGroupEvent(
-            eventId = event.id,
-            nostrGroupId = groupId.lowercase(),
-            eventJson = event.toJson(),
-        )
-        val deferred = withContext(NonCancellable) {
-            val stores = deviceStores
-            if (stores != null) {
-                runCatching { stores.tryEnqueueDeferredGroupEvent(entry, allowDuringDrain = true) }
-                    .onFailure { logger.w("Deferred hidden group event persist failed: ${it.message}", it) }
-                    .getOrDefault(false)
-            } else {
-                if (entry.eventId in deferredGroupEventsInMemory ||
-                    deferredGroupEventsInMemory.size < DeviceGroupStores.MAX_DEFERRED_GROUP_EVENTS
-                ) {
-                    deferredGroupEventsInMemory[entry.eventId] = entry
-                    true
-                } else {
-                    false
-                }
-            }
-        }
-        if (deferred) {
-            logger.w("Deferred hidden group event ${event.id.take(8)} until critical outbox capacity recovers")
-        } else {
-            logger.w("Deferred hidden group event queue full; leaving ${event.id.take(8)} retryable")
-        }
-        return deferred
     }
 
     private suspend fun ingestHiddenGroupEventLocked(event: GroupEvent): HiddenIngestOutcome {
@@ -1197,12 +1154,19 @@ class DeviceGroupRouter(
                 evictRejectedMaterializationsLocked()
             }
         }
-        val terminal = result !is MarmotIngestResult.Failure &&
-            result !is MarmotIngestResult.UndecryptableOuter
+        val retryable = !criticalPersistOk || when (result) {
+            is MarmotIngestResult.UndecryptableOuter -> true
+            is MarmotIngestResult.Ignored ->
+                result.reason == "commit held for convergence" ||
+                    result.reason == "app message on a candidate branch"
+            is MarmotIngestResult.Failure ->
+                result.cause?.let(MarmotMissingProposalException::isMissingProposal) == true ||
+                    result.message.contains("references unknown proposal", ignoreCase = true)
+            else -> false
+        }
         return HiddenIngestOutcome(
             result = result,
-            terminal = terminal,
-            criticalOutputsDurable = criticalPersistOk,
+            retryable = retryable,
         )
     }
 
@@ -1218,97 +1182,81 @@ class DeviceGroupRouter(
         }
     }
 
-    private suspend fun removeDeferredEntryLocked(eventId: HexKey) {
-        withContext(NonCancellable) {
-            val stores = deviceStores
-            if (stores != null) {
-                stores.removeDeferredGroupEvent(eventId, allowDuringDrain = true)
-            } else {
-                deferredGroupEventsInMemory.remove(eventId)
-            }
+    private suspend fun dispatchPendingCatchupSyncLocked(now: Long, forceImmediate: Boolean = false) {
+        val stores = deviceStores
+        val combined = linkedMapOf<HexKey, Long>()
+        stores?.loadPendingCatchupSince()?.forEach { (gid, ts) ->
+            val normalized = gid.lowercase()
+            val prev = combined[normalized]
+            combined[normalized] = if (prev == null) ts else minOf(prev, ts)
         }
-    }
+        pendingCatchupSinceInMemory.forEach { (gid, ts) ->
+            val normalized = gid.lowercase()
+            val prev = combined[normalized]
+            combined[normalized] = if (prev == null) ts else minOf(prev, ts)
+        }
+        if (combined.isEmpty()) return
 
-    private suspend fun promoteFutureEpochCandidatesLocked() {
-        if (pendingFutureEpochEvents.isEmpty()) return
-        val candidates = pendingFutureEpochEvents.values.toList()
-        for (candidate in candidates) {
-            val gid = candidate.groupId() ?: continue
-            if (!groups.isOwnDeviceGroup(gid)) {
-                pendingFutureEpochEvents.remove(candidate.id)
+        val targetRelays = relays().map { it.url }.distinct()
+        if (targetRelays.isEmpty()) return
+        val owner = manager.signer.pubKey.lowercase()
+        val existingRequests = database.synchronizeNostrEventRequestDao().getAll()
+
+        for ((groupId, sinceSecs) in combined) {
+            if (!groups.isOwnDeviceGroup(groupId)) {
+                clearPendingCatchupSinceLocked(groupId, allowDuringDrain = true)
                 continue
             }
-            if (!verifyOuterDeviceGroupEventLocked(gid, candidate)) continue
-            pendingFutureEpochEvents.remove(candidate.id)
-            val hasDeferred = (deviceStores?.loadDeferredGroupEvents()?.isNotEmpty() == true) ||
-                deferredGroupEventsInMemory.isNotEmpty()
-            val (neededSlots, neededBytes) = requiredCriticalBudgetLocked(gid, candidate)
-            if (hasDeferred || !ensureCriticalOutboxCapacityLocked(neededSlots, neededBytes)) {
-                if (!tryDeferHiddenGroupEventLocked(candidate, gid)) {
-                    parkFutureEpochCandidateLocked(candidate)
-                }
-            } else {
-                val outcome = ingestHiddenGroupEventLocked(candidate)
-                if (outcome.terminal && outcome.criticalOutputsDurable) {
-                    runPostIngestMaintenanceLocked()
-                } else {
-                    tryDeferHiddenGroupEventLocked(candidate, gid)
-                }
+            if (!ensureCriticalOutboxCapacityLocked(4, 4 * ESTIMATED_CRITICAL_EVENT_BYTES)) {
+                break
             }
-        }
-    }
-
-    private suspend fun replayDeferredGroupEventsLocked() {
-        val stores = deviceStores
-        val maxPasses = ((stores?.loadDeferredGroupEvents()?.size ?: deferredGroupEventsInMemory.size) + 1)
-            .coerceAtMost(DeviceGroupStores.MAX_DEFERRED_GROUP_EVENTS + 1)
-        for (pass in 0 until maxPasses) {
-            val deferred = stores?.loadDeferredGroupEvents() ?: deferredGroupEventsInMemory.values.toList()
-            if (deferred.isEmpty()) break
-            var progressed = false
-            var outboxBlocked = false
-            var commitApplied = false
-            for (entry in deferred) {
-                val event = runCatching { Event.fromJson(entry.eventJson) as? GroupEvent }.getOrNull()
-                if (event == null) {
-                    removeDeferredEntryLocked(entry.eventId)
-                    progressed = true
-                    continue
-                }
-                val groupId = event.groupId()
-                if (groupId == null || !groups.isOwnDeviceGroup(groupId)) {
-                    removeDeferredEntryLocked(entry.eventId)
-                    progressed = true
-                    continue
-                }
-                val (neededSlots, neededBytes) = requiredCriticalBudgetLocked(groupId, event)
-                if (!ensureCriticalOutboxCapacityLocked(neededSlots, neededBytes)) {
-                    outboxBlocked = true
-                    break
-                }
-                val outcome = ingestHiddenGroupEventLocked(event)
-                if (!outcome.criticalOutputsDurable) {
-                    outboxBlocked = true
-                    break
-                }
-                when (outcome.result) {
-                    is MarmotIngestResult.Failure,
-                    is MarmotIngestResult.UndecryptableOuter,
-                    -> continue
-                    else -> {
-                        removeDeferredEntryLocked(entry.eventId)
-                        progressed = true
-                        if (outcome.result is MarmotIngestResult.Commit) {
-                            commitApplied = true
-                        }
-                        runPostIngestMaintenanceLocked()
+            val effectiveSince = (sinceSecs - CATCHUP_CLOCK_SKEW_SECS).coerceAtLeast(0L)
+            val matching = existingRequests.filter { req ->
+                req.purpose == DEVICE_GROUP_CATCHUP_PURPOSE &&
+                    req.ownerPublicKey.equals(owner, ignoreCase = true) &&
+                    req.synchronizationFilters.any { filter ->
+                        (filter.kinds?.any { it == GroupEvent.KIND } == true) &&
+                            (filter.tags?.get("h")?.any { it.equals(groupId, ignoreCase = true) } == true) &&
+                            (filter.since == null || filter.since.epochSeconds <= effectiveSince)
                     }
-                }
             }
-            if (commitApplied) {
-                promoteFutureEpochCandidatesLocked()
+            if (matching.any { it.status == "sent" }) {
+                continue
             }
-            if (outboxBlocked || !progressed) break
+            val alreadyPendingRelays = matching
+                .filter { it.status == "pending" }
+                .mapTo(hashSetOf()) { it.relayURL }
+            val missingRelays = targetRelays.filterNot { it in alreadyPendingRelays }
+            if (missingRelays.isEmpty()) {
+                clearPendingCatchupSinceLocked(groupId, allowDuringDrain = true)
+                continue
+            }
+            val lastDispatched = lastCatchupDispatchedAt[groupId] ?: 0L
+            if (!forceImmediate && (now - lastDispatched) < CATCHUP_RETRY_BACKOFF_SECS) {
+                continue
+            }
+            val filter = SynchronizationFilter(
+                kinds = arrayOf(GroupEvent.KIND),
+                tags = mapOf("h" to listOf(groupId)),
+                since = Instant.fromEpochSeconds(effectiveSince),
+            )
+            val nowInstant = Instant.fromEpochSeconds(now)
+            database.synchronizeNostrEventRequestDao().insert(
+                missingRelays.map { relayUrl ->
+                    SynchronizeNostrEventRequest(
+                        purpose = DEVICE_GROUP_CATCHUP_PURPOSE,
+                        status = "pending",
+                        relayURL = relayUrl,
+                        level = 0,
+                        synchronizationFilters = arrayOf(filter),
+                        ownerPublicKey = owner,
+                        createdAt = nowInstant,
+                        updatedAt = nowInstant,
+                    )
+                },
+            )
+            lastCatchupDispatchedAt[groupId] = now
+            clearPendingCatchupSinceLocked(groupId, allowDuringDrain = true)
         }
     }
 
@@ -1320,14 +1268,23 @@ class DeviceGroupRouter(
         val entry = PendingRoomAdmission(routingId = routingId.lowercase(), founded = founded)
         withContext(NonCancellable) {
             val stores = deviceStores
-            if (stores != null) {
+            val persisted = if (stores != null) {
                 runCatching { stores.enqueuePendingRoomAdmission(entry, allowDuringDrain = allowDuringDrain) }
                     .onFailure { logger.w("Failed to persist pending room admission for $routingId: ${it.message}", it) }
+                    .getOrDefault(false)
             } else {
+                false
+            }
+            if (!persisted) {
+                if (stores != null) {
+                    logger.w("Retaining pending room admission for $routingId in memory (store full or unavailable)")
+                }
                 val existing = pendingRoomAdmissionsInMemory[entry.routingId]
                 pendingRoomAdmissionsInMemory[entry.routingId] = entry.copy(
                     founded = (existing?.founded == true) || entry.founded,
                 )
+            } else {
+                pendingRoomAdmissionsInMemory.remove(entry.routingId)
             }
         }
     }
@@ -1337,33 +1294,52 @@ class DeviceGroupRouter(
         allowDuringDrain: Boolean = false,
     ) {
         val normalized = routingId.lowercase()
+        pendingRoomAdmissionsInMemory.remove(normalized)
         withContext(NonCancellable) {
             val stores = deviceStores
             if (stores != null) {
                 runCatching { stores.removePendingRoomAdmission(normalized, allowDuringDrain = allowDuringDrain) }
                     .onFailure { logger.w("Failed to remove pending room admission for $normalized: ${it.message}", it) }
-            } else {
-                pendingRoomAdmissionsInMemory.remove(normalized)
             }
         }
     }
 
+    private suspend fun loadAllPendingRoomAdmissionsLocked(): List<PendingRoomAdmission> {
+        val merged = linkedMapOf<HexKey, PendingRoomAdmission>()
+        deviceStores?.loadPendingRoomAdmissions()?.forEach { entry ->
+            val key = entry.routingId.lowercase()
+            val prev = merged[key]
+            merged[key] = PendingRoomAdmission(key, (prev?.founded == true) || entry.founded)
+        }
+        pendingRoomAdmissionsInMemory.values.forEach { entry ->
+            val key = entry.routingId.lowercase()
+            val prev = merged[key]
+            merged[key] = PendingRoomAdmission(key, (prev?.founded == true) || entry.founded)
+        }
+        return merged.values.toList()
+    }
+
     private suspend fun hasPendingRoomAdmissionLocked(routingId: HexKey): Boolean {
         val normalized = routingId.lowercase()
-        return deviceStores?.loadPendingRoomAdmissions()?.any { it.routingId == normalized }
-            ?: (normalized in pendingRoomAdmissionsInMemory)
+        return loadAllPendingRoomAdmissionsLocked().any { it.routingId == normalized }
     }
 
     private suspend fun isRoomAdmissionAlreadyRecordedLocked(routingId: HexKey, founded: Boolean): Boolean {
-        val mlsId = manager.groupManager.getGroup(routingId)?.groupId?.toHexKey() ?: return false
+        if (unpersistedCriticalOutbox.isNotEmpty()) return false
+        val group = manager.groupManager.getGroup(routingId) ?: return false
+        val mlsId = group.groupId.toHexKey()
         val syncState = deviceStores?.accountSync?.load() ?: return false
-        val existingGen = syncState.generations[mlsId] ?: return false
-        return !founded || syncState.held("$mlsId/invite/$existingGen") != null
+        val currentGen = InvitationGeneration.compute(
+            manager.signer.pubKey.hexToByteArray(),
+            group.saveState().groupContext.toTlsBytes(),
+        ).toHexKey()
+        return syncState.generations[mlsId] == currentGen &&
+            (!founded || syncState.held("$mlsId/invite/$currentGen") != null)
     }
 
     private suspend fun replayPendingRoomAdmissionsLocked(onlyRoutingId: HexKey? = null): Boolean {
         val target = onlyRoutingId?.lowercase()
-        val pending = (deviceStores?.loadPendingRoomAdmissions() ?: pendingRoomAdmissionsInMemory.values.toList())
+        val pending = loadAllPendingRoomAdmissionsLocked()
             .filter { target == null || it.routingId == target }
         if (pending.isEmpty()) return true
         val trust = groups.trust()
@@ -1930,9 +1906,9 @@ class DeviceGroupRouter(
         suspend fun removeEntry(entryId: HexKey, fromStore: Boolean, critical: Boolean) {
             if (fromStore && stores != null) {
                 if (critical) {
-                    stores.removePendingCriticalOutboxEvent(entryId)
+                    stores.removePendingCriticalOutboxEvent(entryId, allowDuringDrain = true)
                 } else {
-                    stores.removePendingOutboxEvent(entryId)
+                    stores.removePendingOutboxEvent(entryId, allowDuringDrain = true)
                 }
             } else {
                 if (critical) {
@@ -2378,11 +2354,14 @@ class DeviceGroupRouter(
         return ""
     }
 
-    private companion object {
-        const val REQUESTED_KEY_PACKAGES = 10
-        const val RETAG_INTERVAL_SECS = 6 * 60 * 60L
-        const val KEY_PACKAGE_REQUEST_COOLDOWN_SECS = 120L
-        const val ESTIMATED_CRITICAL_EVENT_BYTES = 16 * 1024
-        const val MAX_FUTURE_EPOCH_CANDIDATES = 32
+    companion object {
+        internal const val DEVICE_GROUP_CATCHUP_PURPOSE = "deviceGroupCatchup"
+        private const val REQUESTED_KEY_PACKAGES = 10
+        private const val RETAG_INTERVAL_SECS = 6 * 60 * 60L
+        private const val KEY_PACKAGE_REQUEST_COOLDOWN_SECS = 120L
+        private const val ESTIMATED_CRITICAL_EVENT_BYTES = 16 * 1024
+        private const val MAX_CATCHUP_LOOKBACK_SECS = 7 * 24 * 60 * 60L
+        private const val CATCHUP_CLOCK_SKEW_SECS = 5L
+        private const val CATCHUP_RETRY_BACKOFF_SECS = 15L
     }
 }

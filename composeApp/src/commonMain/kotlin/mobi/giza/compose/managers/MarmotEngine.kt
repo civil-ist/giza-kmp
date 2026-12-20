@@ -351,6 +351,7 @@ class MarmotEngine(
     private var postRestoreComplete = false
 
     internal var beforeEnvelopePreparationRecheckForTest: (suspend () -> Unit)? = null
+    internal var beforeAwaitRouterIdleHookForTest: (suspend () -> Unit)? = null
 
     /**
      * Runs [block] serialized against live MLS state transitions ([processGroupEvent],
@@ -395,6 +396,7 @@ class MarmotEngine(
         postRestoreMutex.withLock {}
         sideEffectsMutex.withLock {}
         stateTransitionMutex.withLock {}
+        beforeAwaitRouterIdleHookForTest?.invoke()
         initializedRouter?.awaitIdle()
         lifecycleLock.withLock {
             drainStorageOpen = false
