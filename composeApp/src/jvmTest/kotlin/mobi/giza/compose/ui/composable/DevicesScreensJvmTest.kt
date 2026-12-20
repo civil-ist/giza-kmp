@@ -12,6 +12,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.runDesktopComposeUiTest
 import kotlin.test.Test
 import kotlin.test.assertTrue
+import mobi.giza.compose.managers.DeviceChatSyncSummary
 import mobi.giza.compose.managers.DeviceGroupReadError
 import mobi.giza.compose.managers.DeviceGroupSnapshot
 import mobi.giza.compose.managers.DeviceRosterStatus
@@ -20,6 +21,8 @@ import mobi.giza.compose.managers.IncomingLinkRequestState
 import mobi.giza.compose.managers.LinkedDeviceItem
 import mobi.giza.compose.managers.NewDevicePairingPhase
 import mobi.giza.compose.managers.SasEmojiSymbol
+import mobi.giza.compose.managers.UnsyncedChatReason
+import mobi.giza.compose.managers.UnsyncedChatSyncItem
 import mobi.giza.compose.ui.composable.widgets.UiTestTags
 import mobi.giza.compose.ui.theme.GizaTheme
 import mobi.giza.compose.ui.view.state.DevicesUIState
@@ -361,5 +364,82 @@ class DevicesScreensJvmTest {
             }
             onNodeWithText("Couldn't refresh device state").assertIsDisplayed()
             onNodeWithTag(UiTestTags.START_LINKING_BUTTON).assertDoesNotExist()
+        }
+
+    @Test
+    fun devicesScreenRendersAddToChatsSwitchAndTruthfulChatSyncSummary() =
+        runDesktopComposeUiTest(width = 600, height = 1400) {
+            val thisDevice = LinkedDeviceItem(
+                slot = "slot-this",
+                label = "Desktop Linux",
+                client = "Giza",
+                platform = "Linux",
+                linkedAt = 1_700_000_000L,
+                lastActiveAt = 1_700_000_500L,
+                status = DeviceRosterStatus.ACTIVE,
+                keepWhileInactive = false,
+                addToAllChats = true,
+                isThisDevice = true,
+                canRemove = false,
+            )
+            val state = DevicesUIState(
+                profilePublicKey = owner,
+                dogfoodUiAvailable = true,
+                isEligibleForDeviceGroups = true,
+                isOptedIn = true,
+                selectedDeviceSlot = "slot-this",
+                snapshot = DeviceGroupSnapshot(
+                    ownerPublicKey = owner,
+                    ownSlot = "slot-this",
+                    isLinked = true,
+                    thisDevice = thisDevice,
+                    chatSyncSummary = DeviceChatSyncSummary(
+                        syncedChatCount = 2,
+                        remainingExpectedChats = 1L,
+                        unsyncedChats = listOf(
+                            UnsyncedChatSyncItem("r1", "Old Group", UnsyncedChatReason.LEGACY_PROFILE),
+                            UnsyncedChatSyncItem("r2", "Team Room", UnsyncedChatReason.ACCOUNT_DEVICES_NOT_ENABLED),
+                            UnsyncedChatSyncItem("r3", "Archived", UnsyncedChatReason.CLOSED_OR_LEFT),
+                            UnsyncedChatSyncItem("r4", "Secret DM", UnsyncedChatReason.NON_MLS_NIP17),
+                        ),
+                    ),
+                    hasLoadedSuccessfully = true,
+                ),
+            )
+            var toggled: Pair<String, Boolean>? = null
+            setContent {
+                GizaTheme {
+                    DevicesScreenContent(
+                        uiState = state,
+                        onToggleOptIn = {},
+                        onRetryRefresh = {},
+                        onOpenLinkDevice = {},
+                        onOpenIncomingRequest = {},
+                        onDeclineIncomingRequest = {},
+                        onDismissIncomingRequest = {},
+                        onSelectDevice = {},
+                        onRenameDevice = { _, _ -> },
+                        onSetKeepWhileInactive = { _, _ -> },
+                        onSetAddToAllChats = { slot, add -> toggled = slot to add },
+                        onRemoveDevice = { _, _, _ -> },
+                        onCompleteLocalUnlink = {},
+                        onClearFeedback = {},
+                        onNavigateBack = {},
+                        nowSeconds = { 1_700_001_000L },
+                    )
+                }
+            }
+
+            onNodeWithText("Chat sync").assertIsDisplayed()
+            onNodeWithText("2 compatible chats synced across your linked devices").assertIsDisplayed()
+            onNodeWithText("Waiting for 1 more compatible chat(s) from your other device…").assertIsDisplayed()
+            onNodeWithText("Old Group — Legacy Marmot profile").assertIsDisplayed()
+            onNodeWithText("Team Room — Multi-device sync not enabled by an admin").assertIsDisplayed()
+            onNodeWithText("Archived — Closed or left group").assertIsDisplayed()
+            onNodeWithText("Secret DM — NIP-17 chat").assertIsDisplayed()
+
+            onNodeWithTag(UiTestTags.DEVICE_ADD_TO_CHATS_SWITCH).assertIsDisplayed()
+            onNodeWithText("Add to all my chats").performClick()
+            assertTrue(toggled == ("slot-this" to false))
         }
 }

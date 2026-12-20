@@ -72,6 +72,8 @@ class DevicesViewModelJvmTest {
         var removeCalls = 0
         var unlinkCalls = 0
         var refreshCalls = 0
+        val addToAllChatsCalls = mutableListOf<Pair<HexKey, Boolean>>()
+        var nextAddToAllChatsResult = true
         var nextRefreshResult = true
         var startGate: CompletableDeferred<Unit>? = null
 
@@ -104,6 +106,10 @@ class DevicesViewModelJvmTest {
         override suspend fun dismissIncomingPrompt(sessionId: HexKey) = Unit
         override suspend fun renameDevice(slot: HexKey, newLabel: String) = true
         override suspend fun setKeepWhileInactive(slot: HexKey, keepWhileInactive: Boolean) = true
+        override suspend fun setAddToAllChats(slot: HexKey, addToAllChats: Boolean): Boolean {
+            addToAllChatsCalls += slot to addToAllChats
+            return nextAddToAllChatsResult
+        }
         override suspend fun removeDevice(slot: HexKey): Boolean {
             removeCalls++
             return true
@@ -314,5 +320,30 @@ class DevicesViewModelJvmTest {
         assertTrue(vm.completeLocalUnlink())
         assertFalse(idA.nostrPublicKey in gateway.optedInPublicKeys.value)
         assertTrue(idB.nostrPublicKey in gateway.optedInPublicKeys.value)
+    }
+
+    @Test
+    fun setAddToAllChatsPropagatesToggleAndFailure() = runBlocking<Unit> {
+        val id = signingIdentity()
+        val ops = FakeOperations(
+            ownerPublicKey = id.nostrPublicKey,
+            initialSnapshot = DeviceGroupSnapshot(
+                ownerPublicKey = id.nostrPublicKey,
+                isLinked = true,
+                hasLoadedSuccessfully = true,
+            ),
+        )
+        val gateway = FakeGateway(id)
+        gateway.setDeviceGroupOptIn(id.nostrPublicKey, true)
+        gateway.activeOperations.value = ops
+
+        val vm = mobi.giza.compose.ui.view.model.DevicesViewModel(id.nostrPublicKey, gateway, tickIntervalMs = 0L)
+        assertTrue(vm.setAddToAllChats("slot-1", false))
+        assertEquals(listOf("slot-1" to false), ops.addToAllChatsCalls)
+        assertNull(vm.uiState.value.feedback)
+
+        ops.nextAddToAllChatsResult = false
+        assertFalse(vm.setAddToAllChats("slot-1", true))
+        assertEquals(DeviceActionFeedback.ACTION_FAILED, vm.uiState.value.feedback)
     }
 }
