@@ -1,6 +1,9 @@
 package mobi.giza.compose.managers
 
 import com.vitorpamplona.marmot.groups.MlsGroupStateStore
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.CancellationException
 import mobi.giza.compose.PlatformLock
 import mobi.giza.compose.database.GizaDatabase
@@ -13,19 +16,40 @@ class RoutedMlsGroupStateStore(
     private val active: () -> Boolean,
     private val onMaterializeJoinedRoom: (suspend (routingId: String, stateBytes: ByteArray) -> Boolean)? = null,
 ) : EngineMlsGroupStateStore {
+    internal class RejectedEvictionContext(
+        val routingId: String,
+        val expectedGeneration: Long,
+    ) : AbstractCoroutineContextElement(Key) {
+        @kotlin.concurrent.Volatile
+        var foundPersistedRoom: Boolean = false
+
+        companion object Key : CoroutineContext.Key<RejectedEvictionContext>
+    }
+
     private val rejectedLock = PlatformLock()
-    private val rejectedMaterializations = linkedSetOf<String>()
+    private var generationCounter = 0L
+    private val rejectedGenerations = linkedMapOf<String, Long>()
 
-    internal fun drainRejectedMaterializations(): Set<String> = rejectedLock.withLock {
-        if (rejectedMaterializations.isEmpty()) emptySet() else rejectedMaterializations.toSet().also { rejectedMaterializations.clear() }
+    internal fun snapshotRejectedMaterializations(): Map<String, Long> = rejectedLock.withLock {
+        if (rejectedGenerations.isEmpty()) emptyMap() else rejectedGenerations.toMap()
     }
 
-    internal fun requeueRejectedMaterialization(routingId: String) {
-        rejectedLock.withLock { rejectedMaterializations += routingId.lowercase() }
+    private fun recordRejectedMaterialization(routingId: String) {
+        rejectedLock.withLock {
+            rejectedGenerations[routingId.lowercase()] = ++generationCounter
+        }
     }
 
-    private fun clearRejectedMaterialization(routingId: String) {
-        rejectedLock.withLock { rejectedMaterializations.remove(routingId.lowercase()) }
+    internal fun clearRejectedMaterialization(routingId: String, expectedGeneration: Long? = null) {
+        val key = routingId.lowercase()
+        rejectedLock.withLock {
+            if (expectedGeneration == null) {
+                ++generationCounter
+                rejectedGenerations.remove(key)
+            } else if (rejectedGenerations[key] == expectedGeneration) {
+                rejectedGenerations.remove(key)
+            }
+        }
     }
 
     private fun checkActive() = check(active()) { "The profile's Marmot engine has been retired" }
@@ -88,14 +112,14 @@ class RoutedMlsGroupStateStore(
                 val materialized = try {
                     onMaterializeJoinedRoom?.invoke(nostrGroupId, state) == true && roomExists(nostrGroupId)
                 } catch (e: CancellationException) {
-                    requeueRejectedMaterialization(nostrGroupId)
+                    recordRejectedMaterialization(nostrGroupId)
                     throw e
                 } catch (t: Throwable) {
-                    requeueRejectedMaterialization(nostrGroupId)
+                    recordRejectedMaterialization(nostrGroupId)
                     throw t
                 }
                 if (!materialized) {
-                    requeueRejectedMaterialization(nostrGroupId)
+                    recordRejectedMaterialization(nostrGroupId)
                     error("Refusing to persist joined room $nostrGroupId without an ordinary ChatRoom row")
                 }
                 clearRejectedMaterialization(nostrGroupId)
@@ -107,6 +131,14 @@ class RoutedMlsGroupStateStore(
 
     override suspend fun delete(nostrGroupId: String) {
         checkActive()
+        val evictionCtx = coroutineContext[RejectedEvictionContext]
+        if (evictionCtx != null && evictionCtx.routingId.equals(nostrGroupId, ignoreCase = true)) {
+            if (roomExists(nostrGroupId)) {
+                evictionCtx.foundPersistedRoom = true
+            }
+            clearRejectedMaterialization(nostrGroupId, expectedGeneration = evictionCtx.expectedGeneration)
+            return
+        }
         val room = roomExists(nostrGroupId)
         val device = deviceExists(nostrGroupId)
         check(!(room && device)) { "Group $nostrGroupId has both room and hidden device state" }

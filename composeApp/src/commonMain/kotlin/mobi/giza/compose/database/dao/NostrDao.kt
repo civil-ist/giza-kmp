@@ -3110,8 +3110,8 @@ abstract class NostrDao(
      * Two arrivals are deliberately not filed:
      *
      * - A message already filed under this payload id (`giftWrapPayloadId == payload.id`), or
-     * - An own-account copy whose canonical `rumorEventId()` was already stored on send or via
-     *   another gift wrap / seal for the same rumor.
+     * - A duplicate copy (own-account or peer-authored) whose canonical `rumorEventId()` was
+     *   already stored on send or via another gift wrap / seal for the same rumor.
      *
      * Own-account arrivals imported from another device of the same identity are filed with
      * `isUserMessage = true` so sent history reconciles cleanly without unread noise.

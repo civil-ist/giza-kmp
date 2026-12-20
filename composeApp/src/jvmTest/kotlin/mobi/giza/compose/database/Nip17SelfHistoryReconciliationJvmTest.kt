@@ -155,18 +155,36 @@ class Nip17SelfHistoryReconciliationJvmTest {
             assertEquals(2, secondDeviceDb.chatMessageDao().getChatMessagesByChatRoomId(roomId).size)
             assertEquals(1, secondDeviceDb.notificationDao().unreadCount(roomId))
 
-            // More than 16 same-timestamp candidates in the room must never miss a duplicate.
+            // More than 16 matching-content same-timestamp candidates in the room must never miss a duplicate.
+            val sharedContent = "identical-content-batch"
             repeat(20) { idx ->
                 val batchId = "7${idx.toString().padStart(63, '0')}"
-                val batchPayload = peerPayload.copy(id = batchId, content = "batch-$idx")
+                val batchPayload = peerPayload.copy(
+                    id = batchId,
+                    tags = arrayOf(arrayOf("p", meHex), arrayOf("client", "batch-$idx")),
+                    content = sharedContent,
+                )
                 secondDeviceDb.giftWrapPayloadDao().upsert(batchPayload)
                 secondDeviceDb.nostrDao().persistInboundChatMessage(batchPayload, me)
             }
             assertEquals(22, secondDeviceDb.chatMessageDao().getChatMessagesByChatRoomId(roomId).size)
 
-            val dupBatch0 = peerPayload.copy(id = "8".repeat(64), content = "batch-0")
+            val dupBatch0 = peerPayload.copy(
+                id = "8".repeat(64),
+                tags = arrayOf(arrayOf("p", meHex), arrayOf("client", "batch-0")),
+                content = sharedContent,
+            )
             secondDeviceDb.giftWrapPayloadDao().upsert(dupBatch0)
             secondDeviceDb.nostrDao().persistInboundChatMessage(dupBatch0, me)
+            assertEquals(22, secondDeviceDb.chatMessageDao().getChatMessagesByChatRoomId(roomId).size)
+
+            val dupBatch19 = peerPayload.copy(
+                id = "9".repeat(64),
+                tags = arrayOf(arrayOf("p", meHex), arrayOf("client", "batch-19")),
+                content = sharedContent,
+            )
+            secondDeviceDb.giftWrapPayloadDao().upsert(dupBatch19)
+            secondDeviceDb.nostrDao().persistInboundChatMessage(dupBatch19, me)
             assertEquals(22, secondDeviceDb.chatMessageDao().getChatMessagesByChatRoomId(roomId).size)
         }
 }

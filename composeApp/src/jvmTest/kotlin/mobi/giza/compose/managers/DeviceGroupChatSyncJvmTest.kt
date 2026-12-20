@@ -37,6 +37,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import mobi.giza.compose.database.GENESIS_AT
 import mobi.giza.compose.database.GizaDatabase
@@ -1145,5 +1146,197 @@ class DeviceGroupChatSyncJvmTest {
         }.exceptionOrNull()
         assertNotNull(overflowError)
         assertEquals(entries.map { it.eventId }, b.stores.loadPendingOutboxEvents().map { it.eventId })
+    }
+
+    @Test
+    fun siblingDeclineSelfRemoveSurvivesFullRegularOutboxAndColdRestartAndFullCriticalOutboxFailsClosed() =
+        runBlocking<Unit> {
+            val bDir = tempFolder.newFolder("full-outbox-decline-b")
+            JvmKeyStore.lock()
+            JvmKeyStore.unlock("phase3a-test".toCharArray(), bDir)
+
+            val account = KeyPair()
+            val a = DeviceNode(account)
+            val b = DeviceNode(account, dbDir = bDir)
+            a.boot()
+            b.boot()
+            pairAndLink(a, b)
+
+            val bAfterLink = b.acked.size
+            b.router.tick()
+            exchangeDeviceTraffic(b, a, bAfterLink)
+
+            val carol = KeyPair()
+            val carolNode = DeviceNode(carol)
+            carolNode.boot()
+            val (accountKpEvent, accountKpBundle) = currentProfileKeyPackageEventFor(account)
+            val accountKp = seedPeerProfileAndKeyPackage(carolNode, a.owner, accountKpEvent to accountKpBundle)
+            val aBeforeRoom = a.acked.size
+            val roomId = carolNode.db.marmotOutboundDao().createMlsDirectMessageChatRoom(
+                name = "Decline Under Full Regular Outbox",
+                creator = carol,
+                peerPublicKey = a.owner,
+                peerKeyPackage = accountKp,
+            )
+            val welcomePayload = carolNode.db.giftWrapPayloadDao().getByKinds(listOf(444)).last()
+            val (_, routingId) = a.manager.groupManager.processWelcome(
+                Base64.decode(welcomePayload.content),
+                accountKpBundle,
+            )
+            assertNotNull(a.engine.groupFor(routingId))
+            a.router.onRoomAdmitted(routingId, founded = false)
+            a.router.tick()
+            exchangeDeviceTraffic(a, b, aBeforeRoom)
+            assertNotNull(b.engine.groupFor(routingId))
+
+            val deviceGroupId = assertNotNull(b.manager.deviceGroups!!.deviceGroupNostrId())
+            val signer = NostrSignerInternal(account)
+            val regularEntries = (1..DeviceGroupStores.MAX_PENDING_OUTBOX_EVENTS).map { idx ->
+                val ev = signer.sign<GroupEvent>(
+                    createdAt = b.now + idx,
+                    kind = GroupEvent.KIND,
+                    tags = arrayOf(arrayOf("h", deviceGroupId)),
+                    content = "regular-$idx",
+                )
+                PendingDeviceGroupEvent(ev.id, deviceGroupId, ev.toJson())
+            }
+            b.stores.enqueuePendingOutboxEvents(regularEntries)
+            assertEquals(DeviceGroupStores.MAX_PENDING_OUTBOX_EVENTS, b.stores.pendingOutboxCount())
+
+            // A leaves and emits a sibling decline while B's regular outbox is full and relays refuse ACK.
+            b.allowAck = false
+            val aBeforeLeave = a.acked.size
+            a.router.beforeRoomLeave(routingId)
+            val declineEvent = a.acked.drop(aBeforeLeave).filterIsInstance<GroupEvent>().first { ev ->
+                ev.tags.any { tag -> tag.firstOrNull() == "h" && tag.getOrNull(1) == deviceGroupId }
+            }
+            assertTrue(b.router.onGroupEvent(declineEvent))
+            assertNull(b.manager.groupManager.getGroup(routingId))
+
+            val criticalBeforeRestart = b.stores.loadPendingCriticalOutboxEvents()
+            assertTrue(
+                criticalBeforeRestart.any { it.nostrGroupId.equals(routingId, ignoreCase = true) },
+                "SelfRemove proposal for declined room must persist in critical outbox even when regular outbox is full",
+            )
+            val selfRemoveId = criticalBeforeRestart.first { it.nostrGroupId.equals(routingId, ignoreCase = true) }.eventId
+            assertEquals(regularEntries.map { it.eventId }, b.stores.loadPendingOutboxEvents().map { it.eventId })
+
+            // Genuine cold restart before any ACK must preserve the critical SelfRemove proposal.
+            b.coldRestart()
+            assertTrue(b.stores.loadPendingCriticalOutboxEvents().any { it.eventId == selfRemoveId })
+            assertEquals(regularEntries.map { it.eventId }, b.stores.loadPendingOutboxEvents().map { it.eventId })
+
+            // Once relays recover, tick() flushes the exact SelfRemove proposal and clears the critical outbox.
+            b.allowAck = true
+            b.router.tick()
+            assertTrue(b.acked.any { it.id == selfRemoveId })
+            assertTrue(b.stores.loadPendingCriticalOutboxEvents().isEmpty())
+
+            // Full critical outbox must fail closed before mutating state in onGroupEvent / beforeRoomLeave.
+            val dave = KeyPair()
+            val daveKp = seedPeerProfileAndKeyPackage(a, dave.pubKey.toHexKey(), currentProfileKeyPackageEventFor(dave))
+            val aBeforeRoom2 = a.acked.size
+            val room2Id = a.db.marmotOutboundDao().createMlsDirectMessageChatRoom(
+                name = "Full Critical Outbox Guard",
+                creator = account,
+                peerPublicKey = dave.pubKey.toHexKey(),
+                peerKeyPackage = daveKp,
+            )
+            val room2RoutingId = a.db.chatRoomDao().findChatRoomById(room2Id)!!.routingId
+            assertNotNull(a.engine.groupFor(room2RoutingId))
+            a.router.onRoomAdmitted(room2RoutingId, founded = true)
+            a.router.tick()
+            exchangeDeviceTraffic(a, b, aBeforeRoom2)
+            assertNotNull(b.engine.groupFor(room2RoutingId))
+
+            b.allowAck = false
+            val criticalEntries = (1..DeviceGroupStores.MAX_CRITICAL_OUTBOX_EVENTS).map { idx ->
+                val ev = signer.sign<GroupEvent>(
+                    createdAt = b.now + 1000L + idx,
+                    kind = GroupEvent.KIND,
+                    tags = arrayOf(arrayOf("h", room2RoutingId)),
+                    content = "critical-$idx",
+                )
+                PendingDeviceGroupEvent(ev.id, room2RoutingId, ev.toJson())
+            }
+            b.stores.enqueuePendingCriticalOutboxEvents(criticalEntries)
+
+            val aBeforeLeave2 = a.acked.size
+            a.router.beforeRoomLeave(room2RoutingId)
+            val declineEvent2 = a.acked.drop(aBeforeLeave2).filterIsInstance<GroupEvent>().first { ev ->
+                ev.tags.any { tag -> tag.firstOrNull() == "h" && tag.getOrNull(1) == deviceGroupId }
+            }
+            assertFalse(b.router.onGroupEvent(declineEvent2))
+            assertNotNull(b.manager.groupManager.getGroup(room2RoutingId))
+
+            val ackCountBeforeLeave = b.acked.size
+            b.router.beforeRoomLeave(room2RoutingId)
+            assertEquals(ackCountBeforeLeave, b.acked.size)
+            assertEquals(criticalEntries.map { it.eventId }, b.stores.loadPendingCriticalOutboxEvents().map { it.eventId })
+        }
+
+    @Test
+    fun staleRejectionEvictionNeverDeletesFreshlyRematerializedRoom() = runBlocking<Unit> {
+        val account = KeyPair()
+        val b = DeviceNode(account)
+        b.boot()
+
+        val roomId = "b".repeat(64)
+        val created = MarmotGroupFactory.create(
+            creator = account,
+            roomId = roomId,
+            name = "Rematerialized Room",
+            description = null,
+            adminPublicKeys = listOf(b.owner),
+            relays = listOf("wss://relay.invalid"),
+            profile = MarmotProfile.CURRENT,
+        )
+        b.db.confederationCeremonyDao().upsertConfederation(
+            Confederation(
+                id = roomId,
+                publicKey = roomId,
+                proposalId = "0".repeat(64),
+                ceremonyId = "ceremony-stale",
+                name = "Confederation",
+                roster = "{}",
+                keyState = "00",
+                genesis = "00",
+                configSeq = 0L,
+                rosterHash = "1".repeat(64),
+                keyStateHash = "2".repeat(64),
+                recoveryPackages = "{}",
+            ),
+        )
+        val routedStore = b.engine.store as RoutedMlsGroupStateStore
+        assertNotNull(runCatching { b.manager.groupManager.adoptGroup(created.routingId, created.group) }.exceptionOrNull())
+        val gen = assertNotNull(routedStore.snapshotRejectedMaterializations()[created.routingId.lowercase()])
+
+        // Simulate concurrent rematerialization after rejection snapshot was captured.
+        b.db.useWriterConnection { conn ->
+            conn.usePrepared("DELETE FROM Confederation WHERE id = '$roomId'") { it.step() }
+        }
+        assertTrue(
+            SiblingRoomMaterializer.materialize(
+                database = b.db,
+                ownerPublicKey = b.owner,
+                routingId = created.routingId,
+                stateBytes = created.group.saveState().encodeTls(),
+            ),
+        )
+        assertNotNull(b.db.chatRoomDao().findChatRoomById(roomId)?.chatRoom?.mlsGroupState)
+
+        val evictionCtx = RoutedMlsGroupStateStore.RejectedEvictionContext(
+            routingId = created.routingId.lowercase(),
+            expectedGeneration = gen,
+        )
+        withContext(evictionCtx) {
+            b.manager.groupManager.removeGroupState(created.routingId)
+        }
+        assertTrue(evictionCtx.foundPersistedRoom)
+        assertNotNull(
+            b.db.chatRoomDao().findChatRoomById(roomId)?.chatRoom?.mlsGroupState,
+            "Stale rejection eviction must never null freshly rematerialized ChatRoom MLS state",
+        )
+        assertNotNull(b.engine.groupFor(created.routingId))
     }
 }
