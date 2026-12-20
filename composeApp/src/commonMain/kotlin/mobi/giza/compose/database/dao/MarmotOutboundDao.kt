@@ -132,24 +132,31 @@ abstract class MarmotOutboundDao(
             supportedComponents = engineManager?.supportedComponents ?: CurrentProfileGroupFactory.SUPPORTED_COMPONENTS,
             leafComponents = { key -> engineManager?.deviceGroups?.ownTagComponents(key).orEmpty() },
         )
-        if (profile == MarmotProfile.CURRENT) {
+        val router = if (profile == MarmotProfile.CURRENT) {
             database.marmotEngine.ensureRestored()
+            database.marmotEngine.deviceGroupRouter
+        } else {
+            null
         }
-        return runWithGateRollbackOnFailure {
-            persistCreatedMlsDirectMessageChatRoom(
-                nostrGroupId = nostrGroupId,
-                userPublicKey = userPublicKey,
-                created = created,
-                name = name,
-                description = description,
-                peerPublicKey = peerPublicKey,
-                peerKeyPackage = peerKeyPackage,
-                relays = relays,
-            )
-        }.also {
-            if (profile == MarmotProfile.CURRENT) {
-                database.marmotEngine.deviceGroupRouter?.onRoomAdmitted(created.routingId, founded = true)
+        val reservation = router?.reservePendingRoomAdmission(created.routingId, founded = true)
+        return try {
+            runWithGateRollbackOnFailure {
+                persistCreatedMlsDirectMessageChatRoom(
+                    nostrGroupId = nostrGroupId,
+                    userPublicKey = userPublicKey,
+                    created = created,
+                    name = name,
+                    description = description,
+                    peerPublicKey = peerPublicKey,
+                    peerKeyPackage = peerKeyPackage,
+                    relays = relays,
+                )
             }
+        } catch (t: Throwable) {
+            router?.releaseReservedRoomAdmissionOnRollback(reservation)
+            throw t
+        }.also {
+            router?.completeReservedRoomAdmission(created.routingId, founded = true)
         }
     }
 
@@ -291,12 +298,21 @@ abstract class MarmotOutboundDao(
         peerPublicKey: HexKey,
         peerKeyPackage: MarmotKeyPackage,
     ) {
-        runWithGateRollbackOnFailure {
-            inviteMemberToChatRoomTx(localChatRoom, peerPublicKey, peerKeyPackage)
+        val router = if (localChatRoom.chatRoom.marmotProfile() == MarmotProfile.CURRENT) {
+            database.marmotEngine.deviceGroupRouter
+        } else {
+            null
         }
-        if (localChatRoom.chatRoom.marmotProfile() == MarmotProfile.CURRENT) {
-            database.marmotEngine.deviceGroupRouter?.onRoomAdmitted(localChatRoom.routingId, founded = true)
+        val reservation = router?.reservePendingRoomAdmission(localChatRoom.routingId, founded = true)
+        try {
+            runWithGateRollbackOnFailure {
+                inviteMemberToChatRoomTx(localChatRoom, peerPublicKey, peerKeyPackage)
+            }
+        } catch (t: Throwable) {
+            router?.releaseReservedRoomAdmissionOnRollback(reservation)
+            throw t
         }
+        router?.completeReservedRoomAdmission(localChatRoom.routingId, founded = true)
     }
 
     @Transaction
@@ -384,11 +400,22 @@ abstract class MarmotOutboundDao(
     suspend fun addMembersToChatRoom(
         localChatRoom: LocalChatRoom,
         peers: List<Pair<HexKey, MarmotKeyPackage>>
-    ): List<HexKey> = runWithGateRollbackOnFailure {
-        addMembersToChatRoomTx(localChatRoom, peers)
-    }.also {
-        if (peers.isNotEmpty() && localChatRoom.chatRoom.marmotProfile() == MarmotProfile.CURRENT) {
-            database.marmotEngine.deviceGroupRouter?.onRoomAdmitted(localChatRoom.routingId, founded = true)
+    ): List<HexKey> {
+        val router = if (peers.isNotEmpty() && localChatRoom.chatRoom.marmotProfile() == MarmotProfile.CURRENT) {
+            database.marmotEngine.deviceGroupRouter
+        } else {
+            null
+        }
+        val reservation = router?.reservePendingRoomAdmission(localChatRoom.routingId, founded = true)
+        return try {
+            runWithGateRollbackOnFailure {
+                addMembersToChatRoomTx(localChatRoom, peers)
+            }
+        } catch (t: Throwable) {
+            router?.releaseReservedRoomAdmissionOnRollback(reservation)
+            throw t
+        }.also {
+            router?.completeReservedRoomAdmission(localChatRoom.routingId, founded = true)
         }
     }
 

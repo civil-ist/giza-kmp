@@ -52,6 +52,7 @@ internal data class PendingCatchupTarget(
     val createdAt: Long,
     val capacityDeferred: Boolean = false,
     val outerAuthenticated: Boolean = false,
+    val appliedInMls: Boolean = false,
 )
 
 internal data class DeviceGroupCatchupState(
@@ -82,8 +83,10 @@ class DeviceGroupStores(
     private val pendingCatchupMutex = Mutex()
     private val pendingRoomAdmissionsMutex = Mutex()
     private val criticalShardByEventId = HashMap<String, String>()
+    private val criticalDuplicateEventIds = HashSet<String>()
     private var criticalShardIndexLoaded = false
     private val admissionShardByRoutingId = HashMap<String, String>()
+    private val admissionDuplicateRoutingIds = HashSet<String>()
     private var admissionShardIndexLoaded = false
 
     internal var maxCriticalOutboxShards: Int = MAX_CRITICAL_OUTBOX_SHARDS
@@ -371,9 +374,13 @@ class DeviceGroupStores(
         }.sortedBy { it.index }
         out += parsedOverflow
         criticalShardByEventId.clear()
+        criticalDuplicateEventIds.clear()
         out.forEach { shard ->
             shard.entries.forEach { entry ->
-                criticalShardByEventId[entry.eventId] = shard.name
+                val prev = criticalShardByEventId.put(entry.eventId, shard.name)
+                if (prev != null && prev != shard.name) {
+                    criticalDuplicateEventIds += entry.eventId
+                }
             }
         }
         criticalShardIndexLoaded = true
@@ -473,6 +480,7 @@ class DeviceGroupStores(
                 }
             }
             criticalShardByEventId.clear()
+            criticalDuplicateEventIds.clear()
             packed.forEach { shard ->
                 shard.entries.forEach { entry ->
                     criticalShardByEventId[entry.eventId] = shard.name
@@ -491,7 +499,7 @@ class DeviceGroupStores(
             }
             val cachedShardName = criticalShardByEventId[eventId]
             val blobDao = database.marmotDeviceGroupBlobDao()
-            if (cachedShardName != null) {
+            if (cachedShardName != null && eventId !in criticalDuplicateEventIds) {
                 val blob = blobDao.get(owner, cachedShardName)
                 if (blob != null) {
                     val entries = decodePendingOutboxEvents(blob.bytes, MAX_CRITICAL_OUTBOX_EVENTS_PER_SHARD)
@@ -633,11 +641,15 @@ class DeviceGroupStores(
         }.sortedBy { it.index }
         out += parsedOverflow
         admissionShardByRoutingId.clear()
+        admissionDuplicateRoutingIds.clear()
         admissionShardCounts.clear()
         out.forEach { shard ->
             admissionShardCounts[shard.index] = shard.entries.size
             shard.entries.forEach { entry ->
-                admissionShardByRoutingId[entry.routingId] = shard.name
+                val prev = admissionShardByRoutingId.put(entry.routingId, shard.name)
+                if (prev != null && prev != shard.name) {
+                    admissionDuplicateRoutingIds += entry.routingId
+                }
             }
         }
         admissionShardIndexLoaded = true
@@ -722,7 +734,7 @@ class DeviceGroupStores(
             }
             val cachedShardName = admissionShardByRoutingId[normalizedId]
             val blobDao = database.marmotDeviceGroupBlobDao()
-            if (cachedShardName != null) {
+            if (cachedShardName != null && normalizedId !in admissionDuplicateRoutingIds) {
                 val shardIndex = if (cachedShardName == PENDING_ROOM_ADMISSIONS) {
                     0
                 } else {
@@ -1027,7 +1039,9 @@ class DeviceGroupStores(
         private const val PENDING_OUTBOX_VERSION_V1 = 1
         private const val PENDING_OUTBOX_VERSION = 2
         private const val PENDING_CATCHUP_SINCE_VERSION_V1 = 1
-        private const val PENDING_CATCHUP_SINCE_VERSION = 3
+        private const val PENDING_CATCHUP_SINCE_VERSION_V2 = 2
+        private const val PENDING_CATCHUP_SINCE_VERSION_V3 = 3
+        private const val PENDING_CATCHUP_SINCE_VERSION = 4
         private const val PENDING_ROOM_ADMISSIONS_VERSION = 1
         private const val RETAINED_EPOCHS_VERSION = 1
         private const val MAX_SNAPSHOT_ITEMS = 4096
@@ -1338,6 +1352,7 @@ class DeviceGroupStores(
                     var tFlags = 0
                     if (target.capacityDeferred) tFlags = tFlags or 1
                     if (target.outerAuthenticated) tFlags = tFlags or 2
+                    if (target.appliedInMls) tFlags = tFlags or 4
                     writer.putUint8(tFlags)
                 }
                 writer.putUint16(state.exhaustedEvents.size)
@@ -1349,6 +1364,7 @@ class DeviceGroupStores(
                     var tFlags = 0
                     if (target.capacityDeferred) tFlags = tFlags or 1
                     if (target.outerAuthenticated) tFlags = tFlags or 2
+                    if (target.appliedInMls) tFlags = tFlags or 4
                     writer.putUint8(tFlags)
                 }
             }
@@ -1361,7 +1377,12 @@ class DeviceGroupStores(
             require(bytes.size <= MAX_SNAPSHOT_BYTES) { "Pending catch-up snapshot exceeds maximum size: ${bytes.size}" }
             val reader = TlsReader(bytes)
             val version = reader.readUint16()
-            require(version == PENDING_CATCHUP_SINCE_VERSION || version == PENDING_CATCHUP_SINCE_VERSION_V1) {
+            require(
+                version == PENDING_CATCHUP_SINCE_VERSION ||
+                    version == PENDING_CATCHUP_SINCE_VERSION_V3 ||
+                    version == PENDING_CATCHUP_SINCE_VERSION_V2 ||
+                    version == PENDING_CATCHUP_SINCE_VERSION_V1,
+            ) {
                 "Unsupported pending catch-up snapshot"
             }
             val count = reader.readUint32().toInt()
@@ -1409,33 +1430,54 @@ class DeviceGroupStores(
                     val activeRequestIds = List(activeCount) {
                         reader.readOpaque2().decodeToString().also { require(it.isNotEmpty()) }
                     }
-                    val unresolvedCount = reader.readUint16()
-                    require(unresolvedCount in 0..MAX_CATCHUP_TRACKED_IDS) { "Invalid unresolved event count: $unresolvedCount" }
-                    val unresolvedEvents = List(unresolvedCount) {
-                        val eventId = reader.readOpaque2().decodeToString().also { require(it.isNotEmpty()) }
-                        val createdAt = reader.readUint64().also { require(it >= 0L) }
-                        val tFlags = reader.readUint8()
-                        require((tFlags and 0xFC) == 0) { "Invalid capacity flag: $tFlags" }
-                        PendingCatchupTarget(
-                            eventId = eventId,
-                            createdAt = createdAt,
-                            capacityDeferred = (tFlags and 1) != 0,
-                            outerAuthenticated = (tFlags and 2) != 0,
-                        )
-                    }
-                    val exhaustedCount = reader.readUint16()
-                    require(exhaustedCount in 0..MAX_CATCHUP_TRACKED_IDS) { "Invalid exhausted event count: $exhaustedCount" }
-                    val exhaustedEvents = List(exhaustedCount) {
-                        val eventId = reader.readOpaque2().decodeToString().also { require(it.isNotEmpty()) }
-                        val createdAt = reader.readUint64().also { require(it >= 0L) }
-                        val tFlags = reader.readUint8()
-                        require((tFlags and 0xFC) == 0) { "Invalid capacity flag: $tFlags" }
-                        PendingCatchupTarget(
-                            eventId = eventId,
-                            createdAt = createdAt,
-                            capacityDeferred = (tFlags and 1) != 0,
-                            outerAuthenticated = (tFlags and 2) != 0,
-                        )
+                    val unresolvedEvents: List<PendingCatchupTarget>
+                    val exhaustedEvents: List<PendingCatchupTarget>
+                    if (version == PENDING_CATCHUP_SINCE_VERSION_V2) {
+                        val blockedCount = reader.readUint16()
+                        require(blockedCount in 0..MAX_CATCHUP_TRACKED_IDS) { "Invalid blocked event count: $blockedCount" }
+                        val inheritedCreatedAt = fallbackSince ?: 0L
+                        unresolvedEvents = List(blockedCount) {
+                            val eventId = reader.readOpaque2().decodeToString().also { require(it.isNotEmpty()) }
+                            PendingCatchupTarget(eventId = eventId, createdAt = inheritedCreatedAt)
+                        }
+                        val exhaustedCount = reader.readUint16()
+                        require(exhaustedCount in 0..MAX_CATCHUP_TRACKED_IDS) { "Invalid exhausted event count: $exhaustedCount" }
+                        exhaustedEvents = List(exhaustedCount) {
+                            val eventId = reader.readOpaque2().decodeToString().also { require(it.isNotEmpty()) }
+                            PendingCatchupTarget(eventId = eventId, createdAt = inheritedCreatedAt)
+                        }
+                    } else {
+                        val allowedMask = if (version == PENDING_CATCHUP_SINCE_VERSION_V3) 0xFC else 0xF8
+                        val unresolvedCount = reader.readUint16()
+                        require(unresolvedCount in 0..MAX_CATCHUP_TRACKED_IDS) { "Invalid unresolved event count: $unresolvedCount" }
+                        unresolvedEvents = List(unresolvedCount) {
+                            val eventId = reader.readOpaque2().decodeToString().also { require(it.isNotEmpty()) }
+                            val createdAt = reader.readUint64().also { require(it >= 0L) }
+                            val tFlags = reader.readUint8()
+                            require((tFlags and allowedMask) == 0) { "Invalid capacity flag: $tFlags" }
+                            PendingCatchupTarget(
+                                eventId = eventId,
+                                createdAt = createdAt,
+                                capacityDeferred = (tFlags and 1) != 0,
+                                outerAuthenticated = (tFlags and 2) != 0,
+                                appliedInMls = (tFlags and 4) != 0,
+                            )
+                        }
+                        val exhaustedCount = reader.readUint16()
+                        require(exhaustedCount in 0..MAX_CATCHUP_TRACKED_IDS) { "Invalid exhausted event count: $exhaustedCount" }
+                        exhaustedEvents = List(exhaustedCount) {
+                            val eventId = reader.readOpaque2().decodeToString().also { require(it.isNotEmpty()) }
+                            val createdAt = reader.readUint64().also { require(it >= 0L) }
+                            val tFlags = reader.readUint8()
+                            require((tFlags and allowedMask) == 0) { "Invalid capacity flag: $tFlags" }
+                            PendingCatchupTarget(
+                                eventId = eventId,
+                                createdAt = createdAt,
+                                capacityDeferred = (tFlags and 1) != 0,
+                                outerAuthenticated = (tFlags and 2) != 0,
+                                appliedInMls = (tFlags and 4) != 0,
+                            )
+                        }
                     }
                     result[groupId] = DeviceGroupCatchupState(
                         groupId = groupId,

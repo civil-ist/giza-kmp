@@ -181,17 +181,32 @@ object MarmotGroupCreation {
         )
         val group = created.group
 
+        val router = if (profile == MarmotProfile.CURRENT) {
+            database.marmotEngine.deviceGroupRouter
+        } else {
+            null
+        }
+        val reservation = router?.reservePendingRoomAdmission(created.routingId, founded = true)
+
         // Keyed on the room id, not MlsGroup's own groupId and not the routing
         // address: they are unrelated 32-byte values, and every inbound path resolves
         // rooms to this one.
-        val localChatRoom = chatRepository.getOrCreateChatRoom(
-            chatRoomId = groupId,
-            activeUserPublicKey = userPublicKey,
-            relayHint = null,
-            defaultSubject = groupName,
-            description = description,
-            mlsGroupState = group.saveState().encodeTls().toHex()
-        ) ?: return Outcome.Failed("Couldn't create the group. Please try again.")
+        val localChatRoom = try {
+            chatRepository.getOrCreateChatRoom(
+                chatRoomId = groupId,
+                activeUserPublicKey = userPublicKey,
+                relayHint = null,
+                defaultSubject = groupName,
+                description = description,
+                mlsGroupState = group.saveState().encodeTls().toHex()
+            )
+        } catch (t: Throwable) {
+            router?.releaseReservedRoomAdmissionOnRollback(reservation)
+            throw t
+        } ?: run {
+            router?.releaseReservedRoomAdmissionOnRollback(reservation)
+            return Outcome.Failed("Couldn't create the group. Please try again.")
+        }
 
         chatRepository.recordMarmotRouting(chatRoomId = groupId, routingId = created.routingId)
 
@@ -230,9 +245,7 @@ object MarmotGroupCreation {
 
         flagAdmins(database, groupId)
 
-        if (profile == MarmotProfile.CURRENT) {
-            database.marmotEngine.deviceGroupRouter?.onRoomAdmitted(created.routingId, founded = true)
-        }
+        router?.completeReservedRoomAdmission(created.routingId, founded = true)
 
         return Outcome.Created(
             room = chatRepository.getChatRoomByIdentifier(groupId) ?: localChatRoom,
