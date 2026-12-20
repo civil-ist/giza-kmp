@@ -364,6 +364,13 @@ class MarmotEngine(
     internal suspend fun <T> withStateTransition(block: suspend () -> T): T =
         withStateTransitionLock { block() }
 
+    internal fun retireForDrain() {
+        lifecycleLock.withLock {
+            active = false
+        }
+        scope.cancel()
+    }
+
     internal fun cancelForWipe() {
         lifecycleLock.withLock {
             active = false
@@ -382,18 +389,15 @@ class MarmotEngine(
                 null
             }
         }
-        try {
-            scope.coroutineContext[Job]?.cancelAndJoin()
-            waitForPublishes?.await()
-            restoreMutex.withLock {}
-            postRestoreMutex.withLock {}
-            sideEffectsMutex.withLock {}
-            stateTransitionMutex.withLock {}
-            initializedRouter?.awaitIdle()
-        } finally {
-            lifecycleLock.withLock {
-                drainStorageOpen = false
-            }
+        scope.coroutineContext[Job]?.cancelAndJoin()
+        waitForPublishes?.await()
+        restoreMutex.withLock {}
+        postRestoreMutex.withLock {}
+        sideEffectsMutex.withLock {}
+        stateTransitionMutex.withLock {}
+        initializedRouter?.awaitIdle()
+        lifecycleLock.withLock {
+            drainStorageOpen = false
         }
     }
 

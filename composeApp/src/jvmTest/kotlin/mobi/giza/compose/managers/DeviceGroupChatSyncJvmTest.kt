@@ -35,8 +35,11 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Instant
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -59,9 +62,11 @@ import mobi.giza.compose.database.model.MarmotRouting
 import mobi.giza.compose.database.model.NostrEvent
 import mobi.giza.compose.database.model.Participant
 import mobi.giza.compose.database.model.Profile
+import mobi.giza.compose.database.model.SynchronizeNostrEventRequest
 import mobi.giza.compose.database.model.types.DkgRitualStage
 import mobi.giza.compose.database.repository.DatabaseChatRepository
 import mobi.giza.compose.database.repository.DatabaseMarmotRepository
+import mobi.giza.compose.database.repository.DatabaseNostrRepository
 import mobi.giza.compose.extensions.toHex
 import mobi.giza.compose.nostr.MarmotProfile
 import mobi.giza.compose.nostr.dkg.DkgRitualEvents
@@ -90,6 +95,7 @@ class DeviceGroupChatSyncJvmTest {
         val keys: KeyPair,
         var now: Long = TimeUtils.now(),
         val dbDir: File? = null,
+        val maxCriticalOutboxShards: Int = DeviceGroupStores.MAX_CRITICAL_OUTBOX_SHARDS,
     ) {
         var db: GizaDatabase = openDb()
             private set
@@ -111,6 +117,8 @@ class DeviceGroupChatSyncJvmTest {
             private set
         lateinit var marmotRepository: DatabaseMarmotRepository
             private set
+        lateinit var nostrRepository: DatabaseNostrRepository
+            private set
 
         init {
             wire(db)
@@ -131,7 +139,9 @@ class DeviceGroupChatSyncJvmTest {
 
         private fun wire(database: GizaDatabase) {
             var activeCheck: () -> Boolean = { true }
-            val createdStores = DeviceGroupStores(database, owner) { activeCheck() }
+            val createdStores = DeviceGroupStores(database, owner) { activeCheck() }.also {
+                it.maxCriticalOutboxShards = maxCriticalOutboxShards
+            }
             stores = createdStores
             database.prepareMarmotEngineForIdentity(
                 deviceGroupOwner = owner,
@@ -169,6 +179,7 @@ class DeviceGroupChatSyncJvmTest {
             router = checkNotNull(engine.deviceGroupRouter)
             chatRepository = DatabaseChatRepository(database, CoroutineScope(Dispatchers.Default))
             marmotRepository = DatabaseMarmotRepository(database, CoroutineScope(Dispatchers.Default))
+            nostrRepository = DatabaseNostrRepository(database, CoroutineScope(Dispatchers.Default))
         }
 
         suspend fun boot() {
@@ -1163,7 +1174,7 @@ class DeviceGroupChatSyncJvmTest {
 
             val account = KeyPair()
             val a = DeviceNode(account)
-            val b = DeviceNode(account, dbDir = bDir)
+            val b = DeviceNode(account, dbDir = bDir, maxCriticalOutboxShards = 1)
             a.boot()
             b.boot()
             pairAndLink(a, b)
@@ -1488,5 +1499,458 @@ class DeviceGroupChatSyncJvmTest {
         assertNotNull(published)
         assertTrue(normalizedRoomRelay in published.second)
         assertTrue(b.stores.loadPendingCriticalOutboxEvents().isEmpty())
+    }
+
+    @Test
+    fun unauthenticatedSpamCannotFillDeferredQueueAndFailuresRetainDeferredEntries() = runBlocking<Unit> {
+        val account = KeyPair()
+        val a = DeviceNode(account)
+        val b = DeviceNode(account, maxCriticalOutboxShards = 1)
+        a.boot()
+        b.boot()
+        pairAndLink(a, b)
+
+        val bAfterLink = b.acked.size
+        b.router.tick()
+        exchangeDeviceTraffic(b, a, bAfterLink)
+
+        val carol = KeyPair()
+        val carolNode = DeviceNode(carol)
+        carolNode.boot()
+        val (accountKpEvent, accountKpBundle) = currentProfileKeyPackageEventFor(account)
+        val accountKp = seedPeerProfileAndKeyPackage(carolNode, a.owner, accountKpEvent to accountKpBundle)
+        val aBeforeRoom = a.acked.size
+        carolNode.db.marmotOutboundDao().createMlsDirectMessageChatRoom(
+            name = "Deferred Auth Room",
+            creator = carol,
+            peerPublicKey = a.owner,
+            peerKeyPackage = accountKp,
+            relays = listOf("wss://relay.invalid"),
+        )
+        val welcomePayload = carolNode.db.giftWrapPayloadDao().getByKinds(listOf(444)).last()
+        val (_, routingId) = a.manager.groupManager.processWelcome(
+            Base64.decode(welcomePayload.content),
+            accountKpBundle,
+        )
+        a.router.onRoomAdmitted(routingId, founded = false)
+        a.router.tick()
+        exchangeDeviceTraffic(a, b, aBeforeRoom)
+        assertNotNull(b.engine.groupFor(routingId))
+
+        val deviceGroupId = assertNotNull(b.manager.deviceGroups!!.deviceGroupNostrId())
+        val signer = NostrSignerInternal(account)
+
+        // Fill critical outbox on shard 1 so inbound device-group events take the deferral path.
+        b.allowAck = false
+        val criticalFill = (1..DeviceGroupStores.MAX_CRITICAL_OUTBOX_EVENTS_PER_SHARD).map { idx ->
+            val ev = signer.sign<GroupEvent>(
+                createdAt = b.now + 100L + idx,
+                kind = GroupEvent.KIND,
+                tags = arrayOf(arrayOf("h", routingId)),
+                content = "crit-$idx",
+            )
+            PendingDeviceGroupEvent(ev.id, routingId, ev.toJson())
+        }
+        b.stores.enqueuePendingCriticalOutboxEvents(criticalFill)
+
+        // 130 forged events carrying the device group's public h-tag must NOT enter deferred queue,
+        // generic NostrEvent storage, or get marked "processed".
+        val spammer = NostrSignerInternal(KeyPair())
+        repeat(130) { idx ->
+            val forged = spammer.sign<GroupEvent>(
+                createdAt = b.now + 1000L + idx,
+                kind = GroupEvent.KIND,
+                tags = arrayOf(arrayOf("h", deviceGroupId)),
+                content = "Zm9yZ2VkLXNwYW0t$idx",
+            )
+            assertEquals(
+                DeviceGroupRouter.GroupEventIngressResult.RETRY_LATER,
+                b.router.onGroupEventIngress(forged),
+            )
+            if (idx == 0) {
+                val syncReq = SynchronizeNostrEventRequest(
+                    purpose = "spam-check",
+                    relayURL = "wss://relay.invalid",
+                    level = 0,
+                    synchronizationFilters = emptyArray(),
+                )
+                b.db.synchronizeNostrEventRequestDao().upsert(syncReq)
+                val nostrEv = NostrEvent(
+                    id = forged.id,
+                    content = forged.content,
+                    kind = GroupEvent.KIND,
+                    tags = forged.tags,
+                    createdAt = Instant.fromEpochSeconds(forged.createdAt),
+                    sig = forged.sig,
+                    pubKey = forged.pubKey,
+                )
+                b.nostrRepository.saveNostrEvent(
+                    nostrEvent = nostrEv,
+                    synchronizeNostrEventRequest = syncReq,
+                    synchronizationRelayURLs = listOf("wss://relay.invalid"),
+                    activeKeyPair = account,
+                )
+                assertNull(b.db.nostrEventDao().getNostrEventById(forged.id))
+                assertEquals(
+                    "pending",
+                    b.db.synchronizeNostrEventRequestDao().getAll().firstOrNull { it.id == syncReq.id }?.status,
+                )
+            }
+        }
+        assertTrue(b.stores.loadDeferredGroupEvents().isEmpty())
+
+        // Real authenticated decline arrives under backpressure -> accepted into durable deferred queue.
+        val aBeforeLeave = a.acked.size
+        a.router.beforeRoomLeave(routingId)
+        val declineEvent = a.acked.drop(aBeforeLeave).filterIsInstance<GroupEvent>().first { ev ->
+            ev.tags.any { tag -> tag.firstOrNull() == "h" && tag.getOrNull(1) == deviceGroupId }
+        }
+        assertEquals(
+            DeviceGroupRouter.GroupEventIngressResult.HANDLED,
+            b.router.onGroupEventIngress(declineEvent),
+        )
+        assertTrue(b.stores.loadDeferredGroupEvents().any { it.eventId == declineEvent.id })
+
+        // Free space, but simulate critical-outbox persistence failure during replay: deferred record stays intact.
+        b.allowAck = true
+        b.router.beforeCriticalOutboxPersistHookForTest = {
+            throw IllegalStateException("simulated persist failure")
+        }
+        b.router.tick()
+        assertTrue(
+            b.stores.loadDeferredGroupEvents().any { it.eventId == declineEvent.id },
+            "Deferred record must stay intact when critical outbox persistence fails",
+        )
+
+        // Heal persistence and tick: replay completes and clears deferred entry cleanly.
+        b.router.beforeCriticalOutboxPersistHookForTest = null
+        b.router.tick()
+        assertNull(b.manager.groupManager.getGroup(routingId))
+        assertTrue(b.stores.loadDeferredGroupEvents().isEmpty())
+
+        // Deferred queue overflow on authenticated event returns RETRY_LATER cleanly without throwing.
+        b.allowAck = false
+        val reFill = (1..DeviceGroupStores.MAX_CRITICAL_OUTBOX_EVENTS_PER_SHARD).map { idx ->
+            val ev = signer.sign<GroupEvent>(
+                createdAt = b.now + 2000L + idx,
+                kind = GroupEvent.KIND,
+                tags = arrayOf(arrayOf("h", routingId)),
+                content = "crit2-$idx",
+            )
+            PendingDeviceGroupEvent(ev.id, routingId, ev.toJson())
+        }
+        b.stores.enqueuePendingCriticalOutboxEvents(reFill)
+        repeat(DeviceGroupStores.MAX_DEFERRED_GROUP_EVENTS) { idx ->
+            val dummy = signer.sign<GroupEvent>(
+                createdAt = b.now + 3000L + idx,
+                kind = GroupEvent.KIND,
+                tags = arrayOf(arrayOf("h", deviceGroupId)),
+                content = "deferred-slot-$idx",
+            )
+            assertTrue(
+                b.stores.tryEnqueueDeferredGroupEvent(
+                    PendingDeviceGroupEvent(dummy.id, deviceGroupId, dummy.toJson()),
+                ),
+            )
+        }
+        assertEquals(DeviceGroupStores.MAX_DEFERRED_GROUP_EVENTS, b.stores.loadDeferredGroupEvents().size)
+        assertEquals(
+            DeviceGroupRouter.GroupEventIngressResult.RETRY_LATER,
+            b.router.onGroupEventIngress(declineEvent),
+        )
+    }
+
+    @Test
+    fun capacitySkippedRoomAdmissionPersistsAcrossColdRestartAndReplaysOnTickAndLeave() = runBlocking<Unit> {
+        val bDir = tempFolder.newFolder("pending-admit-b")
+        JvmKeyStore.lock()
+        JvmKeyStore.unlock("phase3a-test".toCharArray(), bDir)
+
+        val account = KeyPair()
+        val a = DeviceNode(account)
+        val b = DeviceNode(account, dbDir = bDir, maxCriticalOutboxShards = 1)
+        a.boot()
+        b.boot()
+        pairAndLink(a, b)
+
+        val bAfterLink = b.acked.size
+        b.router.tick()
+        exchangeDeviceTraffic(b, a, bAfterLink)
+
+        val room1 = MarmotGroupFactory.create(
+            creator = account,
+            roomId = "c".repeat(64),
+            name = "Skipped Admission Room 1",
+            description = null,
+            adminPublicKeys = listOf(b.owner),
+            relays = listOf("wss://relay.invalid"),
+            profile = MarmotProfile.CURRENT,
+        )
+        b.manager.groupManager.adoptGroup(room1.routingId, room1.group)
+
+        val signer = NostrSignerInternal(account)
+        b.allowAck = false
+        val fullCritical = (1..DeviceGroupStores.MAX_CRITICAL_OUTBOX_EVENTS_PER_SHARD).map { idx ->
+            val ev = signer.sign<GroupEvent>(
+                createdAt = b.now + 500L + idx,
+                kind = GroupEvent.KIND,
+                tags = arrayOf(arrayOf("h", room1.routingId)),
+                content = "full-$idx",
+            )
+            PendingDeviceGroupEvent(ev.id, room1.routingId, ev.toJson())
+        }
+        b.stores.enqueuePendingCriticalOutboxEvents(fullCritical)
+
+        // onRoomAdmitted skipped due to capacity -> persists across cold restart and blocks beforeRoomLeave.
+        b.router.onRoomAdmitted(room1.routingId, founded = false)
+        assertTrue(b.stores.loadPendingRoomAdmissions().any { it.routingId == room1.routingId.lowercase() })
+
+        b.coldRestart()
+        assertTrue(b.stores.loadPendingRoomAdmissions().any { it.routingId == room1.routingId.lowercase() })
+        assertNotNull(runCatching { b.router.beforeRoomLeave(room1.routingId) }.exceptionOrNull())
+
+        // Once capacity recovers, tick() replays pending admission and sets invitation generation so leave emits.
+        b.allowAck = true
+        b.router.tick()
+        assertTrue(b.stores.loadPendingRoomAdmissions().isEmpty())
+        val mlsId1 = room1.group.groupId.toHexKey()
+        assertNotNull(b.stores.accountSync.load()?.generations?.get(mlsId1))
+
+        val bBeforeLeave1 = b.acked.size
+        b.router.beforeRoomLeave(room1.routingId)
+        val deviceGroupId = assertNotNull(b.manager.deviceGroups!!.deviceGroupNostrId())
+        assertTrue(
+            b.acked.drop(bBeforeLeave1).filterIsInstance<GroupEvent>().any { ev ->
+                ev.tags.any { tag -> tag.firstOrNull() == "h" && tag.getOrNull(1) == deviceGroupId }
+            },
+        )
+    }
+
+    @Test
+    fun shardedCriticalOutboxHandles260EntriesAnd260ActiveRoomsAcrossRestart() = runBlocking<Unit> {
+        val bDir = tempFolder.newFolder("sharded-crit-b")
+        JvmKeyStore.lock()
+        JvmKeyStore.unlock("phase3a-test".toCharArray(), bDir)
+
+        val account = KeyPair()
+        val a = DeviceNode(account)
+        val b = DeviceNode(account, dbDir = bDir)
+        a.boot()
+        b.boot()
+        pairAndLink(a, b)
+
+        val bAfterLink = b.acked.size
+        b.router.tick()
+        exchangeDeviceTraffic(b, a, bAfterLink)
+
+        val carol = KeyPair()
+        val carolNode = DeviceNode(carol)
+        carolNode.boot()
+        val (accountKpEvent, accountKpBundle) = currentProfileKeyPackageEventFor(account)
+        val accountKp = seedPeerProfileAndKeyPackage(carolNode, a.owner, accountKpEvent to accountKpBundle)
+        val aBeforeRoom = a.acked.size
+        carolNode.db.marmotOutboundDao().createMlsDirectMessageChatRoom(
+            name = "Shared Chat Under 260 Rooms",
+            creator = carol,
+            peerPublicKey = a.owner,
+            peerKeyPackage = accountKp,
+            relays = listOf("wss://relay.invalid"),
+        )
+        val welcomePayload = carolNode.db.giftWrapPayloadDao().getByKinds(listOf(444)).last()
+        val (_, targetRoutingId) = a.manager.groupManager.processWelcome(
+            Base64.decode(welcomePayload.content),
+            accountKpBundle,
+        )
+        a.router.onRoomAdmitted(targetRoutingId, founded = false)
+        a.router.tick()
+        exchangeDeviceTraffic(a, b, aBeforeRoom)
+        assertNotNull(b.engine.groupFor(targetRoutingId))
+
+        // Adopt 260 additional ordinary rooms and enqueue 260 critical outbox events (spanning 2 shards).
+        repeat(260) { idx ->
+            val roomId = idx.toString(16).padStart(64, '0')
+            val extra = MarmotGroupFactory.create(
+                creator = account,
+                roomId = roomId,
+                name = "Ordinary Room $idx",
+                description = null,
+                adminPublicKeys = listOf(b.owner),
+                relays = listOf("wss://relay.invalid"),
+                profile = MarmotProfile.CURRENT,
+            )
+            b.manager.groupManager.adoptGroup(extra.routingId, extra.group)
+        }
+        val signer = NostrSignerInternal(account)
+        b.allowAck = false
+        val manyCritical = (1..260).map { idx ->
+            val ev = signer.sign<GroupEvent>(
+                createdAt = b.now + 700L + idx,
+                kind = GroupEvent.KIND,
+                tags = arrayOf(arrayOf("h", targetRoutingId)),
+                content = "shard-crit-$idx",
+            )
+            PendingDeviceGroupEvent(ev.id, targetRoutingId, ev.toJson())
+        }
+        b.stores.enqueuePendingCriticalOutboxEvents(manyCritical)
+        assertEquals(260, b.stores.pendingCriticalOutboxCount())
+        assertNotNull(
+            b.db.marmotDeviceGroupBlobDao().get(b.owner, "pending_critical_outbox_events:0001"),
+            "Overflow shard blob :0001 must be persisted beyond 256 critical items",
+        )
+
+        // Cold restart runs preflightRecovery across shard 0 + shard :0001.
+        b.coldRestart()
+        assertEquals(260, b.stores.pendingCriticalOutboxCount())
+
+        // Even with 260 rooms and shard 0 full, inbound device-group decline processes immediately (no 253-room deadlock).
+        val deviceGroupId = assertNotNull(b.manager.deviceGroups!!.deviceGroupNostrId())
+        val aBeforeLeave = a.acked.size
+        a.router.beforeRoomLeave(targetRoutingId)
+        val declineEvent = a.acked.drop(aBeforeLeave).filterIsInstance<GroupEvent>().first { ev ->
+            ev.tags.any { tag -> tag.firstOrNull() == "h" && tag.getOrNull(1) == deviceGroupId }
+        }
+        assertEquals(
+            DeviceGroupRouter.GroupEventIngressResult.HANDLED,
+            b.router.onGroupEventIngress(declineEvent),
+        )
+        assertTrue(b.stores.loadDeferredGroupEvents().isEmpty())
+
+        b.allowAck = true
+        b.router.tick()
+        assertTrue(b.stores.loadPendingCriticalOutboxEvents().isEmpty())
+        assertNull(b.db.marmotDeviceGroupBlobDao().get(b.owner, "pending_critical_outbox_events"))
+        assertNull(b.db.marmotDeviceGroupBlobDao().get(b.owner, "pending_critical_outbox_events:0001"))
+    }
+
+    @Test
+    fun productionIdentityRetirementPreservesInFlightDrainWriteEvenAfterCanceledDrainRetry() = runBlocking<Unit> {
+        val bDir = tempFolder.newFolder("prod-retire-drain-b")
+        JvmKeyStore.lock()
+        JvmKeyStore.unlock("phase3a-test".toCharArray(), bDir)
+
+        val account = KeyPair()
+        val a = DeviceNode(account)
+        val b = DeviceNode(account, dbDir = bDir)
+        a.boot()
+        b.boot()
+        pairAndLink(a, b)
+
+        val bAfterLink = b.acked.size
+        b.router.tick()
+        exchangeDeviceTraffic(b, a, bAfterLink)
+
+        val carol = KeyPair()
+        val carolNode = DeviceNode(carol)
+        carolNode.boot()
+        val (accountKpEvent, accountKpBundle) = currentProfileKeyPackageEventFor(account)
+        val accountKp = seedPeerProfileAndKeyPackage(carolNode, a.owner, accountKpEvent to accountKpBundle)
+        val aBeforeRoom = a.acked.size
+        carolNode.db.marmotOutboundDao().createMlsDirectMessageChatRoom(
+            name = "Production Retirement Room",
+            creator = carol,
+            peerPublicKey = a.owner,
+            peerKeyPackage = accountKp,
+            relays = listOf("wss://relay.invalid"),
+        )
+        val welcomePayload = carolNode.db.giftWrapPayloadDao().getByKinds(listOf(444)).last()
+        val (_, routingId) = a.manager.groupManager.processWelcome(
+            Base64.decode(welcomePayload.content),
+            accountKpBundle,
+        )
+        a.router.onRoomAdmitted(routingId, founded = false)
+        a.router.tick()
+        exchangeDeviceTraffic(a, b, aBeforeRoom)
+        assertNotNull(b.engine.groupFor(routingId))
+
+        b.allowAck = false
+        val deviceGroupId = assertNotNull(b.manager.deviceGroups!!.deviceGroupNostrId())
+        val aBeforeLeave = a.acked.size
+        a.router.beforeRoomLeave(routingId)
+        val declineEvent = a.acked.drop(aBeforeLeave).filterIsInstance<GroupEvent>().first { ev ->
+            ev.tags.any { tag -> tag.firstOrNull() == "h" && tag.getOrNull(1) == deviceGroupId }
+        }
+
+        val oldEngine = b.engine
+        val hookEntered = CompletableDeferred<Unit>()
+        val releaseHook = CompletableDeferred<Unit>()
+        b.router.beforeCriticalOutboxPersistHookForTest = {
+            hookEntered.complete(Unit)
+            releaseHook.await()
+        }
+
+        val ingressJob = launch(Dispatchers.Default) {
+            b.router.onGroupEventIngress(declineEvent)
+        }
+        hookEntered.await()
+
+        // Production slot swap calls retireForDrain(), NOT cancelForWipe().
+        b.db.prepareMarmotEngineForIdentity(deviceGroupOwner = null, identityToken = null, factory = null)
+        assertFalse(oldEngine.isActive)
+
+        // First drainRetiredEngines() is canceled while blocked on router.mutex -> retired engine is re-queued
+        // and drainStorageOpen must STAY open.
+        val firstDrain = launch(Dispatchers.Default) { b.db.drainRetiredEngines() }
+        delay(50)
+        firstDrain.cancelAndJoin()
+
+        val secondDrain = launch(Dispatchers.Default) { b.db.drainRetiredEngines() }
+        releaseHook.complete(Unit)
+        ingressJob.join()
+        secondDrain.join()
+        b.router.beforeCriticalOutboxPersistHookForTest = null
+
+        // In-flight critical outbox write survived production retirement + canceled drain retry!
+        val checkStores = DeviceGroupStores(b.db, b.owner)
+        val saved = checkStores.loadPendingCriticalOutboxEvents()
+        assertTrue(saved.any { it.nostrGroupId.equals(routingId, ignoreCase = true) })
+
+        // Writes after completed drainRetiredEngines() must remain fail-closed.
+        assertNotNull(
+            runCatching { b.stores.enqueuePendingCriticalOutboxEvents(saved, allowDuringDrain = true) }
+                .exceptionOrNull(),
+        )
+    }
+
+    @Test
+    fun regularOutboxByteBackpressureEnforcesByteCeilingWellBelow128Count() = runBlocking<Unit> {
+        val account = KeyPair()
+        val a = DeviceNode(account)
+        val b = DeviceNode(account)
+        a.boot()
+        b.boot()
+        pairAndLink(a, b)
+
+        val deviceGroupId = assertNotNull(b.manager.deviceGroups!!.deviceGroupNostrId())
+        val signer = NostrSignerInternal(account)
+        b.allowAck = false
+        // Two ~2.09 MB entries stay far below 128 items but leave <16 KiB of the 4 MiB snapshot budget.
+        val big1 = signer.sign<GroupEvent>(
+            createdAt = b.now + 800L,
+            kind = GroupEvent.KIND,
+            tags = arrayOf(arrayOf("h", deviceGroupId)),
+            content = "a".repeat(2_090_000),
+        )
+        val big2 = signer.sign<GroupEvent>(
+            createdAt = b.now + 801L,
+            kind = GroupEvent.KIND,
+            tags = arrayOf(arrayOf("h", deviceGroupId)),
+            content = "b".repeat(2_090_000),
+        )
+        b.stores.enqueuePendingOutboxEvents(
+            listOf(
+                PendingDeviceGroupEvent(big1.id, deviceGroupId, big1.toJson()),
+                PendingDeviceGroupEvent(big2.id, deviceGroupId, big2.toJson()),
+            ),
+        )
+        assertEquals(2, b.stores.pendingOutboxCount())
+
+        // Advance past retag interval so tick() would enqueue new regular traffic if not byte-backpressured.
+        b.now += 7 * 60 * 60L
+        b.router.tick()
+        assertEquals(
+            listOf(big1.id, big2.id),
+            b.stores.loadPendingOutboxEvents().map { it.eventId },
+            "Regular outbox byte backpressure must stop queueing new regular events once 4 MiB headroom is tight",
+        )
     }
 }

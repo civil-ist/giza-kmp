@@ -751,7 +751,7 @@ abstract class GizaDatabase: RoomDatabase() {
                     ),
                 )
             ) {
-                current.engine?.cancelForWipe()
+                nextRetired.forEach { it.cancelForWipe() }
                 return
             }
         }
@@ -870,7 +870,7 @@ abstract class GizaDatabase: RoomDatabase() {
                     ),
                 )
             ) {
-                current.engine?.cancelForWipe()
+                current.engine?.retireForDrain()
                 return
             }
         }

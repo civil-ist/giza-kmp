@@ -71,6 +71,7 @@ import mobi.giza.compose.ExperimentalFeatures
 import mobi.giza.compose.database.dao.MarmotOutboundDao
 import mobi.giza.compose.database.dao.StoreNostrEventOutcome
 import mobi.giza.compose.managers.ChillDkgRitualManager
+import mobi.giza.compose.managers.DeviceGroupRouter
 import mobi.giza.compose.managers.DeviceGroupRoutingGuard
 import mobi.giza.compose.managers.ConfederationActor
 import mobi.giza.compose.managers.ConfederationRitualManager
@@ -1623,8 +1624,13 @@ class DatabaseNostrRepository(
     }
 
     /** Hidden pairing and device-group traffic never enters generic Nostr or chat indexing. */
-    private suspend fun routeDeviceGroupEvent(nostrEvent: NostrEvent, activeKeyPair: KeyPair): Boolean {
-        if (nostrEvent.kind != GroupEvent.KIND && nostrEvent.kind != GiftWrapEvent.KIND) return false
+    private suspend fun routeDeviceGroupEvent(
+        nostrEvent: NostrEvent,
+        activeKeyPair: KeyPair,
+    ): DeviceGroupRouter.GroupEventIngressResult {
+        if (nostrEvent.kind != GroupEvent.KIND && nostrEvent.kind != GiftWrapEvent.KIND) {
+            return DeviceGroupRouter.GroupEventIngressResult.NOT_DEVICE_GROUP
+        }
         val owner = activeKeyPair.pubKey.toHexKey()
         val groupEvent = if (nostrEvent.kind == GroupEvent.KIND) nostrEvent.toGroupEvent(owner) else null
         val wrap = if (nostrEvent.kind == GiftWrapEvent.KIND) {
@@ -1641,8 +1647,10 @@ class DatabaseNostrRepository(
         }
         val groupId = groupEvent?.groupId()
         if (database.deviceGroupOwner != owner) {
-            if (!DeviceGroupRoutingGuard.hasHiddenState(database, owner)) return false
-            return when {
+            if (!DeviceGroupRoutingGuard.hasHiddenState(database, owner)) {
+                return DeviceGroupRouter.GroupEventIngressResult.NOT_DEVICE_GROUP
+            }
+            val matchesHidden = when {
                 groupId != null -> DeviceGroupRoutingGuard.isHiddenGroup(database, owner, groupId)
                 wrap != null -> {
                     val wrapSigner = signerOf(activeKeyPair) ?: activeKeyPair.privKey?.let { NostrSignerInternal(activeKeyPair) }
@@ -1650,12 +1658,24 @@ class DatabaseNostrRepository(
                 }
                 else -> false
             }
+            return if (matchesHidden) {
+                DeviceGroupRouter.GroupEventIngressResult.HANDLED
+            } else {
+                DeviceGroupRouter.GroupEventIngressResult.NOT_DEVICE_GROUP
+            }
         }
-        val router = database.marmotEngine.deviceGroupRouter ?: return false
+        val router = database.marmotEngine.deviceGroupRouter
+            ?: return DeviceGroupRouter.GroupEventIngressResult.NOT_DEVICE_GROUP
         return when {
-            groupEvent != null -> router.onGroupEvent(groupEvent)
-            wrap != null -> router.onGiftWrap(wrap)
-            else -> false
+            groupEvent != null -> router.onGroupEventIngress(groupEvent)
+            wrap != null -> {
+                if (router.onGiftWrap(wrap)) {
+                    DeviceGroupRouter.GroupEventIngressResult.HANDLED
+                } else {
+                    DeviceGroupRouter.GroupEventIngressResult.NOT_DEVICE_GROUP
+                }
+            }
+            else -> DeviceGroupRouter.GroupEventIngressResult.NOT_DEVICE_GROUP
         }
     }
 
@@ -1665,11 +1685,15 @@ class DatabaseNostrRepository(
         synchronizationRelayURLs: List<String>,
         activeKeyPair: KeyPair,
     ) {
-        if (routeDeviceGroupEvent(nostrEvent, activeKeyPair)) {
-            database.synchronizeNostrEventRequestDao().upsert(
-                synchronizeNostrEventRequest.copy(nostrEventId = nostrEvent.id, status = "processed"),
-            )
-            return
+        when (routeDeviceGroupEvent(nostrEvent, activeKeyPair)) {
+            DeviceGroupRouter.GroupEventIngressResult.HANDLED -> {
+                database.synchronizeNostrEventRequestDao().upsert(
+                    synchronizeNostrEventRequest.copy(nostrEventId = nostrEvent.id, status = "processed"),
+                )
+                return
+            }
+            DeviceGroupRouter.GroupEventIngressResult.RETRY_LATER -> return
+            DeviceGroupRouter.GroupEventIngressResult.NOT_DEVICE_GROUP -> Unit
         }
         val hostKeySeed = hostKeySeedOf(activeKeyPair)
         val signer = signerOf(activeKeyPair)
@@ -1733,9 +1757,13 @@ class DatabaseNostrRepository(
         synchronizationRelayURLs: List<String>,
         activeKeyPair: KeyPair
     ) {
-        if (routeDeviceGroupEvent(nostrEvent, activeKeyPair)) {
-            database.negentropySynchronizeRequestDao().upsert(negentropySynchronizeRequest.copy(status = "processed"))
-            return
+        when (routeDeviceGroupEvent(nostrEvent, activeKeyPair)) {
+            DeviceGroupRouter.GroupEventIngressResult.HANDLED -> {
+                database.negentropySynchronizeRequestDao().upsert(negentropySynchronizeRequest.copy(status = "processed"))
+                return
+            }
+            DeviceGroupRouter.GroupEventIngressResult.RETRY_LATER -> return
+            DeviceGroupRouter.GroupEventIngressResult.NOT_DEVICE_GROUP -> Unit
         }
         val hostKeySeed = hostKeySeedOf(activeKeyPair)
         val signer = signerOf(activeKeyPair)
@@ -1802,7 +1830,7 @@ class DatabaseNostrRepository(
         level: Int,
         activeKeyPair: KeyPair
     ) {
-        if (routeDeviceGroupEvent(nostrEvent, activeKeyPair)) return
+        if (routeDeviceGroupEvent(nostrEvent, activeKeyPair) != DeviceGroupRouter.GroupEventIngressResult.NOT_DEVICE_GROUP) return
         val hostKeySeed = hostKeySeedOf(activeKeyPair)
         val signer = signerOf(activeKeyPair)
         var storeOutcome = StoreNostrEventOutcome()
