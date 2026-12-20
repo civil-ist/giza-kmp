@@ -107,6 +107,7 @@ class DeviceGroupRouter(
         val result: MarmotIngestResult,
         val retryable: Boolean,
         val transientStorageOrMls: Boolean,
+        val outerAuthenticated: Boolean,
     )
 
     internal var readStateHookForTest: (suspend () -> Unit)? = null
@@ -879,15 +880,30 @@ class DeviceGroupRouter(
     /** Records invitation generation when this device creates or joins an ordinary room. */
     suspend fun onRoomAdmitted(routingId: HexKey, founded: Boolean) {
         if (!engine.isActive) return
-        // Record the admission obligation durably before ensureRestored/groupFor or onChatAdmitted
-        // so crashes or transient preparation errors never drop the room from device sync.
-        var admissionTracked = false
+        // Fast path when already restored and recorded with no pending obligation: zero writes.
+        val alreadyRecordedCleanly = mutex.withLock {
+            if (!engine.isActive) return@withLock true
+            manager.groupManager.getGroup(routingId) != null &&
+                isRoomAdmissionAlreadyRecordedLocked(routingId, founded) &&
+                !hasPendingRoomAdmissionLocked(routingId)
+        }
+        if (alreadyRecordedCleanly) return
+
+        // Reserve durable admission BEFORE ensureRestored/groupFor or onChatAdmitted when stores
+        // exist; fail closed rather than relying on an unpersisted in-memory marker.
         mutex.withLock {
             if (!engine.isActive) return@withLock
-            recordPendingRoomAdmissionLocked(routingId, founded, allowDuringDrain = true)
-            admissionTracked = true
+            if (manager.groupManager.getGroup(routingId) != null &&
+                isRoomAdmissionAlreadyRecordedLocked(routingId, founded)
+            ) {
+                clearPendingRoomAdmissionLocked(routingId, allowDuringDrain = true)
+                return@withLock
+            }
+            val durablyRecorded = recordPendingRoomAdmissionLocked(routingId, founded, allowDuringDrain = true)
+            if (deviceStores != null && !durablyRecorded) {
+                throw IllegalStateException("Pending device-group room admission storage unavailable or full for $routingId")
+            }
         }
-        if (!admissionTracked) return
         runCatching {
             beforeRoomAdmittedPrepareHookForTest?.invoke()
             engine.ensureRestored()
@@ -927,7 +943,10 @@ class DeviceGroupRouter(
                 }
             }
             if (!cleared) {
-                recordPendingRoomAdmissionLocked(routingId, founded, allowDuringDrain = true)
+                val retained = recordPendingRoomAdmissionLocked(routingId, founded, allowDuringDrain = true)
+                if (deviceStores != null && !retained) {
+                    logger.w("Durable retention of pending room admission failed after step error for $routingId")
+                }
             }
             runStepLocked("onRoomAdmitted.flush") {
                 flushPendingOutboxLocked()
@@ -1070,6 +1089,7 @@ class DeviceGroupRouter(
                     eventCreatedAt = event.createdAt,
                     now = now,
                     countsAsAttemptFailure = false,
+                    outerAuthenticated = false,
                     allowDuringDrain = true,
                 )
                 refreshSnapshotLocked()
@@ -1083,6 +1103,7 @@ class DeviceGroupRouter(
                     eventCreatedAt = event.createdAt,
                     now = now,
                     countsAsAttemptFailure = outcome.transientStorageOrMls,
+                    outerAuthenticated = outcome.outerAuthenticated,
                     allowDuringDrain = true,
                 )
                 refreshSnapshotLocked()
@@ -1092,7 +1113,8 @@ class DeviceGroupRouter(
             val acceptedEvent = outcome.result is MarmotIngestResult.Commit ||
                 outcome.result is MarmotIngestResult.ProposalStaged ||
                 outcome.result is MarmotIngestResult.Message ||
-                (outcome.result is MarmotIngestResult.Ignored && outcome.result.reason.contains("duplicate", ignoreCase = true))
+                outcome.result is MarmotIngestResult.JoinedGroup ||
+                (outcome.result is MarmotIngestResult.Ignored && outcome.result.reason in ACCEPTED_IGNORED_REASONS)
             var shouldDispatchFollowup = false
             if (acceptedEvent) {
                 val epochUnlocked = outcome.result is MarmotIngestResult.Commit ||
@@ -1101,34 +1123,38 @@ class DeviceGroupRouter(
                 val boundedTs = event.createdAt.coerceIn(0L, now.coerceAtLeast(0L))
                 updateCatchupStateLocked(groupId, allowDuringDrain = true) { prev ->
                     val settledCursor = maxOf(prev?.settledCursorCreatedAt ?: 0L, boundedTs)
-                    val remainingBlocked = prev?.blockedEventIds?.filterNot { it == event.id }.orEmpty()
+                    val remainingUnresolved = prev?.unresolvedEvents?.filterNot { it.eventId == event.id }.orEmpty()
+                    val remainingExhausted = prev?.exhaustedEvents?.filterNot { it.eventId == event.id }.orEmpty()
                     if (epochUnlocked) {
-                        val hadBlocked = remainingBlocked.isNotEmpty()
-                        if (hadBlocked) {
+                        val rearmed = (remainingUnresolved + remainingExhausted)
+                            .distinctBy { it.eventId }
+                            .takeLast(DeviceGroupStores.MAX_CATCHUP_TRACKED_IDS)
+                        if (rearmed.isNotEmpty()) {
                             shouldDispatchFollowup = true
                         }
                         DeviceGroupCatchupState(
                             groupId = groupId.lowercase(),
                             settledCursorCreatedAt = settledCursor,
-                            fallbackSince = null,
-                            retryNeeded = hadBlocked,
+                            fallbackSince = prev?.fallbackSince?.takeIf { rearmed.isNotEmpty() },
+                            retryNeeded = rearmed.isNotEmpty(),
                             epochAtArm = currentEpoch,
                             consecutiveFailures = 0,
                             nextRetryAt = 0L,
-                            dispatchedAt = 0L,
-                            activeRequestIds = emptyList(),
-                            blockedEventIds = emptyList(),
-                            exhaustedEventIds = emptyList(),
+                            dispatchedAt = prev?.dispatchedAt ?: 0L,
+                            activeRequestIds = prev?.activeRequestIds.orEmpty(),
+                            unresolvedEvents = rearmed,
+                            exhaustedEvents = emptyList(),
                         )
                     } else if (prev != null) {
-                        val doneNow = remainingBlocked.isEmpty() && prev.activeRequestIds.isEmpty()
+                        val doneNow = remainingUnresolved.isEmpty() && prev.activeRequestIds.isEmpty()
                         prev.copy(
                             settledCursorCreatedAt = settledCursor,
                             fallbackSince = if (doneNow) null else prev.fallbackSince,
                             retryNeeded = if (doneNow) false else prev.retryNeeded,
                             consecutiveFailures = if (doneNow) 0 else prev.consecutiveFailures,
                             nextRetryAt = if (doneNow) 0L else prev.nextRetryAt,
-                            blockedEventIds = remainingBlocked,
+                            unresolvedEvents = remainingUnresolved,
+                            exhaustedEvents = remainingExhausted,
                         )
                     } else {
                         DeviceGroupCatchupState(
@@ -1136,6 +1162,23 @@ class DeviceGroupRouter(
                             settledCursorCreatedAt = settledCursor,
                         )
                     }
+                }
+            } else {
+                // Terminal non-accepted outcome (e.g. malformed inner MLS payload): remove from
+                // unresolved/exhausted sets without advancing settledCursorCreatedAt.
+                updateCatchupStateLocked(groupId, allowDuringDrain = true) { prev ->
+                    if (prev == null) return@updateCatchupStateLocked null
+                    val remainingUnresolved = prev.unresolvedEvents.filterNot { it.eventId == event.id }
+                    val remainingExhausted = prev.exhaustedEvents.filterNot { it.eventId == event.id }
+                    val doneNow = remainingUnresolved.isEmpty() && prev.activeRequestIds.isEmpty()
+                    prev.copy(
+                        fallbackSince = if (doneNow) null else prev.fallbackSince,
+                        retryNeeded = if (doneNow) false else prev.retryNeeded,
+                        consecutiveFailures = if (doneNow) 0 else prev.consecutiveFailures,
+                        nextRetryAt = if (doneNow) 0L else prev.nextRetryAt,
+                        unresolvedEvents = remainingUnresolved,
+                        exhaustedEvents = remainingExhausted,
+                    )
                 }
             }
             if (shouldDispatchFollowup) {
@@ -1166,11 +1209,12 @@ class DeviceGroupRouter(
         if (inMemory == null) return durable
         val mergedSettled = listOfNotNull(durable.settledCursorCreatedAt, inMemory.settledCursorCreatedAt).maxOrNull()
         val mergedFallback = listOfNotNull(durable.fallbackSince, inMemory.fallbackSince).minOrNull()
-        val mergedBlocked = (durable.blockedEventIds + inMemory.blockedEventIds)
-            .distinct()
+        val mergedUnresolved = (durable.unresolvedEvents + inMemory.unresolvedEvents)
+            .distinctBy { it.eventId }
             .takeLast(DeviceGroupStores.MAX_CATCHUP_TRACKED_IDS)
-        val mergedExhausted = (durable.exhaustedEventIds + inMemory.exhaustedEventIds)
-            .distinct()
+        val mergedExhausted = (durable.exhaustedEvents + inMemory.exhaustedEvents)
+            .distinctBy { it.eventId }
+            .filterNot { ex -> mergedUnresolved.any { it.eventId == ex.eventId } }
             .takeLast(DeviceGroupStores.MAX_CATCHUP_TRACKED_IDS)
         val mergedActive = (durable.activeRequestIds + inMemory.activeRequestIds)
             .distinct()
@@ -1184,8 +1228,8 @@ class DeviceGroupRouter(
             nextRetryAt = maxOf(durable.nextRetryAt, inMemory.nextRetryAt),
             dispatchedAt = maxOf(durable.dispatchedAt, inMemory.dispatchedAt),
             activeRequestIds = mergedActive,
-            blockedEventIds = mergedBlocked,
-            exhaustedEventIds = mergedExhausted,
+            unresolvedEvents = mergedUnresolved,
+            exhaustedEvents = mergedExhausted,
         )
     }
 
@@ -1246,6 +1290,7 @@ class DeviceGroupRouter(
         eventCreatedAt: Long,
         now: Long,
         countsAsAttemptFailure: Boolean,
+        outerAuthenticated: Boolean,
         allowDuringDrain: Boolean = false,
     ) {
         val normalized = groupId.lowercase()
@@ -1255,20 +1300,23 @@ class DeviceGroupRouter(
             val sameEpoch = prev?.epochAtArm == currentEpoch
             val prevFailures = if (sameEpoch) (prev?.consecutiveFailures ?: 0) else 0
             val prevNextRetryAt = if (sameEpoch) (prev?.nextRetryAt ?: 0L) else 0L
-            val prevBlocked = if (sameEpoch) prev?.blockedEventIds.orEmpty() else emptyList()
-            val prevExhausted = if (sameEpoch) prev?.exhaustedEventIds.orEmpty() else emptyList()
+            val prevUnresolved = if (sameEpoch) prev?.unresolvedEvents.orEmpty() else emptyList()
+            val prevExhausted = if (sameEpoch) prev?.exhaustedEvents.orEmpty() else emptyList()
             val prevActive = if (sameEpoch) prev?.activeRequestIds.orEmpty() else emptyList()
             val prevDispatchedAt = if (sameEpoch) (prev?.dispatchedAt ?: 0L) else 0L
 
+            val exhaustedEntry = if (sameEpoch) prevExhausted.firstOrNull { it.eventId == eventId } else null
             if (countsAsAttemptFailure) {
-                val alreadyExhaustedInEpoch = sameEpoch && eventId in prevExhausted
-                val inExhaustedCooldown = prevFailures >= MAX_CATCHUP_RETRIES && now < prevNextRetryAt
-                if (alreadyExhaustedInEpoch || inExhaustedCooldown) {
-                    val updatedExhausted = if (alreadyExhaustedInEpoch) {
-                        prevExhausted
-                    } else {
-                        (prevExhausted + eventId).takeLast(DeviceGroupStores.MAX_CATCHUP_TRACKED_IDS)
-                    }
+                val unauthenticatedFloodSuppression = !outerAuthenticated && prevFailures >= MAX_CATCHUP_RETRIES
+                if (now < prevNextRetryAt && (exhaustedEntry != null || unauthenticatedFloodSuppression)) {
+                    val target = PendingCatchupTarget(
+                        eventId = eventId,
+                        createdAt = exhaustedEntry?.createdAt?.let { minOf(it, clamped) } ?: clamped,
+                        capacityDeferred = exhaustedEntry?.capacityDeferred ?: false,
+                        outerAuthenticated = (exhaustedEntry?.outerAuthenticated == true) || outerAuthenticated,
+                    )
+                    val updatedExhausted = (prevExhausted.filterNot { it.eventId == eventId } + target)
+                        .takeLast(DeviceGroupStores.MAX_CATCHUP_TRACKED_IDS)
                     return@updateCatchupStateLocked DeviceGroupCatchupState(
                         groupId = normalized,
                         settledCursorCreatedAt = prev?.settledCursorCreatedAt,
@@ -1278,9 +1326,9 @@ class DeviceGroupRouter(
                         consecutiveFailures = maxOf(prevFailures, MAX_CATCHUP_RETRIES),
                         nextRetryAt = prevNextRetryAt,
                         dispatchedAt = prevDispatchedAt,
-                        activeRequestIds = emptyList(),
-                        blockedEventIds = prevBlocked,
-                        exhaustedEventIds = updatedExhausted,
+                        activeRequestIds = prevActive,
+                        unresolvedEvents = prevUnresolved,
+                        exhaustedEvents = updatedExhausted,
                     )
                 }
             }
@@ -1288,7 +1336,7 @@ class DeviceGroupRouter(
             val resetAfterCooldown = countsAsAttemptFailure && prevFailures >= MAX_CATCHUP_RETRIES && now >= prevNextRetryAt
             val nextFailures = when {
                 !countsAsAttemptFailure -> 0
-                resetAfterCooldown -> MAX_CATCHUP_RETRIES - 1
+                resetAfterCooldown -> if (exhaustedEntry != null) MAX_CATCHUP_RETRIES - 1 else 0
                 else -> prevFailures
             }
             val nextRetryTimer = when {
@@ -1301,11 +1349,17 @@ class DeviceGroupRouter(
             } else {
                 prev.fallbackSince
             }
-            val nextBlocked = if (!countsAsAttemptFailure || eventId in prevBlocked) {
-                prevBlocked
-            } else {
-                (prevBlocked + eventId).takeLast(DeviceGroupStores.MAX_CATCHUP_TRACKED_IDS)
-            }
+            val existingTarget = prevUnresolved.firstOrNull { it.eventId == eventId }
+                ?: prevExhausted.firstOrNull { it.eventId == eventId }
+            val updatedTarget = PendingCatchupTarget(
+                eventId = eventId,
+                createdAt = existingTarget?.createdAt?.let { minOf(it, clamped) } ?: clamped,
+                capacityDeferred = !countsAsAttemptFailure || (existingTarget?.capacityDeferred == true),
+                outerAuthenticated = (existingTarget?.outerAuthenticated == true) || outerAuthenticated,
+            )
+            val nextUnresolved = (prevUnresolved.filterNot { it.eventId == eventId } + updatedTarget)
+                .takeLast(DeviceGroupStores.MAX_CATCHUP_TRACKED_IDS)
+            val nextExhausted = prevExhausted.filterNot { it.eventId == eventId }
             DeviceGroupCatchupState(
                 groupId = normalized,
                 settledCursorCreatedAt = prev?.settledCursorCreatedAt,
@@ -1316,8 +1370,8 @@ class DeviceGroupRouter(
                 nextRetryAt = nextRetryTimer,
                 dispatchedAt = prevDispatchedAt,
                 activeRequestIds = prevActive,
-                blockedEventIds = nextBlocked,
-                exhaustedEventIds = prevExhausted,
+                unresolvedEvents = nextUnresolved,
+                exhaustedEvents = nextExhausted,
             )
         }
     }
@@ -1399,6 +1453,7 @@ class DeviceGroupRouter(
             result = result,
             retryable = !criticalPersistOk || transientMls,
             transientStorageOrMls = transientMls,
+            outerAuthenticated = result !is MarmotIngestResult.UndecryptableOuter,
         )
     }
 
@@ -1445,7 +1500,6 @@ class DeviceGroupRouter(
             // behind after crashes or dead sockets).
             var anyPending = false
             var anyLiveSent = false
-            var anyProcessed = false
             for (reqId in state.activeRequestIds) {
                 val req = trackedById[reqId] ?: continue
                 when (req.status) {
@@ -1459,48 +1513,44 @@ class DeviceGroupRouter(
                             anyLiveSent = true
                         }
                     }
-                    "processed" -> anyProcessed = true
                 }
             }
-            if (anyPending || anyLiveSent) {
+            if (!forceImmediate && (anyPending || anyLiveSent)) {
                 continue
             }
 
-            // If previously tracked requests completed and nothing remains blocked (or a Commit
-            // cleared blockedEventIds and the follow-up finished), settle retry debt cleanly.
-            if (state.activeRequestIds.isNotEmpty() && (state.blockedEventIds.isEmpty() || anyProcessed)) {
-                val stillBlocked = state.blockedEventIds.isNotEmpty()
-                if (!stillBlocked) {
-                    updateCatchupStateLocked(groupId, allowDuringDrain = true) { prev ->
-                        prev?.copy(
-                            fallbackSince = null,
-                            retryNeeded = false,
-                            consecutiveFailures = 0,
-                            nextRetryAt = 0L,
-                            dispatchedAt = 0L,
-                            activeRequestIds = emptyList(),
-                        )
-                    }
-                    continue
+            // Only clear retry debt when no unresolved events remain and the tracked requests are done.
+            if (state.activeRequestIds.isNotEmpty() && state.unresolvedEvents.isEmpty()) {
+                updateCatchupStateLocked(groupId, allowDuringDrain = true) { prev ->
+                    prev?.copy(
+                        fallbackSince = null,
+                        retryNeeded = false,
+                        consecutiveFailures = 0,
+                        nextRetryAt = 0L,
+                        dispatchedAt = 0L,
+                        activeRequestIds = emptyList(),
+                    )
                 }
+                continue
             }
 
-            // Bounded retries: once the final attempt finished without clearing blockedEventIds,
+            // Bounded retries: once the final attempt finished without resolving unresolvedEvents,
             // transition to cooldown and stop arming catch-up until epoch change or cooldown expiry.
             if (state.consecutiveFailures >= MAX_CATCHUP_RETRIES && state.activeRequestIds.isNotEmpty()) {
                 val cooldownUntil = maxOf(state.nextRetryAt, now + EXHAUSTED_COOLDOWN_SECS)
                 updateCatchupStateLocked(groupId, allowDuringDrain = true) { prev ->
                     prev?.let {
-                        val mergedExhausted = (it.exhaustedEventIds + it.blockedEventIds)
-                            .distinct()
+                        val mergedExhausted = (it.exhaustedEvents + it.unresolvedEvents)
+                            .distinctBy { t -> t.eventId }
                             .takeLast(DeviceGroupStores.MAX_CATCHUP_TRACKED_IDS)
                         it.copy(
+                            fallbackSince = null,
                             retryNeeded = false,
                             nextRetryAt = cooldownUntil,
                             dispatchedAt = 0L,
                             activeRequestIds = emptyList(),
-                            blockedEventIds = emptyList(),
-                            exhaustedEventIds = mergedExhausted,
+                            unresolvedEvents = emptyList(),
+                            exhaustedEvents = mergedExhausted,
                         )
                     }
                 }
@@ -1514,12 +1564,17 @@ class DeviceGroupRouter(
             }
 
             val attemptNumber = (state.consecutiveFailures + 1).coerceAtMost(MAX_CATCHUP_RETRIES)
-            val baseCursor = if (state.settledCursorCreatedAt != null) {
-                state.settledCursorCreatedAt
-            } else if (state.consecutiveFailures >= 1) {
-                (now - MAX_CATCHUP_LOOKBACK_SECS).coerceAtLeast(0L)
-            } else {
-                state.fallbackSince ?: now
+            val minAuth = state.unresolvedEvents.filter { it.outerAuthenticated }.minOfOrNull { it.createdAt }
+            val minAll = state.unresolvedEvents.minOfOrNull { it.createdAt }
+            val baseCursor = when {
+                state.consecutiveFailures == 0 ->
+                    listOfNotNull(state.settledCursorCreatedAt, minAuth).minOrNull() ?: minAll ?: state.fallbackSince ?: now
+                state.consecutiveFailures == 1 ->
+                    listOfNotNull(state.settledCursorCreatedAt, minAll, state.fallbackSince).minOrNull() ?: now
+                state.settledCursorCreatedAt == null ->
+                    (now - MAX_CATCHUP_LOOKBACK_SECS).coerceAtLeast(0L)
+                else ->
+                    listOfNotNull(state.settledCursorCreatedAt, minAll, state.fallbackSince).minOrNull() ?: now
             }
             val effectiveSince = (baseCursor - CATCHUP_CLOCK_SKEW_SECS).coerceAtLeast(0L)
             val filter = SynchronizationFilter(
@@ -1559,28 +1614,24 @@ class DeviceGroupRouter(
         routingId: HexKey,
         founded: Boolean,
         allowDuringDrain: Boolean = false,
-    ) {
+    ): Boolean {
         val entry = PendingRoomAdmission(routingId = routingId.lowercase(), founded = founded)
-        withContext(NonCancellable) {
+        return withContext(NonCancellable) {
             val stores = deviceStores
-            val persisted = if (stores != null) {
-                runCatching { stores.enqueuePendingRoomAdmission(entry, allowDuringDrain = allowDuringDrain) }
-                    .onFailure { logger.w("Failed to persist pending room admission for $routingId: ${it.message}", it) }
-                    .getOrDefault(false)
-            } else {
-                false
-            }
-            if (!persisted) {
-                if (stores != null) {
-                    logger.w("Retaining pending room admission for $routingId in memory (store full or unavailable)")
-                }
+            if (stores == null) {
                 val existing = pendingRoomAdmissionsInMemory[entry.routingId]
                 pendingRoomAdmissionsInMemory[entry.routingId] = entry.copy(
                     founded = (existing?.founded == true) || entry.founded,
                 )
-            } else {
+                return@withContext true
+            }
+            val persisted = runCatching { stores.enqueuePendingRoomAdmission(entry, allowDuringDrain = allowDuringDrain) }
+                .onFailure { logger.w("Failed to persist pending room admission for $routingId: ${it.message}", it) }
+                .getOrDefault(false)
+            if (persisted) {
                 pendingRoomAdmissionsInMemory.remove(entry.routingId)
             }
+            persisted
         }
     }
 
@@ -1616,7 +1667,8 @@ class DeviceGroupRouter(
 
     private suspend fun hasPendingRoomAdmissionLocked(routingId: HexKey): Boolean {
         val normalized = routingId.lowercase()
-        return loadAllPendingRoomAdmissionsLocked().any { it.routingId == normalized }
+        if (normalized in pendingRoomAdmissionsInMemory) return true
+        return deviceStores?.hasPendingRoomAdmission(normalized) == true
     }
 
     private suspend fun isRoomAdmissionAlreadyRecordedLocked(routingId: HexKey, founded: Boolean): Boolean {
@@ -2667,6 +2719,13 @@ class DeviceGroupRouter(
         private const val ESTIMATED_CRITICAL_EVENT_BYTES = 16 * 1024
         private const val MAX_CATCHUP_LOOKBACK_SECS = 7 * 24 * 60 * 60L
         private const val CATCHUP_CLOCK_SKEW_SECS = 5L
+        private val ACCEPTED_IGNORED_REASONS = setOf(
+            "already ingested",
+            "own message",
+            "device-group traffic",
+            "already merged",
+            "retired agent text stream start",
+        )
         private const val MAX_CATCHUP_RETRIES = 3
         private const val CATCHUP_BACKOFF_1_SECS = 60L
         private const val CATCHUP_BACKOFF_2_SECS = 300L

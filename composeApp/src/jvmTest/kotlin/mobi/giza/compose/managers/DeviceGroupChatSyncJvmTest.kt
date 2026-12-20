@@ -1662,15 +1662,19 @@ class DeviceGroupChatSyncJvmTest {
         assertTrue(recordedSince >= b.now - 7 * 24 * 60 * 60L)
         assertTrue(recordedSince <= b.now)
 
-        // Recover critical outbox + finish the spam catch-up request before testing standalone UndecryptableOuter.
+        // Recover critical outbox: capacity-originated debt stays armed across EOSE until delivered or exhausted.
         b.allowAck = true
         b.router.tick()
         val reqDao = b.db.synchronizeNostrEventRequestDao()
-        reqDao.getAll()
-            .filter { it.purpose == DeviceGroupRouter.DEVICE_GROUP_CATCHUP_PURPOSE }
-            .forEach { reqDao.upsert(it.copy(status = "processed")) }
-        b.router.tick()
+        repeat(3) {
+            reqDao.getAll()
+                .filter { it.purpose == DeviceGroupRouter.DEVICE_GROUP_CATCHUP_PURPOSE && it.status == "pending" }
+                .forEach { reqDao.upsert(it.copy(status = "complete")) }
+            b.now += 1_000L
+            b.router.tick()
+        }
         assertTrue(b.stores.loadPendingCatchupSince().isEmpty())
+        b.now += 1_000L // advance past cooldown before standalone UndecryptableOuter check
 
         // Normal (non-backpressured) UndecryptableOuter also returns RETRY_LATER and schedules durable catch-up.
         val undecryptable = spammer.sign<GroupEvent>(
@@ -1683,14 +1687,18 @@ class DeviceGroupChatSyncJvmTest {
             DeviceGroupRouter.GroupEventIngressResult.RETRY_LATER,
             b.router.onGroupEventIngress(undecryptable),
         )
-        assertEquals(b.now - 120L, b.stores.loadPendingCatchupSince()[deviceGroupId.lowercase()])
+        val recordedAfterUndecryptable = assertNotNull(b.stores.loadPendingCatchupSince()[deviceGroupId.lowercase()])
+        assertTrue(recordedAfterUndecryptable <= undecryptable.createdAt)
         b.now += 30L
         b.router.tick()
         assertTrue(
-            reqDao.getAll().any {
-                it.purpose == DeviceGroupRouter.DEVICE_GROUP_CATCHUP_PURPOSE &&
-                    it.status == "pending" &&
-                    it.synchronizationFilters.any { f -> f.since?.epochSeconds == undecryptable.createdAt - 5L }
+            reqDao.getAll().any { req ->
+                req.purpose == DeviceGroupRouter.DEVICE_GROUP_CATCHUP_PURPOSE &&
+                    req.status == "pending" &&
+                    req.synchronizationFilters.any { f ->
+                        val s = f.since?.epochSeconds
+                        s != null && s <= undecryptable.createdAt - 5L
+                    }
             },
         )
         // Exhaust retry budget for the standalone undecryptable event so retryNeeded settles before malformedInner check.
@@ -1702,6 +1710,7 @@ class DeviceGroupChatSyncJvmTest {
             b.router.tick()
         }
         assertTrue(b.stores.loadPendingCatchupSince().isEmpty())
+        b.now += 1_000L // advance past cooldown before standalone UndecryptableOuter check
 
         // Malformed inner MLS payload (valid outer encryption, non-proposal Failure) is consumed as HANDLED
         // and does NOT record a permanent retryable catch-up watermark.
@@ -1737,9 +1746,17 @@ class DeviceGroupChatSyncJvmTest {
         b.now += 30L
         b.router.tick()
         assertNull(b.manager.groupManager.getGroup(routingId))
+        // EOSE alone does not clear capacity-originated debt until the event itself arrives or retries exhaust.
         reqDao.getAll()
             .filter { it.purpose == DeviceGroupRouter.DEVICE_GROUP_CATCHUP_PURPOSE && it.status == "pending" }
-            .forEach { reqDao.upsert(it.copy(status = "processed")) }
+            .forEach { reqDao.upsert(it.copy(status = "complete")) }
+        b.router.tick()
+        assertTrue(deviceGroupId.lowercase() in b.stores.loadPendingCatchupSince())
+        // Redelivering declineEvent produces Ignored("already ingested") and clears the capacity-deferred target cleanly.
+        assertEquals(
+            DeviceGroupRouter.GroupEventIngressResult.HANDLED,
+            b.router.onGroupEventIngress(declineEvent),
+        )
         b.router.tick()
         assertTrue(b.stores.loadPendingCatchupSince().isEmpty())
     }
@@ -2196,17 +2213,22 @@ class DeviceGroupChatSyncJvmTest {
         b.router.tick()
         assertTrue(assertNotNull(b.stores.loadCatchupStates()[deviceGroupId.lowercase()]).retryNeeded)
 
-        // 4. Deliver missing C1 -> unlocks epoch, clears blocked list, runs follow-up REQ, and settles cleanly.
+        // 4. Deliver missing C1 -> unlocks epoch, clears C2 from unresolved; settle remaining forgedAncient retries.
         assertEquals(DeviceGroupRouter.GroupEventIngressResult.HANDLED, b.router.onGroupEventIngress(c1))
         assertEquals(DeviceGroupRouter.GroupEventIngressResult.HANDLED, b.router.onGroupEventIngress(c2))
         assertEquals("Alpha-2", b.router.state.value.otherDevices.firstOrNull { it.slot == aSlot }?.label)
-        reqDaoAfterRestart.getAll()
-            .filter { it.purpose == DeviceGroupRouter.DEVICE_GROUP_CATCHUP_PURPOSE && it.status == "pending" }
-            .forEach { reqDaoAfterRestart.upsert(it.copy(status = "processed")) }
-        b.router.tick()
+        repeat(3) {
+            reqDaoAfterRestart.getAll()
+                .filter { it.purpose == DeviceGroupRouter.DEVICE_GROUP_CATCHUP_PURPOSE && it.status == "pending" }
+                .forEach { reqDaoAfterRestart.upsert(it.copy(status = "complete")) }
+            b.now += 1_000L
+            b.router.tick()
+        }
         assertFalse(b.stores.loadCatchupStates()[deviceGroupId.lowercase()]?.retryNeeded ?: false)
+        b.now += 1_000L // exit cooldown from forgedAncient before starting step 5 spam test
 
-        // 5. Repeat unchanged undecryptable spam until MAX_CATCHUP_RETRIES (3) exhausts; replay must not re-arm REQs.
+        // 5. Repeat unchanged undecryptable spam until MAX_CATCHUP_RETRIES (3) exhausts; replay within cooldown
+        // must not re-arm REQs, while arriving prerequisite Commit (or cooldown expiry) rearms cleanly.
         val spam = forgedSigner.sign<GroupEvent>(
             createdAt = b.now,
             kind = GroupEvent.KIND,
@@ -2220,18 +2242,130 @@ class DeviceGroupChatSyncJvmTest {
             reqDaoAfterRestart.getAll()
                 .filter { it.purpose == DeviceGroupRouter.DEVICE_GROUP_CATCHUP_PURPOSE && it.status == "pending" }
                 .forEach { reqDaoAfterRestart.upsert(it.copy(status = "complete")) }
+            val currentState = b.stores.loadCatchupStates()[deviceGroupId.lowercase()]
+            if (currentState?.retryNeeded != true) return@forEach
             b.now += waitSecs
         }
         b.router.tick()
-        assertFalse(assertNotNull(b.stores.loadCatchupStates()[deviceGroupId.lowercase()]).retryNeeded)
+        val exhaustedSpamState = assertNotNull(b.stores.loadCatchupStates()[deviceGroupId.lowercase()])
+        assertFalse(exhaustedSpamState.retryNeeded)
+        assertTrue(b.now < exhaustedSpamState.nextRetryAt)
         val totalReqsAtExhaustion = reqDaoAfterRestart.getAll().count { it.purpose == DeviceGroupRouter.DEVICE_GROUP_CATCHUP_PURPOSE }
         assertEquals(DeviceGroupRouter.GroupEventIngressResult.RETRY_LATER, b.router.onGroupEventIngress(spam))
         b.router.tick()
         assertEquals(
             totalReqsAtExhaustion,
             reqDaoAfterRestart.getAll().count { it.purpose == DeviceGroupRouter.DEVICE_GROUP_CATCHUP_PURPOSE },
-            "Repeated unchanged UndecryptableOuter after retry exhaustion must not re-arm catch-up REQs",
+            "Repeated unchanged UndecryptableOuter within cooldown must not re-arm catch-up REQs",
         )
+
+        // 6. When an out-of-order valid event exhausted 3 relay timeouts/EOSEs, a later prerequisite Commit OR
+        // cooldown expiry (>900s) rearms it instead of silently discarding it; and min(settledCursor, unresolved)
+        // keeps earlier unresolved events covered even when a later event moves settledCursorCreatedAt forward.
+        a.now = b.now + 10L
+        val beforePrereq = a.acked.size
+        assertTrue(a.router.renameDevice(aSlot, "Alpha-Prereq"))
+        val prereqCommit = a.acked.drop(beforePrereq).filterIsInstance<GroupEvent>().last()
+
+        a.now += 10L
+        val beforeDep = a.acked.size
+        assertTrue(a.router.renameDevice(aSlot, "Alpha-Dependent"))
+        val depCommit = a.acked.drop(beforeDep).filterIsInstance<GroupEvent>().last()
+        b.now = a.now
+        // Deliver depCommit out of order until exhausted, then deliver prereqCommit -> depCommit is rearmed!
+        assertEquals(DeviceGroupRouter.GroupEventIngressResult.RETRY_LATER, b.router.onGroupEventIngress(depCommit))
+        backoffs.forEach { waitSecs ->
+            b.router.tick()
+            reqDaoAfterRestart.getAll()
+                .filter { it.purpose == DeviceGroupRouter.DEVICE_GROUP_CATCHUP_PURPOSE && it.status == "pending" }
+                .forEach { reqDaoAfterRestart.upsert(it.copy(status = "complete")) }
+            b.now += waitSecs
+        }
+        b.router.tick()
+        assertTrue(
+            b.stores.loadCatchupStates()[deviceGroupId.lowercase()]?.exhaustedEvents?.any { it.eventId == depCommit.id } == true,
+        )
+        // After cooldown expiry, re-seeing depCommit re-arms one recovery attempt instead of permanent block.
+        b.now += 1_000L
+        assertEquals(DeviceGroupRouter.GroupEventIngressResult.RETRY_LATER, b.router.onGroupEventIngress(depCommit))
+        assertTrue(
+            b.stores.loadCatchupStates()[deviceGroupId.lowercase()]?.unresolvedEvents?.any { it.eventId == depCommit.id } == true,
+        )
+        // Delivering prereqCommit rearms remaining unresolved + exhausted events cleanly and schedules immediate follow-up.
+        assertEquals(DeviceGroupRouter.GroupEventIngressResult.HANDLED, b.router.onGroupEventIngress(prereqCommit))
+        val afterPrereqState = assertNotNull(b.stores.loadCatchupStates()[deviceGroupId.lowercase()])
+        assertTrue(afterPrereqState.retryNeeded)
+        assertTrue(afterPrereqState.unresolvedEvents.any { it.eventId == depCommit.id })
+        assertEquals(DeviceGroupRouter.GroupEventIngressResult.HANDLED, b.router.onGroupEventIngress(depCommit))
+        assertEquals("Alpha-Dependent", b.router.state.value.otherDevices.firstOrNull { it.slot == aSlot }?.label)
+
+        // Settled cursor must not skip an earlier missed unresolved event (settled > unresolved).
+        repeat(3) {
+            reqDaoAfterRestart.getAll()
+                .filter { it.purpose == DeviceGroupRouter.DEVICE_GROUP_CATCHUP_PURPOSE && it.status == "pending" }
+                .forEach { reqDaoAfterRestart.upsert(it.copy(status = "complete")) }
+            b.now += 1_000L
+            b.router.tick()
+        }
+        b.now += 1_000L
+        val beforeSkip1 = a.acked.size
+        assertTrue(a.router.renameDevice(aSlot, "Alpha-Skip-1"))
+        val olderMissedPrereq = a.acked.drop(beforeSkip1).filterIsInstance<GroupEvent>().last()
+        val beforeOlderDep = a.acked.size
+        assertTrue(a.router.renameDevice(aSlot, "Alpha-Older-Dep"))
+        val olderDep = a.acked.drop(beforeOlderDep).filterIsInstance<GroupEvent>().last()
+        val signerAccount = NostrSignerInternal(account)
+        val settledNow = assertNotNull(b.stores.loadCatchupStates()[deviceGroupId.lowercase()]?.settledCursorCreatedAt)
+        val earlyCreatedAt = minOf(settledNow - 50L, olderDep.createdAt - 50L)
+        val olderDepResigned = signerAccount.sign<GroupEvent>(
+            createdAt = earlyCreatedAt,
+            kind = GroupEvent.KIND,
+            tags = arrayOf(arrayOf("h", deviceGroupId)),
+            content = olderDep.content,
+        )
+        assertTrue(olderDepResigned.createdAt < settledNow)
+        assertEquals(DeviceGroupRouter.GroupEventIngressResult.RETRY_LATER, b.router.onGroupEventIngress(olderDepResigned))
+        // Attempt 1 anchors on settledNow - 5L; after Attempt 1 completes without resolving, Attempt 2 widens
+        // to min(settledNow, olderDepResigned.createdAt) - 5L so the earlier window is never excluded.
+        b.router.tick()
+        reqDaoAfterRestart.getAll()
+            .filter { it.purpose == DeviceGroupRouter.DEVICE_GROUP_CATCHUP_PURPOSE && it.status == "pending" }
+            .forEach { reqDaoAfterRestart.upsert(it.copy(status = "complete")) }
+        b.now += 60L
+        b.router.tick()
+        val olderReq = reqDaoAfterRestart.getAll().last {
+            it.purpose == DeviceGroupRouter.DEVICE_GROUP_CATCHUP_PURPOSE && it.status == "pending"
+        }
+        assertEquals(olderDepResigned.createdAt - 5L, olderReq.synchronizationFilters.single().since?.epochSeconds)
+        assertEquals(DeviceGroupRouter.GroupEventIngressResult.HANDLED, b.router.onGroupEventIngress(olderMissedPrereq))
+        assertEquals(DeviceGroupRouter.GroupEventIngressResult.HANDLED, b.router.onGroupEventIngress(olderDepResigned))
+    }
+
+    @Test
+    fun onRoomAdmittedFailsClosedWhenDurableStoreIsFull() = runBlocking<Unit> {
+        val account = KeyPair()
+        val bDir = tempFolder.newFolder("admit-fail-closed-b")
+        JvmKeyStore.lock()
+        JvmKeyStore.unlock("phase3a-test".toCharArray(), bDir)
+        val b = DeviceNode(account, dbDir = bDir)
+        b.boot()
+        b.stores.maxPendingRoomAdmissionShards = 1
+        for (i in 0 until DeviceGroupStores.MAX_PENDING_ROOM_ADMISSIONS_PER_SHARD) {
+            val rid = (i + 1).toString(16).padStart(64, '0')
+            assertTrue(b.stores.enqueuePendingRoomAdmission(PendingRoomAdmission(rid, founded = false)))
+        }
+        val extraRoom = MarmotGroupFactory.create(
+            creator = account,
+            roomId = "f".repeat(64),
+            name = "Overflow Room",
+            description = null,
+            adminPublicKeys = listOf(b.owner),
+            relays = listOf("wss://relay.invalid"),
+            profile = MarmotProfile.CURRENT,
+        )
+        b.manager.groupManager.adoptGroup(extraRoom.routingId, extraRoom.group)
+        val err = runCatching { b.router.onRoomAdmitted(extraRoom.routingId, founded = true) }.exceptionOrNull()
+        assertNotNull(err, "onRoomAdmitted must fail closed rather than falling back to volatile memory when durable store is full")
     }
 
     @Test
