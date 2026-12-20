@@ -36,6 +36,7 @@ import mobi.giza.compose.nostr.frost.GovernanceCarrierEvent
 import mobi.giza.compose.nostr.frost.GovernanceChange
 import mobi.giza.compose.nostr.frost.GovernanceStatementEvent
 import mobi.giza.compose.nostr.frost.OwnCommitEvent
+import com.vitorpamplona.marmot.appComponents.AccountDevicesV1
 import com.vitorpamplona.marmot.appComponents.GroupLifecycleV1
 import com.vitorpamplona.marmot.appComponents.AdminPolicyV1
 import com.vitorpamplona.mls.components.ComponentsList
@@ -641,6 +642,17 @@ object GovernanceManager {
         copy.proposeAppDataUpdate(ComponentsList.APP_COMPONENTS_ID, ComponentsList.encode(required))
         if (dictionary[GroupLifecycleV1.COMPONENT_ID] == null) {
             copy.proposeAppDataUpdate(GroupLifecycleV1.COMPONENT_ID, GroupLifecycleV1.ACTIVE.encode())
+        }
+    }
+
+    /** Requiring `marmot.group.account-devices.v1` (`0x800d`), matching `MlsGroupManager.stageRequireAccountDevices`. */
+    fun requireAccountDevices(): (MlsGroup) -> Unit = { copy ->
+        val dictionary = copy.appDataDictionary()
+        val required = ComponentsList.supportedOrRequired(dictionary).toMutableSet()
+        required.add(AccountDevicesV1.COMPONENT_ID)
+        copy.proposeAppDataUpdate(ComponentsList.APP_COMPONENTS_ID, ComponentsList.encode(required))
+        if (dictionary.contains(AccountDevicesV1.COMPONENT_ID)) {
+            copy.proposeAppDataRemoval(AccountDevicesV1.COMPONENT_ID)
         }
     }
 

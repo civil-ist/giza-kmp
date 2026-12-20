@@ -30,6 +30,7 @@ import mobi.giza.compose.nostr.GroupPost
 import mobi.giza.compose.nostr.MarmotProfile
 import mobi.giza.compose.managers.PromotionManager
 import mobi.giza.compose.managers.MemberActionPolicy
+import mobi.giza.compose.ui.view.state.AccountDevicesStatus
 import mobi.giza.compose.ui.view.state.GovernanceStatus
 import mobi.giza.compose.ui.view.state.MemberActionOption
 import mobi.giza.compose.ui.view.state.SharesSummary
@@ -622,6 +623,12 @@ interface ChatRepository {
     /** Asks the group to bring this device's stale id back. Null on success, or why not. */
     suspend fun askToBeRepaired(localChatRoom: LocalChatRoom): String?
 
+    /** Multi-device (`0x800d`) activation status for [localChatRoom], or null for non-MLS rooms. */
+    suspend fun accountDevicesStatus(localChatRoom: LocalChatRoom): AccountDevicesStatus?
+
+    /** Enables `0x800d` account-devices support in [localChatRoom] (or proposes it if governed). */
+    suspend fun activateAccountDevices(localChatRoom: LocalChatRoom)
+
     /**
      * Disbands a current-profile room this device administers. Absorbing: once the
      * disband commit is applied nobody rejoins, and a replacement conversation is a
@@ -866,6 +873,10 @@ interface ChatRepository {
             override suspend fun abandonRotation(localChatRoom: LocalChatRoom, sessionId: String): String? = null
 
             override suspend fun askToBeRepaired(localChatRoom: LocalChatRoom): String? = null
+
+            override suspend fun accountDevicesStatus(localChatRoom: LocalChatRoom): AccountDevicesStatus? = null
+
+            override suspend fun activateAccountDevices(localChatRoom: LocalChatRoom) = Unit
 
             override suspend fun disbandChatRoom(localChatRoom: LocalChatRoom) = Unit
 

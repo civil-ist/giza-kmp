@@ -24,6 +24,8 @@ import mobi.giza.compose.nostr.DeliveryReceipt
 import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
 import com.vitorpamplona.quartz.nip01Core.crypto.verify
 import mobi.giza.compose.ui.view.model.matchesSigningRequest
+import com.vitorpamplona.marmot.groups.currentGroupState
+import com.vitorpamplona.marmot.groups.isLocalAdmin
 import mobi.giza.compose.managers.AdminGovernance
 import mobi.giza.compose.managers.GovernanceGate
 import mobi.giza.compose.managers.PromotionManager
@@ -83,6 +85,7 @@ import mobi.giza.compose.database.model.types.MarmotReindexReport
 import mobi.giza.compose.identity.Identity
 import mobi.giza.compose.identity.toKeyPair
 import mobi.giza.compose.managers.ShareRefreshManager
+import mobi.giza.compose.ui.view.state.AccountDevicesStatus
 import mobi.giza.compose.ui.view.state.GovernanceStatus
 import mobi.giza.compose.ui.view.state.MemberActionOption
 import mobi.giza.compose.managers.RotationHold
@@ -1549,6 +1552,40 @@ class DatabaseChatRepository(
         val group = database.marmotEngine.groupFor(room.routingId) ?: return null
         if (!AdminGovernance.isKeyedRoom(group)) return null
         return GovernanceGate.minimumAdmins(group)?.let { GovernanceStatus.Governed(it) }
+    }
+
+    override suspend fun accountDevicesStatus(localChatRoom: LocalChatRoom): AccountDevicesStatus? {
+        val room = localChatRoom.chatRoom
+        if (room.mlsGroupState == null) return null
+        if (room.leftGroupAt != null || room.deletedAt != null) {
+            return AccountDevicesStatus.Unavailable("Closed or left groups cannot enable multi-device sync.")
+        }
+        if (room.marmotProfile() != MarmotProfile.CURRENT) {
+            return AccountDevicesStatus.Unavailable("Legacy Marmot groups cannot enable multi-device sync.")
+        }
+        val routingId = localChatRoom.routingId
+        val engine = database.marmotEngine
+        val group = engine.groupFor(routingId) ?: return AccountDevicesStatus.Unavailable("Group state is unavailable.")
+        if (group.currentGroupState()?.isDisbanded == true) {
+            return AccountDevicesStatus.Unavailable("Closed or left groups cannot enable multi-device sync.")
+        }
+        val extensions = group.view().extensions
+        if (com.vitorpamplona.marmot.appComponents.AccountDevicesV1.isRequired(extensions)) {
+            return AccountDevicesStatus.Enabled
+        }
+        if (!group.isLocalAdmin()) {
+            return AccountDevicesStatus.Unavailable("Only an admin can turn on multi-device sync.")
+        }
+        val blocker = engine.groupManager.accountDevicesActivationBlocker(routingId)
+        return if (blocker == null) {
+            AccountDevicesStatus.CanEnable(governed = GovernanceGate.isGoverned(group))
+        } else {
+            AccountDevicesStatus.Unavailable(blocker.replaceFirstChar { it.uppercase() })
+        }
+    }
+
+    override suspend fun activateAccountDevices(localChatRoom: LocalChatRoom) {
+        database.marmotOutboundDao().activateAccountDevices(localChatRoom)
     }
 
     override suspend fun memberActionOptions(localChatRoom: LocalChatRoom): Map<HexKey, List<MemberActionOption>> {

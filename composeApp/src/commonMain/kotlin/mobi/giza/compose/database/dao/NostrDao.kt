@@ -123,6 +123,7 @@ import mobi.giza.compose.nostr.frost.FrostSigningEvents
 data class StoreNostrEventOutcome(
     val pendingDirectMessage: PendingMarmotDirectMessage? = null,
     val recoveredDirectMessages: List<PendingMarmotDirectMessage> = emptyList(),
+    val joinedMarmotRoutingIds: List<HexKey> = emptyList(),
 )
 
 private data class IndexGroupEventOutcome(
@@ -528,6 +529,7 @@ abstract class NostrDao(
     ): StoreNostrEventOutcome {
         var pendingDirectMessage: PendingMarmotDirectMessage? = null
         val recoveredDirectMessages = mutableListOf<PendingMarmotDirectMessage>()
+        val joinedMarmotRoutingIds = mutableListOf<HexKey>()
         val profilePublicKeysToSync = mutableMapOf<String, MutableSet<String>>()
         val eventIdsToSync = mutableMapOf<String, MutableSet<String>>()
 
@@ -1211,6 +1213,9 @@ abstract class NostrDao(
                                             database = database,
                                             chatRoomId = nostrGroupId
                                         )
+                                        if (group.currentGroupState()?.isCurrentProfile == true) {
+                                            joinedMarmotRoutingIds += routingId
+                                        }
 
                                         // Where is the decoded welcome message...
                                         // TODO: Sync GroupEvents/Messages...
@@ -1625,6 +1630,7 @@ abstract class NostrDao(
         return StoreNostrEventOutcome(
             pendingDirectMessage = pendingDirectMessage,
             recoveredDirectMessages = recoveredDirectMessages,
+            joinedMarmotRoutingIds = joinedMarmotRoutingIds,
         )
     }
 
@@ -3133,19 +3139,36 @@ abstract class NostrDao(
             return
         }
 
-        if (decryptedGiftWrapPayload.publicKey == activeKeyPair.pubKey.toHex()) {
-            logger.d("Payload ${decryptedGiftWrapPayload.id} is our own message coming back; already stored on send")
+        val canonicalRumorId = decryptedGiftWrapPayload.rumorEventId()
+        if (!canonicalRumorId.equals(decryptedGiftWrapPayload.id, ignoreCase = true) &&
+            database.chatMessageDao().getChatMessagesByGiftWrapPayloadId(canonicalRumorId) != null
+        ) {
+            logger.d("Chat message for canonical rumor $canonicalRumorId is already filed")
             return
         }
 
+        val existingDuplicate = database.giftWrapPayloadDao()
+            .getByChatRoomAndKinds(decryptedGiftWrapPayload.chatRoomId, listOf(decryptedGiftWrapPayload.kind))
+            .any { existing ->
+                !existing.id.equals(decryptedGiftWrapPayload.id, ignoreCase = true) &&
+                    existing.rumorEventId().equals(canonicalRumorId, ignoreCase = true) &&
+                    database.chatMessageDao().getChatMessagesByGiftWrapPayloadId(existing.id) != null
+            }
+        if (existingDuplicate) {
+            logger.d("Chat message for duplicate gift wrap rumor $canonicalRumorId is already filed")
+            return
+        }
+
+        val isOwnAccount = decryptedGiftWrapPayload.publicKey.equals(activeKeyPair.pubKey.toHex(), ignoreCase = true)
+
         val replyToEvent = mobi.giza.compose.nostr.ChatReplies
             .extractReplyTargetEventId(decryptedGiftWrapPayload.tags, allowUnmarked = true)
-            ?.takeUnless { it.equals(decryptedGiftWrapPayload.rumorEventId(), ignoreCase = true) }
+            ?.takeUnless { it.equals(canonicalRumorId, ignoreCase = true) }
 
         database.chatMessageDao().upsert(
             ChatMessage(
                 senderPublicKey = decryptedGiftWrapPayload.publicKey,
-                isUserMessage = false,
+                isUserMessage = isOwnAccount,
                 giftWrapPayloadId = decryptedGiftWrapPayload.id,
                 marmotGroupEventId = null,
                 marmotInnerEventId = null,

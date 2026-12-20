@@ -165,6 +165,7 @@ object MarmotGroupCreation {
         // either way; on the current profile the group's routing address is minted
         // apart from it and the id rides in the description, so a joiner keys the
         // room as this device does. See MarmotGroupFactory and MarmotRoomIdentity.
+        val engineManager = database.marmotEngine.manager
         val created = MarmotGroupFactory.create(
             creator = keyPair,
             roomId = groupId,
@@ -174,6 +175,9 @@ object MarmotGroupCreation {
             relays = Relays.DefaultDMRelayList.map { it.url },
             profile = profile,
             signer = signer,
+            supportedComponents = engineManager?.supportedComponents
+                ?: com.vitorpamplona.marmot.appComponents.CurrentProfileGroupFactory.SUPPORTED_COMPONENTS,
+            leafComponents = { key -> engineManager?.deviceGroups?.ownTagComponents(key).orEmpty() },
         )
         val group = created.group
 
@@ -225,6 +229,10 @@ object MarmotGroupCreation {
         }
 
         flagAdmins(database, groupId)
+
+        if (profile == MarmotProfile.CURRENT) {
+            database.marmotEngine.deviceGroupRouter?.onRoomAdmitted(created.routingId, founded = true)
+        }
 
         return Outcome.Created(
             room = chatRepository.getChatRoomByIdentifier(groupId) ?: localChatRoom,

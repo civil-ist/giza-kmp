@@ -74,6 +74,7 @@ data class LinkedDeviceItem(
     val lastActiveAt: Long?,
     val status: DeviceRosterStatus,
     val keepWhileInactive: Boolean,
+    val addToAllChats: Boolean = true,
     val isThisDevice: Boolean,
     val canRemove: Boolean,
 )
@@ -157,6 +158,28 @@ enum class DeviceGroupReadError {
     ENGINE_RETIRED,
 }
 
+/** Why an existing room cannot synchronize across linked devices under Phase 3a. */
+enum class UnsyncedChatReason {
+    LEGACY_PROFILE,
+    ACCOUNT_DEVICES_NOT_ENABLED,
+    CLOSED_OR_LEFT,
+    NON_MLS_NIP17,
+}
+
+/** One unsynchronized room with an explicit user-facing explanation. */
+data class UnsyncedChatSyncItem(
+    val chatRoomId: String,
+    val name: String,
+    val reason: UnsyncedChatReason,
+)
+
+/** Truthful summary of ordinary chat synchronization for the active profile's device group. */
+data class DeviceChatSyncSummary(
+    val syncedChatCount: Int = 0,
+    val remainingExpectedChats: Long? = null,
+    val unsyncedChats: List<UnsyncedChatSyncItem> = emptyList(),
+)
+
 /** Immutable snapshot of device-group pairing and roster state for one profile. */
 data class DeviceGroupSnapshot(
     val ownerPublicKey: HexKey,
@@ -170,6 +193,7 @@ data class DeviceGroupSnapshot(
     val newDevicePairing: NewDevicePairingPhase = NewDevicePairingPhase.Idle,
     val incomingRequests: List<IncomingLinkRequestItem> = emptyList(),
     val competingRequests: Boolean = false,
+    val chatSyncSummary: DeviceChatSyncSummary = DeviceChatSyncSummary(),
     val hasLoadedSuccessfully: Boolean = false,
     val readError: DeviceGroupReadError? = null,
 ) {

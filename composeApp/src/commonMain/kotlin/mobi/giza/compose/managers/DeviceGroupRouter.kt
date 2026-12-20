@@ -2,11 +2,14 @@ package mobi.giza.compose.managers
 
 import co.touchlab.kermit.Logger
 import com.vitorpamplona.crypto.random.RandomInstance
+import com.vitorpamplona.marmot.OutboundGroupEvent
+import com.vitorpamplona.marmot.appComponents.AccountDevicesV1
 import com.vitorpamplona.marmot.appComponents.DeviceEntryV1
 import com.vitorpamplona.marmot.appComponents.DeviceRosterUpdateV1
 import com.vitorpamplona.marmot.appComponents.DeviceRosterV1
 import com.vitorpamplona.marmot.appComponents.DeviceStatusV1
 import com.vitorpamplona.marmot.appComponents.DeviceTagV1
+import com.vitorpamplona.marmot.appComponents.MarmotGroupState
 import com.vitorpamplona.marmot.appComponents.RosterOperationV1
 import com.vitorpamplona.marmot.client.MarmotIngestResult
 import com.vitorpamplona.marmot.client.MarmotManager
@@ -24,6 +27,7 @@ import com.vitorpamplona.marmot.features.devicePairing.PairingException
 import com.vitorpamplona.marmot.features.devicePairing.PairingMessage
 import com.vitorpamplona.marmot.mip00KeyPackages.KeyPackageUtils
 import com.vitorpamplona.marmot.protocolCore.GroupLifecycleState
+import com.vitorpamplona.mls.group.MlsGroupState
 import com.vitorpamplona.quartz.marmot.mip00KeyPackages.KeyPackageEvent
 import com.vitorpamplona.quartz.marmot.mip03GroupMessages.GroupEvent
 import com.vitorpamplona.quartz.nip01Core.core.Event
@@ -48,6 +52,7 @@ import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.getPlatform
 import mobi.giza.compose.nostr.DisappearingMessages
 import mobi.giza.compose.nostr.KeyPackageByIdSync
+import mobi.giza.compose.nostr.MarmotProfile
 
 /** Production-path pairing and hidden-event routing for one engine and one account. */
 @OptIn(ExperimentalEncodingApi::class)
@@ -70,6 +75,10 @@ class DeviceGroupRouter(
     private val incomingPrompts = linkedMapOf<HexKey, IncomingPrompt>()
     private val keyPackageFetchRequested = hashSetOf<HexKey>()
     private val pendingRemovalSlots = hashSetOf<HexKey>()
+    private val inventorySent = hashSetOf<HexKey>()
+    private val keyPackageRequestedAt = hashMapOf<HexKey, Long>()
+    private var initialBroadcastDone = false
+    private var lastRetagAt = 0L
     private var newDevicePhase: NewDevicePairingPhase = NewDevicePairingPhase.Idle
     private var linkedSessionId: HexKey? = null
     private val _state = MutableStateFlow(DeviceGroupSnapshot(ownerPublicKey = manager.signer.pubKey))
@@ -676,6 +685,8 @@ class DeviceGroupRouter(
             }
             flushPendingWelcomesLocked()
             completePendingFirstCommitLocked()
+            groups.refresh()
+            runLinkedDeviceMaintenanceLocked(now = now, includePeriodic = true)
             refreshSnapshotLocked()
         }
     }
@@ -702,7 +713,24 @@ class DeviceGroupRouter(
     }
 
     /** Toggles `keepWhileInactive` for [slot] via a roster update Commit. */
-    suspend fun setKeepWhileInactive(slot: HexKey, keepWhileInactive: Boolean): Boolean {
+    suspend fun setKeepWhileInactive(slot: HexKey, keepWhileInactive: Boolean): Boolean =
+        updateDeviceFlag(slot, DeviceEntryV1.KEEP_WHILE_INACTIVE, keepWhileInactive)
+
+    /** Toggles `addToAllChats` for [slot] via a roster update Commit. */
+    suspend fun setAddToAllChats(slot: HexKey, addToAllChats: Boolean): Boolean {
+        val applied = updateDeviceFlag(slot, DeviceEntryV1.ADD_TO_ALL_CHATS, addToAllChats)
+        if (applied && addToAllChats) {
+            mutex.withLock {
+                if (engine.isActive) {
+                    runLinkedDeviceMaintenanceLocked(now = clock(), includePeriodic = false)
+                    refreshSnapshotLocked()
+                }
+            }
+        }
+        return applied
+    }
+
+    private suspend fun updateDeviceFlag(slot: HexKey, flag: Int, enabled: Boolean): Boolean {
         engine.ensureRestored()
         return mutex.withLock {
             check(engine.isActive) { "The profile's Marmot engine has been retired" }
@@ -712,10 +740,10 @@ class DeviceGroupRouter(
             }
             val roster = checkNotNull(groups.roster()) { "Device roster is unavailable" }
             val entry = checkNotNull(roster.device(slot)) { "The roster does not list that device" }
-            val nextSettings = if (keepWhileInactive) {
-                entry.settings or DeviceEntryV1.KEEP_WHILE_INACTIVE
+            val nextSettings = if (enabled) {
+                entry.settings or flag
             } else {
-                entry.settings and DeviceEntryV1.KEEP_WHILE_INACTIVE.inv()
+                entry.settings and flag.inv()
             }
             if (nextSettings == entry.settings) {
                 refreshSnapshotLocked()
@@ -731,7 +759,7 @@ class DeviceGroupRouter(
         }
     }
 
-    /** Removes a sibling device from the device group (Phase 2: roster/device-group removal only). */
+    /** Removes a sibling device from the device group and strips its leaves from `0x800d` chats. */
     suspend fun removeDevice(slot: HexKey): Boolean {
         engine.ensureRestored()
         return mutex.withLock {
@@ -748,6 +776,9 @@ class DeviceGroupRouter(
                 val applied = groups.applyStaged(staged)
                 if (applied.event != null) {
                     pendingRemovalSlots -= slot
+                    runStepLocked("remove gone devices from chats") {
+                        groups.removeGoneDevicesFromChats()
+                    }
                 }
                 refreshSnapshotLocked()
                 applied.event != null
@@ -778,8 +809,38 @@ class DeviceGroupRouter(
             incomingPrompts.clear()
             pendingRemovalSlots.clear()
             keyPackageFetchRequested.clear()
+            inventorySent.clear()
+            keyPackageRequestedAt.clear()
+            initialBroadcastDone = false
+            lastRetagAt = 0L
             linkedSessionId = null
             newDevicePhase = NewDevicePairingPhase.Idle
+            refreshSnapshotLocked()
+        }
+    }
+
+    /** Records invitation generation when this device creates or joins an ordinary room. */
+    suspend fun onRoomAdmitted(routingId: HexKey, founded: Boolean) {
+        if (!engine.isActive) return
+        mutex.withLock {
+            if (!engine.isActive) return@withLock
+            runStepLocked("onRoomAdmitted") {
+                groups.onChatAdmitted(routingId, founded = founded)
+                publishOutboundEventsLocked(groups.drainOutbox())
+            }
+            refreshSnapshotLocked()
+        }
+    }
+
+    /** Records an invitation-generation decline before this device leaves a room. */
+    suspend fun beforeRoomLeave(routingId: HexKey) {
+        if (!engine.isActive) return
+        mutex.withLock {
+            if (!engine.isActive) return@withLock
+            runStepLocked("beforeRoomLeave") {
+                publishOutboundEventsLocked(groups.recordLeave(routingId, clock()))
+                publishOutboundEventsLocked(groups.drainOutbox())
+            }
             refreshSnapshotLocked()
         }
     }
@@ -846,6 +907,10 @@ class DeviceGroupRouter(
                 is MarmotIngestResult.Failure -> logger.w("Hidden group event failed closed: ${result.message}")
                 else -> Unit
             }
+            val now = clock()
+            runStepLocked("drain outbox") { publishOutboundEventsLocked(groups.drainOutbox()) }
+            completePendingFirstCommitLocked()
+            runLinkedDeviceMaintenanceLocked(now = now, includePeriodic = false)
             refreshSnapshotLocked()
             true
         }
@@ -1096,6 +1161,188 @@ class DeviceGroupRouter(
         groups.applyStaged(groups.stageFirstCommit())
     }
 
+    private suspend inline fun runStepLocked(name: String, crossinline block: suspend () -> Unit) {
+        try {
+            block()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            logger.w("Device-group step '$name' failed: ${t.message}", t)
+        }
+    }
+
+    private suspend fun publishOutboundEventsLocked(events: List<OutboundGroupEvent>): Boolean {
+        if (events.isEmpty()) return true
+        val fallbackRelays = relays()
+        if (fallbackRelays.isEmpty()) return false
+        var allAccepted = true
+        for (outbound in events) {
+            val targetRelays = outbound.nostrGroupId
+                .takeIf { it != groups.deviceGroupNostrId() }
+                ?.let { groupId ->
+                    runCatching { manager.groupRelays(groupId).toSet() }.getOrNull()?.takeIf { it.isNotEmpty() }
+                }
+                ?: fallbackRelays
+            val ack = try {
+                publisher.publish(outbound.signedEvent, targetRelays)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                logger.w("Device-group outbound kind=${outbound.signedEvent.kind} publish failed: ${t.message}", t)
+                false
+            }
+            if (!ack) allAccepted = false
+        }
+        return allAccepted
+    }
+
+    private suspend fun requestKeyPackagesWithCooldownLocked(slot: HexKey, now: Long) {
+        val last = keyPackageRequestedAt[slot]
+        if (last != null && now - last < KEY_PACKAGE_REQUEST_COOLDOWN_SECS) return
+        keyPackageRequestedAt[slot] = now
+        val req = groups.requestKeyPackages(slot, REQUESTED_KEY_PACKAGES, now)
+        publishOutboundEventsLocked(listOf(req))
+    }
+
+    private suspend fun publishSiblingAddLocked(add: MarmotDeviceGroupManager.SiblingAdd, now: Long) {
+        publishOutboundEventsLocked(add.deviceGroupEvents)
+        for (missingSlot in add.missing) {
+            requestKeyPackagesWithCooldownLocked(missingSlot, now)
+        }
+    }
+
+    private suspend fun addNewDeviceToChatsAndReportLocked(now: Long) {
+        val trust = groups.trust()
+        for (approval in trust.approvals) {
+            if (approval.outcome != DeviceGroupTrust.Outcome.MADE) continue
+            val adds = groups.addNewDeviceToChats(approval.slot, now)
+            adds.forEach { publishSiblingAddLocked(it, now) }
+            if (groups.heldFrom(approval.slot, now) == 0) {
+                requestKeyPackagesWithCooldownLocked(approval.slot, now)
+            }
+            if (inventorySent.add(approval.slot)) {
+                publishOutboundEventsLocked(groups.chatInventory(approval.slot, now, now))
+            }
+        }
+    }
+
+    private suspend fun runLinkedDeviceMaintenanceLocked(now: Long, includePeriodic: Boolean) {
+        val trust = groups.trust()
+        if (!trust.trustsDeviceGroup || trust.unlinked || groups.firstCommitDue()) return
+        val hasPeerDevices = (groups.roster()?.devices?.size ?: 0) > 1
+        if (hasPeerDevices && !initialBroadcastDone) {
+            initialBroadcastDone = true
+            runStepLocked("initial broadcast") {
+                publishOutboundEventsLocked(groups.broadcastDue(now, start = true))
+            }
+        }
+        if (includePeriodic) {
+            if (hasPeerDevices) {
+                runStepLocked("heartbeat") {
+                    groups.heartbeatDue(now)?.let { heartbeat ->
+                        if (publishOutboundEventsLocked(listOf(heartbeat))) {
+                            groups.heartbeatSent(now)
+                        }
+                    }
+                }
+            }
+            runStepLocked("inactivity") {
+                groups.stageInactivity(now)?.let { groups.applyStaged(it) }
+            }
+            runStepLocked("removed records") {
+                groups.expireRemovedRecords(now)?.let { groups.applyStaged(it) }
+            }
+            runStepLocked("departures") {
+                val gone = groups.pendingDepartures()
+                gone.forEach { groups.applyStaged(groups.stageRemoveDevice(it, now)) }
+                if (gone.isNotEmpty()) {
+                    groups.removeGoneDevicesFromChats()
+                }
+            }
+        }
+        runStepLocked("topUpSiblings") {
+            publishOutboundEventsLocked(groups.topUpSiblings(now))
+        }
+        runStepLocked("addNewDeviceToChats") {
+            addNewDeviceToChatsAndReportLocked(now)
+        }
+        runStepLocked("fillMissingChats") {
+            val fill = groups.fillMissingChats(now)
+            publishOutboundEventsLocked(fill.claims)
+            fill.adds.forEach { publishSiblingAddLocked(it, now) }
+        }
+        runStepLocked("siblingWelcomeRepairs") {
+            publishOutboundEventsLocked(groups.siblingWelcomeRepairs(now))
+        }
+        runStepLocked("ownEntryRefresh") {
+            groups.stageOwnEntryRefresh()?.let { groups.applyStaged(it) }
+        }
+        runStepLocked("editRecovery") {
+            groups.stageEditRecovery()?.let { groups.applyStaged(it) }
+        }
+        if (includePeriodic) {
+            if (lastRetagAt == 0L || now - lastRetagAt >= RETAG_INTERVAL_SECS) {
+                lastRetagAt = now
+                runStepLocked("retagOwnLeaves") {
+                    groups.retagOwnLeaves()
+                }
+            }
+            if (hasPeerDevices) {
+                runStepLocked("periodic broadcast") {
+                    publishOutboundEventsLocked(groups.broadcastDue(now))
+                }
+            }
+        }
+        // Phase 3b (historyDeliveries / importKeptHistory) intentionally stays disabled in Phase 3a.
+        runStepLocked("drainOutbox") {
+            publishOutboundEventsLocked(groups.drainOutbox())
+        }
+    }
+
+    private suspend fun buildChatSyncSummaryLocked(deviceGroupId: HexKey?, isLinked: Boolean): DeviceChatSyncSummary {
+        val rooms = database.chatRoomDao().getChatRoomListByUserPublicKey(manager.signer.pubKey.lowercase())
+        var syncedCount = 0
+        val unsynced = mutableListOf<UnsyncedChatSyncItem>()
+        for (local in rooms) {
+            val room = local.chatRoom
+            if (deviceGroupId != null && (room.id.equals(deviceGroupId, ignoreCase = true) || local.routingIds.any { it.equals(deviceGroupId, ignoreCase = true) })) {
+                continue
+            }
+            val title = room.subject?.takeIf { it.isNotBlank() } ?: room.id.take(12)
+            when {
+                room.deletedAt != null || room.leftGroupAt != null -> {
+                    unsynced += UnsyncedChatSyncItem(room.id, title, UnsyncedChatReason.CLOSED_OR_LEFT)
+                }
+                room.mlsGroupState == null -> {
+                    unsynced += UnsyncedChatSyncItem(room.id, title, UnsyncedChatReason.NON_MLS_NIP17)
+                }
+                room.marmotProfile() != MarmotProfile.CURRENT -> {
+                    unsynced += UnsyncedChatSyncItem(room.id, title, UnsyncedChatReason.LEGACY_PROFILE)
+                }
+                else -> {
+                    val state = runCatching { MlsGroupState.decodeTls(room.mlsGroupState.hexToByteArray()) }.getOrNull()
+                    if (state == null) {
+                        unsynced += UnsyncedChatSyncItem(room.id, title, UnsyncedChatReason.LEGACY_PROFILE)
+                    } else {
+                        val extensions = state.groupContext.extensions
+                        val disbanded = runCatching { MarmotGroupState.fromExtensions(extensions).isDisbanded }.getOrDefault(false)
+                        when {
+                            disbanded -> unsynced += UnsyncedChatSyncItem(room.id, title, UnsyncedChatReason.CLOSED_OR_LEFT)
+                            AccountDevicesV1.isRequired(extensions) -> syncedCount++
+                            else -> unsynced += UnsyncedChatSyncItem(room.id, title, UnsyncedChatReason.ACCOUNT_DEVICES_NOT_ENABLED)
+                        }
+                    }
+                }
+            }
+        }
+        val remaining = if (isLinked) groups.remainingExpectedChats()?.coerceAtLeast(0L) else null
+        return DeviceChatSyncSummary(
+            syncedChatCount = syncedCount,
+            remainingExpectedChats = remaining,
+            unsyncedChats = unsynced,
+        )
+    }
+
     private suspend fun refreshSnapshotLocked(): Boolean {
         val previous = _state.value
         return try {
@@ -1150,6 +1397,7 @@ class DeviceGroupRouter(
                         lastActiveAt = lastActiveAt,
                         status = status,
                         keepWhileInactive = entry.keepWhileInactive,
+                        addToAllChats = entry.addToAllChats,
                         isThisDevice = isOwn,
                         canRemove = !isOwn && isMade && !isBeingRemoved,
                     )
@@ -1161,6 +1409,7 @@ class DeviceGroupRouter(
 
             val groupStable = deviceGroupId != null && lifecycle == GroupLifecycleState.STABLE
             val fullyLinked = trust.trustsDeviceGroup && !trust.unlinked && !firstCommitDue && groupStable
+            val chatSyncSummary = buildChatSyncSummaryLocked(deviceGroupId, fullyLinked)
 
             val resolvedNewDevicePhase = resolveNewDevicePhaseLocked(trust, deviceGroupId, firstCommitDue, lifecycle, now)
             newDevicePhase = resolvedNewDevicePhase
@@ -1176,6 +1425,7 @@ class DeviceGroupRouter(
                 newDevicePairing = resolvedNewDevicePhase,
                 incomingRequests = resolveIncomingRequestsLocked(trust, madeSlots, now),
                 competingRequests = existing?.competingRequests(now) == true,
+                chatSyncSummary = chatSyncSummary,
                 hasLoadedSuccessfully = true,
                 readError = null,
             )
@@ -1304,5 +1554,11 @@ class DeviceGroupRouter(
             end = candidateEnd
         }
         return ""
+    }
+
+    private companion object {
+        const val REQUESTED_KEY_PACKAGES = 10
+        const val RETAG_INTERVAL_SECS = 6 * 60 * 60L
+        const val KEY_PACKAGE_REQUEST_COOLDOWN_SECS = 120L
     }
 }

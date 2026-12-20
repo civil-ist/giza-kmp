@@ -6,10 +6,13 @@ import androidx.room3.Dao
 import androidx.room3.Transaction
 import co.touchlab.kermit.Logger
 import com.vitorpamplona.crypto.random.RandomInstance
+import com.vitorpamplona.marmot.appComponents.AccountDevicesV1
 import com.vitorpamplona.marmot.appComponents.AdminPolicyV1
 import com.vitorpamplona.marmot.appComponents.AppComponentIds
+import com.vitorpamplona.marmot.appComponents.CurrentProfileGroupFactory
 import com.vitorpamplona.marmot.appComponents.GroupProfileV1
 import com.vitorpamplona.marmot.appComponents.GroupLifecycleV1
+import com.vitorpamplona.mls.components.AppDataDictionary
 import com.vitorpamplona.mls.components.ComponentsList
 import com.vitorpamplona.marmot.foundation.appEvents.MarmotAppEvent
 import com.vitorpamplona.marmot.groups.MlsGroupManager
@@ -116,6 +119,7 @@ abstract class MarmotOutboundDao(
     ): String {
         val userPublicKey = creator.pubKey.toHexKey()
         val nostrGroupId = RandomInstance.bytes(32).toHexKey()
+        val engineManager = database.marmotEngine.manager
         val created = MarmotGroupFactory.create(
             creator = creator,
             roomId = nostrGroupId,
@@ -125,6 +129,8 @@ abstract class MarmotOutboundDao(
             relays = relays,
             profile = profile,
             signer = signer,
+            supportedComponents = engineManager?.supportedComponents ?: CurrentProfileGroupFactory.SUPPORTED_COMPONENTS,
+            leafComponents = { key -> engineManager?.deviceGroups?.ownTagComponents(key).orEmpty() },
         )
         if (profile == MarmotProfile.CURRENT) {
             database.marmotEngine.ensureRestored()
@@ -140,6 +146,10 @@ abstract class MarmotOutboundDao(
                 peerKeyPackage = peerKeyPackage,
                 relays = relays,
             )
+        }.also {
+            if (profile == MarmotProfile.CURRENT) {
+                database.marmotEngine.deviceGroupRouter?.onRoomAdmitted(created.routingId, founded = true)
+            }
         }
     }
 
@@ -280,8 +290,13 @@ abstract class MarmotOutboundDao(
         localChatRoom: LocalChatRoom,
         peerPublicKey: HexKey,
         peerKeyPackage: MarmotKeyPackage,
-    ) = runWithGateRollbackOnFailure {
-        inviteMemberToChatRoomTx(localChatRoom, peerPublicKey, peerKeyPackage)
+    ) {
+        runWithGateRollbackOnFailure {
+            inviteMemberToChatRoomTx(localChatRoom, peerPublicKey, peerKeyPackage)
+        }
+        if (localChatRoom.chatRoom.marmotProfile() == MarmotProfile.CURRENT) {
+            database.marmotEngine.deviceGroupRouter?.onRoomAdmitted(localChatRoom.routingId, founded = true)
+        }
     }
 
     @Transaction
@@ -371,6 +386,10 @@ abstract class MarmotOutboundDao(
         peers: List<Pair<HexKey, MarmotKeyPackage>>
     ): List<HexKey> = runWithGateRollbackOnFailure {
         addMembersToChatRoomTx(localChatRoom, peers)
+    }.also {
+        if (peers.isNotEmpty() && localChatRoom.chatRoom.marmotProfile() == MarmotProfile.CURRENT) {
+            database.marmotEngine.deviceGroupRouter?.onRoomAdmitted(localChatRoom.routingId, founded = true)
+        }
     }
 
     @Transaction
@@ -459,10 +478,20 @@ abstract class MarmotOutboundDao(
                 // for this room. Installing here rather than on a relay's OK is what
                 // docs/marmot-v2.md Phase 6 changes.
                 val manager = database.marmotEngine.groupManager
-                val staged = manager.stageAddMembers(
-                    nostrGroupId = localChatRoom.routingId,
-                    keyPackagesBytes = peers.map { (_, peerKeyPackage) -> peerKeyPackage.tlsEncodedMarmotKeyPackage },
-                )
+                val keyPackagesBytes = peers.map { (_, peerKeyPackage) -> peerKeyPackage.tlsEncodedMarmotKeyPackage }
+                val requireAccountDevices = canRequireAccountDevicesOnFoundingAdd(mlsGroup, peers)
+                val staged = if (requireAccountDevices) {
+                    manager.stageFoundingAdd(
+                        nostrGroupId = localChatRoom.routingId,
+                        keyPackagesBytes = keyPackagesBytes,
+                        requireAccountDevices = true,
+                    )
+                } else {
+                    manager.stageAddMembers(
+                        nostrGroupId = localChatRoom.routingId,
+                        keyPackagesBytes = keyPackagesBytes,
+                    )
+                }
                 manager.installState(localChatRoom.routingId, staged.pendingState)
                 staged.result
             }
@@ -765,12 +794,20 @@ abstract class MarmotOutboundDao(
             }
             engine.awaitSettled(routingId)
             if (isOneMemberInitialGroupCreation) {
+                val requireAccountDevices = canRequireAccountDevicesOnFoundingAdd(
+                    mlsGroup = mlsGroup,
+                    peers = listOf(peerPublicKey to peerKeyPackage),
+                )
                 val (result, _) = engine.prepareGatedCommit(
                     routingId = routingId,
                     relays = relays,
                     installImmediately = true,
                 ) { manager, id ->
-                    manager.stageAddMember(id, peerKeyPackage.tlsEncodedMarmotKeyPackage)
+                    if (requireAccountDevices) {
+                        manager.stageFoundingAdd(id, listOf(peerKeyPackage.tlsEncodedMarmotKeyPackage), requireAccountDevices = true)
+                    } else {
+                        manager.stageAddMember(id, peerKeyPackage.tlsEncodedMarmotKeyPackage)
+                    }
                 }
                 result.welcomeBytes?.let { welcomeBytes ->
                     deliveryWelcome(
@@ -1347,8 +1384,94 @@ abstract class MarmotOutboundDao(
      * canonical. A legacy room has no such proposal to send: its leave is the
      * local flag and the line it always was.
      */
-    suspend fun leave(localChatRoom: LocalChatRoom, relays: List<String>? = null) =
+    suspend fun leave(localChatRoom: LocalChatRoom, relays: List<String>? = null) {
+        if (localChatRoom.chatRoom.marmotProfile() == MarmotProfile.CURRENT &&
+            database.marmotEngine.groupFor(localChatRoom.routingId)?.isLocalAdmin() == false
+        ) {
+            database.marmotEngine.deviceGroupRouter?.beforeRoomLeave(localChatRoom.routingId)
+        }
         runWithGateRollbackOnFailure { leaveTx(localChatRoom, relays) }
+    }
+
+    /** Explicitly turns on `marmot.group.account-devices.v1` (`0x800d`) for an eligible current-profile room. */
+    suspend fun activateAccountDevices(localChatRoom: LocalChatRoom) =
+        runWithGateRollbackOnFailure { activateAccountDevicesTx(localChatRoom) }
+
+    @Transaction
+    open suspend fun activateAccountDevicesTx(localChatRoom: LocalChatRoom) {
+        require(localChatRoom.chatRoom.marmotProfile() == MarmotProfile.CURRENT) {
+            "Only a current-profile room can enable multi-device sync"
+        }
+        require(localChatRoom.chatRoom.leftGroupAt == null && localChatRoom.chatRoom.deletedAt == null) {
+            "Closed or left rooms cannot enable multi-device sync"
+        }
+        val engine = database.marmotEngine
+        val routingId = localChatRoom.routingId
+        engine.awaitSettled(routingId)
+        val group = engine.groupFor(routingId)
+            ?: throw MarmotMissingChatGroupException("No live group for ${localChatRoom.chatRoom.id}")
+        check(group.isLocalAdmin()) { "Only an admin can enable multi-device sync" }
+        engine.groupManager.accountDevicesActivationBlocker(routingId)?.let { blocker ->
+            throw IllegalStateException(blocker)
+        }
+        val me = localChatRoom.chatRoom.userPublicKey
+        if (GovernanceGate.isGoverned(group)) {
+            GovernanceManager.propose(
+                database = database,
+                localChatRoom = localChatRoom,
+                userPublicKey = me,
+                propose = GovernanceManager.requireAccountDevices(),
+            )
+            return
+        }
+        if (!engine.canPrepareLocalCommit(routingId)) {
+            throw MarmotCommitPendingException(
+                "An earlier change to this room is still waiting for a relay to accept it; try again in a moment"
+            )
+        }
+        val relays = deliveryRelaysForRoom(localChatRoom, group).map { it.url }
+        engine.prepareGatedCommit(
+            routingId = routingId,
+            relays = relays,
+            installImmediately = false,
+            persistInTransaction = { commitResult, preparedObligationId ->
+                publishCommit(
+                    chatRoomId = localChatRoom.chatRoom.id,
+                    routingId = routingId,
+                    userPublicKey = me,
+                    commitResult = commitResult,
+                    peerKeyPackageEventId = MarmotCommitResult.NO_INVITEE,
+                    obligationId = preparedObligationId,
+                    relays = relays,
+                )
+            },
+        ) { manager, id ->
+            manager.stageRequireAccountDevices(id)
+        }
+    }
+
+    private fun canRequireAccountDevicesOnFoundingAdd(
+        mlsGroup: MlsGroup,
+        peers: List<Pair<HexKey, MarmotKeyPackage>>,
+    ): Boolean {
+        if (mlsGroup.epoch != 0L || mlsGroup.members().size != 1) return false
+        if (mlsGroup.currentGroupState()?.isCurrentProfile != true) return false
+        val supported = database.marmotEngine.manager?.supportedComponents
+            ?: CurrentProfileGroupFactory.SUPPORTED_COMPONENTS
+        if (AccountDevicesV1.COMPONENT_ID !in supported) return false
+        val peerKps = peers.map { (_, row) -> KeyPackageUtils.decodeKeyPackage(row.tlsEncodedMarmotKeyPackage) }
+        val leaves = mlsGroup.members().map { it.second } + peerKps.map { it.leafNode }
+        if (!leaves.all { AccountDevicesV1.isAdvertisedBy(it) }) return false
+        if (leaves.any { AppDataDictionary.fromExtensionsOrEmpty(it.extensions).contains(AccountDevicesV1.COMPONENT_ID) }) {
+            return false
+        }
+        val perAccount = mutableMapOf<HexKey, Int>()
+        for (leaf in leaves) {
+            val account = AccountDevicesV1.accountOf(leaf) ?: return false
+            perAccount[account] = (perAccount[account] ?: 0) + 1
+        }
+        return perAccount.values.all { it <= AccountDevicesV1.MAX_LEAVES_PER_ACCOUNT }
+    }
 
     @Transaction
     open suspend fun leaveTx(localChatRoom: LocalChatRoom, relays: List<String>? = null) {

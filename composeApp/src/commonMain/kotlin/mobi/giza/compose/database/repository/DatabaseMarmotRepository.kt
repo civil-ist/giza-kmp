@@ -81,7 +81,16 @@ class DatabaseMarmotRepository(
         val now = TimeUtils.now()
 
         if (MarmotProfile.CURRENT in profiles) {
-            val bundle = CurrentProfileGroupFactory.createKeyPackage(signer)
+            val engineManager = database.marmotEngine.manager
+            val supportedComponents = engineManager?.supportedComponents
+                ?: CurrentProfileGroupFactory.SUPPORTED_COMPONENTS
+            val bundle = CurrentProfileGroupFactory.createKeyPackage(
+                signer = signer,
+                lastResort = true,
+                ciphersuite = com.vitorpamplona.marmot.mip01Groups.MlsCiphersuite.DEFAULT,
+                supportedComponents = supportedComponents,
+                leafComponents = { key -> engineManager?.deviceGroups?.ownTagComponents(key).orEmpty() },
+            )
             val existingForProfile = database.marmotKeyPackageBundleDao()
                 .getAllMarmotKeyPackageBundles(publicKey)
                 .filter { it.profileOrLegacy == MarmotProfile.CURRENT }

@@ -1549,6 +1549,9 @@ class DatabaseNostrRepository(
                 completeDirectMessageIfRemote(recovered, activeKeyPair, signer)
             }
         drainConfederationIfRemote(nostrEvent, activeKeyPair, hostKeySeed, signer)
+        storeOutcome.joinedMarmotRoutingIds.forEach { routingId ->
+            database.marmotEngine.deviceGroupRouter?.onRoomAdmitted(routingId, founded = false)
+        }
     }
 
     private suspend fun autoReplayUnresolvedAfterCommitInstalled(chatRoomId: String) {
